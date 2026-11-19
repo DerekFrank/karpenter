@@ -47,7 +47,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	disruptionutils "sigs.k8s.io/karpenter/pkg/utils/disruption"
-	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 
 	"sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -88,26 +87,26 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 		return reconcile.Result{}, nil
 	}
 
-	// We dont have to wait for cluster sync as we cannot really have internal state representing more NodeClaims than actual
-	// During controller crashes we gradually populate our cluster/NodePoolState, as and when we populate we delete NC if we are over-provisioned
-	runningNodeClaims, _, _ := c.cluster.NodePoolState.GetNodeCount(np.Name)
+	active, _, err := c.cluster.NodePoolState.NodeClaims(ctx, np.Name)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
 	desiredReplicas := lo.FromPtr(np.Spec.Replicas)
-	// To avoid race conditions between deprovisioning and the disruption controller,
-	// we only include running NodeClaims when counting for deprovisioning purposes.
-	// Including both active NodeClaims and those pending disruption could cause us
-	// to temporarily exceed the desired replica count while replacements are being created.
-	nodeClaimsToDeprovision := int64(runningNodeClaims) - desiredReplicas
+	// To avoid race conditions between deprovisioning and the disruption controller, we only count active NodeClaims.
+	// Counting those being disrupted too could cause us to delete below the desired replica count while their
+	// replacements are being created.
+	nodeClaimsToDeprovision := int64(len(active)) - desiredReplicas
 
 	// Only handle scale down - scale up is handled by provisioning controller
 	if nodeClaimsToDeprovision <= 0 {
 		return reconcile.Result{RequeueAfter: time.Minute}, nil
 	}
 
-	log.FromContext(ctx).WithValues("current", runningNodeClaims, "desired", desiredReplicas, "deprovision-count", nodeClaimsToDeprovision).
+	log.FromContext(ctx).WithValues("current", len(active), "desired", desiredReplicas, "deprovision-count", nodeClaimsToDeprovision).
 		Info("deprovisioning nodeclaims to satisfy replica count")
 
 	// Get deprovisioning candidates
-	candidates := c.getDeprovisioningCandidates(ctx, np, int(nodeClaimsToDeprovision))
+	candidates := c.getDeprovisioningCandidates(ctx, np, active, int(nodeClaimsToDeprovision))
 
 	scaleDownErrs := make([]error, len(candidates))
 	// Terminate selected NodeClaims
@@ -120,11 +119,9 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 			scaleDownErrs[i] = err
 			return
 		}
+		c.cluster.NodePoolState.MarkLeaving(np.Name, candidate.Name)
 
 		log.FromContext(ctx).WithValues("NodeClaim", klog.KObj(candidate)).V(1).Info("deleting nodeclaim")
-
-		// Mark the NodeClaim as Deleting in StateNodePool
-		c.cluster.NodePoolState.MarkNodeClaimDeleting(np.Name, candidate.Name)
 	})
 
 	if scaleDownErr := multierr.Combine(scaleDownErrs...); scaleDownErr != nil {
@@ -182,22 +179,23 @@ func HasNodePoolReplicaCountChanged(oldNP, newNP *v1.NodePool) bool {
 // 1. Unresolved NodeClaims (no ProviderID yet - haven't launched)
 // 2. Empty nodes (nodes with no pods or only DaemonSet pods without do-not-disrupt annotation)
 // 3. If more nodes needed, nodes with lowest disruption cost (nodes with pods that have do-not-disrupt will have highest cost)
-func (c *Controller) getDeprovisioningCandidates(ctx context.Context, np *v1.NodePool, count int) []*v1.NodeClaim {
+func (c *Controller) getDeprovisioningCandidates(ctx context.Context, np *v1.NodePool, active []*v1.NodeClaim, count int) []*v1.NodeClaim {
 	candidates := make([]*v1.NodeClaim, 0, count)
 
 	// Unresolved NodeClaims (haven't launched yet or that failed Create call)
-	unresolvedCandidates := c.unresolvedDeprovisioningCandidates(ctx, np.Name, count)
-	candidates = append(candidates, unresolvedCandidates...)
+	unresolved := lo.Filter(active, func(nc *v1.NodeClaim, _ int) bool { return nc.Status.ProviderID == "" })
+	candidates = append(candidates, unresolved[:min(count, len(unresolved))]...)
 	remaining := count - len(candidates)
 
 	if remaining == 0 {
 		return candidates
 	}
 
-	// Get all StateNodes for this NodePool
+	// Get the StateNodes of this NodePool's active NodeClaims
+	activeNames := sets.New(lo.Map(active, func(nc *v1.NodeClaim, _ int) string { return nc.Name })...)
 	nodes := make([]*state.StateNode, 0)
 	for n := range c.cluster.Nodes() {
-		if n.Labels()[v1.NodePoolLabelKey] == np.Name && n.NodeClaim != nil && !n.MarkedForDeletion() {
+		if n.NodeClaim != nil && activeNames.Has(n.NodeClaim.Name) && !n.MarkedForDeletion() {
 			nodes = append(nodes, n.DeepCopy())
 		}
 	}
@@ -205,34 +203,6 @@ func (c *Controller) getDeprovisioningCandidates(ctx context.Context, np *v1.Nod
 	// Resolved nodes (empty first, then by disruption cost)
 	resolvedCandidates := c.resolvedDeprovisioningCandidates(ctx, nodes, np, remaining)
 	candidates = append(candidates, resolvedCandidates...)
-
-	return candidates
-}
-
-// unResolvedDeprovisioningCandidates returns unresolved NodeClaims (those without ProviderID) up to the specified count
-func (c *Controller) unresolvedDeprovisioningCandidates(ctx context.Context, nodePoolName string, count int) []*v1.NodeClaim {
-	nodeClaimList, err := nodeclaimutils.ListManaged(ctx, c.kubeClient, c.cloudProvider, nodeclaimutils.ForNodePool(nodePoolName))
-	if err != nil {
-		log.FromContext(ctx).Error(err, "failed to list nodeclaims")
-		return nil
-	}
-
-	unresolvedNodeClaims := make([]*v1.NodeClaim, 0)
-	for _, nc := range nodeClaimList {
-		if nc.Status.ProviderID == "" && nc.DeletionTimestamp.IsZero() {
-			unresolvedNodeClaims = append(unresolvedNodeClaims, nc)
-		}
-	}
-
-	if len(unresolvedNodeClaims) == 0 {
-		return nil
-	}
-
-	unresolvedToDelete := lo.Min([]int{count, len(unresolvedNodeClaims)})
-	candidates := make([]*v1.NodeClaim, 0, unresolvedToDelete)
-	for i := range unresolvedToDelete {
-		candidates = append(candidates, unresolvedNodeClaims[i])
-	}
 
 	return candidates
 }

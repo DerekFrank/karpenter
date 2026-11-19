@@ -72,6 +72,7 @@ var (
 	cloudProvider            *fake.CloudProvider
 	controller               *static.Controller
 	env                      *test.Environment
+	nodeClaimCache           *test.NodeClaimCache
 	nodeClaimStateController *informer.NodeClaimController
 	prov                     *provisioning.Provisioner
 	clusterCost              *cost.ClusterCost
@@ -91,6 +92,9 @@ var _ = BeforeSuite(func() {
 	prov = provisioning.NewProvisioner(env.Client, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cluster, env.Clock, deviceallocation.NewController(env.Client), virtualPodCache, nil)
 	clusterCost = cost.NewClusterCost(ctx, cloudProvider, env.Client)
 	cluster = state.NewCluster(env.Clock, env.Client, cloudProvider)
+	// NodePoolState reads NodeClaims from an informer cache, as in the operator, whose lag a test can hold open.
+	nodeClaimCache = test.NewNodeClaimCache(ctx, env)
+	cluster.NodePoolState = state.NewNodePoolState(nodeClaimCache, env.Clock)
 	nodeController = informer.NewNodeController(env.Client, cluster)
 	daemonsetController = informer.NewDaemonSetController(env.Client, cluster)
 	controller = static.NewController(env.Client, cluster, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, prov, env.Clock, deviceallocation.NewController(env.Client), virtualPodCache)
@@ -411,9 +415,11 @@ var _ = Describe("Static Provisioning Controller", func() {
 			ExpectStateNodePoolCount(cluster, nodePool.Name, 3, 0, 0)
 
 			// Should be able to reserve remaining 7 NodeCounts
-			Expect(cluster.NodePoolState.ReserveNodeCount(nodePool.Name, 10, 10)).To(BeEquivalentTo(7))
+			reservations, err := cluster.NodePoolState.ReserveNodeCount(ctx, nodePool.Name, 10, 10)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(reservations).To(HaveLen(7))
 			// Release the 7 NodeCount we held
-			cluster.NodePoolState.ReleaseNodeCount(nodePool.Name, 7)
+			reservations.Release()
 
 			// Size up the replicas to 15 with limit 10
 			nodePool.Spec.Replicas = new(int64(15))
@@ -433,8 +439,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			Expect(nodeClaims.Items).To(HaveLen(10))
 
 			// Should not be able to Reserve more
-			cluster.NodePoolState.ReleaseNodeCount(nodePool.Name, 10)
-			Expect(cluster.NodePoolState.ReserveNodeCount(nodePool.Name, 10, 100)).To(BeEquivalentTo(0))
+			Expect(cluster.NodePoolState.ReserveNodeCount(ctx, nodePool.Name, 10, 100)).To(BeEmpty())
 
 			ExpectStateNodePoolCount(cluster, nodePool.Name, 10, 0, 0)
 		})

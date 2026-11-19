@@ -21,6 +21,7 @@ import (
 	"math"
 
 	"github.com/samber/lo"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -79,11 +80,22 @@ func (d *StaticDrift) ComputeCommands(ctx context.Context, disruptionBudgetMappi
 
 		limit, ok := np.Spec.Limits[resources.Node]
 		nodeLimit := lo.Ternary(ok, limit.Value(), int64(math.MaxInt64))
-		// Current nodes (includes in‑flight per your cluster state)
-		runningNodes, _, nodesPendingDisruptionCount := d.cluster.NodePoolState.GetNodeCount(npName)
+		// Active NodeClaims exclude those already being disrupted or deleted, whose replacements count as active instead.
+		active, _, err := d.cluster.NodePoolState.NodeClaims(ctx, npName)
+		if err != nil {
+			log.FromContext(ctx).Error(err, "skipping static nodepool, failed listing nodeclaims")
+			continue
+		}
 
 		// We dont want to disrupt nodes until scale down is complete
-		if int64(runningNodes+nodesPendingDisruptionCount) > lo.FromPtr(np.Spec.Replicas) {
+		if int64(len(active)) > lo.FromPtr(np.Spec.Replicas) {
+			continue
+		}
+		// A candidate that is already deleting or being disrupted, such as one static deprovisioning deleted, gets refilled
+		// by static provisioning, so a replacement here would be one too many.
+		activeNames := sets.New(lo.Map(active, func(nc *v1.NodeClaim, _ int) string { return nc.Name })...)
+		npCandidates = lo.Filter(npCandidates, func(c *Candidate, _ int) bool { return activeNames.Has(c.NodeClaim.Name) })
+		if len(npCandidates) == 0 {
 			continue
 		}
 
@@ -117,7 +129,12 @@ func (d *StaticDrift) ComputeCommands(ctx context.Context, disruptionBudgetMappi
 		// Acquire limits from cluster state without bursting over. maxAllowedDrifts is how many candidates we can drift
 		// while staging a replacement for each without exceeding the NodePool's node limit; 0 means the pool is at its
 		// limit and can't stage any replacement.
-		maxAllowedDrifts := d.cluster.NodePoolState.ReserveNodeCount(npName, nodeLimit, maxDrifts)
+		reservations, err := d.cluster.NodePoolState.ReserveNodeCount(ctx, npName, nodeLimit, maxDrifts)
+		if err != nil {
+			log.FromContext(ctx).Error(err, "skipping static nodepool, failed reserving nodes")
+			continue
+		}
+		maxAllowedDrifts := len(reservations)
 
 		// Terminate-first (RFC #3203): when the NodePool is at its node limit it can't stage a replacement first — a
 		// pre-spun replacement would be an (N+1)th node the operator capped out. Issue budget-paced delete-only commands;
@@ -133,9 +150,9 @@ func (d *StaticDrift) ComputeCommands(ctx context.Context, disruptionBudgetMappi
 		}
 
 		// Select candidates up to maxAllowedDrifts
-		for _, c := range npCandidates[:maxAllowedDrifts] {
+		for i, c := range npCandidates[:maxAllowedDrifts] {
 			result := scheduling.Results{
-				NewNodeClaims: []*scheduling.NodeClaim{{NodeClaimTemplate: *nct}},
+				NewNodeClaims: []*scheduling.NodeClaim{{NodeClaimTemplate: *nct, Reservation: reservations[i]}},
 			}
 			cmds = append(cmds, Command{
 				Candidates:          []*Candidate{c},

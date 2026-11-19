@@ -1114,11 +1114,13 @@ func ExpectParallelized(fs ...func()) {
 	wg.Wait()
 }
 
-func ExpectStateNodePoolCount(cluster *state.Cluster, npName string, r, d, pd int) {
+// ExpectStateNodePoolCount expects the NodePool's active and deleting NodeClaims, and its in-flight creates.
+func ExpectStateNodePoolCount(cluster *state.Cluster, npName string, a, d, f int) {
 	GinkgoHelper()
 
-	running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(npName)
-	Expect(running).To(Equal(r))
+	active, deleting, inFlight, err := cluster.NodePoolState.GetNodeCount(context.Background(), npName)
+	Expect(err).ToNot(HaveOccurred())
+	Expect(active).To(Equal(a))
 	Expect(deleting).To(Equal(d))
-	Expect(pendingdisruption).To(Equal(pd))
+	Expect(inFlight).To(Equal(f))
 }
