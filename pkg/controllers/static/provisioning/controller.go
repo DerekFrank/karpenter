@@ -81,41 +81,47 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 	}
 
 	// We need to wait until our representation of cluster is populated accurately with what we have in api-server or else
-	// we would end up over provisioning due to misrepresentation of NodePoolState in our cluster state.
+	// we would check the NodePool's resource limits against a partial cluster state.
 	// This usually happens when there is controller crash, so we check if the cluster has synced atleast once.
 	if !c.cluster.HasSynced() && !c.cluster.Synced(ctx) {
 		return reconcile.Result{RequeueAfter: time.Second}, nil
 	}
 
-	runningNodeClaims, _, nodesPendingDisruptionCount := c.cluster.NodePoolState.GetNodeCount(np.Name)
 	desiredReplicas := lo.FromPtr(np.Spec.Replicas)
-	// Size down of replicas will be handled in deprovisioning controller to drain nodes and delete NodeClaims
-	// If there are drifting NodeClaims we need to count them as Active as disruption controller is in the process of creating replacements
-	if int64(runningNodeClaims)+int64(nodesPendingDisruptionCount) >= desiredReplicas {
+	limit, ok := np.Spec.Limits[resources.Node]
+	nodeLimit := lo.Ternary(ok, limit.Value(), int64(math.MaxInt64))
+	// Size down of replicas is handled in the deprovisioning controller. ReserveReplicas admits each NodeClaim against
+	// replicas and the node limit, counting what other controllers, such as disruption, are creating meanwhile.
+	reservations, err := c.cluster.NodePoolState.ReserveReplicas(ctx, np.Name, desiredReplicas, nodeLimit)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	defer reservations.Release()
+	if len(reservations) == 0 {
+		active, _, inFlight, err := c.cluster.NodePoolState.GetNodeCount(ctx, np.Name)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		if int64(active+inFlight) < desiredReplicas {
+			log.FromContext(ctx).Info("nodepool node limit reached")
+			return reconcile.Result{RequeueAfter: time.Second * 30}, nil
+		}
 		return reconcile.Result{RequeueAfter: time.Minute}, nil
 	}
 
-	limit, ok := np.Spec.Limits[resources.Node]
-	nodeLimit := lo.Ternary(ok, limit.Value(), int64(math.MaxInt64))
-	countNodeClaimsToProvision := c.cluster.NodePoolState.ReserveNodeCount(np.Name, nodeLimit, desiredReplicas-int64(runningNodeClaims))
-
-	if countNodeClaimsToProvision <= 0 {
-		log.FromContext(ctx).Info("nodepool node limit reached")
-		return reconcile.Result{RequeueAfter: time.Second * 30}, nil
-	}
-
-	log.FromContext(ctx).WithValues("current", runningNodeClaims, "desired", desiredReplicas, "provision-count", countNodeClaimsToProvision).
+	log.FromContext(ctx).WithValues("desired", desiredReplicas, "provision-count", len(reservations)).
 		Info("provisioning nodeclaims to satisfy replica count")
 
-	nodeClaims := make([]*scheduling.NodeClaim, 0, countNodeClaimsToProvision)
-	for range countNodeClaimsToProvision {
+	nodeClaims := make([]*scheduling.NodeClaim, 0, len(reservations))
+	for _, reservation := range reservations {
 		nct := scheduling.NewNodeClaimTemplate(np)
 		nodeClaims = append(nodeClaims, &scheduling.NodeClaim{
 			NodeClaimTemplate: *nct,
+			Reservation:       reservation,
 		})
 	}
 
-	_, err := c.provisioner.CreateNodeClaims(ctx, nodeClaims, provisioning.WithReason(metrics.ProvisionedReason))
+	_, err = c.provisioner.CreateNodeClaims(ctx, nodeClaims, provisioning.WithReason(metrics.ProvisionedReason))
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("creating nodeclaims, %w", err)
 	}

@@ -165,7 +165,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 		}
 		return reconciler.Result{}, serrors.Wrap(fmt.Errorf("removing taint from nodes, %w", err), "taint", pretty.Taint(v1.DisruptedNoScheduleTaint))
 	}
-	if err := state.ClearNodeClaimsCondition(ctx, c.kubeClient, c.clock, v1.ConditionTypeDisruptionReason, outdatedNodes...); err != nil {
+	if err := c.cluster.ClearNodeClaimsCondition(ctx, c.kubeClient, c.clock, v1.ConditionTypeDisruptionReason, outdatedNodes...); err != nil {
 		if errors.IsConflict(err) {
 			return reconciler.Result{Requeue: true}, nil
 		}
@@ -223,6 +223,12 @@ func (c *Controller) disrupt(ctx context.Context, disruption Method) (bool, erro
 	}
 	// Determine the disruption action
 	cmds, err := disruption.ComputeCommands(ctx, disruptionBudgetMapping, candidates...)
+	// Release the reservations of the commands that are never started.
+	defer func(computed []Command) {
+		for _, cmd := range computed {
+			releaseReservations(cmd)
+		}
+	}(cmds)
 	if err != nil {
 		return false, fmt.Errorf("computing disruption decision, %w", err)
 	}

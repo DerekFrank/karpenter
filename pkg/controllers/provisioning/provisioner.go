@@ -36,6 +36,7 @@ import (
 	"go.uber.org/multierr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/util/workqueue"
@@ -200,16 +201,11 @@ func (p *Provisioner) CreateNodeClaims(ctx context.Context, nodeClaims []*schedu
 		// create a new context to avoid a data race on the ctx variable
 		if name, err := p.Create(ctx, nodeClaims[i], opts...); err != nil {
 			errs[i] = fmt.Errorf("creating node claim, %w", err)
+			// A static NodeClaim's reservation ends, unless Create held it for a create that may have committed.
+			nodeClaims[i].Reservation.Release()
 		} else {
 			nodeClaimNames[i] = name
-		}
-
-		// Regardless of if we successfully created the NodeClaim or not, we should release the reservation. If the NodeClaim
-		// was successfully created, we've updated the active node count in Create already. If we failed, we should release
-		// the reservation and allow the provisioner to create new NodeClaims in a subsequent attempt.
-		// NOTE: Only applies to static NodePools since node limits are not supported for dynamic NodePools
-		if nodeClaims[i].IsStaticNodeClaim {
-			p.cluster.NodePoolState.ReleaseNodeCount(nodeClaims[i].NodePoolName, 1)
+			nodeClaims[i].Reservation.Bind(name)
 		}
 	})
 	return nodeClaimNames, multierr.Combine(errs...)
@@ -505,6 +501,11 @@ func (p *Provisioner) Create(ctx context.Context, n *scheduler.NodeClaim, opts .
 	nodeClaim := n.ToNodeClaim()
 
 	if err := p.kubeClient.Create(ctx, nodeClaim); err != nil {
+		// Unless the apiserver rejected it, the create may have committed under its generated name, so the reservation
+		// holds until its TTL.
+		if !rejected(err) {
+			n.Reservation.Bind("")
+		}
 		return "", err
 	}
 
@@ -545,6 +546,12 @@ func (p *Provisioner) Create(ctx context.Context, n *scheduler.NodeClaim, opts .
 		}
 	}
 	return nodeClaim.Name, nil
+}
+
+// rejected returns whether the apiserver definitively rejected a request, which then can't have committed.
+func rejected(err error) bool {
+	var status apierrors.APIStatus
+	return errors.As(err, &status) && status.Status().Code >= 400 && status.Status().Code < 500
 }
 
 func instanceTypeList(names []string) string {

@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -56,6 +57,7 @@ import (
 
 var ctx context.Context
 var env *test.Environment
+var nodeClaimCache *test.NodeClaimCache
 var cluster *state.Cluster
 var clusterCost *cost.ClusterCost
 var nodePoolBackoff *nodepoolbackoff.State
@@ -85,6 +87,9 @@ var _ = BeforeSuite(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	cloudProvider = fake.NewCloudProvider()
 	cluster = state.NewCluster(env.Clock, env.Client, cloudProvider)
+	// NodePoolState reads NodeClaims from an informer cache, as in the operator, whose lag a test can hold open.
+	nodeClaimCache = test.NewNodeClaimCache(ctx, env)
+	cluster.NodePoolState = state.NewNodePoolState(nodeClaimCache, env.Clock)
 	clusterCost = cost.NewClusterCost(ctx, cloudProvider, env.Client)
 	nodePoolBackoff = nodepoolbackoff.NewState(env.Clock)
 	nodeClaimController = informer.NewNodeClaimController(env.Client, cloudProvider, cluster, clusterCost)
@@ -2478,6 +2483,14 @@ var _ = Describe("NodePool Resources", func() {
 	})
 })
 
+// nodePoolCount returns the NodePool's active and deleting NodeClaims, and its in-flight creates.
+func nodePoolCount(nodePoolName string) (active, deleting, inFlight int) {
+	GinkgoHelper()
+	active, deleting, inFlight, err := cluster.NodePoolState.GetNodeCount(ctx, nodePoolName)
+	Expect(err).ToNot(HaveOccurred())
+	return active, deleting, inFlight
+}
+
 var _ = Describe("NodePoolState Tracking", func() {
 	var nodeClaim *v1.NodeClaim
 	var nodeClaim2 *v1.NodeClaim
@@ -2518,7 +2531,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 				ExpectApplied(ctx, env.Client, nodeClaim)
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 
-				running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption := nodePoolCount(nodePool.Name)
 				Expect(running).To(Equal(1))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
@@ -2540,7 +2553,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 				ExpectApplied(ctx, env.Client, nodeClaimWithoutProvider)
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaimWithoutProvider))
 
-				running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption := nodePoolCount(nodePool.Name)
 				Expect(running).To(Equal(1))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
@@ -2560,7 +2573,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 				ExpectApplied(ctx, env.Client, nodeClaimWithoutNodePool)
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaimWithoutNodePool))
 
-				running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount("")
+				running, deleting, pendingdisruption := nodePoolCount("")
 				Expect(running).To(Equal(0))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
@@ -2585,7 +2598,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim3))
 
-				running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption := nodePoolCount(nodePool.Name)
 				Expect(running).To(Equal(2))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
@@ -2596,8 +2609,8 @@ var _ = Describe("NodePoolState Tracking", func() {
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim2))
 
-				running1, deleting1, pendingdisruption1 := cluster.NodePoolState.GetNodeCount(nodePool.Name)
-				running2, deleting2, pendingdisruption2 := cluster.NodePoolState.GetNodeCount(nodePool2.Name)
+				running1, deleting1, pendingdisruption1 := nodePoolCount(nodePool.Name)
+				running2, deleting2, pendingdisruption2 := nodePoolCount(nodePool2.Name)
 
 				Expect(running1).To(Equal(1))
 				Expect(deleting1).To(Equal(0))
@@ -2618,7 +2631,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 
 			It("should be a no-op when NodeClaim is already tracked and no state change", func() {
 				// Verify initial state
-				running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption := nodePoolCount(nodePool.Name)
 				Expect(running).To(Equal(1))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
@@ -2629,7 +2642,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 
 				// State should remain the same
-				running, deleting, pendingdisruption = cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption = nodePoolCount(nodePool.Name)
 				Expect(running).To(Equal(1))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
@@ -2637,7 +2650,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 
 			It("should handle NodeClaim ProviderID change", func() {
 				// Verify initial state
-				running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption := nodePoolCount(nodePool.Name)
 				Expect(running).To(Equal(1))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
@@ -2650,43 +2663,34 @@ var _ = Describe("NodePoolState Tracking", func() {
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 
 				// Should still track the NodeClaim correctly
-				running, deleting, pendingdisruption = cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption = nodePoolCount(nodePool.Name)
 				Expect(running).To(Equal(1))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
 
-				// Old ProviderID should not be tracked for deletion
-				cluster.MarkForDeletion(originalProviderID)
-				running, deleting, pendingdisruption = cluster.NodePoolState.GetNodeCount(nodePool.Name)
-				Expect(running).To(Equal(1)) // Should not change
+				// Marking either ProviderID for deletion marks only the StateNode; the NodePool counts follow the NodeClaim
+				cluster.MarkForDeletion(originalProviderID, newProviderID)
+				running, deleting, pendingdisruption = nodePoolCount(nodePool.Name)
+				Expect(running).To(Equal(1))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
-
-				// New ProviderID should work for deletion
-				cluster.MarkForDeletion(newProviderID)
-				running, deleting, pendingdisruption = cluster.NodePoolState.GetNodeCount(nodePool.Name)
-				Expect(running).To(Equal(0))
-				Expect(deleting).To(Equal(1))
-				Expect(pendingdisruption).To(Equal(0))
+				Expect(originalProviderID).ToNot(Equal(newProviderID))
 			})
 
-			It("should move NodeClaim to deleting state when Node is marked for deletion", func() {
+			It("should move NodeClaim to deleting state when its DisruptionReason condition is true", func() {
 				// Verify initial running state
-				running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption := nodePoolCount(nodePool.Name)
 				Expect(running).To(Equal(1))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
 
-				// Mark the node for deletion via cluster state
-				cluster.MarkForDeletion(nodeClaim.Status.ProviderID)
-
-				// Update NodeClaim - should detect it's marked for deletion
-				nodeClaim.Annotations = map[string]string{"updated": "true"}
+				// The disruption queue marks the NodeClaim disrupted
+				nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
 				ExpectApplied(ctx, env.Client, nodeClaim)
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 
 				// Should be in deleting state
-				running, deleting, pendingdisruption = cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption = nodePoolCount(nodePool.Name)
 				Expect(running).To(Equal(0))
 				Expect(deleting).To(Equal(1))
 				Expect(pendingdisruption).To(Equal(0))
@@ -2696,7 +2700,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 				ExpectApplied(ctx, env.Client, nodeClaim)
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 
-				running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption := nodePoolCount(nodePool.Name)
 				Expect(running).To(Equal(1))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
@@ -2705,14 +2709,14 @@ var _ = Describe("NodePoolState Tracking", func() {
 				ExpectDeleted(ctx, env.Client, nodeClaim)
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 
-				running, deleting, pendingdisruption = cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption = nodePoolCount(nodePool.Name)
 				Expect(running).To(Equal(0))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
 			})
 		})
 
-		Context("Mark NodeClaims pendingdisruption", func() {
+		Context("Mark NodeClaims disrupted", func() {
 			BeforeEach(func() {
 				ExpectApplied(ctx, env.Client, nodeClaim)
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
@@ -2734,25 +2738,29 @@ var _ = Describe("NodePoolState Tracking", func() {
 				ExpectApplied(ctx, env.Client, nodeClaim2)
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim2))
 
-				running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption := nodePoolCount(nodePool.Name)
 
 				Expect(running).To(Equal(2))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
 
-				cluster.NodePoolState.MarkNodeClaimPendingDisruption(nodePool.Name, nodeClaim.Name)
-				running, deleting, pendingdisruption = cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
+				ExpectApplied(ctx, env.Client, nodeClaim)
+				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
+				running, deleting, pendingdisruption = nodePoolCount(nodePool.Name)
 
 				Expect(running).To(Equal(1))
-				Expect(deleting).To(Equal(0))
-				Expect(pendingdisruption).To(Equal(1))
+				Expect(deleting).To(Equal(1))
+				Expect(pendingdisruption).To(Equal(0))
 
-				cluster.NodePoolState.MarkNodeClaimPendingDisruption(nodePool.Name, nodeClaim2.Name)
-				running, deleting, pendingdisruption = cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				nodeClaim2.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
+				ExpectApplied(ctx, env.Client, nodeClaim2)
+				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim2))
+				running, deleting, pendingdisruption = nodePoolCount(nodePool.Name)
 
 				Expect(running).To(Equal(0))
-				Expect(deleting).To(Equal(0))
-				Expect(pendingdisruption).To(Equal(2))
+				Expect(deleting).To(Equal(2))
+				Expect(pendingdisruption).To(Equal(0))
 			})
 		})
 
@@ -2763,7 +2771,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 			})
 
 			It("should remove NodeClaim from nodepool state", func() {
-				running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption := nodePoolCount(nodePool.Name)
 				Expect(running).To(Equal(1))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
@@ -2772,7 +2780,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 				ExpectDeleted(ctx, env.Client, nodeClaim)
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 
-				running, deleting, pendingdisruption = cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption = nodePoolCount(nodePool.Name)
 				Expect(running).To(Equal(0))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
@@ -2781,13 +2789,13 @@ var _ = Describe("NodePoolState Tracking", func() {
 
 		})
 
-		Context("MarkForDeletion", func() {
+		Context("Deleting", func() {
 			BeforeEach(func() {
 				ExpectApplied(ctx, env.Client, nodeClaim)
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 			})
 
-			It("should handle marking multiple NodeClaims for deletion", func() {
+			It("should count multiple NodeClaims with a deletionTimestamp as deleting", func() {
 				nodeClaim2 := test.NodeClaim(v1.NodeClaim{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "test-nodeclaim-2",
@@ -2803,14 +2811,17 @@ var _ = Describe("NodePoolState Tracking", func() {
 				ExpectApplied(ctx, env.Client, nodeClaim2)
 				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim2))
 
-				running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption := nodePoolCount(nodePool.Name)
 
 				Expect(running).To(Equal(2))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
 
-				cluster.MarkForDeletion(nodeClaim.Status.ProviderID, nodeClaim2.Status.ProviderID)
-				running, deleting, pendingdisruption = cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				ExpectDeletionTimestampSet(ctx, env.Client, nodeClaim)
+				ExpectDeletionTimestampSet(ctx, env.Client, nodeClaim2)
+				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
+				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim2))
+				running, deleting, pendingdisruption = nodePoolCount(nodePool.Name)
 
 				Expect(running).To(Equal(0))
 				Expect(deleting).To(Equal(2))
@@ -2819,13 +2830,14 @@ var _ = Describe("NodePoolState Tracking", func() {
 			})
 
 			It("should move NodeClaim from running to deleting state", func() {
-				running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				running, deleting, pendingdisruption := nodePoolCount(nodePool.Name)
 				Expect(running).To(Equal(1))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
 
-				cluster.MarkForDeletion(nodeClaim.Status.ProviderID)
-				running, deleting, pendingdisruption = cluster.NodePoolState.GetNodeCount(nodePool.Name)
+				ExpectDeletionTimestampSet(ctx, env.Client, nodeClaim)
+				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
+				running, deleting, pendingdisruption = nodePoolCount(nodePool.Name)
 
 				Expect(running).To(Equal(0))
 				Expect(deleting).To(Equal(1))
@@ -2834,21 +2846,23 @@ var _ = Describe("NodePoolState Tracking", func() {
 		})
 	})
 
-	Context("UnmarkForDeletion", func() {
+	Context("Clearing DisruptionReason", func() {
 		BeforeEach(func() {
+			nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
 			ExpectApplied(ctx, env.Client, nodeClaim)
 			ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
-			cluster.MarkForDeletion(nodeClaim.Status.ProviderID)
 		})
 
 		It("should move NodeClaim from deleting to running state", func() {
-			running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(nodePool.Name)
+			running, deleting, pendingdisruption := nodePoolCount(nodePool.Name)
 			Expect(running).To(Equal(0))
 			Expect(deleting).To(Equal(1))
 			Expect(pendingdisruption).To(Equal(0))
 
-			cluster.UnmarkForDeletion(nodeClaim.Status.ProviderID)
-			running, deleting, pendingdisruption = cluster.NodePoolState.GetNodeCount(nodePool.Name)
+			Expect(nodeClaim.StatusConditions().Clear(v1.ConditionTypeDisruptionReason)).To(Succeed())
+			ExpectApplied(ctx, env.Client, nodeClaim)
+			ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
+			running, deleting, pendingdisruption = nodePoolCount(nodePool.Name)
 
 			Expect(running).To(Equal(1))
 			Expect(deleting).To(Equal(0))
@@ -2869,18 +2883,21 @@ var _ = Describe("NodePoolState Tracking", func() {
 				},
 			})
 
+			nodeClaim2.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
 			ExpectApplied(ctx, env.Client, nodeClaim2)
 			ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim2))
-
-			cluster.MarkForDeletion(nodeClaim2.Status.ProviderID)
-			running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(nodePool.Name)
+			running, deleting, pendingdisruption := nodePoolCount(nodePool.Name)
 
 			Expect(running).To(Equal(0))
 			Expect(deleting).To(Equal(2))
 			Expect(pendingdisruption).To(Equal(0))
 
-			cluster.UnmarkForDeletion(nodeClaim.Status.ProviderID, nodeClaim2.Status.ProviderID)
-			running, deleting, pendingdisruption = cluster.NodePoolState.GetNodeCount(nodePool.Name)
+			for _, nc := range []*v1.NodeClaim{nodeClaim, nodeClaim2} {
+				Expect(nc.StatusConditions().Clear(v1.ConditionTypeDisruptionReason)).To(Succeed())
+				ExpectApplied(ctx, env.Client, nc)
+				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nc))
+			}
+			running, deleting, pendingdisruption = nodePoolCount(nodePool.Name)
 
 			Expect(running).To(Equal(2))
 			Expect(deleting).To(Equal(0))
@@ -2918,7 +2935,9 @@ var _ = Describe("NodePoolState Tracking", func() {
 					case 0:
 						cluster.MarkForDeletion(nodeClaim.Status.ProviderID)
 					case 1:
-						cluster.NodePoolState.MarkNodeClaimPendingDisruption(nodePool.Name, nodeClaim.Name)
+						disrupted := nodeClaim.DeepCopy()
+						disrupted.Status.Conditions = []status.Condition{{Type: v1.ConditionTypeDisruptionReason, Status: metav1.ConditionTrue}}
+						cluster.UpdateNodeClaim(disrupted)
 					case 2:
 						cluster.UnmarkForDeletion(nodeClaim.Status.ProviderID)
 					}
@@ -2928,7 +2947,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 			wg.Wait()
 
 			// Final state should be consistent
-			running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(nodePool.Name)
+			running, deleting, pendingdisruption := nodePoolCount(nodePool.Name)
 			Expect(running + deleting + pendingdisruption).To(Equal(1)) // Should have exactly one NodeClaim
 		})
 	})
