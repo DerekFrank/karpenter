@@ -503,8 +503,8 @@ controllerruntime.NewControllerManagedBy(m).
   timeout, marked `//storelint:deadline <reason>`. A controller reacting to
   state wakes through a source. A controller that must poll something no
   store holds marks it `//storelint:poll <what it polls>`.
-- **A subscriber is cheap and non-blocking.** It updates a counter, enqueues
-  or `Touch`es. Work a change triggers runs in a controller that watches a
+- **A subscriber is cheap and non-blocking.** It updates a counter or enqueues.
+  Work a change triggers runs in a controller that watches a
   source.
 - **A controller's local `Derive` narrows the derived store closest to what it
   needs**, such as node usage for pod counts per node, rather than re-folding
