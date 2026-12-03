@@ -18,7 +18,6 @@ package disruption_test
 
 import (
 	"context"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -94,25 +93,26 @@ var _ = Describe("Wakes", func() {
 
 		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 		Expect(env.Client.Status().Update(ctx, pod)).To(Succeed())
-		cs.Nomination.Nominate(ctx, nodeClaim.Name)
+		Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name)).To(Succeed())
 		Expect(drain()).To(BeFalse(), "want nothing for the pod's status or the node's nomination")
 
 		pod.Annotations = map[string]string{v1.DoNotDisruptAnnotationKey: "true"}
 		ExpectApplied(ctx, env.Client, pod)
 		Expect(drain()).To(BeTrue(), "want a wake for the pod's do-not-disrupt annotation")
 
-		cs.Deletion.Mark(nodeClaim.Name)
+		Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
 		Expect(drain()).To(BeTrue(), "want a wake for the node's deletion mark")
 	})
-	It("should wake when a NodePool's drift back-off window arms, and when it lapses", func() {
+	It("should wake when a NodePool's drift back-off window arms, read it as ended at its end, and wake when the store lapses it", func() {
 		Expect(driftBackoff.Fail(nodePool, env.Clock.Now())).To(BeTrue())
 		Expect(drain()).To(BeTrue(), "want a wake for the window arming")
 
 		_, until, _ := driftBackoff.Get(nodePool)
-		env.Clock.Step(until.Sub(env.Clock.Now()) + time.Second)
-		// The window lapses on the intent's timer, which fires on its own goroutine once the clock steps past it.
+		env.Clock.Step(until.Sub(env.Clock.Now()))
+		Expect(driftBackedOff(nodePool)).To(BeFalse(), "the window, read at its end")
+		// The store lapses the window on its timer, which fires on its own goroutine once the clock steps to it: the
+		// fake clock runs timers under its own lock, so a lapse can't take the store's lock on the stepping goroutine.
 		Eventually(func() bool { return wakes.Len() > 0 }).Should(BeTrue(), "want a wake for the window lapsing")
-		Expect(driftBackedOff(nodePool)).To(BeFalse())
 	})
 	It("should skip consolidation until a change, and revalidate once the revalidation period passes", func() {
 		nothingToDo()

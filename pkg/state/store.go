@@ -23,8 +23,11 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -37,6 +40,42 @@ type Entry[O, D, I any] struct {
 	Derived D
 	// Intent is what Karpenter decided about the object, written only through intent handles.
 	Intent I
+	// version is what an intent handle's Update is conditioned on, kept by every copy of the entry.
+	version version
+}
+
+// version is the version of an entry's underived data, which a conditional intent write is conditioned on: an
+// Intent's Update commits only if neither the entry's object nor the handle's own field changed since the entry was
+// read. Each is the store's write count when it last changed:
+//
+//   - object changes when the entry's object does: in an object store, a new UID or resourceVersion, and not the
+//     informer's own copy of a version the overlay held; in a fed store, a new object the feed reports; in a synthetic
+//     store, the object built when the entry appears; and in every store, the object arriving or going;
+//   - intents[i] changes when the field of the store's i-th intent handle does: an Update that changes it, or its
+//     value lapsing.
+//
+// Nothing else moves it: a Derived change, a touch, or a write to another intent field leaves both versions an Update
+// compares as they were. The write count only grows, so a version is never reused, even by a new object under the key.
+type version struct {
+	object  uint64
+	intents []uint64 // bounded: the store's intent handles; never modified once stored
+}
+
+// intent returns the version of the field of the store's id-th intent handle.
+func (v version) intent(id int) uint64 {
+	if id < len(v.intents) {
+		return v.intents[id]
+	}
+	return 0
+}
+
+// withIntent returns v with the id-th intent field at n, in a new slice, since a stored version is never modified.
+func (v version) withIntent(id int, n uint64) version {
+	intents := make([]uint64, max(len(v.intents), id+1))
+	copy(intents, v.intents)
+	intents[id] = n
+	v.intents = intents
+	return v
 }
 
 // Change is a change of one key's entry. Existed and Exists say whether the entry existed before and after.
@@ -85,13 +124,30 @@ type core[K comparable, O, D, I any] struct {
 	feed feeder
 	// sources are the Derives into the store, by Derivation; it's synced once they are.
 	sources map[any]func() bool
-	// stops are what Close stops, by owner: each Derive into the store, each expiring Intent's timer and each DependsOn
-	// that touches the store.
+	// stops are what Close stops, by owner: each Derive into the store, the intent lapse timer and each DependsOn that
+	// touches the store.
 	stops map[any]func()
 	// closed is whether Close ran.
 	closed bool
 	// indexes are the store's Indexes, kept under mu.
 	indexes []indexer[K, O, D, I]
+	// writes counts the changes of the store's underived data, under mu: each object or intent field change takes the
+	// next count as its version.
+	writes uint64
+	// copyIntent deep-copies an entry's Intent for a read that copies, or is nil for an Intent assignment copies.
+	copyIntent func(I) I
+	// intentFields are the fields of the store's intent handles, by index: a version's intents and expiry's deadlines
+	// name a field by it.
+	intentFields []intentField[I] // bounded: the store's intent handles
+	// clock is what intent values lapse on, and expiry lapses them, under mu.
+	clock  clock.Clock
+	expiry expiry[K]
+}
+
+// intentField reads the Until of one intent handle's field of an Intent, and clears it.
+type intentField[I any] struct {
+	until func(*I) time.Time
+	clear func(*I)
 }
 
 // Reader reads a store: Get, List, Subscribe, Synced, Source and SourceOn. pkg/cluster exports Readers, so that a
@@ -103,11 +159,15 @@ type Reader[K comparable, O, D, I any] struct{ s *core[K, O, D, I] }
 type Store[K comparable, O, D, I any] struct{ Reader[K, O, D, I] }
 
 func newCore[K comparable, O, D, I any](k kind, build func(K) O) *core[K, O, D, I] {
-	return &core[K, O, D, I]{kind: k, build: build, refs: map[K]int{}, sources: map[any]func() bool{}, stops: map[any]func(){}}
+	c := &core[K, O, D, I]{kind: k, build: build, refs: map[K]int{}, sources: map[any]func() bool{}, stops: map[any]func(){},
+		copyIntent: copierOf[I](), clock: clock.RealClock{}}
+	c.stops[&c.expiry] = c.stopExpiry
+	return c
 }
 
 // NewSyntheticStore returns a store of objects built from their keys, such as the singleton Cluster{}: an entry exists
-// while it has a contribution, from a Derive or a claim, and holds build(key) as its object.
+// while it has a contribution, from a Derive or a claim, and holds build(key) as its object. Its intent lapses on the
+// real clock; an object store's lapses on the clock WithClock gives.
 func NewSyntheticStore[K comparable, O, D, I any](build func(K) O) *Store[K, O, D, I] {
 	return &Store[K, O, D, I]{Reader[K, O, D, I]{newCore[K, O, D, I](built, build)}}
 }
@@ -119,18 +179,28 @@ func NewFedStore[K comparable, O, D, I any]() *Store[K, O, D, I] {
 }
 
 // Get returns key's entry, and whether it exists. An entry that doesn't exist can hold Derived contributions waiting
-// for its object, which Get returns. The object is a deep copy, which the caller may change and write, unless opts has
-// client.UnsafeDisableDeepCopy, which returns the store's own object, for a read that only reads. Derived and Intent are
-// never copied: they're shared and never change. Get takes no other option, and panics naming one.
+// for its object, which Get returns. The object and the Intent are deep copies, which the caller may change: it writes
+// the object through the client, and an intent field through its handle's Update. With client.UnsafeDisableDeepCopy
+// in opts, Get returns the store's own object and Intent instead, for a read that only reads. Derived is never copied:
+// it's shared and never changes. Get takes no other option, and panics naming one.
 func (r Reader[K, O, D, I]) Get(key K, opts ...client.GetOption) (Entry[O, D, I], bool) {
 	e, ok := r.get(key)
 	if !getOptionsOf(opts) {
-		e.Object = deepCopy(e.Object)
+		e = r.s.copied(e)
 	}
 	return e, ok
 }
 
-// get returns key's entry as Get does, without copying its object.
+// copied returns e with deep copies of its object and its Intent, as a read that copies returns it.
+func (c *core[K, O, D, I]) copied(e Entry[O, D, I]) Entry[O, D, I] {
+	e.Object = deepCopy(e.Object)
+	if c.copyIntent != nil {
+		e.Intent = c.copyIntent(e.Intent)
+	}
+	return e
+}
+
+// get returns key's entry as Get does, without copying it.
 func (r Reader[K, O, D, I]) get(key K) (Entry[O, D, I], bool) {
 	v, ok := r.s.slots.Load(key)
 	if !ok {
@@ -141,7 +211,8 @@ func (r Reader[K, O, D, I]) get(key K) (Entry[O, D, I], bool) {
 }
 
 // List returns every entry that exists and that opts select. Each entry is from one moment, but different entries may
-// be from different moments. Each object is a deep copy unless opts has client.UnsafeDisableDeepCopy, as Get's is. It
+// be from different moments. Each object and Intent is a deep copy unless opts has client.UnsafeDisableDeepCopy, as
+// Get's are. It
 // takes the options listOptionsOf parses: a label selector, a scan, and client.UnsafeDisableDeepCopy. Matching a field
 // is an Index's List.
 func (r Reader[K, O, D, I]) List(opts ...client.ListOption) iter.Seq2[K, Entry[O, D, I]] {
@@ -152,7 +223,7 @@ func (r Reader[K, O, D, I]) List(opts ...client.ListOption) iter.Seq2[K, Entry[O
 				continue
 			}
 			if !o.unsafeDisableDeepCopy {
-				e.Object = deepCopy(e.Object)
+				e = r.s.copied(e)
 			}
 			if !yield(k, e) {
 				return
@@ -161,7 +232,7 @@ func (r Reader[K, O, D, I]) List(opts ...client.ListOption) iter.Seq2[K, Entry[O
 	}
 }
 
-// list returns every entry that exists, as List does, without copying its object.
+// list returns every entry that exists, as List does, without copying it.
 func (r Reader[K, O, D, I]) list() iter.Seq2[K, Entry[O, D, I]] {
 	return func(yield func(K, Entry[O, D, I]) bool) {
 		r.s.slots.Range(func(k, v any) bool {
@@ -240,9 +311,9 @@ func (s *Store[K, O, D, I]) touch(key K) {
 }
 
 // Close stops everything that keeps the store current or holds a timer on it: an object store stops following its
-// source, each Derive into it stops following its own, which stops the expiry timers of the Claims against it, each
-// expiring Intent's timer stops, and each DependsOn that touches it stops. The entries stay as they were. It's
-// idempotent.
+// source, each Derive into it stops following its own, which stops the expiry timers of the Claims against it, its
+// intent lapse timer stops, after which no value lapses, and each DependsOn that touches it stops. The entries stay as
+// they were. It's idempotent.
 func (s *Store[K, O, D, I]) Close() {
 	c := s.s
 	c.mu.Lock()
@@ -324,6 +395,8 @@ func (c *core[K, O, D, I]) derivedLocked(key K, update func(D) D, refs int, comp
 			next.exists = exists
 			var zero I
 			next.entry.Intent = zero
+			next.entry.version = c.objectVersionLocked()
+			c.dropDeadlinesLocked(key)
 			if exists {
 				next.entry.Object = c.build(key)
 			} else {
@@ -347,22 +420,48 @@ func (c *core[K, O, D, I]) feedLocked(key K, obj O, ok bool) {
 }
 
 // objectLocked sets key's object, or removes it with ok false, which drops the entry and its intent; Derived waits for
-// the next object.
+// the next object. A new object takes a new object version, as does one that arrives or goes; the informer's own copy
+// of the version the store holds, with its UID and resourceVersion, keeps it.
 func (c *core[K, O, D, I]) objectLocked(key K, obj O, ok bool) {
 	cur, _ := c.load(key)
 	next := *cur
 	next.exists = ok
 	next.entry.Object = obj
-	if !ok {
+	switch {
+	case !ok:
 		var zero I
 		next.entry.Intent = zero
+		next.entry.version = c.objectVersionLocked()
+		c.dropDeadlinesLocked(key)
+	case !cur.exists || !sameVersion(cur.entry.Object, obj):
+		v := c.objectVersionLocked()
+		v.intents = cur.entry.version.intents
+		next.entry.version = v
 	}
 	c.storeLocked(key, cur, &next)
 }
 
-// intentLocked replaces the Intent of key's entry with what update returns, if the entry exists. Intent about an
-// object the store doesn't hold would outlive it, so it's dropped.
-func (c *core[K, O, D, I]) intentLocked(key K, update func(I) I) bool {
+// objectVersionLocked returns the version of an entry whose object just changed, with no intent field written.
+func (c *core[K, O, D, I]) objectVersionLocked() version {
+	c.writes++
+	return version{object: c.writes}
+}
+
+// sameVersion returns whether a and b are one version of one API object, by UID and resourceVersion. Objects that
+// aren't API objects, such as a fed store's, and an object without a resourceVersion, are never the same version.
+func sameVersion[O any](a, b O) bool {
+	x, ok := any(a).(metav1.Object)
+	if !ok {
+		return false
+	}
+	y := any(b).(metav1.Object)
+	return x.GetUID() == y.GetUID() && x.GetResourceVersion() != "" && x.GetResourceVersion() == y.GetResourceVersion()
+}
+
+// intentLocked replaces the Intent of key's entry with what update returns, if the entry exists, which writes the field
+// of the store's id-th intent handle: a write that changes the Intent takes a new version of that field, and makes the
+// field lapse at its new Until. Intent about an object the store doesn't hold would outlive it, so it's dropped.
+func (c *core[K, O, D, I]) intentLocked(key K, id int, update func(I) I) bool {
 	cur, _ := c.load(key)
 	if !cur.exists {
 		return false
@@ -372,7 +471,10 @@ func (c *core[K, O, D, I]) intentLocked(key K, update func(I) I) bool {
 	if reflect.DeepEqual(cur.entry.Intent, next.entry.Intent) {
 		return true
 	}
+	c.writes++
+	next.entry.version = cur.entry.version.withIntent(id, c.writes)
 	c.storeLocked(key, cur, &next)
+	c.lapseLocked(key, id, c.intentFields[id].until(&next.entry.Intent))
 	return true
 }
 

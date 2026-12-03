@@ -27,6 +27,7 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -242,10 +243,11 @@ type CapacityQuotaState struct {
 // Its CapacityQuota store follows from, the newest version of each CapacityQuota, and the controller State.Register
 // adds enforces each quota it holds, which it does only with the CapacityQuota feature gate.
 func NewCapacityQuotaState(ctx context.Context, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes) *CapacityQuotaState {
-	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent](from, state.WithKey(state.ByName))
+	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent](from, state.WithKey(state.ByName), state.WithClock(clk))
 	s := &CapacityQuotaState{
-		quotas:     quotas,
-		enforced:   state.NewIntent(quotas, func(i *CapacityQuotaIntent) *state.Intended[enforcement] { return &i.Enforced }),
+		quotas: quotas,
+		enforced: newIntent(quotas, capacityQuotaResource, metrics.CapacityQuotaIntentStore, metrics.EnforcedIntentField,
+			func(i *CapacityQuotaIntent) *state.Intended[enforcement] { return &i.Enforced }),
 		ctx:        ctx,
 		pending:    state.NewSyntheticStore[bool, bool, pendingQuotas, struct{}](func(k bool) bool { return k }),
 		nodeClaims: nodeClaims,
@@ -268,9 +270,15 @@ type QuotaController struct{ s *CapacityQuotaState }
 
 func (c *QuotaController) Name() string { return "cluster.capacityquota" }
 
-// Reconcile rebuilds the quota the request names, from the CapacityQuota store.
+// Reconcile rebuilds the quota the request names, from the CapacityQuota store. A rebuild that conflicts, as the
+// CapacityQuota changed while it built the quota, runs again.
 func (c *QuotaController) Reconcile(_ context.Context, req reconcile.Request) (reconcile.Result, error) {
-	c.s.rebuild(req.Name)
+	if err := c.s.rebuild(req.Name); err != nil {
+		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+			return reconcile.Result{Requeue: true}, nil
+		}
+		return reconcile.Result{}, err
+	}
 	return reconcile.Result{}, nil
 }
 
@@ -289,17 +297,19 @@ func (s *CapacityQuotaState) register(m manager.Manager) error {
 // rebuild makes the enforced quota named name match the CapacityQuota the store holds, rebuilding it from the store as
 // it is now, rather than from a change, so that changes applied out of order still converge. A quota whose spec
 // changed gets new Derives and claims, built before the old ones are removed, so that it never counts less than it
-// should; the claims held against the old ones are released.
-func (s *CapacityQuotaState) rebuild(name string) {
+// should; the claims held against the old ones are released. It records the quota it enforces with an Update of the
+// CapacityQuota's entry, which conflicts if the CapacityQuota changed since the read it was built from: it removes the
+// quota it built, keeps the one it enforced, and returns the Conflict, or the NotFound of a CapacityQuota that went.
+func (s *CapacityQuotaState) rebuild(name string) error {
 	s.rebuilding.Lock()
 	defer s.rebuilding.Unlock()
 	e, exists := s.quotas.Get(name)
 	old := s.built[name]
 	if exists && e.Intent.Enforced.Value.applied.Equal(specOf(e.Object)) {
-		return
+		return nil
 	}
 	if !exists && old == nil {
-		return
+		return nil
 	}
 	var q *Quota
 	if exists {
@@ -316,7 +326,14 @@ func (s *CapacityQuotaState) rebuild(name string) {
 				func(c quotaUsage) bool { return c.capacityCounted }, ReservationTTL, s.clock).
 				OnExpire(countExpiry[string, quotaHeld](metrics.CapacityQuotaClaimStore))
 		}
-		s.enforced.Set(name, enforcement{applied: specOf(e.Object), quota: q})
+		e.Intent.Enforced.Value = enforcement{applied: specOf(e.Object), quota: q}
+		if err := s.enforced.Update(name, &e); err != nil {
+			if q != nil {
+				q.nodeClaims.Remove()
+				q.nodes.Remove()
+			}
+			return err
+		}
 	}
 	if q != nil {
 		s.built[name] = q
@@ -327,6 +344,7 @@ func (s *CapacityQuotaState) rebuild(name string) {
 		old.nodeClaims.Remove()
 		old.nodes.Remove()
 	}
+	return nil
 }
 
 // follows returns whether State.Register starts the CapacityQuota store, which it does with the CapacityQuota feature

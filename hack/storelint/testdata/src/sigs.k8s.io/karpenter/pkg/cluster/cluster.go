@@ -116,6 +116,17 @@ func ViewOfNodeClaim(e NodeClaimEntry) NodeView { return NodeView{nodeClaim: e.O
 
 func (v NodeView) NodeClaim() *NodeClaim { return v.nodeClaim }
 
+// Deletion is an intent handle pkg/cluster wraps, whose Update takes an entry as a state.Intent's does.
+type Deletion struct {
+	intent *state.Intent[string, *NodeClaim, NodeClaimDerived, struct{}, bool]
+}
+
+func (d *Deletion) Update(name string, e *NodeClaimEntry) error { return d.intent.Update(name, e) }
+
+func (d *Deletion) UpdateWindow(name string, e *NodeClaimEntry) error {
+	return d.intent.Update(name, e)
+}
+
 // LaunchedNodes returns entries a store holds, uncopied.
 func LaunchedNodes() []NodeClaimEntry { return nil }
 

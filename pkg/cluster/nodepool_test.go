@@ -130,9 +130,9 @@ func changeAtRandom(r *rand.Rand, s State, rv string) {
 	case 1:
 		s.Nodes.Remove("node-" + name)
 	case 2:
-		s.Deletion.Mark(name)
+		Expect(s.Deletion.Mark(name)).To(Succeed())
 	case 3:
-		s.Deletion.Unmark(name)
+		Expect(s.Deletion.Unmark(name)).To(Succeed())
 	case 4, 5, 6:
 		nc := &v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), ResourceVersion: rv, Labels: map[string]string{v1.NodePoolLabelKey: pool}},

@@ -167,8 +167,8 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 	ginkgo.It("should drop the old object's intent and contributions when a new UID replaces it", func() {
 		key := types.NamespacedName{Name: "a"}
 		objects.Put(nodeClaim("a", "x", 1, "2"))
-		deletion := NewIntent(nodeClaims, func(i *nodeClaimIntent) *Intended[bool] { return &i.Deletion })
-		deletion.Set(key, true)
+		deletion := NewIntent(nodeClaims, deletionOf)
+		Expect(write(nodeClaims, deletion, deletionOf, key, Intended[bool]{Value: true})).To(Succeed())
 		replacement := nodeClaim("a", "y", 5, "4")
 		replacement.UID = "a-2"
 		objects.Put(replacement)

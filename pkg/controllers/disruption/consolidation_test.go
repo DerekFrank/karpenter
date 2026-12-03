@@ -4889,7 +4889,7 @@ var _ = Describe("Consolidation", func() {
 
 			// Mark the node for deletion and re-trigger reconciliation
 			oldNodeName := nodes[0].Name
-			cs.Deletion.Mark(nodeClaims[0].Name)
+			Expect(cs.Deletion.Mark(nodeClaims[0].Name)).To(Succeed())
 			ExpectProvisionedNoBinding(ctx, env.Client, cloudProvider, prov, lo.Map(pods, func(p *corev1.Pod, _ int) *corev1.Pod { return p.DeepCopy() })...)
 
 			// Make sure that the cluster state is aware of the current node state
@@ -5290,9 +5290,9 @@ var _ = Describe("Consolidation", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-			cs.BufferPods.Replace(map[string]int{
+			Expect(cs.BufferPods.Replace(map[string]int{
 				nodeClaim.Name: 5,
-			})
+			})).To(Succeed())
 
 			ExpectSingletonReconciled(ctx, disruptionController)
 
@@ -5316,9 +5316,9 @@ var _ = Describe("Consolidation", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 			// Node hosts buffer pods (but also has a real pod making it a consolidation candidate)
-			cs.BufferPods.Replace(map[string]int{
+			Expect(cs.BufferPods.Replace(map[string]int{
 				nodeClaim.Name: 2,
-			})
+			})).To(Succeed())
 
 			ExpectSingletonReconciled(ctx, disruptionController)
 
@@ -5363,10 +5363,10 @@ var _ = Describe("Consolidation", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
 			// node1 has only buffer pods, node2 has real pod + buffer pods
-			cs.BufferPods.Replace(map[string]int{
+			Expect(cs.BufferPods.Replace(map[string]int{
 				nodeClaims[0].Name: 4,
 				nodeClaims[1].Name: 2,
-			})
+			})).To(Succeed())
 
 			ExpectSingletonReconciled(ctx, disruptionController)
 
@@ -5389,14 +5389,14 @@ var _ = Describe("Consolidation", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 			// First pass: buffer pods present → protected
-			cs.BufferPods.Replace(map[string]int{
+			Expect(cs.BufferPods.Replace(map[string]int{
 				nodeClaim.Name: 3,
-			})
+			})).To(Succeed())
 			ExpectSingletonReconciled(ctx, disruptionController)
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
 
 			// Second pass: buffer deleted → counts cleared
-			cs.BufferPods.Replace(map[string]int{})
+			Expect(cs.BufferPods.Replace(map[string]int{})).To(Succeed())
 			ExpectSingletonReconciled(ctx, disruptionController)
 			ExpectObjectReconciled(ctx, env.Client, queue, nodeClaim)
 			ExpectNodeClaimsCascadeDeletion(ctx, env.Client, nodeClaim)

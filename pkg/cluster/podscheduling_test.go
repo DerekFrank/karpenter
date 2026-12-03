@@ -214,11 +214,11 @@ var _ = Describe("Buffer Pod Counts", func() {
 		Expect(bufferPodCount("unknown-nodeclaim")).To(Equal(0))
 	})
 	It("should not keep counts for a NodeClaim cluster state doesn't hold", func() {
-		cs.BufferPods.Replace(map[string]int{"unknown-nodeclaim": 2})
+		Expect(cs.BufferPods.Replace(map[string]int{"unknown-nodeclaim": 2})).To(Succeed())
 		Expect(bufferPodCount("unknown-nodeclaim")).To(Equal(0))
 	})
 	It("should drop a NodeClaim's counts once the NodeClaim is gone", func() {
-		cs.BufferPods.Replace(map[string]int{"provider-a": 2})
+		Expect(cs.BufferPods.Replace(map[string]int{"provider-a": 2})).To(Succeed())
 		nodeClaim := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "provider-a"}}
 		ExpectFinalizersRemoved(ctx, env.Client, nodeClaim)
 		ExpectDeleted(ctx, env.Client, nodeClaim)
@@ -226,10 +226,10 @@ var _ = Describe("Buffer Pod Counts", func() {
 	})
 
 	It("should track buffer pods after UpdateBufferPodCounts", func() {
-		cs.BufferPods.Replace(map[string]int{
+		Expect(cs.BufferPods.Replace(map[string]int{
 			"provider-a": 3,
 			"provider-b": 1,
-		})
+		})).To(Succeed())
 		Expect(hasBufferPods("provider-a")).To(BeTrue())
 		Expect(bufferPodCount("provider-a")).To(Equal(3))
 		Expect(hasBufferPods("provider-b")).To(BeTrue())
@@ -238,15 +238,15 @@ var _ = Describe("Buffer Pod Counts", func() {
 	})
 
 	It("should clear old entries when UpdateBufferPodCounts is called with new map", func() {
-		cs.BufferPods.Replace(map[string]int{
+		Expect(cs.BufferPods.Replace(map[string]int{
 			"provider-a": 5,
-		})
+		})).To(Succeed())
 		Expect(hasBufferPods("provider-a")).To(BeTrue())
 
 		// Update with a map that doesn't contain provider-a
-		cs.BufferPods.Replace(map[string]int{
+		Expect(cs.BufferPods.Replace(map[string]int{
 			"provider-b": 2,
-		})
+		})).To(Succeed())
 		Expect(hasBufferPods("provider-a")).To(BeFalse())
 		Expect(bufferPodCount("provider-a")).To(Equal(0))
 		Expect(hasBufferPods("provider-b")).To(BeTrue())
@@ -254,20 +254,20 @@ var _ = Describe("Buffer Pod Counts", func() {
 	})
 
 	It("should clear all entries when called with empty map", func() {
-		cs.BufferPods.Replace(map[string]int{
+		Expect(cs.BufferPods.Replace(map[string]int{
 			"provider-a": 3,
 			"provider-b": 1,
-		})
-		cs.BufferPods.Replace(map[string]int{})
+		})).To(Succeed())
+		Expect(cs.BufferPods.Replace(map[string]int{})).To(Succeed())
 		Expect(hasBufferPods("provider-a")).To(BeFalse())
 		Expect(hasBufferPods("provider-b")).To(BeFalse())
 	})
 
 	It("should not store entries with count zero", func() {
-		cs.BufferPods.Replace(map[string]int{
+		Expect(cs.BufferPods.Replace(map[string]int{
 			"provider-a": 0,
 			"provider-b": 3,
-		})
+		})).To(Succeed())
 		Expect(hasBufferPods("provider-a")).To(BeFalse())
 		Expect(hasBufferPods("provider-b")).To(BeTrue())
 	})

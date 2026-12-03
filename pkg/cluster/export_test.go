@@ -19,6 +19,7 @@ package cluster
 import (
 	"context"
 
+	opmetrics "github.com/awslabs/operatorpkg/metrics"
 	"github.com/awslabs/operatorpkg/option"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -166,4 +167,12 @@ func markDeletingNow(obj client.Object) error {
 		return err
 	}
 	return env.Client.Get(ctx, client.ObjectKeyFromObject(obj), obj)
+}
+
+// ObserveIntentAttempts calls observe with the attempts each RetryOnConflict takes, and what it returns, until the
+// returned func restores the hook. It is not safe to call while writers run.
+func ObserveIntentAttempts(observe func(store, field opmetrics.Value, attempts int, err error)) func() {
+	prev := observeIntentAttempts
+	observeIntentAttempts = observe
+	return func() { observeIntentAttempts = prev }
 }

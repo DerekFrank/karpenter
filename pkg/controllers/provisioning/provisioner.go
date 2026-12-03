@@ -211,7 +211,9 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 		if err := p.updateBufferProvisioningStatus(ctx, results); err != nil {
 			log.FromContext(ctx).Error(err, "updating CapacityBuffer provisioning status")
 		}
-		p.bufferPods.Replace(bufferPodCountsFromResults(results))
+		if err := p.bufferPods.Replace(bufferPodCountsFromResults(results)); err != nil {
+			log.FromContext(ctx).Error(err, "recording CapacityBuffer pod counts")
+		}
 	}
 	if len(results.NewNodeClaims) == 0 {
 		return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil //storelint:deadline the batcher's loop runs again at once

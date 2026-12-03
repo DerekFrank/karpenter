@@ -21,11 +21,20 @@ import (
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// ObjectOption configures an object store: WithKey and WithFilter.
+// ObjectOption configures an object store: WithKey, WithFilter and WithClock.
 type ObjectOption interface{ objectOption() }
+
+type clockOption struct{ clock clock.Clock }
+
+func (clockOption) objectOption() {}
+
+// WithClock makes the store's intent values lapse at their Until on clk, rather than on the real clock, such as the
+// operator's clock, which a suite steps.
+func WithClock(clk clock.Clock) ObjectOption { return clockOption{clock: clk} }
 
 type keyOption[K comparable] struct{ key func(types.NamespacedName) K }
 
@@ -61,12 +70,15 @@ func NewObjectStore[K comparable, S client.Object, D, I any](from Newest, opts .
 		key = k
 	}
 	in := func(S) bool { return true }
+	var clk clock.Clock = clock.RealClock{}
 	for _, opt := range opts {
 		switch o := opt.(type) {
 		case keyOption[K]:
 			key = o.key
 		case filterOption[S]:
 			in = o.in
+		case clockOption:
+			clk = o.clock
 		default:
 			panic(fmt.Sprintf("%T doesn't configure a store of %T keyed by %T", opt, *new(S), *new(K)))
 		}
@@ -75,6 +87,7 @@ func NewObjectStore[K comparable, S client.Object, D, I any](from Newest, opts .
 		panic(fmt.Sprintf("a store keyed by %T needs WithKey", *new(K)))
 	}
 	c := newCore[K, S, D, I](objects, nil)
+	c.clock = clk
 	n := &newestOf[K, S, D, I]{core: c, from: from, key: key, in: in}
 	c.feed = n
 	n.unsubscribe = from.Subscribe(n.apply)

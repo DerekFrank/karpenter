@@ -757,7 +757,7 @@ var _ = Describe("Node Resource Level", func() {
 		})
 		node = ExpectRegistered(ctx, env.Client, nodeClaim, node)
 
-		cs.Nomination.Nominate(ctx, nodeClaim.Name)
+		Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name)).To(Succeed())
 
 		// Expect that the node is now nominated
 		Expect(karpentercluster.Nominated(nodeClaimEntryOf(node), env.Clock.Now())).To(BeTrue())

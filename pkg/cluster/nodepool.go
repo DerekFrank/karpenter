@@ -43,9 +43,9 @@ type NodePoolIntent struct {
 	// DriftBackoff is the NodePool's drift replacement back-off level and its last failure, which hold until they're
 	// reset, written by disruption through the DriftBackoffs handle.
 	DriftBackoff state.Intended[DriftBackoff]
-	// DriftBackoffWindow is the level of the NodePool's drift back-off window while it holds, which lapses at the
-	// window's end, written with DriftBackoff.
-	DriftBackoffWindow state.Intended[int]
+	// DriftWindow is the level of the NodePool's drift back-off window while it holds, which lapses at the window's
+	// end, its Until, written after DriftBackoff.
+	DriftWindow state.Intended[int]
 }
 
 type nodePoolStore = state.Store[string, *v1.NodePool, NodePoolFields, NodePoolIntent]
@@ -112,7 +112,7 @@ type NodePoolState struct {
 // NewNodePoolState returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store
 // follows from, the newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy.
 func NewNodePoolState(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes, matcher *repair.PolicyMatcher) *NodePoolState {
-	store := state.NewObjectStore[string, *v1.NodePool, NodePoolFields, NodePoolIntent](from, state.WithKey(state.ByName))
+	store := state.NewObjectStore[string, *v1.NodePool, NodePoolFields, NodePoolIntent](from, state.WithKey(state.ByName), state.WithClock(clk))
 	members := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimContributionOf)
 	state.DeriveObject(nodes.Reader, store, nodePoolOfNode, func(_ string, node *corev1.Node) nodePoolNode {
 		return nodePoolNode(newNodeCount(matcher != nil && matcher.MatchesAny(node)))

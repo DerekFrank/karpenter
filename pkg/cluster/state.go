@@ -172,8 +172,8 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	managed := lo.Map(cloudProvider.GetSupportedNodeClasses(), func(nodeClass status.Object, _ int) schema.GroupKind {
 		return object.GVK(nodeClass).GroupKind()
 	})
-	pods := newPods(sources(&corev1.Pod{}))
-	nodeClaims := newNodeClaims(sources(&v1.NodeClaim{}), managed)
+	pods := newPods(clk, sources(&corev1.Pod{}))
+	nodeClaims := newNodeClaims(clk, sources(&v1.NodeClaim{}), managed)
 	nodes := newNodes(sources(&corev1.Node{}))
 	csiNodes := newCSINodes(sources(&storagev1.CSINode{}))
 	pvcs := newPVCs()
@@ -211,7 +211,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		BufferPods:               newBufferPods(nodeClaims),
 		PodScheduling:            newPodScheduling(clk, pods),
 		Registrations:            newRegistrations(nodePools),
-		DriftBackoffs:            newDriftBackoffs(clk, nodePools),
+		DriftBackoffs:            newDriftBackoffs(nodePools),
 		stores: []interface{ Close() }{nodeClaims.store, nodes.store, pods.store, csiNodes.store, pvcs.store, clusters.store,
 			nodePools.store, quotaState.quotas, quotaState.pending, cost.offerings, cost.prices},
 	}

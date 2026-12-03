@@ -198,8 +198,7 @@ func recordLaunchOutcome(ctx context.Context, kubeClient client.Client, cloudPro
 	if nodeClass == nil {
 		return nil
 	}
-	registrations.Record(nodePool, nodeClass.GetGeneration(), outcome)
-	return nil
+	return registrations.Record(nodePool, nodeClass.GetGeneration(), outcome)
 }
 
 // syncNode mutates the node in memory to sync labels, annotations, taints, finalizer, and owner references

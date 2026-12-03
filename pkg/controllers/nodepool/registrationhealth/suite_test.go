@@ -85,7 +85,7 @@ func record(registered bool) {
 	if !registered {
 		outcome.Reason, outcome.Message = "InsufficientCapacity", "no capacity"
 	}
-	registrations.Record(nodePool, nodeClass.GetGeneration(), outcome)
+	Expect(registrations.Record(nodePool, nodeClass.GetGeneration(), outcome)).To(Succeed())
 }
 
 // expectRecordUntouched expects nothing recorded for the NodePool, so the controller wrote no outcome.
@@ -158,7 +158,7 @@ var _ = Describe("RegistrationHealth", func() {
 		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
 		expectCondition(metav1.ConditionTrue)
 
-		registrations.Record(nodePool, nodeClass.GetGeneration(), cluster.RegistrationOutcome{Reason: "RegistrationFailed", Message: "Failed to register node"})
+		Expect(registrations.Record(nodePool, nodeClass.GetGeneration(), cluster.RegistrationOutcome{Reason: "RegistrationFailed", Message: "Failed to register node"})).To(Succeed())
 		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
 		expectCondition(metav1.ConditionFalse)
 		cond := nodePool.StatusConditions().Get(v1.ConditionTypeNodeRegistrationHealthy)
@@ -284,14 +284,14 @@ var _ = Describe("RegistrationHealth Wakes", func() {
 		ExpectApplied(ctx, env.Client, np)
 		Expect(drain()).To(Equal([]string{np.Name}), "want the NodePool once it's seen")
 
-		registrations.Record(np, 1, cluster.RegistrationOutcome{Registered: true})
+		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Registered: true})).To(Succeed())
 		Expect(drain()).To(Equal([]string{np.Name}), "want the NodePool once an outcome makes it healthy")
-		registrations.Record(np, 1, cluster.RegistrationOutcome{Registered: true})
-		registrations.Record(np, 1, cluster.RegistrationOutcome{Reason: "Failed"})
+		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Registered: true})).To(Succeed())
+		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
 		Expect(drain()).To(BeEmpty(), "want nothing for outcomes that leave its health")
-		registrations.Record(np, 1, cluster.RegistrationOutcome{Reason: "Failed"})
+		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
 		Expect(drain()).To(Equal([]string{np.Name}), "want the NodePool once an outcome makes it unhealthy")
-		registrations.Record(np, 2, cluster.RegistrationOutcome{Reason: "Failed"})
+		Expect(registrations.Record(np, 2, cluster.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
 		Expect(drain()).To(Equal([]string{np.Name}), "want the NodePool once outcomes are recorded for a new spec")
 
 		np.StatusConditions().SetTrue(v1.ConditionTypeNodeRegistrationHealthy)

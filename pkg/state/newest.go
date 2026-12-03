@@ -153,7 +153,8 @@ func (n *newestOf[K, S, D, I]) buryLocked(name types.NamespacedName, k K, cur *s
 	next.exists = false
 	var none S
 	var zero I
-	next.entry.Object, next.entry.Intent = none, zero
+	next.entry.Object, next.entry.Intent, next.entry.version = none, zero, n.core.objectVersionLocked()
+	n.core.dropDeadlinesLocked(k)
 	if uid := identity(cur.entry.Object); n.from.Holds(name, uid) {
 		next.gone = append(slices.Clip(cur.gone), uid)
 	}

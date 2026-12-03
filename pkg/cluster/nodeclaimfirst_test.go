@@ -103,9 +103,9 @@ var _ = Describe("NodeClaim-first Nodes", func() {
 		apply(nodeClaim)
 		ExpectNodeViewCount("==", 0)
 
-		cs.Deletion.Mark(nodeClaim.Name)
-		cs.Nomination.Nominate(ctx, nodeClaim.Name)
-		cs.BufferPods.Replace(map[string]int{nodeClaim.Name: 2})
+		Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
+		Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name)).To(Succeed())
+		Expect(cs.BufferPods.Replace(map[string]int{nodeClaim.Name: 2})).To(Succeed())
 
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		nodeClaim.Status.ProviderID = providerID
@@ -130,12 +130,12 @@ var _ = Describe("NodeClaim-first Nodes", func() {
 		Expect(cs.NodePoolState.Disruption(nodePool.Name)).To(Equal(karpentercluster.NodePoolDisruption{Nodes: 1, NotReady: 1}))
 
 		// A disrupting NodeClaim counts as Disrupting, not NotReady.
-		cs.Deletion.Mark(nodeClaim.Name)
+		Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
 		Expect(cs.NodePoolState.Disruption(nodePool.Name)).To(Equal(karpentercluster.NodePoolDisruption{Nodes: 1, Disrupting: 1}))
 	})
 	It("should drop the intent kept about a NodeClaim once it's gone", func() {
 		apply(nodeClaim, node)
-		cs.Deletion.Mark(nodeClaim.Name)
+		Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
 		ExpectDeleted(ctx, env.Client, nodeClaim)
 
 		apply(test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: nodeClaim.Name}, Status: v1.NodeClaimStatus{ProviderID: test.RandomProviderID()}}))

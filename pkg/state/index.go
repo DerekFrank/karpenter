@@ -71,7 +71,7 @@ func (x *Index[K, O, D, I, V]) Lookup(v V) []K {
 // List returns the entries that exist and that return v, such as the pods that mount a PVC: matching a field is the
 // index's List, where the client's would take client.MatchingFields. It's Lookup then Get, so it skips a key whose entry
 // has since gone, and each entry is from one moment, as Reader.List's are; an entry that changed since Lookup may no
-// longer return v. It takes the options listOptionsOf parses, and copies each object as Reader.List does.
+// longer return v. It takes the options listOptionsOf parses, and copies each entry as Reader.List does.
 func (x *Index[K, O, D, I, V]) List(v V, opts ...client.ListOption) iter.Seq2[K, Entry[O, D, I]] {
 	o := listOptionsOf[O](opts)
 	keys := x.lookup(v)
@@ -83,7 +83,7 @@ func (x *Index[K, O, D, I, V]) List(v V, opts ...client.ListOption) iter.Seq2[K,
 				continue
 			}
 			if !o.unsafeDisableDeepCopy {
-				e.Object = deepCopy(e.Object)
+				e = r.s.copied(e)
 			}
 			if !yield(k, e) {
 				return

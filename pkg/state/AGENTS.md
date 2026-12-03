@@ -128,7 +128,7 @@ There are two kinds of store. They differ only in where the object comes from:
   Exists}` after the lock is released, and returns a func that stops it.
 - **`Close`** stops what keeps a store current or holds a timer on it: an
   object store stops following its source, and each `Derive` into the store,
-  with the `Claims` against it, each `WithExpiry` intent's timer and each
+  with the `Claims` against it, the store's intent lapse timer and each
   `DependsOn` that touches it stop. The entries stay as they were. It's
   idempotent. `cluster.State.Close` closes every store `cluster.New` built.
 - **`DependsOn` is the only way to touch a key**, so the `Derive`s from its
@@ -177,7 +177,8 @@ Each part of an entry has one kind of writer:
   construction from the key, for synthetic stores.
 - **`Derived`**: `Derive`s and `Claims`, and nothing else. A `Derive`'s target
   is written only by its `Derive`s and `Claims`.
-- **`Intent`**: the intent's handle. Its holder is the only writer.
+- **`Intent`**: the intent's handle. Its holder is the only writer; the store
+  only zeroes a value that lapsed.
 
 Data Karpenter reads with I/O lives in its own store, keyed by its own
 object, and drops with that object: a CSINode in the CSINode object store, a
@@ -278,27 +279,64 @@ request behind them.
 
 ## Intent
 
+```go
+e, ok := s.NodePoolState.Get(name)              // the NodePool and its Intent are deep copies
+e.Intent.DriftBackoff.Value.Level++             // change the handle's field
+err := s.DriftBackoffs.Update(name, &e)         // apierrors.IsConflict, IsNotFound
+e.Intent.DriftWindow = state.Intended[int]{Value: 1, Until: now.Add(time.Minute)} // lapses at Until
+err = s.DriftBackoffs.UpdateWindow(name, &e)    // from the entry the last Update wrote back
+```
+
 - **Intent is a field group on the object's entry**, read with the object, and
   each field is a `state.Intended[V]{Value, Until}`.
 - **Each intent has a typed handle**, `state.NewIntent(store, field)`, with
-  `Set`, `Clear`, `Get`, and `Update`, which computes the value from the one it
-  replaces under the store's lock. `pkg/cluster`
-  wraps each in a type its one writer holds: `Deletion` (`Mark`, `Unmark`) for
-  the disruption queue, `Nomination` (`Nominate`) and `BufferPods`
-  (`Replace`) for the provisioner, `PodScheduling` (`Ack`, `MarkDecisions`,
-  `MapToNodeClaims`, on the pods' entries) for the provisioner and the pod
-  controller that acks the pods it triggers it for, and `Registrations`
-  (`Record`) for the NodeClaim lifecycle controller, whose recorded launch
-  outcomes the registration health controller reads to set
-  `NodeRegistrationHealthy`. A controller without the handle can't write the
-  intent.
-- **`Set` on an entry that doesn't exist does nothing**, since intent about an
-  object the store doesn't hold would outlive it.
-- **`WithExpiry(clock, ttl)`** makes a value lapse `ttl` after it's set, or at
-  the time `SetUntil` gives. A lapse is an event: the handle clears the value
-  from a timer on the clock at the earliest lapse, and the entry notifies. The
-  timer stops once nothing can lapse, and for good once the store closes. A
-  suite steps its fake clock to lapse intent. `Intended.At` reads a value as of a time.
+  `Get` and `Update`. `Update` is the only write, and mirrors
+  controller-runtime's `client.Update` with the optimistic lock on: `Get` the
+  entry, change `e.Intent.<field>`, then `handle.Update(key, &e) error`. It
+  writes only the handle's field, as `Status().Update` writes only status.
+  Clearing a field is writing its zero value.
+- **An `Update` conflicts when the entry's underived data changed since the
+  read**: the object (a new resourceVersion or UID in an object store, a new
+  object in a fed store), or the handle's own field (another write of it, or
+  its value lapsing). A `Derived` change never conflicts, nor does a write to
+  another intent field. Each entry carries the version of its object and of
+  each intent field, which every copy keeps. A conflict returns an error for
+  which `apierrors.IsConflict` is true, and an entry that's gone one for which
+  `apierrors.IsNotFound` is; on success `Update` writes the committed entry,
+  at its new version, back into `e`.
+- **A writer that can requeue returns a conflict to its controller**, as the
+  undrifted reset and the CapacityQuota rebuild do. One that can't, inside a
+  scheduling pass or as a command completes, reads and writes again with
+  `cluster.RetryOnConflict`. `karpenter_cluster_state_intent_conflicts_total`
+  counts every conflict `Update` returns, by store and field, and
+  `karpenter_cluster_state_intent_retries_total` each retry.
+- **`pkg/cluster` wraps each handle in a type its one writer holds**:
+  `Deletion` (`Mark`, `Unmark`) for the disruption queue, `Nomination`
+  (`Nominate`) and `BufferPods` (`Replace`) for the provisioner,
+  `PodScheduling` (`Ack`, `MarkDecisions`, `MapToNodeClaims`, on the pods'
+  entries) for the provisioner and the pod controller that acks the pods it
+  triggers it for, `Registrations` (`Record`) for the NodeClaim lifecycle
+  controller, whose recorded launch outcomes the registration health
+  controller reads to set `NodeRegistrationHealthy`, and `DriftBackoffs`
+  (`Update`, `UpdateWindow`, `Reset`) for disruption. A controller without the
+  handle can't write the intent.
+- **An `Update` of an entry that doesn't exist writes nothing**, since intent
+  about an object the store doesn't hold would outlive it.
+- **A value lapses at its `Until`**, or never for a zero `Until`. The store
+  lapses values on its clock (`state.WithClock` for an object store): each
+  `Until` is a deadline in a min-heap, and one timer per store fires at the
+  heap's head. A lapse zeroes the value, takes a new version of its field, so
+  an `Update` read before it conflicts, and notifies the entry. Writing a new
+  `Until` replaces the deadline, an entry that drops drops its deadlines, and
+  `Close` stops the timer. Readers read a value with `Intended.At(now)`, which
+  reads it as lapsed from its `Until` on, however late the store zeroes it. A
+  suite steps its fake clock to lapse intent: a read with `At` sees the lapse
+  at once, and the zeroing and its notification run on the timer's own
+  goroutine, which a spec waits for.
+- **A field has one lifetime: values that lapse at different times go in
+  different fields**, such as a NodePool's drift back-off level, which holds
+  until it's reset so that the next failure escalates, and its window, which
+  lapses at its end.
 
 ## Claims
 
@@ -376,13 +414,15 @@ for _, nc := range s.NodeClaims.List(client.UnsafeDisableDeepCopy) { // the stor
 - **A `Reader` returns entries.** `Get(key, opts...)` returns the `Entry` and
   whether it exists; `List(opts...)` returns every entry that exists, as an
   `iter.Seq2` of key and entry.
-- **`Get` and `List` deep-copy the object**, so a caller can change and write
-  it: with the object's `DeepCopy`, as every API object has; a synthetic object
-  without one is a value or never changed by its readers, and is returned as
-  is. `client.UnsafeDisableDeepCopy` returns the store's own object instead,
-  for a hot read that only reads, such as a metrics scrape, a scheduling
-  snapshot or a disruption candidate list. `Derived` and `Intent` are never
-  copied: they're shared and never change.
+- **`Get` and `List` deep-copy the object and the `Intent`**, so a caller can
+  change and write them: the object with its `DeepCopy`, as every API object
+  has; a synthetic object without one is a value or never changed by its
+  readers, and is returned as is. The `Intent` is copied through each map,
+  slice and pointer its exported fields hold, and not at all when it holds
+  none. `client.UnsafeDisableDeepCopy` returns the store's own object and
+  `Intent` instead, for a hot read that only reads, such as a metrics scrape,
+  a scheduling snapshot or a disruption candidate list. `Derived` is never
+  copied: it's shared and never changes.
 - **Options are controller-runtime's.** A `List` takes exactly
   `client.UnsafeDisableDeepCopy` and a label selector (`client.MatchingLabels`,
   `client.MatchingLabelsSelector`), a scan, on a store of `metav1.Object`s; a
@@ -603,6 +643,8 @@ type NodeDerived struct {
   the `Object` of an entry a read returned with `client.UnsafeDisableDeepCopy`,
   a `pkg/cluster` function returned, or a function was passed; a `NodeView`'s
   `NodeClaim()` or `Node()`; or a variable holding one;
+- an entry read without a copy passed to an intent handle's `Update`
+  (`Update(key, &e)`), whose `Intent` is the store's own;
 - a `client.MatchingFields` passed to a store's or an index's `List`, which
   panics on it;
 - outside `pkg/cluster`, a node fact `NodeView` owns read straight from a node
@@ -675,12 +717,14 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   waits on no clock ("Close should stop following the source, the Derives into
   the store and its timers, and leave its entries"; "Close should leave no
   subscribers on the overlay and no timers on the clock" in `pkg/cluster`).
-- Test intent as "Intent should set, clear and drop with its entry" and
-  "Intent should lapse WithExpiry once its clock steps past the TTL, and
-  notify the lapse" do, and a feed as "FedStore should replace a set of
+- Test intent as "Intent should write with Update, clear with the zero value,
+  and drop with its entry", the "Intent Update" specs and "Intent should lapse
+  a value at its Until on the store's clock, zero it and notify the lapse" do,
+  and a feed as "FedStore should replace a set of
   objects in one write" does.
 - Test reads as "Reader should deep-copy the object unless
-  UnsafeDisableDeepCopy" does.
+  UnsafeDisableDeepCopy" and "Reader should deep-copy the Intent unless
+  UnsafeDisableDeepCopy" do.
 - Start a source on a workqueue and assert on what it queues, as "Store Source
   should enqueue only keys that appear, disappear, or whose narrowed fields
   change, with SourceOn" does, and as each controller's Wakes spec does for

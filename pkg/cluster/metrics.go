@@ -24,6 +24,35 @@ import (
 	"sigs.k8s.io/karpenter/pkg/metrics"
 )
 
+// IntentConflictsTotal counts the conflicts an intent handle's Update returned: the entry's object, or the intent field
+// the Update writes, changed between the read the write was computed from and the write. A conflict at a call site
+// that retries is retried, which IntentRetriesTotal counts too, unless it's the last of an exhausted RetryOnConflict;
+// one at a call site that requeues is returned to its controller.
+var IntentConflictsTotal = opmetrics.NewPrometheusCounter(
+	crmetrics.Registry,
+	prometheus.CounterOpts{
+		Namespace: metrics.Namespace,
+		Subsystem: "cluster_state",
+		Name:      "intent_conflicts_total",
+		Help:      "Number of conflicts a conditional intent write returned because the entry's object or the intent field it writes changed since it was read. Labeled by store and field.",
+	},
+	[]opmetrics.Label{metrics.IntentStore, metrics.IntentField},
+	opmetrics.Alpha,
+)
+
+// IntentRetriesTotal counts the conditional intent writes RetryOnConflict read and wrote again after a conflict.
+var IntentRetriesTotal = opmetrics.NewPrometheusCounter(
+	crmetrics.Registry,
+	prometheus.CounterOpts{
+		Namespace: metrics.Namespace,
+		Subsystem: "cluster_state",
+		Name:      "intent_retries_total",
+		Help:      "Number of times a conditional intent write was read and written again after a conflict. Labeled by store and field.",
+	},
+	[]opmetrics.Label{metrics.IntentStore, metrics.IntentField},
+	opmetrics.Alpha,
+)
+
 // ClaimsExpiredTotal counts claims that expired: the caller that reserved them never bound them to an object cluster
 // state saw, or released them, such as after an ambiguous create failure. A steady rate means a caller drops
 // reservations it should release.

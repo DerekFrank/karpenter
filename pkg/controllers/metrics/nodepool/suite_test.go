@@ -34,6 +34,7 @@ import (
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/metrics/nodepool"
 	"sigs.k8s.io/karpenter/pkg/metrics"
+	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -177,7 +178,11 @@ var _ = Describe("Metrics", func() {
 		backOff := func() {
 			GinkgoHelper()
 			now := env.Clock.Now()
-			Expect(cs.DriftBackoffs.BackOff(nodePool.Name, karpentercluster.DriftBackoff{Level: 1, LastFailure: now}, now.Add(time.Minute))).To(BeTrue())
+			e, _ := cs.NodePoolState.Get(nodePool.Name)
+			e.Intent.DriftBackoff.Value = karpentercluster.DriftBackoff{Level: 1, LastFailure: now}
+			Expect(cs.DriftBackoffs.Update(nodePool.Name, &e)).To(Succeed())
+			e.Intent.DriftWindow = state.Intended[int]{Value: 1, Until: now.Add(time.Minute)}
+			Expect(cs.DriftBackoffs.UpdateWindow(nodePool.Name, &e)).To(Succeed())
 		}
 		expectRemaining := func(seconds float64) {
 			GinkgoHelper()
@@ -204,7 +209,7 @@ var _ = Describe("Metrics", func() {
 			backOff()
 			expectRemaining(60)
 
-			cs.DriftBackoffs.Reset(nodePool.Name)
+			Expect(cs.DriftBackoffs.Reset(nodePool.Name)).To(Succeed())
 			expectAbsent()
 		})
 		It("should delete the metric when the backoff window expires", func() {

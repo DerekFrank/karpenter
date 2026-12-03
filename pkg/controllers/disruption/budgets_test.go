@@ -117,9 +117,9 @@ var _ = Describe("NodePoolStats", func() {
 			case op == 1:
 				remove(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
 			case op == 2:
-				cs.Deletion.Mark(name)
+				Expect(cs.Deletion.Mark(name)).To(Succeed())
 			case op == 3:
-				cs.Deletion.Unmark(name)
+				Expect(cs.Deletion.Unmark(name)).To(Succeed())
 			case op < 7:
 				nc := test.NodeClaim(v1.NodeClaim{
 					ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{v1.NodePoolLabelKey: nodePool}},

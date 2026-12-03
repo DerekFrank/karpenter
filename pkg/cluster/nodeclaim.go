@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/samber/lo"
+	"go.uber.org/multierr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -33,6 +34,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
+	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
@@ -89,8 +91,8 @@ type NodeClaims struct {
 	byNodePool   *NodeClaimIndex[string]
 }
 
-func newNodeClaims(from state.Newest, managed []schema.GroupKind) *NodeClaims {
-	store := state.NewObjectStore[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent](from, state.WithKey(state.ByName),
+func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKind) *NodeClaims {
+	store := state.NewObjectStore[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent](from, state.WithKey(state.ByName), state.WithClock(clk),
 		state.WithFilter(func(nodeClaim *v1.NodeClaim) bool {
 			return nodeClaim.Spec.NodeClassRef != nil && slices.Contains(managed, nodeClaim.Spec.NodeClassRef.GroupKind())
 		}))
@@ -219,32 +221,45 @@ func conditionTrue(nodeClaim *v1.NodeClaim, conditionType string) bool {
 type nodeClaimIntent[V any] = state.Intent[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, V]
 
 // Deletion is the handle of the deletion mark on a NodeClaim's node, which the disruption queue holds while a command
-// disrupts the node.
-type Deletion struct{ intent *nodeClaimIntent[bool] }
+// disrupts the node. Each mark is a Get and an Update of the NodeClaim's entry, again on a conflict, since the queue
+// marks and unmarks a command's candidates once.
+type Deletion struct {
+	nodeClaims *NodeClaims
+	intent     *nodeClaimIntent[bool]
+}
 
 func newDeletion(n *NodeClaims) *Deletion {
-	return &Deletion{intent: state.NewIntent(n.store, func(i *NodeClaimIntent) *state.Intended[bool] { return &i.Deletion })}
+	return &Deletion{nodeClaims: n, intent: newIntent(n.store, nodeClaimResource, metrics.NodeClaimIntentStore, metrics.DeletionIntentField, deletionOf)}
 }
 
-// Mark marks the NodeClaims' nodes for deletion.
-func (d *Deletion) Mark(nodeClaimNames ...string) {
-	for _, name := range nodeClaimNames {
-		d.intent.Set(name, true)
-	}
+func deletionOf(i *NodeClaimIntent) *state.Intended[bool] { return &i.Deletion }
+
+// Mark marks the NodeClaims' nodes for deletion. A NodeClaim cluster state doesn't hold is skipped. It returns the
+// Conflict errors of the marks whose retries ran out.
+func (d *Deletion) Mark(nodeClaimNames ...string) error {
+	return d.write(true, nodeClaimNames)
 }
 
-// Unmark clears the NodeClaims' deletion marks.
-func (d *Deletion) Unmark(nodeClaimNames ...string) {
+// Unmark clears the NodeClaims' deletion marks, as Mark marks them.
+func (d *Deletion) Unmark(nodeClaimNames ...string) error {
+	return d.write(false, nodeClaimNames)
+}
+
+func (d *Deletion) write(marked bool, nodeClaimNames []string) error {
+	var errs error
 	for _, name := range nodeClaimNames {
-		d.intent.Clear(name)
+		errs = multierr.Append(errs, writeIntent(d.nodeClaims.Reader, d.intent, deletionOf, metrics.NodeClaimIntentStore, metrics.DeletionIntentField, name, state.Intended[bool]{Value: marked}))
 	}
+	return errs
 }
 
 // Nomination is the handle of the nomination of a NodeClaim's node for a pending pod, which the provisioner holds. A
-// nomination lapses NominationWindow after it's set, and the entry notifies the lapse.
+// nomination lapses NominationWindow after it's written, its Until, and the entry notifies the lapse; readers read it
+// with Intended.At, as Nominated does.
 type Nomination struct {
-	intent *nodeClaimIntent[bool]
-	clock  clock.Clock
+	nodeClaims *NodeClaims
+	intent     *nodeClaimIntent[bool]
+	clock      clock.Clock
 }
 
 // minNominationWindow is the shortest a nomination holds.
@@ -257,15 +272,21 @@ func NominationWindow(ctx context.Context) time.Duration {
 
 func newNomination(clk clock.Clock, n *NodeClaims) *Nomination {
 	return &Nomination{
-		intent: state.NewIntent(n.store, func(i *NodeClaimIntent) *state.Intended[bool] { return &i.Nomination }).WithExpiry(clk, minNominationWindow),
-		clock:  clk,
+		nodeClaims: n,
+		intent:     newIntent(n.store, nodeClaimResource, metrics.NodeClaimIntentStore, metrics.NominationIntentField, nominationOf),
+		clock:      clk,
 	}
 }
 
+func nominationOf(i *NodeClaimIntent) *state.Intended[bool] { return &i.Nomination }
+
 // Nominate records that the NodeClaim's node was the target of a pending pod in a scheduling pass, for the
-// NominationWindow of ctx's options, extending a nomination that holds.
-func (n *Nomination) Nominate(ctx context.Context, nodeClaimName string) {
-	n.intent.SetUntil(nodeClaimName, true, n.clock.Now().Add(NominationWindow(ctx)))
+// NominationWindow of ctx's options, extending a nomination that holds: it writes the nomination with its Until with a
+// Get and an Update, again on a conflict, since the scheduler can't requeue. A NodeClaim cluster state doesn't hold is
+// skipped. It returns a Conflict error once its retries run out.
+func (n *Nomination) Nominate(ctx context.Context, nodeClaimName string) error {
+	return writeIntent(n.nodeClaims.Reader, n.intent, nominationOf, metrics.NodeClaimIntentStore, metrics.NominationIntentField,
+		nodeClaimName, state.Intended[bool]{Value: true, Until: n.clock.Now().Add(NominationWindow(ctx))})
 }
 
 // BufferPods is the handle of the buffer pod counts on NodeClaims' nodes, which the provisioner holds.
@@ -276,20 +297,30 @@ type BufferPods struct {
 
 func newBufferPods(n *NodeClaims) *BufferPods {
 	return &BufferPods{
-		intent:     state.NewIntent(n.store, func(i *NodeClaimIntent) *state.Intended[int] { return &i.BufferPods }),
+		intent:     newIntent(n.store, nodeClaimResource, metrics.NodeClaimIntentStore, metrics.BufferPodsIntentField, bufferPodsOf),
 		nodeClaims: n,
 	}
 }
 
+func bufferPodsOf(i *NodeClaimIntent) *state.Intended[int] { return &i.BufferPods }
+
 // Replace replaces the buffer pod counts with counts, by NodeClaim name. The provisioner calls it after each
-// scheduling pass with the virtual buffer pods it placed on each node; a node missing from counts no longer hosts any.
-func (b *BufferPods) Replace(counts map[string]int) {
+// scheduling pass with the virtual buffer pods it placed on each node; a node missing from counts no longer hosts any,
+// and its count is written to zero. Each count that changes is a Get and an Update of the NodeClaim's entry, again on
+// a conflict, since the provisioner can't requeue a pass. It returns the Conflict errors of the counts whose retries
+// ran out.
+func (b *BufferPods) Replace(counts map[string]int) error {
+	var errs error
+	write := func(name string, count int) {
+		errs = multierr.Append(errs, writeIntent(b.nodeClaims.Reader, b.intent, bufferPodsOf, metrics.NodeClaimIntentStore, metrics.BufferPodsIntentField, name, state.Intended[int]{Value: count}))
+	}
 	for name, e := range b.nodeClaims.List(client.UnsafeDisableDeepCopy) {
 		if _, ok := counts[name]; !ok && e.Intent.BufferPods.Value != 0 {
-			b.intent.Clear(name)
+			write(name, 0)
 		}
 	}
 	for name, count := range counts {
-		b.intent.Set(name, count)
+		write(name, count)
 	}
+	return errs
 }

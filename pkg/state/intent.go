@@ -17,15 +17,19 @@ limitations under the License.
 package state
 
 import (
+	"fmt"
 	"time"
 
-	"k8s.io/utils/clock"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// Intended is one intent's value in an entry's Intent fields, and when it lapses, for an intent made WithExpiry.
+// Intended is one intent's value in an entry's Intent fields, and when it lapses.
 type Intended[V any] struct {
 	Value V
-	// Until is when the value lapses, or zero for a value that holds until it's cleared.
+	// Until is when the value lapses, or zero for a value that holds until it's written again. The store zeroes the
+	// value once its clock passes Until; a reader reads it with At, which reads it as lapsed from Until on, however
+	// late the store zeroes it.
 	Until time.Time
 }
 
@@ -40,123 +44,98 @@ func (i Intended[V]) At(now time.Time) (V, bool) {
 
 // Intent is the typed handle of one intent: a field of the Intent of a store's entries. Its holder is the intent's
 // only writer, so pkg/cluster hands each handle to its one writer, as the deletion mark to disruption. An intent drops
-// with its entry: Set on an entry that doesn't exist does nothing.
+// with its entry: a write to an entry that doesn't exist does nothing.
+//
+// It has Get and Update, and Update is its only write, mirroring controller-runtime's client.Update with the optimistic
+// lock on: Get the entry, change the field of e.Intent, and Update(key, &e), which commits only if the entry's
+// underived data the write is conditioned on hasn't changed since the Get, and returns a Conflict error otherwise.
+// Clearing the field is writing its zero value. A value lapses at the Until it's written with: the store zeroes it on
+// its clock.
+//
+// Update conflicts exactly when, since the entry was read:
+//
+//   - its object changed: in an object store, a new UID or resourceVersion, but not the informer's copy of the
+//     version the overlay held; in a fed store, a new object; or the object went and came back;
+//   - or the handle's own field changed: another Update that changed it, or its value lapsing.
+//
+// A Derived change never conflicts, nor does a write to another intent field of the entry. Each entry carries the
+// version of its object and of each intent field, which every copy of it keeps, and Update compares the two it's
+// conditioned on with the store's under the store's lock.
 type Intent[K comparable, O, D, I, V any] struct {
 	store *Store[K, O, D, I]
 	field func(*I) *Intended[V]
-
-	clock clock.Clock
-	ttl   time.Duration
-	// lapses are when each key's value lapses, and timer fires at the earliest, under the store's lock.
-	lapses map[K]time.Time
-	timer  clock.Timer
-	stop   chan struct{}
-	armed  time.Time
-	// stopped is whether the store closed, after which no value lapses from a timer, under the store's lock.
-	stopped bool
+	// id is the handle's index among the store's intent handles, which its field's version is kept under.
+	id int
+	// copyValue deep-copies a value of the field, or is nil for one assignment copies.
+	copyValue func(Intended[V]) Intended[V]
+	// resource and name are what an error Update returns names, and conflicted is called on each conflict.
+	resource   schema.GroupResource
+	name       string
+	conflicted func()
 }
 
 // NewIntent returns the handle of the intent in the field of the entries' Intent that field points to.
 func NewIntent[K comparable, O, D, I, V any](store *Store[K, O, D, I], field func(*I) *Intended[V]) *Intent[K, O, D, I, V] {
-	return &Intent[K, O, D, I, V]{store: store, field: field}
+	c := store.s
+	c.mu.Lock()
+	id := len(c.intentFields)
+	c.intentFields = append(c.intentFields, intentField[I]{
+		until: func(i *I) time.Time { return field(i).Until },
+		clear: func(i *I) { *field(i) = Intended[V]{} },
+	})
+	c.mu.Unlock()
+	return &Intent[K, O, D, I, V]{store: store, field: field, id: id, copyValue: copierOf[Intended[V]](), resource: schema.GroupResource{Resource: "entries"}, name: "intent"}
 }
 
-// WithExpiry makes each value Set lapse ttl after it's set, on clk. A lapse is an event: the handle clears the value
-// from a timer on clk at the earliest lapse, and the entry notifies. Get and Intended.At read a value as lapsed as soon
-// as clk passes its time. The timer stops once no value can lapse, and for good once the store closes. Call it before
-// the handle is shared.
-func (h *Intent[K, O, D, I, V]) WithExpiry(clk clock.Clock, ttl time.Duration) *Intent[K, O, D, I, V] {
-	h.clock, h.ttl, h.lapses = clk, ttl, map[K]time.Time{}
-	c := h.store.s
-	c.lock()
-	c.addSourceLocked(h, nil, h.stopTimer)
-	c.unlock()
+// Named names the handle for the errors Update returns: a Conflict or a NotFound names resource and the key, and a
+// Conflict the intent by name. Update calls conflicted, if it isn't nil, on each conflict it returns, such as to count
+// it. Call it before the handle is shared.
+func (h *Intent[K, O, D, I, V]) Named(resource schema.GroupResource, name string, conflicted func()) *Intent[K, O, D, I, V] {
+	h.resource, h.name, h.conflicted = resource, name, conflicted
 	return h
 }
 
-// stopTimer stops the timer for good, for a store that closed.
-func (h *Intent[K, O, D, I, V]) stopTimer() {
+// Update writes the handle's field of e.Intent to key's entry, if neither the entry's object nor that field changed
+// since e was read, and returns a Conflict error, for which apierrors.IsConflict is true, if one did, or a NotFound
+// error if the entry doesn't exist. It writes only the handle's field, as Status().Update writes only an object's
+// status: the rest of e is ignored. Writing the zero value clears the field. The value lapses at its Until, or holds
+// until it's written again with a zero Until. On success it writes the committed entry back into e: its Derived, its
+// Intent, as a deep copy, and its version, so that the caller sees the write and can Update again from it. e's object
+// is left as it is: the object is at the version e was read at, or Update would have conflicted.
+//
+// e is read with a Get or a List that copies: one read with client.UnsafeDisableDeepCopy shares the store's own
+// Intent, which a change before the Update would write behind the store's back. storelint reports it.
+func (h *Intent[K, O, D, I, V]) Update(key K, e *Entry[O, D, I]) error {
 	c := h.store.s
 	c.mu.Lock()
-	defer c.unlock()
-	h.stopped = true
-	h.disarmLocked()
-}
-
-// Set sets key's value, and returns whether the entry exists to hold it. A value made WithExpiry lapses ttl from now,
-// which extends one that holds.
-func (h *Intent[K, O, D, I, V]) Set(key K, value V) bool {
-	var until time.Time
-	if h.clock != nil {
-		until = h.clock.Now().Add(h.ttl)
+	cur, _ := c.load(key)
+	if !cur.exists {
+		c.unlock()
+		return apierrors.NewNotFound(h.resource, fmt.Sprint(key))
 	}
-	return h.SetUntil(key, value, until)
-}
-
-// SetUntil sets key's value to lapse at until, for an intent made WithExpiry whose holder decides each value's TTL,
-// such as a nomination's from the request's options. It returns whether the entry exists to hold it.
-func (h *Intent[K, O, D, I, V]) SetUntil(key K, value V, until time.Time) bool {
-	c := h.store.s
-	c.mu.Lock()
-	defer c.unlock()
-	next := Intended[V]{Value: value}
-	if h.clock != nil {
-		next.Until = until
-	}
-	ok := c.intentLocked(key, func(i I) I { *h.field(&i) = next; return i })
-	if ok && h.clock != nil {
-		h.lapses[key] = next.Until
-		h.armLocked(next.Until)
-	}
-	return ok
-}
-
-// Update sets key's value to what update returns of its current value, under the store's lock, so that the value it
-// writes is computed from the one it replaces, such as a NodePool's launch outcomes with one more recorded. It returns
-// whether the entry exists.
-func (h *Intent[K, O, D, I, V]) Update(key K, update func(V) V) bool {
-	c := h.store.s
-	c.mu.Lock()
-	defer c.unlock()
-	var until time.Time
-	if h.clock != nil {
-		until = h.clock.Now().Add(h.ttl)
-	}
-	ok := c.intentLocked(key, func(i I) I {
-		f := h.field(&i)
-		cur, _ := f.At(h.now())
-		*f = Intended[V]{Value: update(cur), Until: until}
-		return i
-	})
-	if ok && h.clock != nil {
-		h.lapses[key] = until
-		h.armLocked(until)
-	}
-	return ok
-}
-
-func (h *Intent[K, O, D, I, V]) now() time.Time {
-	if h.clock == nil {
-		return time.Time{}
-	}
-	return h.clock.Now()
-}
-
-// Clear clears key's value.
-func (h *Intent[K, O, D, I, V]) Clear(key K) {
-	c := h.store.s
-	c.mu.Lock()
-	defer c.unlock()
-	c.intentLocked(key, func(i I) I { *h.field(&i) = Intended[V]{}; return i })
-	if h.lapses != nil {
-		delete(h.lapses, key)
-		if len(h.lapses) == 0 {
-			h.disarmLocked()
+	if cur.entry.version.object != e.version.object || cur.entry.version.intent(h.id) != e.version.intent(h.id) {
+		c.unlock()
+		if h.conflicted != nil {
+			h.conflicted()
 		}
+		return apierrors.NewConflict(h.resource, fmt.Sprint(key), fmt.Errorf("the object or its %s intent changed since the entry was read", h.name))
 	}
+	next := *h.field(&e.Intent)
+	if h.copyValue != nil {
+		next = h.copyValue(next)
+	}
+	c.intentLocked(key, h.id, func(i I) I { *h.field(&i) = next; return i })
+	committed, _ := c.load(key)
+	c.unlock()
+	e.Derived, e.Intent, e.version = committed.entry.Derived, committed.entry.Intent, committed.entry.version
+	if c.copyIntent != nil {
+		e.Intent = c.copyIntent(e.Intent)
+	}
+	return nil
 }
 
-// Get returns key's value, the zero value if it's unset, and false if the entry doesn't exist or the value lapsed.
+// Get returns a copy of key's value, the zero value if it's unset, and false if the entry doesn't exist or the value
+// lapsed on the store's clock.
 func (h *Intent[K, O, D, I, V]) Get(key K) (V, bool) {
 	e, ok := h.store.get(key)
 	if !ok {
@@ -164,64 +143,8 @@ func (h *Intent[K, O, D, I, V]) Get(key K) (V, bool) {
 		return zero, false
 	}
 	i := *h.field(&e.Intent)
-	if h.clock == nil {
-		return i.Value, true
+	if h.copyValue != nil {
+		i = h.copyValue(i)
 	}
-	return i.At(h.clock.Now())
-}
-
-func (h *Intent[K, O, D, I, V]) armLocked(until time.Time) {
-	if h.stopped || (h.timer != nil && !h.armed.After(until)) {
-		return
-	}
-	h.disarmLocked()
-	timer, stop := h.clock.NewTimer(until.Sub(h.clock.Now())), make(chan struct{})
-	h.timer, h.stop, h.armed = timer, stop, until
-	go func() {
-		select {
-		case <-timer.C():
-			h.fire(timer)
-		case <-stop:
-		}
-	}()
-}
-
-func (h *Intent[K, O, D, I, V]) disarmLocked() {
-	if h.timer == nil {
-		return
-	}
-	h.timer.Stop()
-	close(h.stop)
-	h.timer, h.stop, h.armed = nil, nil, time.Time{}
-}
-
-// fire clears the values that lapsed, which notifies their entries, and arms the timer at the next lapse.
-func (h *Intent[K, O, D, I, V]) fire(timer clock.Timer) {
-	c := h.store.s
-	c.mu.Lock()
-	defer c.unlock()
-	if h.timer != timer {
-		return
-	}
-	h.timer, h.stop, h.armed = nil, nil, time.Time{}
-	now := h.clock.Now()
-	var next time.Time
-	for key, until := range h.lapses {
-		if now.Before(until) {
-			if next.IsZero() || until.Before(next) {
-				next = until
-			}
-			continue
-		}
-		delete(h.lapses, key)
-		c.intentLocked(key, func(i I) I {
-			if f := h.field(&i); f.Until.Equal(until) {
-				*f = Intended[V]{}
-			}
-			return i
-		})
-	}
-	if !next.IsZero() {
-		h.armLocked(next)
-	}
+	return i.At(h.store.s.clock.Now())
 }

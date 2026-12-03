@@ -53,7 +53,7 @@ func (c *Controller) wakes() source.SyncingSource {
 		c.cluster.NodeClaims.UnlaunchedSource(),
 		c.nodePools.SourceOn(func(_ string, e karpentercluster.NodePoolEntry) any {
 			// The window's level and end, as values the semantic comparison can compare.
-			w := e.Intent.DriftBackoffWindow
+			w := e.Intent.DriftWindow
 			return [2]int64{int64(w.Value), lo.Ternary(w.Until.IsZero(), 0, w.Until.UnixNano())}
 		}),
 		karpenterstate.WakeCounting(c.changes.add, c.cluster.NodeClaims.DisruptionSource()),

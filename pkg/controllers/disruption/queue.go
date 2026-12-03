@@ -209,11 +209,17 @@ func (q *Queue) observeDriftOutcome(ctx context.Context, cmd *Command, succeeded
 		// A delete-only drift command can succeed by placing pods on existing capacity, which
 		// doesn't demonstrate that replacement capacity has recovered.
 		if len(cmd.Replacements) > 0 {
-			q.backoff.Reset(nodePool.Name)
+			if err := q.backoff.Reset(nodePool.Name); err != nil {
+				log.FromContext(ctx).Error(err, "failed resetting drift back-off for nodepool", "NodePool", klog.KObj(nodePool))
+			}
 		}
 		return
 	}
-	if !q.backoff.Fail(nodePool, cmd.CreationTimestamp) {
+	backedOff, err := q.backoff.Fail(nodePool, cmd.CreationTimestamp)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "failed backing off drift disruption for nodepool", "NodePool", klog.KObj(nodePool))
+	}
+	if !backedOff {
 		return
 	}
 	DriftBackoffsTotal.Inc(map[string]string{metrics.NodePoolLabel: nodePool.Name})
@@ -464,7 +470,11 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 	// If we MarkForDeletion before we create replacements, it's possible for the provisioner
 	// to recognize that it needs to launch capacity for terminating pods, causing us to launch
 	// capacity for these pods twice instead of just once
-	q.deletion.Mark(candidateNodeClaims(cmd)...)
+	if err := q.deletion.Mark(candidateNodeClaims(cmd)...); err != nil {
+		// The replacements are launched, so the command goes on with its candidates tainted. Mark retries conflicts,
+		// and fails only once its retries run out, which IntentConflictsTotal counts.
+		log.FromContext(ctx).Error(err, "failed marking candidates for deletion")
+	}
 
 	// Nominate each node for scheduling and emit pod nomination events
 	// We emit all nominations before we exit the disruption loop as
@@ -565,7 +575,9 @@ func (q *Queue) GetCommands() []*Command {
 // CompleteCommand fully clears the queue of all references of a hash/command
 func (q *Queue) CompleteCommand(cmd *Command) {
 	if !cmd.Succeeded {
-		q.deletion.Unmark(candidateNodeClaims(cmd)...)
+		// Unmark retries conflicts, and fails only once its retries run out, which IntentConflictsTotal counts; the
+		// NodeClaim's mark then holds until the NodeClaim goes or a command marks it again.
+		_ = q.deletion.Unmark(candidateNodeClaims(cmd)...)
 	}
 	// Remove all candidates linked to the command
 	q.Lock()

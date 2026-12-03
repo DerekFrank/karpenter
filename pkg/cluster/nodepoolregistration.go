@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
@@ -112,19 +113,25 @@ func (n *NodePoolState) RegistrationHealth(nodePool *v1.NodePool, nodeClassGener
 // Registrations is the handle of the launch outcomes recorded on NodePools, which the NodeClaim lifecycle controller,
 // their one writer, holds.
 type Registrations struct {
-	intent *state.Intent[string, *v1.NodePool, NodePoolFields, NodePoolIntent, Registration]
+	nodePools *nodePoolStore
+	intent    *nodePoolIntent[Registration]
 }
 
 func newRegistrations(n *NodePoolState) *Registrations {
-	return &Registrations{intent: state.NewIntent(n.store, func(i *NodePoolIntent) *state.Intended[Registration] { return &i.Registration })}
+	return &Registrations{nodePools: n.store, intent: newIntent(n.store, nodePoolResource, metrics.NodePoolIntentStore, metrics.RegistrationIntentField,
+		func(i *NodePoolIntent) *state.Intended[Registration] { return &i.Registration })}
 }
 
 // Record records a launch outcome of the NodePool's current spec, with its NodeClass at nodeClassGeneration. It drops
-// the oldest outcome once there are RegistrationBufferSize, and the outcomes of any other spec. It's atomic with the
-// entry, so concurrent records for one NodePool lose none.
-func (h *Registrations) Record(nodePool *v1.NodePool, nodeClassGeneration int64, outcome RegistrationOutcome) {
+// the oldest outcome once there are RegistrationBufferSize, and the outcomes of any other spec. It reads the outcomes
+// and Updates them, again on a conflict, so concurrent records for one NodePool lose none: its caller can't requeue
+// an outcome, which it records once. It returns a NotFound error for a NodePool cluster state doesn't hold, which
+// records nothing, and a Conflict error once its retries run out.
+func (h *Registrations) Record(nodePool *v1.NodePool, nodeClassGeneration int64, outcome RegistrationOutcome) error {
 	key := RegistrationKeyOf(nodePool, nodeClassGeneration)
-	h.intent.Update(nodePool.Name, func(r Registration) Registration {
+	return RetryOnConflict(metrics.NodePoolIntentStore, metrics.RegistrationIntentField, func() error {
+		e, _ := h.nodePools.Get(nodePool.Name)
+		r := e.Intent.Registration.Value
 		next := Registration{RegistrationKey: key, Outcomes: record(r.outcomes(key), outcome.Registered)}
 		if r.RegistrationKey == key {
 			next.Reason, next.Message = r.Reason, r.Message
@@ -132,7 +139,8 @@ func (h *Registrations) Record(nodePool *v1.NodePool, nodeClassGeneration int64,
 		if !outcome.Registered {
 			next.Reason, next.Message = outcome.Reason, outcome.Message
 		}
-		return next
+		e.Intent.Registration.Value = next
+		return h.intent.Update(nodePool.Name, &e)
 	})
 }
 

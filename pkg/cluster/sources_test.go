@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"github.com/awslabs/operatorpkg/option"
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
@@ -83,5 +84,5 @@ func (n *NodePoolState) Put(nodePool *v1.NodePool) { sources(n).Put(nodePool) }
 // quota controller would on the store's change.
 func (s *CapacityQuotaState) Put(capacityQuota *autoscalingv1beta1.CapacityQuota) {
 	sources(s).Put(capacityQuota)
-	s.rebuild(capacityQuota.Name)
+	lo.Must0(s.rebuild(capacityQuota.Name))
 }

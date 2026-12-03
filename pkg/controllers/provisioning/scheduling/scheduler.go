@@ -334,7 +334,9 @@ type Results struct {
 // node has none to nominate.
 func nominate(ctx context.Context, nomination *karpentercluster.Nomination, existing *ExistingNode) {
 	if existing.Managed() {
-		nomination.Nominate(ctx, existing.Key().NodeClaim)
+		if err := nomination.Nominate(ctx, existing.Key().NodeClaim); err != nil {
+			log.FromContext(ctx).Error(err, "failed nominating node", "NodeClaim", klog.KRef("", existing.Key().NodeClaim))
+		}
 	}
 }
 

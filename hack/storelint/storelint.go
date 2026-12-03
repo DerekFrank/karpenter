@@ -21,7 +21,7 @@ limitations under the License.
 //   - A New* function or constructor outside pkg/state and pkg/cluster subscribes to nothing and derives nothing.
 //   - A shared store, one reached through a pkg/cluster value, is added to a manager only by cluster.State.Register.
 //   - An object a store holds is the informer cache's, so it's never passed to a client write, nor read through
-//     StatusConditions() without options.
+//     StatusConditions() without options, and an entry read without a copy is never passed to an intent's Update.
 //   - A controller that reads stores requeues after a wall-clock deadline only, on a line that says so with
 //     //storelint:deadline <reason>, or polls what no store holds, on a line that says so with
 //     //storelint:poll <what it polls>.
@@ -136,6 +136,32 @@ func checkCall(pass *analysis.Pass, h *held, call *ast.CallExpr, stack []ast.Nod
 	if obj, ok := conditionsOfHeldObject(pass, h, call); ok {
 		pass.Reportf(call.Pos(), "%s is the informer cache's object, which StatusConditions() writes: pass status.WithObservedOnly()", types.ExprString(obj))
 	}
+	if e, ok := updatedSharedEntry(pass, h, call); ok {
+		pass.Reportf(call.Pos(), "%s was read without a copy, so its Intent is the store's own: Update an entry a read that copies returned", types.ExprString(e))
+	}
+}
+
+// updatedSharedEntry returns the entry an intent handle's Update, or a pkg/cluster handle's Update method such as
+// UpdateWindow, is passed the address of, Update(key, &e), if it's an entry a read returned without a copy: a change to
+// its Intent before the Update changes the store's.
+func updatedSharedEntry(pass *analysis.Pass, h *held, call *ast.CallExpr) (ast.Expr, bool) {
+	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
+	if !ok || !strings.HasPrefix(fn.Name(), "Update") || fn.Pkg() == nil || (fn.Pkg().Path() != statePkg && fn.Pkg().Path() != clusterPkg) {
+		return nil, false
+	}
+	if sig := fn.Type().(*types.Signature); sig.Recv() == nil {
+		return nil, false
+	}
+	for _, arg := range call.Args {
+		u, ok := ast.Unparen(arg).(*ast.UnaryExpr)
+		if !ok || u.Op != token.AND || !named(pass.TypesInfo.TypeOf(u.X), statePkg, "Entry") {
+			continue
+		}
+		if h.sharedEntry(u.X, 0) {
+			return ast.Unparen(u.X), true
+		}
+	}
+	return nil, false
 }
 
 // builder returns the name of the pkg/state builder call calls, if it calls one.

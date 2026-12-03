@@ -156,6 +156,24 @@ func writeEntries(ctx context.Context, kubeClient client.Writer, nodeClaims *clu
 	}
 }
 
+// updateIntent Updates an intent from entries read with and without a copy: one read without a copy shares the store's
+// Intent.
+func updateIntent(nodeClaims *cluster.NodeClaims, deletion *cluster.Deletion, intent *state.Intent[string, *cluster.NodeClaim, cluster.NodeClaimDerived, struct{}, bool]) {
+	copied, _ := nodeClaims.Get("a")
+	_ = deletion.Update("a", &copied)
+	_ = intent.Update("a", &copied)
+	shared, _ := nodeClaims.Get("a", client.UnsafeDisableDeepCopy)
+	_ = deletion.Update("a", &shared) // want `shared was read without a copy, so its Intent is the store's own`
+	_ = intent.Update("a", &(shared)) // want `shared was read without a copy, so its Intent is the store's own`
+	for name, e := range nodeClaims.List(client.UnsafeDisableDeepCopy) {
+		_ = deletion.Update(name, &e)       // want `e was read without a copy, so its Intent is the store's own`
+		_ = deletion.UpdateWindow(name, &e) // want `e was read without a copy, so its Intent is the store's own`
+	}
+	for name, e := range nodeClaims.List() {
+		_ = deletion.Update(name, &e)
+	}
+}
+
 // fromParameter writes the object of an entry it's passed, which may be a store's own.
 func fromParameter(ctx context.Context, kubeClient client.Writer, e cluster.NodeClaimEntry) {
 	_ = kubeClient.Delete(ctx, e.Object) // want `e.Object is the informer cache's object, which a client write overwrites`

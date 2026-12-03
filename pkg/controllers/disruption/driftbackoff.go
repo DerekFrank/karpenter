@@ -19,7 +19,6 @@ package disruption
 import (
 	"context"
 	"math/rand"
-	"sync"
 	"time"
 
 	"k8s.io/utils/clock"
@@ -31,6 +30,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
+	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 const (
@@ -45,29 +45,32 @@ const (
 // candidate selection while its window holds, so it stops monopolizing the single drift command each pass and stops
 // burning launch attempts. Once the window ends the NodePool is eligible again; a successful replacement resets it, and
 // a failure doubles the window, with jitter, up to the maximum. It keeps the back-off as intent on each NodePool's
-// entry, through the DriftBackoffs handle, so it goes with the NodePool. A window's end notifies the NodePool's entry,
+// entry, through the DriftBackoffs handle, so it goes with the NodePool: the back-off's level, which holds until it's
+// reset, and its window, which the store lapses at its end. A window arming or lapsing notifies the NodePool's entry,
 // which wakes the disruption controller.
 //
 // It's the handle's one writer: the queue records drift outcomes through it, and the controller resets the NodePools
-// that have no drifted NodeClaims left. See designs/drift-per-nodepool-backoff.md.
+// that have no drifted NodeClaims left. Each write reads the NodePool's entry, computes the next back-off from it and
+// Updates it, which conflicts if another write of the back-off, or a new NodePool, came between. See
+// designs/drift-per-nodepool-backoff.md.
 type DriftBackoff struct {
-	// mu serializes writes, so each computes from the back-off it replaces, and guards rand.
-	mu        sync.Mutex
 	handle    *karpentercluster.DriftBackoffs
 	nodePools *karpentercluster.NodePoolState
 	clock     clock.Clock
-	rand      *rand.Rand
-	base      time.Duration
-	max       time.Duration
-	maxLevel  int
+	// int63n draws jitter: math/rand's, which is safe for concurrent use, unless a test sets its own source.
+	int63n   func(int64) int64
+	base     time.Duration
+	max      time.Duration
+	maxLevel int
 }
 
 // DriftBackoffOption configures a DriftBackoff.
 type DriftBackoffOption func(*DriftBackoff)
 
-// WithDriftBackoffRand makes jitter draw from r, so that it's reproducible in tests.
+// WithDriftBackoffRand makes jitter draw from r, so that it's reproducible in tests. r isn't safe for concurrent use,
+// so a test that sets it fails NodePools one at a time.
 func WithDriftBackoffRand(r *rand.Rand) DriftBackoffOption {
-	return func(b *DriftBackoff) { b.rand = r }
+	return func(b *DriftBackoff) { b.int63n = r.Int63n }
 }
 
 // WithDriftBackoffDelays overrides the base and maximum back-off windows, for tests.
@@ -81,7 +84,7 @@ func NewDriftBackoff(clk clock.Clock, nodePools *karpentercluster.NodePoolState,
 		handle:    handle,
 		nodePools: nodePools,
 		clock:     clk,
-		rand:      rand.New(rand.NewSource(time.Now().UnixNano())), //nolint:gosec // jitter does not need a cryptographic source
+		int63n:    rand.Int63n, //nolint:gosec // jitter does not need a cryptographic source
 		base:      driftBackoffBaseDelay,
 		max:       driftBackoffMaxDelay,
 	}
@@ -95,43 +98,82 @@ func NewDriftBackoff(clk clock.Clock, nodePools *karpentercluster.NodePoolState,
 // Fail records an unrecoverable drift replacement failure for the NodePool, and arms or escalates its back-off window.
 // It returns whether it did. A failure of an attempt started before the last failure that armed the window is ignored,
 // even if it completes after that window ends, as is one while the window holds, or for a NodePool that's gone or was
-// replaced under its name.
-func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	e, ok := b.nodePools.Get(nodePool.Name, client.UnsafeDisableDeepCopy)
-	if !ok || e.Object.UID != nodePool.UID {
-		return false
+// replaced under its name. It writes the escalated level, then the window at it, two writes that each retry a
+// conflict, since its caller, the queue, has completed the command; a window whose write fails after its level's is
+// armed by the next failure. It returns a conflict only once a write's retries run out.
+func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (bool, error) {
+	var level int
+	var now time.Time
+	err := karpentercluster.RetryOnConflict(metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField, func() error {
+		level = 0
+		e, ok := b.nodePools.Get(nodePool.Name)
+		if !ok || e.Object.UID != nodePool.UID {
+			return nil
+		}
+		now = b.clock.Now()
+		current := e.Intent.DriftBackoff.Value
+		if !current.LastFailure.IsZero() && !attemptStartedAt.After(current.LastFailure) {
+			return nil
+		}
+		if _, _, backedOff := karpentercluster.DriftBackoffAt(e, now); backedOff {
+			return nil
+		}
+		next := min(current.Level+1, b.maxLevel)
+		e.Intent.DriftBackoff.Value = karpentercluster.DriftBackoff{Level: next, LastFailure: now}
+		if err := b.handle.Update(nodePool.Name, &e); err != nil {
+			return err
+		}
+		level = next
+		return nil
+	})
+	if err != nil || level == 0 {
+		return false, client.IgnoreNotFound(err)
 	}
-	now := b.clock.Now()
-	current := e.Intent.DriftBackoff.Value
-	if !current.LastFailure.IsZero() && !attemptStartedAt.After(current.LastFailure) {
-		return false
-	}
-	if _, _, backedOff := karpentercluster.DriftBackoffAt(e, now); backedOff {
-		return false
-	}
-	level := min(current.Level+1, b.maxLevel)
-	return b.handle.BackOff(nodePool.Name, karpentercluster.DriftBackoff{Level: level, LastFailure: now}, now.Add(b.jitteredWindow(level)))
+	until := now.Add(b.jitteredWindow(level))
+	err = karpentercluster.RetryOnConflict(metrics.NodePoolIntentStore, metrics.DriftWindowIntentField, func() error {
+		e, ok := b.nodePools.Get(nodePool.Name)
+		if !ok || e.Object.UID != nodePool.UID {
+			return nil
+		}
+		e.Intent.DriftWindow = state.Intended[int]{Value: level, Until: until}
+		return b.handle.UpdateWindow(nodePool.Name, &e)
+	})
+	return err == nil, client.IgnoreNotFound(err)
 }
 
-// Reset returns the NodePool to healthy, after a successful drift replacement.
-func (b *DriftBackoff) Reset(nodePoolName string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.handle.Reset(nodePoolName)
+// Reset returns the NodePool to healthy, after a successful drift replacement, whatever its back-off: it clears the
+// back-off and its window. It retries a conflict, and returns one once its retries run out.
+func (b *DriftBackoff) Reset(nodePoolName string) error {
+	return b.handle.Reset(nodePoolName)
 }
 
-// ResetUndrifted resets the back-off, with its level, of every NodePool that has no drifted NodeClaim left that isn't
-// deleting, so that its next drift starts over.
-func (b *DriftBackoff) ResetUndrifted() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+// ResetUndrifted resets the back-off, with its level, and its window, of every NodePool that has no drifted NodeClaim
+// left that isn't deleting, so that its next drift starts over. Each reset reads the NodePool's entry and Updates it,
+// the back-off and then the window, and returns a conflict, for the controller to requeue: a failure recorded between
+// the read and the reset, or a new NodePool, conflicts. A NodeClaim that drifts between them doesn't, since Drifted is
+// derived, so the reset holds and the NodePool's next failure starts over from the first level.
+func (b *DriftBackoff) ResetUndrifted() error {
 	for name, e := range b.nodePools.List(client.UnsafeDisableDeepCopy) {
-		if e.Intent.DriftBackoff.Value.Level > 0 && e.Derived.Drifted == 0 {
-			b.handle.Reset(name)
+		if e.Intent.DriftBackoff.Value.Level == 0 || e.Derived.Drifted != 0 {
+			continue
+		}
+		e, ok := b.nodePools.Get(name)
+		if !ok || e.Intent.DriftBackoff.Value.Level == 0 || e.Derived.Drifted != 0 {
+			continue
+		}
+		e.Intent.DriftBackoff = state.Intended[karpentercluster.DriftBackoff]{}
+		if err := b.handle.Update(name, &e); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		if e.Intent.DriftWindow == (state.Intended[int]{}) {
+			continue
+		}
+		e.Intent.DriftWindow = state.Intended[int]{}
+		if err := b.handle.UpdateWindow(name, &e); client.IgnoreNotFound(err) != nil {
+			return err
 		}
 	}
+	return nil
 }
 
 // Get returns the NodePool's back-off level, the end of its window, and whether its window holds now. A level of 0 is
@@ -166,7 +208,7 @@ func (b *DriftBackoff) jitteredWindow(level int) time.Duration {
 	if half <= 0 {
 		return w
 	}
-	return half + time.Duration(b.rand.Int63n(int64(half)))
+	return half + time.Duration(b.int63n(int64(half)))
 }
 
 // saturationLevel returns the smallest level, from 1, whose window before jitter reaches max, so that the level stops
@@ -186,12 +228,13 @@ func driftBackoffEnabled(ctx context.Context, backoff *DriftBackoff) bool {
 	return options.FromContext(ctx).FeatureGates.NodePoolDriftBackoff && backoff != nil
 }
 
-// resetUndriftedNodePoolBackoffs resets the back-off of every NodePool with no drifted NodeClaim left.
-func resetUndriftedNodePoolBackoffs(ctx context.Context, backoff *DriftBackoff) {
+// resetUndriftedNodePoolBackoffs resets the back-off of every NodePool with no drifted NodeClaim left, and returns a
+// reset's conflict for the controller to requeue.
+func resetUndriftedNodePoolBackoffs(ctx context.Context, backoff *DriftBackoff) error {
 	if !driftBackoffEnabled(ctx, backoff) {
-		return
+		return nil
 	}
-	backoff.ResetUndrifted()
+	return backoff.ResetUndrifted()
 }
 
 // initDriftBackoffMetrics registers a zero-valued back-off counter for each NodePool so the metric is visible (at 0)

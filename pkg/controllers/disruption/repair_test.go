@@ -1362,7 +1362,7 @@ var _ = Describe("Repair", func() {
 			registerNode(nodeClaim, node)
 			markUnhealthy(node, "BadNode")
 			env.Clock.Step(31 * time.Minute)
-			cs.Nomination.Nominate(ctx, nodeClaim.Name)
+			Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name)).To(Succeed())
 
 			ExpectSingletonReconciled(ctx, repairController)
 			Expect(queue.GetCommands()).To(HaveLen(1))

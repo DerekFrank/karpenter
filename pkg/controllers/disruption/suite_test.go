@@ -268,9 +268,9 @@ var _ = Describe("Simulate Scheduling", func() {
 
 		// Mark all nodeclaims as marked for deletion
 		for i := range nodeClaims {
-			cs.Deletion.Mark(nodeClaims[i].Name)
+			Expect(cs.Deletion.Mark(nodeClaims[i].Name)).To(Succeed())
 		}
-		cs.Deletion.Unmark(nodeClaims[0].Name)
+		Expect(cs.Deletion.Unmark(nodeClaims[0].Name)).To(Succeed())
 
 		pdbs, err := pdb.NewLimits(ctx, env.Client)
 		Expect(err).To(Succeed())
@@ -829,7 +829,7 @@ var _ = Describe("BuildDisruptionBudgetMapping", func() {
 		// Delete one node and nodeclaim
 		Expect(env.Client.Delete(ctx, nodeClaims[0])).To(Succeed())
 		Expect(env.Client.Delete(ctx, nodes[0])).To(Succeed())
-		cs.Deletion.Mark(nodeClaims[1].Name)
+		Expect(cs.Deletion.Mark(nodeClaims[1].Name)).To(Succeed())
 
 		for _, reason := range allKnownDisruptionReasons {
 			budgets, err := disruption.BuildDisruptionBudgetMapping(ctx, cs.NodePoolState, env.Clock, env.Client, cloudProvider, recorder, reason)
@@ -1847,7 +1847,7 @@ var _ = Describe("Candidate Filtering", func() {
 		})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
-		cs.Nomination.Nominate(ctx, nodeClaim.Name)
+		Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name)).To(Succeed())
 
 		Expect(launchedNodeClaims()).To(HaveLen(1))
 		_, err := disruption.NewCandidate(ctx, cluster.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
@@ -1890,7 +1890,7 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		cs.Deletion.Mark(nodeClaim.Name)
+		Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
 
 		Expect(launchedNodeClaims()).To(HaveLen(1))
 		_, err := disruption.NewCandidate(ctx, cluster.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)

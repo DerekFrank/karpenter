@@ -4262,7 +4262,7 @@ var _ = Context("Scheduling", func() {
 			Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("small-instance-type"))
 
 			// Mark for deletion so that we consider all pods on this node for reschedulability
-			cs.Deletion.Mark(ExpectNodeViewExists(cluster, node).NodeClaim().Name)
+			Expect(cs.Deletion.Mark(ExpectNodeViewExists(cluster, node).NodeClaim().Name)).To(Succeed())
 
 			// Trigger a provisioning loop and expect another node to get created
 			ExpectProvisioned(ctx, env.Client, cloudProvider, prov)
@@ -4288,7 +4288,7 @@ var _ = Context("Scheduling", func() {
 			Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("small-instance-type"))
 
 			// Mark for deletion so that we consider all pods on this node for reschedulability
-			cs.Deletion.Mark(ExpectNodeViewExists(cluster, node).NodeClaim().Name)
+			Expect(cs.Deletion.Mark(ExpectNodeViewExists(cluster, node).NodeClaim().Name)).To(Succeed())
 
 			// Trigger an eviction to set the deletion timestamp but not delete the pod
 			ExpectEvicted(ctx, env.Client, pod)
@@ -4345,7 +4345,7 @@ var _ = Context("Scheduling", func() {
 			ExpectManualBinding(ctx, env.Client, pod, node)
 
 			// Mark for deletion so that we consider all pods on this node for reschedulability
-			cs.Deletion.Mark(nodeClaim.Name)
+			Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
 
 			// Trigger an eviction to set the deletion timestamp but not delete the pod
 			ExpectEvicted(ctx, env.Client, pod)
@@ -4389,7 +4389,7 @@ var _ = Context("Scheduling", func() {
 			Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("small-instance-type"))
 
 			// Mark for deletion so that we consider all pods on this node for reschedulability
-			cs.Deletion.Mark(ExpectNodeViewExists(cluster, node).NodeClaim().Name)
+			Expect(cs.Deletion.Mark(ExpectNodeViewExists(cluster, node).NodeClaim().Name)).To(Succeed())
 
 			// Trigger an eviction to set the deletion timestamp but not delete the pod
 			ExpectEvicted(ctx, env.Client, pod)
@@ -4433,7 +4433,7 @@ var _ = Context("Scheduling", func() {
 			Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("small-instance-type"))
 
 			// Mark for deletion so that we consider all pods on this node for reschedulability
-			cs.Deletion.Mark(ExpectNodeViewExists(cluster, node).NodeClaim().Name)
+			Expect(cs.Deletion.Mark(ExpectNodeViewExists(cluster, node).NodeClaim().Name)).To(Succeed())
 
 			// Trigger an eviction to set the deletion timestamp but not delete the pod
 			ExpectEvicted(ctx, env.Client, pod)
@@ -4469,7 +4469,7 @@ var _ = Context("Scheduling", func() {
 				Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("small-instance-type"))
 
 				// Mark for deletion so that we consider all pods on this node for reschedulability
-				cs.Deletion.Mark(ExpectNodeViewExists(cluster, node).NodeClaim().Name)
+				Expect(cs.Deletion.Mark(ExpectNodeViewExists(cluster, node).NodeClaim().Name)).To(Succeed())
 
 				// Trigger a provisioning loop and expect that we don't create more nodes
 				ExpectProvisioned(ctx, env.Client, cloudProvider, prov)

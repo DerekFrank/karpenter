@@ -22,11 +22,13 @@ import (
 	"github.com/samber/lo"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/state"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 )
@@ -65,8 +67,8 @@ type Pods struct {
 	bySimulatedNodeClaim *PodIndex[string]
 }
 
-func newPods(from state.Newest) *Pods {
-	store := state.NewObjectStore[types.NamespacedName, *corev1.Pod, struct{}, PodIntent](from)
+func newPods(clk clock.Clock, from state.Newest) *Pods {
+	store := state.NewObjectStore[types.NamespacedName, *corev1.Pod, struct{}, PodIntent](from, state.WithClock(clk))
 	return &Pods{
 		Reader: store.Reader,
 		store:  store,
@@ -118,27 +120,63 @@ func PodsOn(podsByNode *PodIndex[string], nodeName string) []*corev1.Pod {
 
 // PodScheduling is the handle of what the provisioner decides about each pod as it schedules it, the Scheduling
 // intent on the pod's entry, for the provisioner, its one writer, and the provisioning pod controller, which acks the
-// pods the provisioner will schedule. Each write is a read-modify-write of the pod's intent. A pod the store doesn't
-// hold has no intent, so a write for it does nothing.
+// pods the provisioner will schedule. Each write reads the pod's entry, changes its fields and Updates them, again on
+// a conflict, since its callers, inside a scheduling pass, can't requeue: a write whose retries run out is dropped, as
+// IntentConflictsTotal counts. A pod the store doesn't hold has no intent, so a write for it does nothing.
 type PodScheduling struct {
 	clock  clock.Clock
+	pods   *Pods
 	intent *state.Intent[types.NamespacedName, *corev1.Pod, struct{}, PodIntent, PodSchedulingFields]
 }
 
 func newPodScheduling(clk clock.Clock, pods *Pods) *PodScheduling {
 	return &PodScheduling{
-		clock:  clk,
-		intent: state.NewIntent(pods.store, func(i *PodIntent) *state.Intended[PodSchedulingFields] { return &i.Scheduling }),
+		clock: clk,
+		pods:  pods,
+		intent: newIntent(pods.store, podResource, metrics.PodIntentStore, metrics.SchedulingIntentField,
+			func(i *PodIntent) *state.Intended[PodSchedulingFields] { return &i.Scheduling }),
 	}
+}
+
+// write changes the pod's fields with change, and returns them as written, and whether it wrote them. A change that
+// leaves them as they were writes nothing, and returns them.
+func (p *PodScheduling) write(pod types.NamespacedName, change func(*PodSchedulingFields)) (written PodSchedulingFields, ok bool) {
+	// Most writes change nothing, such as an ack of a pod acked already, so a read without a copy of the pod rules them
+	// out first.
+	shared, exists := p.pods.Get(pod, client.UnsafeDisableDeepCopy)
+	if !exists {
+		return written, false
+	}
+	next := shared.Intent.Scheduling.Value
+	if change(&next); next == shared.Intent.Scheduling.Value {
+		return next, true
+	}
+	err := RetryOnConflict(metrics.PodIntentStore, metrics.SchedulingIntentField, func() error {
+		e, exists := p.pods.Get(pod)
+		if !exists {
+			return apierrors.NewNotFound(podResource, pod.String())
+		}
+		f := &e.Intent.Scheduling.Value
+		before := *f
+		if change(f); *f == before {
+			written = before
+			return nil
+		}
+		if err := p.intent.Update(pod, &e); err != nil {
+			return err
+		}
+		written = e.Intent.Scheduling.Value
+		return nil
+	})
+	return written, err == nil
 }
 
 // Ack records when the provisioner first saw each pod as pending.
 func (p *PodScheduling) Ack(pods ...*corev1.Pod) {
 	now := p.clock.Now()
 	for _, pod := range pods {
-		p.intent.Update(client.ObjectKeyFromObject(pod), func(f PodSchedulingFields) PodSchedulingFields {
+		p.write(client.ObjectKeyFromObject(pod), func(f *PodSchedulingFields) {
 			f.AckedAt = lo.Ternary(f.AckedAt.IsZero(), now, f.AckedAt)
-			return f
 		})
 	}
 }
@@ -149,9 +187,8 @@ func (p *PodScheduling) Ack(pods ...*corev1.Pod) {
 func (p *PodScheduling) MarkDecisions(podErrors map[*corev1.Pod]error, npPods map[string][]*corev1.Pod, ncPods map[string][]*corev1.Pod) {
 	now := p.clock.Now()
 	for pod := range podErrors {
-		p.markDecision(client.ObjectKeyFromObject(pod), now, func(f PodSchedulingFields) PodSchedulingFields {
+		p.markDecision(client.ObjectKeyFromObject(pod), now, func(f *PodSchedulingFields) {
 			f.SchedulableAt, f.NodeClaim = time.Time{}, ""
-			return f
 		})
 	}
 	for _, pods := range npPods {
@@ -163,9 +200,8 @@ func (p *PodScheduling) MarkDecisions(podErrors map[*corev1.Pod]error, npPods ma
 			if podutils.IsScheduled(pod) {
 				continue
 			}
-			p.markDecision(client.ObjectKeyFromObject(pod), now, func(f PodSchedulingFields) PodSchedulingFields {
+			p.markDecision(client.ObjectKeyFromObject(pod), now, func(f *PodSchedulingFields) {
 				f.SchedulableAt = lo.Ternary(f.SchedulableAt.IsZero(), now, f.SchedulableAt)
-				return f
 			})
 		}
 	}
@@ -174,20 +210,17 @@ func (p *PodScheduling) MarkDecisions(podErrors map[*corev1.Pod]error, npPods ma
 
 // markDecision applies the decision to the pod's fields, records now as when the pod was first decided on, and
 // observes the decision latency from the pod's ack the first time.
-func (p *PodScheduling) markDecision(pod types.NamespacedName, now time.Time, decide func(PodSchedulingFields) PodSchedulingFields) {
+func (p *PodScheduling) markDecision(pod types.NamespacedName, now time.Time, decide func(*PodSchedulingFields)) {
 	var first bool
-	var ackedAt time.Time
-	p.intent.Update(pod, func(f PodSchedulingFields) PodSchedulingFields {
-		f = decide(f)
+	written, ok := p.write(pod, func(f *PodSchedulingFields) {
+		decide(f)
 		if first = f.DecidedAt.IsZero(); first {
 			f.DecidedAt = now
 		}
-		ackedAt = f.AckedAt
-		return f
 	})
 	// We should have ACK'd the pod.
-	if first && !ackedAt.IsZero() {
-		PodSchedulingDecisionSeconds.Observe(p.clock.Since(ackedAt).Seconds(), nil)
+	if ok && first && !written.AckedAt.IsZero() {
+		PodSchedulingDecisionSeconds.Observe(p.clock.Since(written.AckedAt).Seconds(), nil)
 	}
 }
 
@@ -195,10 +228,7 @@ func (p *PodScheduling) markDecision(pod types.NamespacedName, now time.Time, de
 func (p *PodScheduling) MapToNodeClaims(ncPods map[string][]*corev1.Pod) {
 	for nodeClaim, pods := range ncPods {
 		for _, pod := range pods {
-			p.intent.Update(client.ObjectKeyFromObject(pod), func(f PodSchedulingFields) PodSchedulingFields {
-				f.NodeClaim = nodeClaim
-				return f
-			})
+			p.write(client.ObjectKeyFromObject(pod), func(f *PodSchedulingFields) { f.NodeClaim = nodeClaim })
 		}
 	}
 }

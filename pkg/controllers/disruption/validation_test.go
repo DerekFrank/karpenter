@@ -275,7 +275,7 @@ func churn(nodes []*corev1.Node, nodeClaims []*v1.NodeClaim) {
 	// The callers may order nodes and nodeClaims differently, so find the NodeClaim of nodes[0] by its providerID.
 	for _, nodeClaim := range nodeClaims {
 		if nodeClaim.Status.ProviderID == nodes[0].Spec.ProviderID {
-			cs.Nomination.Nominate(ctx, nodeClaim.Name)
+			Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name)).To(Succeed())
 		}
 	}
 }
@@ -291,7 +291,7 @@ func blockingBudget(nodes []*corev1.Node, nodeClaims []*v1.NodeClaim, nodePool *
 func nominated(nodes []*corev1.Node, nodeClaims []*v1.NodeClaim) {
 	ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 	for i := range nodes {
-		cs.Nomination.Nominate(ctx, nodeClaims[i].Name)
-		cs.Nomination.Nominate(ctx, nodeClaims[i].Name)
+		Expect(cs.Nomination.Nominate(ctx, nodeClaims[i].Name)).To(Succeed())
+		Expect(cs.Nomination.Nominate(ctx, nodeClaims[i].Name)).To(Succeed())
 	}
 }

@@ -118,7 +118,7 @@ var _ = Describe("Drift back-off", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{bNode, hNode}, []*v1.NodeClaim{bNC, hNC})
 
 			// Back off the older pool.
-			driftBackoff.Fail(backedOff, env.Clock.Now())
+			Expect(driftBackoff.Fail(backedOff, env.Clock.Now())).Error().ToNot(HaveOccurred())
 			Expect(driftBackedOff(backedOff)).To(BeTrue())
 
 			ExpectSingletonReconciled(ctx, disruptionController)
@@ -139,7 +139,7 @@ var _ = Describe("Drift back-off", func() {
 			ExpectApplied(ctx, env.Client, backedOff, healthy, bNC, bNode, hNC, hNode)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{bNode, hNode}, []*v1.NodeClaim{bNC, hNC})
 
-			driftBackoff.Fail(backedOff, env.Clock.Now())
+			Expect(driftBackoff.Fail(backedOff, env.Clock.Now())).Error().ToNot(HaveOccurred())
 			Expect(driftBackedOff(backedOff)).To(BeTrue())
 
 			ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodePoolDriftBackoff: new(false)}}))
@@ -165,7 +165,7 @@ var _ = Describe("Drift back-off", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nc, node)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nc})
 
-			driftBackoff.Fail(nodePool, env.Clock.Now())
+			Expect(driftBackoff.Fail(nodePool, env.Clock.Now())).Error().ToNot(HaveOccurred())
 			Expect(driftBackedOff(nodePool)).To(BeTrue())
 
 			// While backed off, drift produces no command for the pool.
@@ -353,7 +353,7 @@ var _ = Describe("DriftBackoff", func() {
 		Expect(backoff.Fail(spark, env.Clock.Now())).To(BeTrue())
 		Expect(backedOff(spark)).To(BeTrue())
 
-		backoff.Reset(spark.Name)
+		Expect(backoff.Reset(spark.Name)).To(Succeed())
 		level, _, b := backoff.Get(spark)
 		Expect(level).To(Equal(0))
 		Expect(b).To(BeFalse())
@@ -369,7 +369,7 @@ var _ = Describe("DriftBackoff", func() {
 		expireWindow(spark)
 		Expect(backoff.Fail(spark, env.Clock.Now())).To(BeTrue())
 
-		backoff.ResetUndrifted()
+		Expect(backoff.ResetUndrifted()).To(Succeed())
 		level, _, b := backoff.Get(spark)
 		Expect(level).To(Equal(0))
 		Expect(b).To(BeFalse())

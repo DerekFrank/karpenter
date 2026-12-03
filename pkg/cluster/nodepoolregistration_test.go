@@ -22,6 +22,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 
@@ -54,7 +55,7 @@ func recordOutcome(rec *Registrations, nodePool *v1.NodePool, registered bool) {
 	if !registered {
 		outcome.Reason, outcome.Message = "RegistrationFailed", "Failed to register node"
 	}
-	rec.Record(nodePool, registrationNodeClassGeneration, outcome)
+	Expect(rec.Record(nodePool, registrationNodeClassGeneration, outcome)).To(Succeed())
 }
 
 func expectRegistration(s *NodePoolState, nodePool *v1.NodePool, want RegistrationStatus) {
@@ -101,9 +102,9 @@ var _ = Describe("NodePool Registration", func() {
 		Entry("only the newest RegistrationBufferSize count", []bool{false, false, true, true, true}, RegistrationHealthy, []bool{false, true, true, true}),
 	)
 	It("should keep the newest failure's reason and message", func() {
-		rec.Record(np, registrationNodeClassGeneration, RegistrationOutcome{Reason: "First", Message: "first"})
-		rec.Record(np, registrationNodeClassGeneration, RegistrationOutcome{Reason: "Second", Message: "second"})
-		rec.Record(np, registrationNodeClassGeneration, RegistrationOutcome{Registered: true})
+		Expect(rec.Record(np, registrationNodeClassGeneration, RegistrationOutcome{Reason: "First", Message: "first"})).To(Succeed())
+		Expect(rec.Record(np, registrationNodeClassGeneration, RegistrationOutcome{Reason: "Second", Message: "second"})).To(Succeed())
+		Expect(rec.Record(np, registrationNodeClassGeneration, RegistrationOutcome{Registered: true})).To(Succeed())
 		Expect(s.RegistrationHealth(np, registrationNodeClassGeneration)).To(Equal(RegistrationHealth{Status: RegistrationUnhealthy, Reason: "Second", Message: "second"}))
 	})
 	It("should keep each NodePool's own outcomes", func() {
@@ -149,7 +150,7 @@ var _ = Describe("NodePool Registration", func() {
 
 			changed, nodeClassGeneration := change(np.DeepCopy(), registrationNodeClassGeneration)
 			Expect(s.RegistrationHealth(changed, nodeClassGeneration).Status).To(Equal(RegistrationUnknown), "the new spec counts the old spec's outcomes")
-			rec.Record(changed, nodeClassGeneration, RegistrationOutcome{Registered: true})
+			Expect(rec.Record(changed, nodeClassGeneration, RegistrationOutcome{Registered: true})).To(Succeed())
 			Expect(s.RegistrationHealth(changed, nodeClassGeneration).Status).To(Equal(RegistrationHealthy))
 			Expect(registration(s, np.Name).Outcomes).To(Equal([]bool{true}), "the new spec's record keeps the old spec's outcomes")
 			Expect(registration(s, np.Name).Reason).To(BeEmpty(), "the new spec's record keeps the old spec's failure")
@@ -198,7 +199,7 @@ var _ = Describe("NodePool Registration", func() {
 		Expect(got.Outcomes).To(BeNil(), "Registration = %+v once the NodePool is gone, want none", got)
 		_, ok := s.store.Get(np.Name)
 		Expect(ok).To(BeFalse(), "a gone NodePool keeps its entry")
-		recordOutcome(rec, np, true)
+		Expect(apierrors.IsNotFound(rec.Record(np, registrationNodeClassGeneration, RegistrationOutcome{Registered: true}))).To(BeTrue(), "a record for a NodePool cluster state doesn't hold, want NotFound")
 		Expect(registration(s, np.Name)).To(BeZero(), "recorded an outcome for a NodePool cluster state doesn't hold")
 
 		// A NodePool that replaces another under its name starts with none, though it keeps what the NodeClaims count.
