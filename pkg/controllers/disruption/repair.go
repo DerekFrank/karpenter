@@ -86,7 +86,7 @@ func (r *Repair) ShouldDisrupt(ctx context.Context, c *Candidate) bool {
 		panic(fmt.Sprintf("repair candidate has no Node: %#v", c))
 	}
 	// Cluster state matches the Node against the repair policies as it changes; only the toleration is resolved here.
-	c.RepairPolicyResult = repairResult(c.Entry, r.clock.Now())
+	c.RepairPolicyResult = repairResult(r.cluster.Nodes, c.Entry, r.clock.Now())
 	// Resolve rejects an empty Action, so this also skips healthy Nodes and those still within toleration.
 	if !r.rebootHistory.Resolve(c) {
 		return false
@@ -340,11 +340,16 @@ func (r *Repair) Class() string { return RepairDisruptionClass }
 func (r *Repair) ConsolidationType() string { return "" }
 
 // repairResult returns the repair decision for the managed node's Node at now, from the policy matches cluster state
-// keeps current on its NodeClaim's entry. An empty Action means no policy applies or none has waited out its toleration
-// yet. Tolerations are measured from no earlier than the end of the last reboot, since a node rejoins uninitialized
-// after a successful reboot and its conditions may not have caught up yet.
-func repairResult(e karpentercluster.NodeClaimEntry, now time.Time) repair.Result {
+// keeps current on the entry of the Node its NodeClaim's entry links. A node in flight has none. An empty Action means
+// no policy applies or none has waited out its toleration yet. Tolerations are measured from no earlier than the end
+// of the last reboot, since a node rejoins uninitialized after a successful reboot and its conditions may not have
+// caught up yet.
+func repairResult(nodes *karpentercluster.Nodes, e karpentercluster.NodeClaimEntry, now time.Time) repair.Result {
 	if karpentercluster.InFlight(e) {
+		return repair.Result{}
+	}
+	node, ok := nodes.Get(karpentercluster.ViewOfNodeClaim(e).NodeName(), client.UnsafeDisableDeepCopy)
+	if !ok {
 		return repair.Result{}
 	}
 	var rebootFinishedAt time.Time
@@ -353,5 +358,5 @@ func repairResult(e karpentercluster.NodeClaimEntry, now time.Time) repair.Resul
 			rebootFinishedAt = c.LastTransitionTime.Time
 		}
 	}
-	return repair.Resolve(e.Derived.RepairPolicyMatches, now, rebootFinishedAt)
+	return repair.Resolve(node.Derived.RepairPolicyMatches, now, rebootFinishedAt)
 }

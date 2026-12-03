@@ -18,13 +18,6 @@ package node
 
 import "github.com/prometheus/client_golang/prometheus"
 
-// The node count's contributions, for their law checks.
-type (
-	NodeCounts        = nodeCounts
-	LaunchedNodeClaim = launchedNodeClaim
-	UnmanagedNode     = unmanagedNode
-)
-
 // SyncedCollector is the collector of whether cluster state is synced, for a test to register on its own registry.
 func (c *Controller) SyncedCollector() prometheus.Collector { return c.syncedCollector() }
 

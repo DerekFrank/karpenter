@@ -213,7 +213,7 @@ var _ = Describe("ValidateNodeDisruptable", func() {
 		} else {
 			nc.StatusConditions().SetFalse(v1.ConditionTypeRebooting, v1.RebootReasonSucceeded, "done")
 		}
-		return karpentercluster.NodeClaimEntry{Object: nc, Derived: karpentercluster.NodeClaimDerived{Node: n}}
+		return karpentercluster.NodeClaimEntry{Object: nc, Derived: karpentercluster.NodeClaimDerived{Linked: karpentercluster.LinkedNode{Node: n}}}
 	}
 	It("should reject a rebooting node", func() {
 		err := disruption.ValidateNodeDisruptable(nodeEntry(metav1.ConditionTrue), clock.RealClock{})

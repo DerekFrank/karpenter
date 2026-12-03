@@ -49,7 +49,7 @@ var _ = ginkgo.Describe("Requires", func() {
 		from.Put(nodeClaim("a", "x", 1, "1"))
 		nodeClaims := NewObjectStore[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](from)
 		pools := newPools()
-		Derive(nodeClaims.Reader, pools, poolOf, usageOf)
+		Derive(nodeClaims.Reader, pools, poolOf, usageOf, whole)
 
 		reconciled := make(chan poolFields, 1)
 		c, err := controller.NewTypedUnmanaged("requires", controller.TypedOptions[reconcile.Request]{

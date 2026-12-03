@@ -67,7 +67,7 @@ type Controller struct {
 // come from NodePoolState, which counts a NodeClaim until it's gone.
 type nodeCounts struct {
 	NodeClaims karpentercluster.NodeClaimCounts
-	Reserved   int64
+	Reserved   int
 }
 
 func nodeCountsOf(_ string, e karpentercluster.NodePoolEntry) any {

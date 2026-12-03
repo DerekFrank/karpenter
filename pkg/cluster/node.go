@@ -18,7 +18,6 @@ package cluster
 
 import (
 	"iter"
-	"slices"
 	"strings"
 
 	"github.com/samber/lo"
@@ -114,25 +113,9 @@ func Unmanaged(node *corev1.Node) bool {
 	return OwnerNodeClaim(node) == "" && node.Labels[v1.NodePoolLabelKey] == ""
 }
 
-// repairMatches are a tracked Node's contribution to its own entry: the repair policies its conditions match.
-type repairMatches []repair.Match
-
-func (m repairMatches) Update(f NodeDerived, _ repairMatches) NodeDerived {
-	f.RepairPolicyMatches = m
-	return f
-}
-
-func (m repairMatches) Delete(f NodeDerived) NodeDerived {
-	f.RepairPolicyMatches = nil
-	return f
-}
-
-func (m repairMatches) Equal(o repairMatches) bool {
-	return slices.EqualFunc(m, o, repair.Match.Equal)
-}
-
-// deriveRepairMatches matches each tracked Node against the repair policies as it changes. Matching only runs for a
-// Node with a condition a policy covers.
+// deriveRepairMatches matches each tracked Node against the repair policies as it changes, onto its own entry's
+// RepairPolicyMatches: one contributor per key, the Node itself. Matching only runs for a Node with a condition a
+// policy covers.
 func (n *Nodes) deriveRepairMatches(matcher *repair.PolicyMatcher) {
 	state.Derive(n.Reader, n.store,
 		func(name string, e NodeEntry) string {
@@ -141,20 +124,10 @@ func (n *Nodes) deriveRepairMatches(matcher *repair.PolicyMatcher) {
 			}
 			return name
 		},
-		func(_ string, e NodeEntry) repairMatches { return matcher.Match(e.Object) }, state.FromObject())
-}
-
-// csiDrivers are a CSINode's contribution to its Node's entry: its drivers.
-type csiDrivers []storagev1.CSINodeDriver
-
-func (d csiDrivers) Update(f NodeDerived, _ csiDrivers) NodeDerived {
-	f.Usage.CSIDrivers = d
-	return f
-}
-
-func (d csiDrivers) Delete(f NodeDerived) NodeDerived {
-	f.Usage.CSIDrivers = nil
-	return f
+		func(_ string, e NodeEntry) state.Value[[]repair.Match] {
+			return state.Value[[]repair.Match]{V: matcher.Match(e.Object)}
+		},
+		func(f *NodeDerived) *[]repair.Match { return &f.RepairPolicyMatches }, state.FromObject())
 }
 
 // CSINodes are the CSINodes, by name, which is their Node's: an object store. Each one's drivers count the volumes its
@@ -169,14 +142,15 @@ func newCSINodes(from state.Newest) *CSINodes {
 	return &CSINodes{Reader: store.Reader, store: store}
 }
 
-// deriveDrivers carries each CSINode's drivers to its Node's entry.
+// deriveDrivers carries each CSINode's drivers to its Node's entry: one contributor per key, the CSINode of the Node's
+// name.
 func (c *CSINodes) deriveDrivers(nodes *Nodes) {
 	state.Derive(c.Reader, nodes.store,
 		func(name string, _ state.Entry[*storagev1.CSINode, struct{}, struct{}]) string { return name },
-		func(_ string, e state.Entry[*storagev1.CSINode, struct{}, struct{}]) csiDrivers {
-			return csiDrivers(e.Object.Spec.Drivers)
+		func(_ string, e state.Entry[*storagev1.CSINode, struct{}, struct{}]) state.Value[[]storagev1.CSINodeDriver] {
+			return state.Value[[]storagev1.CSINodeDriver]{V: e.Object.Spec.Drivers}
 		},
-		state.FromObject())
+		func(f *NodeDerived) *[]storagev1.CSINodeDriver { return &f.Usage.CSIDrivers }, state.FromObject())
 }
 
 // ForPodsWithAntiAffinity calls fn with each pod with required anti-affinity terms bound to a tracked Node, and the

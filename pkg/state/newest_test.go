@@ -66,7 +66,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		objects = statetest.NewObjects()
 		nodeClaims = newObjectNodeClaims(objects)
 		s = newPools()
-		Derive(nodeClaims.Reader, s, poolOf, usageOf)
+		Derive(nodeClaims.Reader, s, poolOf, usageOf, whole)
 	})
 
 	ginkgo.It("should apply the newest version on each notification, and drop the entry once it's gone", func() {
@@ -87,7 +87,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		Derive(nodeClaims.Reader, counts, poolOf, func(_ types.NamespacedName, e nodeClaimEntry) counted {
 			dispatched++
 			return counted{Name: e.Object.Name, CPU: e.Object.Status.Capacity.Cpu().Value()}
-		})
+		}, whole)
 		nc := nodeClaim("a", "x", 1, "2")
 		objects.Put(nc)
 		Expect(changes).To(Equal(1))
@@ -296,7 +296,7 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 		s = newPools()
 		Derive(nodeClaims.Reader, s, poolOf, func(_ types.NamespacedName, e nodeClaimEntry) usage {
 			return usage{CPU: lo.Ternary[int64](e.Object.DeletionTimestamp.IsZero(), 0, 1), Count: 1}
-		})
+		}, whole)
 		nc = nodeClaim("a", "x", 0, "1")
 		nc.ResourceVersion, nc.UID = "", ""
 		Expect(kubeClient.Create(ctx, nc)).To(Succeed())

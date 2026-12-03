@@ -66,8 +66,8 @@ var _ = Describe("NodePool Members", func() {
 		// LaunchedNodes(a) is the launched NodeClaims, the first linked to n1 by its owner reference.
 		launched := nodePools.LaunchedNodes("a")
 		Expect(launched).To(HaveLen(2))
-		Expect(launched[0].Derived.Node).ToNot(BeNil())
-		Expect(launched[0].Derived.Node.Name).To(Equal("n1"))
+		Expect(launched[0].Derived.Linked.Node).ToNot(BeNil())
+		Expect(launched[0].Derived.Linked.Node.Name).To(Equal("n1"))
 		remove(node)
 		expect()
 		remove(nodeClaim("nc-1", "a", ""), nodeClaim("nc-3", "a", ""))

@@ -64,6 +64,8 @@ import (
 // simulations read the rest of the cluster's capacity through the provisioner.
 type Stores struct {
 	NodeClaims *karpentercluster.NodeClaims
+	// Nodes are read for the repair policy matches on a managed node's Node's entry.
+	Nodes      *karpentercluster.Nodes
 	Cluster    *karpentercluster.Clusters
 	PodsByNode *karpentercluster.PodIndex[string]
 	// RepairPolicyMatcher is the matcher cluster state matches Nodes with, nil when node repair is disabled.
@@ -72,7 +74,7 @@ type Stores struct {
 
 // StoresOf returns the stores of cluster state disruption reads.
 func StoresOf(s karpentercluster.State) Stores {
-	return Stores{NodeClaims: s.NodeClaims, Cluster: s.Cluster, PodsByNode: s.PodsByNode, RepairPolicyMatcher: s.RepairPolicyMatcher}
+	return Stores{NodeClaims: s.NodeClaims, Nodes: s.Nodes, Cluster: s.Cluster, PodsByNode: s.PodsByNode, RepairPolicyMatcher: s.RepairPolicyMatcher}
 }
 
 // launchedNodeClaims returns the entries of the launched NodeClaims, the nodes disruption considers, with the store's
@@ -181,10 +183,12 @@ func (c *Controller) Name() string {
 //     launching, linking its Node, starting to delete or going; being marked for deletion; its Drifted or
 //     Consolidatable condition or its do-not-disrupt annotation changing; or its buffer pods coming or going. Its
 //     nomination, status heartbeats and other conditions don't wake it. The same source carries its Node's inputs, on
-//     the NodeClaim's entry: the Node initializing, its do-not-disrupt annotation or its repair policy matches
-//     changing in number; and its pods' usage, as a pod binds to it or leaves it, starts to terminate, or gains or
-//     loses the do-not-disrupt annotation. A pod's status, its other metadata, pods waiting to schedule, which have no
-//     Node, and the Node's heartbeat don't wake it.
+//     the NodeClaim's entry: the Node initializing or its do-not-disrupt annotation changing; and its pods' usage, as
+//     a pod binds to it or leaves it, starts to terminate, or gains or loses the do-not-disrupt annotation. A pod's
+//     status, its other metadata, pods waiting to schedule, which have no Node, and the Node's heartbeat don't wake
+//     it.
+//   - the Node store, narrowed to each managed Node's repair policy matches (Nodes.RepairSource): their number
+//     changing, on the Node's entry, which repair reads by following its NodeClaim's link.
 //   - a managed NodePool's spec changing, through its generation.
 //   - the NodeClaim store's UnlaunchedSource: a NodeClaim launching, which can end the wait on NodeClaimsLaunched. It
 //     doesn't count as a change for consolidation, since a launch also changes the NodeClaim's inputs.
@@ -201,7 +205,7 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(singleton.Source()).
-		WatchesRawSource(karpenterstate.Requires(c.cluster.NodeClaims, c.cluster.Cluster, c.nodePools)).
+		WatchesRawSource(karpenterstate.Requires(c.cluster.NodeClaims, c.cluster.Nodes, c.cluster.Cluster, c.nodePools)).
 		// Every source enqueues the same empty request, so the controller runs once for each burst of changes.
 		WatchesRawSource(c.wakes()).
 		Watches(&v1.NodePool{}, handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {

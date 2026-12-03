@@ -58,26 +58,14 @@ func (c *Clusters) Counts() ClusterDerived {
 	return e.Derived
 }
 
-// unlaunchedNodeClaim is an unlaunched NodeClaim's contribution of one to the cluster's UnlaunchedNodeClaims.
-type unlaunchedNodeClaim int
-
-func (n unlaunchedNodeClaim) Update(d ClusterDerived, prev unlaunchedNodeClaim) ClusterDerived {
-	d.UnlaunchedNodeClaims += int(n - prev)
-	return d
-}
-
-func (n unlaunchedNodeClaim) Delete(d ClusterDerived) ClusterDerived {
-	d.UnlaunchedNodeClaims -= int(n)
-	return d
-}
-
-// derive keeps the cluster's counts from the NodeClaim store.
+// derive keeps the cluster's counts from the NodeClaim store: each unlaunched NodeClaim counts one.
 func (c *Clusters) derive(nodeClaims *NodeClaims) {
 	state.Derive(nodeClaims.Reader, c.store,
 		func(_ string, e NodeClaimEntry) Cluster {
 			return lo.Ternary(e.Object.Status.ProviderID == "", TheCluster, Cluster{})
 		},
-		func(string, NodeClaimEntry) unlaunchedNodeClaim { return 1 }, state.FromObject())
+		func(string, NodeClaimEntry) state.Count { return 1 },
+		func(d *ClusterDerived) *int { return &d.UnlaunchedNodeClaims }, state.FromObject())
 }
 
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,

@@ -26,7 +26,7 @@ import (
 )
 
 // checkNodeEntryFields reports, outside pkg/cluster and pkg/state, a read of a node fact NodeView owns straight from a
-// node entry: any field of the Node a NodeClaim entry's Derived.Node holds, and the Labels, Spec.Taints,
+// node entry: any field of the Node a NodeClaim entry's Derived.Linked.Node holds, and the Labels, Spec.Taints,
 // Status.Capacity or Status.Allocatable of a NodeClaimEntry's or NodeEntry's Object. Which object each fact comes from
 // depends on the node's registration and initialization, so a reader reads it through cluster.ViewOfNodeClaim or
 // cluster.ViewOfNode. A NodeClaim's own spec and status, such as its NodeClassRef or conditions, are read from the
@@ -41,7 +41,7 @@ func checkNodeEntryFields(pass *analysis.Pass, in *inspector.Inspector) {
 			return
 		}
 		if inner, ok := fieldOf(pass, sel.X); ok && inner.Obj().Pkg().Path() == clusterPkg && inner.Obj().Name() == "Node" &&
-			named(inner.Recv(), clusterPkg, "NodeClaimDerived") {
+			named(inner.Recv(), clusterPkg, "LinkedNode") {
 			pass.Reportf(sel.Pos(), "%s reads the Node a NodeClaim entry carries: read it through cluster.ViewOfNodeClaim", types.ExprString(sel))
 			return
 		}
@@ -161,8 +161,8 @@ type held struct {
 func newHeld(pass *analysis.Pass) *held { return &held{pass: pass, defs: definitions(pass)} }
 
 // object returns whether e is an object a store holds: a field of a value of a type pkg/cluster declares, such as a
-// NodeClaim entry's Derived.Node; the Object of an entry a read returned without a copy; a NodeView's NodeClaim() or
-// Node(); or a local variable holding one of those.
+// NodeClaim entry's Derived.Linked.Node; the Object of an entry a read returned without a copy; a NodeView's
+// NodeClaim() or Node(); or a local variable holding one of those.
 func (h *held) object(e ast.Expr) bool { return h.objectDepth(e, 0) }
 
 func (h *held) objectDepth(e ast.Expr, depth int) bool {

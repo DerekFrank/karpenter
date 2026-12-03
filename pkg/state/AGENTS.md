@@ -28,9 +28,12 @@ in `Derived`. See [Claims](#claims).
 - **`pkg/state`** holds the primitives, which know no object kinds: `Entry`,
   `Store` and `Reader` (`NewObjectStore`, `NewStore`, with `WithClock` and
   `WithFilter`), `Derive` (`Derivation`, `Contribution`, `Equaler`, and the
-  options `FromObject` and `Reads`), `NewIndex` (`Index`), `NewIntent`
-  (`Intent`, `Intended`), `NewClaims` (`Claims`, `Claim`), and the sources
-  `Reader.Source`, `Requires` and `Wake`.
+  options `FromObject` and `Reads`), the shared contributions `Count`, `Sum`
+  and `Value`, `NewIndex` (`Index`), `NewIntent` (`Intent`, `Intended`),
+  `NewClaims` (`Claims`, `Claim`), and the sources `Reader.Source`, `Requires`
+  and `Wake`. The shared contribution to a `corev1.ResourceList` field is
+  `resources.Resources`, in `pkg/utils/resources`, so `pkg/state` knows no
+  resource lists.
 - **`pkg/state/statetest`** checks a `Contribution`'s laws in tests, and holds
   `Objects`, a source a test fills as an informer would.
 - **`pkg/state/overlay`** holds `overlay.Client`, the read-after-write client:
@@ -189,26 +192,30 @@ carries it to the stores that use it.
 
 ## Derive
 
-`Derive(from, to, key, value, opts...)` keeps `to`'s `Derived` fields up to date from
-`from`'s entries: each entry of `from` contributes `value(k, entry)` to the
-key `key(k, entry)` returns in `to`. The contribution is a type `C` that
-implements `state.Contribution[D, C]`:
+`Derive(from, to, key, value, field, opts...)` keeps one field of `to`'s
+`Derived` fields up to date from `from`'s entries: each entry of `from`
+contributes `value(k, entry)` to the field `field` points to in the `Derived`
+fields of the key `key(k, entry)` returns in `to`. `field` is a
+`func(*D) *F`, as `NewIntent`'s is: `func(f *NodePoolFields) *int { return
+&f.Drifted }`. A `Derive` that writes a whole struct passes
+`func(d *D) *D { return d }`. The contribution is a type `C` that implements
+`state.Contribution[F, C]`, over the field's type `F`, not the whole `Derived`:
 
-- `Update(fields, prev)` returns the fields with the receiver contributing in
+- `Update(field, prev)` returns the field with the receiver contributing in
   place of `prev`, the zero `C` when the source is new to the key.
-- `Delete(fields)` returns the fields without the receiver, which is leaving
+- `Delete(field)` returns the field without the receiver, which is leaving
   the key. It runs once per stay.
 
 **Derive dispatches every change:**
 
-- a source new to a key gets `next.Update(fields, zero)`;
-- a changed contribution to the same key gets `next.Update(fields, prev)`;
+- a source new to a key gets `next.Update(field, zero)`;
+- a changed contribution to the same key gets `next.Update(field, prev)`;
 - an equal contribution gets nothing: no write and no notification.
   Contributions compare with `Equal` when `C` implements `state.Equaler[C]`, and
   with `reflect.DeepEqual` otherwise;
-- a source that moves gets `prev.Delete(fields)` at the old key, then
-  `next.Update(fields, zero)` at the new one;
-- a source that is gone, or whose key is zero, gets `prev.Delete(fields)` at its
+- a source that moves gets `prev.Delete(field)` at the old key, then
+  `next.Update(field, zero)` at the new one;
+- a source that is gone, or whose key is zero, gets `prev.Delete(field)` at its
   old key.
 
 **The zero key contributes to nothing**, such as a NodeClaim being deleted,
@@ -226,38 +233,85 @@ the object changes, so a change of the entry's `Derived`, such as a pod binding
 to the Node, costs a comparison. The source's object type is comparable, as a
 pointer to an API object is, and `FromObject` with `Reads` panics.
 
+### Shared contributions
+
+A field is written through a shared contribution wherever one fits, so a
+contribution's arithmetic is written and tested once:
+
+| Contribution | Field | `Update(f, prev)` | `Delete(f)` |
+|---|---|---|---|
+| `state.Count` | `int`, a sum of counts | `f + n - prev` | `f - n` |
+| `state.Sum` | `float64`, a sum | `f + (x - prev)` | `f - x` |
+| `state.Value[V]` | `V`, a join's value | `V` | the zero `V` |
+| `resources.Resources` | `corev1.ResourceList`, a sum | `f` plus the receiver less `prev`, in a new list, without the resources it zeroes and nil once all are; `f` itself when the two are equal | the same with no receiver |
+
+- **A `Count` or a `Sum` counts into one field from many sources**, such as
+  `cluster.go`'s unlaunched NodeClaims, each a `state.Count(1)` into
+  `ClusterDerived.UnlaunchedNodeClaims`.
+- **A `Value` keeps the laws only while each key has at most one
+  contributor.** It's for a join, such as a Node onto the entry of the
+  NodeClaim it names, or a CSINode's drivers onto its Node's entry: a second
+  source contributing to the same key overwrites the first, and the first to
+  leave zeroes what the other still contributes. Never fold many sources into
+  one key with it. A `Value` compares with `V`'s own `Equal` when `V` is a
+  `state.Equaler[V]`, as `cluster.LinkedNode` is, comparing its Node and usage
+  maps by reference rather than walking them, and with `reflect.DeepEqual`
+  otherwise. A `V` that reads the same but compares unequal, such as a
+  quantity in another form, costs a write.
+- **`resources.Resources`** is `corev1.ResourceList` as a contribution, in
+  `pkg/utils/resources`, with `Equal` by quantity. Its fields stay
+  `corev1.ResourceList`; a value converts with `resources.Resources(list)`.
+
 ### Writing a contribution
 
-- **Each contribution is a named type**, such as `podContribution` or
-  `linkedNode`, with `Update` and `Delete` methods.
+- **A contribution to one field is a shared contribution**, such as
+  `state.Count` into `ClusterDerived.UnlaunchedNodeClaims`, or
+  `resources.Resources` into a CapacityQuota's `Used`, and needs no type of
+  its own.
+- **A contribution to several fields is a named type over a sub-struct**, such
+  as `podContribution` over `NodeUsage`, `nodeClaimContribution` over
+  `NodePoolNodeClaims` or `nodeCount` over `NodeCounts`, which its `Derive`'s
+  `field` names. Its `Update` and `Delete` write each field of the sub-struct
+  through a shared contribution: `f.Requests = p.requests.Update(f.Requests,
+  prev.requests)`. It stays small, since `Derive` keeps one per source in a
+  map, which holds a record over 128 bytes in an allocation of its own:
+  `podContribution` keeps flags it turns into a `state.Count` as it writes
+  them.
+- **A custom fold is kept only where no shared contribution fits**, with the
+  reason in its comment: a pod's host ports, volumes and anti-affinity pods,
+  folded in by the pod's key or its PVCs, and a NodeClaim's offering counts,
+  a count per map key (`nodeClaimOffering`).
 - **Every contribution satisfies the laws:** `Delete` undoes `Update` from
-  zero, and `Update(fields, prev)` equals `prev.Delete` followed by
-  `Update(fields, zero)`. `statetest.ExpectContribution` checks both, or
+  zero, and `Update(field, prev)` equals `prev.Delete` followed by
+  `Update(field, zero)`. `statetest.ExpectContribution` checks both, or
   `ExpectContributionWith` for fields that `equality.Semantic` can't compare.
+  The shared contributions are checked once, in `pkg/state` and
+  `pkg/utils/resources`; a named contribution is checked in its package over
+  its field's type.
 - **A sample is chosen at read time from an index**, such as a DaemonSet's
   newest pod (`cluster.DaemonSetPod` over `PodsByDaemonSet`), rather than kept
   in a field, which would have to choose it again whenever it leaves.
-- **`Update` replaces `prev` in one pass**, copying each map once: it merges
-  the new value into a copy, then subtracts `prev` from that copy.
-- **A contribution returns new fields and leaves the ones it gets intact.** It
-  copies a map or slice before changing it. `Update` and `Delete` run under
-  the target's lock, so they never block and never do I/O.
-- **A contribution holding maps or quantities implements `Equal`**, so an
+- **A contribution returns a new field and leaves the one it gets intact.** It
+  copies a map or slice before changing it, as `resources.Resources` copies
+  its list once. `Update` and `Delete` run under the target's lock, so they
+  never block and never do I/O.
+- **A named contribution holding maps or quantities implements `Equal`**,
+  comparing its fields with theirs (`resources.Resources.Equal`), so an
   unchanged contribution costs a comparison and nothing else.
 - **Fields are small, and none is a collection that grows with the cluster.**
   A map or slice field carries a `// bounded: <what bounds it>` comment, such
   as "pods per node". To relate many objects to one key, index them by it with
   `NewIndex`, as `NodeClaimsByNodePool` does for `NodePoolState.LaunchedNodes`.
-- **A join is a `Derive` onto an entry.** The Node a NodeClaim's owner
-  reference links, with its usage and repair policy matches, is the NodeClaim
-  entry's `Derived`, contributed from the Node store (`linkedNode`).
+- **A join is a `Derive` of a `Value` onto an entry.** The Node a NodeClaim's
+  owner reference links, with its usage, is the NodeClaim entry's
+  `Derived.Linked`, a `state.Value[LinkedNode]` contributed from the Node store.
 - **Every derived field has a reader.** A field with no reader is deleted with
   its `Derive`. A `Derive` computes a field a reader reads; waking a controller
   on part of an entry is a narrowed `Source`'s job.
 
 ### Keeping values pure
 
-`key` and `value` run on whatever goroutine changed the source, with no
+`key`, `value` and `field` run on whatever goroutine changed the source, with no
 request behind them.
 
 - **They read the source entry**, and configuration captured at construction,
@@ -267,11 +321,11 @@ request behind them.
   `Derive`'s `Reads` option keeps it current. A pod's volume usage reads its
   PVCs' drivers from `PVCs` (`pvc.go`). A value that reads what another store contributes to
   its own entry needs nothing more: a NodeClaim's contribution to its
-  NodePool's disruption counts reads its own entry's `Derived.Node`, so the
+  NodePool's disruption counts reads its own entry's `Derived.Linked.Node`, so the
   Node's change reaches it as a change of the NodeClaim's entry.
 - **`Reads(dep, of)`** keeps it current: `of(k, entry)` returns the keys of
   `dep` a source entry reads, such as
-  `Derive(pods, nodes, podNodeKey, podContributionOf(ctx, pvcs), state.Reads(pvcs, mountsPVCs))`.
+  `Derive(pods, nodes, podNodeKey, podContributionOf(ctx, pvcs), usageField, state.Reads(pvcs, mountsPVCs))`.
   The `Derive` indexes its source store by `of`, and on each change of `dep`'s
   entry under a key, including one that appears or drops, touches each source
   key indexed under it, so the `Derive`s from the source recompute it; one
@@ -366,15 +420,19 @@ reservations = r.cluster.NodePoolState.ReserveNodeCount(np.Name, nodeLimit, 1) /
 nodeClaim.Reservation = reservations[0]                                         // the provisioner binds or releases it
 ```
 
-- **`state.NewClaims(derivation, counts, ttl, onExpire)`** makes claims against
-  the keys a `Derivation` feeds, which expire on the clock of the
-  `Derivation`'s target. A held value is a `state.Contribution` to the
-  fields: `Update` from zero holds it, and `Delete` releases it. `counts`
-  returns whether a source's contribution counts what its claim held. Several
-  `Claims` can hold against one `Derivation`, each settled by its own
-  `counts`.
+- **`state.NewClaims[H](derivation, field, counts, ttl, onExpire)`** makes
+  claims against the keys a `Derivation` feeds, which expire on the clock of
+  the `Derivation`'s target. A held value `H` is a `state.Contribution[F, H]`
+  to the field `field` points to, as a `Derive`'s does: `Update` from zero
+  holds it, and `Delete` releases it. A NodePool's node reservations hold a
+  `state.Count` in `Reserved`, and its resource reservations a
+  `resources.Resources` in `ReservedResources`. `H` is named when `onExpire`
+  is nil, since nothing else infers it. `counts` returns whether a source's
+  contribution counts what its claim held. Several `Claims` can hold against
+  one `Derivation`, each settled by its own `counts`.
 - **`Claims.Reserve(key, n, value, replacing, admit)`** grants up to `n`
-  claims, one at a time while `admit` accepts the fields with the claim held.
+  claims, one at a time while `admit` accepts the entry's whole `Derived`
+  fields, not only the claims' field, with the claim held.
   `admit` checks every condition the decision depends on. `n` is the most the
   caller wants, never a shortfall computed from a read outside `Reserve`.
   `replacing` are the sources the new objects replace, such as a disruption's
@@ -450,7 +508,7 @@ for _, nc := range s.NodeClaims.List(client.UnsafeDisableDeepCopy) { // the stor
 - **Readers tolerate lag between stores.** An object and the fields derived
   from other stores may be from different moments, and converge.
 - **An object read without a copy is read-only.** It's the informer's own
-  object, as are a NodeClaim entry's `Derived.Node` and a `NodeView`'s
+  object, as are a NodeClaim entry's `Derived.Linked.Node` and a `NodeView`'s
   `NodeClaim()` and `Node()`. Writing one, even through the client, writes the
   cache: `Create`, `Update`, `Patch`, `Status().Patch` and a `Delete` that
   leaves the object in storage decode the server's response into the object
@@ -563,9 +621,11 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
 ```go
 type NodeClaimEntry = state.Entry[*v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]
 type NodeClaimDerived struct {
-    Node                *corev1.Node // the Node whose owner reference names this NodeClaim; nil while in flight
-    Usage               NodeUsage    // that Node's entry's usage
-    RepairPolicyMatches []repair.Match
+    Linked LinkedNode // a state.Value from the Node store; zero while in flight
+}
+type LinkedNode struct {
+    Node  *corev1.Node // the Node whose owner reference names this NodeClaim
+    Usage NodeUsage    // that Node's entry's usage
 }
 type NodeEntry = state.Entry[*corev1.Node, NodeDerived, struct{}]
 type NodeDerived struct {
@@ -580,20 +640,27 @@ type NodeDerived struct {
   drops; an unmanaged node keys by its Node's name. The providerID is never a
   key: `NodeClaimsByProviderID` indexes it.
 - **NodeClaims are the managed nodes, launched or in flight:** an object store
-  keyed by name. A NodeClaim's `Derived` is the Node its owner reference
-  links, that Node's entry's usage and its repair policy matches, until repair
-  derives its own; its `Intent` is the deletion mark, the nomination and the
-  buffer pods. Disruption, static provisioning, limits and nominations read
-  no other node store; a node's pods they read from `PodsByNode`.
+  keyed by name. A NodeClaim's `Derived.Linked` is the Node its owner
+  reference links and that Node's entry's usage; its `Intent` is the deletion
+  mark, the nomination and the buffer pods. Disruption, static provisioning,
+  limits and nominations read no other node store, but for repair; a node's
+  pods they read from `PodsByNode`.
 - **Nodes are every Node:** an object store keyed by name. A Node's `Derived`
   holds the usage of the pods bound to it, from the pod store keyed by
   `spec.nodeName`, its CSINode's drivers (`NodeUsage.CSIDrivers`) and its
-  repair policy matches. It has no NodeClaim. It's the source of each NodeClaim
-  entry's `Derived`, and only the scheduler, the metrics and the controllers
+  repair policy matches (`RepairPolicyMatches`), which live only here. It has
+  no NodeClaim. It's the source of each NodeClaim entry's `Derived.Linked`, and
+  only the scheduler, the metrics, disruption's repair and the controllers
   keyed by Node, such as termination and node health, read it.
+- **Repair follows the link to the Node.** Disruption's repair takes the
+  NodeClaim entry's linked Node's name (`ViewOfNodeClaim(e).NodeName()`),
+  `Nodes.Get`s it with `client.UnsafeDisableDeepCopy`, and reads its
+  `Derived.RepairPolicyMatches`; a node in flight has none. It wakes on
+  `Nodes.RepairSource`, the Node store narrowed to each managed Node's number
+  of matches.
 - **Two `Derive`s join them:** pods → the Node entry's `Usage`, keyed by
-  `spec.nodeName`; the Node entry → its NodeClaim entry's `Derived`, keyed by
-  the Node's owner reference, once cluster state tracks the Node. A pod event
+  `spec.nodeName`; the Node entry → its NodeClaim entry's `Derived.Linked`,
+  keyed by the Node's owner reference, once cluster state tracks the Node. A pod event
   writes the Node entry, then its NodeClaim entry, and the `Derive`s from the
   NodeClaim store recompute on the NodeClaim's change, comparing an equal
   contribution away.
@@ -616,7 +683,7 @@ type NodeDerived struct {
   and allocatable from the NodeClaim, in place of the Node's zero quantities,
   until it initializes. Capacity quotas read labels through the same helper.
 - **What only a managed node has are functions of its `NodeClaimEntry`:**
-  `Launched`, `Registered`, `InFlight` (`Derived.Node == nil`), `Deleting`
+  `Launched`, `Registered`, `InFlight` (`Derived.Linked.Node == nil`), `Deleting`
   (the deletion mark, a deletion timestamp or a terminating instance),
   `Nominated(e, now)` and `HasBufferPods`. They do no I/O and carry no policy.
   Anything that addresses a node, such as a nomination, the deletion mark or a
@@ -657,11 +724,13 @@ type NodeDerived struct {
 - a shared store added to a manager anywhere but `cluster.State.Register`;
 - a `RequeueAfter` in a controller that reads stores, unless the line carries
   `//storelint:deadline <reason>` or `//storelint:poll <what it polls>`;
-- a `Contribution` type without a `statetest.ExpectContribution` test in its
-  package;
+- a `Contribution` type without a `statetest.ExpectContribution` test in the
+  package that declares it, `pkg/state` included: a shared contribution is
+  checked once, where it's declared, and a package that only uses one owes no
+  test of it;
 - a map or slice field of a store's fields without a `// bounded:` comment;
 - a client write of, or `StatusConditions()` on, an object a store holds: a
-  field of a `pkg/cluster` value, such as a NodeClaim entry's `Derived.Node`;
+  field of a `pkg/cluster` value, such as a NodeClaim entry's `Derived.Linked.Node`;
   the `Object` of an entry a read returned with `client.UnsafeDisableDeepCopy`,
   a `pkg/cluster` function returned, or a function was passed; a `NodeView`'s
   `NodeClaim()` or `Node()`; or a variable holding one;
@@ -670,7 +739,7 @@ type NodeDerived struct {
 - a `client.MatchingFields` passed to a store's or an index's `List`, which
   panics on it;
 - outside `pkg/cluster`, a node fact `NodeView` owns read straight from a node
-  entry: any field of a NodeClaim entry's `Derived.Node`, and the `Labels`,
+  entry: any field of a NodeClaim entry's `Derived.Linked.Node`, and the `Labels`,
   `Spec.Taints`, `Status.Capacity` or `Status.Allocatable` of a
   `NodeClaimEntry`'s or `NodeEntry`'s `Object`. A NodeClaim's own spec and
   status, such as its `NodeClassRef` or conditions, are read from the entry's
@@ -683,8 +752,13 @@ type NodeDerived struct {
    onto an entry).
 2. Put the fields on the entry of the object they describe, and comment each
    with what it holds, which store feeds it, and when a source stops counting.
-3. Write the contribution type, its `Update`, `Delete` and, for maps, `Equal`.
-4. `Derive` it, and check the laws with `statetest`.
+3. Pick the shared contribution for each field (`state.Count`, `state.Sum`,
+   `state.Value` for a join, `resources.Resources`). For several fields at
+   once, write a contribution type over their sub-struct whose `Update` and
+   `Delete` write each field through a shared one, and, for maps, `Equal`; a
+   custom fold only where none fits, saying why.
+4. `Derive` it, naming the field it writes, and check a contribution type's laws
+   with `statetest`.
 5. Read it through its store's `Reader`, or a node's through its `NodeView`.
 
 ## Testing

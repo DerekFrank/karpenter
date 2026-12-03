@@ -31,7 +31,7 @@ func pooled(s *pools) map[string]poolFields {
 }
 
 // staleRead reads key as an apply does, and returns whether the commit of that read, run later, commits.
-func staleRead[K1, K2 comparable, D2 any, C Contribution[D2, C]](d *Derivation[K1, K2, D2, C], key K1) func() bool {
+func staleRead[K1, K2 comparable, D2, C any](d *Derivation[K1, K2, D2, C], key K1) func() bool {
 	read, next, contributes := d.read(key)
 	return func() bool { return d.commit(key, read, next, contributes) }
 }
@@ -64,7 +64,7 @@ var _ = ginkgo.Describe("Derive commit-if-current", func() {
 			f, _ := scale.Get("scale")
 			u.CPU *= f.Object
 			return u
-		}, Reads(scale.Reader, func(types.NamespacedName, nodeClaimEntry) []string { return []string{"scale"} }))
+		}, whole, Reads(scale.Reader, func(types.NamespacedName, nodeClaimEntry) []string { return []string{"scale"} }))
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		commit := staleRead(d, types.NamespacedName{Name: "a"})
 		scale.Feed("scale", 3)
@@ -78,7 +78,7 @@ var _ = ginkgo.Describe("Derive commit-if-current", func() {
 		d := Derive(pools.Reader, totals, func(string, Entry[string, poolFields, struct{}]) string { return "all" },
 			func(_ string, e Entry[string, poolFields, struct{}]) usage {
 				return usage{CPU: e.Derived.CPU, Count: 1}
-			})
+			}, whole)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		commit := staleRead(d, "x")
 		remove(nodeClaims, types.NamespacedName{Name: "a"})

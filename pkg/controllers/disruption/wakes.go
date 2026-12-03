@@ -56,6 +56,6 @@ func (c *Controller) wakes() source.SyncingSource {
 			w := e.Intent.DriftWindow
 			return [2]int64{int64(w.Value), lo.Ternary(w.Until.IsZero(), 0, w.Until.UnixNano())}
 		}),
-		karpenterstate.Wake(c.changes.add, c.cluster.NodeClaims.DisruptionSource()),
+		karpenterstate.Wake(c.changes.add, c.cluster.NodeClaims.DisruptionSource(), c.cluster.Nodes.RepairSource()),
 	)
 }

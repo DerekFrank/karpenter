@@ -46,7 +46,7 @@ var _ = Describe("NodeView Reboot", func() {
 		case metav1.ConditionFalse:
 			nc.StatusConditions().SetFalse(v1.ConditionTypeRebooting, v1.RebootReasonSucceeded, "done")
 		}
-		return karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nc, Derived: karpentercluster.NodeClaimDerived{Node: n}})
+		return karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nc, Derived: karpentercluster.NodeClaimDerived{Linked: karpentercluster.LinkedNode{Node: n}}})
 	}
 
 	Context("RebootInProgress", func() {

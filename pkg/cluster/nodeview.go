@@ -56,7 +56,7 @@ type NodeView struct {
 // empty while it's in flight or registering. (A method on NodeClaimEntry would be the natural spelling, but Go defines
 // no methods on an alias of another package's instantiated generic type.)
 func ViewOfNodeClaim(e NodeClaimEntry) NodeView {
-	return NodeView{nodeClaim: e.Object, node: e.Derived.Node, usage: &e.Derived.Usage}
+	return NodeView{nodeClaim: e.Object, node: e.Derived.Linked.Node, usage: &e.Derived.Linked.Usage}
 }
 
 // ViewOfNode returns the view of an unmanaged Node, with the usage of its pods.

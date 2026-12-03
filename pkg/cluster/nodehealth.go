@@ -70,23 +70,23 @@ func (h *NodeHealth) Cluster() NodeCounts {
 // nodeCount is a Node's contribution to its counts: one node, and one unhealthy node if it's unhealthy. The zero
 // nodeCount contributes nothing.
 type nodeCount struct {
-	nodes     int
-	unhealthy int
+	nodes     state.Count
+	unhealthy state.Count
 }
 
 func newNodeCount(unhealthy bool) nodeCount {
-	return nodeCount{nodes: 1, unhealthy: lo.Ternary(unhealthy, 1, 0)}
+	return nodeCount{nodes: 1, unhealthy: lo.Ternary[state.Count](unhealthy, 1, 0)}
 }
 
 func (n nodeCount) Update(f NodeCounts, prev nodeCount) NodeCounts {
-	f.Nodes += n.nodes - prev.nodes
-	f.Unhealthy += n.unhealthy - prev.unhealthy
+	f.Nodes = n.nodes.Update(f.Nodes, prev.nodes)
+	f.Unhealthy = n.unhealthy.Update(f.Unhealthy, prev.unhealthy)
 	return f
 }
 
 func (n nodeCount) Delete(f NodeCounts) NodeCounts {
-	f.Nodes -= n.nodes
-	f.Unhealthy -= n.unhealthy
+	f.Nodes = n.nodes.Delete(f.Nodes)
+	f.Unhealthy = n.unhealthy.Delete(f.Unhealthy)
 	return f
 }
 
@@ -100,15 +100,16 @@ func (n *Nodes) DeriveNodeHealth(unhealthy func(*corev1.Node) bool) *NodeHealth 
 		unhealthy: unhealthy,
 	}
 	value := func(_ string, e NodeEntry) nodeCount { return newNodeCount(unhealthy(e.Object)) }
+	counts := func(f *NodeCounts) *NodeCounts { return f }
 	state.Derive(n.Reader, h.store, func(_ string, e NodeEntry) nodeHealthKey {
 		if np := nodePoolOfNode("", e.Object); np != "" {
 			return nodeHealthKey{NodePool: np}
 		}
 		return nodeHealthKey{}
-	}, value, state.FromObject())
+	}, value, counts, state.FromObject())
 	state.Derive(n.Reader, h.store, func(_ string, e NodeEntry) nodeHealthKey {
 		return nodeHealthKey{Cluster: Tracked(e.Object)}
-	}, value, state.FromObject())
+	}, value, counts, state.FromObject())
 	return h
 }
 
@@ -146,17 +147,4 @@ func (src nodeHealthSource) WaitForSync(ctx context.Context) error {
 // matches a repair policy of the matcher cluster state was built with, regardless of toleration.
 func (n *NodePoolState) NodeHealth(nodePoolName string) NodeCounts {
 	return n.Fields(nodePoolName).NodeHealth
-}
-
-// nodePoolNode is a tracked Node's contribution to its NodePool's NodeHealth.
-type nodePoolNode nodeCount
-
-func (n nodePoolNode) Update(f NodePoolFields, prev nodePoolNode) NodePoolFields {
-	f.NodeHealth = nodeCount(n).Update(f.NodeHealth, nodeCount(prev))
-	return f
-}
-
-func (n nodePoolNode) Delete(f NodePoolFields) NodePoolFields {
-	f.NodeHealth = nodeCount(n).Delete(f.NodeHealth)
-	return f
 }

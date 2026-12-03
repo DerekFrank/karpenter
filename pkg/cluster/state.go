@@ -184,7 +184,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	csiNodes.deriveDrivers(nodes)
 	// The pods' usage on the Node they're bound to, reading the drivers of the PVCs they mount, then each tracked Node's
 	// entry on its NodeClaim's.
-	state.Derive(pods.Reader, nodes.store, podNodeKey, podContributionOf(ctx, pvcs), state.Reads(pvcs.Reader, mountsPVCs))
+	state.Derive(pods.Reader, nodes.store, podNodeKey, podContributionOf(ctx, pvcs), usageField, state.Reads(pvcs.Reader, mountsPVCs))
 	nodeClaims.deriveNodes(nodes)
 	clusters.derive(nodeClaims)
 	nodePools := NewNodePoolState(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher)

@@ -32,22 +32,11 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 var _ = Describe("NodePool Reservations", func() {
-	It("should keep the contribution laws for reserved nodes", func() {
-		for _, b := range []NodePoolFields{{}, contributionBase()} {
-			statetest.ExpectContribution(GinkgoT(), b, reservedNodes(1), reservedNodes(2))
-		}
-	})
-	It("should keep the contribution laws for reserved resources", func() {
-		for _, b := range []NodePoolFields{{}, contributionBase()} {
-			statetest.ExpectContribution(GinkgoT(), b, reservedResources(nodeResources("4")), reservedResources(nodeResources("2")))
-		}
-	})
 
 	Context("Replicas", func() {
 		It("should reserve up to replicas less what's active and reserved, within the node limit", func() {

@@ -92,38 +92,38 @@ var _ = Describe("Node model", func() {
 		Expect(InFlight(entry("nc"))).To(BeTrue(), "a NodeClaim without a Node is in flight")
 		apply(node("n1", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"}))
 		e := entry("nc")
-		Expect(e.Derived.Node).ToNot(BeNil())
-		Expect(e.Derived.Node.Name).To(Equal("n1"))
+		Expect(e.Derived.Linked.Node).ToNot(BeNil())
+		Expect(e.Derived.Linked.Node.Name).To(Equal("n1"))
 		Expect(Registered(e)).To(BeTrue())
-		Expect(e.Derived.Usage.Pods).To(BeZero())
+		Expect(e.Derived.Linked.Usage.Pods).To(BeZero())
 
 		b := pod("b", "n1", "500m")
 		apply(pod("a", "n1", "1"), b)
 		e = entry("nc")
-		Expect(e.Derived.Usage.Pods).To(Equal(2), "the pods bound to the Node, on its NodeClaim's entry")
-		Expect(e.Derived.Usage.Requests.Cpu().String()).To(Equal("1500m"))
+		Expect(e.Derived.Linked.Usage.Pods).To(Equal(2), "the pods bound to the Node, on its NodeClaim's entry")
+		Expect(e.Derived.Linked.Usage.Requests.Cpu().String()).To(Equal("1500m"))
 		requests := ViewOfNodeClaim(e).PodRequests()
 		Expect(requests.Cpu().String()).To(Equal("1500m"))
 		nodeEntry, _ := s.Nodes.Get("n1")
 		Expect(nodeEntry.Derived.Usage.Pods).To(Equal(2), "the Node's own entry")
 
 		remove(b)
-		Expect(entry("nc").Derived.Usage.Pods).To(Equal(1), "once a pod leaves")
+		Expect(entry("nc").Derived.Linked.Usage.Pods).To(Equal(1), "once a pod leaves")
 
 		// Without the owner reference, the Node is registering again and the NodeClaim is in flight.
 		apply(node("n1", "fake://p1", "", map[string]string{v1.NodeRegisteredLabelKey: "true"}))
 		e = entry("nc")
-		Expect(e.Derived.Node).To(BeNil(), "the owner reference is gone")
-		Expect(e.Derived.Usage.Pods).To(BeZero())
+		Expect(e.Derived.Linked.Node).To(BeNil(), "the owner reference is gone")
+		Expect(e.Derived.Linked.Usage.Pods).To(BeZero())
 		Expect(InFlight(e)).To(BeTrue())
 
 		n := node("n1", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"})
 		apply(n)
-		Expect(entry("nc").Derived.Usage.Pods).To(Equal(1), "once the owner reference lands again")
+		Expect(entry("nc").Derived.Linked.Usage.Pods).To(Equal(1), "once the owner reference lands again")
 		remove(n)
 		e = entry("nc")
-		Expect(e.Derived.Node).To(BeNil(), "the Node is gone")
-		Expect(e.Derived.Usage).To(Equal(NodeUsage{}))
+		Expect(e.Derived.Linked.Node).To(BeNil(), "the Node is gone")
+		Expect(e.Derived.Linked.Usage).To(Equal(NodeUsage{}))
 	})
 	It("should leave a registering Node out of Unmanaged, and read a Node with neither an owner nor the NodePool label as unmanaged", func() {
 		apply(nodeClaim("nc", "fake://p1"), node("registering", "fake://p1", "", nil), unmanagedNode("plain"))
@@ -151,12 +151,12 @@ var _ = Describe("Node model", func() {
 			{"unregistered Node", node("n", "fake://p1", "nc", nil)},
 			{"registered Node", node("n", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"})},
 		} {
-			view := ViewOfNodeClaim(NodeClaimEntry{Object: nc, Derived: NodeClaimDerived{Node: c.node}})
+			view := ViewOfNodeClaim(NodeClaimEntry{Object: nc, Derived: NodeClaimDerived{Linked: LinkedNode{Node: c.node}}})
 			Expect(view.Labels()).To(Equal(nodeLabels(nc, c.node)), c.name)
 		}
 		Expect(ViewOfNodeClaim(NodeClaimEntry{Object: nc}).Labels()).To(HaveKey("claim"), "in flight, the NodeClaim's labels")
 		registered := node("n", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"})
-		Expect(ViewOfNodeClaim(NodeClaimEntry{Object: nc, Derived: NodeClaimDerived{Node: registered}}).Labels()).To(HaveKey("node"), "registered, the Node's labels")
+		Expect(ViewOfNodeClaim(NodeClaimEntry{Object: nc, Derived: NodeClaimDerived{Linked: LinkedNode{Node: registered}}}).Labels()).To(HaveKey("node"), "registered, the Node's labels")
 		plain := unmanagedNode("plain")
 		plain.Labels = map[string]string{"unmanaged": "label"}
 		Expect(ViewOfNode(NodeEntry{Object: plain}).Labels()).To(Equal(nodeLabels(nil, plain)), "an unmanaged Node")
@@ -197,14 +197,14 @@ var _ = Describe("Node model", func() {
 		p.Spec.Volumes = []corev1.Volume{{Name: "v", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "claim"}}}}
 		apply(p)
 		pvc := types.NamespacedName{Namespace: "default", Name: "claim"}
-		Expect(entry("nc").Derived.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc}: 1}), "the PVC before its driver resolves")
+		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc}: 1}), "the PVC before its driver resolves")
 		// The PVC driver controller feeds the PVC store.
 		s.PVCs.store.Feed(pvc, PVCDriver{Driver: "csi", Resolved: true})
-		Expect(entry("nc").Derived.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the NodeClaim once the driver resolves")
+		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the NodeClaim once the driver resolves")
 		n, _ := s.Nodes.Get("n1")
 		Expect(n.Derived.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the Node")
 		s.PVCs.Forget(pvc)
-		Expect(entry("nc").Derived.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc}: 1}), "once the driver is forgotten")
+		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc}: 1}), "once the driver is forgotten")
 	})
 })
 

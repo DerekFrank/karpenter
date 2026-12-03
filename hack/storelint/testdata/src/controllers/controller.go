@@ -129,9 +129,9 @@ func writeEntries(ctx context.Context, kubeClient client.Writer, nodeClaims *clu
 	copied, _ := nodeClaims.Get("a")
 	_ = kubeClient.Patch(ctx, copied.Object, nil)
 	shared, _ := nodeClaims.Get("a", client.UnsafeDisableDeepCopy)
-	_ = kubeClient.Patch(ctx, shared.Object, nil)   // want `shared.Object is the informer cache's object, which a client write overwrites`
-	_ = kubeClient.Delete(ctx, shared.Derived.Node) // want `shared.Derived.Node is the informer cache's object, which a client write overwrites`
-	_ = kubeClient.Delete(ctx, copied.Derived.Node) // want `copied.Derived.Node is the informer cache's object, which a client write overwrites`
+	_ = kubeClient.Patch(ctx, shared.Object, nil)          // want `shared.Object is the informer cache's object, which a client write overwrites`
+	_ = kubeClient.Delete(ctx, shared.Derived.Linked.Node) // want `shared.Derived.Linked.Node is the informer cache's object, which a client write overwrites`
+	_ = kubeClient.Delete(ctx, copied.Derived.Linked.Node) // want `copied.Derived.Linked.Node is the informer cache's object, which a client write overwrites`
 	nc := shared.Object
 	_ = nc.StatusConditions() // want `nc is the informer cache's object, which StatusConditions\(\) writes`
 	_ = nc.DeepCopy().StatusConditions()
@@ -197,7 +197,7 @@ func readFacts(e cluster.NodeClaimEntry) {
 	_ = e.Object.Spec.Taints        // want `e.Object.Spec.Taints reads a node fact`
 	_ = e.Object.Status.Capacity    // want `e.Object.Status.Capacity reads a node fact`
 	_ = e.Object.Status.Allocatable // want `e.Object.Status.Allocatable reads a node fact`
-	_ = e.Derived.Node.Name         // want `e.Derived.Node.Name reads the Node a NodeClaim entry carries`
+	_ = e.Derived.Linked.Node.Name  // want `e.Derived.Linked.Node.Name reads the Node a NodeClaim entry carries`
 	_ = e.Object.Conditions
 	_ = e.Object.Spec.NodeClassRef
 	_ = e.Object.Status.ProviderID

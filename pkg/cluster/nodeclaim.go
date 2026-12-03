@@ -33,25 +33,29 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
-// NodeClaimDerived are the fields derived about a NodeClaim from other stores: its node's Node and what that Node's
-// entry carries, contributed by the Node store keyed by each tracked Node's owner reference. A pod event writes the
-// Node's entry, then this one. A managed node reads only its NodeClaim's entry.
+// NodeClaimDerived are the fields derived about a NodeClaim from other stores. A managed node reads only its
+// NodeClaim's entry.
 type NodeClaimDerived struct {
-	// Node is the tracked Node whose owner reference names the NodeClaim. It's nil while the NodeClaim is in flight,
-	// before registration sets the owner reference, and once the Node is gone. It's the Node store's object, read-only.
+	// Linked is the NodeClaim's node's Node and what that Node's entry carries, contributed by the Node store keyed by
+	// each tracked Node's owner reference. A pod event writes the Node's entry, then this one. It's the zero LinkedNode
+	// while the NodeClaim is in flight, before registration sets the owner reference, and once the Node is gone.
+	Linked LinkedNode
+}
+
+// LinkedNode is the tracked Node whose owner reference names a NodeClaim, and the usage on that Node's entry. The
+// repair policies the Node's conditions match stay on the Node's entry (NodeDerived.RepairPolicyMatches): a reader of
+// them Gets the Node this names from the Node store.
+type LinkedNode struct {
+	// Node is the Node, or nil for none. It's the Node store's object, read-only.
 	Node *corev1.Node
 	// Usage is the usage on Node's entry: the pods bound to it (requests, limits, host ports, volumes, DaemonSet usage,
 	// pod counts) and its CSINode's drivers. It's empty while Node is nil.
 	Usage NodeUsage
-	// RepairPolicyMatches are the repair policies Node's conditions match, from Node's entry, carried here until repair
-	// derives its own, so that disruption's repair reads one store.
-	RepairPolicyMatches []repair.Match // bounded: repair policies
 }
 
 // NodeClaimIntent is what Karpenter decided about a NodeClaim's node. It drops with the NodeClaim.
@@ -114,10 +118,10 @@ func (n *NodeClaims) Exists(name string) bool {
 	return ok
 }
 
-// deriveNodes carries each tracked Node, its usage and its repair policy matches to the entry of the NodeClaim its
+// deriveNodes carries each tracked Node and its usage to the Linked field of the entry of the NodeClaim its
 // owner reference names. It reads the Node's whole entry, so a pod bound to the Node changes the NodeClaim's entry too.
 func (n *NodeClaims) deriveNodes(nodes *Nodes) {
-	state.Derive(nodes.Reader, n.store, linkedNodeKey, linkedNodeOf)
+	state.Derive(nodes.Reader, n.store, linkedNodeKey, linkedNodeOf, linkedField)
 }
 
 // UnlaunchedSource is the NodeClaims as a source that wakes on a NodeClaim appearing, going, or launching, for a
@@ -130,10 +134,10 @@ func (n *NodeClaims) UnlaunchedSource() source.SyncingSource {
 func Launched(e NodeClaimEntry) bool { return e.Object != nil && e.Object.Status.ProviderID != "" }
 
 // Registered returns whether the managed node's Node is linked and carries the registered label.
-func Registered(e NodeClaimEntry) bool { return registered(e.Object, e.Derived.Node) }
+func Registered(e NodeClaimEntry) bool { return registered(e.Object, e.Derived.Linked.Node) }
 
 // InFlight returns whether the managed node has no Node yet: it's launching, or its Node is registering.
-func InFlight(e NodeClaimEntry) bool { return e.Derived.Node == nil }
+func InFlight(e NodeClaimEntry) bool { return e.Derived.Linked.Node == nil }
 
 // Deleting returns whether the managed node is going away: the disruption queue marked it for deletion, or its
 // NodeClaim is being deleted or its instance is terminating. Its pods are reschedulable.
@@ -148,30 +152,27 @@ func Nominated(e NodeClaimEntry, now time.Time) bool {
 // HasBufferPods returns whether the provisioner's last scheduling pass placed a virtual buffer pod on the managed node.
 func HasBufferPods(e NodeClaimEntry) bool { return e.Intent.BufferPods.Value > 0 }
 
-// linkedNode is a tracked Node's contribution to the NodeClaim its owner reference names: the Node, its usage and its
-// repair policy matches. A NodeClaim has one such Node; were two to name it, the last to change would be its Node
-// until either left.
-type linkedNode struct {
-	node    *corev1.Node
-	usage   NodeUsage
-	matches []repair.Match
+// linkedNodeKey is the NodeClaim a tracked Node links to: the one its owner reference names.
+func linkedNodeKey(_ string, e NodeEntry) string {
+	if !Tracked(e.Object) {
+		return ""
+	}
+	return OwnerNodeClaim(e.Object)
 }
 
-func (n linkedNode) Update(f NodeClaimDerived, _ linkedNode) NodeClaimDerived {
-	f.Node, f.Usage, f.RepairPolicyMatches = n.node, n.usage, n.matches
-	return f
+// linkedNodeOf is a tracked Node's contribution to the NodeClaim its owner reference names: the Node and its usage. A
+// NodeClaim has one such Node, as a Value needs; were two to name it, the last to change would be its Node, and the
+// first to leave would zero it.
+func linkedNodeOf(_ string, e NodeEntry) state.Value[LinkedNode] {
+	return state.Value[LinkedNode]{V: LinkedNode{Node: e.Object, Usage: e.Derived.Usage}}
 }
 
-func (n linkedNode) Delete(f NodeClaimDerived) NodeClaimDerived {
-	f.Node, f.Usage, f.RepairPolicyMatches = nil, NodeUsage{}, nil
-	return f
-}
+func linkedField(f *NodeClaimDerived) *LinkedNode { return &f.Linked }
 
-// Equal reports whether both carry the same Node entry's fields. A Node entry's fields never change once stored, so the
-// same Node and the same usage maps are the same fields; equal fields in new maps compare unequal, which costs a write.
-func (n linkedNode) Equal(o linkedNode) bool {
-	return n.node == o.node && sameUsage(n.usage, o.usage) && slices.EqualFunc(n.matches, o.matches, repair.Match.Equal)
-}
+// Equal reports whether both are the same Node entry's: a Node entry's fields never change once stored, so the same
+// Node and the same usage maps are the same fields; equal fields in new maps compare unequal, which costs a write. It's
+// the Value's comparison on every change of a Node's entry, so it compares by reference rather than reflection.
+func (n LinkedNode) Equal(o LinkedNode) bool { return n.Node == o.Node && sameUsage(n.Usage, o.Usage) }
 
 // sameUsage returns whether a and b are the same usage: equal counts, and the same maps and slices.
 func sameUsage(a, b NodeUsage) bool {
@@ -184,18 +185,6 @@ func sameUsage(a, b NodeUsage) bool {
 
 // same returns whether two maps or two slices are the same one, by reference.
 func same(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }
-
-// linkedNodeKey is the NodeClaim a tracked Node links to: the one its owner reference names.
-func linkedNodeKey(_ string, e NodeEntry) string {
-	if !Tracked(e.Object) {
-		return ""
-	}
-	return OwnerNodeClaim(e.Object)
-}
-
-func linkedNodeOf(_ string, e NodeEntry) linkedNode {
-	return linkedNode{node: e.Object, usage: e.Derived.Usage, matches: e.Derived.RepairPolicyMatches}
-}
 
 // deleted returns whether the NodeClaim is being deleted or its instance is terminating.
 func deleted(nodeClaim *v1.NodeClaim) bool {

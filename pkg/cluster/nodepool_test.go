@@ -48,25 +48,21 @@ import (
 
 var _ = Describe("NodePool", func() {
 	It("should keep the contribution laws for NodePool contributions", func() {
-		active := nodeClaimContribution{
-			usage: nodeResources("2"), capacityCounted: true, counts: NodeClaimCounts{Active: 1},
-			disruption: NodePoolDisruption{Nodes: 1},
-		}
+		active := nodeClaimContribution{usage: resources.Resources(nodeResources("2")), capacityCounted: true, active: 1, nodes: 1}
 		notReady := nodeClaimContribution{
-			usage: nodeResources("4"), capacityCounted: true, counts: NodeClaimCounts{Active: 1},
-			disruption: NodePoolDisruption{Nodes: 1, NotReady: 1}, drifted: 1,
+			usage: resources.Resources(nodeResources("4")), capacityCounted: true, active: 1, nodes: 1, notReady: 1, drifted: 1,
 		}
 		// A NodeClaim being deleted counts only as deleting, and as disrupting.
-		deleting := nodeClaimContribution{counts: NodeClaimCounts{Deleting: 1}, disruption: NodePoolDisruption{Nodes: 1, Disrupting: 1}}
-		unlaunched := nodeClaimContribution{usage: corev1.ResourceList{resources.Node: resource.MustParse("1")}, counts: NodeClaimCounts{Active: 1}}
-		for _, b := range []NodePoolFields{{}, contributionBase()} {
+		deleting := nodeClaimContribution{deleting: 1, nodes: 1, disrupting: 1}
+		unlaunched := nodeClaimContribution{usage: resources.Resources{resources.Node: resource.MustParse("1")}, active: 1}
+		for _, b := range []NodePoolNodeClaims{{}, contributionBase().NodePoolNodeClaims} {
 			for _, pair := range [][2]nodeClaimContribution{{active, notReady}, {notReady, deleting}, {unlaunched, active}, {deleting, unlaunched}} {
 				statetest.ExpectContribution(GinkgoT(), b, pair[0], pair[1])
 			}
 		}
 		// A NodeClaim's whole usage leaving drops the resources it zeroes, and an empty NodePool's fields are zero.
-		f := active.Delete(active.Update(NodePoolFields{}, nodeClaimContribution{}))
-		Expect(equality.Semantic.DeepEqual(f, NodePoolFields{})).To(BeTrue(), "fields = %+v once its only NodeClaim left, want zero", f)
+		f := active.Delete(active.Update(NodePoolNodeClaims{}, nodeClaimContribution{}))
+		Expect(equality.Semantic.DeepEqual(f, NodePoolNodeClaims{})).To(BeTrue(), "fields = %+v once its only NodeClaim left, want zero", f)
 		Expect(f.Usage).To(BeNil(), "fields = %+v once its only NodeClaim left, want zero", f)
 	})
 	// Changes NodeClaims and Nodes at random, concurrently, through the stores' own sources, and checks each NodePool's
@@ -111,9 +107,11 @@ func nodeResources(q string) corev1.ResourceList {
 // contributionBase is a NodePool's fields with every field set, for the contribution laws to hold against.
 func contributionBase() NodePoolFields {
 	return NodePoolFields{
-		Usage: nodeResources("8"), NodeClaims: NodeClaimCounts{Active: 3, Deleting: 1},
-		Disruption: NodePoolDisruption{Nodes: 4, Disrupting: 1, NotReady: 2}, NodeHealth: NodeCounts{Nodes: 3, Unhealthy: 1}, Reserved: 2,
-		ReservedResources: nodeResources("4"),
+		NodePoolNodeClaims: NodePoolNodeClaims{
+			Usage: nodeResources("8"), NodeClaims: NodeClaimCounts{Active: 3, Deleting: 1},
+			Disruption: NodePoolDisruption{Nodes: 4, Disrupting: 1, NotReady: 2},
+		},
+		NodeHealth: NodeCounts{Nodes: 3, Unhealthy: 1}, Reserved: 2, ReservedResources: nodeResources("4"),
 	}
 }
 
@@ -190,7 +188,7 @@ func recountNodePools(s State) map[string]NodePoolFields {
 	}
 	for _, f := range s.NodeClaims.List() {
 		nc := f.Object
-		node := f.Derived.Node
+		node := f.Derived.Linked.Node
 		pool := nc.Labels[v1.NodePoolLabelKey]
 		disrupted := lo.ContainsBy(nc.Status.Conditions, func(c status.Condition) bool {
 			return c.Type == v1.ConditionTypeDisruptionReason && c.Status == metav1.ConditionTrue
@@ -246,7 +244,7 @@ func recountNodePools(s State) map[string]NodePoolFields {
 
 // nonzeroFields drops the zero quantities a sum leaves, so that fields compare by what they count.
 func nonzeroFields(f NodePoolFields) NodePoolFields {
-	f.Usage = nonzero(f.Usage)
+	f.Usage = lo.OmitBy(f.Usage, func(_ corev1.ResourceName, q resource.Quantity) bool { return q.IsZero() })
 	return f
 }
 
@@ -269,13 +267,13 @@ var _ = Describe("NodePool Disruption Reboot", func() {
 		}
 		node := test.Node()
 		node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
-		return NodeClaimEntry{Object: nc, Derived: NodeClaimDerived{Node: node}}
+		return NodeClaimEntry{Object: nc, Derived: NodeClaimDerived{Linked: LinkedNode{Node: node}}}
 	}
 	disruptionOf := func(e NodeClaimEntry) NodePoolDisruption {
 		if !countsForDisruption(e) {
 			return NodePoolDisruption{}
 		}
-		return nodeClaimDisruption(e, e.Derived.Node)
+		return nodeClaimDisruption(e, e.Derived.Linked.Node)
 	}
 	It("should count a node as disrupting after a successful reboot while it's uninitialized", func() {
 		Expect(disruptionOf(rebooted(metav1.ConditionFalse, v1.RebootReasonSucceeded, false))).To(Equal(NodePoolDisruption{Nodes: 1, Disrupting: 1}))

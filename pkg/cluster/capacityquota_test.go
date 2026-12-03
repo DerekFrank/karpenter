@@ -37,19 +37,15 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 var _ = Describe("CapacityQuota", func() {
-	It("should keep the contribution laws for quota usage and what's held", func() {
-		base := CapacityQuotaFields{Used: nodeResources("8"), Reserved: nodeResources("2")}
-		for _, b := range []CapacityQuotaFields{{}, base} {
-			statetest.ExpectContribution(GinkgoT(), b, quotaUsage{usage: nodeResources("2"), capacityCounted: true}, quotaUsage{usage: corev1.ResourceList{resources.Node: resource.MustParse("1")}})
-			statetest.ExpectContribution(GinkgoT(), b, quotaHeld(nodeResources("4")), quotaHeld(nodeResources("2")))
-		}
-		statetest.ExpectContribution(GinkgoT(), pendingQuotas(2), pendingQuotas(1), pendingQuotas(1))
+	It("should count a NodeClaim's launched capacity once its usage holds more than its one node", func() {
+		Expect(capacityCounted(quotaUsage(nil))).To(BeFalse(), "an unlaunched NodeClaim's one node")
+		Expect(capacityCounted(quotaUsage(nodeResources("2")))).To(BeTrue(), "a launched NodeClaim's capacity")
+		Expect(capacityCounted(resources.Resources{corev1.ResourceCPU: resource.MustParse("1")})).To(BeTrue(), "capacity without the node")
 	})
 
 	var s State

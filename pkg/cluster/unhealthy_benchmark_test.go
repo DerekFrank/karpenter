@@ -210,7 +210,7 @@ func BenchmarkRepairDecision(b *testing.B) {
 					nodes = append(nodes, node)
 				}
 				if repairable := lo.CountBy(nodes, func(node karpentercluster.NodeClaimEntry) bool {
-					return repairResult(node, now).Action != ""
+					return repairResult(clusterState.Nodes, node, now).Action != ""
 				}); repairable != unhealthy {
 					b.Fatalf("expected %d repairable nodes, got %d", unhealthy, repairable)
 				}
@@ -218,7 +218,7 @@ func BenchmarkRepairDecision(b *testing.B) {
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
 					for _, node := range nodes {
-						benchmarkRepairResult = repairResult(node, now)
+						benchmarkRepairResult = repairResult(clusterState.Nodes, node, now)
 					}
 				}
 			})

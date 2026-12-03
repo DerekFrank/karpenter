@@ -74,7 +74,7 @@ func volumeStores() (pods *testPods, pvcs *testPVCs, nodes *pools, d *Derivation
 			n, _ := recomputes.LoadOrStore(k, new(atomic.Int64))
 			n.(*atomic.Int64).Add(1)
 			return volumeUsage(pvcs, k, e.Object)
-		}, Reads(pvcs.Reader, mountsPVC))
+		}, whole, Reads(pvcs.Reader, mountsPVC))
 	return pods, pvcs, nodes, d, recomputes
 }
 
@@ -163,7 +163,7 @@ var _ = ginkgo.Describe("Index", func() {
 		})
 		Derive(nodeClaims.Reader, nodes, func(types.NamespacedName, nodeClaimEntry) types.NamespacedName {
 			return types.NamespacedName{Name: "n"}
-		}, usageOf)
+		}, usageOf, whole)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		Expect(keysOf(cpu, 2)).To(BeEmpty(), "Derived waiting for its object, want it unindexed")
 		put(nodes, nodeClaim("n", "x", 1, "0"))
@@ -329,9 +329,9 @@ var _ = ginkgo.Describe("Derive Reads", func() {
 		pods, pvcs, nodes, _, _ := volumeStores()
 		key := func(_ types.NamespacedName, e testPodEntry) string { return e.Object.Node }
 		value := func(types.NamespacedName, testPodEntry) usage { return usage{} }
-		Expect(func() { Derive(pods.Reader, nodes, key, value, FromObject(), Reads(pvcs.Reader, mountsPVC)) }).
+		Expect(func() { Derive(pods.Reader, nodes, key, value, whole, FromObject(), Reads(pvcs.Reader, mountsPVC)) }).
 			To(PanicWith(ContainSubstring("FromObject and Reads")))
-		Expect(func() { Derive(pods.Reader, nodes, key, value, FromObject()) }).To(PanicWith(ContainSubstring("isn't comparable")))
+		Expect(func() { Derive(pods.Reader, nodes, key, value, whole, FromObject()) }).To(PanicWith(ContainSubstring("isn't comparable")))
 	})
 	ginkgo.It("should converge on a recount under concurrent dependency and target churn", func() {
 		pods, pvcs, nodes, _, _ := volumeStores()

@@ -126,7 +126,7 @@ func benchNodeViews(count int, nodePools []*v1.NodePool) []karpentercluster.Node
 		node.Labels[corev1.LabelInstanceTypeStable] = "fake-it-0"
 		node.Labels[v1.NodeRegisteredLabelKey] = "true"
 		node.Labels[v1.NodeInitializedLabelKey] = "true"
-		sn = append(sn, karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nc, Derived: karpentercluster.NodeClaimDerived{Node: node}}))
+		sn = append(sn, karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nc, Derived: karpentercluster.NodeClaimDerived{Linked: karpentercluster.LinkedNode{Node: node}}}))
 	}
 	return sn
 }

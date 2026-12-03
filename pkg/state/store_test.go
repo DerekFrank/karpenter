@@ -64,6 +64,9 @@ func (u usage) Delete(f poolFields) poolFields {
 	return f
 }
 
+// whole is the field of a Derive that writes the whole of its target's fields.
+func whole[D any](d *D) *D { return d }
+
 // nodeClaimIntent is what the tests decide about a NodeClaim.
 type nodeClaimIntent struct {
 	Deletion   Intended[bool]
@@ -108,7 +111,7 @@ func newPools() *pools {
 // it.
 func newStores() (*nodeClaimStore, *pools, *Derivation[types.NamespacedName, string, poolFields, usage]) {
 	nodeClaims, s := newNodeClaims(), newPools()
-	return nodeClaims, s, Derive(nodeClaims.Reader, s, poolOf, usageOf)
+	return nodeClaims, s, Derive(nodeClaims.Reader, s, poolOf, usageOf, whole)
 }
 
 // sourcesOf returns the keys of the sources that contribute to key, from the Derivation's records.
@@ -137,7 +140,7 @@ func cpuAndCount(cpu int64, count int) OmegaMatcher {
 // newZeroStores returns NodeClaims that contribute zero fields to their NodePools.
 func newZeroStores() (*nodeClaimStore, *pools) {
 	nodeClaims, s := newNodeClaims(), newPools()
-	Derive(nodeClaims.Reader, s, poolOf, func(types.NamespacedName, nodeClaimEntry) usage { return usage{} })
+	Derive(nodeClaims.Reader, s, poolOf, func(types.NamespacedName, nodeClaimEntry) usage { return usage{} }, whole)
 	return nodeClaims, s
 }
 
@@ -200,7 +203,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		byName := objectStore[types.NamespacedName, *v1.NodeClaim, poolFields, struct{}]()
 		Derive(nodeClaims.Reader, byName, func(_ types.NamespacedName, e nodeClaimEntry) types.NamespacedName {
 			return types.NamespacedName{Name: e.Object.Labels[v1.NodePoolLabelKey]}
-		}, usageOf)
+		}, usageOf, whole)
 		var notes int
 		byName.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, poolFields, struct{}]) { notes++ })
 		put(nodeClaims, nodeClaim("a", "b", 1, "2"))
@@ -225,7 +228,9 @@ var _ = ginkgo.Describe("Join", func() {
 				return ""
 			}
 			return e.Object.OwnerReferences[0].Name
-		}, func(name string, _ Entry[*corev1.Node, struct{}, struct{}]) linkedNode { return linkedNode(name) })
+		}, func(name string, _ Entry[*corev1.Node, struct{}, struct{}]) Value[string] {
+			return Value[string]{V: name}
+		}, linkedField)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "node-a", ResourceVersion: "3"}}
 		put(nodes, node)
@@ -242,18 +247,8 @@ var _ = ginkgo.Describe("Join", func() {
 // linked is a NodeClaim's linked Node.
 type linked struct{ Node string }
 
-// linkedNode is a Node's contribution to the NodeClaim that owns it: its name.
-type linkedNode string
-
-func (n linkedNode) Update(f linked, _ linkedNode) linked {
-	f.Node = string(n)
-	return f
-}
-
-func (n linkedNode) Delete(f linked) linked {
-	f.Node = ""
-	return f
-}
+// linkedField is the field a Node contributes its name to.
+func linkedField(f *linked) *string { return &f.Node }
 
 var _ = ginkgo.Describe("Store", func() {
 	ginkgo.It("should drop a key once nothing contributes", func() {
@@ -316,7 +311,7 @@ var _ = ginkgo.Describe("Store", func() {
 		from.Put(nodeClaim("b", "x", 2, "4"))
 		nodeClaims := objectStoreOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](from)
 		s := newPools()
-		Derive(nodeClaims.Reader, s, poolOf, usageOf)
+		Derive(nodeClaims.Reader, s, poolOf, usageOf, whole)
 		var mu sync.Mutex
 		var changed []string
 		s.Subscribe(func(c Change[string, string, poolFields, struct{}]) {
@@ -345,7 +340,7 @@ var _ = ginkgo.Describe("Store", func() {
 			}
 		}()
 		for range 50 {
-			Derive(nodeClaims.Reader, s, poolOf, usageOf)
+			Derive(nodeClaims.Reader, s, poolOf, usageOf, whole)
 		}
 		<-done
 	})
@@ -357,7 +352,7 @@ var _ = ginkgo.Describe("Store", func() {
 		nodeClaims := newNodeClaims()
 		s := NewStore[string, string, poolFields, nameIntent]()
 		names := testIntent(s, func(i *nameIntent) *Intended[string] { return &i.Name })
-		Derive(nodeClaims.Reader, s, poolOf, usageOf)
+		Derive(nodeClaims.Reader, s, poolOf, usageOf, whole)
 		s.Feed("x", "fed")
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		e, ok := s.Get("x")
@@ -491,7 +486,7 @@ var _ = ginkgo.Describe("Intent", func() {
 		})
 		ginkgo.It("should not conflict on a Derived change", func() {
 			pools := NewStore[string, string, poolFields, nodeClaimIntent]()
-			Derive(nodeClaims.Reader, pools, poolOf, usageOf)
+			Derive(nodeClaims.Reader, pools, poolOf, usageOf, whole)
 			poolDeletion := testIntent(pools, deletionOf)
 			e, ok := pools.Get("x")
 			Expect(ok).To(BeTrue())
@@ -674,7 +669,7 @@ var _ = ginkgo.Describe("Derive", func() {
 		nodeClaims, s, _ := newStores()
 		total := NewStore[string, string, clusterFields, struct{}]()
 		Derive(s.Reader, total, func(string, Entry[string, poolFields, struct{}]) string { return "all" },
-			func(_ string, e Entry[string, poolFields, struct{}]) poolCPU { return poolCPU(e.Derived.CPU) })
+			func(_ string, e Entry[string, poolFields, struct{}]) poolCPU { return poolCPU(e.Derived.CPU) }, whole)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		put(nodeClaims, nodeClaim("b", "y", 2, "4"))
 		put(nodeClaims, nodeClaim("a", "x", 3, "8"))
@@ -688,7 +683,7 @@ var _ = ginkgo.Describe("Derive", func() {
 		nodeClaims := newNodeClaims()
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		s := newPools()
-		Derive(nodeClaims.Reader, s, poolOf, usageOf)
+		Derive(nodeClaims.Reader, s, poolOf, usageOf, whole)
 		Expect(fields(s, "x")).To(cpuAndCount(2, 1), "x, want the NodeClaim the source held before Derive")
 	})
 	ginkgo.It("should converge under concurrent changes", func() {
@@ -714,7 +709,7 @@ var _ = ginkgo.Describe("Derive", func() {
 	ginkgo.It("should recompute a contribution that reads another store on a touch", func() {
 		nodeClaims, s := newNodeClaims(), newPools()
 		cpu := int64(2)
-		Derive(nodeClaims.Reader, s, poolOf, func(types.NamespacedName, nodeClaimEntry) usage { return usage{CPU: cpu, Count: 1} })
+		Derive(nodeClaims.Reader, s, poolOf, func(types.NamespacedName, nodeClaimEntry) usage { return usage{CPU: cpu, Count: 1} }, whole)
 		put(nodeClaims, nodeClaim("a", "x", 1, "0"))
 		cpu = 6
 		put(nodeClaims, nodeClaim("a", "x", 1, "0"))
@@ -727,7 +722,7 @@ var _ = ginkgo.Describe("Derive", func() {
 		s := NewStore[string, string, dispatches, struct{}]()
 		Derive(nodeClaims.Reader, s, poolOf, func(_ types.NamespacedName, e nodeClaimEntry) counted {
 			return counted{Name: e.Object.Name, CPU: e.Object.Status.Capacity.Cpu().Value()}
-		})
+		}, whole)
 		var notes int
 		s.Subscribe(func(Change[string, string, dispatches, struct{}]) { notes++ })
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
@@ -753,8 +748,8 @@ var _ = ginkgo.Describe("Derive", func() {
 	ginkgo.It("should leave nothing behind in its target once removed", func() {
 		nodeClaims, s, _ := newStores()
 		for range 10 {
-			d := Derive(nodeClaims.Reader, s, poolOf, usageOf)
-			NewClaims[types.NamespacedName, string, poolFields, usage, heldCPU](d, func(usage) bool { return true }, time.Minute, nil)
+			d := Derive(nodeClaims.Reader, s, poolOf, usageOf, whole)
+			NewClaims[heldCPU](d, reserved, func(usage) bool { return true }, time.Minute, nil)
 			d.Remove()
 		}
 		s.s.mu.Lock()
@@ -776,7 +771,7 @@ var _ = ginkgo.Describe("Derive", func() {
 				remove(nodeClaims, types.NamespacedName{Name: "a"})
 			}
 			return usageOf(k, e)
-		})
+		}, whole)
 		Expect(syncedDuringSweep).To(BeFalse(), "the derived store reported synced before its sweep finished")
 		Expect(s.Synced()).To(BeTrue(), "the derived store isn't synced once its sweep finished over a synced source")
 		Expect(fields(s, "x")).To(cpuAndCount(4, 1), "x, want only b's 4 cpu: a was deleted while the sweep computed it")
@@ -788,8 +783,8 @@ var _ = ginkgo.Describe("Close", func() {
 		clk := clock.NewFakeClock(time.Now())
 		nodeClaims := objectStore[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](WithClock(clk))
 		s := NewStore[string, string, poolFields, struct{}](WithClock(clk))
-		derivation := Derive(nodeClaims.Reader, s, poolOf, usageOf)
-		claims := NewClaims[types.NamespacedName, string, poolFields, usage, heldCPU](derivation, func(u usage) bool { return u.CPU > 0 },
+		derivation := Derive(nodeClaims.Reader, s, poolOf, usageOf, whole)
+		claims := NewClaims[heldCPU](derivation, reserved, func(u usage) bool { return u.CPU > 0 },
 			time.Minute, nil)
 		nomination := testIntent(nodeClaims, nominationOf)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
@@ -840,7 +835,6 @@ var _ = ginkgo.Describe("Contributions", func() {
 	ginkgo.It("should keep their laws", func() {
 		statetest.ExpectContribution(ginkgo.GinkgoT(), poolFields{CPU: 3, Count: 1}, usage{CPU: 2, Count: 1}, usage{CPU: 8, Count: 1})
 		statetest.ExpectContribution(ginkgo.GinkgoT(), clusterFields{CPU: 5}, poolCPU(2), poolCPU(7))
-		statetest.ExpectContribution(ginkgo.GinkgoT(), linked{}, linkedNode("a"), linkedNode("b"))
 	})
 })
 

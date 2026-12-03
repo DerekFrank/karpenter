@@ -99,8 +99,11 @@ type Node struct{ Name string }
 
 func (n *Node) DeepCopy() *Node { return &Node{Name: n.Name} }
 
-// NodeClaimDerived carries the Node a store holds.
-type NodeClaimDerived struct{ Node *Node }
+// NodeClaimDerived carries the Node a store holds, through its link.
+type NodeClaimDerived struct{ Linked LinkedNode }
+
+// LinkedNode is the Node a NodeClaim links.
+type LinkedNode struct{ Node *Node }
 
 type NodeClaimEntry = state.Entry[*NodeClaim, NodeClaimDerived, struct{}]
 

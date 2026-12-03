@@ -38,8 +38,8 @@ const cpuLimit = 40
 // store whose claims expire on clk, calling onExpire, if it isn't nil, for each that expires.
 func newCPUClaims(clk *clocktesting.FakeClock, onExpire func(string, heldCPU)) (*pools, *nodeClaimStore, *Claims[types.NamespacedName, string, poolFields, usage, heldCPU]) {
 	nodeClaims, s := newNodeClaims(), NewStore[string, string, poolFields, struct{}](WithClock(clk))
-	derivation := Derive(nodeClaims.Reader, s, poolOf, usageOf)
-	claims := NewClaims[types.NamespacedName, string, poolFields, usage, heldCPU](derivation,
+	derivation := Derive(nodeClaims.Reader, s, poolOf, usageOf, whole)
+	claims := NewClaims(derivation, reserved,
 		func(u usage) bool { return u.CPU > 0 },
 		time.Minute, onExpire)
 	return s, nodeClaims, claims
@@ -48,8 +48,11 @@ func newCPUClaims(clk *clocktesting.FakeClock, onExpire func(string, heldCPU)) (
 // heldCPU is CPU a claim holds against a NodePool.
 type heldCPU int
 
-func (h heldCPU) Update(f poolFields, prev heldCPU) poolFields { f.Reserved += int(h - prev); return f }
-func (h heldCPU) Delete(f poolFields) poolFields               { f.Reserved -= int(h); return f }
+func (h heldCPU) Update(f int, prev heldCPU) int { return f + int(h-prev) }
+func (h heldCPU) Delete(f int) int               { return f - int(h) }
+
+// reserved is the field claims hold in.
+func reserved(f *poolFields) *int { return &f.Reserved }
 
 func fitsCPU(f poolFields) bool { return f.CPU+int64(f.Reserved) <= cpuLimit }
 
@@ -62,7 +65,7 @@ func countedAndHeld(cpu int64, reserved int) OmegaMatcher {
 
 var _ = ginkgo.Describe("Claims", func() {
 	ginkgo.It("should keep the contribution laws for held CPU", func() {
-		statetest.ExpectContribution(ginkgo.GinkgoT(), poolFields{Reserved: 3}, heldCPU(2), heldCPU(5))
+		statetest.ExpectContribution(ginkgo.GinkgoT(), 3, heldCPU(2), heldCPU(5))
 	})
 	ginkgo.It("should admit up to the limit, counting what is held", func() {
 		s, nodeClaims, claims := newCPUClaims(clocktesting.NewFakeClock(time.Now()), nil)
@@ -97,7 +100,7 @@ var _ = ginkgo.Describe("Claims", func() {
 		clk := clocktesting.NewFakeClock(time.Now())
 		s, nodeClaims, cpuClaims := newCPUClaims(clk, nil)
 		// A second Claims against the same Derivation, counted as soon as the object exists.
-		countClaims := NewClaims[types.NamespacedName, string, poolFields, usage, heldCPU](cpuClaims.derivation,
+		countClaims := NewClaims[heldCPU](cpuClaims.derivation, reserved,
 			func(usage) bool { return true }, time.Minute, nil)
 		cpuClaims.Reserve("x", 1, 4, nil, fitsCPU)[0].Bind(key("a"))
 		countClaims.Reserve("x", 1, 1, nil, fitsCPU)[0].Bind(key("a"))

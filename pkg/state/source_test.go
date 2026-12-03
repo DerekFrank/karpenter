@@ -59,12 +59,6 @@ func unset[K comparable, O any](s *Store[K, O, struct{}, struct{}], key K) {
 	s.Feed(key, zero)
 }
 
-// latest is a key's contribution of a value that replaces the key's fields.
-type latest int
-
-func (l latest) Update(int, latest) int { return int(l) }
-func (l latest) Delete(int) int         { return 0 }
-
 var _ = ginkgo.Describe("Store Source", func() {
 	ginkgo.It("should enqueue its keys and their changes", func() {
 		// Wake: a store keyed by something other than a name enqueues one empty request.
@@ -116,7 +110,7 @@ var _ = ginkgo.Describe("Store Source", func() {
 		Derive(nodes.Reader, pods, func(key string, e Entry[usage, struct{}, struct{}]) string {
 			return lo.Ternary(e.Object.Pods > 0, key, "")
 		},
-			func(_ string, e Entry[usage, struct{}, struct{}]) latest { return latest(e.Object.Pods) })
+			func(_ string, e Entry[usage, struct{}, struct{}]) Value[int] { return Value[int]{V: e.Object.Pods} }, whole)
 		queue := newQueue()
 		Expect(pods.Source(nil).Start(ctx, queue)).To(Succeed())
 		set(nodes, "a", usage{Pods: 1, CPU: 1})
@@ -131,7 +125,7 @@ var _ = ginkgo.Describe("Store Source", func() {
 		from := statetest.NewUnsyncedObjects()
 		nodeClaims := NewObjectStore[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](from)
 		pools := newPools()
-		Derive(nodeClaims.Reader, pools, poolOf, usageOf)
+		Derive(nodeClaims.Reader, pools, poolOf, usageOf, whole)
 		waitCtx, waitCancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer waitCancel()
 		Expect(pools.Source(nil).WaitForSync(waitCtx)).ToNot(Succeed(), "WaitForSync returned before the store its fields derive from synced")

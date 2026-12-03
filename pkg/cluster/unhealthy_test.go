@@ -24,6 +24,7 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -59,14 +60,14 @@ var _ = Describe("Unhealthy Nodes", func() {
 			}
 		})
 	}
-	// nodeClaimEntry is the entry of the NodeClaim whose Node is node, which carries the Node's repair policy matches.
+	// nodeClaimEntry is the entry of the NodeClaim whose Node is node, which links the Node and its repair policy matches.
 	nodeClaimEntry := func(node *corev1.Node) karpentercluster.NodeClaimEntry { return nodeClaimEntryOf(node) }
 	unhealthyNames := func() []string {
 		var names []string
 		for _, e := range cluster.NodeClaims.List() {
 			// Past every policy's toleration, so this lists Nodes that match any policy.
-			if repairResult(e, env.Clock.Now().Add(24*time.Hour)).Action != "" {
-				names = append(names, e.Derived.Node.Name)
+			if repairResult(cluster.Nodes, e, env.Clock.Now().Add(24*time.Hour)).Action != "" {
+				names = append(names, e.Derived.Linked.Node.Name)
 			}
 		}
 		return names
@@ -96,7 +97,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 		managedNode()
 
 		Expect(unhealthyNames()).To(ConsistOf(unhealthy.Name))
-		Expect(repairResult(nodeClaimEntry(unhealthy), env.Clock.Now()).Action).To(BeEmpty())
+		Expect(repairResult(cluster.Nodes, nodeClaimEntry(unhealthy), env.Clock.Now()).Action).To(BeEmpty())
 	})
 	It("should match on condition type and status", func() {
 		_, unknown := managedNode(corev1.NodeCondition{Type: corev1.NodeReady, Status: corev1.ConditionUnknown})
@@ -114,21 +115,21 @@ var _ = Describe("Unhealthy Nodes", func() {
 		_, node := managedNode(badNode())
 
 		env.Clock.Step(31 * time.Minute)
-		result := repairResult(nodeClaimEntry(node), env.Clock.Now())
+		result := repairResult(cluster.Nodes, nodeClaimEntry(node), env.Clock.Now())
 		Expect(result.Action).To(Equal(cloudprovider.ReplaceNode))
 		Expect(result.Condition).To(Equal(corev1.NodeConditionType("BadNode")))
 	})
 	It("should re-match the policies when a condition's reason changes", func() {
 		_, node := managedNode(badNode())
 		env.Clock.Step(2 * time.Minute)
-		Expect(repairResult(nodeClaimEntry(node), env.Clock.Now()).Action).To(BeEmpty())
+		Expect(repairResult(cluster.Nodes, nodeClaimEntry(node), env.Clock.Now()).Action).To(BeEmpty())
 
 		updateNode(node, func(n *corev1.Node) {
 			n.Status.Conditions = []corev1.NodeCondition{badNode()}
 			n.Status.Conditions[0].Reason = "Kernel"
 			n.Status.Conditions[0].LastTransitionTime = metav1.NewTime(env.Clock.Now().Add(-2 * time.Minute))
 		})
-		Expect(repairResult(nodeClaimEntry(node), env.Clock.Now()).ReasonRegex).To(Equal("^Kernel$"))
+		Expect(repairResult(cluster.Nodes, nodeClaimEntry(node), env.Clock.Now()).ReasonRegex).To(Equal("^Kernel$"))
 	})
 	It("should mark a node healthy when its condition recovers", func() {
 		_, node := managedNode(badNode())
@@ -158,7 +159,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 
 		Expect(unhealthyNames()).To(BeEmpty())
 		for _, e := range cluster.NodeClaims.List() {
-			Expect(repairResult(e, env.Clock.Now().Add(time.Hour)).Action).To(BeEmpty())
+			Expect(repairResult(cluster.Nodes, e, env.Clock.Now().Add(time.Hour)).Action).To(BeEmpty())
 		}
 	})
 	It("should match nodes in a newly constructed cluster", func() {
@@ -167,7 +168,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 		DeferCleanup(cs.Close)
 		var matched bool
 		for _, e := range cs.NodeClaims.List() {
-			matched = matched || repairResult(e, env.Clock.Now().Add(24*time.Hour)).Action != ""
+			matched = matched || repairResult(cs.Nodes, e, env.Clock.Now().Add(24*time.Hour)).Action != ""
 		}
 		Expect(matched).To(BeTrue())
 	})
@@ -180,10 +181,14 @@ var _ = Describe("Unhealthy Nodes", func() {
 })
 
 // repairResult is the repair decision for a managed node at now, as disruption's repair resolves it: from the policy
-// matches its NodeClaim's entry carries from its Node, with tolerations measured from no earlier than the end of the
-// last reboot.
-func repairResult(e karpentercluster.NodeClaimEntry, now time.Time) repair.Result {
-	if e.Derived.Node == nil {
+// matches on the entry of the Node its NodeClaim's entry links, with tolerations measured from no earlier than the end
+// of the last reboot.
+func repairResult(nodes *karpentercluster.Nodes, e karpentercluster.NodeClaimEntry, now time.Time) repair.Result {
+	if e.Derived.Linked.Node == nil {
+		return repair.Result{}
+	}
+	node, ok := nodes.Get(e.Derived.Linked.Node.Name, client.UnsafeDisableDeepCopy)
+	if !ok {
 		return repair.Result{}
 	}
 	var rebootFinishedAt time.Time
@@ -192,5 +197,5 @@ func repairResult(e karpentercluster.NodeClaimEntry, now time.Time) repair.Resul
 			rebootFinishedAt = c.LastTransitionTime.Time
 		}
 	}
-	return repair.Resolve(e.Derived.RepairPolicyMatches, now, rebootFinishedAt)
+	return repair.Resolve(node.Derived.RepairPolicyMatches, now, rebootFinishedAt)
 }

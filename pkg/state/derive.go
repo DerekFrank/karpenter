@@ -23,34 +23,40 @@ import (
 	"time"
 )
 
-// Contribution is what one entry of a store contributes to the Derived fields of an entry of another. Derive
-// dispatches each change:
-//   - new to a key: next.Update(fields, zero);
-//   - same key, contribution changed: next.Update(fields, prev);
+// Contribution is what one entry of a store contributes to one field of the Derived fields of an entry of another: the
+// field its Derive names. F is that field's type, or the Derived type itself for a Derive that names the whole struct.
+// Derive dispatches each change:
+//   - new to a key: next.Update(field, zero);
+//   - same key, contribution changed: next.Update(field, prev);
 //   - same key, contribution equal: nothing;
-//   - key changed: prev.Delete(fields) at the old key, then next.Update(fields, zero) at the new key;
-//   - key became zero, or the source entry gone: prev.Delete(fields) at the old key.
+//   - key changed: prev.Delete(field) at the old key, then next.Update(field, zero) at the new key;
+//   - key became zero, or the source entry gone: prev.Delete(field) at the old key.
 //
-// Delete undoes Update from the zero contribution, and Update(fields, prev) equals prev.Delete followed by
-// Update(fields, zero). Both return new fields and leave the ones they get intact.
-type Contribution[D, C any] interface {
-	// Update returns fields with the receiver contributing to them in place of prev, the zero C if the source is new
-	// to the key.
-	Update(fields D, prev C) D
-	// Delete returns fields without the receiver, which is leaving the key. It runs once per stay.
-	Delete(fields D) D
+// Delete undoes Update from the zero contribution, and Update(field, prev) equals prev.Delete followed by
+// Update(field, zero). Both return a new field and leave the one they get intact. Count, Sum and Value are shared
+// contributions, as is resources.Resources outside this package; a contribution of its own writes each of its fields
+// through one of them where one fits.
+type Contribution[F, C any] interface {
+	// Update returns field with the receiver contributing to it in place of prev, the zero C if the source is new to
+	// the key.
+	Update(field F, prev C) F
+	// Delete returns field without the receiver, which is leaving the key. It runs once per stay.
+	Delete(field F) F
 }
 
 // Equaler is a Contribution that compares itself to another, for one that's costly to compare by reflection. Equal
-// reports whether Update would leave fields holding either one the same. A Contribution that isn't an Equaler compares
-// with reflect.DeepEqual.
+// reports whether Update would leave the field holding either one the same. A Contribution that isn't an Equaler
+// compares with reflect.DeepEqual.
 type Equaler[C any] interface {
 	Equal(C) bool
 }
 
 // Derivation keeps the Derived fields of a store's entries up to date from the entries of another store. Make one with
 // Derive.
-type Derivation[K1, K2 comparable, D2 any, C Contribution[D2, C]] struct {
+type Derivation[K1, K2 comparable, D2, C any] struct {
+	// update writes next in place of prev to the field the Derive names, and del takes c out of it.
+	update func(fields *D2, next, prev C)
+	del    func(fields *D2, c C)
 	// read computes a source key's contribution, and returns the slot it computed it from.
 	read       func(K1) (slot any, next record[K2, C], contributes bool)
 	current    func(K1) any
@@ -83,7 +89,7 @@ type record[K comparable, C any] struct {
 type target[K comparable, D any] interface {
 	lock()
 	unlock()
-	derivedLocked(key K, update func(D) D, refs int)
+	derivedLocked(key K, update func(*D), refs int)
 	derivedOfLocked(key K) D
 	addSourceLocked(id any, synced func() bool, stop func())
 	removeSourceLocked(id any)
@@ -165,19 +171,22 @@ func (r reads[K1, O1, D1, I1, K3, O3, D3, I3]) follow(src *core[K1, O1, D1, I1])
 	}
 }
 
-// Derive keeps the Derived fields of to's entries up to date from from's entries, such as each NodeClaim's capacity
-// summed onto its NodePool's entry. Each entry of from contributes value(key, entry) to the key that key(key, entry)
-// returns in to, dispatched to the contribution's Update and Delete as Contribution describes. A zero key means an
-// entry contributes to nothing. A join is a Derive onto an entry, such as a Node onto its NodeClaim's entry.
+// Derive keeps one field of the Derived fields of to's entries up to date from from's entries, such as each NodeClaim's
+// capacity summed onto its NodePool's Usage. Each entry of from contributes value(key, entry) to the field that field
+// points to in the Derived fields under the key that key(key, entry) returns in to, dispatched to the contribution's
+// Update and Delete as Contribution describes. field returns a pointer into the fields it's given, as NewIntent's does,
+// such as func(f *NodePoolFields) *int { return &f.Drifted }, or the fields themselves, func(f *D) *D { return f }, for
+// a contribution to the whole struct. A zero key means an entry contributes to nothing. A join is a Derive onto an
+// entry, such as a Node onto its NodeClaim's entry.
 //
-// key and value are pure: they read only the source entry, never block and do no I/O. A value that depends on another
+// key, value and field are pure: key and value read only the source entry, never block and do no I/O. A value that depends on another
 // store's entries reads them, and the Reads option recomputes the source entry when they change. FromObject is the
 // option of a Derive that reads only the source's object.
 //
 // Derive applies from's entries before it returns, and each change of from after from's lock is released, so to can
 // briefly lag from. to is synced once from is.
-func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any, C Contribution[D2, C]](from Reader[K1, O1, D1, I1], to *Store[K2, O2, D2, I2],
-	key func(K1, Entry[O1, D1, I1]) K2, value func(K1, Entry[O1, D1, I1]) C, opts ...DeriveOption) *Derivation[K1, K2, D2, C] {
+func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, C]](from Reader[K1, O1, D1, I1], to *Store[K2, O2, D2, I2],
+	key func(K1, Entry[O1, D1, I1]) K2, value func(K1, Entry[O1, D1, I1]) C, field func(*D2) *F, opts ...DeriveOption) *Derivation[K1, K2, D2, C] {
 	src := from.s
 	var unchanged func(Change[K1, O1, D1, I1]) bool
 	var follows []follower[K1, O1, D1, I1]
@@ -201,6 +210,14 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any, C Contribution[D2, C]
 	}
 	var zero K2
 	d := &Derivation[K1, K2, D2, C]{
+		update: func(fields *D2, next, prev C) {
+			f := field(fields)
+			*f = next.Update(*f, prev)
+		},
+		del: func(fields *D2, c C) {
+			f := field(fields)
+			*f = c.Delete(*f)
+		},
 		read: func(k K1) (any, record[K2, C], bool) {
 			v, ok := src.slots.Load(k)
 			if !ok {
@@ -283,7 +300,7 @@ func (d *Derivation[K1, K2, D2, C]) Remove() {
 		stop()
 	}
 	for _, r := range d.records {
-		d.to.derivedLocked(r.key, r.value.Delete, -1)
+		d.to.derivedLocked(r.key, func(f *D2) { d.del(f, r.value) }, -1)
 	}
 	d.records = map[K1]record[K2, C]{}
 	d.to.removeSourceLocked(d)
@@ -323,28 +340,28 @@ func (d *Derivation[K1, K2, D2, C]) commitLocked(k K1, next record[K2, C], contr
 	} else {
 		delete(d.records, k)
 	}
-	moveContribution(d.to, prev, had, next, contributes)
+	d.moveLocked(prev, had, next, contributes)
 	for _, settle := range d.settles {
 		settle(k, next.value, contributes)
 	}
 }
 
-// moveContribution moves a source's contribution from prev to next, dispatching to Update and Delete as Contribution
+// moveLocked moves a source's contribution from prev to next, dispatching to Update and Delete as Contribution
 // describes.
-func moveContribution[K comparable, D any, C Contribution[D, C]](to target[K, D], prev record[K, C], had bool, next record[K, C], contributes bool) {
+func (d *Derivation[K1, K2, D2, C]) moveLocked(prev record[K2, C], had bool, next record[K2, C], contributes bool) {
 	if had && contributes && prev.key == next.key {
 		if equal(prev.value, next.value) {
 			return
 		}
-		to.derivedLocked(next.key, func(f D) D { return next.value.Update(f, prev.value) }, 0)
+		d.to.derivedLocked(next.key, func(f *D2) { d.update(f, next.value, prev.value) }, 0)
 		return
 	}
 	if had {
-		to.derivedLocked(prev.key, prev.value.Delete, -1)
+		d.to.derivedLocked(prev.key, func(f *D2) { d.del(f, prev.value) }, -1)
 	}
 	if contributes {
 		var zero C
-		to.derivedLocked(next.key, func(f D) D { return next.value.Update(f, zero) }, 1)
+		d.to.derivedLocked(next.key, func(f *D2) { d.update(f, next.value, zero) }, 1)
 	}
 }
 

@@ -213,7 +213,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 					if c.Key != nodePool.Name || next.Reserved-old.Reserved < 2 {
 						return
 					}
-					if held := int64(next.NodeClaims.Active) + next.Reserved; held > replicas {
+					if held := int64(next.NodeClaims.Active + next.Reserved); held > replicas {
 						mu.Lock()
 						overshoots = append(overshoots, fmt.Sprintf("reserved %d with %d already reserved, holding %d of %d replicas", next.Reserved-old.Reserved, old.Reserved, held, replicas))
 						mu.Unlock()

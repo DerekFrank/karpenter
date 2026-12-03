@@ -361,13 +361,14 @@ func (c *core[K, O, D, I]) load(key K) (*slot[O, D, I], bool) {
 	return v.(*slot[O, D, I]), true
 }
 
-// derivedLocked replaces key's Derived with what update returns, and adds refs to the key's contributions. An entry of a
-// store from NewStore exists while it's fed or has a contribution: one that appears takes a new object version, and
-// one that goes drops its intent.
-func (c *core[K, O, D, I]) derivedLocked(key K, update func(D) D, refs int) {
+// derivedLocked updates key's Derived in the copy of its slot it stores, and adds refs to the key's contributions:
+// update replaces the fields it changes and shares the rest, changing no map or slice they hold. An entry of a store
+// from NewStore exists while it's fed or has a contribution: one that appears takes a new object version, and one that
+// goes drops its intent.
+func (c *core[K, O, D, I]) derivedLocked(key K, update func(*D), refs int) {
 	cur, _ := c.load(key)
 	next := *cur
-	next.entry.Derived = update(cur.entry.Derived)
+	update(&next.entry.Derived)
 	if c.refs[key] += refs; c.refs[key] == 0 {
 		delete(c.refs, key)
 	}

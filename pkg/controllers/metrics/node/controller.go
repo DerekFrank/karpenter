@@ -161,32 +161,6 @@ type nodeCounts struct {
 	UnmanagedNodes int
 }
 
-// launchedNodeClaim is a launched NodeClaim's contribution of one to LaunchedNodeClaims.
-type launchedNodeClaim int
-
-func (n launchedNodeClaim) Update(c nodeCounts, prev launchedNodeClaim) nodeCounts {
-	c.LaunchedNodeClaims += int(n - prev)
-	return c
-}
-
-func (n launchedNodeClaim) Delete(c nodeCounts) nodeCounts {
-	c.LaunchedNodeClaims -= int(n)
-	return c
-}
-
-// unmanagedNode is an unmanaged Node's contribution of one to UnmanagedNodes.
-type unmanagedNode int
-
-func (n unmanagedNode) Update(c nodeCounts, prev unmanagedNode) nodeCounts {
-	c.UnmanagedNodes += int(n - prev)
-	return c
-}
-
-func (n unmanagedNode) Delete(c nodeCounts) nodeCounts {
-	c.UnmanagedNodes -= int(n)
-	return c
-}
-
 // nodeCount is how many nodes cluster state reads.
 func (c *Controller) nodeCount() int {
 	e, _ := c.counts.Get(counted)
@@ -212,12 +186,14 @@ func (c *Controller) Register(_ context.Context, _ manager.Manager) error {
 		func(_ string, e karpentercluster.NodeClaimEntry) nodeCountKey {
 			return lo.Ternary(karpentercluster.Launched(e), counted, nodeCountKey{})
 		},
-		func(string, karpentercluster.NodeClaimEntry) launchedNodeClaim { return 1 })
+		func(string, karpentercluster.NodeClaimEntry) state.Count { return 1 },
+		func(c *nodeCounts) *int { return &c.LaunchedNodeClaims })
 	state.Derive(c.nodes.Reader, c.counts,
 		func(_ string, e karpentercluster.NodeEntry) nodeCountKey {
 			return lo.Ternary(karpentercluster.Unmanaged(e.Object), counted, nodeCountKey{})
 		},
-		func(string, karpentercluster.NodeEntry) unmanagedNode { return 1 }, state.FromObject())
+		func(string, karpentercluster.NodeEntry) state.Count { return 1 },
+		func(c *nodeCounts) *int { return &c.UnmanagedNodes }, state.FromObject())
 	if err := crmetrics.Registry.Register(c.syncedCollector()); err != nil {
 		return err
 	}

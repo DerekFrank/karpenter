@@ -199,12 +199,6 @@ var _ = Describe("Cluster State Node Count", func() {
 		GinkgoHelper()
 		ExpectApplied(ctx, env.Client, objs...)
 	}
-	It("should keep the contribution laws for the node count", func() {
-		for _, b := range []node.NodeCounts{{}, {LaunchedNodeClaims: 2, UnmanagedNodes: 1}} {
-			statetest.ExpectContribution(GinkgoT(), b, node.LaunchedNodeClaim(1), node.LaunchedNodeClaim(1))
-			statetest.ExpectContribution(GinkgoT(), b, node.UnmanagedNode(1), node.UnmanagedNode(1))
-		}
-	})
 	It("should count the launched NodeClaims and the unmanaged Nodes, and a registering Node once its NodePool label says whose it is", func() {
 		nodeClaim, registering := test.NodeClaimAndNode(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 			v1.NodePoolLabelKey:            "default",

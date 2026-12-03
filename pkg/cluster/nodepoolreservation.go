@@ -22,6 +22,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 // ReservationTTL bounds how long a reservation holds against a NodePool for a NodeClaim that is never created or never counted, such
@@ -30,7 +31,7 @@ const ReservationTTL = 2 * time.Minute
 
 // Reservation holds one node against a NodePool's node limit for a NodeClaim a controller is about to create, until the
 // NodePool's counts include that NodeClaim. Bind it to the NodeClaim once created, or Release it if it won't be.
-type Reservation = *state.Claim[string, string, reservedNodes]
+type Reservation = *state.Claim[string, string, state.Count]
 
 // Reservations are the Reservations one ReserveNodeCount granted.
 type Reservations []Reservation
@@ -46,7 +47,7 @@ func (r Reservations) Release() {
 // don't include yet.
 func (n *NodePoolState) GetNodeCount(nodePoolName string) (active, deleting, reserved int) {
 	f := n.Fields(nodePoolName)
-	return f.NodeClaims.Active, f.NodeClaims.Deleting, int(f.Reserved)
+	return f.NodeClaims.Active, f.NodeClaims.Deleting, f.Reserved
 }
 
 // ReserveNodeCount reserves up to wanted nodes for NodeClaims a caller is about to create, without the NodePool's
@@ -54,7 +55,7 @@ func (n *NodePoolState) GetNodeCount(nodePoolName string) (active, deleting, res
 // several NodePools reserves them in sorted name order and, on a refusal, releases every reservation it holds.
 func (n *NodePoolState) ReserveNodeCount(nodePoolName string, limit int64, wanted int64) Reservations {
 	return n.reservations.Reserve(nodePoolName, int(max(0, wanted)), 1, nil, func(f NodePoolFields) bool {
-		return int64(f.NodeClaims.Active+f.NodeClaims.Deleting)+f.Reserved <= limit
+		return int64(f.NodeClaims.Active+f.NodeClaims.Deleting+f.Reserved) <= limit
 	})
 }
 
@@ -64,27 +65,14 @@ func (n *NodePoolState) ReserveNodeCount(nodePoolName string, limit int64, wante
 // meanwhile, such as a disruption replacement, counts against replicas however the two interleave.
 func (n *NodePoolState) ReserveReplicas(nodePoolName string, replicas, limit int64) Reservations {
 	return n.reservations.Reserve(nodePoolName, int(max(0, replicas)), 1, nil, func(f NodePoolFields) bool {
-		return int64(f.NodeClaims.Active)+f.Reserved <= replicas && int64(f.NodeClaims.Active+f.NodeClaims.Deleting)+f.Reserved <= limit
+		return int64(f.NodeClaims.Active+f.Reserved) <= replicas && int64(f.NodeClaims.Active+f.NodeClaims.Deleting+f.Reserved) <= limit
 	})
-}
-
-// reservedNodes are nodes a Reservation holds against its NodePool's node limit.
-type reservedNodes int64
-
-func (r reservedNodes) Update(f NodePoolFields, prev reservedNodes) NodePoolFields {
-	f.Reserved += int64(r - prev)
-	return f
-}
-
-func (r reservedNodes) Delete(f NodePoolFields) NodePoolFields {
-	f.Reserved -= int64(r)
-	return f
 }
 
 // ResourceReservation holds the most a NodeClaim could launch with, and one resources.Node, against its NodePool's
 // resource limits for a NodeClaim a controller is about to create, until the NodePool's Usage counts the NodeClaim's
 // launched capacity. Bind it to the NodeClaim once created, or Release it if it won't be.
-type ResourceReservation = *state.Claim[string, string, reservedResources]
+type ResourceReservation = *state.Claim[string, string, resources.Resources]
 
 // ReserveResources holds value against the NodePool's resource limits for a NodeClaim a caller is about to create,
 // without the NodePool's Usage and ReservedResources exceeding a limit, and returns its ResourceReservation, or nil if
@@ -92,7 +80,7 @@ type ResourceReservation = *state.Claim[string, string, reservedResources]
 // candidates a disruption command replaces, so what they count is credited. A caller reserving against several
 // NodePools reserves them in sorted name order and, on a refusal, releases every reservation it holds.
 func (n *NodePoolState) ReserveResources(nodePoolName string, limits, value corev1.ResourceList, replacing []string) ResourceReservation {
-	claims := n.resourceReservations.Reserve(nodePoolName, 1, reservedResources(value), replacing, func(f NodePoolFields) bool {
+	claims := n.resourceReservations.Reserve(nodePoolName, 1, resources.Resources(value), replacing, func(f NodePoolFields) bool {
 		return withinLimits(limits, f.Usage, f.ReservedResources)
 	})
 	if len(claims) == 0 {
@@ -117,21 +105,4 @@ func withinLimits(limits, counted, held corev1.ResourceList) bool {
 		}
 	}
 	return true
-}
-
-// reservedResources are what a ResourceReservation holds against its NodePool's resource limits.
-type reservedResources corev1.ResourceList
-
-func (r reservedResources) Update(f NodePoolFields, prev reservedResources) NodePoolFields {
-	f.ReservedResources = replaceResources(f.ReservedResources, corev1.ResourceList(r), corev1.ResourceList(prev))
-	return f
-}
-
-func (r reservedResources) Delete(f NodePoolFields) NodePoolFields {
-	f.ReservedResources = replaceResources(f.ReservedResources, nil, corev1.ResourceList(r))
-	return f
-}
-
-func (r reservedResources) Equal(o reservedResources) bool {
-	return resourcesEqual(corev1.ResourceList(r), corev1.ResourceList(o))
 }

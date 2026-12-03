@@ -33,13 +33,16 @@ import (
 // source ends it: the Derivation counts it, or sees it stop contributing or go. Expiry is an event: a claim expires
 // when its TTL passes on the store's clock, through the store's expiry heap, and notifies the key.
 //
-// A held value H is a Contribution to the Derived fields: Update from the zero H holds it, and Delete releases it.
-// counts returns whether a source's contribution counts what a claim held for it, such as a NodeClaim's launched
-// capacity for a claim of its largest instance type.
-type Claims[K1, K comparable, D any, C Contribution[D, C], H Contribution[D, H]] struct {
+// A held value H is a Contribution to the field of the Derived fields that NewClaims names: Update from the zero H
+// holds it, and Delete releases it. counts returns whether a source's contribution counts what a claim held for it,
+// such as a NodeClaim's launched capacity for a claim of its largest instance type.
+type Claims[K1, K comparable, D, C, H any] struct {
 	derivation *Derivation[K1, K, D, C]
-	counts     func(C) bool
-	ttl        time.Duration
+	// hold writes h to the field, and unhold takes it out.
+	hold   func(fields *D, h H)
+	unhold func(fields *D, h H)
+	counts func(C) bool
+	ttl    time.Duration
 	// onExpire, if set, is called under the store's lock for each claim that expires.
 	onExpire func(key K, held H)
 
@@ -63,19 +66,30 @@ type Claim[K1, K comparable, H any] struct {
 	done   bool
 }
 
-// NewClaims returns Claims against the keys derivation feeds. A claim whose source the Derivation hasn't seen
-// contributing within ttl of its Reserve expires at its TTL, on the clock of the Derivation's target, and onExpire, if
-// it isn't nil, is called with it under the store's lock, such as to count claims whose caller never bound or released
-// them; onExpire must not block. Once the Derivation stops or is removed, no claim expires.
-func NewClaims[K1, K comparable, D any, C Contribution[D, C], H Contribution[D, H]](derivation *Derivation[K1, K, D, C], counts func(C) bool,
-	ttl time.Duration, onExpire func(key K, held H)) *Claims[K1, K, D, C, H] {
+// NewClaims returns Claims against the keys derivation feeds, which hold their values in the field that field points
+// to in the Derived fields, as a Derive's field does, such as func(f *NodePoolFields) *int { return &f.Reserved }. A
+// claim whose source the Derivation hasn't seen contributing within ttl of its Reserve expires at its TTL, on the
+// clock of the Derivation's target, and onExpire, if it isn't nil, is called with it under the store's lock, such as
+// to count claims whose caller never bound or released them; onExpire must not block. Once the Derivation stops or is
+// removed, no claim expires.
+func NewClaims[H Contribution[F, H], K1, K comparable, D, F, C any](derivation *Derivation[K1, K, D, C], field func(*D) *F,
+	counts func(C) bool, ttl time.Duration, onExpire func(key K, held H)) *Claims[K1, K, D, C, H] {
 	c := &Claims[K1, K, D, C, H]{
 		derivation: derivation,
-		counts:     counts,
-		ttl:        ttl,
-		onExpire:   onExpire,
-		live:       map[*Claim[K1, K, H]]struct{}{},
-		bound:      map[K1]*Claim[K1, K, H]{},
+		hold: func(fields *D, h H) {
+			var zero H
+			f := field(fields)
+			*f = h.Update(*f, zero)
+		},
+		unhold: func(fields *D, h H) {
+			f := field(fields)
+			*f = h.Delete(*f)
+		},
+		counts:   counts,
+		ttl:      ttl,
+		onExpire: onExpire,
+		live:     map[*Claim[K1, K, H]]struct{}{},
+		bound:    map[K1]*Claim[K1, K, H]{},
 	}
 	to := derivation.to
 	to.lock()
@@ -104,7 +118,6 @@ func (c *Claims[K1, K, D, C, H]) Reserve(key K, n int, value H, replacing []K1, 
 		return nil
 	}
 	var claims []*Claim[K1, K, H]
-	var zero H
 	f := store.derivedOfLocked(key)
 	view := f
 	seen := make(map[K1]struct{}, len(replacing))
@@ -114,16 +127,17 @@ func (c *Claims[K1, K, D, C, H]) Reserve(key K, n int, value H, replacing []K1, 
 		}
 		seen[source] = struct{}{}
 		if r, ok := c.derivation.records[source]; ok && r.key == key {
-			view = r.value.Delete(view)
+			c.derivation.del(&view, r.value)
 		}
 	}
 	for range n {
-		next := value.Update(view, zero)
+		next := view
+		c.hold(&next, value)
 		if !admit(next) {
 			break
 		}
 		view = next
-		f = value.Update(f, zero)
+		c.hold(&f, value)
 		claim := &Claim[K1, K, H]{bind: c.bind, release: c.release, key: key, held: value}
 		if !c.stopped {
 			claim.expiry = store.scheduleLocked(expires, func() { c.expireLocked(claim) })
@@ -134,7 +148,7 @@ func (c *Claims[K1, K, D, C, H]) Reserve(key K, n int, value H, replacing []K1, 
 	if len(claims) == 0 {
 		return nil
 	}
-	store.derivedLocked(key, func(D) D { return f }, len(claims))
+	store.derivedLocked(key, func(d *D) { *d = f }, len(claims))
 	return claims
 }
 
@@ -208,7 +222,7 @@ func (c *Claims[K1, K, D, C, H]) releaseLocked(claim *Claim[K1, K, H]) {
 		delete(c.bound, claim.source)
 	}
 	c.keepLocked(claim)
-	c.derivation.to.derivedLocked(claim.key, claim.held.Delete, -1)
+	c.derivation.to.derivedLocked(claim.key, func(f *D) { c.unhold(f, claim.held) }, -1)
 }
 
 // expireLocked ends a claim whose TTL passed, from the store's expiry heap.

@@ -203,10 +203,5 @@ var _ = Describe("NodeHealth", func() {
 			statetest.ExpectContribution(GinkgoT(), base, newNodeCount(false), newNodeCount(true))
 			statetest.ExpectContribution(GinkgoT(), base, newNodeCount(true), newNodeCount(false))
 		}
-		// A Node's contribution to its NodePool's fields touches only NodeHealth.
-		for _, base := range []NodePoolFields{{}, {NodeHealth: NodeCounts{Nodes: 3, Unhealthy: 1}, NodeClaims: NodeClaimCounts{Active: 2}, Reserved: 1}} {
-			statetest.ExpectContribution(GinkgoT(), base, nodePoolNode(newNodeCount(false)), nodePoolNode(newNodeCount(true)))
-			statetest.ExpectContribution(GinkgoT(), base, nodePoolNode(newNodeCount(true)), nodePoolNode(newNodeCount(false)))
-		}
 	})
 })

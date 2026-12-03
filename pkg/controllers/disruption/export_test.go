@@ -38,7 +38,7 @@ func testCandidate(nodeClaim *v1.NodeClaim, node *corev1.Node) *Candidate {
 	if nodeClaim == nil {
 		return &Candidate{NodeView: karpentercluster.ViewOfNode(karpentercluster.NodeEntry{Object: node}), Node: node}
 	}
-	return newCandidateNode(karpentercluster.NodeClaimEntry{Object: nodeClaim, Derived: karpentercluster.NodeClaimDerived{Node: node}})
+	return newCandidateNode(karpentercluster.NodeClaimEntry{Object: nodeClaim, Derived: karpentercluster.NodeClaimDerived{Linked: karpentercluster.LinkedNode{Node: node}}})
 }
 
 // Wakes is the sources Register wakes the controller on, without the NodePool watch, for tests to start on a queue.

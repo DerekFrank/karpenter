@@ -17,6 +17,7 @@ limitations under the License.
 package resources_test
 
 import (
+	"reflect"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -25,6 +26,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
@@ -763,5 +765,34 @@ var _ = Describe("Resources", func() {
 				v1.ResourceMemory: resource.MustParse("2Gi"),
 			})
 		})
+	})
+})
+
+var _ = Describe("Resources contribution", func() {
+	list := func(cpu, memory string) v1.ResourceList {
+		return v1.ResourceList{v1.ResourceCPU: resource.MustParse(cpu), v1.ResourceMemory: resource.MustParse(memory)}
+	}
+	It("should keep the contribution laws", func() {
+		for _, base := range []v1.ResourceList{nil, list("8", "8Gi"), {v1.ResourceCPU: resource.MustParse("1")}} {
+			statetest.ExpectContribution(GinkgoT(), base, resources.Resources(list("2", "1Gi")), resources.Resources(list("4", "1Gi")))
+			statetest.ExpectContribution(GinkgoT(), base, resources.Resources(list("2", "1Gi")), resources.Resources(nil))
+			statetest.ExpectContribution(GinkgoT(), base, resources.Resources{v1.ResourcePods: resource.MustParse("1")}, resources.Resources(list("1", "1Gi")))
+		}
+	})
+	It("should drop the resources it sums to zero, and leave the field it gets intact", func() {
+		f := list("2", "1Gi")
+		Expect(resources.Resources(list("2", "1Gi")).Delete(f)).To(BeNil(), "the last contribution leaving")
+		Expect(f).To(Equal(list("2", "1Gi")), "the field Delete got")
+		got := resources.Resources{v1.ResourceCPU: resource.MustParse("1")}.Update(f, resources.Resources{v1.ResourceCPU: resource.MustParse("2")})
+		ExpectResources(got, v1.ResourceList{v1.ResourceCPU: resource.MustParse("1"), v1.ResourceMemory: resource.MustParse("1Gi")})
+		Expect(f).To(Equal(list("2", "1Gi")), "the field Update got")
+		same := resources.Resources(list("4", "1Gi")).Update(f, resources.Resources(list("4000m", "1024Mi")))
+		Expect(same).To(HaveLen(len(f)), "an equal contribution in another form")
+		Expect(reflect.ValueOf(same).Pointer()).To(Equal(reflect.ValueOf(f).Pointer()), "an equal contribution in another form leaves the field as is")
+	})
+	It("should compare by quantity, an empty list being equal to none", func() {
+		Expect(resources.Resources(list("1", "1Gi")).Equal(resources.Resources(list("1000m", "1024Mi")))).To(BeTrue())
+		Expect(resources.Resources(list("1", "1Gi")).Equal(resources.Resources(list("2", "1Gi")))).To(BeFalse())
+		Expect(resources.Resources{}.Equal(nil)).To(BeTrue())
 	})
 })

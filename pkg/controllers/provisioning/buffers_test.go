@@ -375,8 +375,8 @@ var _ = Describe("filterVirtualPodMapping", func() {
 func makeExistingNode(nodeClaimName string) *scheduler.ExistingNode {
 	return &scheduler.ExistingNode{NodeView: karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{
 		Object: &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: nodeClaimName}},
-		Derived: karpentercluster.NodeClaimDerived{Node: &corev1.Node{
+		Derived: karpentercluster.NodeClaimDerived{Linked: karpentercluster.LinkedNode{Node: &corev1.Node{
 			Spec: corev1.NodeSpec{ProviderID: "fake://" + nodeClaimName},
-		}},
+		}}},
 	})}
 }

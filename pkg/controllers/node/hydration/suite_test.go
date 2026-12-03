@@ -154,7 +154,7 @@ var _ = Describe("Hydration Wakes", func() {
 		// The NodeClaim appears, and its entry transitions from absent to present, firing the wake.
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		// Link the Node's ownerRef to the NodeClaim now that the NodeClaim has a UID, which updates the NodeClaim's
-		// Derived.Node and fires another wake on the same key; the workqueue folds it.
+		// Derived.Linked.Node and fires another wake on the same key; the workqueue folds it.
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		node = ExpectExists(ctx, env.Client, node)
 		node = nodeclaimutils.UpdateNodeOwnerReferences(nodeClaim, node)

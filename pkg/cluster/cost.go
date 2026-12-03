@@ -77,7 +77,8 @@ type OfferingPrice struct {
 }
 
 // nodeClaimOffering is what one NodeClaim contributes to its NodePool's offerings: one of its offering, or one of a
-// price it carries itself.
+// price it carries itself. It folds itself into the counts by its offering or its price, a count per map key that no
+// shared contribution keeps.
 type nodeClaimOffering struct {
 	offering OfferingKey
 	fixed    bool
@@ -152,7 +153,7 @@ func newClusterCost(ctx context.Context, cloudProvider cloudprovider.CloudProvid
 				return nodeClaimOffering{fixed: true, price: price, n: 1}
 			}
 			return nodeClaimOffering{offering: offeringOf(e.Object), n: 1}
-		}, state.FromObject())
+		}, func(f *NodePoolOfferings) *NodePoolOfferings { return f }, state.FromObject())
 	return cc
 }
 

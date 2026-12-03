@@ -25,7 +25,8 @@ limitations under the License.
 //   - A controller that reads stores requeues after a wall-clock deadline only, on a line that says so with
 //     //storelint:deadline <reason>, or polls what no store holds, on a line that says so with
 //     //storelint:poll <what it polls>.
-//   - Every Contribution has a statetest.ExpectContribution test in its package.
+//   - Every Contribution has a statetest.ExpectContribution test in the package that declares it, the shared ones in
+//     pkg/state and pkg/utils/resources too.
 //   - A map or slice field of a store's Derived or Intent fields says what bounds it with a // bounded: comment.
 //   - pkg/cluster exports no raw *state.Store, only Readers and intent handles.
 //   - A Derive's target has a reader besides a source: waking a controller on part of an entry is Source's job.
@@ -300,9 +301,11 @@ func lineHas(pass *analysis.Pass, pos token.Pos, directive string) bool {
 
 // checkContributions reports each type of the package that implements state.Contribution without a
 // statetest.ExpectContribution or ExpectContributionWith call in the package's tests. It reads the test files of the
-// package's directory, so a Contribution an external test checks through an export_test.go alias counts too.
+// package's directory, so a Contribution an external test checks through an export_test.go alias counts too. A shared
+// contribution, such as state.Count or resources.Resources, is checked once, in the package that declares it,
+// pkg/state included; a package that only uses one declares no Contribution and owes no test of it.
 func checkContributions(pass *analysis.Pass) {
-	if pass.Pkg.Path() == statePkg || len(pass.Files) == 0 {
+	if len(pass.Files) == 0 {
 		return
 	}
 	covered := testedNames(pass)
