@@ -195,7 +195,8 @@ func (q *Quota) nodeClaimKey() func(string, NodeClaimEntry) string {
 
 // nodeKey is the quota a Node Karpenter doesn't manage counts against: the quota's name if it selects the Node. A Node
 // with a NodePool label counts through its NodeClaim.
-func (q *Quota) nodeKey(_ string, node *corev1.Node) string {
+func (q *Quota) nodeKey(_ string, e NodeEntry) string {
+	node := e.Object
 	if node.Labels[v1.NodePoolLabelKey] != "" || !q.Matches(node.Labels) {
 		return ""
 	}
@@ -209,8 +210,8 @@ func nodeClaimQuotaUsage(_ string, e NodeClaimEntry) quotaUsage {
 	}
 }
 
-func nodeQuotaUsage(_ string, node *corev1.Node) quotaUsage {
-	return quotaUsage{usage: lo.Assign(node.Status.Capacity, corev1.ResourceList{resources.Node: resource.MustParse("1")}), capacityCounted: true}
+func nodeQuotaUsage(_ string, e NodeEntry) quotaUsage {
+	return quotaUsage{usage: lo.Assign(e.Object.Status.Capacity, corev1.ResourceList{resources.Node: resource.MustParse("1")}), capacityCounted: true}
 }
 
 // CapacityQuotaState holds each CapacityQuota's entry, by name, and the reservations against them. Each enforced quota
@@ -226,7 +227,7 @@ type CapacityQuotaState struct {
 	// ctx carries the options, read once State.Register decides whether the CapacityQuota store follows the informer.
 	ctx context.Context
 	// pending counts, under the key true, the quotas whose spec isn't applied yet, derived from quotas.
-	pending    *state.Store[bool, bool, pendingQuotas, struct{}]
+	pending    *state.Store[bool, struct{}, pendingQuotas, struct{}]
 	nodeClaims *NodeClaims
 	nodes      *Nodes
 	clock      clock.Clock
@@ -243,13 +244,13 @@ type CapacityQuotaState struct {
 // Its CapacityQuota store follows from, the newest version of each CapacityQuota, and the controller State.Register
 // adds enforces each quota it holds, which it does only with the CapacityQuota feature gate.
 func NewCapacityQuotaState(ctx context.Context, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes) *CapacityQuotaState {
-	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent](from, state.WithKey(state.ByName), state.WithClock(clk))
+	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent](from, state.WithClock(clk))
 	s := &CapacityQuotaState{
 		quotas: quotas,
 		enforced: newIntent(quotas, capacityQuotaResource, metrics.CapacityQuotaIntentStore, metrics.EnforcedIntentField,
 			func(i *CapacityQuotaIntent) *state.Intended[enforcement] { return &i.Enforced }),
 		ctx:        ctx,
-		pending:    state.NewSyntheticStore[bool, bool, pendingQuotas, struct{}](func(k bool) bool { return k }),
+		pending:    state.NewStore[bool, struct{}, pendingQuotas, struct{}](),
 		nodeClaims: nodeClaims,
 		nodes:      nodes,
 		clock:      clk,
@@ -290,7 +291,7 @@ func (s *CapacityQuotaState) register(m manager.Manager) error {
 	c := s.Controller()
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		WatchesRawSource(s.quotas.SourceOn(func(_ string, e CapacityQuotaEntry) any { return specOf(e.Object) })).
+		WatchesRawSource(s.quotas.Source(func(_ string, e CapacityQuotaEntry) any { return specOf(e.Object) })).
 		Complete(c)
 }
 
@@ -319,12 +320,11 @@ func (s *CapacityQuotaState) rebuild(name string) error {
 		} else {
 			q = parsed
 			q.nodeClaims = state.Derive(s.nodeClaims.Reader, s.quotas, q.nodeClaimKey(), nodeClaimQuotaUsage)
-			q.nodes = state.DeriveObject(s.nodes.Reader, s.quotas, q.nodeKey, nodeQuotaUsage)
+			q.nodes = state.Derive(s.nodes.Reader, s.quotas, q.nodeKey, nodeQuotaUsage, state.FromObject())
 			// A NodeClaim's Used counts what a reservation held for it once it counts the NodeClaim's launched capacity;
 			// one that stops counting first releases it. Until then the reservation's resources.Node counts twice.
 			q.claims = state.NewClaims[string, string, CapacityQuotaFields, quotaUsage, quotaHeld](q.nodeClaims,
-				func(c quotaUsage) bool { return c.capacityCounted }, ReservationTTL, s.clock).
-				OnExpire(countExpiry[string, quotaHeld](metrics.CapacityQuotaClaimStore))
+				func(c quotaUsage) bool { return c.capacityCounted }, ReservationTTL, countExpiry[string, quotaHeld](metrics.CapacityQuotaClaimStore))
 		}
 		e.Intent.Enforced.Value = enforcement{applied: specOf(e.Object), quota: q}
 		if err := s.enforced.Update(name, &e); err != nil {
@@ -420,7 +420,7 @@ func (s *CapacityQuotaState) Reserve(requirements []scheduling.Requirements, val
 		if !q.MayMatchAny(requirements) {
 			continue
 		}
-		claims := q.claims.ReserveReplacing(q.Name, 1, quotaHeld(value), replacing, func(f CapacityQuotaFields) bool {
+		claims := q.claims.Reserve(q.Name, 1, quotaHeld(value), replacing, func(f CapacityQuotaFields) bool {
 			return withinLimits(q.Limits, f.Used, f.Reserved)
 		})
 		if len(claims) == 0 {

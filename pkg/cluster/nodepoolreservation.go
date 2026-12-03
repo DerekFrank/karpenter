@@ -53,7 +53,7 @@ func (n *NodePoolState) GetNodeCount(nodePoolName string) (active, deleting, res
 // active, deleting and reserved nodes exceeding limit, and returns a Reservation for each. A caller reserving against
 // several NodePools reserves them in sorted name order and, on a refusal, releases every reservation it holds.
 func (n *NodePoolState) ReserveNodeCount(nodePoolName string, limit int64, wanted int64) Reservations {
-	return n.reservations.Reserve(nodePoolName, int(max(0, wanted)), 1, func(f NodePoolFields) bool {
+	return n.reservations.Reserve(nodePoolName, int(max(0, wanted)), 1, nil, func(f NodePoolFields) bool {
 		return int64(f.NodeClaims.Active+f.NodeClaims.Deleting)+f.Reserved <= limit
 	})
 }
@@ -63,7 +63,7 @@ func (n *NodePoolState) ReserveNodeCount(nodePoolName string, limit int64, wante
 // a Reservation for each. Each admit checks both bounds under the store's lock, so a node another controller reserves
 // meanwhile, such as a disruption replacement, counts against replicas however the two interleave.
 func (n *NodePoolState) ReserveReplicas(nodePoolName string, replicas, limit int64) Reservations {
-	return n.reservations.Reserve(nodePoolName, int(max(0, replicas)), 1, func(f NodePoolFields) bool {
+	return n.reservations.Reserve(nodePoolName, int(max(0, replicas)), 1, nil, func(f NodePoolFields) bool {
 		return int64(f.NodeClaims.Active)+f.Reserved <= replicas && int64(f.NodeClaims.Active+f.NodeClaims.Deleting)+f.Reserved <= limit
 	})
 }
@@ -92,7 +92,7 @@ type ResourceReservation = *state.Claim[string, string, reservedResources]
 // candidates a disruption command replaces, so what they count is credited. A caller reserving against several
 // NodePools reserves them in sorted name order and, on a refusal, releases every reservation it holds.
 func (n *NodePoolState) ReserveResources(nodePoolName string, limits, value corev1.ResourceList, replacing []string) ResourceReservation {
-	claims := n.resourceReservations.ReserveReplacing(nodePoolName, 1, reservedResources(value), replacing, func(f NodePoolFields) bool {
+	claims := n.resourceReservations.Reserve(nodePoolName, 1, reservedResources(value), replacing, func(f NodePoolFields) bool {
 		return withinLimits(limits, f.Usage, f.ReservedResources)
 	})
 	if len(claims) == 0 {

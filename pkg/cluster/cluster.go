@@ -19,11 +19,10 @@ package cluster
 import (
 	"github.com/samber/lo"
 
-	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
-// Cluster is the cluster as a whole: a synthetic singleton, built from its key while anything counts toward it. A
+// Cluster is the cluster as a whole: the key of a singleton entry, which exists while anything counts toward it. A
 // Derive's zero key contributes to nothing, so the singleton's key is the one non-zero Cluster, TheCluster.
 type Cluster struct{ name string }
 
@@ -38,17 +37,18 @@ type ClusterDerived struct {
 	UnlaunchedNodeClaims int
 }
 
-// ClusterEntry is the cluster's entry.
-type ClusterEntry = state.Entry[Cluster, ClusterDerived, struct{}]
+// ClusterEntry is the cluster's entry. It exists while something contributes to it, and has no object: its key is
+// TheCluster.
+type ClusterEntry = state.Entry[struct{}, ClusterDerived, struct{}]
 
 // Clusters is the store of the cluster's one entry.
 type Clusters struct {
-	state.Reader[Cluster, Cluster, ClusterDerived, struct{}]
-	store *state.Store[Cluster, Cluster, ClusterDerived, struct{}]
+	state.Reader[Cluster, struct{}, ClusterDerived, struct{}]
+	store *state.Store[Cluster, struct{}, ClusterDerived, struct{}]
 }
 
 func newClusters() *Clusters {
-	store := state.NewSyntheticStore[Cluster, Cluster, ClusterDerived, struct{}](func(c Cluster) Cluster { return c })
+	store := state.NewStore[Cluster, struct{}, ClusterDerived, struct{}]()
 	return &Clusters{Reader: store.Reader, store: store}
 }
 
@@ -73,11 +73,11 @@ func (n unlaunchedNodeClaim) Delete(d ClusterDerived) ClusterDerived {
 
 // derive keeps the cluster's counts from the NodeClaim store.
 func (c *Clusters) derive(nodeClaims *NodeClaims) {
-	state.DeriveObject(nodeClaims.Reader, c.store,
-		func(_ string, nodeClaim *v1.NodeClaim) Cluster {
-			return lo.Ternary(nodeClaim.Status.ProviderID == "", TheCluster, Cluster{})
+	state.Derive(nodeClaims.Reader, c.store,
+		func(_ string, e NodeClaimEntry) Cluster {
+			return lo.Ternary(e.Object.Status.ProviderID == "", TheCluster, Cluster{})
 		},
-		func(string, *v1.NodeClaim) unlaunchedNodeClaim { return 1 })
+		func(string, NodeClaimEntry) unlaunchedNodeClaim { return 1 }, state.FromObject())
 }
 
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,

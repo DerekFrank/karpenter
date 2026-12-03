@@ -35,7 +35,7 @@ type Index[K comparable, O, D, I any, V comparable] struct {
 	values func(K, Entry[O, D, I]) []V
 	// of are each indexed key's values, unique, under the store's lock.
 	of map[K][]V
-	// keys are each value's keys, a []K replaced, never changed, on each change, so that Lookup reads without a lock.
+	// keys are each value's keys, a []K replaced, never changed, on each change, so that List reads without a lock.
 	keys sync.Map // V -> []K
 }
 
@@ -44,13 +44,16 @@ type indexer[K comparable, O, D, I any] interface {
 	updateLocked(key K, next *slot[O, D, I])
 }
 
-// NewIndex indexes s's entries by the values values returns of each, such as the pods by each PVC they mount, so that
-// Lookup returns the keys of the entries that return a value. The store keeps it under its lock on every change of an
-// entry: an entry that exists is indexed under each of its values, and one that stops existing leaves every value.
-// NewIndex indexes the entries s holds before it returns. values runs under the store's lock, so it's pure, cheap and
-// never blocks; it may return a value more than once.
+// NewIndex indexes s's entries by the values values returns of each, such as the pods by each Node they're bound to,
+// so that List returns the entries that return a value. The store keeps it under its lock on every change of an entry:
+// an entry that exists is indexed under each of its values, and one that stops existing leaves every value. NewIndex
+// indexes the entries s holds before it returns. values runs under the store's lock, so it's pure, cheap and never
+// blocks; it may return a value more than once.
 func NewIndex[K comparable, O, D, I any, V comparable](s *Store[K, O, D, I], values func(K, Entry[O, D, I]) []V) *Index[K, O, D, I, V] {
-	c := s.s
+	return newIndex(s.s, values)
+}
+
+func newIndex[K comparable, O, D, I any, V comparable](c *core[K, O, D, I], values func(K, Entry[O, D, I]) []V) *Index[K, O, D, I, V] {
 	x := &Index[K, O, D, I, V]{s: c, values: values, of: map[K][]V{}}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -58,20 +61,22 @@ func NewIndex[K comparable, O, D, I any, V comparable](s *Store[K, O, D, I], val
 		x.updateLocked(k.(K), v.(*slot[O, D, I]))
 		return true
 	})
-	c.indexes = append(c.indexes, x)
+	c.indexes = append(slices.Clip(c.indexes), x)
 	return x
 }
 
-// Lookup returns the keys of the entries that exist and that return v, in no particular order. It takes no lock: the
-// keys are from one moment, which may be just before or after another reader's.
-func (x *Index[K, O, D, I, V]) Lookup(v V) []K {
-	return slices.Clone(x.lookup(v))
+// removeIndex stops keeping x, for a Derive's Reads that stopped.
+func (c *core[K, O, D, I]) removeIndex(x indexer[K, O, D, I]) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.indexes = slices.DeleteFunc(slices.Clone(c.indexes), func(other indexer[K, O, D, I]) bool { return other == x })
 }
 
-// List returns the entries that exist and that return v, such as the pods that mount a PVC: matching a field is the
-// index's List, where the client's would take client.MatchingFields. It's Lookup then Get, so it skips a key whose entry
-// has since gone, and each entry is from one moment, as Reader.List's are; an entry that changed since Lookup may no
-// longer return v. It takes the options listOptionsOf parses, and copies each entry as Reader.List does.
+// List returns the entries that exist and that return v, in no particular order, such as the pods bound to a Node:
+// matching a field is the index's List, where the client's would take client.MatchingFields. It reads v's keys without
+// a lock, then Gets each, so it skips a key whose entry has since gone, and each entry is from one moment, as
+// Reader.List's are; an entry that changed since the keys were read may no longer return v, so a reader re-checks it.
+// It takes the options listOptionsOf parses, and copies each entry as Reader.List does.
 func (x *Index[K, O, D, I, V]) List(v V, opts ...client.ListOption) iter.Seq2[K, Entry[O, D, I]] {
 	o := listOptionsOf[O](opts)
 	keys := x.lookup(v)
@@ -215,32 +220,4 @@ func unique[V comparable](values []V) []V {
 		}
 	}
 	return values
-}
-
-// DependsOn keeps the Derives from target current with dep, for a contribution that reads dep's entries, such as a
-// pod's volume usage, which reads the PVCs it mounts: on each change of dep's entry under a key, including one that
-// appears or drops, it touches each key of target that idx, an index of target by dep's keys, returns for it, so that
-// the Derives from target recompute it. The touch stores the entry in a new slot, so a recompute that read dep before
-// it changed is refused at commit, and the recompute the touch triggers holds. An idx of another store panics. It
-// returns a func that stops it, which target's Close calls too.
-func DependsOn[K comparable, O, D, I any, K2 comparable, O2, D2, I2 any](target *Store[K, O, D, I], dep Reader[K2, O2, D2, I2], idx *Index[K, O, D, I, K2]) func() {
-	if idx.s != target.s {
-		panic("DependsOn with an index of another store")
-	}
-	unsubscribe := dep.Subscribe(func(c Change[K2, O2, D2, I2]) {
-		for _, key := range idx.lookup(c.Key) {
-			target.touch(key)
-		}
-	})
-	id := new(int)
-	c := target.s
-	c.lock()
-	c.addSourceLocked(id, nil, unsubscribe)
-	c.unlock()
-	return func() {
-		unsubscribe()
-		c.lock()
-		c.removeSourceLocked(id)
-		c.unlock()
-	}
 }

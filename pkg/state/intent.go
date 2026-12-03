@@ -46,16 +46,18 @@ func (i Intended[V]) At(now time.Time) (V, bool) {
 // only writer, so pkg/cluster hands each handle to its one writer, as the deletion mark to disruption. An intent drops
 // with its entry: a write to an entry that doesn't exist does nothing.
 //
-// It has Get and Update, and Update is its only write, mirroring controller-runtime's client.Update with the optimistic
-// lock on: Get the entry, change the field of e.Intent, and Update(key, &e), which commits only if the entry's
-// underived data the write is conditioned on hasn't changed since the Get, and returns a Conflict error otherwise.
+// Its one method is Update, mirroring controller-runtime's client.Update with the optimistic lock on: Get the entry
+// from the store's Reader, change the field of e.Intent, and Update(key, &e), which commits only if the entry's
+// underived data the write is conditioned on hasn't changed since the Get, and returns a Conflict error otherwise. A
+// reader reads the field from the entry, with Intended.At.
 // Clearing the field is writing its zero value. A value lapses at the Until it's written with: the store zeroes it on
 // its clock.
 //
 // Update conflicts exactly when, since the entry was read:
 //
 //   - its object changed: in an object store, a new UID or resourceVersion, but not the informer's copy of the
-//     version the overlay held; in a fed store, a new object; or the object went and came back;
+//     version the overlay held; in a store from NewStore, a new object fed; or the object or the entry went and came
+//     back;
 //   - or the handle's own field changed: another Update that changed it, or its value lapsing.
 //
 // A Derived change never conflicts, nor does a write to another intent field of the entry. Each entry carries the
@@ -74,8 +76,11 @@ type Intent[K comparable, O, D, I, V any] struct {
 	conflicted func()
 }
 
-// NewIntent returns the handle of the intent in the field of the entries' Intent that field points to.
-func NewIntent[K comparable, O, D, I, V any](store *Store[K, O, D, I], field func(*I) *Intended[V]) *Intent[K, O, D, I, V] {
+// NewIntent returns the handle of the intent in the field of the entries' Intent that field points to. The errors its
+// Update returns name it: a Conflict or a NotFound names resource and the key, and a Conflict the intent by name.
+// Update calls conflicted, if it isn't nil, on each conflict it returns, such as to count it.
+func NewIntent[K comparable, O, D, I, V any](store *Store[K, O, D, I], field func(*I) *Intended[V], resource schema.GroupResource, name string,
+	conflicted func()) *Intent[K, O, D, I, V] {
 	c := store.s
 	c.mu.Lock()
 	id := len(c.intentFields)
@@ -84,15 +89,8 @@ func NewIntent[K comparable, O, D, I, V any](store *Store[K, O, D, I], field fun
 		clear: func(i *I) { *field(i) = Intended[V]{} },
 	})
 	c.mu.Unlock()
-	return &Intent[K, O, D, I, V]{store: store, field: field, id: id, copyValue: copierOf[Intended[V]](), resource: schema.GroupResource{Resource: "entries"}, name: "intent"}
-}
-
-// Named names the handle for the errors Update returns: a Conflict or a NotFound names resource and the key, and a
-// Conflict the intent by name. Update calls conflicted, if it isn't nil, on each conflict it returns, such as to count
-// it. Call it before the handle is shared.
-func (h *Intent[K, O, D, I, V]) Named(resource schema.GroupResource, name string, conflicted func()) *Intent[K, O, D, I, V] {
-	h.resource, h.name, h.conflicted = resource, name, conflicted
-	return h
+	return &Intent[K, O, D, I, V]{store: store, field: field, id: id, copyValue: copierOf[Intended[V]](), resource: resource, name: name,
+		conflicted: conflicted}
 }
 
 // Update writes the handle's field of e.Intent to key's entry, if neither the entry's object nor that field changed
@@ -132,19 +130,4 @@ func (h *Intent[K, O, D, I, V]) Update(key K, e *Entry[O, D, I]) error {
 		e.Intent = c.copyIntent(e.Intent)
 	}
 	return nil
-}
-
-// Get returns a copy of key's value, the zero value if it's unset, and false if the entry doesn't exist or the value
-// lapsed on the store's clock.
-func (h *Intent[K, O, D, I, V]) Get(key K) (V, bool) {
-	e, ok := h.store.get(key)
-	if !ok {
-		var zero V
-		return zero, false
-	}
-	i := *h.field(&e.Intent)
-	if h.copyValue != nil {
-		i = h.copyValue(i)
-	}
-	return i.At(h.store.s.clock.Now())
 }

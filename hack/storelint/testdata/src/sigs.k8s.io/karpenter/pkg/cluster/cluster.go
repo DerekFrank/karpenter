@@ -54,9 +54,9 @@ type State struct {
 }
 
 func New() State {
-	nodeClaims := state.NewSyntheticStore[string, string, Fields, struct{}](func(k string) string { return k })
-	d := state.Derive(nodeClaims.Reader, state.NewSyntheticStore[string, string, bool, struct{}](func(k string) string { return k }))
-	_ = d.Sources("")
+	nodeClaims := state.NewStore[string, string, Fields, struct{}]()
+	d := state.Derive(nodeClaims.Reader, state.NewStore[string, string, bool, struct{}]())
+	d.Remove()
 	nodeClaims.Subscribe(func() {})
 	return State{NodePoolUsage: &NodePoolUsage{NodeClaims: nodeClaims.Reader, store: nodeClaims}}
 }

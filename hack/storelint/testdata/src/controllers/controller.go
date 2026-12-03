@@ -38,25 +38,25 @@ type Controller struct {
 }
 
 func newLocal() *state.Store[string, string, int, struct{}] {
-	return state.NewSyntheticStore[string, string, int, struct{}](func(k string) string { return k }) // want `state.NewSyntheticStore builds a store`
+	return state.NewStore[string, string, int, struct{}]() // want `state.NewStore builds a store`
 }
 
 func NewController(usage *cluster.NodePoolUsage) *Controller {
 	usage.NodeClaims.Subscribe(func() {}) // want `Subscribe in a constructor`
 	return &Controller{
 		usage: usage,
-		local: state.NewSyntheticStore[string, string, int, struct{}](func(k string) string { return k }), // want `state.NewSyntheticStore in a constructor`
+		local: state.NewStore[string, string, int, struct{}](), // want `state.NewStore in a constructor`
 	}
 }
 
 // Register builds the controller's local stores and adds one, but not the shared store it derives from.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
-	c.local = state.NewSyntheticStore[string, string, int, struct{}](func(k string) string { return k })
-	c.wakes = state.NewSyntheticStore[string, string, int, struct{}](func(k string) string { return k })
-	c.read = state.NewSyntheticStore[string, string, int, struct{}](func(k string) string { return k })
+	c.local = state.NewStore[string, string, int, struct{}]()
+	c.wakes = state.NewStore[string, string, int, struct{}]()
+	c.read = state.NewStore[string, string, int, struct{}]()
 	state.Derive(c.usage.NodeClaims, c.wakes) // want `wakes is read only as a source`
 	state.Derive(c.usage.NodeClaims, c.read)
-	_ = c.wakes.Source()
+	_ = c.wakes.Source(nil)
 	c.usage.NodeClaims.Subscribe(func() {})
 	if err := m.Add(c.local); err != nil {
 		return err
@@ -96,7 +96,7 @@ func (Other) Register(manager.Manager) error {
 }
 
 func helper() {
-	_ = state.NewFedStore[string, int, struct{}, struct{}]() // want `state.NewFedStore builds a store`
+	_ = state.NewStore[string, int, struct{}, struct{}]() // want `state.NewStore builds a store`
 }
 
 var _ = state.NewObjectStore[string, string, struct{}, struct{}]() // want `state.NewObjectStore builds a store`

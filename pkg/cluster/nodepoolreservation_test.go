@@ -129,7 +129,7 @@ var _ = Describe("NodePool Reservations", func() {
 			s.NodePoolState.ReserveResources("np", limits, nodeResources("10"), nil)
 			Expect(s.NodePoolState.ReserveResources("np", limits, nodeResources("1"), nil)).To(BeNil())
 			env.Clock.Step(ReservationTTL)
-			Eventually(reserved).Should(BeEmpty())
+			Expect(reserved()).To(BeEmpty())
 			Expect(s.NodePoolState.ReserveResources("np", limits, nodeResources("1"), nil)).ToNot(BeNil())
 		})
 		// The reservers race through the stores' own sources, without an API server, so that each step's check reads the

@@ -92,7 +92,7 @@ func (c *Controller) Name() string {
 // entry names and its NodeClass. It reconciles a NodeClaim once its Node links to it, such as after both at startup,
 // and not on the NodeClaim's every status update.
 func (c *Controller) nodeClasses() source.SyncingSource {
-	return c.nodeClaims.SourceOn(func(_ string, e karpentercluster.NodeClaimEntry) any {
+	return c.nodeClaims.Source(func(_ string, e karpentercluster.NodeClaimEntry) any {
 		return nodeClassOf{Node: karpentercluster.ViewOfNodeClaim(e).NodeName(), NodeClass: e.Object.Spec.NodeClassRef}
 	})
 }

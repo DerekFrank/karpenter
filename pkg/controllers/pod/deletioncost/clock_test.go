@@ -61,7 +61,7 @@ var _ = Describe("Suite Clock Wiring", func() {
 			"10s is inside the 20s nomination window")
 
 		env.Clock.Step(11 * time.Second)
-		Eventually(nominated).Should(BeFalse(),
+		Expect(nominated()).To(BeFalse(),
 			"21s is past the 20s nomination window; a cluster holding a second clock would still report nominated")
 	})
 })

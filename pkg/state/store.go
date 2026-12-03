@@ -19,6 +19,7 @@ limitations under the License.
 package state
 
 import (
+	"fmt"
 	"iter"
 	"reflect"
 	"slices"
@@ -34,7 +35,8 @@ import (
 // Entry describes one object: the object itself, the fields Derives and Claims compute about it from other stores,
 // and the intent Karpenter keeps about it.
 type Entry[O, D, I any] struct {
-	// Object is what the entry is about: an API object in an object store, a Go type in a synthetic store.
+	// Object is what the entry is about: an API object in an object store, a Go type a feed reports in a store from
+	// NewStore, or the zero O for an entry of such a store that exists only by its contributions.
 	Object O
 	// Derived are the fields computed from other stores, written only by Derives and Claims.
 	Derived D
@@ -49,8 +51,8 @@ type Entry[O, D, I any] struct {
 // read. Each is the store's write count when it last changed:
 //
 //   - object changes when the entry's object does: in an object store, a new UID or resourceVersion, and not the
-//     informer's own copy of a version the overlay held; in a fed store, a new object the feed reports; in a synthetic
-//     store, the object built when the entry appears; and in every store, the object arriving or going;
+//     informer's own copy of a version the overlay held; in a store from NewStore, a new object the feed reports; and
+//     in every store, the object or the entry arriving or going;
 //   - intents[i] changes when the field of the store's i-th intent handle does: an Update that changes it, or its
 //     value lapsing.
 //
@@ -85,23 +87,14 @@ type Change[K comparable, O, D, I any] struct {
 	Existed, Exists bool
 }
 
-// kind is where a store's objects come from.
-type kind int
-
-const (
-	// objects are API objects: the newest version of each, through the overlay.
-	objects kind = iota
-	// fed objects are reported by a feed.
-	fed
-	// built objects are built from the key while the entry has a contribution.
-	built
-)
-
 // slot is what a store keeps under a key: the entry, and whether it exists. A key's Derived can wait in a slot for the
 // object, such as the pods bound to a Node the store hasn't seen yet. A slot never changes once stored.
 type slot[O, D, I any] struct {
 	entry  Entry[O, D, I]
 	exists bool
+	// fed is whether a feed reports the entry's object, in a store from NewStore, whose entry exists while it's fed or
+	// contributed to.
+	fed bool
 	// gone are the UIDs an object store removed under the key while its source still holds them, so that a stale read
 	// of one is dropped.
 	gone []types.UID // bounded: objects removed under one name that the informer hasn't dropped, normally 0-1
@@ -109,9 +102,6 @@ type slot[O, D, I any] struct {
 
 // core is a store's state, shared by its Reader and its Store.
 type core[K comparable, O, D, I any] struct {
-	kind  kind
-	build func(K) O
-
 	slots sync.Map // K -> *slot[O, D, I]
 
 	mu sync.Mutex
@@ -120,12 +110,11 @@ type core[K comparable, O, D, I any] struct {
 	subscribers []*func(Change[K, O, D, I])
 	// pending are the changes made under mu, notified once it's released.
 	pending []Change[K, O, D, I]
-	// feed feeds an object store from its kind's objects.
+	// feed feeds an object store from its kind's objects, and is nil in a store from NewStore.
 	feed feeder
 	// sources are the Derives into the store, by Derivation; it's synced once they are.
 	sources map[any]func() bool
-	// stops are what Close stops, by owner: each Derive into the store, the intent lapse timer and each DependsOn that
-	// touches the store.
+	// stops are what Close stops, by owner: each Derive into the store and the expiry timer.
 	stops map[any]func()
 	// closed is whether Close ran.
 	closed bool
@@ -139,8 +128,8 @@ type core[K comparable, O, D, I any] struct {
 	// intentFields are the fields of the store's intent handles, by index: a version's intents and expiry's deadlines
 	// name a field by it.
 	intentFields []intentField[I] // bounded: the store's intent handles
-	// clock is what intent values lapse on, and expiry lapses them, under mu.
-	clock  clock.Clock
+	// clock is what intent values lapse and claims expire on, through expiry.
+	clock  clock.WithDelayedExecution
 	expiry expiry[K]
 }
 
@@ -150,32 +139,36 @@ type intentField[I any] struct {
 	clear func(*I)
 }
 
-// Reader reads a store: Get, List, Subscribe, Synced, Source and SourceOn. pkg/cluster exports Readers, so that a
-// store's entries are written only by the writers the model names.
+// Reader reads a store: Get, List, Subscribe, Synced and Source. pkg/cluster exports Readers, so that a store's entries
+// are written only by the writers the model names.
 type Reader[K comparable, O, D, I any] struct{ s *core[K, O, D, I] }
 
-// Store is a store and its writes: a fed store's Feed and FeedAll. A Derive's target, a Claims', an intent handle's and
-// an Index's take a Store, and DependsOn re-notifies one.
+// Store is a store and its writes: Feed, of a store from NewStore. A Derive's target, a Claims', an intent handle's and
+// an Index's take a Store.
 type Store[K comparable, O, D, I any] struct{ Reader[K, O, D, I] }
 
-func newCore[K comparable, O, D, I any](k kind, build func(K) O) *core[K, O, D, I] {
-	c := &core[K, O, D, I]{kind: k, build: build, refs: map[K]int{}, sources: map[any]func() bool{}, stops: map[any]func(){},
-		copyIntent: copierOf[I](), clock: clock.RealClock{}}
+func newCore[K comparable, O, D, I any](clk clock.WithDelayedExecution) *core[K, O, D, I] {
+	c := &core[K, O, D, I]{refs: map[K]int{}, sources: map[any]func() bool{}, stops: map[any]func(){},
+		copyIntent: copierOf[I](), clock: clk}
 	c.stops[&c.expiry] = c.stopExpiry
 	return c
 }
 
-// NewSyntheticStore returns a store of objects built from their keys, such as the singleton Cluster{}: an entry exists
-// while it has a contribution, from a Derive or a claim, and holds build(key) as its object. Its intent lapses on the
-// real clock; an object store's lapses on the clock WithClock gives.
-func NewSyntheticStore[K comparable, O, D, I any](build func(K) O) *Store[K, O, D, I] {
-	return &Store[K, O, D, I]{Reader[K, O, D, I]{newCore[K, O, D, I](built, build)}}
-}
-
-// NewFedStore returns a store of the objects a feed reports, such as a cloud provider's instance types: an entry exists
-// while the feed reports its object. Feed writes them.
-func NewFedStore[K comparable, O, D, I any]() *Store[K, O, D, I] {
-	return &Store[K, O, D, I]{Reader[K, O, D, I]{newCore[K, O, D, I](fed, nil)}}
+// NewStore returns a store of Go types a feed reports, such as a PVC's resolved driver, or of keys alone, such as the
+// singleton Cluster{} or a NodePool's offerings: an entry exists while a feed reports its object (Feed) or something
+// contributes to it, a Derive or a claim. An entry that exists only by its contributions holds the zero O, so its
+// reader reads its key. Its intent lapses, and its claims expire, on the clock WithClock gives, or on the real clock;
+// it takes no other option, and panics naming one.
+func NewStore[K comparable, O, D, I any](opts ...StoreOption) *Store[K, O, D, I] {
+	var clk clock.WithDelayedExecution = clock.RealClock{}
+	for _, opt := range opts {
+		o, ok := opt.(clockOption)
+		if !ok {
+			panic(fmt.Sprintf("%T doesn't configure a store from NewStore", opt))
+		}
+		clk = o.clock
+	}
+	return &Store[K, O, D, I]{Reader[K, O, D, I]{newCore[K, O, D, I](clk)}}
 }
 
 // Get returns key's entry, and whether it exists. An entry that doesn't exist can hold Derived contributions waiting
@@ -243,8 +236,8 @@ func (r Reader[K, O, D, I]) list() iter.Seq2[K, Entry[O, D, I]] {
 }
 
 // deepCopy returns a copy of obj that a reader may change: obj.DeepCopy() for an O with that method, as every API
-// object has, and obj itself otherwise. An O without DeepCopy is a synthetic object: a value, which assignment copies,
-// or one whose readers never change what it references, such as a cloud provider's instance type.
+// object has, and obj itself otherwise. An O without DeepCopy is a Go type a feed reports: a value, which assignment
+// copies, or one whose readers never change what it references.
 func deepCopy[O any](obj O) O {
 	if c, ok := any(obj).(interface{ DeepCopy() O }); ok {
 		return c.DeepCopy()
@@ -294,10 +287,9 @@ func (r Reader[K, O, D, I]) Synced() bool {
 // touch stores key's entry again in a new slot and notifies its subscribers, so that the Derives from the store
 // recompute key's contribution, for a contribution that reads another store's entry that changed, such as a pod's,
 // which reads the drivers of the PVCs it mounts. The new slot refuses the commit of a recompute that read the other
-// store before it changed, as a changed entry would. The entry is unchanged, so its index values are too. DependsOn is
-// its caller.
-func (s *Store[K, O, D, I]) touch(key K) {
-	c := s.s
+// store before it changed, as a changed entry would. The entry is unchanged, so its index values are too. A Derive's
+// Reads is its caller.
+func (c *core[K, O, D, I]) touch(key K) {
 	c.mu.Lock()
 	cur, ok := c.load(key)
 	if !ok || !cur.exists {
@@ -311,8 +303,8 @@ func (s *Store[K, O, D, I]) touch(key K) {
 }
 
 // Close stops everything that keeps the store current or holds a timer on it: an object store stops following its
-// source, each Derive into it stops following its own, which stops the expiry timers of the Claims against it, its
-// intent lapse timer stops, after which no value lapses, and each DependsOn that touches it stops. The entries stay as
+// source, each Derive into it stops following its source and the stores it Reads, after which the Claims against it
+// no longer expire, and its expiry timer stops, after which no value lapses and no claim expires. The entries stay as
 // they were. It's idempotent.
 func (s *Store[K, O, D, I]) Close() {
 	c := s.s
@@ -337,39 +329,28 @@ func (s *Store[K, O, D, I]) Close() {
 	}
 }
 
-// Feed sets key's object in a fed store, or removes it with the zero object, which drops the entry and its intent.
+// Feed sets key's object in a store from NewStore, or removes it with the zero object, which drops the entry and its
+// intent unless something still contributes to it. An object store's source feeds it, so Feed of one panics.
 func (s *Store[K, O, D, I]) Feed(key K, obj O) {
 	c := s.s
+	if c.feed != nil {
+		panic("Feed of an object store")
+	}
 	c.mu.Lock()
 	c.feedLocked(key, obj, !reflect.ValueOf(&obj).Elem().IsZero())
 	c.unlock()
 }
 
-// FeedAll makes objects the objects of a fed store among the keys in accepts, in one write, such as one NodeClass's
-// instance types: an entry in that set that objects leave out drops, and each of objects is set. Each entry is from
-// one moment, so a reader sees an entry's old object or its new one.
-func (s *Store[K, O, D, I]) FeedAll(in func(K) bool, objects map[K]O) {
-	c := s.s
-	c.mu.Lock()
-	c.slots.Range(func(k, v any) bool {
-		if _, ok := objects[k.(K)]; !ok && v.(*slot[O, D, I]).exists && in(k.(K)) {
-			var zero O
-			c.feedLocked(k.(K), zero, false)
-		}
-		return true
-	})
-	for k, obj := range objects {
-		c.feedLocked(k, obj, true)
-	}
-	c.unlock()
-}
-
-// unlock releases the lock and notifies the changes made under it.
+// unlock releases the lock, notifies the changes made under it, and then arms the expiry timer if a write under it
+// moved the timer's deadline, so that nothing calls the clock under the lock.
 func (c *core[K, O, D, I]) unlock() {
-	changed, subscribers := c.pending, c.subscribers
-	c.pending = nil
+	changed, subscribers, arm := c.pending, c.subscribers, c.expiry.rearm
+	c.pending, c.expiry.rearm = nil, false
 	c.mu.Unlock()
 	notify(subscribers, changed)
+	if arm {
+		c.arm()
+	}
 }
 
 func (c *core[K, O, D, I]) load(key K) (*slot[O, D, I], bool) {
@@ -380,63 +361,57 @@ func (c *core[K, O, D, I]) load(key K) (*slot[O, D, I], bool) {
 	return v.(*slot[O, D, I]), true
 }
 
-// derivedLocked replaces key's Derived with what update returns, and adds refs to the key's contributions. compare
-// skips a write that leaves the entry equal, for a caller that doesn't know whether update changes it. A synthetic
-// store's entry built from its key exists while it has a contribution.
-func (c *core[K, O, D, I]) derivedLocked(key K, update func(D) D, refs int, compare bool) {
+// derivedLocked replaces key's Derived with what update returns, and adds refs to the key's contributions. An entry of a
+// store from NewStore exists while it's fed or has a contribution: one that appears takes a new object version, and
+// one that goes drops its intent.
+func (c *core[K, O, D, I]) derivedLocked(key K, update func(D) D, refs int) {
 	cur, _ := c.load(key)
 	next := *cur
 	next.entry.Derived = update(cur.entry.Derived)
 	if c.refs[key] += refs; c.refs[key] == 0 {
 		delete(c.refs, key)
 	}
-	if c.kind == built {
-		if exists := c.refs[key] != 0; exists != cur.exists {
-			next.exists = exists
-			var zero I
-			next.entry.Intent = zero
-			next.entry.version = c.objectVersionLocked()
-			c.dropDeadlinesLocked(key)
-			if exists {
-				next.entry.Object = c.build(key)
-			} else {
-				var none O
-				next.entry.Object = none
-			}
-		}
-	}
-	if compare && refs == 0 && reflect.DeepEqual(cur.entry.Derived, next.entry.Derived) {
-		return
+	if exists := cur.fed || c.refs[key] != 0; c.feed == nil && exists != cur.exists {
+		next.exists = exists
+		c.existenceLocked(key, &next)
 	}
 	c.storeLocked(key, cur, &next)
 }
 
+// existenceLocked gives next, whose object or existence just changed, a new object version, keeping its intent
+// versions while it exists, and drops the intent of one that doesn't.
+func (c *core[K, O, D, I]) existenceLocked(key K, next *slot[O, D, I]) {
+	v := c.objectVersionLocked()
+	if next.exists {
+		v.intents = next.entry.version.intents
+	} else {
+		var zero I
+		next.entry.Intent = zero
+		c.dropDeadlinesLocked(key)
+	}
+	next.entry.version = v
+}
+
 // feedLocked sets key's object as objectLocked does, unless it holds an equal one.
 func (c *core[K, O, D, I]) feedLocked(key K, obj O, ok bool) {
-	if cur, _ := c.load(key); cur.exists == ok && (!ok || reflect.DeepEqual(cur.entry.Object, obj)) {
+	if cur, _ := c.load(key); cur.fed == ok && (!ok || reflect.DeepEqual(cur.entry.Object, obj)) {
 		return
 	}
 	c.objectLocked(key, obj, ok)
 }
 
-// objectLocked sets key's object, or removes it with ok false, which drops the entry and its intent; Derived waits for
-// the next object. A new object takes a new object version, as does one that arrives or goes; the informer's own copy
-// of the version the store holds, with its UID and resourceVersion, keeps it.
+// objectLocked sets key's object, or removes it with ok false, which drops the entry and its intent, unless, in a store
+// from NewStore, something still contributes to it; Derived waits for the next object. A new object takes a new object
+// version, as does one that arrives or goes; the informer's own copy of the version the store holds, with its UID and
+// resourceVersion, keeps it.
 func (c *core[K, O, D, I]) objectLocked(key K, obj O, ok bool) {
 	cur, _ := c.load(key)
 	next := *cur
-	next.exists = ok
+	next.fed = ok
+	next.exists = ok || (c.feed == nil && c.refs[key] != 0)
 	next.entry.Object = obj
-	switch {
-	case !ok:
-		var zero I
-		next.entry.Intent = zero
-		next.entry.version = c.objectVersionLocked()
-		c.dropDeadlinesLocked(key)
-	case !cur.exists || !sameVersion(cur.entry.Object, obj):
-		v := c.objectVersionLocked()
-		v.intents = cur.entry.version.intents
-		next.entry.version = v
+	if !next.exists || !cur.exists || cur.fed != ok || !sameVersion(cur.entry.Object, obj) {
+		c.existenceLocked(key, &next)
 	}
 	c.storeLocked(key, cur, &next)
 }
@@ -448,7 +423,7 @@ func (c *core[K, O, D, I]) objectVersionLocked() version {
 }
 
 // sameVersion returns whether a and b are one version of one API object, by UID and resourceVersion. Objects that
-// aren't API objects, such as a fed store's, and an object without a resourceVersion, are never the same version.
+// aren't API objects, such as a fed one, and an object without a resourceVersion, are never the same version.
 func sameVersion[O any](a, b O) bool {
 	x, ok := any(a).(metav1.Object)
 	if !ok {

@@ -112,11 +112,12 @@ type NodePoolState struct {
 // NewNodePoolState returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store
 // follows from, the newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy.
 func NewNodePoolState(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes, matcher *repair.PolicyMatcher) *NodePoolState {
-	store := state.NewObjectStore[string, *v1.NodePool, NodePoolFields, NodePoolIntent](from, state.WithKey(state.ByName), state.WithClock(clk))
+	store := state.NewObjectStore[string, *v1.NodePool, NodePoolFields, NodePoolIntent](from, state.WithClock(clk))
 	members := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimContributionOf)
-	state.DeriveObject(nodes.Reader, store, nodePoolOfNode, func(_ string, node *corev1.Node) nodePoolNode {
-		return nodePoolNode(newNodeCount(matcher != nil && matcher.MatchesAny(node)))
-	})
+	state.Derive(nodes.Reader, store, func(name string, e NodeEntry) string { return nodePoolOfNode(name, e.Object) },
+		func(_ string, e NodeEntry) nodePoolNode {
+			return nodePoolNode(newNodeCount(matcher != nil && matcher.MatchesAny(e.Object)))
+		}, state.FromObject())
 	return &NodePoolState{
 		Reader:  store.Reader,
 		store:   store,
@@ -125,15 +126,15 @@ func NewNodePoolState(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims
 		// its reservation.
 		reservations: state.NewClaims[string, string, NodePoolFields, nodeClaimContribution, reservedNodes](members,
 			func(nodeClaimContribution) bool { return true },
-			ReservationTTL, clk,
-		).OnExpire(countExpiry[string, reservedNodes](metrics.NodePoolClaimStore)),
+			ReservationTTL, countExpiry[string, reservedNodes](metrics.NodePoolClaimStore),
+		),
 		// A NodeClaim's Usage counts what a resource reservation held for it once it counts the NodeClaim's launched
 		// capacity, or never will once the NodeClaim is deleting. Until then the reservation's resources.Node counts
 		// twice, held and counted, which only refuses a later admission.
 		resourceReservations: state.NewClaims[string, string, NodePoolFields, nodeClaimContribution, reservedResources](members,
 			func(c nodeClaimContribution) bool { return c.capacityCounted || c.counts.Deleting > 0 },
-			ReservationTTL, clk,
-		).OnExpire(countExpiry[string, reservedResources](metrics.NodePoolClaimStore)),
+			ReservationTTL, countExpiry[string, reservedResources](metrics.NodePoolClaimStore),
+		),
 		nodeClaims: nodeClaims,
 	}
 }

@@ -49,13 +49,13 @@ type changeTracker interface{ trackChanges(*changes) }
 // doesn't count, since a launch also changes the NodeClaim's inputs, and neither does a NodePool's drift back-off
 // window arming or lapsing, which only drift reads.
 func (c *Controller) wakes() source.SyncingSource {
-	return karpenterstate.Wake(
+	return karpenterstate.Wake(nil,
 		c.cluster.NodeClaims.UnlaunchedSource(),
-		c.nodePools.SourceOn(func(_ string, e karpentercluster.NodePoolEntry) any {
+		c.nodePools.Source(func(_ string, e karpentercluster.NodePoolEntry) any {
 			// The window's level and end, as values the semantic comparison can compare.
 			w := e.Intent.DriftWindow
 			return [2]int64{int64(w.Value), lo.Ternary(w.Until.IsZero(), 0, w.Until.UnixNano())}
 		}),
-		karpenterstate.WakeCounting(c.changes.add, c.cluster.NodeClaims.DisruptionSource()),
+		karpenterstate.Wake(c.changes.add, c.cluster.NodeClaims.DisruptionSource()),
 	)
 }

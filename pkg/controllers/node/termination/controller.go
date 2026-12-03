@@ -441,7 +441,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	qps, bucketSize := utilscontroller.GetTypedBucketConfigs(10, minReconciles, maxConcurrentReconciles)
 	// draining narrows each Node's entry to its pod count while it's a deleting managed Node, so a pod binding to or
 	// leaving any other Node, or a pod's status changing, doesn't wake the controller.
-	c.draining = c.nodes.SourceOn(func(_ string, e karpentercluster.NodeEntry) any {
+	c.draining = c.nodes.Source(func(_ string, e karpentercluster.NodeEntry) any {
 		if e.Object.DeletionTimestamp.IsZero() || !nodeutils.IsManaged(e.Object, c.cloudProvider) {
 			return nil
 		}

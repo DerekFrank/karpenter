@@ -109,7 +109,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 		})).
 		// nodePools reconciles a NodePool whenever its fields change, which include its usage, and holds off reconciling
 		// until they count every NodeClaim, so that the status is never patched with a partial count.
-		WatchesRawSource(c.nodePools.Source()).
+		WatchesRawSource(c.nodePools.Source(nil)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000)}).
 		Complete(c)
 }

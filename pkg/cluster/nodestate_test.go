@@ -164,10 +164,10 @@ func BenchmarkPodStoreRetained(b *testing.B) {
 	const nodes, podsPerNode = 100, 50
 	for _, filter := range []struct {
 		name string
-		opts []state.ObjectOption
+		opts []state.StoreOption
 	}{
 		{"none", nil},
-		{"unfinished", []state.ObjectOption{state.WithFilter(func(pod *corev1.Pod) bool {
+		{"unfinished", []state.StoreOption{state.WithFilter(func(pod *corev1.Pod) bool {
 			return pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed
 		})}},
 	} {

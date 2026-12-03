@@ -92,7 +92,7 @@ type NodeClaims struct {
 }
 
 func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKind) *NodeClaims {
-	store := state.NewObjectStore[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent](from, state.WithKey(state.ByName), state.WithClock(clk),
+	store := state.NewObjectStore[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent](from, state.WithClock(clk),
 		state.WithFilter(func(nodeClaim *v1.NodeClaim) bool {
 			return nodeClaim.Spec.NodeClassRef != nil && slices.Contains(managed, nodeClaim.Spec.NodeClassRef.GroupKind())
 		}))
@@ -123,7 +123,7 @@ func (n *NodeClaims) deriveNodes(nodes *Nodes) {
 // UnlaunchedSource is the NodeClaims as a source that wakes on a NodeClaim appearing, going, or launching, for a
 // decision that waits until none is launching.
 func (n *NodeClaims) UnlaunchedSource() source.SyncingSource {
-	return n.SourceOn(func(_ string, e NodeClaimEntry) any { return Launched(e) })
+	return n.Source(func(_ string, e NodeClaimEntry) any { return Launched(e) })
 }
 
 // Launched returns whether the NodeClaim has a providerID: its instance exists.

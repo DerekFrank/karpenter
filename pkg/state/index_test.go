@@ -60,22 +60,21 @@ func pod(name string) types.NamespacedName { return types.NamespacedName{Namespa
 func pvc(name string) types.NamespacedName { return types.NamespacedName{Namespace: "ns", Name: name} }
 
 func newTestPods() (*testPods, *podIndex) {
-	pods := NewFedStore[types.NamespacedName, testPod, struct{}, struct{}]()
+	pods := NewStore[types.NamespacedName, testPod, struct{}, struct{}]()
 	return pods, NewIndex(pods, mountsPVC)
 }
 
-// volumeStores returns pods indexed by the PVCs they mount, PVCs, and nodes each pod contributes the size of its PVCs
-// to, read from the PVC store, kept current with DependsOn. recomputes counts each pod's contribution computed.
+// volumeStores returns pods, PVCs, and nodes each pod contributes the size of its PVCs to, read from the PVC store, kept
+// current with Reads. recomputes counts each pod's contribution computed.
 func volumeStores() (pods *testPods, pvcs *testPVCs, nodes *pools, d *Derivation[types.NamespacedName, string, poolFields, usage], recomputes *sync.Map) {
-	pods, mounts := newTestPods()
-	pvcs, nodes, recomputes = NewFedStore[types.NamespacedName, int64, struct{}, struct{}](), newPools(), &sync.Map{}
+	pods = NewStore[types.NamespacedName, testPod, struct{}, struct{}]()
+	pvcs, nodes, recomputes = NewStore[types.NamespacedName, int64, struct{}, struct{}](), newPools(), &sync.Map{}
 	d = Derive(pods.Reader, nodes, func(_ types.NamespacedName, e testPodEntry) string { return e.Object.Node },
 		func(k types.NamespacedName, e testPodEntry) usage {
 			n, _ := recomputes.LoadOrStore(k, new(atomic.Int64))
 			n.(*atomic.Int64).Add(1)
 			return volumeUsage(pvcs, k, e.Object)
-		})
-	DependsOn(pods, pvcs.Reader, mounts)
+		}, Reads(pvcs.Reader, mountsPVC))
 	return pods, pvcs, nodes, d, recomputes
 }
 
@@ -86,6 +85,15 @@ func volumeUsage(pvcs *testPVCs, k types.NamespacedName, p testPod) usage {
 		u.CPU += e.Object
 	}
 	return u
+}
+
+// keysOf returns the keys of the entries idx lists under v.
+func keysOf[K comparable, O, D, I any, V comparable](idx *Index[K, O, D, I, V], v V) []K {
+	var keys []K
+	for k := range idx.List(v, client.UnsafeDisableDeepCopy) {
+		keys = append(keys, k)
+	}
+	return keys
 }
 
 func recomputed(recomputes *sync.Map, k types.NamespacedName) int64 {
@@ -101,24 +109,24 @@ var _ = ginkgo.Describe("Index", func() {
 		pods, mounts := newTestPods()
 		pods.Feed(pod("a"), testPod{PVCs: []string{"x", "y"}})
 		pods.Feed(pod("b"), testPod{PVCs: []string{"y"}})
-		Expect(mounts.Lookup(pvc("x"))).To(ConsistOf(pod("a")))
-		Expect(mounts.Lookup(pvc("y"))).To(ConsistOf(pod("a"), pod("b")))
+		Expect(keysOf(mounts, pvc("x"))).To(ConsistOf(pod("a")))
+		Expect(keysOf(mounts, pvc("y"))).To(ConsistOf(pod("a"), pod("b")))
 		pods.Feed(pod("a"), testPod{PVCs: []string{"z"}})
-		Expect(mounts.Lookup(pvc("x"))).To(BeEmpty(), "x once a moved off it")
-		Expect(mounts.Lookup(pvc("y"))).To(ConsistOf(pod("b")), "y once a moved off it")
-		Expect(mounts.Lookup(pvc("z"))).To(ConsistOf(pod("a")), "z once a moved onto it")
+		Expect(keysOf(mounts, pvc("x"))).To(BeEmpty(), "x once a moved off it")
+		Expect(keysOf(mounts, pvc("y"))).To(ConsistOf(pod("b")), "y once a moved off it")
+		Expect(keysOf(mounts, pvc("z"))).To(ConsistOf(pod("a")), "z once a moved onto it")
 		pods.Feed(pod("a"), testPod{})
 		pods.Feed(pod("b"), testPod{})
-		Expect(mounts.Lookup(pvc("y"))).To(BeEmpty(), "y once its pods are removed")
-		Expect(mounts.Lookup(pvc("z"))).To(BeEmpty(), "z once its pods are removed")
+		Expect(keysOf(mounts, pvc("y"))).To(BeEmpty(), "y once its pods are removed")
+		Expect(keysOf(mounts, pvc("z"))).To(BeEmpty(), "z once its pods are removed")
 	})
 	ginkgo.It("should index a key once under a value its entry returns twice", func() {
 		pods, mounts := newTestPods()
 		pods.Feed(pod("a"), testPod{PVCs: []string{"y", "x", "y"}})
-		Expect(mounts.Lookup(pvc("y"))).To(Equal([]types.NamespacedName{pod("a")}))
+		Expect(keysOf(mounts, pvc("y"))).To(Equal([]types.NamespacedName{pod("a")}))
 		pods.Feed(pod("a"), testPod{PVCs: []string{"x"}})
-		Expect(mounts.Lookup(pvc("y"))).To(BeEmpty(), "y once a's entry no longer returns it")
-		Expect(mounts.Lookup(pvc("x"))).To(Equal([]types.NamespacedName{pod("a")}))
+		Expect(keysOf(mounts, pvc("y"))).To(BeEmpty(), "y once a's entry no longer returns it")
+		Expect(keysOf(mounts, pvc("x"))).To(Equal([]types.NamespacedName{pod("a")}))
 	})
 	ginkgo.It("should follow an object store's objects and their removal", func() {
 		nodeClaims := newNodeClaims()
@@ -126,12 +134,12 @@ var _ = ginkgo.Describe("Index", func() {
 			return []string{e.Object.Labels[v1.NodePoolLabelKey]}
 		})
 		put(nodeClaims, nodeClaim("a", "x", 1, "1"))
-		Expect(pool.Lookup("x")).To(ConsistOf(types.NamespacedName{Name: "a"}))
+		Expect(keysOf(pool, "x")).To(ConsistOf(types.NamespacedName{Name: "a"}))
 		put(nodeClaims, nodeClaim("a", "y", 2, "1"))
-		Expect(pool.Lookup("x")).To(BeEmpty(), "x once a moved to y")
-		Expect(pool.Lookup("y")).To(ConsistOf(types.NamespacedName{Name: "a"}))
+		Expect(keysOf(pool, "x")).To(BeEmpty(), "x once a moved to y")
+		Expect(keysOf(pool, "y")).To(ConsistOf(types.NamespacedName{Name: "a"}))
 		remove(nodeClaims, types.NamespacedName{Name: "a"})
-		Expect(pool.Lookup("y")).To(BeEmpty(), "y once a is gone")
+		Expect(keysOf(pool, "y")).To(BeEmpty(), "y once a is gone")
 	})
 	ginkgo.It("should follow Derived changes, and drop an entry that stops existing", func() {
 		nodeClaims, pools, _ := newStores()
@@ -139,13 +147,13 @@ var _ = ginkgo.Describe("Index", func() {
 			return []int64{e.Derived.CPU}
 		})
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
-		Expect(cpu.Lookup(2)).To(ConsistOf("x"))
+		Expect(keysOf(cpu, 2)).To(ConsistOf("x"))
 		put(nodeClaims, nodeClaim("a", "x", 2, "3"))
-		Expect(cpu.Lookup(2)).To(BeEmpty(), "2 once x's cpu changed")
-		Expect(cpu.Lookup(3)).To(ConsistOf("x"))
+		Expect(keysOf(cpu, 2)).To(BeEmpty(), "2 once x's cpu changed")
+		Expect(keysOf(cpu, 3)).To(ConsistOf("x"))
 		remove(nodeClaims, types.NamespacedName{Name: "a"})
-		Expect(cpu.Lookup(0)).To(BeEmpty(), "an entry that stopped existing, want it in no value")
-		Expect(cpu.Lookup(3)).To(BeEmpty())
+		Expect(keysOf(cpu, 0)).To(BeEmpty(), "an entry that stopped existing, want it in no value")
+		Expect(keysOf(cpu, 3)).To(BeEmpty())
 	})
 	ginkgo.It("should not index Derived waiting for an object", func() {
 		nodeClaims := newNodeClaims()
@@ -157,20 +165,20 @@ var _ = ginkgo.Describe("Index", func() {
 			return types.NamespacedName{Name: "n"}
 		}, usageOf)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
-		Expect(cpu.Lookup(2)).To(BeEmpty(), "Derived waiting for its object, want it unindexed")
+		Expect(keysOf(cpu, 2)).To(BeEmpty(), "Derived waiting for its object, want it unindexed")
 		put(nodes, nodeClaim("n", "x", 1, "0"))
-		Expect(cpu.Lookup(2)).To(ConsistOf(types.NamespacedName{Name: "n"}), "once its object arrives")
+		Expect(keysOf(cpu, 2)).To(ConsistOf(types.NamespacedName{Name: "n"}), "once its object arrives")
 	})
 	ginkgo.It("should index the entries a store holds when it's added", func() {
-		pods := NewFedStore[types.NamespacedName, testPod, struct{}, struct{}]()
+		pods := NewStore[types.NamespacedName, testPod, struct{}, struct{}]()
 		pods.Feed(pod("a"), testPod{PVCs: []string{"x"}})
 		pods.Feed(pod("b"), testPod{PVCs: []string{"x"}})
 		pods.Feed(pod("c"), testPod{PVCs: []string{"x"}})
 		pods.Feed(pod("c"), testPod{})
 		mounts := NewIndex(pods, mountsPVC)
-		Expect(mounts.Lookup(pvc("x"))).To(ConsistOf(pod("a"), pod("b")))
+		Expect(keysOf(mounts, pvc("x"))).To(ConsistOf(pod("a"), pod("b")))
 		pods.Feed(pod("a"), testPod{})
-		Expect(mounts.Lookup(pvc("x"))).To(ConsistOf(pod("b")), "once a is removed")
+		Expect(keysOf(mounts, pvc("x"))).To(ConsistOf(pod("b")), "once a is removed")
 	})
 	ginkgo.It("should List the entries that return a value, filtered by a label selector", func() {
 		nodeClaims := newNodeClaims()
@@ -208,13 +216,6 @@ var _ = ginkgo.Describe("Index", func() {
 		Expect(func() { byCPU.List(1, client.MatchingLabels{"a": "b"}) }).
 			To(PanicWith(ContainSubstring("a label selector on a store of string")))
 	})
-	ginkgo.It("should not let a Lookup's caller change the index", func() {
-		pods, mounts := newTestPods()
-		pods.Feed(pod("a"), testPod{PVCs: []string{"x"}})
-		keys := mounts.Lookup(pvc("x"))
-		keys[0] = pod("z")
-		Expect(mounts.Lookup(pvc("x"))).To(ConsistOf(pod("a")))
-	})
 	ginkgo.It("should match a recount under concurrent writers and readers", func() {
 		pods, mounts := newTestPods()
 		var wg sync.WaitGroup
@@ -227,8 +228,7 @@ var _ = ginkgo.Describe("Index", func() {
 						return
 					default:
 						for i := range 5 {
-							for _, k := range mounts.Lookup(pvc(fmt.Sprintf("pvc-%d", i))) {
-								pods.Get(k)
+							for range mounts.List(pvc(fmt.Sprintf("pvc-%d", i))) {
 							}
 						}
 					}
@@ -261,12 +261,12 @@ var _ = ginkgo.Describe("Index", func() {
 		}
 		for i := range 5 {
 			v := pvc(fmt.Sprintf("pvc-%d", i))
-			Expect(mounts.Lookup(v)).To(ConsistOf(want[v].UnsortedList()), "%s's keys, want the recount from List", v)
+			Expect(keysOf(mounts, v)).To(ConsistOf(want[v].UnsortedList()), "%s's keys, want the recount from List", v)
 		}
 	})
 })
 
-var _ = ginkgo.Describe("DependsOn", func() {
+var _ = ginkgo.Describe("Derive Reads", func() {
 	ginkgo.It("should recompute exactly the pods that mount a PVC that changed", func() {
 		pods, pvcs, nodes, _, recomputes := volumeStores()
 		pvcs.Feed(pvc("x"), 2)
@@ -312,24 +312,26 @@ var _ = ginkgo.Describe("DependsOn", func() {
 		Expect(changes.Load()).To(BeZero(), "the pods' notifications")
 		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 0, Count: 1}}))
 	})
-	ginkgo.It("should stop", func() {
-		pods, mounts := newTestPods()
-		pvcs, nodes := NewFedStore[types.NamespacedName, int64, struct{}, struct{}](), newPools()
-		Derive(pods.Reader, nodes, func(_ types.NamespacedName, e testPodEntry) string { return e.Object.Node },
-			func(k types.NamespacedName, e testPodEntry) usage { return volumeUsage(pvcs, k, e.Object) })
-		stop := DependsOn(pods, pvcs.Reader, mounts)
+	ginkgo.It("should stop with its Derivation, and leave no index on the source once removed", func() {
+		pods, pvcs, nodes, d, _ := volumeStores()
 		pods.Feed(pod("a"), testPod{Node: "n", PVCs: []string{"x"}})
 		pvcs.Feed(pvc("x"), 2)
 		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 2, Count: 1}}))
-		stop()
+		d.Stop()
 		pvcs.Feed(pvc("x"), 5)
 		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 2, Count: 1}}), "once stopped, want no recompute")
+		d.Remove()
+		pods.s.mu.Lock()
+		defer pods.s.mu.Unlock()
+		Expect(pods.s.indexes).To(BeEmpty(), "the source's indexes once the Derivation is removed")
 	})
-	ginkgo.It("should panic on an index of another store", func() {
-		pods, _ := newTestPods()
-		_, others := newTestPods()
-		Expect(func() { DependsOn(pods, NewFedStore[types.NamespacedName, int64, struct{}, struct{}]().Reader, others) }).
-			To(PanicWith(ContainSubstring("an index of another store")))
+	ginkgo.It("should panic with FromObject, and on a FromObject of an object that isn't comparable", func() {
+		pods, pvcs, nodes, _, _ := volumeStores()
+		key := func(_ types.NamespacedName, e testPodEntry) string { return e.Object.Node }
+		value := func(types.NamespacedName, testPodEntry) usage { return usage{} }
+		Expect(func() { Derive(pods.Reader, nodes, key, value, FromObject(), Reads(pvcs.Reader, mountsPVC)) }).
+			To(PanicWith(ContainSubstring("FromObject and Reads")))
+		Expect(func() { Derive(pods.Reader, nodes, key, value, FromObject()) }).To(PanicWith(ContainSubstring("isn't comparable")))
 	})
 	ginkgo.It("should converge on a recount under concurrent dependency and target churn", func() {
 		pods, pvcs, nodes, _, _ := volumeStores()

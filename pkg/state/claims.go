@@ -18,8 +18,6 @@ package state
 
 import (
 	"time"
-
-	"k8s.io/utils/clock"
 )
 
 // Claims hold values in the Derived fields of the entries a Derivation feeds, for objects a caller is about to create,
@@ -32,8 +30,8 @@ import (
 // The TTL bounds what a caller that never says what became of its object holds: one that dropped its work without
 // releasing, whose create failed ambiguously, or whose object went before the Derivation saw it. A claim bound to a
 // source the Derivation sees contributing doesn't expire, however long the source takes to count it, because the
-// source ends it: the Derivation counts it, or sees it stop contributing or go. Expiry is an event: the Claims expire
-// a claim when its TTL passes and notify the key.
+// source ends it: the Derivation counts it, or sees it stop contributing or go. Expiry is an event: a claim expires
+// when its TTL passes on the store's clock, through the store's expiry heap, and notifies the key.
 //
 // A held value H is a Contribution to the Derived fields: Update from the zero H holds it, and Delete releases it.
 // counts returns whether a source's contribution counts what a claim held for it, such as a NodeClaim's launched
@@ -42,19 +40,12 @@ type Claims[K1, K comparable, D any, C Contribution[D, C], H Contribution[D, H]]
 	derivation *Derivation[K1, K, D, C]
 	counts     func(C) bool
 	ttl        time.Duration
-	clock      clock.Clock
 	// onExpire, if set, is called under the store's lock for each claim that expires.
 	onExpire func(key K, held H)
 
 	live  map[*Claim[K1, K, H]]struct{}
 	bound map[K1]*Claim[K1, K, H]
-
-	// timer fires at armed, the earliest expiry among the live claims when it was armed, and stop ends the goroutine
-	// waiting on it. Both are nil while no live claim expires, and are guarded by the store's lock.
-	timer clock.Timer
-	stop  chan struct{}
-	armed time.Time
-	// stopped is whether the Derivation stopped, after which the claims never expire.
+	// stopped is whether the Derivation stopped, after which the claims never expire. It's guarded by the store's lock.
 	stopped bool
 }
 
@@ -65,23 +56,24 @@ type Claim[K1, K comparable, H any] struct {
 	release func(*Claim[K1, K, H])
 	key     K
 	held    H
-	// expires is when the claim expires, or zero once it's bound to a source the Derivation sees contributing.
-	expires time.Time
-	source  K1
-	done    bool
+	// expiry is the claim's deadline in the store's expiry heap, or nil once it's bound to a source the Derivation
+	// sees contributing, or the Derivation stopped.
+	expiry *deadline
+	source K1
+	done   bool
 }
 
 // NewClaims returns Claims against the keys derivation feeds. A claim whose source the Derivation hasn't seen
-// contributing within ttl of its Reserve expires at its TTL: the Claims arm one timer, on clk, at the earliest expiry
-// among their live claims, and end the claims due when it fires, notifying the store's subscribers. The timer stops
-// once no live claim expires, or the Derivation stops or is removed.
+// contributing within ttl of its Reserve expires at its TTL, on the clock of the Derivation's target, and onExpire, if
+// it isn't nil, is called with it under the store's lock, such as to count claims whose caller never bound or released
+// them; onExpire must not block. Once the Derivation stops or is removed, no claim expires.
 func NewClaims[K1, K comparable, D any, C Contribution[D, C], H Contribution[D, H]](derivation *Derivation[K1, K, D, C], counts func(C) bool,
-	ttl time.Duration, clk clock.Clock) *Claims[K1, K, D, C, H] {
+	ttl time.Duration, onExpire func(key K, held H)) *Claims[K1, K, D, C, H] {
 	c := &Claims[K1, K, D, C, H]{
 		derivation: derivation,
 		counts:     counts,
 		ttl:        ttl,
-		clock:      clk,
+		onExpire:   onExpire,
 		live:       map[*Claim[K1, K, H]]struct{}{},
 		bound:      map[K1]*Claim[K1, K, H]{},
 	}
@@ -94,27 +86,18 @@ func NewClaims[K1, K comparable, D any, C Contribution[D, C], H Contribution[D, 
 	return c
 }
 
-// OnExpire makes Claims call fn, under the store's lock, for each claim that expires, such as to count claims whose
-// caller never bound or released them. fn must not block. Call it before the Claims are shared.
-func (c *Claims[K1, K, D, C, H]) OnExpire(fn func(key K, held H)) *Claims[K1, K, D, C, H] {
-	c.onExpire = fn
-	return c
-}
-
 // Reserve holds up to n claims of value against key, one at a time while admit accepts key's Derived fields with the
 // claim held, and returns them. admit sees the fields as every write before it left them, including other claims, and
 // checks every condition the decision depends on. n is the most the caller wants, never a shortfall computed from a
 // read taken outside Reserve.
-func (c *Claims[K1, K, D, C, H]) Reserve(key K, n int, value H, admit func(D) bool) []*Claim[K1, K, H] {
-	return c.ReserveReplacing(key, n, value, nil, admit)
-}
-
-// ReserveReplacing is Reserve for objects that replace the sources in replacing, which stop contributing before the new
-// objects count, such as the nodes a disruption replaces. admit sees key's fields without what replacing contribute to
-// key, as the Derivation counts them under the same lock, so a replaced source that already stopped contributing isn't
-// credited twice.
-func (c *Claims[K1, K, D, C, H]) ReserveReplacing(key K, n int, value H, replacing []K1, admit func(D) bool) []*Claim[K1, K, H] {
+//
+// replacing are the sources the new objects replace, which stop contributing before the new objects count, such as
+// the nodes a disruption replaces, or nil: admit sees key's fields without what replacing contribute to key, as the
+// Derivation counts them under the same lock, so a replaced source that already stopped contributing isn't credited
+// twice.
+func (c *Claims[K1, K, D, C, H]) Reserve(key K, n int, value H, replacing []K1, admit func(D) bool) []*Claim[K1, K, H] {
 	store := c.derivation.to
+	expires := store.now().Add(c.ttl)
 	store.lock()
 	defer store.unlock()
 	if c.derivation.removed {
@@ -122,7 +105,6 @@ func (c *Claims[K1, K, D, C, H]) ReserveReplacing(key K, n int, value H, replaci
 	}
 	var claims []*Claim[K1, K, H]
 	var zero H
-	expires := c.clock.Now().Add(c.ttl)
 	f := store.derivedOfLocked(key)
 	view := f
 	seen := make(map[K1]struct{}, len(replacing))
@@ -142,15 +124,17 @@ func (c *Claims[K1, K, D, C, H]) ReserveReplacing(key K, n int, value H, replaci
 		}
 		view = next
 		f = value.Update(f, zero)
-		claim := &Claim[K1, K, H]{bind: c.bind, release: c.release, key: key, held: value, expires: expires}
+		claim := &Claim[K1, K, H]{bind: c.bind, release: c.release, key: key, held: value}
+		if !c.stopped {
+			claim.expiry = store.scheduleLocked(expires, func() { c.expireLocked(claim) })
+		}
 		c.live[claim] = struct{}{}
 		claims = append(claims, claim)
 	}
 	if len(claims) == 0 {
 		return nil
 	}
-	store.derivedLocked(key, func(D) D { return f }, len(claims), false)
-	c.armLocked(expires)
+	store.derivedLocked(key, func(D) D { return f }, len(claims))
 	return claims
 }
 
@@ -183,7 +167,7 @@ func (c *Claims[K1, K, D, C, H]) bind(claim *Claim[K1, K, H], source K1) {
 	claim.source = source
 	c.bound[source] = claim
 	if seen {
-		claim.expires = time.Time{}
+		c.keepLocked(claim)
 	}
 }
 
@@ -202,10 +186,16 @@ func (c *Claims[K1, K, D, C, H]) settleLocked(source K1, value C, contributes bo
 		return
 	}
 	if contributes && !c.counts(value) {
-		claim.expires = time.Time{}
+		c.keepLocked(claim)
 		return
 	}
 	c.releaseLocked(claim)
+}
+
+// keepLocked makes the claim never expire.
+func (c *Claims[K1, K, D, C, H]) keepLocked(claim *Claim[K1, K, H]) {
+	c.derivation.to.unscheduleLocked(claim.expiry)
+	claim.expiry = nil
 }
 
 func (c *Claims[K1, K, D, C, H]) releaseLocked(claim *Claim[K1, K, H]) {
@@ -217,10 +207,20 @@ func (c *Claims[K1, K, D, C, H]) releaseLocked(claim *Claim[K1, K, H]) {
 	if c.bound[claim.source] == claim {
 		delete(c.bound, claim.source)
 	}
-	if len(c.live) == 0 {
-		c.disarmLocked()
+	c.keepLocked(claim)
+	c.derivation.to.derivedLocked(claim.key, claim.held.Delete, -1)
+}
+
+// expireLocked ends a claim whose TTL passed, from the store's expiry heap.
+func (c *Claims[K1, K, D, C, H]) expireLocked(claim *Claim[K1, K, H]) {
+	claim.expiry = nil
+	if claim.done {
+		return
 	}
-	c.derivation.to.derivedLocked(claim.key, claim.held.Delete, -1, false)
+	if c.onExpire != nil {
+		c.onExpire(claim.key, claim.held)
+	}
+	c.releaseLocked(claim)
 }
 
 // releaseAllLocked releases every claim, for a Derivation that's being removed.
@@ -230,65 +230,10 @@ func (c *Claims[K1, K, D, C, H]) releaseAllLocked() {
 	}
 }
 
-// stopLocked stops the timer for good, for a Derivation that stopped following its source: its claims no longer
-// expire.
+// stopLocked makes every claim never expire, for a Derivation that stopped following its source.
 func (c *Claims[K1, K, D, C, H]) stopLocked() {
 	c.stopped = true
-	c.disarmLocked()
-}
-
-// armLocked arms the timer to fire at expires, unless it's armed to fire by then already.
-func (c *Claims[K1, K, D, C, H]) armLocked(expires time.Time) {
-	if c.stopped || expires.IsZero() || (c.timer != nil && !c.armed.After(expires)) {
-		return
-	}
-	c.disarmLocked()
-	timer, stop := c.clock.NewTimer(expires.Sub(c.clock.Now())), make(chan struct{})
-	c.timer, c.stop, c.armed = timer, stop, expires
-	go func() {
-		select {
-		case <-timer.C():
-			c.fire(timer)
-		case <-stop:
-		}
-	}()
-}
-
-func (c *Claims[K1, K, D, C, H]) disarmLocked() {
-	if c.timer == nil {
-		return
-	}
-	c.timer.Stop()
-	close(c.stop)
-	c.timer, c.stop, c.armed = nil, nil, time.Time{}
-}
-
-// fire ends the claims whose TTL has passed, notifies the store's subscribers, and arms the timer at the next expiry. A
-// timer that was disarmed or replaced after it fired does nothing.
-func (c *Claims[K1, K, D, C, H]) fire(timer clock.Timer) {
-	store := c.derivation.to
-	store.lock()
-	defer store.unlock()
-	if c.timer != timer {
-		return
-	}
-	c.timer, c.stop, c.armed = nil, nil, time.Time{}
-	now := c.clock.Now()
-	var next time.Time
 	for claim := range c.live {
-		if claim.expires.IsZero() {
-			continue
-		}
-		if now.Before(claim.expires) {
-			if next.IsZero() || claim.expires.Before(next) {
-				next = claim.expires
-			}
-			continue
-		}
-		if c.onExpire != nil {
-			c.onExpire(claim.key, claim.held)
-		}
-		c.releaseLocked(claim)
+		c.keepLocked(claim)
 	}
-	c.armLocked(next)
 }

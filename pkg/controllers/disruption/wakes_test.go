@@ -110,9 +110,8 @@ var _ = Describe("Wakes", func() {
 		_, until, _ := driftBackoff.Get(nodePool)
 		env.Clock.Step(until.Sub(env.Clock.Now()))
 		Expect(driftBackedOff(nodePool)).To(BeFalse(), "the window, read at its end")
-		// The store lapses the window on its timer, which fires on its own goroutine once the clock steps to it: the
-		// fake clock runs timers under its own lock, so a lapse can't take the store's lock on the stepping goroutine.
-		Eventually(func() bool { return wakes.Len() > 0 }).Should(BeTrue(), "want a wake for the window lapsing")
+		// The store lapses the window in the Step that passes its end, which runs the store's timer.
+		Expect(wakes.Len()).To(BeNumerically(">", 0), "want a wake for the window lapsing")
 	})
 	It("should skip consolidation until a change, and revalidate once the revalidation period passes", func() {
 		nothingToDo()

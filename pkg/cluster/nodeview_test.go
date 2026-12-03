@@ -27,6 +27,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -163,11 +164,11 @@ var _ = Describe("Node model", func() {
 	It("should index the NodeClaims by providerID and the pods by their Node", func() {
 		a := nodeClaim("a", "fake://p1")
 		apply(a, unlaunched("b"))
-		Expect(s.NodeClaimsByProviderID.Lookup("fake://p1")).To(ConsistOf("a"))
+		Expect(indexKeys(s.NodeClaimsByProviderID, "fake://p1")).To(ConsistOf("a"))
 		apply(nodeClaim("b", "fake://p2"))
-		Expect(s.NodeClaimsByProviderID.Lookup("fake://p2")).To(ConsistOf("b"), "once b launches")
+		Expect(indexKeys(s.NodeClaimsByProviderID, "fake://p2")).To(ConsistOf("b"), "once b launches")
 		remove(a)
-		Expect(s.NodeClaimsByProviderID.Lookup("fake://p1")).To(BeEmpty())
+		Expect(indexKeys(s.NodeClaimsByProviderID, "fake://p1")).To(BeEmpty())
 
 		apply(pod("x", "n1", "1"), pod("y", "n1", "1"), pod("z", "n2", "1"))
 		names := func(pods []*corev1.Pod) []string {
@@ -206,3 +207,12 @@ var _ = Describe("Node model", func() {
 		Expect(entry("nc").Derived.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc}: 1}), "once the driver is forgotten")
 	})
 })
+
+// indexKeys returns the keys of the entries idx lists under v.
+func indexKeys[K comparable, O, D, I any, V comparable](idx *state.Index[K, O, D, I, V], v V) []K {
+	var keys []K
+	for k := range idx.List(v, client.UnsafeDisableDeepCopy) {
+		keys = append(keys, k)
+	}
+	return keys
+}

@@ -83,7 +83,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 	ginkgo.It("should do nothing for a duplicate delivery", func() {
 		var changes, dispatched int
 		nodeClaims.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]) { changes++ })
-		counts := NewSyntheticStore[string, string, dispatches, struct{}](func(k string) string { return k })
+		counts := NewStore[string, string, dispatches, struct{}]()
 		Derive(nodeClaims.Reader, counts, poolOf, func(_ types.NamespacedName, e nodeClaimEntry) counted {
 			dispatched++
 			return counted{Name: e.Object.Name, CPU: e.Object.Status.Capacity.Cpu().Value()}
@@ -167,7 +167,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 	ginkgo.It("should drop the old object's intent and contributions when a new UID replaces it", func() {
 		key := types.NamespacedName{Name: "a"}
 		objects.Put(nodeClaim("a", "x", 1, "2"))
-		deletion := NewIntent(nodeClaims, deletionOf)
+		deletion := testIntent(nodeClaims, deletionOf)
 		Expect(write(nodeClaims, deletion, deletionOf, key, Intended[bool]{Value: true})).To(Succeed())
 		replacement := nodeClaim("a", "y", 5, "4")
 		replacement.UID = "a-2"

@@ -152,7 +152,8 @@ var _ = Describe("NodePoolState", func() {
 			Expect(cs.NodePoolState.ReserveNodeCount(np.Name, 2, 1)).To(BeEmpty())
 
 			env.Clock.Step(karpentercluster.ReservationTTL)
-			Eventually(func() int { _, _, reserved := cs.NodePoolState.GetNodeCount(np.Name); return reserved }).Should(BeZero())
+			_, _, reserved := cs.NodePoolState.GetNodeCount(np.Name)
+			Expect(reserved).To(BeZero())
 			Expect(cs.NodePoolState.ReserveNodeCount(np.Name, 2, 2)).To(HaveLen(2))
 		})
 

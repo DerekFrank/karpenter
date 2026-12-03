@@ -144,7 +144,7 @@ type Controller struct {
 	created time.Time
 	// counts holds the node count ClusterStateNodesCount publishes, derived from the NodeClaim and Node stores in
 	// Register.
-	counts *state.Store[nodeCountKey, nodeCountKey, nodeCounts, struct{}]
+	counts *state.Store[nodeCountKey, struct{}, nodeCounts, struct{}]
 }
 
 // nodeCountKey is the key of the one entry of the controller's node count. Its zero value contributes to nothing.
@@ -207,17 +207,17 @@ func (c *Controller) Name() string {
 // Register derives the node count and registers the Collectors. Nothing reconciles: each scrape reads the stores.
 func (c *Controller) Register(_ context.Context, _ manager.Manager) error {
 	// The node count is derived from cluster state's NodeClaim and Node stores.
-	c.counts = state.NewSyntheticStore[nodeCountKey, nodeCountKey, nodeCounts, struct{}](func(k nodeCountKey) nodeCountKey { return k })
+	c.counts = state.NewStore[nodeCountKey, struct{}, nodeCounts, struct{}]()
 	state.Derive(c.nodeClaims.Reader, c.counts,
 		func(_ string, e karpentercluster.NodeClaimEntry) nodeCountKey {
 			return lo.Ternary(karpentercluster.Launched(e), counted, nodeCountKey{})
 		},
 		func(string, karpentercluster.NodeClaimEntry) launchedNodeClaim { return 1 })
-	state.DeriveObject(c.nodes.Reader, c.counts,
-		func(_ string, node *corev1.Node) nodeCountKey {
-			return lo.Ternary(karpentercluster.Unmanaged(node), counted, nodeCountKey{})
+	state.Derive(c.nodes.Reader, c.counts,
+		func(_ string, e karpentercluster.NodeEntry) nodeCountKey {
+			return lo.Ternary(karpentercluster.Unmanaged(e.Object), counted, nodeCountKey{})
 		},
-		func(string, *corev1.Node) unmanagedNode { return 1 })
+		func(string, karpentercluster.NodeEntry) unmanagedNode { return 1 }, state.FromObject())
 	if err := crmetrics.Registry.Register(c.syncedCollector()); err != nil {
 		return err
 	}

@@ -28,7 +28,7 @@ limitations under the License.
 //   - Every Contribution has a statetest.ExpectContribution test in its package.
 //   - A map or slice field of a store's Derived or Intent fields says what bounds it with a // bounded: comment.
 //   - pkg/cluster exports no raw *state.Store, only Readers and intent handles.
-//   - A Derive's target has a reader besides a source: waking a controller on part of an entry is SourceOn's job.
+//   - A Derive's target has a reader besides a source: waking a controller on part of an entry is Source's job.
 package storelint
 
 import (
@@ -57,19 +57,18 @@ const (
 
 // builders are the pkg/state functions that build a store, a Derive, Claims or an intent handle.
 var builders = map[string]bool{
-	"NewObjectStore": true, "NewFedStore": true, "NewSyntheticStore": true,
-	"Derive": true, "DeriveObject": true, "NewClaims": true, "NewIntent": true, "NewIndex": true, "DependsOn": true,
+	"NewObjectStore": true, "NewStore": true, "Derive": true, "NewClaims": true, "NewIntent": true, "NewIndex": true,
 }
 
 // derives are the builders whose second argument is the target they write.
-var derives = map[string]bool{"Derive": true, "DeriveObject": true}
+var derives = map[string]bool{"Derive": true}
 
 // writes are the client methods that write the object they're passed with the server's response.
 var writes = map[string]bool{"Create": true, "Update": true, "Patch": true, "Delete": true}
 
 // readOnlyUses are the methods a Derive target can be called with that read nothing: a source, a subscription, the
 // sync gate and a close.
-var readOnlyUses = map[string]bool{"Source": true, "SourceOn": true, "Subscribe": true, "Synced": true, "Close": true}
+var readOnlyUses = map[string]bool{"Source": true, "Subscribe": true, "Synced": true, "Close": true}
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "storelint",
@@ -539,7 +538,7 @@ func checkResults(pass *analysis.Pass, fn *types.Func) {
 }
 
 // checkWakeFilters reports a Derive whose target, a variable or field the package declares, is read only as a source:
-// every use of it is the Derive's target, a Source, SourceOn, Subscribe, Synced or Close call, or an assignment.
+// every use of it is the Derive's target, a Source, Subscribe, Synced or Close call, or an assignment.
 func checkWakeFilters(pass *analysis.Pass, in *inspector.Inspector) {
 	targets := map[types.Object]*ast.CallExpr{}
 	derivations := map[*ast.CallExpr]bool{}
@@ -551,7 +550,7 @@ func checkWakeFilters(pass *analysis.Pass, in *inspector.Inspector) {
 		}
 		if obj := objectOf(pass, call.Args[1]); obj != nil && obj.Pkg() == pass.Pkg {
 			targets[obj] = call
-			// A Derivation whose result is kept is read through its Sources.
+			// A Derivation whose result is kept is kept for its Claims or its Remove, which read the target.
 			if len(stack) > 1 {
 				if _, ok := stack[len(stack)-2].(*ast.ExprStmt); !ok {
 					derivations[call] = true
@@ -577,7 +576,7 @@ func checkWakeFilters(pass *analysis.Pass, in *inspector.Inspector) {
 	})
 	for obj, call := range targets {
 		if !read[obj] && !derivations[call] {
-			pass.Reportf(call.Pos(), "%s is read only as a source: wake on the source store with SourceOn instead of deriving a store to filter wakes", obj.Name())
+			pass.Reportf(call.Pos(), "%s is read only as a source: wake on the source store's Source, narrowed, instead of deriving a store to filter wakes", obj.Name())
 		}
 	}
 }

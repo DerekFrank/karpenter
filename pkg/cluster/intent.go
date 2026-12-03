@@ -45,7 +45,7 @@ func intentLabels(store, field opmetrics.Value) map[string]string {
 func newIntent[K comparable, O, D, I, V any](store *state.Store[K, O, D, I], resource schema.GroupResource, storeValue, fieldValue opmetrics.Value,
 	field func(*I) *state.Intended[V]) *state.Intent[K, O, D, I, V] {
 	labels := intentLabels(storeValue, fieldValue)
-	return state.NewIntent(store, field).Named(resource, fieldValue.Name, func() { IntentConflictsTotal.Inc(labels) })
+	return state.NewIntent(store, field, resource, fieldValue.Name, func() { IntentConflictsTotal.Inc(labels) })
 }
 
 // observeIntentAttempts is called with the attempts each RetryOnConflict took and what it returned, for tests.

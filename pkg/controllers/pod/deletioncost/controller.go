@@ -105,7 +105,7 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 		Named(c.Name()).
 		WatchesRawSource(singleton.Source()).
 		WatchesRawSource(karpenterstate.Requires(c.nodeClaims, c.nodePools)).
-		WatchesRawSource(karpenterstate.WakeCounting(c.countChange, c.nodeClaims.DisruptionSource())).
+		WatchesRawSource(karpenterstate.Wake(c.countChange, c.nodeClaims.DisruptionSource())).
 		Watches(&v1.NodePool{}, handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 			c.countChange()
 			return []reconcile.Request{{}}

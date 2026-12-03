@@ -50,7 +50,7 @@ type nodeHealthKey struct {
 // (DeriveNodeHealth), derived from the Node store. A Node counts once cluster state tracks it (Tracked), and stops
 // counting once it's gone. The counts per NodePool by the repair policy matcher are NodePoolFields.NodeHealth.
 type NodeHealth struct {
-	store     *state.Store[nodeHealthKey, nodeHealthKey, NodeCounts, struct{}]
+	store     *state.Store[nodeHealthKey, struct{}, NodeCounts, struct{}]
 	nodes     *Nodes
 	unhealthy func(*corev1.Node) bool
 }
@@ -95,20 +95,20 @@ func (n nodeCount) Delete(f NodeCounts) NodeCounts {
 // controller calls it from its Register. unhealthy must be pure: it runs on every change of a Node.
 func (n *Nodes) DeriveNodeHealth(unhealthy func(*corev1.Node) bool) *NodeHealth {
 	h := &NodeHealth{
-		store:     state.NewSyntheticStore[nodeHealthKey, nodeHealthKey, NodeCounts, struct{}](func(k nodeHealthKey) nodeHealthKey { return k }),
+		store:     state.NewStore[nodeHealthKey, struct{}, NodeCounts, struct{}](),
 		nodes:     n,
 		unhealthy: unhealthy,
 	}
-	value := func(_ string, node *corev1.Node) nodeCount { return newNodeCount(unhealthy(node)) }
-	state.DeriveObject(n.Reader, h.store, func(_ string, node *corev1.Node) nodeHealthKey {
-		if np := nodePoolOfNode("", node); np != "" {
+	value := func(_ string, e NodeEntry) nodeCount { return newNodeCount(unhealthy(e.Object)) }
+	state.Derive(n.Reader, h.store, func(_ string, e NodeEntry) nodeHealthKey {
+		if np := nodePoolOfNode("", e.Object); np != "" {
 			return nodeHealthKey{NodePool: np}
 		}
 		return nodeHealthKey{}
-	}, value)
-	state.DeriveObject(n.Reader, h.store, func(_ string, node *corev1.Node) nodeHealthKey {
-		return nodeHealthKey{Cluster: Tracked(node)}
-	}, value)
+	}, value, state.FromObject())
+	state.Derive(n.Reader, h.store, func(_ string, e NodeEntry) nodeHealthKey {
+		return nodeHealthKey{Cluster: Tracked(e.Object)}
+	}, value, state.FromObject())
 	return h
 }
 
@@ -120,7 +120,7 @@ type nodeHealthSource struct{ h *NodeHealth }
 
 func (src nodeHealthSource) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
 	h := src.h
-	context.AfterFunc(ctx, h.store.Subscribe(func(c state.Change[nodeHealthKey, nodeHealthKey, NodeCounts, struct{}]) {
+	context.AfterFunc(ctx, h.store.Subscribe(func(c state.Change[nodeHealthKey, struct{}, NodeCounts, struct{}]) {
 		if c.Existed == c.Exists && c.Old.Derived == c.New.Derived {
 			return
 		}

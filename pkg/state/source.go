@@ -23,17 +23,19 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
-// Source is the store as a controller-runtime source: it enqueues a request for every entry the store holds, then for
-// each key whose entry changes. The request names the object the key is: a key is a name, or a types.NamespacedName.
-// A store keyed by anything else, such as the synthetic Cluster{}, is a source only under Wake, which enqueues one
-// empty request. A controller that acts on part of an entry watches SourceOn.
-func (r Reader[K, O, D, I]) Source() source.SyncingSource { return storeSource[K, O, D, I]{store: r} }
+// Source is the store as a controller-runtime source narrowed to what on returns of an entry: it enqueues a request
+// for every entry the store holds, then for each key that appears, disappears, or whose on(Old) and on(New) differ,
+// compared semantically. A nil on is every change of an entry. on is pure and cheap; it runs twice on every change of
+// the store. The request names the object the key is: a key is a name, or a types.NamespacedName. A store keyed by
+// anything else, such as the synthetic Cluster{}, is a source only under Wake, which enqueues one empty request.
+func (r Reader[K, O, D, I]) Source(on func(K, Entry[O, D, I]) any) source.SyncingSource {
+	return storeSource[K, O, D, I]{store: r, on: on}
+}
 
 type storeSource[K comparable, O, D, I any] struct {
 	store Reader[K, O, D, I]
@@ -42,33 +44,33 @@ type storeSource[K comparable, O, D, I any] struct {
 }
 
 func (src storeSource[K, O, D, I]) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
-	s := src.store
 	var zero K
 	if _, ok := request(zero); !ok {
-		if _, waking := queue.(mappedQueue); !waking {
-			return fmt.Errorf("store keyed by %T can't name a request; watch it under state.Wake", zero)
-		}
+		return fmt.Errorf("store keyed by %T can't name a request; watch it under state.Wake", zero)
 	}
-	enqueue := func(key K) {
+	src.subscribe(ctx, func(key K) {
 		r, _ := request(key)
 		queue.Add(r)
-	}
-	context.AfterFunc(ctx, s.Subscribe(func(c Change[K, O, D, I]) {
-		if src.changed(c) {
-			enqueue(c.Key)
-		}
-	}))
-	for key := range s.list() {
-		enqueue(key)
-	}
+	})
 	return nil
 }
 
-// SourceOn is the store as a source narrowed to what on returns of an entry: it enqueues every key the store holds,
-// then each key that appears, disappears, or whose on(Old) and on(New) differ, compared semantically. on is pure and
-// cheap; it runs twice on every change of the store.
-func (r Reader[K, O, D, I]) SourceOn(on func(K, Entry[O, D, I]) any) source.SyncingSource {
-	return storeSource[K, O, D, I]{store: r, on: on}
+// subscribe calls fn with every key the store holds, then with each key whose change the source enqueues, until ctx is
+// done.
+func (src storeSource[K, O, D, I]) subscribe(ctx context.Context, fn func(K)) {
+	s := src.store
+	context.AfterFunc(ctx, s.Subscribe(func(c Change[K, O, D, I]) {
+		if src.changed(c) {
+			fn(c.Key)
+		}
+	}))
+	for key := range s.list() {
+		fn(key)
+	}
+}
+
+func (src storeSource[K, O, D, I]) wake(ctx context.Context, fn func()) {
+	src.subscribe(ctx, func(K) { fn() })
 }
 
 func (src storeSource[K, O, D, I]) changed(c Change[K, O, D, I]) bool {
@@ -92,47 +94,57 @@ func request(key any) (reconcile.Request, bool) {
 // controller-runtime bounds the wait with CacheSyncTimeout, which a store meets, since its feeds sync once they apply
 // their first List.
 func (src storeSource[K, O, D, I]) WaitForSync(ctx context.Context) error {
-	return wait.PollUntilContextCancel(ctx, 10*time.Millisecond, true, func(context.Context) (bool, error) {
-		return src.store.Synced(), nil
-	})
+	return waitForSync(ctx, src.store)
+}
+
+// waker is a source Wake folds into one request: a store's Source, or a Wake.
+type waker interface {
+	source.SyncingSource
+	// wake calls fn for every change the source enqueues, and for every key it holds when it starts, until ctx is done.
+	wake(ctx context.Context, fn func())
 }
 
 // Wake makes sources enqueue one empty request for every change, for a controller that reconciles the whole cluster
 // at once, such as disruption: the controller runs when something changed, and the workqueue folds the changes made
-// while it runs into one more run.
-func Wake(sources ...source.SyncingSource) source.SyncingSource {
-	return WakeCounting(nil, sources...)
-}
-
-// WakeCounting is Wake that calls count for each change before it enqueues the request, so that the run the change
-// wakes sees it counted, for a controller that skips work while nothing it wakes on changed, as consolidation does.
-// count must be cheap and never block.
-func WakeCounting(count func(), sources ...source.SyncingSource) source.SyncingSource {
-	return mapped{sources: sources, enqueue: func(q workqueue.TypedRateLimitingInterface[reconcile.Request], _ reconcile.Request) {
-		if count != nil {
-			count()
+// while it runs into one more run. count, if it isn't nil, is called for each change before the request is enqueued,
+// so that the run the change wakes sees it counted, for a controller that skips work while nothing it wakes on
+// changed, as consolidation does; it must be cheap and never block. Each source is a store's Source or a Wake, or Wake
+// panics.
+func Wake(count func(), sources ...source.SyncingSource) source.SyncingSource {
+	w := wakes{count: count}
+	for _, src := range sources {
+		s, ok := src.(waker)
+		if !ok {
+			panic(fmt.Sprintf("Wake of a %T, which isn't a store's Source or a Wake", src))
 		}
-		q.Add(reconcile.Request{})
-	}}
-}
-
-type mapped struct {
-	sources []source.SyncingSource
-	enqueue func(workqueue.TypedRateLimitingInterface[reconcile.Request], reconcile.Request)
-}
-
-func (m mapped) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
-	q := mappedQueue{TypedRateLimitingInterface: queue, enqueue: m.enqueue}
-	for _, src := range m.sources {
-		if err := src.Start(ctx, q); err != nil {
-			return err
-		}
+		w.sources = append(w.sources, s)
 	}
+	return w
+}
+
+type wakes struct {
+	count   func()
+	sources []waker
+}
+
+func (w wakes) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+	w.wake(ctx, func() { queue.Add(reconcile.Request{}) })
 	return nil
 }
 
-func (m mapped) WaitForSync(ctx context.Context) error {
-	for _, src := range m.sources {
+func (w wakes) wake(ctx context.Context, fn func()) {
+	for _, src := range w.sources {
+		src.wake(ctx, func() {
+			if w.count != nil {
+				w.count()
+			}
+			fn()
+		})
+	}
+}
+
+func (w wakes) WaitForSync(ctx context.Context) error {
+	for _, src := range w.sources {
 		if err := src.WaitForSync(ctx); err != nil {
 			return err
 		}
@@ -140,10 +152,27 @@ func (m mapped) WaitForSync(ctx context.Context) error {
 	return nil
 }
 
-// mappedQueue is the queue a mapped source hands its sources, so that what they add goes through enqueue.
-type mappedQueue struct {
-	workqueue.TypedRateLimitingInterface[reconcile.Request]
-	enqueue func(workqueue.TypedRateLimitingInterface[reconcile.Request], reconcile.Request)
+// waitForSync returns once every store is synced, polling each 10ms, or ctx's error once it's done.
+func waitForSync(ctx context.Context, stores ...Synced) error {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if synced(stores) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for stores to sync, %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
-func (q mappedQueue) Add(r reconcile.Request) { q.enqueue(q.TypedRateLimitingInterface, r) }
+func synced(stores []Synced) bool {
+	for _, s := range stores {
+		if !s.Synced() {
+			return false
+		}
+	}
+	return true
+}

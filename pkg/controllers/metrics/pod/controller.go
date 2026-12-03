@@ -245,7 +245,7 @@ func (c *Controller) Name() string {
 
 // Register subscribes to the pod store and registers the Collector. Nothing reconciles.
 func (c *Controller) Register(_ context.Context, _ manager.Manager) error {
-	c.progress = state.NewFedStore[types.NamespacedName, progress, struct{}, struct{}]()
+	c.progress = state.NewStore[types.NamespacedName, progress, struct{}, struct{}]()
 	c.pods.Subscribe(c.observe)
 	return crmetrics.Registry.Register(c.collector())
 }

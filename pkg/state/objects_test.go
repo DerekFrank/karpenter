@@ -29,11 +29,11 @@ import (
 var sources sync.Map
 
 // objectStore returns an object store that follows Objects the test fills with put, remove and relist.
-func objectStore[K comparable, S client.Object, D, I any](opts ...ObjectOption) *Store[K, S, D, I] {
+func objectStore[K comparable, S client.Object, D, I any](opts ...StoreOption) *Store[K, S, D, I] {
 	return objectStoreOf[K, S, D, I](statetest.NewObjects(), opts...)
 }
 
-func objectStoreOf[K comparable, S client.Object, D, I any](from *statetest.Objects, opts ...ObjectOption) *Store[K, S, D, I] {
+func objectStoreOf[K comparable, S client.Object, D, I any](from *statetest.Objects, opts ...StoreOption) *Store[K, S, D, I] {
 	s := NewObjectStore[K, S, D, I](from, opts...)
 	sources.Store(s.s, from)
 	return s

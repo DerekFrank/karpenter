@@ -144,7 +144,7 @@ func (l *Launch) launchNodeClaim(ctx context.Context, nodeClaim *v1.NodeClaim) (
 // against the NodeClaim, so that users can discover that insufficient capacity is preventing their pods from
 // scheduling without requiring access to the Karpenter logs.
 func (l *Launch) publishPodInsufficientCapacityEvents(ctx context.Context, nodeClaim *v1.NodeClaim, launchErr error) {
-	for _, podKey := range l.simulated.Lookup(nodeClaim.Name) {
+	for podKey := range l.simulated.List(nodeClaim.Name, client.UnsafeDisableDeepCopy) {
 		pod := &corev1.Pod{}
 		// This also skips CapacityBuffer virtual pods since they never exist in the API server
 		if err := l.kubeClient.Get(ctx, podKey, pod); err != nil {

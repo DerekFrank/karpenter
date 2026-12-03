@@ -17,8 +17,10 @@ limitations under the License.
 package state
 
 import (
+	"fmt"
 	"reflect"
 	"sync/atomic"
+	"time"
 )
 
 // Contribution is what one entry of a store contributes to the Derived fields of an entry of another. Derive
@@ -55,20 +57,21 @@ type Derivation[K1, K2 comparable, D2 any, C Contribution[D2, C]] struct {
 	fromSynced func() bool
 	to         target[K2, D2]
 
-	// records and byKey are what each source key contributes, under to's lock.
+	// records are what each source key contributes, under to's lock.
 	records map[K1]record[K2, C]
-	byKey   map[K2]map[K1]struct{}
 	// settles hand each change of a source key's contribution to each Claims against the Derivation, under to's lock.
 	settles []func(source K1, value C, contributes bool)
 	// removes end each Claims against the Derivation when it's removed, under to's lock.
 	removes []func()
-	// stops stop each Claims' expiry timer when the Derivation stops or is removed, under to's lock.
+	// stops stop each Claims' expiry when the Derivation stops or is removed, under to's lock.
 	stops []func()
 	// removed is whether Remove took back what the Derivation contributed, under to's lock.
 	removed bool
 
 	swept       atomic.Bool
 	unsubscribe func()
+	// follows stop following the stores the Derivation Reads.
+	follows []func()
 }
 
 type record[K comparable, C any] struct {
@@ -80,13 +83,18 @@ type record[K comparable, C any] struct {
 type target[K comparable, D any] interface {
 	lock()
 	unlock()
-	derivedLocked(key K, update func(D) D, refs int, compare bool)
+	derivedLocked(key K, update func(D) D, refs int)
 	derivedOfLocked(key K) D
 	addSourceLocked(id any, synced func() bool, stop func())
 	removeSourceLocked(id any)
+	scheduleLocked(until time.Time, fire func()) *deadline
+	unscheduleLocked(dl *deadline)
+	now() time.Time
 }
 
 func (c *core[K, O, D, I]) lock() { c.mu.Lock() }
+
+func (c *core[K, O, D, I]) now() time.Time { return c.clock.Now() }
 
 func (c *core[K, O, D, I]) derivedOfLocked(key K) D {
 	sl, _ := c.load(key)
@@ -94,19 +102,67 @@ func (c *core[K, O, D, I]) derivedOfLocked(key K) D {
 }
 
 // addSourceLocked records what feeds the store: synced, which the store's Synced waits on, and stop, which Close calls.
-// Either may be nil.
 func (c *core[K, O, D, I]) addSourceLocked(id any, synced func() bool, stop func()) {
-	if synced != nil {
-		c.sources[id] = synced
-	}
-	if stop != nil {
-		c.stops[id] = stop
-	}
+	c.sources[id] = synced
+	c.stops[id] = stop
 }
 
 func (c *core[K, O, D, I]) removeSourceLocked(id any) {
 	delete(c.sources, id)
 	delete(c.stops, id)
+}
+
+// DeriveOption configures a Derive: FromObject and Reads.
+type DeriveOption interface{ deriveOption() }
+
+type fromObject struct{}
+
+func (fromObject) deriveOption() {}
+
+// FromObject is the option of a Derive whose key and value read only the source entry's object, such as a Node's
+// NodePool label: it recomputes an entry's contribution only when its object changes, so a change of the entry's
+// Derived or Intent, such as a pod binding to a Node, costs a comparison. The source's object type is comparable, as a
+// pointer to an API object is, or the Derive panics, as it does with Reads too, whose touch leaves the object as it is.
+func FromObject() DeriveOption { return fromObject{} }
+
+// follower is a Reads of a source store keyed by K1.
+type follower[K1 comparable, O1, D1, I1 any] interface {
+	DeriveOption
+	// follow keeps the Derive's contributions from src current with the store it reads, and returns a func that stops
+	// it.
+	follow(src *core[K1, O1, D1, I1]) (stop func())
+}
+
+type reads[K1 comparable, O1, D1, I1 any, K3 comparable, O3, D3, I3 any] struct {
+	dep Reader[K3, O3, D3, I3]
+	of  func(K1, Entry[O1, D1, I1]) []K3
+}
+
+func (reads[K1, O1, D1, I1, K3, O3, D3, I3]) deriveOption() {}
+
+// Reads is the option of a Derive whose value reads dep's entries under the keys of returns of a source entry, such as
+// a pod's volume usage, which reads the drivers of the PVCs it mounts: Derive(pods, nodes, key, value, Reads(pvcs,
+// mountsOf)). On each change of dep's entry under a key, including one that appears or drops, the Derive recomputes
+// the contribution of each source entry that of returns the key for. It indexes the source store by of, so of runs
+// under the source store's lock on every change of an entry, and is pure, cheap and never blocks, like a contribution.
+// The recompute stores the source entry again in a new slot, so a recompute that read dep before it changed is refused
+// at commit, and the one the change triggers holds; every Derive from the source store recomputes the entry, and a
+// Derive that reads no dep compares its unchanged contribution away.
+func Reads[K1 comparable, O1, D1, I1 any, K3 comparable, O3, D3, I3 any](dep Reader[K3, O3, D3, I3], of func(K1, Entry[O1, D1, I1]) []K3) DeriveOption {
+	return reads[K1, O1, D1, I1, K3, O3, D3, I3]{dep: dep, of: of}
+}
+
+func (r reads[K1, O1, D1, I1, K3, O3, D3, I3]) follow(src *core[K1, O1, D1, I1]) func() {
+	idx := newIndex(src, r.of)
+	unsubscribe := r.dep.Subscribe(func(c Change[K3, O3, D3, I3]) {
+		for _, key := range idx.lookup(c.Key) {
+			src.touch(key)
+		}
+	})
+	return func() {
+		unsubscribe()
+		src.removeIndex(idx)
+	}
 }
 
 // Derive keeps the Derived fields of to's entries up to date from from's entries, such as each NodeClaim's capacity
@@ -115,29 +171,34 @@ func (c *core[K, O, D, I]) removeSourceLocked(id any) {
 // entry contributes to nothing. A join is a Derive onto an entry, such as a Node onto its NodeClaim's entry.
 //
 // key and value are pure: they read only the source entry, never block and do no I/O. A value that depends on another
-// store's entry reads it, and DependsOn recomputes the source when that entry changes.
+// store's entries reads them, and the Reads option recomputes the source entry when they change. FromObject is the
+// option of a Derive that reads only the source's object.
 //
 // Derive applies from's entries before it returns, and each change of from after from's lock is released, so to can
 // briefly lag from. to is synced once from is.
 func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any, C Contribution[D2, C]](from Reader[K1, O1, D1, I1], to *Store[K2, O2, D2, I2],
-	key func(K1, Entry[O1, D1, I1]) K2, value func(K1, Entry[O1, D1, I1]) C) *Derivation[K1, K2, D2, C] {
-	return derive(from, to, key, value, nil)
-}
-
-// DeriveObject is Derive for a contribution computed from the source entry's object alone, such as a Node's NodePool
-// label: it recomputes an entry's contribution only when its object changes, so a change of the entry's Derived or
-// Intent, such as a pod binding to a Node, costs a comparison.
-func DeriveObject[K1, K2 comparable, O1 comparable, D1, I1, O2, D2, I2 any, C Contribution[D2, C]](from Reader[K1, O1, D1, I1], to *Store[K2, O2, D2, I2],
-	key func(K1, O1) K2, value func(K1, O1) C) *Derivation[K1, K2, D2, C] {
-	return derive(from, to,
-		func(k K1, e Entry[O1, D1, I1]) K2 { return key(k, e.Object) },
-		func(k K1, e Entry[O1, D1, I1]) C { return value(k, e.Object) },
-		func(c Change[K1, O1, D1, I1]) bool { return c.Existed && c.Exists && c.Old.Object == c.New.Object })
-}
-
-func derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any, C Contribution[D2, C]](from Reader[K1, O1, D1, I1], to *Store[K2, O2, D2, I2],
-	key func(K1, Entry[O1, D1, I1]) K2, value func(K1, Entry[O1, D1, I1]) C, unchanged func(Change[K1, O1, D1, I1]) bool) *Derivation[K1, K2, D2, C] {
+	key func(K1, Entry[O1, D1, I1]) K2, value func(K1, Entry[O1, D1, I1]) C, opts ...DeriveOption) *Derivation[K1, K2, D2, C] {
 	src := from.s
+	var unchanged func(Change[K1, O1, D1, I1]) bool
+	var follows []follower[K1, O1, D1, I1]
+	for _, opt := range opts {
+		switch o := opt.(type) {
+		case fromObject:
+			unchanged = func(c Change[K1, O1, D1, I1]) bool {
+				return c.Existed && c.Exists && any(c.Old.Object) == any(c.New.Object)
+			}
+		case follower[K1, O1, D1, I1]:
+			follows = append(follows, o)
+		default:
+			panic(fmt.Sprintf("%T doesn't configure a Derive from a store of %s keyed by %s", opt, reflect.TypeFor[O1](), reflect.TypeFor[K1]()))
+		}
+	}
+	if unchanged != nil && len(follows) != 0 {
+		panic("a Derive with FromObject and Reads: a dep's change leaves the source's object as it is")
+	}
+	if unchanged != nil && !reflect.TypeFor[O1]().Comparable() {
+		panic(fmt.Sprintf("FromObject of a store of %s, which isn't comparable", reflect.TypeFor[O1]()))
+	}
 	var zero K2
 	d := &Derivation[K1, K2, D2, C]{
 		read: func(k K1) (any, record[K2, C], bool) {
@@ -163,7 +224,6 @@ func derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any, C Contribution[D2, C]
 		fromSynced: from.Synced,
 		to:         to.s,
 		records:    map[K1]record[K2, C]{},
-		byKey:      map[K2]map[K1]struct{}{},
 	}
 	if any(src) == any(to.s) {
 		// A Derive from a store onto itself, such as a Node's repair matches onto its entry, is synced once its sweep is:
@@ -173,6 +233,9 @@ func derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any, C Contribution[D2, C]
 	to.s.lock()
 	to.s.addSourceLocked(d, d.Synced, d.Stop)
 	to.s.unlock()
+	for _, f := range follows {
+		d.follows = append(d.follows, f.follow(src))
+	}
 	d.unsubscribe = from.Subscribe(func(c Change[K1, O1, D1, I1]) {
 		if unchanged == nil || !unchanged(c) {
 			d.apply(c.Key)
@@ -188,10 +251,13 @@ func derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any, C Contribution[D2, C]
 // Synced returns whether the target holds what from held once from synced.
 func (d *Derivation[K1, K2, D2, C]) Synced() bool { return d.swept.Load() && d.fromSynced() }
 
-// Stop stops following from, leaving what it contributed, and stops the expiry timers of the Claims against it, whose
-// claims then hold until they're bound and settled or released.
+// Stop stops following from and the stores it Reads, leaving what it contributed, and stops the expiry of the Claims
+// against it, whose claims then hold until they're bound and settled or released.
 func (d *Derivation[K1, K2, D2, C]) Stop() {
 	d.unsubscribe()
+	for _, stop := range d.follows {
+		stop()
+	}
 	d.to.lock()
 	defer d.to.unlock()
 	for _, stop := range d.stops {
@@ -205,6 +271,9 @@ func (d *Derivation[K1, K2, D2, C]) Stop() {
 // Derivation grants nothing.
 func (d *Derivation[K1, K2, D2, C]) Remove() {
 	d.unsubscribe()
+	for _, stop := range d.follows {
+		stop()
+	}
 	d.to.lock()
 	d.removed = true
 	for _, remove := range d.removes {
@@ -214,23 +283,11 @@ func (d *Derivation[K1, K2, D2, C]) Remove() {
 		stop()
 	}
 	for _, r := range d.records {
-		d.to.derivedLocked(r.key, r.value.Delete, -1, false)
+		d.to.derivedLocked(r.key, r.value.Delete, -1)
 	}
 	d.records = map[K1]record[K2, C]{}
-	d.byKey = map[K2]map[K1]struct{}{}
 	d.to.removeSourceLocked(d)
 	d.to.unlock()
-}
-
-// Sources returns the keys of from that contribute to key, such as the pods bound to a Node.
-func (d *Derivation[K1, K2, D2, C]) Sources(key K2) []K1 {
-	d.to.lock()
-	defer d.to.unlock()
-	sources := make([]K1, 0, len(d.byKey[key]))
-	for k := range d.byKey[key] {
-		sources = append(sources, k)
-	}
-	return sources
 }
 
 // apply applies k's latest entry. It computes the contribution without a lock, then commits it under to's lock only if
@@ -261,19 +318,8 @@ func (d *Derivation[K1, K2, D2, C]) commit(k K1, read any, next record[K2, C], c
 
 func (d *Derivation[K1, K2, D2, C]) commitLocked(k K1, next record[K2, C], contributes bool) {
 	prev, had := d.records[k]
-	if had && (!contributes || prev.key != next.key) {
-		if delete(d.byKey[prev.key], k); len(d.byKey[prev.key]) == 0 {
-			delete(d.byKey, prev.key)
-		}
-	}
 	if contributes {
 		d.records[k] = next
-		if !had || prev.key != next.key {
-			if d.byKey[next.key] == nil {
-				d.byKey[next.key] = map[K1]struct{}{}
-			}
-			d.byKey[next.key][k] = struct{}{}
-		}
 	} else {
 		delete(d.records, k)
 	}
@@ -290,16 +336,15 @@ func moveContribution[K comparable, D any, C Contribution[D, C]](to target[K, D]
 		if equal(prev.value, next.value) {
 			return
 		}
-		// The contribution changed, so the fields did too; don't compare them again.
-		to.derivedLocked(next.key, func(f D) D { return next.value.Update(f, prev.value) }, 0, false)
+		to.derivedLocked(next.key, func(f D) D { return next.value.Update(f, prev.value) }, 0)
 		return
 	}
 	if had {
-		to.derivedLocked(prev.key, prev.value.Delete, -1, false)
+		to.derivedLocked(prev.key, prev.value.Delete, -1)
 	}
 	if contributes {
 		var zero C
-		to.derivedLocked(next.key, func(f D) D { return next.value.Update(f, zero) }, 1, false)
+		to.derivedLocked(next.key, func(f D) D { return next.value.Update(f, zero) }, 1)
 	}
 }
 

@@ -35,7 +35,7 @@ type Intended[V any] struct{ Value V }
 type Reader[K comparable, O, D, I any] struct{}
 
 func (Reader[K, O, D, I]) Subscribe(func()) func() { return func() {} }
-func (Reader[K, O, D, I]) Source() any             { return nil }
+func (Reader[K, O, D, I]) Source(any) any          { return nil }
 func (Reader[K, O, D, I]) Get(K, ...client.GetOption) (Entry[O, D, I], bool) {
 	return Entry[O, D, I]{}, false
 }
@@ -53,17 +53,13 @@ type Store[K comparable, O, D, I any] struct{ Reader[K, O, D, I] }
 
 func (s *Store[K, O, D, I]) Start(context.Context) error { return nil }
 
-func NewSyntheticStore[K comparable, O, D, I any](func(K) O) *Store[K, O, D, I] {
-	return &Store[K, O, D, I]{}
-}
-
 func NewObjectStore[K comparable, O, D, I any]() *Store[K, O, D, I] { return &Store[K, O, D, I]{} }
 
-func NewFedStore[K comparable, O, D, I any]() *Store[K, O, D, I] { return &Store[K, O, D, I]{} }
+func NewStore[K comparable, O, D, I any]() *Store[K, O, D, I] { return &Store[K, O, D, I]{} }
 
 type Derivation struct{}
 
-func (Derivation) Sources(string) []string { return nil }
+func (Derivation) Remove() {}
 
 func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any](Reader[K1, O1, D1, I1], *Store[K2, O2, D2, I2]) *Derivation {
 	return &Derivation{}

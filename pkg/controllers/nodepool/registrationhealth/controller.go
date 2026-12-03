@@ -124,7 +124,7 @@ type registration struct {
 // spec change, and when a recorded outcome changes its health, and not on the NodePool's every status update. A
 // NodePool that's gone takes its outcomes with it, and needs no reconcile.
 func (c *Controller) registrations() source.SyncingSource {
-	return c.npState.SourceOn(func(_ string, e cluster.NodePoolEntry) any {
+	return c.npState.Source(func(_ string, e cluster.NodePoolEntry) any {
 		r := e.Intent.Registration.Value
 		return registration{Generation: e.Object.Generation, Key: r.RegistrationKey, Health: r.Health()}
 	})

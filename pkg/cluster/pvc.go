@@ -40,16 +40,16 @@ type PVCDriver struct {
 	Resolved bool
 }
 
-// PVCs are the resolved CSI drivers of the PersistentVolumeClaims, by namespaced name: a fed store. A pod's
-// contribution to its Node's usage reads its PVCs' drivers, so the pods depend on the PVCs they mount
-// (state.DependsOn): a PVC's change recomputes the pods that mount it.
+// PVCs are the resolved CSI drivers of the PersistentVolumeClaims, by namespaced name, which a feed reports. A pod's
+// contribution to its Node's usage reads its PVCs' drivers, so the Derive of the pods' usage Reads the PVCs they
+// mount (mountsPVCs): a PVC's change recomputes the pods that mount it.
 type PVCs struct {
 	state.Reader[types.NamespacedName, PVCDriver, struct{}, struct{}]
 	store *state.Store[types.NamespacedName, PVCDriver, struct{}, struct{}]
 }
 
 func newPVCs() *PVCs {
-	store := state.NewFedStore[types.NamespacedName, PVCDriver, struct{}, struct{}]()
+	store := state.NewStore[types.NamespacedName, PVCDriver, struct{}, struct{}]()
 	return &PVCs{Reader: store.Reader, store: store}
 }
 
@@ -80,17 +80,13 @@ func (p *PVCs) driver(pvc types.NamespacedName) string {
 	return e.Object.Driver
 }
 
-// dependOn keeps the pods' contributions current with the drivers of the PVCs they mount: an Index of the pods by
-// each PVC they mount, and DependsOn, which recomputes the pods that mount a PVC when its driver changes.
-func (p *PVCs) dependOn(pods *Pods) {
-	mountsPVC := state.NewIndex(pods.store, func(_ types.NamespacedName, e PodEntry) []types.NamespacedName {
-		var pvcs []types.NamespacedName
-		for _, v := range e.Object.Spec.Volumes {
-			if name := volumeutil.PersistentVolumeClaimName(e.Object, v); name != "" {
-				pvcs = append(pvcs, types.NamespacedName{Namespace: e.Object.Namespace, Name: name})
-			}
+// mountsPVCs returns the PVCs a pod mounts, whose drivers its contribution to its Node's usage reads.
+func mountsPVCs(_ types.NamespacedName, e PodEntry) []types.NamespacedName {
+	var pvcs []types.NamespacedName
+	for _, v := range e.Object.Spec.Volumes {
+		if name := volumeutil.PersistentVolumeClaimName(e.Object, v); name != "" {
+			pvcs = append(pvcs, types.NamespacedName{Namespace: e.Object.Namespace, Name: name})
 		}
-		return pvcs
-	})
-	state.DependsOn(pods.store, p.Reader, mountsPVC)
+	}
+	return pvcs
 }

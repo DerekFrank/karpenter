@@ -25,7 +25,7 @@ import (
 
 // A test builds stores wherever it likes, and checks a Contribution's laws.
 func TestBuildsStores(t *testing.T) {
-	s := state.NewSyntheticStore[string, string, int, struct{}](func(k string) string { return k })
-	state.Derive(s.Reader, state.NewSyntheticStore[string, string, int, struct{}](func(k string) string { return k }))
+	s := state.NewStore[string, string, int, struct{}]()
+	state.Derive(s.Reader, state.NewStore[string, string, int, struct{}]())
 	statetest.ExpectContribution(t, 0, tested(1), tested(2))
 }

@@ -105,7 +105,7 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		WatchesRawSource(c.nodePoolState.SourceOn(func(string, cluster.NodePoolEntry) any { return nil })).
+		WatchesRawSource(c.nodePoolState.Source(func(string, cluster.NodePoolEntry) any { return nil })).
 		WatchesRawSource(c.cost.OfferingsSource()).
 		Complete(c)
 }

@@ -44,7 +44,7 @@ var NecessaryLabels = []string{corev1.LabelInstanceTypeStable, v1.CapacityTypeLa
 //   - offerings, a synthetic store derived from the NodeClaim store, each NodePool's NodeClaims by offering;
 //   - prices, a fed store of each NodePool's price of the offerings it counts, fed by RefreshPrices.
 type ClusterCost struct {
-	offerings *state.Store[string, string, NodePoolOfferings, struct{}]
+	offerings *state.Store[string, struct{}, NodePoolOfferings, struct{}]
 	prices    *state.Store[string, NodePoolPrices, struct{}, struct{}]
 
 	cloudProvider cloudprovider.CloudProvider
@@ -133,26 +133,26 @@ func (f NodePoolOfferings) orNothing() NodePoolOfferings {
 // context NodeClaims are priced with by the NodeClaimPriceProvider.
 func newClusterCost(ctx context.Context, cloudProvider cloudprovider.CloudProvider, nodeClaims *NodeClaims) *ClusterCost {
 	cc := &ClusterCost{
-		offerings:     state.NewSyntheticStore[string, string, NodePoolOfferings, struct{}](func(name string) string { return name }),
-		prices:        state.NewFedStore[string, NodePoolPrices, struct{}, struct{}](),
+		offerings:     state.NewStore[string, struct{}, NodePoolOfferings, struct{}](),
+		prices:        state.NewStore[string, NodePoolPrices, struct{}, struct{}](),
 		cloudProvider: cloudProvider,
 	}
 	// A NodeClaim without every NecessaryLabel counts toward nothing until it has them.
-	state.DeriveObject(nodeClaims.Reader, cc.offerings,
-		func(_ string, nodeClaim *v1.NodeClaim) string {
-			if nodeClaimMissingLabels(nodeClaim) {
+	state.Derive(nodeClaims.Reader, cc.offerings,
+		func(_ string, e NodeClaimEntry) string {
+			if nodeClaimMissingLabels(e.Object) {
 				return ""
 			}
-			return nodeClaim.Labels[v1.NodePoolLabelKey]
+			return e.Object.Labels[v1.NodePoolLabelKey]
 		},
-		func(_ string, nodeClaim *v1.NodeClaim) nodeClaimOffering {
+		func(_ string, e NodeClaimEntry) nodeClaimOffering {
 			// A price the NodeClaim carries itself, such as one recorded at launch, is tracked as is. Other NodeClaims
 			// are priced by their offering.
-			if price, ok := cloudprovider.PriceNodeClaim(ctx, nodeClaim, nil); ok {
+			if price, ok := cloudprovider.PriceNodeClaim(ctx, e.Object, nil); ok {
 				return nodeClaimOffering{fixed: true, price: price, n: 1}
 			}
-			return nodeClaimOffering{offering: offeringOf(nodeClaim), n: 1}
-		})
+			return nodeClaimOffering{offering: offeringOf(e.Object), n: 1}
+		}, state.FromObject())
 	return cc
 }
 
@@ -230,7 +230,7 @@ func (cc *ClusterCost) GetClusterCost() float64 {
 // OfferingsSource enqueues a NodePool, by name, whenever the set of offerings it counts changes, such as when a
 // NodeClaim of an offering its prices don't price yet appears.
 func (cc *ClusterCost) OfferingsSource() source.SyncingSource {
-	return cc.offerings.SourceOn(func(_ string, e state.Entry[string, NodePoolOfferings, struct{}]) any {
+	return cc.offerings.Source(func(_ string, e state.Entry[struct{}, NodePoolOfferings, struct{}]) any {
 		return sets.KeySet(e.Derived.Offerings)
 	})
 }

@@ -57,16 +57,14 @@ var _ = ginkgo.Describe("Derive commit-if-current", func() {
 	})
 	ginkgo.It("should not commit a recompute that read a dependency from before the dependency changed", func() {
 		nodeClaims, pools := newNodeClaims(), newPools()
-		scale := NewFedStore[string, int64, struct{}, struct{}]()
+		scale := NewStore[string, int64, struct{}, struct{}]()
 		scale.Feed("scale", 1)
 		d := Derive(nodeClaims.Reader, pools, poolOf, func(k types.NamespacedName, e nodeClaimEntry) usage {
 			u := usageOf(k, e)
 			f, _ := scale.Get("scale")
 			u.CPU *= f.Object
 			return u
-		})
-		readsScale := NewIndex(nodeClaims, func(types.NamespacedName, nodeClaimEntry) []string { return []string{"scale"} })
-		DependsOn(nodeClaims, scale.Reader, readsScale)
+		}, Reads(scale.Reader, func(types.NamespacedName, nodeClaimEntry) []string { return []string{"scale"} }))
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		commit := staleRead(d, types.NamespacedName{Name: "a"})
 		scale.Feed("scale", 3)

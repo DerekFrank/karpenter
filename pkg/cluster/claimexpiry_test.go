@@ -17,8 +17,6 @@ limitations under the License.
 package cluster_test
 
 import (
-	"time"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -48,14 +46,14 @@ var _ = Describe("Claim expiry", func() {
 		Expect(reservedNodes()).To(Equal(1))
 
 		env.Clock.Step(karpentercluster.ReservationTTL)
-		Eventually(reservedNodes).Should(Equal(0), "an expired reservation is held without another Reserve")
+		Expect(reservedNodes()).To(Equal(0), "an expired reservation is held without another Reserve")
 		ExpectMetricCounterValue(karpentercluster.ClaimsExpiredTotal, 1, map[string]string{metrics.ClaimStoreLabel: metrics.NodePoolClaimStore.Name})
 	})
 	reservedResources := func() corev1.ResourceList { return cs.NodePoolState.ReservedResources(nodePool.Name) }
 	It("should expire a resource reservation that's never bound at its TTL", func() {
 		Expect(cs.NodePoolState.ReserveResources(nodePool.Name, limits, held, nil)).ToNot(BeNil())
 		env.Clock.Step(karpentercluster.ReservationTTL)
-		Eventually(reservedResources).Should(BeEmpty())
+		Expect(reservedResources()).To(BeEmpty())
 		ExpectMetricCounterValue(karpentercluster.ClaimsExpiredTotal, 1, map[string]string{metrics.ClaimStoreLabel: metrics.NodePoolClaimStore.Name})
 	})
 	It("should hold a reservation bound to a NodeClaim cluster state sees past its TTL, until the NodeClaim goes", func() {
@@ -68,8 +66,7 @@ var _ = Describe("Claim expiry", func() {
 
 		// The NodeClaim hasn't launched, however long it takes; its reservation holds until it does or goes.
 		env.Clock.Step(10 * karpentercluster.ReservationTTL)
-		Consistently(func() *resource.Quantity { return new(reservedResources()[corev1.ResourceCPU]) }, 100*time.Millisecond).
-			Should(BeComparableTo(new(resource.MustParse("8"))))
+		Expect(new(reservedResources()[corev1.ResourceCPU])).To(BeComparableTo(new(resource.MustParse("8"))))
 		_, expired := FindMetricWithLabelValues("karpenter_cluster_state_claims_expired_total", map[string]string{metrics.ClaimStoreLabel: metrics.NodePoolClaimStore.Name})
 		Expect(expired).To(BeFalse(), "counted an expiry")
 
@@ -82,7 +79,7 @@ var _ = Describe("Claim expiry", func() {
 		Expect(reservation).ToNot(BeNil())
 		reservation.Bind("never-seen")
 		env.Clock.Step(karpentercluster.ReservationTTL)
-		Eventually(reservedResources).Should(BeEmpty())
+		Expect(reservedResources()).To(BeEmpty())
 		ExpectMetricCounterValue(karpentercluster.ClaimsExpiredTotal, 1, map[string]string{metrics.ClaimStoreLabel: metrics.NodePoolClaimStore.Name})
 	})
 })

@@ -62,7 +62,7 @@ type Nodes struct {
 
 // newNodes returns the Node store. A Node is cluster-scoped, so its name is its key.
 func newNodes(from state.Newest) *Nodes {
-	store := state.NewObjectStore[string, *corev1.Node, NodeDerived, struct{}](from, state.WithKey(state.ByName))
+	store := state.NewObjectStore[string, *corev1.Node, NodeDerived, struct{}](from)
 	return &Nodes{
 		Reader: store.Reader,
 		store:  store,
@@ -134,14 +134,14 @@ func (m repairMatches) Equal(o repairMatches) bool {
 // deriveRepairMatches matches each tracked Node against the repair policies as it changes. Matching only runs for a
 // Node with a condition a policy covers.
 func (n *Nodes) deriveRepairMatches(matcher *repair.PolicyMatcher) {
-	state.DeriveObject(n.Reader, n.store,
-		func(name string, node *corev1.Node) string {
-			if !Tracked(node) || !matcher.MatchesAny(node) {
+	state.Derive(n.Reader, n.store,
+		func(name string, e NodeEntry) string {
+			if !Tracked(e.Object) || !matcher.MatchesAny(e.Object) {
 				return ""
 			}
 			return name
 		},
-		func(_ string, node *corev1.Node) repairMatches { return matcher.Match(node) })
+		func(_ string, e NodeEntry) repairMatches { return matcher.Match(e.Object) }, state.FromObject())
 }
 
 // csiDrivers are a CSINode's contribution to its Node's entry: its drivers.
@@ -165,15 +165,18 @@ type CSINodes struct {
 }
 
 func newCSINodes(from state.Newest) *CSINodes {
-	store := state.NewObjectStore[string, *storagev1.CSINode, struct{}, struct{}](from, state.WithKey(state.ByName))
+	store := state.NewObjectStore[string, *storagev1.CSINode, struct{}, struct{}](from)
 	return &CSINodes{Reader: store.Reader, store: store}
 }
 
 // deriveDrivers carries each CSINode's drivers to its Node's entry.
 func (c *CSINodes) deriveDrivers(nodes *Nodes) {
-	state.DeriveObject(c.Reader, nodes.store,
-		func(name string, _ *storagev1.CSINode) string { return name },
-		func(_ string, csiNode *storagev1.CSINode) csiDrivers { return csiDrivers(csiNode.Spec.Drivers) })
+	state.Derive(c.Reader, nodes.store,
+		func(name string, _ state.Entry[*storagev1.CSINode, struct{}, struct{}]) string { return name },
+		func(_ string, e state.Entry[*storagev1.CSINode, struct{}, struct{}]) csiDrivers {
+			return csiDrivers(e.Object.Spec.Drivers)
+		},
+		state.FromObject())
 }
 
 // ForPodsWithAntiAffinity calls fn with each pod with required anti-affinity terms bound to a tracked Node, and the

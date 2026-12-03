@@ -194,8 +194,8 @@ var _ = Describe("Counter", func() {
 		DeferCleanup(queue.ShutDown)
 		started, stop := context.WithCancel(ctx)
 		DeferCleanup(stop)
-		Expect(nodePools.Source().WaitForSync(started)).To(Succeed())
-		Expect(nodePools.Source().Start(started, queue)).To(Succeed())
+		Expect(nodePools.Source(nil).WaitForSync(started)).To(Succeed())
+		Expect(nodePools.Source(nil).Start(started, queue)).To(Succeed())
 		// Start enqueues each NodePool cluster state holds.
 		Expect(queue.Len()).To(Equal(1))
 		req, _ := queue.Get()

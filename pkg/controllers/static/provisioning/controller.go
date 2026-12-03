@@ -147,7 +147,7 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	// counts narrows the NodePool fields to the ones this controller decides on, so it reconciles a NodePool that may be
 	// short of its replicas, or have room under its node limit again, and not one whose usage, capacity or health changed.
-	c.counts = c.nodePools.SourceOn(nodeCountsOf)
+	c.counts = c.nodePools.Source(nodeCountsOf)
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		// Reconcile on NodePool Create and Update (when replicas or the node limit change, or when NodePool status moves

@@ -819,7 +819,8 @@ var _ = Describe("Static Provisioning Wakes", func() {
 
 		// They expire at their TTL with nothing reading them, which changes the counts that wake the controller.
 		env.Clock.Step(karpentercluster.ReservationTTL)
-		Eventually(func() int { _, _, reserved := cs.NodePoolState.GetNodeCount(nodePool.Name); return reserved }).Should(BeZero())
+		_, _, reserved := cs.NodePoolState.GetNodeCount(nodePool.Name)
+		Expect(reserved).To(BeZero())
 		Expect(drain(queue)).To(Equal([]string{nodePool.Name}))
 		ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
 		nodeClaims := &v1.NodeClaimList{}

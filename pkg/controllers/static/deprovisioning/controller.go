@@ -141,7 +141,7 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	// active narrows the NodePool fields to the count this controller decides on, so it reconciles a NodePool that may
 	// be over its replicas, and not one whose deleting NodeClaims, reservations, usage or health changed.
-	c.active = c.nodePools.SourceOn(activeNodeClaims)
+	c.active = c.nodePools.Source(activeNodeClaims)
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		// Reconcile on NodePool Create and Update (when replicas change)

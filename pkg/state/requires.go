@@ -19,7 +19,6 @@ package state
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -35,40 +34,17 @@ type Synced interface {
 // controller that reads stores without watching them declares it in Register, with WatchesRawSource(Requires(...)), so
 // that it never acts on a store that is still filling. The wait counts against the controller's CacheSyncTimeout.
 func Requires(stores ...Synced) source.SyncingSource {
-	return requires{stores: stores, poll: 10 * time.Millisecond}
+	return requires{stores: stores}
 }
 
 type requires struct {
 	stores []Synced
-	poll   time.Duration
 }
 
 func (r requires) Start(context.Context, workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
 	return nil
 }
 
-func (r requires) WaitForSync(ctx context.Context) error {
-	ticker := time.NewTicker(r.poll)
-	defer ticker.Stop()
-	for {
-		if r.synced() {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("waiting for stores to sync, %w", ctx.Err())
-		case <-ticker.C:
-		}
-	}
-}
-
-func (r requires) synced() bool {
-	for _, s := range r.stores {
-		if !s.Synced() {
-			return false
-		}
-	}
-	return true
-}
+func (r requires) WaitForSync(ctx context.Context) error { return waitForSync(ctx, r.stores...) }
 
 func (r requires) String() string { return fmt.Sprintf("requires %d stores", len(r.stores)) }

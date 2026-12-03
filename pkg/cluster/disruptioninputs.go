@@ -27,7 +27,7 @@ import (
 // NodeClaim it holds, then each one whose inputs change. A managed node's Node and the pods bound to it are on its
 // NodeClaim's entry, so the one store covers them.
 func (n *NodeClaims) DisruptionSource() source.SyncingSource {
-	return n.SourceOn(disruptionInputsOf)
+	return n.Source(disruptionInputsOf)
 }
 
 // disruptionInputs are what disruption decides on about each NodeClaim's entry: whether it's a node yet and linked to
