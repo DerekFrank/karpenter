@@ -277,7 +277,8 @@ func (c *Controller) observe(change state.Change[types.NamespacedName, *corev1.P
 		return
 	}
 	p := e.Object
-	schedulableTime := change.New.Intent.Scheduling.Value.SchedulableAt
+	scheduling, _ := change.New.Intent.Scheduling.At(time.Now())
+	schedulableTime := scheduling.SchedulableAt
 	if p.Starting && observeStarted(pod, schedulableTime) {
 		p.Starting = false
 	}
@@ -336,7 +337,7 @@ func (c *Controller) collectPod(emit metrics.Emit, now time.Time, key types.Name
 	emit.Gauge(PodState, 1, c.podLabelValues(values, pod)...)
 
 	cond, scheduled := condition(pod, corev1.PodScheduled)
-	sched := e.Intent.Scheduling.Value
+	sched, _ := e.Intent.Scheduling.At(now)
 	if sched.DecidedAt.IsZero() && !scheduled && pod.Spec.NodeName == "" && !podutils.IsTerminal(pod) && !sched.AckedAt.IsZero() {
 		emit.Gauge(PodSchedulingUndecidedTimeSeconds, now.Sub(sched.AckedAt).Seconds(), pod.Name, pod.Namespace)
 	}
