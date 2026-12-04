@@ -26,20 +26,19 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -73,6 +72,16 @@ type Controller struct {
 	// health counts the Nodes, and those a replace policy matches, per NodePool and across the cluster. Register
 	// derives it.
 	health *karpentercluster.NodeHealth
+	// conditions is the Node store as a source narrowed to the policy conditions of each managed Node, built in
+	// Register.
+	conditions source.SyncingSource
+}
+
+// policyCondition is what of a managed Node's condition of a policy's type wakes the controller.
+type policyCondition struct {
+	Type               corev1.NodeConditionType
+	Status             corev1.ConditionStatus
+	LastTransitionTime metav1.Time
 }
 
 // replacePolicy is a ReplaceNode RepairPolicy. The legacy controller can only replace nodes, so it ignores policies with
@@ -132,36 +141,21 @@ func (c *Controller) Name() string {
 
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	c.deriveHealth()
+	// conditions narrows each Node's entry to the status and transition time of its conditions of the policies' types
+	// while it's managed, so a Node becoming managed, or one of those conditions transitioning, wakes the controller,
+	// and a heartbeat doesn't.
+	c.conditions = c.nodes.Source(func(_ string, e karpentercluster.NodeEntry) any {
+		if !nodeutils.IsManaged(e.Object, c.cloudProvider) {
+			return nil
+		}
+		return lo.Map(c.policies, func(p replacePolicy, _ int) policyCondition {
+			cond := nodeutils.GetCondition(e.Object, p.ConditionType)
+			return policyCondition{Type: p.ConditionType, Status: cond.Status, LastTransitionTime: cond.LastTransitionTime}
+		})
+	})
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		For(&corev1.Node{}, builder.WithPredicates(nodeutils.IsManagedPredicateFuncs(c.cloudProvider), predicate.Funcs{
-			UpdateFunc: func(e event.UpdateEvent) bool {
-				oldNode := e.ObjectOld.(*corev1.Node)
-				newNode := e.ObjectNew.(*corev1.Node)
-				// The Create event is filtered by IsManaged when the NodeClass label is synced onto the Node after kubelet
-				// registration, so reconcile when the Node first becomes managed.
-				if !nodeutils.IsManaged(oldNode, c.cloudProvider) {
-					return true
-				}
-				if len(oldNode.Status.Conditions) != len(newNode.Status.Conditions) {
-					return true
-				}
-
-				for _, oldCond := range oldNode.Status.Conditions {
-					newCond := nodeutils.GetCondition(newNode, oldCond.Type)
-					// Return true if any of these conditions are met:
-					// 1. Condition type no longer exists in new node
-					// 2. Transition time has changed
-					// 3. Status has changed
-					if newCond.Type == "" ||
-						oldCond.LastTransitionTime != newCond.LastTransitionTime ||
-						oldCond.Status != newCond.Status {
-						return true
-					}
-				}
-				return false
-			},
-		})).
+		WatchesRawSource(c.conditions).
 		WithOptions(controller.Options{
 			RateLimiter:             reasonable.RateLimiter(),
 			MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000),
@@ -169,15 +163,15 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 		// The node counts that guard repair are only whole once cluster state has synced.
 		WatchesRawSource(karpenterstate.Requires(c.nodes, c.nodeClaims)).
 		// A change of the counts that guard repair reconciles the unhealthy Nodes they may have held back.
-		WatchesRawSource(c.health.Source()).
+		WatchesRawSource(c.health.Source(func(node *corev1.Node) bool { return nodeutils.IsManaged(node, c.cloudProvider) })).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
 }
 
 func (c *Controller) Reconcile(ctx context.Context, node *corev1.Node) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
 
-	// Only this cloud provider's Nodes are repaired. The health counts' source enqueues unhealthy Nodes of every
-	// provider, and another provider's Node can carry a providerID that a managed NodeClaim also has.
+	// Only this cloud provider's Nodes are repaired: another provider's Node can carry a providerID that a managed
+	// NodeClaim also has. The sources enqueue only managed Nodes, but a Node can stop being managed before it's read.
 	if !nodeutils.IsManaged(node, c.cloudProvider) {
 		return reconcile.Result{}, nil
 	}

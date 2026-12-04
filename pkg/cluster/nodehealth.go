@@ -121,10 +121,16 @@ func (n *Nodes) DeriveNodeHealth(unhealthy func(*corev1.Node) bool) *NodeHealth 
 // change: the Nodes a threshold over the counts may hold back from repair, or release. It reads them from the index of
 // unhealthy Nodes under the key whose counts changed, so a change reads no other Node. Reader.Source and state.Wake
 // can't express it: a Source enqueues the keys of the store that changed, and the counts are keyed by NodePool, not
-// by the Nodes it enqueues, while Wake enqueues one empty request.
-func (h *NodeHealth) Source() source.SyncingSource { return nodeHealthSource{h} }
+// by the Nodes it enqueues, while Wake enqueues one empty request. It enqueues only the Nodes enqueue accepts, such as
+// a cloud provider's own, while the counts stay over every Node; a nil enqueue accepts every Node.
+func (h *NodeHealth) Source(enqueue func(*corev1.Node) bool) source.SyncingSource {
+	return nodeHealthSource{h: h, enqueue: enqueue}
+}
 
-type nodeHealthSource struct{ h *NodeHealth }
+type nodeHealthSource struct {
+	h       *NodeHealth
+	enqueue func(*corev1.Node) bool
+}
 
 func (src nodeHealthSource) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
 	h := src.h
@@ -132,7 +138,10 @@ func (src nodeHealthSource) Start(ctx context.Context, queue workqueue.TypedRate
 		if c.Existed == c.Exists && c.Old.Derived == c.New.Derived {
 			return
 		}
-		for name := range h.unhealthyNodes.List(c.Key, client.UnsafeDisableDeepCopy) {
+		for name, e := range h.unhealthyNodes.List(c.Key, client.UnsafeDisableDeepCopy) {
+			if src.enqueue != nil && !src.enqueue(e.Object) {
+				continue
+			}
 			queue.Add(reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 		}
 	}))

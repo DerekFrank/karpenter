@@ -51,6 +51,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
+	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	. "sigs.k8s.io/karpenter/pkg/utils/testing"
 )
 
@@ -1167,5 +1168,17 @@ var _ = Describe("Termination Wakes", func() {
 		ExpectQuiet(wakes)
 		ExpectDeleted(ctx, env.Client, pod)
 		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node for a pod leaving it")
+	})
+	It("should wake for a deleting Node whose Ready status changes", func() {
+		ExpectDeletionTimestampSet(ctx, env.Client, node)
+		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node once it's deleting")
+
+		stored := ExpectExists(ctx, env.Client, node)
+		ready := nodeutils.GetCondition(stored, corev1.NodeReady).Status
+		next := lo.Ternary(ready == corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionTrue)
+		stored.Status.Conditions = lo.Reject(stored.Status.Conditions, func(c corev1.NodeCondition, _ int) bool { return c.Type == corev1.NodeReady })
+		stored.Status.Conditions = append(stored.Status.Conditions, corev1.NodeCondition{Type: corev1.NodeReady, Status: next})
+		ExpectApplied(ctx, env.Client, stored)
+		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node for its Ready status changing")
 	})
 })

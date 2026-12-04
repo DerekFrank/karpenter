@@ -23,13 +23,11 @@ import (
 
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
+	"k8s.io/apimachinery/pkg/api/resource"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -52,20 +50,37 @@ type Controller struct {
 	provisioner   *provisioning.Provisioner
 	nodeClaims    *karpentercluster.NodeClaims
 	nodePools     *karpentercluster.NodePoolState
-	// counts wakes the controller on each NodePool's nodeCounts, built in Register.
+	// counts wakes the controller on each static NodePool's nodeCounts, built in Register.
 	counts source.SyncingSource
 }
 
-// nodeCounts are the counts that decide how many NodeClaims a static NodePool is short of: its active and deleting
-// NodeClaims, both of which count against its node limit, and the nodes reserved for NodeClaims being created. They
-// come from NodePoolState, which counts a NodeClaim until it's gone.
+// nodeCounts are what decide how many NodeClaims a static NodePool is short of: its active and deleting NodeClaims,
+// both of which count against its node limit, the nodes reserved for NodeClaims being created, its replicas, its node
+// limit, and whether it's Ready. The counts come from NodePoolState, which counts a NodeClaim until it's gone.
 type nodeCounts struct {
 	NodeClaims karpentercluster.NodeClaimCounts
 	Reserved   int
+	Replicas   int64
+	NodeLimit  *resource.Quantity
+	Ready      bool
 }
 
-func nodeCountsOf(_ string, e karpentercluster.NodePoolEntry) any {
-	return nodeCounts{NodeClaims: e.Derived.NodeClaims, Reserved: e.Derived.Reserved}
+// nodeCountsOf is the nodeCounts of a static NodePool of the cloud provider, and nil for any other.
+func (c *Controller) nodeCountsOf(_ string, e karpentercluster.NodePoolEntry) any {
+	np := e.Object
+	if np == nil || !nodepoolutils.IsManaged(np, c.cloudProvider) || !nodepoolutils.IsStatic(np) {
+		return nil
+	}
+	counts := nodeCounts{NodeClaims: e.Derived.NodeClaims, Reserved: e.Derived.Reserved, Replicas: lo.FromPtr(np.Spec.Replicas)}
+	if limit, ok := np.Spec.Limits[resources.Node]; ok {
+		counts.NodeLimit = &limit
+	}
+	// np.StatusConditions().Root() may mutate the NodePool, which the store shares, so the Ready condition is read
+	// directly.
+	if ready, ok := lo.Find(np.Status.Conditions, func(c status.Condition) bool { return c.Type == status.ConditionReady }); ok {
+		counts.Ready = ready.IsTrue()
+	}
+	return counts
 }
 
 // NewController builds the static provisioning controller on the operator's one Provisioner, whose writes to the
@@ -139,55 +154,15 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	// counts narrows the NodePool fields to the ones this controller decides on, so it reconciles a NodePool that may be
 	// short of its replicas, or have room under its node limit again, and not one whose usage, capacity or health changed.
-	c.counts = c.nodePools.Source(nodeCountsOf)
+	c.counts = c.nodePools.Source(c.nodeCountsOf)
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		// Reconcile on NodePool Create and Update (when replicas or the node limit change, or when NodePool status moves
-		// from NotReady to Ready)
-		For(&v1.NodePool{}, builder.WithPredicates(nodepoolutils.IsManagedPredicateFuncs(c.cloudProvider), nodepoolutils.IsStaticPredicateFuncs(),
-			predicate.Funcs{
-				CreateFunc: func(e event.CreateEvent) bool {
-					return true
-				},
-				UpdateFunc: func(e event.UpdateEvent) bool {
-					oldNP := e.ObjectOld.(*v1.NodePool)
-					newNP := e.ObjectNew.(*v1.NodePool)
-					return HasNodePoolReplicaOrStatusChanged(oldNP, newNP)
-				},
-				DeleteFunc: func(e event.DeleteEvent) bool {
-					return false
-				},
-				GenericFunc: func(e event.GenericEvent) bool {
-					return false
-				},
-			})).
-		// A NodeClaim starting to delete, going away or being created, and a reservation ending, change the counts.
+		// A NodePool appearing, its replicas, node limit or readiness changing, a NodeClaim starting to delete, going away
+		// or being created, and a reservation ending, change its nodeCounts.
 		WatchesRawSource(c.counts).
 		// Cluster state's NodePoolState counts the NodePool's NodeClaims only once it has synced; before, it would count
 		// fewer than exist and provision too many.
 		WatchesRawSource(karpenterstate.Requires(c.nodeClaims, c.nodePools)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 10}).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
-}
-
-func HasNodePoolReplicaOrStatusChanged(oldNP, newNP *v1.NodePool) bool {
-	if lo.FromPtr(oldNP.Spec.Replicas) != lo.FromPtr(newNP.Spec.Replicas) {
-		return true
-	}
-	oldLimit, oldOK := oldNP.Spec.Limits[resources.Node]
-	newLimit, newOK := newNP.Spec.Limits[resources.Node]
-	if oldOK != newOK || oldLimit.Cmp(newLimit) != 0 {
-		return true
-	}
-	// np.StatusConditions.Root() may mutate the np which is unsafe when operating directly against the informer cache
-	isReady := func(np *v1.NodePool) bool {
-		for i := range np.Status.Conditions {
-			if np.Status.Conditions[i].Type != status.ConditionReady {
-				continue
-			}
-			return np.Status.Conditions[i].IsTrue()
-		}
-		return false
-	}
-	return !isReady(oldNP) && isReady(newNP)
 }

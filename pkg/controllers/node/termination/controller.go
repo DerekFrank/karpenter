@@ -36,7 +36,6 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -210,6 +209,12 @@ func (c *Controller) finalize(ctx context.Context, node *corev1.Node) (reconcile
 		return reconcile.Result{}, err
 	}
 	return reconcile.Result{}, nil
+}
+
+// drainingView is what of a deleting managed Node's entry wakes the controller.
+type drainingView struct {
+	Pods  int
+	Ready corev1.ConditionStatus
 }
 
 type terminationFunc func(context.Context, *v1.NodeClaim, *corev1.Node, *time.Time) (reconcile.Result, error)
@@ -446,17 +451,18 @@ func (c *Controller) Name() string {
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	maxConcurrentReconciles := utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), minReconciles, maxReconciles)
 	qps, bucketSize := utilscontroller.GetTypedBucketConfigs(10, minReconciles, maxConcurrentReconciles)
-	// draining narrows each Node's entry to its pod count while it's a deleting managed Node, so a pod binding to or
-	// leaving any other Node, or a pod's status changing, doesn't wake the controller.
+	// draining narrows each Node's entry to its pod count and Ready status while it's a deleting managed Node, so a pod
+	// binding to or leaving any other Node, or a pod's status changing, doesn't wake the controller. A Node starting to
+	// delete or becoming managed wakes it, as does its Ready status changing, which decides whether finalize asks the
+	// cloud provider if the instance is gone.
 	c.draining = c.nodes.Source(func(_ string, e karpentercluster.NodeEntry) any {
 		if e.Object.DeletionTimestamp.IsZero() || !nodeutils.IsManaged(e.Object, c.cloudProvider) {
 			return nil
 		}
-		return e.Derived.Usage.Pods
+		return drainingView{Pods: e.Derived.Usage.Pods, Ready: nodeutils.GetCondition(e.Object, corev1.NodeReady).Status}
 	})
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		For(&corev1.Node{}, builder.WithPredicates(nodeutils.IsManagedPredicateFuncs(c.cloudProvider))).
 		WatchesRawSource(c.draining).
 		// A deleting Node's NodeClaim is found in the NodeClaim store, so it's read only once the store is whole.
 		WatchesRawSource(karpenterstate.Requires(c.nodeClaims)).

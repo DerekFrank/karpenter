@@ -22,16 +22,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awslabs/operatorpkg/object"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/util/workqueue"
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -583,5 +586,54 @@ var _ = Describe("Node Health", func() {
 				metrics.TerminationModeLabel:    metrics.TerminationModeGraceful,
 			})
 		})
+	})
+})
+
+var _ = Describe("LegacyRepair Wakes", func() {
+	var wakes workqueue.TypedRateLimitingInterface[reconcile.Request]
+	BeforeEach(func() {
+		cloudProvider.Reset()
+		cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
+		DeferCleanup(cs.Close)
+		c := legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, env.Clock, recorder)
+		register(c)
+		wakes = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(wakes.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(c.Conditions().Start(started, wakes)).To(Succeed())
+	})
+	AfterEach(func() { ExpectCleanedUp(ctx, env.Client) })
+	drain := func() []string {
+		var names []string
+		for wakes.Len() > 0 {
+			req, _ := wakes.Get()
+			names = append(names, req.Name)
+			wakes.Done(req)
+		}
+		return names
+	}
+	It("should wake for a Node becoming managed and its policy condition transitioning, and not for a heartbeat", func() {
+		_, node := test.NodeClaimAndNode(managedNodeClaim())
+		nodeClassLabel := v1.NodeClassLabelKey(object.GVK(cloudProvider.GetSupportedNodeClasses()[0]).GroupKind())
+		nodeClass := node.Labels[nodeClassLabel]
+		delete(node.Labels, nodeClassLabel)
+		node.Status.Conditions = []corev1.NodeCondition{{Type: "BadNode", Status: corev1.ConditionTrue, LastTransitionTime: metav1.Time{Time: env.Clock.Now()}}}
+		expectApplied(node)
+		// A Node appearing is a change; drain the initial wake before asserting.
+		Eventually(drain).Should(Equal([]string{node.Name}))
+
+		node.Labels[nodeClassLabel] = nodeClass
+		expectApplied(node)
+		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node once it's managed")
+
+		node.Status.Conditions[0].LastHeartbeatTime = metav1.Time{Time: env.Clock.Now().Add(time.Minute)}
+		expectApplied(node)
+		Expect(drain()).To(BeEmpty(), "want nothing for a heartbeat")
+
+		node.Status.Conditions[0].Status = corev1.ConditionFalse
+		node.Status.Conditions[0].LastTransitionTime = metav1.Time{Time: env.Clock.Now().Add(time.Minute)}
+		expectApplied(node)
+		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node for its policy condition transitioning")
 	})
 })

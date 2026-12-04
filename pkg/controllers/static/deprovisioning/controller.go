@@ -31,13 +31,10 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -64,14 +61,24 @@ type Controller struct {
 	podsByNode *karpentercluster.PodIndex[string]
 	clock      clock.Clock
 	recorder   events.Recorder
-	// active wakes the controller on each NodePool's active NodeClaims, built in Register.
+	// active wakes the controller on each static NodePool's activeNodeClaims, built in Register.
 	active source.SyncingSource
 }
 
-// activeNodeClaims is a static NodePool's active NodeClaims, which are what it deprovisions down to its replicas. It
-// comes from NodePoolState, where a NodeClaim stops being active once it's deleting or disrupted.
-func activeNodeClaims(_ string, e karpentercluster.NodePoolEntry) any {
-	return e.Derived.NodeClaims.Active
+// activeNodeClaims are a static NodePool's active NodeClaims, which are what it deprovisions down to, and its replicas.
+// The count comes from NodePoolState, where a NodeClaim stops being active once it's deleting or disrupted.
+type activeNodeClaims struct {
+	Active   int
+	Replicas int64
+}
+
+// activeNodeClaimsOf is the activeNodeClaims of a static NodePool of the cloud provider, and nil for any other.
+func (c *Controller) activeNodeClaimsOf(_ string, e karpentercluster.NodePoolEntry) any {
+	np := e.Object
+	if np == nil || !nodepoolutils.IsManaged(np, c.cloudProvider) || !nodepoolutils.IsStatic(np) {
+		return nil
+	}
+	return activeNodeClaims{Active: e.Derived.NodeClaims.Active, Replicas: lo.FromPtr(np.Spec.Replicas)}
 }
 
 func NewController(kubeClient client.Client, nodePools *karpentercluster.NodePoolState, podsByNode *karpentercluster.PodIndex[string], cloudProvider cloudprovider.CloudProvider, clock clock.Clock, recorder events.Recorder) *Controller {
@@ -141,35 +148,14 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	// active narrows the NodePool fields to the count this controller decides on, so it reconciles a NodePool that may
 	// be over its replicas, and not one whose deleting NodeClaims, reservations, usage or health changed.
-	c.active = c.nodePools.Source(activeNodeClaims)
+	c.active = c.nodePools.Source(c.activeNodeClaimsOf)
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		// Reconcile on NodePool Create and Update (when replicas change)
-		For(&v1.NodePool{}, builder.WithPredicates(nodepoolutils.IsManagedPredicateFuncs(c.cloudProvider), nodepoolutils.IsStaticPredicateFuncs(),
-			predicate.Funcs{
-				CreateFunc: func(e event.CreateEvent) bool {
-					return true
-				},
-				UpdateFunc: func(e event.UpdateEvent) bool {
-					oldNP := e.ObjectOld.(*v1.NodePool)
-					newNP := e.ObjectNew.(*v1.NodePool)
-					return HasNodePoolReplicaCountChanged(oldNP, newNP)
-				},
-				DeleteFunc: func(e event.DeleteEvent) bool {
-					return false
-				},
-				GenericFunc: func(e event.GenericEvent) bool {
-					return false
-				},
-			})).
-		// A NodeClaim being created, or one that stops deleting, can put the NodePool over its replicas.
+		// A NodePool appearing or its replicas changing, a NodeClaim being created, or one that stops deleting, can put
+		// the NodePool over its replicas.
 		WatchesRawSource(c.active).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 10}).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
-}
-
-func HasNodePoolReplicaCountChanged(oldNP, newNP *v1.NodePool) bool {
-	return lo.FromPtr(oldNP.Spec.Replicas) != lo.FromPtr(newNP.Spec.Replicas)
 }
 
 // Returns NodeClaims suitable for deprovisioning, prioritizing:

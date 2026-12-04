@@ -848,20 +848,6 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 				)
 			})
 		})
-		Context("Helper Functions", func() {
-			Describe("hasNodePoolReplicaOrStatusChanged", func() {
-				It("should detect replica changes", func() {
-					old := &v1.NodePool{Spec: v1.NodePoolSpec{Replicas: new(int64(5))}}
-					new := &v1.NodePool{Spec: v1.NodePoolSpec{Replicas: new(int64(10))}}
-					Expect(static.HasNodePoolReplicaCountChanged(old, new)).To(BeTrue())
-				})
-				It("should return false for identical replicas", func() {
-					old := &v1.NodePool{Spec: v1.NodePoolSpec{Replicas: new(int64(5))}}
-					new := old
-					Expect(static.HasNodePoolReplicaCountChanged(old, new)).To(BeFalse())
-				})
-			})
-		})
 	})
 })
 
@@ -922,6 +908,11 @@ var _ = Describe("Static Deprovisioning Wakes", func() {
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its NodeClaim no longer active")
+	})
+	It("should wake for a NodePool whose replicas change", func() {
+		nodePool.Spec.Replicas = new(int64(0))
+		ExpectApplied(ctx, env.Client, nodePool)
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its replicas")
 	})
 	It("should not wake for a NodePool whose deleting NodeClaims or reservations change", func() {
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)

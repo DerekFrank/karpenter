@@ -687,42 +687,6 @@ var _ = Describe("Static Provisioning Controller", func() {
 		})
 
 	})
-	Context("Helper Functions", func() {
-		DescribeTable("should detect replica or status changes",
-			func(oldReplicas, newReplicas *int64, oldReady, newReady bool, expected bool) {
-				old := &v1.NodePool{Spec: v1.NodePoolSpec{Replicas: oldReplicas}}
-				new := &v1.NodePool{Spec: v1.NodePoolSpec{Replicas: newReplicas}}
-
-				if oldReady {
-					old.StatusConditions().SetTrue(v1.ConditionTypeValidationSucceeded)
-					old.StatusConditions().SetTrue(v1.ConditionTypeNodeClassReady)
-				} else {
-					old.StatusConditions().SetFalse(v1.ConditionTypeValidationSucceeded, "reason", "old not ready")
-				}
-
-				if newReady {
-					new.StatusConditions().SetTrue(v1.ConditionTypeValidationSucceeded)
-					new.StatusConditions().SetTrue(v1.ConditionTypeNodeClassReady)
-				} else {
-					new.StatusConditions().SetFalse(v1.ConditionTypeValidationSucceeded, "reason", "new not ready")
-				}
-
-				Expect(static.HasNodePoolReplicaOrStatusChanged(old, new)).To(Equal(expected))
-			},
-			Entry("replica changed", new(int64(5)), new(int64(3)), false, false, true),
-			Entry("replica same, false → true", new(int64(5)), new(int64(5)), false, true, true),
-			Entry("replica same, true → false", new(int64(5)), new(int64(5)), true, false, false),
-			Entry("replica same, both true", new(int64(5)), new(int64(5)), true, true, false),
-			Entry("replica same, both false", new(int64(5)), new(int64(5)), false, false, false),
-		)
-		It("should detect node limit changes", func() {
-			before := test.StaticNodePool()
-			after := before.DeepCopy()
-			after.Spec.Limits = v1.Limits{resources.Node: resource.MustParse("3")}
-			Expect(static.HasNodePoolReplicaOrStatusChanged(before, after)).To(BeTrue())
-			Expect(static.HasNodePoolReplicaOrStatusChanged(after, after.DeepCopy())).To(BeFalse())
-		})
-	})
 })
 
 // register registers c on a manager that never starts, which builds the stores c derives in Register as the operator
@@ -789,6 +753,24 @@ var _ = Describe("Static Provisioning Wakes", func() {
 
 		ExpectDeleted(ctx, env.Client, nodeClaim)
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its NodeClaim going away")
+	})
+	It("should wake for a NodePool whose replicas or node limit change, or that turns Ready", func() {
+		nodePool.Spec.Replicas = new(int64(3))
+		ExpectApplied(ctx, env.Client, nodePool)
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its replicas")
+
+		nodePool.Spec.Limits = v1.Limits{resources.Node: resource.MustParse("3")}
+		ExpectApplied(ctx, env.Client, nodePool)
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its node limit")
+
+		nodePool.StatusConditions().SetFalse(v1.ConditionTypeValidationSucceeded, "reason", "not ready")
+		ExpectApplied(ctx, env.Client, nodePool)
+		Expect(nodePool.StatusConditions().Root().IsTrue()).To(BeFalse())
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool once it's not Ready")
+		nodePool.StatusConditions().SetTrue(v1.ConditionTypeValidationSucceeded)
+		nodePool.StatusConditions().SetTrue(v1.ConditionTypeNodeClassReady)
+		ExpectApplied(ctx, env.Client, nodePool)
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool once it's Ready")
 	})
 	It("should wake for a NodePool whose reservations change", func() {
 		reservations := cs.NodePoolState.ReserveReplicas(nodePool.Name, 1, 10)

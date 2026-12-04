@@ -110,7 +110,7 @@ var _ = Describe("NodeHealth", func() {
 		DeferCleanup(queue.ShutDown)
 		ctx, cancel := context.WithCancel(context.Background())
 		DeferCleanup(cancel)
-		Expect(h.Source().Start(ctx, queue)).To(Succeed())
+		Expect(h.Source(nil).Start(ctx, queue)).To(Succeed())
 		drain := func() []string {
 			var names []string
 			for queue.Len() > 0 {
@@ -136,6 +136,34 @@ var _ = Describe("NodeHealth", func() {
 		apply(updated)
 		Expect(drain()).To(BeEmpty())
 	})
+	It("should enqueue only the Nodes enqueue accepts, and count every Node", func() {
+		s := newSuiteState(testContext())
+		h := s.Nodes.DeriveNodeHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 })
+		foreign := suiteNode("a-1", "a", true)
+		foreign.Labels["foreign"] = "true"
+		apply(foreign, suiteNode("a-2", "a", true), suiteNode("a-3", "a", false))
+		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(queue.ShutDown)
+		ctx, cancel := context.WithCancel(context.Background())
+		DeferCleanup(cancel)
+		Expect(h.Source(func(node *corev1.Node) bool { return node.Labels["foreign"] == "" }).Start(ctx, queue)).To(Succeed())
+
+		// a-3 turning unhealthy changes NodePool a's counts and the cluster's, which count the foreign a-1: the unhealthy
+		// Nodes enqueue accepts are enqueued, and a-1 isn't.
+		apply(suiteNode("a-3", "a", true))
+		Eventually(func() NodeCounts { return h.NodePool("a") }).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 3}))
+		Eventually(h.Cluster).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 3}))
+		var woken []string
+		Eventually(func() []string {
+			for queue.Len() > 0 {
+				req, _ := queue.Get()
+				woken = append(woken, req.Name)
+				queue.Done(req)
+			}
+			return lo.Uniq(woken)
+		}).Should(ConsistOf("a-2", "a-3"))
+		Expect(woken).ToNot(ContainElement("a-1"))
+	})
 	It("should enqueue only the unhealthy Nodes counted where the counts change, without reading the other Nodes", func() {
 		s := newSuiteState(testContext())
 		var mu sync.Mutex
@@ -151,8 +179,8 @@ var _ = Describe("NodeHealth", func() {
 		DeferCleanup(queue.ShutDown)
 		ctx, cancel := context.WithCancel(context.Background())
 		DeferCleanup(cancel)
-		Expect(h.Source().Start(ctx, queue)).To(Succeed())
-		Expect(h.Source().WaitForSync(ctx)).To(Succeed())
+		Expect(h.Source(nil).Start(ctx, queue)).To(Succeed())
+		Expect(h.Source(nil).WaitForSync(ctx)).To(Succeed())
 		mu.Lock()
 		read = nil
 		mu.Unlock()
