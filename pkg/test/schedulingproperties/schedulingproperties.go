@@ -53,16 +53,21 @@ import (
 	fakecr "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpcluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/controllers/nodeclass/instancetypes"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	pkgscheduling "sigs.k8s.io/karpenter/pkg/scheduling"
+	karpstate "sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
+	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -77,7 +82,7 @@ var groups = []string{"a", "b"}
 
 // Config describes the provider under test. CloudProvider, InstanceTypes, and Launch are required.
 type Config struct {
-	// CloudProvider backs the provisioner that schedules each case through Provisioner.Schedule. Its GetInstanceTypes
+	// CloudProvider backs the provisioner that schedules each case through Provisioner.Schedule. Its InstanceTypes
 	// is replaced with the drawn instance types.
 	CloudProvider cloudprovider.CloudProvider
 	// InstanceTypes the generator draws from. Only single-valued instance type and offering requirements are used as
@@ -648,8 +653,17 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 		return c.Get(ctx, key, obj, opts...)
 	}}).Build()
 	cp := drawnInstanceTypes{CloudProvider: cfg.CloudProvider, its: s.its}
-	cluster := state.NewCluster(clock.RealClock{}, kubeClient, cp)
-	prov := provisioning.NewProvisioner(kubeClient, events.NewRecorder(&record.FakeRecorder{}), cp, cluster, clock.RealClock{}, nil, nil, nil)
+	// Cluster state holds no nodes: every pod is pending, read from the pod store.
+	srcs := statetest.NewSources()
+	cs := karpcluster.New(ctx, clock.RealClock{}, nil, cp, karpcluster.WithSources(func(obj client.Object) karpstate.Newest { return srcs.For(obj) }))
+	srcs.Put(lo.Map(s.pods, func(pod *corev1.Pod, _ int) client.Object { return pod.DeepCopy() })...)
+	// The NodePool's NodeClass, whose instance types are the drawn ones, published as the feed publishes them.
+	ref := np.Spec.Template.Spec.NodeClassRef
+	srcs.Put(np.DeepCopy(), &testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
+	if _, err := instancetypes.NewController(cp, cs.NodeClasses, cs.NodePools, cs.InstanceTypePublisher).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}}); err != nil {
+		t.Fatalf("publishing instance types, %v", err)
+	}
+	prov := provisioning.NewProvisioner(kubeClient, events.NewRecorder(&record.FakeRecorder{}), cp, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, clock.RealClock{}, nil, nil, nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 	opts := *options.FromContext(ctx)
 	opts.MinValuesPolicy = s.minValuesPolicy
 	// Scheduling logs bury the failure report.
@@ -660,14 +674,14 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 	return results, prov
 }
 
-// drawnInstanceTypes returns the drawn instance types for every NodePool.
+// drawnInstanceTypes returns the drawn instance types for every NodeClass.
 type drawnInstanceTypes struct {
 	cloudprovider.CloudProvider
 	its []*cloudprovider.InstanceType
 }
 
-func (d drawnInstanceTypes) GetInstanceTypes(context.Context, *v1.NodePool) ([]*cloudprovider.InstanceType, error) {
-	return d.its, nil
+func (d drawnInstanceTypes) InstanceTypes(_ context.Context, nodeClass client.Object) (cloudprovider.InstanceTypeSet, error) {
+	return cloudprovider.InstanceTypeSet{Items: d.its, ObservedGeneration: nodeClass.GetGeneration()}, nil
 }
 
 // placement is a new NodeClaim with the pods placed on it and the nodes its instance type options launch as.

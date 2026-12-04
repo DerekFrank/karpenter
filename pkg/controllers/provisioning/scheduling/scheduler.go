@@ -44,14 +44,14 @@ import (
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	karpopts "sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
-	"sigs.k8s.io/karpenter/pkg/state/prediction"
 
 	"sigs.k8s.io/karpenter/pkg/utils/disruption"
 	"sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -144,9 +144,11 @@ var IsConsolidationSimulation = func(opts *options) {
 func NewScheduler(
 	ctx context.Context,
 	kubeClient client.Client,
-	nodePools []*v1.NodePool,
-	cluster *state.Cluster,
-	stateNodes []*state.StateNode,
+	pools []*v1.NodePool,
+	deletingNodeNames sets.Set[string],
+	nodePools *karpentercluster.NodePools,
+	capacityQuotas *karpentercluster.CapacityQuotas,
+	nodeViews []karpentercluster.NodeView,
 	topology *Topology,
 	instanceTypes map[string][]*cloudprovider.InstanceType,
 	daemonSetPods []*corev1.Pod,
@@ -171,7 +173,7 @@ func NewScheduler(
 	// if any of the nodePools add a taint with a prefer no schedule effect, we add a toleration for the taint
 	// during preference relaxation
 	toleratePreferNoSchedule := false
-	for _, np := range nodePools {
+	for _, np := range pools {
 		for _, taint := range np.Spec.Template.Spec.Taints {
 			if taint.Effect == corev1.TaintEffectPreferNoSchedule {
 				toleratePreferNoSchedule = true
@@ -180,7 +182,7 @@ func NewScheduler(
 	}
 	// Pre-filter instance types eligible for NodePools to reduce work done during scheduling loops for pods
 	// if no templates remain, we still want to build the scheduler so that Karpenter can ack pods which can schedule to existing and in-flight capacity
-	templates := lo.FilterMap(nodePools, func(np *v1.NodePool, _ int) (*NodeClaimTemplate, bool) {
+	templates := lo.FilterMap(pools, func(np *v1.NodePool, _ int) (*NodeClaimTemplate, bool) {
 		var err error
 		nct := NewNodeClaimTemplate(np)
 		nct.InstanceTypeOptions, _, err = filterInstanceTypesByRequirements(instanceTypes[np.Name], nct.Requirements, &corev1.Pod{}, corev1.ResourceList{}, []DaemonOverheadGroup{{InstanceTypes: instanceTypes[np.Name], HostPortUsage: scheduling.NewHostPortUsage()}}, corev1.ResourceList{}, minValuesPolicy == karpopts.MinValuesPolicyBestEffort)
@@ -201,14 +203,17 @@ func NewScheduler(
 		kubeClient:           kubeClient,
 		nodeClaimTemplates:   templates,
 		topology:             topology,
-		cluster:              cluster,
 		daemonOverheadGroups: buildDaemonOverheadGroups(ctx, predictionStore, templates, daemonSetPods),
 		cachedPodData:        map[types.UID]*PodData{}, // cache pod data to avoid having to continually recompute it
 		volumeReqsByPod:      volumeReqsByPod,          // Volume requirements per pod
 		recorder:             recorder,
 		preferences:          &Preferences{ToleratePreferNoSchedule: toleratePreferNoSchedule},
-		remainingResources: lo.SliceToMap(nodePools, func(np *v1.NodePool) (string, corev1.ResourceList) {
-			return np.Name, corev1.ResourceList(np.Spec.Limits)
+		// What's held against a NodePool's limits is for NodeClaims whose launched capacity no node counts yet, so it
+		// starts out spent. The reservation is the admission; planning around it only avoids refusals.
+		remainingResources: lo.SliceToMap(pools, func(np *v1.NodePool) (string, corev1.ResourceList) {
+			e, _ := nodePools.Get(np.Name, client.UnsafeDisableDeepCopy)
+			return np.Name, resources.Subtract(corev1.ResourceList(np.Spec.Limits), e.Derived.ReservedResources)
+
 		}),
 		clock:                     clock,
 		reservationManager:        reservationManager,
@@ -225,23 +230,20 @@ func NewScheduler(
 		predictionStore:           predictionStore,
 	}
 
-	npByName := lo.SliceToMap(nodePools, func(np *v1.NodePool) (string, *v1.NodePool) {
+	npByName := lo.SliceToMap(pools, func(np *v1.NodePool) (string, *v1.NodePool) {
 		return np.Name, np
 	})
 
-	nodeToNodePool := lo.SliceToMap(stateNodes, func(n *state.StateNode) (string, *v1.NodePool) {
-		return n.Name(), npByName[n.Labels()[v1.NodePoolLabelKey]]
+	nodeToNodePool := lo.SliceToMap(nodeViews, func(n karpentercluster.NodeView) (karpentercluster.NodeKey, *v1.NodePool) {
+		return n.Key(), npByName[n.Labels()[v1.NodePoolLabelKey]]
 	})
-	// Build a set of node names that are marked for deletion so we can exempt their pods
-	// from the consolidateAfter destination check
-	deletingNodeNames := sets.New[string]()
-	for n := range cluster.Nodes() {
-		if n.MarkedForDeletion() {
-			deletingNodeNames.Insert(n.Name())
-		}
-	}
+	// The names of the Nodes that are marked for deletion, whose pods are exempt from the consolidateAfter destination
+	// check.
 	s.deletingNodeNames = deletingNodeNames
-	s.calculateExistingNodeClaims(ctx, stateNodes, daemonSetPods, nodeToNodePool, resolved.enforceConsolidateAfter)
+	if karpopts.FromContext(ctx).FeatureGates.CapacityQuota {
+		s.quotaLimits, s.quotaMatches = newQuotaLimits(capacityQuotas, s.nodeClaimTemplates)
+	}
+	s.calculateExistingNodeClaims(ctx, nodeViews, daemonSetPods, nodeToNodePool, resolved.enforceConsolidateAfter)
 	return s
 }
 
@@ -260,17 +262,20 @@ type PodData struct {
 }
 
 type Scheduler struct {
-	uuid                 types.UID // Unique UUID attached to this scheduling loop
-	newNodeClaims        []*NodeClaim
-	existingNodes        []*ExistingNode
-	nodeClaimTemplates   []*NodeClaimTemplate
-	remainingResources   map[string]corev1.ResourceList // (NodePool name) -> remaining resources for that NodePool
+	uuid               types.UID // Unique UUID attached to this scheduling loop
+	newNodeClaims      []*NodeClaim
+	existingNodes      []*ExistingNode
+	nodeClaimTemplates []*NodeClaimTemplate
+	remainingResources map[string]corev1.ResourceList // (NodePool name) -> remaining resources for that NodePool
+	// quotaLimits are what each CapacityQuota has left, and quotaMatches, for each NodeClaim template, the quotas each
+	// of its instance types may match.
+	quotaLimits          []*quotaLimit
+	quotaMatches         []map[string][]int
 	daemonOverheadGroups map[*NodeClaimTemplate][]DaemonOverheadGroup
 	cachedPodData        map[types.UID]*PodData                  // (Pod Namespace/Name) -> pre-computed data for pods to avoid re-computation and memory usage
 	volumeReqsByPod      map[types.UID][]scheduling.Requirements // Volume topology requirement alternatives per pod
 	preferences          *Preferences
 	topology             *Topology
-	cluster              *state.Cluster
 	recorder             events.Recorder
 	kubeClient           client.Client
 	clock                clock.Clock
@@ -327,7 +332,17 @@ type Results struct {
 // Record sends eventing and log messages back for the results that were produced from a scheduling run
 // It also nominates nodes in the cluster state based on the scheduling run to signal to other components
 // leveraging the cluster state that a previous scheduling run that was recorded is relying on these nodes
-func (r Results) Record(ctx context.Context, recorder events.Recorder, cluster *state.Cluster) {
+// nominate nominates the existing node for a pending pod. Nomination is intent kept with the NodeClaim, so an unmanaged
+// node has none to nominate.
+func nominate(ctx context.Context, nomination *karpentercluster.Nomination, existing *ExistingNode) {
+	if existing.Managed() {
+		if err := nomination.Nominate(ctx, existing.Key().NodeClaim); err != nil {
+			log.FromContext(ctx).Error(err, "failed nominating node", "NodeClaim", klog.KRef("", existing.Key().NodeClaim))
+		}
+	}
+}
+
+func (r Results) Record(ctx context.Context, recorder events.Recorder, nomination *karpentercluster.Nomination) {
 	// Report failures and nominations
 	for p, err := range r.PodErrors {
 		if IsReservedOfferingError(err) {
@@ -352,10 +367,10 @@ func (r Results) Record(ctx context.Context, recorder events.Recorder, cluster *
 			return !isVirtualBufferPod(p)
 		})
 		if len(realPods) > 0 {
-			cluster.NominateNodeForPod(ctx, existing.ProviderID())
+			nominate(ctx, nomination, existing)
 		}
 		for _, p := range realPods {
-			recorder.Publish(NominatePodEvent(p, existing.Node, existing.NodeClaim))
+			recorder.Publish(NominatePodEvent(p, existing.Node(), existing.NodeClaim()))
 		}
 	}
 	// Report new nodes, or exit to avoid log spam
@@ -417,7 +432,7 @@ func (r Results) ExistingNodeToPodMapping() map[string][]*corev1.Pod {
 		// Filter out nodes that are not managed
 		return n.Managed()
 	}), func(n *ExistingNode) (string, []*corev1.Pod) {
-		return n.NodeClaim.Name, n.Pods
+		return n.Key().NodeClaim, n.Pods
 	})
 }
 
@@ -768,6 +783,11 @@ func (s *Scheduler) addToNewNodeClaim(ctx context.Context, pod *corev1.Pod, volu
 					"total", len(s.nodeClaimTemplates[i].InstanceTypeOptions))
 			}
 		}
+		its, err := s.filterByQuotas(i, its, s.cachedPodData[pod.UID].Requirements)
+		if err != nil {
+			errs[i] = err
+			return true
+		}
 		nodeClaim := NewNodeClaim(s.nodeClaimTemplates[i], s.topology, s.daemonOverheadGroups[s.nodeClaimTemplates[i]], its, s.reservationManager, s.reservedOfferingMode, s.creditReservationCapacity)
 		r, its, ofs, result, err := nodeClaim.CanAdd(ctx, pod, s.cachedPodData[pod.UID], volumes, s.minValuesPolicy == karpopts.MinValuesPolicyBestEffort, s.allocator)
 		if err != nil {
@@ -827,25 +847,27 @@ func (s *Scheduler) addToNewNodeClaim(ctx context.Context, pod *corev1.Pod, volu
 		newNodeClaim.Add(ctx, pod, s.cachedPodData[pod.UID], updatedRequirements, updatedInstanceTypes, volumes, offeringsToReserve, allocationResult, s.allocator)
 		s.newNodeClaims = append(s.newNodeClaims, newNodeClaim)
 		s.remainingResources[newNodeClaim.NodePoolName] = subtractMax(s.remainingResources[newNodeClaim.NodePoolName], newNodeClaim.InstanceTypeOptions)
+		s.spendQuotas(newNodeClaim)
 		return nil
 	}
 	return multierr.Combine(errs...)
 }
 
-func (s *Scheduler) calculateExistingNodeClaims(ctx context.Context, stateNodes []*state.StateNode, daemonSetPods []*corev1.Pod, nodePoolMap map[string]*v1.NodePool, enforceConsolidateAfter bool) {
+func (s *Scheduler) calculateExistingNodeClaims(ctx context.Context, nodeViews []karpentercluster.NodeView, daemonSetPods []*corev1.Pod, nodePoolMap map[karpentercluster.NodeKey]*v1.NodePool, enforceConsolidateAfter bool) {
 	// create our existing nodes
-	for _, node := range stateNodes {
+	for _, node := range nodeViews {
 		taints := node.Taints()
 		daemons := s.getCompatibleDaemonPods(ctx, node, taints, daemonSetPods)
-		isUnderConsolidateAfter := enforceConsolidateAfter && disruption.IsUnderConsolidateAfter(nodePoolMap[node.Name()], node.NodeClaim, s.clock)
+		isUnderConsolidateAfter := enforceConsolidateAfter && disruption.IsUnderConsolidateAfter(nodePoolMap[node.Key()], node.NodeClaim(), s.clock)
 		s.existingNodes = append(s.existingNodes, NewExistingNode(node, s.topology, taints, resources.RequestsForPods(daemons...), s.instanceTypeForNode(node), isUnderConsolidateAfter))
 		s.updateRemainingResources(node)
+		s.spendQuotasForNode(node)
 	}
 	s.sortExistingNodes()
 }
 
 // getCompatibleDaemonPods filters daemon pods that can schedule to the given node
-func (s *Scheduler) getCompatibleDaemonPods(ctx context.Context, node *state.StateNode, taints []corev1.Taint, daemonSetPods []*corev1.Pod) []*corev1.Pod {
+func (s *Scheduler) getCompatibleDaemonPods(ctx context.Context, node karpentercluster.NodeView, taints []corev1.Taint, daemonSetPods []*corev1.Pod) []*corev1.Pod {
 	var daemons []*corev1.Pod
 	for _, p := range daemonSetPods {
 		if s.shouldSkipDaemonPod(ctx, p) {
@@ -875,7 +897,7 @@ func (s *Scheduler) isDaemonPodCompatibleWithNode(p *corev1.Pod, taints []corev1
 }
 
 // updateRemainingResources updates the remaining resources for the node's nodepool
-func (s *Scheduler) updateRemainingResources(node *state.StateNode) {
+func (s *Scheduler) updateRemainingResources(node karpentercluster.NodeView) {
 	// We don't use the status field and instead recompute the remaining resources to ensure we have a consistent view
 	// of the cluster during scheduling.  Depending on how node creation falls out, this will also work for cases where
 	// we don't create NodeClaim resources.

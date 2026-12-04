@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/awslabs/operatorpkg/option"
@@ -30,12 +31,13 @@ import (
 	"github.com/awslabs/operatorpkg/singleton"
 	"github.com/awslabs/operatorpkg/status"
 
-	"sigs.k8s.io/karpenter/pkg/state/virtualpods"
+	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
 
 	"github.com/samber/lo"
 	"go.uber.org/multierr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/util/workqueue"
@@ -45,23 +47,28 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/state/prediction"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
 	scheduler "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
+	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/utils/daemonset"
-	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
+	"sigs.k8s.io/karpenter/pkg/utils/pdb"
+	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 )
 
@@ -83,36 +90,76 @@ func WithReason(reason string) func(*LaunchOptions) {
 
 // Provisioner waits for enqueued pods, batches them, creates capacity and binds the pods to the capacity.
 type Provisioner struct {
-	cloudProvider              cloudprovider.CloudProvider
-	kubeClient                 client.Client
-	batcher                    *Batcher[types.UID]
-	volumeTopology             *scheduler.VolumeTopology
-	cluster                    *state.Cluster
+	cloudProvider  cloudprovider.CloudProvider
+	kubeClient     client.Client
+	batcher        *Batcher[types.UID]
+	volumeTopology *scheduler.VolumeTopology
+	// nodeClaims are the managed nodes, nodes the Nodes, of which the unmanaged ones are capacity too, pods the pods,
+	// clusters the cluster-wide counts, and podsByNode and podsByDaemonSet the pods by Node and by DaemonSet.
+	nodeClaims      *karpentercluster.NodeClaims
+	nodes           *node.Store
+	pods            *clusterpod.Store
+	clusters        *karpentercluster.Clusters
+	podsByNode      *clusterpod.Index[string]
+	podsByDaemonSet *clusterpod.Index[types.NamespacedName]
+	// instanceTypes are read for each NodePool's instance types, with its NodeOverlays applied, and nodeClasses wake a
+	// pass that waits for a NodePool's pending instance types.
+	instanceTypes              *karpentercluster.InstanceTypes
+	nodeClasses                *karpentercluster.NodeClasses
+	nodePools                  *karpentercluster.NodePools
+	capacityQuotas             *karpentercluster.CapacityQuotas
 	recorder                   events.Recorder
 	cm                         *pretty.ChangeMonitor
 	clock                      clock.Clock
 	deviceAllocationController *deviceallocation.Controller
 	virtualPodCache            *virtualpods.Cache
 	predictionStore            *prediction.Store
+	// nomination and bufferPods are the handles of the intents the provisioner writes on NodeClaims, and
+	// podScheduling the handle of what it decides about each pod.
+	nomination    *karpentercluster.Nomination
+	bufferPods    *karpentercluster.BufferPods
+	podScheduling *clusterpod.Scheduling
+	// awaiting is whether the last pass consumed a batch, then waited for the NodeClaims launching to launch, or for a
+	// NodePool's pending instance types: the pass the wait's end wakes schedules that batch without waiting on the
+	// batcher for a trigger it already consumed.
+	awaiting atomic.Bool
+	// capacityChanged is whether an offering's terms or an instance type's shape changed since a pass last read it.
+	capacityChanged atomic.Bool
 }
 
-func NewProvisioner(kubeClient client.Client, recorder events.Recorder,
-	cloudProvider cloudprovider.CloudProvider, cluster *state.Cluster,
-	clock clock.Clock, deviceAllocationController *deviceallocation.Controller, virtualPodCache *virtualpods.Cache,
-	predictionStore *prediction.Store,
+func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
+	nodeClaims *karpentercluster.NodeClaims, nodes *node.Store, pods *clusterpod.Store, clusters *karpentercluster.Clusters,
+	podsByNode *clusterpod.Index[string], podsByDaemonSet *clusterpod.Index[types.NamespacedName],
+	instanceTypes *karpentercluster.InstanceTypes, nodeClasses *karpentercluster.NodeClasses, nodePools *karpentercluster.NodePools,
+	capacityQuotas *karpentercluster.CapacityQuotas, clock clock.Clock, deviceAllocationController *deviceallocation.Controller,
+	virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, nomination *karpentercluster.Nomination,
+	bufferPods *karpentercluster.BufferPods, podScheduling *clusterpod.Scheduling,
 ) *Provisioner {
 	p := &Provisioner{
-		batcher:                    NewBatcher[types.UID](clock),
-		cloudProvider:              cloudProvider,
-		kubeClient:                 kubeClient,
-		volumeTopology:             scheduler.NewVolumeTopology(kubeClient),
-		cluster:                    cluster,
+		batcher:         NewBatcher[types.UID](clock),
+		cloudProvider:   cloudProvider,
+		kubeClient:      kubeClient,
+		volumeTopology:  scheduler.NewVolumeTopology(kubeClient),
+		nodeClaims:      nodeClaims,
+		nodes:           nodes,
+		pods:            pods,
+		clusters:        clusters,
+		podsByNode:      podsByNode,
+		podsByDaemonSet: podsByDaemonSet,
+		instanceTypes:   instanceTypes,
+		nodeClasses:     nodeClasses,
+
+		nodePools:                  nodePools,
+		capacityQuotas:             capacityQuotas,
 		recorder:                   recorder,
 		cm:                         pretty.NewChangeMonitor(),
 		clock:                      clock,
 		deviceAllocationController: deviceAllocationController,
 		virtualPodCache:            virtualPodCache,
 		predictionStore:            predictionStore,
+		nomination:                 nomination,
+		bufferPods:                 bufferPods,
+		podScheduling:              podScheduling,
 	}
 	return p
 }
@@ -131,9 +178,9 @@ func (p *Provisioner) TriggerReconcile() {
 	p.batcher.TriggerNow()
 }
 
-// CloudProvider is the cloud provider the provisioner resolves instance types from.
-func (p *Provisioner) CloudProvider() cloudprovider.CloudProvider {
-	return p.cloudProvider
+// InstanceTypes are what the provisioner reads each NodePool's instance types from.
+func (p *Provisioner) InstanceTypes() *karpentercluster.InstanceTypes {
+	return p.instanceTypes
 }
 
 func (p *Provisioner) Name() string {
@@ -144,24 +191,59 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(p.Name()).
 		WatchesRawSource(singleton.Source()).
+		// A trigger, from a pod or a CapacityBuffer, wakes the provisioner to batch it.
+		WatchesRawSource(p.batcher.Source()).
+		WatchesRawSource(p.wakes()).
+		WatchesRawSource(karpenterstate.Requires(p.nodeClaims, p.nodes, p.pods, p.clusters, p.nodePools)).
 		Complete(singleton.AsReconciler(p))
+}
+
+// wakes are the sources the provisioner wakes on, besides its batcher's Source: the cluster's LaunchedSource, once the
+// counts NodeClaimsLaunched reads hold a change of it, which ends the wait on NodeClaimsLaunched; the NodeClasses'
+// generations and the generations the feed published and attempted, which end the wait on pending instance types; and
+// the offerings' terms and the instance types' shapes, which can make a pending pod schedulable, and which count, so
+// that the pass they wake triggers a batch while a pod is pending. It folds into the singleton's one request.
+func (p *Provisioner) wakes() source.SyncingSource {
+	return karpenterstate.Wake(nil, p.clusters.LaunchedSource(), p.nodeClasses.Source(karpentercluster.FeedInputs),
+		karpenterstate.Wake(func() { p.capacityChanged.Store(true) },
+			p.instanceTypes.Offerings.Source(karpentercluster.TermsOf), p.instanceTypes.Source(karpentercluster.ShapeOf)))
 }
 
 func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, err error) {
 	ctx = injection.WithControllerName(ctx, p.Name())
 
-	// Batch pods
-	if triggered := p.batcher.Wait(ctx); !triggered {
-		return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil
+	// Batch pods, unless the last pass batched them and waited. A pass with no trigger pending, woken by a source with
+	// nothing to batch, returns: the next trigger wakes the provisioner through the batcher's Source. One woken by the
+	// instance types or offerings changing while a pod is pending triggers a batch for it first.
+	if !p.awaiting.Load() {
+		if triggered := p.batcher.Wait(ctx); !triggered {
+			if p.capacityChanged.Swap(false) && p.podsPending() {
+				p.batcher.TriggerNow()
+			}
+			return reconciler.Result{}, nil
+		}
 	}
-	// We need to ensure that our internal cluster state mechanism is synced before we proceed
-	// with making any scheduling decision off of our state nodes. Otherwise, we have the potential to make
-	// a scheduling decision based on a smaller subset of nodes in our cluster state than actually exist.
-	if !p.cluster.Synced(ctx) {
-		return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil
+	// A NodeClaim that's launching isn't a node in cluster state yet, so scheduling now would schedule pods off a smaller
+	// subset of nodes than actually exist, and provision for them again. The cluster's counts wake the provisioner once
+	// they launch, and that pass schedules the batch this one consumed.
+	if !p.clusters.NodeClaimsLaunched() {
+		p.awaiting.Store(true)
+		return reconciler.Result{}, nil
 	}
+	// A NodePool whose NodeClass's instance types are pending would be left out of the pass. The NodeClasses wake the
+	// provisioner once the feed publishes them or fails to, and that pass schedules the batch this one consumed.
+	awaiting, err := p.awaitingInstanceTypes(ctx)
+	if err != nil {
+		return reconciler.Result{}, err
+	}
+	if awaiting {
+		p.awaiting.Store(true)
+		return reconciler.Result{}, nil
+	}
+	p.awaiting.Store(false)
+	// Hydrated waits for the prediction store to hydrate, and returns false only once ctx is done.
 	if options.FromContext(ctx).FeatureGates.PredictionEnabled && !p.predictionStore.Hydrated(ctx) {
-		return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil
+		return reconciler.Result{}, nil
 	}
 
 	// Schedule pods to potential nodes, exit if nothing to do
@@ -179,15 +261,55 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 		if err := p.updateBufferProvisioningStatus(ctx, results); err != nil {
 			log.FromContext(ctx).Error(err, "updating CapacityBuffer provisioning status")
 		}
-		p.cluster.UpdateBufferPodCounts(bufferPodCountsFromResults(results))
+		if err := p.bufferPods.Replace(bufferPodCountsFromResults(results)); err != nil {
+			log.FromContext(ctx).Error(err, "recording CapacityBuffer pod counts")
+		}
 	}
+	// The next trigger wakes the next pass.
 	if len(results.NewNodeClaims) == 0 {
-		return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil
+		return reconciler.Result{}, nil
 	}
 	if _, err = p.CreateNodeClaims(ctx, results.NewNodeClaims, WithReason(metrics.ProvisionedReason), RecordPodNomination); err != nil {
 		return reconciler.Result{}, err
 	}
-	return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil
+	return reconciler.Result{}, nil
+}
+
+// schedulableNodePools returns the NodePools the provisioner schedules to: the managed ones that aren't static, are
+// ready, and aren't being deleted. logNotReady logs each it ignores for not being ready.
+func (p *Provisioner) schedulableNodePools(ctx context.Context, logNotReady bool) ([]*v1.NodePool, error) {
+	nodePools, err := nodepoolutils.ListManaged(ctx, p.kubeClient, p.cloudProvider)
+	if err != nil {
+		return nil, fmt.Errorf("listing nodepools, %w", err)
+	}
+	return lo.Filter(nodePools, func(np *v1.NodePool, _ int) bool {
+		if nodepoolutils.IsStatic(np) {
+			return false
+		}
+		if !np.StatusConditions().IsTrue(status.ConditionReady) {
+			if logNotReady {
+				log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).Error(nil, "ignoring nodepool, not ready")
+			}
+			return false
+		}
+		return np.DeletionTimestamp.IsZero()
+	}), nil
+}
+
+// awaitingInstanceTypes returns whether a NodePool the provisioner schedules to has a NodeClass whose instance types
+// are pending: the feed hasn't asked the provider about its current generation yet. Scheduling now would decide
+// without that NodePool, such as on a lower weight one, so the pass waits, and the NodeClasses' source wakes it once
+// the feed publishes the NodeClass or fails to.
+func (p *Provisioner) awaitingInstanceTypes(ctx context.Context) (bool, error) {
+	nodePools, err := p.schedulableNodePools(ctx, false)
+	if err != nil {
+		return false, err
+	}
+	np, pending := p.instanceTypes.Pending(nodePools)
+	if pending {
+		log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("waiting for the nodepool's instance types")
+	}
+	return pending, nil
 }
 
 // CreateNodeClaims launches nodes passed into the function in parallel. It returns a slice of the successfully created node
@@ -196,36 +318,48 @@ func (p *Provisioner) CreateNodeClaims(ctx context.Context, nodeClaims []*schedu
 	// Create capacity and bind pods
 	errs := make([]error, len(nodeClaims))
 	nodeClaimNames := make([]string, len(nodeClaims))
+	attempted := make([]bool, len(nodeClaims))
 	workqueue.ParallelizeUntil(ctx, len(nodeClaims), len(nodeClaims), func(i int) {
+		attempted[i] = true
 		// create a new context to avoid a data race on the ctx variable
-		if name, err := p.Create(ctx, nodeClaims[i], opts...); err != nil {
+		name, err := p.Create(ctx, nodeClaims[i], opts...)
+		if err != nil {
 			errs[i] = fmt.Errorf("creating node claim, %w", err)
 		} else {
 			nodeClaimNames[i] = name
 		}
-
-		// Regardless of if we successfully created the NodeClaim or not, we should release the reservation. If the NodeClaim
-		// was successfully created, we've updated the active node count in Create already. If we failed, we should release
-		// the reservation and allow the provisioner to create new NodeClaims in a subsequent attempt.
-		// NOTE: Only applies to static NodePools since node limits are not supported for dynamic NodePools
-		if nodeClaims[i].IsStaticNodeClaim {
-			p.cluster.NodePoolState.ReleaseNodeCount(nodeClaims[i].NodePoolName, 1)
+		// A created NodeClaim's reservation is held until the NodeClaim counts against the limit. A create that failed
+		// releases it, unless it may have succeeded anyway, which leaves it to expire.
+		if reservation := nodeClaims[i].Reservation; reservation != nil {
+			switch {
+			case err == nil:
+				reservation.Bind(name)
+			case !ambiguous(err):
+				reservation.Release()
+			}
 		}
 	})
+	// ParallelizeUntil skips the NodeClaims it hadn't started once ctx is done, so they were never created.
+	for i, nodeClaim := range nodeClaims {
+		if attempted[i] {
+			continue
+		}
+		errs[i] = fmt.Errorf("creating node claim, %w", context.Cause(ctx))
+		if nodeClaim.Reservation != nil {
+			nodeClaim.Reservation.Release()
+		}
+	}
 	return nodeClaimNames, multierr.Combine(errs...)
 }
 
-func (p *Provisioner) GetPendingPods(ctx context.Context) ([]*corev1.Pod, error) {
+func (p *Provisioner) GetPendingPods(ctx context.Context) []*corev1.Pod {
 	// filter for provisionable pods first, so we don't check for validity/PVCs on pods we won't provision anyway
 	// (e.g. those owned by daemonsets)
-	pods, err := nodeutils.GetProvisionablePods(ctx, p.kubeClient)
-	if err != nil {
-		return nil, fmt.Errorf("listing pods, %w", err)
-	}
+	pods := p.provisionablePods()
 	rejectedPods, pods := lo.FilterReject(pods, func(po *corev1.Pod, _ int) bool {
 		if err := p.Validate(ctx, po); err != nil {
 			// Mark in memory that this pod is unschedulable
-			p.cluster.MarkPodSchedulingDecisions(ctx, map[*corev1.Pod]error{po: fmt.Errorf("ignoring pod, %w", err)}, nil, nil)
+			p.podScheduling.MarkDecisions(map[*corev1.Pod]error{po: fmt.Errorf("ignoring pod, %w", err)}, nil, nil)
 			log.FromContext(ctx).WithValues("Pod", klog.KObj(po)).V(1).Info("ignoring pod", "error", err)
 			// Don't create pod events for pods that are specifically avoiding scheduling to Karpenter-managed capacity
 			if !errors.Is(err, KarpenterManagedLabelDoesNotExistError) {
@@ -243,7 +377,30 @@ func (p *Provisioner) GetPendingPods(ctx context.Context) ([]*corev1.Pod, error)
 	if options.FromContext(ctx).FeatureGates.CapacityBuffer {
 		pods = append(pods, p.virtualPodCache.GetAll(ctx)...)
 	}
-	return pods, nil
+	return pods
+}
+
+// provisionablePods returns a copy of each provisionable pod the pod store holds, so that every pod the provisioner
+// decides about has an entry to hold the decision. The scheduler relaxes a pod's preferences in place, so it gets a
+// copy, never the store's object.
+// podsPending returns whether a pod waits for the provisioner, as provisionablePods reads them, without copying any.
+func (p *Provisioner) podsPending() bool {
+	for _, e := range p.pods.List(client.UnsafeDisableDeepCopy) {
+		if e.Object.Spec.NodeName == "" && podutils.IsProvisionable(e.Object) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Provisioner) provisionablePods() []*corev1.Pod {
+	var pods []*corev1.Pod
+	for _, e := range p.pods.List(client.UnsafeDisableDeepCopy) {
+		if e.Object.Spec.NodeName == "" && podutils.IsProvisionable(e.Object) {
+			pods = append(pods, e.Object.DeepCopy())
+		}
+	}
+	return pods
 }
 
 // consolidationWarnings potentially writes logs warning about possible unexpected interactions
@@ -285,24 +442,14 @@ var ErrNodePoolsNotFound = errors.New("no nodepools found")
 func (p *Provisioner) NewScheduler(
 	ctx context.Context,
 	pods []*corev1.Pod,
-	stateNodes []*state.StateNode,
+	nodeViews []karpentercluster.NodeView,
 	deletingPodUIDs sets.Set[types.UID],
 	opts ...scheduler.Options,
 ) (*scheduler.Scheduler, error) {
-	nodePools, err := nodepoolutils.ListManaged(ctx, p.kubeClient, p.cloudProvider)
+	nodePools, err := p.schedulableNodePools(ctx, true)
 	if err != nil {
-		return nil, fmt.Errorf("listing nodepools, %w", err)
+		return nil, err
 	}
-	nodePools = lo.Filter(nodePools, func(np *v1.NodePool, _ int) bool {
-		if nodepoolutils.IsStatic(np) {
-			return false
-		}
-		if !np.StatusConditions().IsTrue(status.ConditionReady) {
-			log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).Error(err, "ignoring nodepool, not ready")
-			return false
-		}
-		return np.DeletionTimestamp.IsZero()
-	})
 	if len(nodePools) == 0 {
 		return nil, ErrNodePoolsNotFound
 	}
@@ -314,16 +461,12 @@ func (p *Provisioner) NewScheduler(
 
 	instanceTypes := map[string][]*cloudprovider.InstanceType{}
 	for _, np := range nodePools {
-		its, err := p.cloudProvider.GetInstanceTypes(ctx, np)
-		if err != nil {
-			if cloudprovider.IsUnevaluatedNodePoolError(err) {
-				log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("skipping, awaiting nodeoverlay evaluation")
-				continue
-			}
-			if errors.Is(err, context.DeadlineExceeded) {
-				return nil, fmt.Errorf("getting instance types, %w", err)
-			}
-			log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).Error(err, "skipping, unable to resolve instance types")
+		// A NodePool whose NodeClass's instance types failed to publish, or whose NodeClass doesn't exist, is skipped, so
+		// that one broken NodeClass doesn't block every NodePool. The provisioner's pass waits out a pending one first
+		// (awaitingInstanceTypes); a simulation that runs meanwhile skips it too.
+		its, ok := p.instanceTypes.NodePool(np)
+		if !ok {
+			log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("skipping, awaiting its instance types")
 			continue
 		}
 		if len(its) == 0 {
@@ -351,7 +494,7 @@ func (p *Provisioner) NewScheduler(
 
 	// Calculate cluster topology, if a context error occurs, it is wrapped and returned
 	stopTopologyTimer := metrics.Measure(scheduler.TopologyBuildDurationSeconds, map[string]string{scheduler.ControllerLabel: injection.GetControllerName(ctx)})
-	topology, err := scheduler.NewTopology(ctx, p.kubeClient, p.cluster, stateNodes, nodePools, instanceTypes, pods, opts...)
+	topology, err := scheduler.NewTopology(ctx, p.kubeClient, p.nodes, nodeViews, nodePools, instanceTypes, pods, opts...)
 	stopTopologyTimer()
 	if err != nil {
 		return nil, fmt.Errorf("tracking topology counts, %w", err)
@@ -366,7 +509,7 @@ func (p *Provisioner) NewScheduler(
 	// the allocator is left nil and the scheduler short-circuits DRA pods.
 	var allocator *dynamicresources.Allocator
 	if !options.FromContext(ctx).IgnoreDRARequests {
-		inClusterSlices, err := p.gatherResourceSlices(ctx, stateNodes)
+		inClusterSlices, err := p.gatherResourceSlices(ctx, nodeViews)
 		if err != nil {
 			return nil, fmt.Errorf("gathering resourceslices, %w", err)
 		}
@@ -379,7 +522,58 @@ func (p *Provisioner) NewScheduler(
 
 	predictionStore := lo.Ternary(options.FromContext(ctx).FeatureGates.PredictionEnabled, p.predictionStore, nil)
 	// Pass volumeReqs to scheduler - added to nodeRequirements for NodeClaim zone selection
-	return scheduler.NewScheduler(ctx, p.kubeClient, nodePools, p.cluster, stateNodes, topology, instanceTypes, daemonSetPods, p.recorder, p.clock, volumeReqs, allocator, deletingPodUIDs, predictionStore, opts...), nil
+	_, deleting := p.ExistingNodes()
+	deletingNodeNames := sets.New[string]()
+	for _, n := range deleting {
+		if name := n.NodeName(); name != "" {
+			deletingNodeNames.Insert(name)
+		}
+	}
+	return scheduler.NewScheduler(ctx, p.kubeClient, nodePools, deletingNodeNames, p.nodePools, p.capacityQuotas, nodeViews, topology, instanceTypes, daemonSetPods, p.recorder, p.clock, volumeReqs, allocator, deletingPodUIDs, predictionStore, opts...), nil
+}
+
+// ExistingNodes returns the nodes the scheduler schedules onto, active, and the nodes going away, whose pods
+// reschedule, deleting: each launched NodeClaim's node, and each unmanaged Node, by whether it's deleting. A NodeClaim
+// still launching has no capacity yet, so it's neither: a decision waits for it (NodeClaimsLaunched). A registering
+// Node is represented by its NodeClaim, so it counts once. The views share cluster state's objects and usage; the
+// scheduler copies what it adds simulated pods to.
+func (p *Provisioner) ExistingNodes() (active, deleting []karpentercluster.NodeView) {
+	for _, nc := range p.nodeClaims.List(client.UnsafeDisableDeepCopy) {
+		if !karpentercluster.Launched(nc) {
+			continue
+		}
+		if v := karpentercluster.ViewOfNodeClaim(nc); v.Deleting() {
+			deleting = append(deleting, v)
+		} else {
+			active = append(active, v)
+		}
+	}
+	for _, n := range p.nodes.Unmanaged(client.UnsafeDisableDeepCopy) {
+		if v := karpentercluster.ViewOfNode(n); v.Deleting() {
+			deleting = append(deleting, v)
+		} else {
+			active = append(active, v)
+		}
+	}
+
+	return active, deleting
+}
+
+// CurrentlyReschedulablePods returns copies of the pods bound to the nodes, read from the pod store, that can
+// reschedule now: those the PodDisruptionBudgets let go.
+func (p *Provisioner) CurrentlyReschedulablePods(ctx context.Context, nodes ...karpentercluster.NodeView) ([]*corev1.Pod, error) {
+	var pods []*corev1.Pod
+	for _, n := range nodes {
+		pods = append(pods, clusterpod.BoundTo(p.podsByNode, n.NodeName())...)
+	}
+	if len(pods) == 0 {
+		return nil, nil
+	}
+	pdbs, err := pdb.NewLimits(ctx, p.kubeClient)
+	if err != nil {
+		return nil, fmt.Errorf("tracking PodDisruptionBudgets, %w", err)
+	}
+	return lo.Filter(pods, func(pod *corev1.Pod, _ int) bool { return pdbs.IsCurrentlyReschedulable(pod, p.clock, p.recorder) }), nil
 }
 
 func (p *Provisioner) Schedule(ctx context.Context) (scheduler.Results, error) {
@@ -392,22 +586,19 @@ func (p *Provisioner) Schedule(ctx context.Context) (scheduler.Results, error) {
 	// scheduling loop when we launch a new node.  When this order is reversed, our node capacity may be reduced by pods
 	// that have bound which we then provision new un-needed capacity for.
 	// -------
-	// We don't consider the nodes that are MarkedForDeletion since this capacity shouldn't be considered
+	// We don't consider the nodes that are Deleting since this capacity shouldn't be considered
 	// as persistent capacity for the cluster (since it will soon be removed). Additionally, we are scheduling for
-	// the pods that are on these nodes so the MarkedForDeletion node capacity can't be considered.
-	nodes := p.cluster.DeepCopyNodes()
+	// the pods that are on these nodes so the deleting nodes' capacity can't be considered.
+	active, deleting := p.ExistingNodes()
 
 	// Get pods, exit if nothing to do
-	pendingPods, err := p.GetPendingPods(ctx)
-	if err != nil {
-		return scheduler.Results{}, err
-	}
+	pendingPods := p.GetPendingPods(ctx)
 
 	// Get pods from nodes that are preparing for deletion
 	// We do this after getting the pending pods so that we undershoot if pods are
 	// actively migrating from a node that is being deleted
 	// NOTE: The assumption is that these nodes are cordoned and no additional pods will schedule to them
-	deletingNodePods, err := nodes.Deleting().CurrentlyReschedulablePods(ctx, p.kubeClient, p.clock, p.recorder)
+	deletingNodePods, err := p.CurrentlyReschedulablePods(ctx, deleting...)
 	if err != nil {
 		return scheduler.Results{}, err
 	}
@@ -431,14 +622,14 @@ func (p *Provisioner) Schedule(ctx context.Context) (scheduler.Results, error) {
 	s, err := p.NewScheduler(
 		ctx,
 		pods,
-		nodes.Active(),
+		active,
 		deletingPodUIDs,
 		opts...,
 	)
 	if err != nil {
 		if errors.Is(err, ErrNodePoolsNotFound) {
 			log.FromContext(ctx).Info("no dynamic nodepools found")
-			p.cluster.MarkPodSchedulingDecisions(ctx, lo.SliceToMap(pods, func(p *corev1.Pod) (*corev1.Pod, error) {
+			p.podScheduling.MarkDecisions(lo.SliceToMap(pods, func(p *corev1.Pod) (*corev1.Pod, error) {
 				return p, fmt.Errorf("no dynamic nodepools found")
 			}), nil, nil)
 			return scheduler.Results{}, nil
@@ -482,14 +673,21 @@ func (p *Provisioner) Schedule(ctx context.Context) (scheduler.Results, error) {
 	// Mark in memory when these pods were marked as schedulable or when we made a decision on the pods.
 	// Virtual buffer pods are excluded — they never exist in etcd, so their entries would never be
 	// cleaned up and would leak memory when buffers are deleted or scaled down.
-	p.cluster.MarkPodSchedulingDecisions(ctx,
+	p.podScheduling.MarkDecisions(
 		filterVirtualPodErrors(results.PodErrors),
 		filterVirtualPodMapping(results.NodePoolToPodMapping()),
 		// Only passing existing nodes here and not new nodeClaims because
 		// these nodeClaims don't have a name until they are created
 		filterVirtualPodMapping(results.ExistingNodeToPodMapping()))
-	results.Record(ctx, p.recorder, p.cluster)
+	results.Record(ctx, p.recorder, p.nomination)
 	return results, nil
+}
+
+// RecordResults publishes the results' events and nominates the existing nodes they place pods on, for a caller that
+// schedules with the provisioner, such as the disruption queue for a command's replacements. The provisioner holds the
+// nominations' handle.
+func (p *Provisioner) RecordResults(ctx context.Context, recorder events.Recorder, results scheduler.Results) {
+	results.Record(ctx, recorder, p.nomination)
 }
 
 func (p *Provisioner) Create(ctx context.Context, n *scheduler.NodeClaim, opts ...option.Function[LaunchOptions]) (string, error) {
@@ -497,10 +695,19 @@ func (p *Provisioner) Create(ctx context.Context, n *scheduler.NodeClaim, opts .
 	options := option.Resolve(opts...)
 	latest := &v1.NodePool{}
 	if err := p.kubeClient.Get(ctx, types.NamespacedName{Name: n.NodePoolName}, latest); err != nil {
-		return "", fmt.Errorf("getting current resource usage, %w", err)
+		return "", notCreatedError{fmt.Errorf("getting nodepool, %w", err)}
 	}
-	if err := latest.Spec.Limits.ExceededBy(p.cluster.NodePoolResourcesFor(n.NodePoolName)); err != nil {
-		return "", err
+	// Reserve against the NodePool's limits unless the caller already has, as the disruption queue does before it marks
+	// its candidates. The caller binds or releases the reservation with the NodeClaim's others.
+	if !n.LimitsReserved {
+		reservations, err := p.reserveLimits(ctx, latest, n, nil)
+		if err != nil {
+			return "", notCreatedError{err}
+		}
+		n.LimitsReserved = true
+		for _, r := range reservations {
+			n.AddReservation(r)
+		}
 	}
 	nodeClaim := n.ToNodeClaim()
 
@@ -510,7 +717,7 @@ func (p *Provisioner) Create(ctx context.Context, n *scheduler.NodeClaim, opts .
 
 	// Update pod to nodeClaim mapping for newly created nodeClaims. We do
 	// this here because nodeClaim does not have a name until it is created.
-	p.cluster.UpdatePodToNodeClaimMapping(map[string][]*corev1.Pod{nodeClaim.Name: n.Pods})
+	p.podScheduling.MapToNodeClaims(map[string][]*corev1.Pod{nodeClaim.Name: n.Pods})
 
 	instanceTypeRequirement, _ := lo.Find(nodeClaim.Spec.Requirements, func(req v1.NodeSelectorRequirementWithMinValues) bool {
 		return req.Key == corev1.LabelInstanceTypeStable
@@ -533,12 +740,6 @@ func (p *Provisioner) Create(ctx context.Context, n *scheduler.NodeClaim, opts .
 			metrics.MinValuesRelaxedLabel: "false",
 		})
 	}
-	// Update the nodeclaim manually in state to avoid eventual consistency delay races with our watcher.
-	// This is essential to avoiding races where disruption can create a replacement node, then immediately
-	// requeue. This can race with controller-runtime's internal cache as it watches events on the cluster
-	// to then trigger cluster state updates. Triggering it manually ensures that Karpenter waits for the
-	// internal cache to sync before moving onto another disruption loop.
-	p.cluster.UpdateNodeClaim(nodeClaim)
 	if option.Resolve(opts...).RecordPodNomination {
 		for _, pod := range n.Pods {
 			p.recorder.Publish(scheduler.NominatePodEvent(pod, nil, nodeClaim))
@@ -569,7 +770,7 @@ func (p *Provisioner) getDaemonSetPods(ctx context.Context) ([]*corev1.Pod, erro
 	}
 
 	return lo.Map(daemonSetList.Items, func(d appsv1.DaemonSet, _ int) *corev1.Pod {
-		pod := p.cluster.GetDaemonSetPod(&d)
+		pod := clusterpod.DaemonSetPod(p.podsByDaemonSet, &d)
 		if pod == nil {
 			pod = daemonset.PodForDaemonSet(&d)
 		}
@@ -681,4 +882,18 @@ func validateNodeSelectorTerm(ctx context.Context, term corev1.NodeSelectorTerm)
 		}
 	}
 	return errs
+}
+
+// notCreatedError is an error Create returns before it sends the NodeClaim to the API server, so no NodeClaim exists
+// whatever the error, even a timeout.
+type notCreatedError struct{ error }
+
+func (e notCreatedError) Unwrap() error { return e.error }
+
+// ambiguous returns whether a create that returned err may have succeeded.
+func ambiguous(err error) bool {
+	if errors.As(err, &notCreatedError{}) {
+		return false
+	}
+	return errors.Is(err, context.DeadlineExceeded) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || apierrors.IsUnexpectedServerError(err)
 }

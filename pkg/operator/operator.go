@@ -62,13 +62,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/controllers/nodeoverlay"
+	"sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/operator/logging"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/state/prediction"
+	"sigs.k8s.io/karpenter/pkg/state/overlay"
 	"sigs.k8s.io/karpenter/pkg/utils/env"
 )
 
@@ -141,7 +142,6 @@ type Operator struct {
 	KubernetesInterface kubernetes.Interface
 	EventRecorder       events.Recorder
 	Clock               clock.Clock
-	InstanceTypeStore   *nodeoverlay.InstanceTypeStore
 	PredictionStore     *prediction.Store
 }
 
@@ -274,10 +274,26 @@ func NewOperator(o ...option.Function[Options]) (context.Context, *Operator) {
 			"/debug/pprof/threadcreate": pprof.Handler("threadcreate"),
 		})
 	}
+	// Every kind cluster state follows is overlaid: each of its object stores reads its kind's newest version through
+	// the overlay. cluster.New overlays the cloud provider's kinds of NodeClass once the provider is built.
+	overlaid := cluster.Kinds(ctx)
+	var overlayClient *overlay.Client
+	mgrOpts.NewClient = func(config *rest.Config, opts client.Options) (client.Client, error) {
+		c, err := client.New(config, opts)
+		if err != nil {
+			return nil, err
+		}
+		informers, ok := opts.Cache.Reader.(cache.Informers)
+		if !ok {
+			return nil, fmt.Errorf("overlaying a client whose cache reader has no informers")
+		}
+		overlayClient, err = overlay.New(ctx, c, informers, overlaid...)
+		return overlayClient, err
+	}
 	mgr, err := ctrl.NewManager(config, mgrOpts)
 	mgr = lo.Must(mgr, err, "failed to setup manager")
 
-	setupIndexers(ctx, mgr)
+	setupIndexers(ctx, overlayClient.FieldIndexer(mgr.GetFieldIndexer()))
 
 	lo.Must0(mgr.AddReadyzCheck("manager", func(req *http.Request) error {
 		return lo.Ternary(mgr.GetCache().WaitForCacheSync(req.Context()), nil, fmt.Errorf("failed to sync caches"))
@@ -297,7 +313,6 @@ func NewOperator(o ...option.Function[Options]) (context.Context, *Operator) {
 	}))
 	lo.Must0(mgr.AddHealthzCheck("healthz", healthz.Ping))
 	lo.Must0(mgr.AddReadyzCheck("readyz", healthz.Ping))
-	instanceTypeStore := nodeoverlay.NewInstanceTypeStore()
 	predictionStore := prediction.NewStore(mgr.GetClient())
 
 	return ctx, &Operator{
@@ -305,7 +320,6 @@ func NewOperator(o ...option.Function[Options]) (context.Context, *Operator) {
 		KubernetesInterface: kubernetesInterface,
 		EventRecorder:       events.NewRecorder(mgr.GetEventRecorderFor(AppName)), //nolint:staticcheck // SA1019: will be replaced by mgr.GetEventRecorder once events.Recorder is updated
 		Clock:               clock.RealClock{},
-		InstanceTypeStore:   instanceTypeStore,
 		PredictionStore:     predictionStore,
 	}
 }
@@ -340,14 +354,14 @@ func (o *Operator) Start(ctx context.Context) {
 	wg.Wait()
 }
 
-func setupIndexers(ctx context.Context, mgr manager.Manager) {
-	lo.Must0(mgr.GetFieldIndexer().IndexField(ctx, &corev1.Pod{}, "spec.nodeName", func(o client.Object) []string {
+func setupIndexers(ctx context.Context, fieldIndexer client.FieldIndexer) {
+	lo.Must0(fieldIndexer.IndexField(ctx, &corev1.Pod{}, "spec.nodeName", func(o client.Object) []string {
 		return []string{o.(*corev1.Pod).Spec.NodeName}
 	}), "failed to setup pod indexer")
-	lo.Must0(mgr.GetFieldIndexer().IndexField(ctx, &corev1.Node{}, "spec.providerID", func(o client.Object) []string {
+	lo.Must0(fieldIndexer.IndexField(ctx, &corev1.Node{}, "spec.providerID", func(o client.Object) []string {
 		return []string{o.(*corev1.Node).Spec.ProviderID}
 	}), "failed to setup node provider id indexer")
-	lo.Must0(mgr.GetFieldIndexer().IndexField(ctx, &storagev1.VolumeAttachment{}, "spec.nodeName", func(o client.Object) []string {
+	lo.Must0(fieldIndexer.IndexField(ctx, &storagev1.VolumeAttachment{}, "spec.nodeName", func(o client.Object) []string {
 		return []string{o.(*storagev1.VolumeAttachment).Spec.NodeName}
 	}), "failed to setup volumeattachment indexer")
 
@@ -361,26 +375,28 @@ func setupIndexers(ctx context.Context, mgr manager.Manager) {
 			panic(fmt.Sprintf("%s, %s", err, msg))
 		}
 	}
-	handleCRDIndexerError(mgr.GetFieldIndexer().IndexField(ctx, &v1.NodeClaim{}, "status.providerID", func(o client.Object) []string {
+	// The NodeClaim providerID index serves nodeutils.NodeClaimForNode, which the AWS provider calls; core reads
+	// NodeClaims by providerID through cluster state's NodeClaimsByProviderID.
+	handleCRDIndexerError(fieldIndexer.IndexField(ctx, &v1.NodeClaim{}, "status.providerID", func(o client.Object) []string {
 		return []string{o.(*v1.NodeClaim).Status.ProviderID}
 	}), "failed to setup nodeclaim provider id indexer")
-	handleCRDIndexerError(mgr.GetFieldIndexer().IndexField(ctx, &v1.NodeClaim{}, "spec.nodeClassRef.group", func(o client.Object) []string {
+	handleCRDIndexerError(fieldIndexer.IndexField(ctx, &v1.NodeClaim{}, "spec.nodeClassRef.group", func(o client.Object) []string {
 		return []string{o.(*v1.NodeClaim).Spec.NodeClassRef.Group}
 	}), "failed to setup nodeclaim nodeclassref apiversion indexer")
-	handleCRDIndexerError(mgr.GetFieldIndexer().IndexField(ctx, &v1.NodeClaim{}, "spec.nodeClassRef.kind", func(o client.Object) []string {
+	handleCRDIndexerError(fieldIndexer.IndexField(ctx, &v1.NodeClaim{}, "spec.nodeClassRef.kind", func(o client.Object) []string {
 		return []string{o.(*v1.NodeClaim).Spec.NodeClassRef.Kind}
 	}), "failed to setup nodeclaim nodeclassref kind indexer")
-	handleCRDIndexerError(mgr.GetFieldIndexer().IndexField(ctx, &v1.NodeClaim{}, "spec.nodeClassRef.name", func(o client.Object) []string {
+	handleCRDIndexerError(fieldIndexer.IndexField(ctx, &v1.NodeClaim{}, "spec.nodeClassRef.name", func(o client.Object) []string {
 		return []string{o.(*v1.NodeClaim).Spec.NodeClassRef.Name}
 	}), "failed to setup nodeclaim nodeclassref name indexer")
 
-	handleCRDIndexerError(mgr.GetFieldIndexer().IndexField(ctx, &v1.NodePool{}, "spec.template.spec.nodeClassRef.group", func(o client.Object) []string {
+	handleCRDIndexerError(fieldIndexer.IndexField(ctx, &v1.NodePool{}, "spec.template.spec.nodeClassRef.group", func(o client.Object) []string {
 		return []string{o.(*v1.NodePool).Spec.Template.Spec.NodeClassRef.Group}
 	}), "failed to setup nodepool nodeclassref apiversion indexer")
-	handleCRDIndexerError(mgr.GetFieldIndexer().IndexField(ctx, &v1.NodePool{}, "spec.template.spec.nodeClassRef.kind", func(o client.Object) []string {
+	handleCRDIndexerError(fieldIndexer.IndexField(ctx, &v1.NodePool{}, "spec.template.spec.nodeClassRef.kind", func(o client.Object) []string {
 		return []string{o.(*v1.NodePool).Spec.Template.Spec.NodeClassRef.Kind}
 	}), "failed to setup nodepool nodeclassref kind indexer")
-	handleCRDIndexerError(mgr.GetFieldIndexer().IndexField(ctx, &v1.NodePool{}, "spec.template.spec.nodeClassRef.name", func(o client.Object) []string {
+	handleCRDIndexerError(fieldIndexer.IndexField(ctx, &v1.NodePool{}, "spec.template.spec.nodeClassRef.name", func(o client.Object) []string {
 		return []string{o.(*v1.NodePool).Spec.Template.Spec.NodeClassRef.Name}
 	}), "failed to setup nodepool nodeclassref name indexer")
 }
