@@ -338,7 +338,7 @@ var _ = Describe("Node model", func() {
 		apply(node("n1", "fake://p1", "", nil))
 
 		Eventually(viewCount).Should(BeZero())
-		Eventually(func() []NodeClaimEntry { return s.NodePoolState.LaunchedNodes("default") }).Should(BeEmpty())
+		Eventually(func() []NodeClaimEntry { return s.NodePools.LaunchedNodes("default") }).Should(BeEmpty())
 	})
 	It("should read an unmanaged Node, with no owning NodeClaim and no NodePool label, as its own node", func() {
 		plain := plainNode()
@@ -386,7 +386,7 @@ var _ = Describe("Node model", func() {
 	It("should count an initialized NodeClaim whose Node is missing as NotReady for disruption budgets", func() {
 		nc := nodeClaim("nc", "fake://p1")
 		nc.StatusConditions().SetTrue(v1.ConditionTypeInitialized)
-		disruption := func() NodePoolDisruption { return s.NodePoolState.Disruption("default") }
+		disruption := func() NodePoolDisruption { return derivedOf(s.NodePools.Reader, "default").Disruption }
 		apply(nc)
 		n := registeredNode("n1", "fake://p1", "nc")
 		n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
@@ -402,7 +402,7 @@ var _ = Describe("Node model", func() {
 
 		// A disrupting NodeClaim counts as Disrupting, not NotReady.
 		Expect(s.Deletion.Mark("nc")).To(Succeed())
-		Expect(s.NodePoolState.Disruption("default")).To(Equal(NodePoolDisruption{Nodes: 1, Disrupting: 1}))
+		Expect(derivedOf(s.NodePools.Reader, "default").Disruption).To(Equal(NodePoolDisruption{Nodes: 1, Disrupting: 1}))
 	})
 	It("should drop the intent kept about a NodeClaim once it's gone", func() {
 		nc := nodeClaim("nc", "fake://p1")

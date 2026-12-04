@@ -49,9 +49,8 @@ var (
 	cloudProvider *fake.CloudProvider
 	nodePool      *v1.NodePool
 	nodeClass     *v1alpha1.TestNodeClass
-	npState       *cluster.NodePoolState
 	registrations *cluster.Registrations
-	nodePools     *cluster.NodePoolState
+	nodePools     *cluster.NodePools
 )
 
 func TestAPIs(t *testing.T) {
@@ -68,9 +67,8 @@ var _ = BeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	cs := NewClusterState(ctx, env, cloudProvider)
-	npState, registrations = cs.NodePoolState, cs.Registrations
-	nodePools = npState
-	controller = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, npState)
+	nodePools, registrations = cs.NodePools, cs.Registrations
+	controller = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
 })
 var _ = AfterEach(func() {
 	ExpectCleanedUp(ctx, env.Client)
@@ -211,7 +209,7 @@ var _ = Describe("RegistrationHealth", func() {
 		apply()
 		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
 		expectCondition(metav1.ConditionUnknown)
-		Expect(npState.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnknown))
+		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnknown))
 	})
 	// After a restart nothing is recorded, and a condition observed for the current spec stands.
 	DescribeTable("should keep a persisted NodeRegistrationHealthy status condition when no outcomes are recorded",
@@ -237,10 +235,10 @@ var _ = Describe("RegistrationHealth", func() {
 		apply()
 		record(false)
 		record(false)
-		Expect(npState.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnhealthy))
+		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnhealthy))
 
 		ExpectDeleted(ctx, env.Client, nodePool)
-		Expect(npState.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnknown))
+		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnknown))
 	})
 	It("should drop the launch outcomes of a NodePool replaced by another of the same name", func() {
 		apply()
@@ -256,15 +254,15 @@ var _ = Describe("RegistrationHealth", func() {
 		})
 		ExpectApplied(ctx, env.Client, replacement)
 		replacement = ExpectExists(ctx, env.Client, replacement)
-		Expect(npState.RegistrationHealth(replacement, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnknown))
-		Expect(npState.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnknown))
+		Expect(nodePools.RegistrationHealth(replacement, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnknown))
+		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnknown))
 	})
 })
 
 var _ = Describe("RegistrationHealth Wakes", func() {
 	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
 	BeforeEach(func() {
-		c := registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, npState)
+		c := registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
 		queue = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		DeferCleanup(queue.ShutDown)
 		started, stop := context.WithCancel(ctx)

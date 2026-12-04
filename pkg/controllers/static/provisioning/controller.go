@@ -25,6 +25,7 @@ import (
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/api/resource"
 	controllerruntime "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -49,14 +50,14 @@ type Controller struct {
 	cloudProvider cloudprovider.CloudProvider
 	provisioner   *provisioning.Provisioner
 	nodeClaims    *karpentercluster.NodeClaims
-	nodePools     *karpentercluster.NodePoolState
+	nodePools     *karpentercluster.NodePools
 	// counts wakes the controller on each static NodePool's nodeCounts, built in Register.
 	counts source.SyncingSource
 }
 
 // nodeCounts are what decide how many NodeClaims a static NodePool is short of: its active and deleting NodeClaims,
 // both of which count against its node limit, the nodes reserved for NodeClaims being created, its replicas, its node
-// limit, and whether it's Ready. The counts come from NodePoolState, which counts a NodeClaim until it's gone.
+// limit, and whether it's Ready. The counts come from NodePools, which counts a NodeClaim until it's gone.
 type nodeCounts struct {
 	NodeClaims karpentercluster.NodeClaimCounts
 	Reserved   int
@@ -85,7 +86,7 @@ func (c *Controller) nodeCountsOf(_ string, e karpentercluster.NodePoolEntry) an
 
 // NewController builds the static provisioning controller on the operator's one Provisioner, whose writes to the
 // pod scheduling, nomination and buffer pod handles are the provisioner's own.
-func NewController(cloudProvider cloudprovider.CloudProvider, nodeClaims *karpentercluster.NodeClaims, nodePools *karpentercluster.NodePoolState, provisioner *provisioning.Provisioner) *Controller {
+func NewController(cloudProvider cloudprovider.CloudProvider, nodeClaims *karpentercluster.NodeClaims, nodePools *karpentercluster.NodePools, provisioner *provisioning.Provisioner) *Controller {
 	return &Controller{
 		cloudProvider: cloudProvider,
 		nodeClaims:    nodeClaims,
@@ -105,7 +106,8 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 		return reconcile.Result{}, nil
 	}
 
-	runningNodeClaims, _, reservedNodes := c.nodePools.GetNodeCount(np.Name)
+	nodePool, _ := c.nodePools.Get(np.Name, client.UnsafeDisableDeepCopy)
+	runningNodeClaims, reservedNodes := nodePool.Derived.NodeClaims.Active, nodePool.Derived.Reserved
 	desiredReplicas := lo.FromPtr(np.Spec.Replicas)
 	// Size down of replicas will be handled in deprovisioning controller to drain nodes and delete NodeClaims.
 	// Reserved nodes are NodeClaims being created that the counts don't include yet: this controller's own from an
@@ -124,7 +126,7 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 	countNodeClaimsToProvision := len(reservations)
 
 	if countNodeClaimsToProvision <= 0 {
-		if running, _, reserved := c.nodePools.GetNodeCount(np.Name); int64(running+reserved) < desiredReplicas {
+		if e, _ := c.nodePools.Get(np.Name, client.UnsafeDisableDeepCopy); int64(e.Derived.NodeClaims.Active+e.Derived.Reserved) < desiredReplicas {
 			log.FromContext(ctx).Info("nodepool node limit reached")
 		}
 		return reconcile.Result{}, nil
@@ -160,7 +162,7 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 		// A NodePool appearing, its replicas, node limit or readiness changing, a NodeClaim starting to delete, going away
 		// or being created, and a reservation ending, change its nodeCounts.
 		WatchesRawSource(c.counts).
-		// Cluster state's NodePoolState counts the NodePool's NodeClaims only once it has synced; before, it would count
+		// Cluster state's NodePools counts the NodePool's NodeClaims only once it has synced; before, it would count
 		// fewer than exist and provision too many.
 		WatchesRawSource(karpenterstate.Requires(c.nodeClaims, c.nodePools)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 10}).

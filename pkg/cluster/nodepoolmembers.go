@@ -28,7 +28,7 @@ import (
 // LaunchedNodes returns the entries of the NodePool's launched NodeClaims, sorted by providerID, read from the
 // NodeClaims' index by NodePool rather than a scan of every node. Their objects are the store's, so they must not be
 // modified.
-func (n *NodePoolState) LaunchedNodes(nodePoolName string) []NodeClaimEntry {
+func (n *NodePools) LaunchedNodes(nodePoolName string) []NodeClaimEntry {
 	var nodes []NodeClaimEntry
 	for _, e := range n.nodeClaims.byNodePool.List(nodePoolName, client.UnsafeDisableDeepCopy) {
 		// An entry that changed since the index read its keys may have left the NodePool.
@@ -45,7 +45,7 @@ func (n *NodePoolState) LaunchedNodes(nodePoolName string) []NodeClaimEntry {
 // UnlaunchedNodeClaims returns the NodePool's NodeClaims that have neither a providerID nor a deletionTimestamp, sorted
 // by name, read from the NodeClaims' index by NodePool. They are shared with cluster state, so they must not be
 // modified.
-func (n *NodePoolState) UnlaunchedNodeClaims(nodePoolName string) []*v1.NodeClaim {
+func (n *NodePools) UnlaunchedNodeClaims(nodePoolName string) []*v1.NodeClaim {
 	var nodeClaims []*v1.NodeClaim
 	for _, e := range n.nodeClaims.byNodePool.List(nodePoolName, client.UnsafeDisableDeepCopy) {
 		if unlaunched(e) && e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName {

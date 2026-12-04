@@ -104,8 +104,8 @@ type Provisioner struct {
 	// pass that waits for a NodePool's pending instance types.
 	instanceTypes              *karpentercluster.InstanceTypes
 	nodeClasses                *karpentercluster.NodeClasses
-	nodePools                  *karpentercluster.NodePoolState
-	capacityQuotas             *karpentercluster.CapacityQuotaState
+	nodePools                  *karpentercluster.NodePools
+	capacityQuotas             *karpentercluster.CapacityQuotas
 	recorder                   events.Recorder
 	cm                         *pretty.ChangeMonitor
 	clock                      clock.Clock
@@ -128,8 +128,8 @@ type Provisioner struct {
 func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
 	nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes, pods *karpentercluster.Pods, clusters *karpentercluster.Clusters,
 	podsByNode *karpentercluster.PodIndex[string], podsByDaemonSet *karpentercluster.PodIndex[types.NamespacedName],
-	instanceTypes *karpentercluster.InstanceTypes, nodeClasses *karpentercluster.NodeClasses, nodePools *karpentercluster.NodePoolState,
-	capacityQuotas *karpentercluster.CapacityQuotaState, clock clock.Clock, deviceAllocationController *deviceallocation.Controller,
+	instanceTypes *karpentercluster.InstanceTypes, nodeClasses *karpentercluster.NodeClasses, nodePools *karpentercluster.NodePools,
+	capacityQuotas *karpentercluster.CapacityQuotas, clock clock.Clock, deviceAllocationController *deviceallocation.Controller,
 	virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, nomination *karpentercluster.Nomination,
 	bufferPods *karpentercluster.BufferPods, podScheduling *karpentercluster.PodScheduling,
 ) *Provisioner {

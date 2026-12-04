@@ -78,8 +78,8 @@ var _ = Describe("Wakes", func() {
 		Expect(cmds).To(BeEmpty())
 	}
 	BeforeEach(func() {
-		emptiness = disruption.NewEmptiness(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePoolState, env.Overlay, prov, cloudProvider, recorder, queue), disruption.WithValidator(NopValidator{}))
-		controller = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePoolState, queue, disruption.WithMethods(emptiness))
+		emptiness = disruption.NewEmptiness(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue), disruption.WithValidator(NopValidator{}))
+		controller = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(emptiness))
 		register(controller)
 		wakes = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		DeferCleanup(wakes.ShutDown)
@@ -155,7 +155,7 @@ var _ = Describe("Wakes", func() {
 		Expect(emptiness.IsConsolidated()).To(BeFalse(), "want consolidation revalidated after the price change")
 	})
 	It("should not skip consolidation on a method the controller didn't register", func() {
-		unregistered := disruption.NewEmptiness(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePoolState, env.Overlay, prov, cloudProvider, recorder, queue), disruption.WithValidator(NopValidator{}))
+		unregistered := disruption.NewEmptiness(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue), disruption.WithValidator(NopValidator{}))
 		_, err := unregistered.ComputeCommands(ctx, map[string]int{})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(unregistered.IsConsolidated()).To(BeFalse())

@@ -57,11 +57,11 @@ const Timeout = time.Minute
 type Controller struct {
 	provider    cloudprovider.CloudProvider
 	nodeClasses *cluster.NodeClasses
-	nodePools   *cluster.NodePoolState
+	nodePools   *cluster.NodePools
 	publisher   *cluster.InstanceTypePublisher
 }
 
-func NewController(provider cloudprovider.CloudProvider, nodeClasses *cluster.NodeClasses, nodePools *cluster.NodePoolState,
+func NewController(provider cloudprovider.CloudProvider, nodeClasses *cluster.NodeClasses, nodePools *cluster.NodePools,
 	publisher *cluster.InstanceTypePublisher) *Controller {
 	return &Controller{provider: provider, nodeClasses: nodeClasses, nodePools: nodePools, publisher: publisher}
 }

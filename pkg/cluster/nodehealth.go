@@ -58,7 +58,7 @@ func (n nodeCount) Update(f NodeCounts, prev nodeCount) NodeCounts {
 
 // UnhealthyNodes are the unhealthy Nodes of node health counts a controller derived with its own policy, by the key
 // of the entry the counts are on: TheCluster, from Clusters.DeriveNodeHealth, or a NodePool's name, from
-// NodePoolState.DeriveLegacyNodeHealth. Its Source wakes the controller on the Nodes a threshold over the counts may
+// NodePools.DeriveLegacyNodeHealth. Its Source wakes the controller on the Nodes a threshold over the counts may
 // hold back from repair, or release.
 type UnhealthyNodes[K comparable] struct {
 	// byKey indexes each unhealthy Node under the key whose counts count it.
@@ -118,7 +118,7 @@ func (c *Clusters) DeriveNodeHealth(nodes *Nodes, unhealthy func(*corev1.Node) b
 // by their NodePool label, and of those unhealthy accepts, for a controller whose idea of unhealthy is its own policy,
 // as DeriveNodeHealth keeps the cluster's. It builds a Derive and an index, so a controller calls it from its Register,
 // once per State: a second call panics. unhealthy must be pure: it runs on every change of a Node.
-func (n *NodePoolState) DeriveLegacyNodeHealth(nodes *Nodes, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[string] {
+func (n *NodePools) DeriveLegacyNodeHealth(nodes *Nodes, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[string] {
 	n.legacyNodeHealth.build("NodePoolFields.LegacyNodeHealth")
 	state.Derive(nodes.Reader, n.store,
 		func(name string, e NodeEntry) string { return nodePoolOfNode(name, e.Object) },
@@ -173,10 +173,4 @@ func (src unhealthySource[K]) Start(ctx context.Context, queue workqueue.TypedRa
 // WaitForSync returns once the counts are synced, as state.Requires waits.
 func (src unhealthySource[K]) WaitForSync(ctx context.Context) error {
 	return state.Requires(src.u.counts).WaitForSync(ctx)
-}
-
-// NodeHealth returns the counts of the tracked Nodes labeled with the NodePool, and of those with a condition that
-// matches a repair policy of the matcher cluster state was built with, regardless of toleration.
-func (n *NodePoolState) NodeHealth(nodePoolName string) NodeCounts {
-	return n.Fields(nodePoolName).NodeHealth
 }

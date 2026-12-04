@@ -75,8 +75,8 @@ var _ = Describe("Close", func() {
 		nodeClaim := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}}})
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		Expect(s.Nomination.Nominate(ctx, nodeClaim.Name)).To(Succeed())
-		ExpectNodePoolCounts(s.NodePoolState, nodePool.Name, 1, 0, 0)
-		Expect(s.NodePoolState.ReserveReplicas(nodePool.Name, 2, 2)).To(HaveLen(1))
+		ExpectNodePoolCounts(s.NodePools, nodePool.Name, 1, 0, 0)
+		Expect(s.NodePools.ReserveReplicas(nodePool.Name, 2, 2)).To(HaveLen(1))
 		Expect(clk.Waiters()).To(Equal(2), "want the nomination's lapse timer and the reservation's expiry timer")
 
 		s.Close()

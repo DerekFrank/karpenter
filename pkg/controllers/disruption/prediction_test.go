@@ -143,7 +143,7 @@ var _ = Describe("Prediction", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node, pod)
 			ExpectManualBinding(ctx, env.Client, pod, node)
 
-			dc := disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePoolState, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
+			dc := disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 			ExpectSingletonReconciled(ctx, dc)
 
@@ -223,7 +223,7 @@ var _ = Describe("Prediction", func() {
 		ExpectManualBinding(ctx, env.Client, dsPod, node)
 		ExpectManualBinding(ctx, env.Client, workloadPod, node)
 
-		dc := disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePoolState, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
+		dc := disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 		ExpectSingletonReconciled(ctx, dc)
 
@@ -266,7 +266,7 @@ var _ = Describe("Prediction", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node, pod)
 		ExpectManualBinding(ctx, env.Client, pod, node)
 
-		dc := disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePoolState, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
+		dc := disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 		ExpectSingletonReconciled(ctx, dc)
 
@@ -328,7 +328,7 @@ var _ = Describe("Prediction", func() {
 		ExpectManualBinding(ctx, env.Client, podA, node)
 		ExpectManualBinding(ctx, env.Client, podB, node)
 
-		dc := disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePoolState, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
+		dc := disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 		ExpectSingletonReconciled(ctx, dc)
 
@@ -370,7 +370,7 @@ var _ = Describe("Prediction", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node, pod)
 		ExpectManualBinding(ctx, env.Client, pod, node)
 
-		dc := disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePoolState, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
+		dc := disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 		ExpectSingletonReconciled(ctx, dc)
 
@@ -383,7 +383,7 @@ var _ = Describe("Prediction", func() {
 
 	It("should wait for the prediction store to hydrate before disrupting when the PredictionEnabled feature gate is enabled", func() {
 		hydrationStore := prediction.NewStore(env.Overlay)
-		hydrationProv := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePoolState, cs.CapacityQuotaState, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), hydrationStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+		hydrationProv := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), hydrationStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 
 		rs := test.ReplicaSet()
 		ExpectApplied(ctx, env.Client, rs)
@@ -402,7 +402,7 @@ var _ = Describe("Prediction", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node, pod)
 		ExpectManualBinding(ctx, env.Client, pod, node)
 
-		dc := disruption.NewController(ctx, env.Clock, env.Overlay, hydrationProv, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePoolState, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
+		dc := disruption.NewController(ctx, env.Clock, env.Overlay, hydrationProv, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 		wg := sync.WaitGroup{}
@@ -422,12 +422,12 @@ var _ = Describe("Prediction", func() {
 
 	It("should remove taints left by a previous disruption action while waiting for the prediction store to hydrate", func() {
 		hydrationStore := prediction.NewStore(env.Overlay)
-		hydrationProv := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePoolState, cs.CapacityQuotaState, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), hydrationStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+		hydrationProv := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), hydrationStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 
 		node.Spec.Taints = append(node.Spec.Taints, v1.DisruptedNoScheduleTaint)
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-		dc := disruption.NewController(ctx, env.Clock, env.Overlay, hydrationProv, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePoolState, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
+		dc := disruption.NewController(ctx, env.Clock, env.Overlay, hydrationProv, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 		reconcileCtx, cancel := context.WithCancel(ctx)

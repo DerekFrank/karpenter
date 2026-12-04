@@ -45,7 +45,7 @@ import (
 // has its annotations cleared. nodeClaims holds the nodes it ranks, podsByNode
 // their pods, and nodePools count the same managed nodes per NodePool for the
 // disruption budgets bounding groupBC.
-func RankNodes(ctx context.Context, kubeClient client.Client, clk clock.Clock, nodeClaims *karpentercluster.NodeClaims, podsByNode *karpentercluster.PodIndex[string], nodePools *karpentercluster.NodePoolState, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType) (groupA, groupBC, groupD []karpentercluster.NodeClaimEntry, err error) {
+func RankNodes(ctx context.Context, kubeClient client.Client, clk clock.Clock, nodeClaims *karpentercluster.NodeClaims, podsByNode *karpentercluster.PodIndex[string], nodePools *karpentercluster.NodePools, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType) (groupA, groupBC, groupD []karpentercluster.NodeClaimEntry, err error) {
 	// PDC only annotates pods on nodes Karpenter owns, the nodes the budgets
 	// count: the launched NodeClaims. An unmanaged node with a deletion
 	// timestamp would otherwise reach Group A and get MinInt32 written on every

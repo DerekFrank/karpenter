@@ -176,13 +176,13 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 			nc, _ := s.NodeClasses.Get(ref)
 			g.Expect(nc.Derived.NodePools).To(BeNumerically(">", 0))
 		}).Should(Succeed())
-		result, err := instancetypes.NewController(provider, s.NodeClasses, s.NodePoolState, s.InstanceTypePublisher).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}})
+		result, err := instancetypes.NewController(provider, s.NodeClasses, s.NodePools, s.InstanceTypePublisher).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(result.Requeue).To(BeTrue()) //nolint:staticcheck // the conflict requeues
 		Expect(s.InstanceTypes.Synced(ref)).To(BeFalse())
 		// The change woke the feed again; this time the NodeClass holds still.
 		provider.change = nil
-		Expect(lo.Must(instancetypes.NewController(provider, s.NodeClasses, s.NodePoolState, s.InstanceTypePublisher).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}}))).
+		Expect(lo.Must(instancetypes.NewController(provider, s.NodeClasses, s.NodePools, s.InstanceTypePublisher).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}}))).
 			To(Equal(reconcile.Result{RequeueAfter: instancetypes.Resync}))
 		Expect(s.InstanceTypes.Synced(ref)).To(BeTrue())
 	})
@@ -303,7 +303,7 @@ func publishedOf(s karpentercluster.State, ref v1.NodeClassReference) int64 {
 
 // feedOf is an instance type feed of s, publishing the suite's provider's instance types.
 func feedOf(s karpentercluster.State) *instancetypes.Controller {
-	return instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePoolState, s.InstanceTypePublisher)
+	return instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePools, s.InstanceTypePublisher)
 }
 
 // changingProvider calls change, if it's set, each time it reports instance types, as a NodeClass that changes while

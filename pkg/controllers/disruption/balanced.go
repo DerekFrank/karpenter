@@ -20,6 +20,7 @@ import (
 	"context"
 
 	"github.com/samber/lo"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -45,7 +46,7 @@ type NodePoolTotals struct {
 // For candidate nodes, we use the accurate RescheduleDisruptionCost already
 // computed from pod objects. For non-candidate nodes, we use the exact
 // disruption cost maintained incrementally on the node's usage.
-func computeNodePoolTotals(_ context.Context, allCandidates []*Candidate, allNodes []karpentercluster.NodeView, nodePools *karpentercluster.NodePoolState) map[string]NodePoolTotals {
+func computeNodePoolTotals(_ context.Context, allCandidates []*Candidate, allNodes []karpentercluster.NodeView, nodePools *karpentercluster.NodePools) map[string]NodePoolTotals {
 	// Build candidate lookup by node key for O(1) access.
 	candidateByKey := make(map[karpentercluster.NodeKey]*Candidate, len(allCandidates))
 	for _, c := range allCandidates {
@@ -90,7 +91,9 @@ func computeNodePoolTotals(_ context.Context, allCandidates []*Candidate, allNod
 	for name, a := range accum {
 		totalCost := a.totalCostFallback
 		if nodePools != nil {
-			if cc := nodePools.Fields(name).Cost.PerHour(); cc > 0 {
+			e, _ := nodePools.Get(name, client.UnsafeDisableDeepCopy)
+			if cc := e.Derived.Cost.PerHour(); cc > 0 {
+
 				totalCost = cc
 			}
 		}

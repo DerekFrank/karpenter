@@ -458,7 +458,7 @@ var _ = Describe("Liveness", func() {
 		env.Clock.Step(time.Minute * 20)
 		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim)
 		// The failure is the deleted NodePool's, so the recreated one records none.
-		recorded, ok := npState.Get(nodePool.Name)
+		recorded, ok := nodePools.Get(nodePool.Name)
 		Expect(ok).To(BeTrue())
 		Expect(recorded.Intent.Registration.Value).To(BeZero(), "recorded a launch outcome for the recreated NodePool")
 		expectNodeRegistrationHealthy(nodePool, metav1.ConditionUnknown)

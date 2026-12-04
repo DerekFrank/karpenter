@@ -43,11 +43,6 @@ type NodePoolDisruption struct {
 	NotReady int
 }
 
-// Disruption returns the NodePool's nodes as its disruption budgets count them.
-func (n *NodePoolState) Disruption(nodePoolName string) NodePoolDisruption {
-	return n.Fields(nodePoolName).Disruption
-}
-
 // countsForDisruption returns whether a NodeClaim counts toward its NodePool's disruption budgets. A rebooted
 // NodeClaim counts until it re-initializes, though it's uninitialized from the reboot's issuance until then. A
 // NodeClaim's instance is terminating only once the node is drained and the cloud provider deleted it.

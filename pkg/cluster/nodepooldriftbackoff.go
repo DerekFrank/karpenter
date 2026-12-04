@@ -60,7 +60,7 @@ type DriftBackoffs struct {
 	intent *nodePoolIntent[DriftBackoff]
 }
 
-func newDriftBackoffs(n *NodePoolState) *DriftBackoffs {
+func newDriftBackoffs(n *NodePools) *DriftBackoffs {
 	return &DriftBackoffs{
 		nodePoolReader: n.Reader,
 		intent:         newIntent(n.store, nodePoolResource, metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField, driftBackoffOf),
@@ -92,7 +92,7 @@ type DriftWindows struct {
 	intent *nodePoolIntent[int]
 }
 
-func newDriftWindows(n *NodePoolState) *DriftWindows {
+func newDriftWindows(n *NodePools) *DriftWindows {
 	return &DriftWindows{
 		nodePoolReader: n.Reader,
 		intent:         newIntent(n.store, nodePoolResource, metrics.NodePoolIntentStore, metrics.DriftWindowIntentField, driftWindowOf),

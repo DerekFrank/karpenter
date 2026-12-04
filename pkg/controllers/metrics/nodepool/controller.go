@@ -87,14 +87,14 @@ var (
 )
 
 type Controller struct {
-	nodePools     *karpentercluster.NodePoolState
+	nodePools     *karpentercluster.NodePools
 	cloudProvider cloudprovider.CloudProvider
 	clock         clock.Clock
 }
 
 // NewController returns the NodePool metrics, which read cluster state's NodePools and their cost at scrape time, as
 // of clk.
-func NewController(clk clock.Clock, nodePools *karpentercluster.NodePoolState, cloudProvider cloudprovider.CloudProvider) *Controller {
+func NewController(clk clock.Clock, nodePools *karpentercluster.NodePools, cloudProvider cloudprovider.CloudProvider) *Controller {
 	return &Controller{nodePools: nodePools, cloudProvider: cloudProvider, clock: clk}
 }
 

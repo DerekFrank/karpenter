@@ -24,6 +24,7 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
@@ -41,9 +42,11 @@ type quotaLimit struct {
 
 // newQuotaLimits returns what each enforced quota has left before the solve spends any, and, for each NodeClaim
 // template, the quotas each of its instance types may match.
-func newQuotaLimits(capacityQuotas *karpentercluster.CapacityQuotaState, templates []*NodeClaimTemplate) ([]*quotaLimit, []map[string][]int) {
+func newQuotaLimits(capacityQuotas *karpentercluster.CapacityQuotas, templates []*NodeClaimTemplate) ([]*quotaLimit, []map[string][]int) {
 	limits := lo.Map(capacityQuotas.Quotas(), func(q *karpentercluster.Quota, _ int) *quotaLimit {
-		return &quotaLimit{quota: q, remaining: resources.Subtract(q.Limits, capacityQuotas.Reserved(q))}
+		e, _ := capacityQuotas.Get(q.Name, client.UnsafeDisableDeepCopy)
+		return &quotaLimit{quota: q, remaining: resources.Subtract(q.Limits, e.Derived.Reserved)}
+
 	})
 	matches := lo.Map(templates, func(t *NodeClaimTemplate, _ int) map[string][]int {
 		byInstanceType := map[string][]int{}

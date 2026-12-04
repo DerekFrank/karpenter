@@ -44,16 +44,16 @@ var _ = Describe("Cluster", func() {
 		}
 		apply(unlaunched, launched, deleting, unmanaged, managed)
 		markDeleting(deleting)
-		Eventually(s.Cluster.Counts).Should(Equal(ClusterDerived{UnlaunchedNodeClaims: 1, LaunchedNodeClaims: 2, UnmanagedNodes: 1}))
+		Eventually(func() ClusterDerived { return derivedOf(s.Cluster.Reader, TheCluster) }).Should(Equal(ClusterDerived{UnlaunchedNodeClaims: 1, LaunchedNodeClaims: 2, UnmanagedNodes: 1}))
 
 		// A NodeClaim that launches moves its count, and a Node that gains the NodePool label is no longer unmanaged.
 		unlaunched.Status.ProviderID = "fake://unlaunched"
 		unmanaged.Labels[v1.NodePoolLabelKey] = "a"
 		apply(unlaunched, unmanaged)
-		Eventually(s.Cluster.Counts).Should(Equal(ClusterDerived{LaunchedNodeClaims: 3}))
+		Eventually(func() ClusterDerived { return derivedOf(s.Cluster.Reader, TheCluster) }).Should(Equal(ClusterDerived{LaunchedNodeClaims: 3}))
 
 		remove(unlaunched, launched, deleting)
-		Eventually(s.Cluster.Counts).Should(BeZero())
+		Eventually(func() ClusterDerived { return derivedOf(s.Cluster.Reader, TheCluster) }).Should(BeZero())
 	})
 	It("should count the CapacityQuotas not enforced yet with the CapacityQuota feature gate, and none without it", func() {
 		gated := newSuiteState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}))
@@ -61,15 +61,15 @@ var _ = Describe("Cluster", func() {
 		q := capacityQuota("q", team("a"), "8")
 		apply(q)
 		DeferCleanup(func() { remove(q) })
-		Eventually(func() int { return gated.Cluster.Counts().PendingQuotas }).Should(Equal(1))
-		Expect(gated.CapacityQuotaState.Synced()).To(BeFalse())
-		Expect(ungated.Cluster.Counts().PendingQuotas).To(BeZero())
+		Eventually(func() int { return derivedOf(gated.Cluster.Reader, TheCluster).PendingQuotas }).Should(Equal(1))
+		Expect(gated.CapacityQuotas.Synced()).To(BeFalse())
+		Expect(derivedOf(ungated.Cluster.Reader, TheCluster).PendingQuotas).To(BeZero())
 		Expect(ungated.Cluster.Synced()).To(BeTrue())
 
-		_, err := NewQuotaController(gated.CapacityQuotaState).Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "q"}})
+		_, err := NewQuotaController(gated.CapacityQuotas).Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "q"}})
 		Expect(err).ToNot(HaveOccurred())
-		Eventually(func() int { return gated.Cluster.Counts().PendingQuotas }).Should(BeZero())
-		Expect(gated.CapacityQuotaState.Synced()).To(BeTrue())
+		Eventually(func() int { return derivedOf(gated.Cluster.Reader, TheCluster).PendingQuotas }).Should(BeZero())
+		Expect(gated.CapacityQuotas.Synced()).To(BeTrue())
 	})
 	It("should count node health by the policy DeriveNodeHealth and DeriveLegacyNodeHealth are built with, and panic on a second build", func() {
 		s := newSuiteState(testContext())
@@ -78,17 +78,17 @@ var _ = Describe("Cluster", func() {
 			node.UID, node.ResourceVersion = "", ""
 		}
 		apply(nodes[0], nodes[1])
-		Expect(s.Cluster.Counts().NodeHealth).To(BeZero(), "counted before a controller derives it")
+		Expect(derivedOf(s.Cluster.Reader, TheCluster).NodeHealth).To(BeZero(), "counted before a controller derives it")
 		bad := func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 }
 		s.Cluster.DeriveNodeHealth(s.Nodes, bad)
-		s.NodePoolState.DeriveLegacyNodeHealth(s.Nodes, bad)
-		Eventually(func() NodeCounts { return s.Cluster.Counts().NodeHealth }).Should(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
-		Eventually(func() NodeCounts { return s.NodePoolState.Fields("a").LegacyNodeHealth }).Should(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
+		s.NodePools.DeriveLegacyNodeHealth(s.Nodes, bad)
+		Eventually(func() NodeCounts { return derivedOf(s.Cluster.Reader, TheCluster).NodeHealth }).Should(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
+		Eventually(func() NodeCounts { return derivedOf(s.NodePools.Reader, "a").LegacyNodeHealth }).Should(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
 
 		// A second build of the same field is a double registration.
 		every := func(*corev1.Node) bool { return true }
 		Expect(func() { s.Cluster.DeriveNodeHealth(s.Nodes, every) }).To(PanicWith(ContainSubstring("ClusterDerived.NodeHealth")))
-		Expect(func() { s.NodePoolState.DeriveLegacyNodeHealth(s.Nodes, every) }).To(PanicWith(ContainSubstring("NodePoolFields.LegacyNodeHealth")))
-		Consistently(func() NodeCounts { return s.Cluster.Counts().NodeHealth }).Should(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
+		Expect(func() { s.NodePools.DeriveLegacyNodeHealth(s.Nodes, every) }).To(PanicWith(ContainSubstring("NodePoolFields.LegacyNodeHealth")))
+		Consistently(func() NodeCounts { return derivedOf(s.Cluster.Reader, TheCluster).NodeHealth }).Should(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
 	})
 })

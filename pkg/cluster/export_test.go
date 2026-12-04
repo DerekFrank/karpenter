@@ -28,8 +28,15 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
+	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
+
+// derivedOf is the fields derived about key, read from its entry without a copy, as DerivedOf reads them.
+func derivedOf[K comparable, O, D, I any](r state.Reader[K, O, D, I], key K) D {
+	e, _ := r.Get(key, client.UnsafeDisableDeepCopy)
+	return e.Derived
+}
 
 // testFinalizer holds an object a spec deletes as being deleted.
 const testFinalizer = "karpenter.sh/test-finalizer"

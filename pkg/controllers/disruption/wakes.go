@@ -68,7 +68,7 @@ func (c *Controller) wakes() source.SyncingSource {
 
 // NodePoolSpecSource is the NodePool store narrowed to each managed NodePool's generation, which changes with its spec,
 // for the controllers that decide on the NodePools' specs as disruption does.
-func NodePoolSpecSource(nodePools *karpentercluster.NodePoolState, cp cloudprovider.CloudProvider) source.SyncingSource {
+func NodePoolSpecSource(nodePools *karpentercluster.NodePools, cp cloudprovider.CloudProvider) source.SyncingSource {
 	return nodePools.Source(func(_ string, e karpentercluster.NodePoolEntry) any {
 		if !nodepoolutils.IsManaged(e.Object, cp) {
 			return nil

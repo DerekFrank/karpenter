@@ -249,7 +249,7 @@ func GetCandidates(ctx context.Context, nodeClaims *karpentercluster.NodeClaims,
 // than re-summed from candidates.
 func GetCandidatesWithTotals(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *karpentercluster.PodIndex[string],
 	instanceTypes *karpentercluster.InstanceTypes, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
-	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, nodePools *karpentercluster.NodePoolState,
+	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, nodePools *karpentercluster.NodePools,
 ) ([]*Candidate, map[string]NodePoolTotals, error) {
 	nodePoolMap, nodePoolToInstanceTypesMap, err := BuildNodePoolMap(ctx, kubeClient, cloudProvider, instanceTypes)
 	if err != nil {
@@ -333,16 +333,17 @@ func BuildNodePoolMap(ctx context.Context, kubeClient client.Client, cloudProvid
 // Other reasons keep the reason-agnostic "unhealthy nodes consume budget" semantics introduced for consolidation/drift
 // (kubernetes-sigs/karpenter#981). Cluster state derives the counts as nodes change; karpentercluster.NodePoolFields.Disruption
 // says which nodes count.
-func NodePoolStats(nodePools *karpentercluster.NodePoolState, nodePool string, reason v1.DisruptionReason) (numNodes, disrupting int) {
-	d := nodePools.Disruption(nodePool)
+func NodePoolStats(nodePools *karpentercluster.NodePools, nodePool string, reason v1.DisruptionReason) (numNodes, disrupting int) {
+	e, _ := nodePools.Get(nodePool, client.UnsafeDisableDeepCopy)
+	d := e.Derived.Disruption
 	return d.Nodes, d.Disrupting + lo.Ternary(reason == v1.DisruptionReasonUnhealthy, 0, d.NotReady)
 }
 
 // NodePoolBudgetMap returns the disruptions each NodePool still allows for reason, clamped to zero.
-func NodePoolBudgetMap(ctx context.Context, clk clock.Clock, nodePoolState *karpentercluster.NodePoolState, nodePools map[string]*v1.NodePool, reason v1.DisruptionReason) map[string]int {
+func NodePoolBudgetMap(ctx context.Context, clk clock.Clock, nodePools *karpentercluster.NodePools, managed map[string]*v1.NodePool, reason v1.DisruptionReason) map[string]int {
 	out := map[string]int{}
-	for name, np := range nodePools {
-		numNodes, disrupting := NodePoolStats(nodePoolState, name, reason)
+	for name, np := range managed {
+		numNodes, disrupting := NodePoolStats(nodePools, name, reason)
 		allowed := np.MustGetAllowedDisruptions(clk, numNodes, reason)
 		remaining := allowed - disrupting
 		if remaining < 0 {
@@ -361,14 +362,15 @@ func NodePoolBudgetMap(ctx context.Context, clk clock.Clock, nodePoolState *karp
 
 // BuildDisruptionBudgets prepares our disruption budget mapping. The disruption budget maps each disruption reason to the number of allowed disruptions.
 // We calculate allowed disruptions by taking the max disruptions allowed by disruption reason and subtracting the number of nodes that are NotReady and already being deleted by that disruption reason.
-func BuildDisruptionBudgetMapping(ctx context.Context, nodePoolState *karpentercluster.NodePoolState, clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, reason v1.DisruptionReason) (map[string]int, error) {
+func BuildDisruptionBudgetMapping(ctx context.Context, nodePools *karpentercluster.NodePools, clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, reason v1.DisruptionReason) (map[string]int, error) {
 	disruptionBudgetMapping := map[string]int{}
-	nodePools, err := nodepoolutils.ListManaged(ctx, kubeClient, cloudProvider)
+	managed, err := nodepoolutils.ListManaged(ctx, kubeClient, cloudProvider)
 	if err != nil {
 		return disruptionBudgetMapping, fmt.Errorf("listing node pools, %w", err)
 	}
-	for _, nodePool := range nodePools {
-		numNodes, disrupting := NodePoolStats(nodePoolState, nodePool.Name, reason)
+	for _, nodePool := range managed {
+		numNodes, disrupting := NodePoolStats(nodePools, nodePool.Name, reason)
+
 		allowedDisruptions := nodePool.MustGetAllowedDisruptions(clk, numNodes, reason)
 		disruptionBudgetMapping[nodePool.Name] = lo.Max([]int{allowedDisruptions - disrupting, 0})
 		NodePoolAllowedDisruptions.Set(float64(allowedDisruptions), map[string]string{

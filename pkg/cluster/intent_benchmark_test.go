@@ -150,7 +150,7 @@ func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 		"DriftBackoff.ResetUndrifted": {field: fieldKey(metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField), write: func(w, i int) {
 			name := nodePools[(w+i)%numNodePools].Name
 			_ = karpentercluster.RetryOnConflict(metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField, func() error {
-				e, ok := st.NodePoolState.Get(name)
+				e, ok := st.NodePools.Get(name)
 				if !ok || e.Intent.DriftBackoff.Value.Level == 0 || e.Derived.Drifted != 0 {
 					return nil
 				}

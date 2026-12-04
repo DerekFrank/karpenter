@@ -68,7 +68,7 @@ var _ = Describe("Cost", func() {
 		}
 	}
 	nodePoolCost := func(s karpentercluster.State, np *v1.NodePool) func() float64 {
-		return func() float64 { return s.NodePoolState.Fields(np.Name).Cost.PerHour() }
+		return func() float64 { return DerivedOf(s.NodePools.Reader, np.Name).Cost.PerHour() }
 	}
 
 	It("should price a NodeClaim at its offering, and sum its NodePool's NodeClaims", func() {
@@ -197,7 +197,7 @@ var _ = Describe("Cost", func() {
 		BeforeEach(func() {
 			ctx := options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodeOverlay: new(true)}}))
 			gated = NewClusterState(ctx, env, cloudProvider)
-			overlays = nodeoverlay.NewController(env.Clock, env.Overlay, gated.NodeOverlays, gated.NodePoolState, gated.NodeClasses, gated.InstanceTypes, gated.Adjustments)
+			overlays = nodeoverlay.NewController(env.Clock, env.Overlay, gated.NodeOverlays, gated.NodePools, gated.NodeClasses, gated.InstanceTypes, gated.Adjustments)
 			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
 		})
 		It("should apply an overlay's price adjustment, and follow the NodePool its condition selects on", func() {

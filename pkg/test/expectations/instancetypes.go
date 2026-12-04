@@ -75,7 +75,7 @@ func startInstanceTypeFeed(ctx context.Context, env *test.Environment, cloudProv
 		ctx:        ctx,
 		state:      s,
 		provider:   cloudProvider,
-		controller: instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePoolState, s.InstanceTypePublisher),
+		controller: instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePools, s.InstanceTypePublisher),
 		settled:    map[string]uint64{},
 	}
 	c, err := controller.NewTypedUnmanaged[reconcile.Request](f.controller.Name(), controller.TypedOptions[reconcile.Request]{
@@ -136,7 +136,7 @@ func (f *instanceTypeFeed) Reconcile(ctx context.Context, req reconcile.Request)
 func (f *instanceTypeFeed) BeforeWrite(obj client.Object) test.Await {
 	var before []v1.NodeClassReference
 	if _, ok := obj.(*v1.NodePool); ok {
-		if e, ok := f.state.NodePoolState.Get(obj.GetName(), client.UnsafeDisableDeepCopy); ok {
+		if e, ok := f.state.NodePools.Get(obj.GetName(), client.UnsafeDisableDeepCopy); ok {
 			if ref := e.Object.Spec.Template.Spec.NodeClassRef; ref != nil {
 				before = append(before, *ref)
 			}
@@ -243,7 +243,7 @@ func (f *instanceTypeFeed) unpublished(ref v1.NodeClassReference, after uint64) 
 
 // referenced returns whether a NodePool the stores hold references the NodeClass.
 func (f *instanceTypeFeed) referenced(ref v1.NodeClassReference) bool {
-	for _, e := range f.state.NodePoolState.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range f.state.NodePools.List(client.UnsafeDisableDeepCopy) {
 		if r := e.Object.Spec.Template.Spec.NodeClassRef; r != nil && *r == ref {
 			return true
 		}

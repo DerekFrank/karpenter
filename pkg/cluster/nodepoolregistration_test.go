@@ -34,9 +34,9 @@ import (
 // otherwise.
 const registrationNodeClassGeneration = 1
 
-func newRegistrationState() (*NodePoolState, *Registrations) {
+func newRegistrationState() (*NodePools, *Registrations) {
 	st := newSuiteState(testContext())
-	return st.NodePoolState, st.Registrations
+	return st.NodePools, st.Registrations
 }
 
 // registrationNodePool is a NodePool named name, which apply gives the API server's UID and generation.
@@ -45,7 +45,7 @@ func registrationNodePool(name string) *v1.NodePool {
 }
 
 // registration returns what's recorded on the NodePool's entry.
-func registration(s *NodePoolState, name string) Registration {
+func registration(s *NodePools, name string) Registration {
 	e, _ := s.store.Get(name)
 	return e.Intent.Registration.Value
 }
@@ -58,7 +58,7 @@ func recordOutcome(rec *Registrations, nodePool *v1.NodePool, registered bool) {
 	Expect(rec.Record(nodePool, registrationNodeClassGeneration, outcome)).To(Succeed())
 }
 
-func expectRegistration(s *NodePoolState, nodePool *v1.NodePool, want RegistrationStatus) {
+func expectRegistration(s *NodePools, nodePool *v1.NodePool, want RegistrationStatus) {
 	GinkgoHelper()
 	Expect(s.RegistrationHealth(nodePool, registrationNodeClassGeneration).Status).To(Equal(want), "RegistrationHealth(%s)", nodePool.Name)
 }
@@ -75,7 +75,7 @@ func failures(outcomes []bool) int {
 }
 
 var _ = Describe("NodePool Registration", func() {
-	var s *NodePoolState
+	var s *NodePools
 	var rec *Registrations
 	var np *v1.NodePool
 	BeforeEach(func() {
@@ -211,6 +211,6 @@ var _ = Describe("NodePool Registration", func() {
 		remove(np)
 		apply(replacement)
 		Expect(registration(s, np.Name).Outcomes).To(BeNil(), "outcomes once another NodePool took the name, want none")
-		Eventually(func() int { return s.Fields(np.Name).NodeClaims.Active }).Should(Equal(1), "once another NodePool took the name, want the counts kept")
+		Eventually(func() int { return derivedOf(s.Reader, np.Name).NodeClaims.Active }).Should(Equal(1), "once another NodePool took the name, want the counts kept")
 	})
 })

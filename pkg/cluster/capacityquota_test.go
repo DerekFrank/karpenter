@@ -50,7 +50,7 @@ var _ = Describe("CapacityQuota", func() {
 	BeforeEach(func() {
 		s = newSuiteState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}))
 	})
-	quotas := func() *CapacityQuotaState { return s.CapacityQuotaState }
+	quotas := func() *CapacityQuotas { return s.CapacityQuotas }
 	// enforce reconciles the quota controller for the CapacityQuota named name, as its source enqueues it on the
 	// CapacityQuota store's change.
 	enforce := func(name string) {
@@ -69,8 +69,8 @@ var _ = Describe("CapacityQuota", func() {
 		remove(&autoscalingv1beta1.CapacityQuota{ObjectMeta: metav1.ObjectMeta{Name: name}})
 		enforce(name)
 	}
-	used := func(name string) corev1.ResourceList { return quotas().Get(name).Used }
-	reserved := func(name string) corev1.ResourceList { return quotas().Get(name).Reserved }
+	used := func(name string) corev1.ResourceList { return derivedOf(quotas().Reader, name).Used }
+	reserved := func(name string) corev1.ResourceList { return derivedOf(quotas().Reader, name).Reserved }
 	// teamA is a NodeClaim of team a that hasn't launched.
 	teamA := []scheduling.Requirements{scheduling.NewLabelRequirements(map[string]string{"team": "a"})}
 
@@ -265,7 +265,7 @@ var _ = Describe("CapacityQuota", func() {
 					}
 					g.Expect(counted+holding).To(BeNumerically("<=", limit), "after %s, quota %s counted and held over its limit", step, name)
 					g.Eventually(func(g Gomega) {
-						f := quotas().Get(name)
+						f := derivedOf(quotas().Reader, name)
 						g.Expect(f.Used.Cpu().Value()).To(Equal(counted), "after %s, quota %s counted", step, name)
 						g.Expect(f.Reserved.Cpu().Value()).To(Equal(holding), "after %s, quota %s held", step, name)
 					}).Should(Succeed())

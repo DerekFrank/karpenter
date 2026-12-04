@@ -43,7 +43,7 @@ import (
 )
 
 var nodePoolController *counter.Controller
-var nodePools *cluster.NodePoolState
+var nodePools *cluster.NodePools
 var ctx context.Context
 var env *test.Environment
 var cloudProvider *fake.CloudProvider
@@ -61,7 +61,7 @@ var _ = BeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	s := NewClusterState(ctx, env, cloudProvider)
-	nodePools = s.NodePoolState
+	nodePools = s.NodePools
 	nodePoolController = counter.NewController(env.Overlay, cloudProvider, nodePools)
 })
 

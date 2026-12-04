@@ -71,7 +71,7 @@ type Controller struct {
 	policies               []replacePolicy
 	// nodePools and clusters hold the counts of the Nodes, and of those a replace policy matches, per NodePool
 	// (LegacyNodeHealth) and across the cluster (NodeHealth), which Register derives with the policies.
-	nodePools *karpentercluster.NodePoolState
+	nodePools *karpentercluster.NodePools
 	clusters  *karpentercluster.Clusters
 	// conditions is the Node store as a source narrowed to the policy conditions of each managed Node, built in
 	// Register.
@@ -97,7 +97,7 @@ type replacePolicy struct {
 // NewController constructs a controller instance
 func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodes *karpentercluster.Nodes,
 	nodeClaims *karpentercluster.NodeClaims, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string],
-	nodePools *karpentercluster.NodePoolState, clusters *karpentercluster.Clusters, clock clock.Clock, recorder events.Recorder) *Controller {
+	nodePools *karpentercluster.NodePools, clusters *karpentercluster.Clusters, clock clock.Clock, recorder events.Recorder) *Controller {
 	var policies []replacePolicy
 	for _, policy := range cloudProvider.RepairPolicies() {
 		if policy.Action != cloudprovider.ReplaceNode {
@@ -306,12 +306,14 @@ func (c *Controller) annotateTerminationGracePeriod(ctx context.Context, nodeCla
 // For example, given a NodePool with three nodes, one may be unhealthy without rendering the NodePool unhealthy, even though that's 33% of the total nodes.
 // This is analogous to how minAvailable and maxUnavailable work for PodDisruptionBudgets: https://kubernetes.io/docs/tasks/run-application/configure-pdb/#rounding-logic-when-specifying-percentages.
 func (c *Controller) isNodePoolHealthy(nodePoolName string) bool {
-	return healthy(c.nodePools.Fields(nodePoolName).LegacyNodeHealth)
+	e, _ := c.nodePools.Get(nodePoolName, client.UnsafeDisableDeepCopy)
+	return healthy(e.Derived.LegacyNodeHealth)
 }
 
 // isClusterHealthy checks the same threshold across every Node in the cluster, managed or not.
 func (c *Controller) isClusterHealthy() bool {
-	return healthy(c.clusters.Counts().NodeHealth)
+	e, _ := c.clusters.Get(karpentercluster.TheCluster)
+	return healthy(e.Derived.NodeHealth)
 }
 
 func healthy(counts karpentercluster.NodeCounts) bool {

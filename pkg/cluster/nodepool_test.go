@@ -100,7 +100,7 @@ var _ = Describe("NodePool", func() {
 			want := recountNodePools(s)
 			got := map[string]NodePoolFields{}
 			for _, name := range []string{"a", "b", "c"} {
-				got[name] = s.NodePoolState.Fields(name)
+				got[name] = derivedOf(s.NodePools.Reader, name)
 			}
 			for _, name := range lo.Uniq(append(slices.Collect(maps.Keys(got)), slices.Collect(maps.Keys(want))...)) {
 				Expect(equality.Semantic.DeepEqual(nonzeroFields(got[name]), nonzeroFields(want[name]))).To(BeTrue(),

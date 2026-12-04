@@ -108,11 +108,12 @@ var _ = Describe("NodePoolState Recount", func() {
 				}
 			}
 			for _, np := range []string{"a", "b", "stale"} {
-				active, deleting, _ := cs.NodePoolState.GetNodeCount(np)
+				counts := derivedOf(cs.NodePools.Reader, np).NodeClaims
+				active, deleting := counts.Active, counts.Deleting
 				Expect(NodeClaimCounts{Active: active, Deleting: deleting}).To(Equal(want[np]),
 					"after change %d, %s counts %d active and %d deleting, want %+v", i, np, active, deleting, want[np])
-				Expect(cs.NodePoolState.Fields(np).Drifted).To(Equal(wantDrifted[np]),
-					"after change %d, %s counts %d drifted, want %d", i, np, cs.NodePoolState.Fields(np).Drifted, wantDrifted[np])
+				Expect(derivedOf(cs.NodePools.Reader, np).Drifted).To(Equal(wantDrifted[np]),
+					"after change %d, %s counts %d drifted, want %d", i, np, derivedOf(cs.NodePools.Reader, np).Drifted, wantDrifted[np])
 			}
 		}
 	})

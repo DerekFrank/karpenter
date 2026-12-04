@@ -94,7 +94,7 @@ type Controller struct {
 	// a NodePool's pending instance types.
 	instanceTypes *karpentercluster.InstanceTypes
 	nodeClasses   *karpentercluster.NodeClasses
-	nodePools     *karpentercluster.NodePoolState
+	nodePools     *karpentercluster.NodePools
 	provisioner   *provisioning.Provisioner
 	recorder      events.Recorder
 	clock         clock.Clock
@@ -120,7 +120,7 @@ func WithMethods(methods ...Method) option.Function[ControllerOptions] {
 func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Client, provisioner *provisioning.Provisioner,
 	cp cloudprovider.CloudProvider, recorder events.Recorder, nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes,
 	clusters *karpentercluster.Clusters, podsByNode *karpentercluster.PodIndex[string], instanceTypes *karpentercluster.InstanceTypes,
-	nodeClasses *karpentercluster.NodeClasses, repairPolicyMatcher *repair.PolicyMatcher, nodePools *karpentercluster.NodePoolState, queue *Queue,
+	nodeClasses *karpentercluster.NodeClasses, repairPolicyMatcher *repair.PolicyMatcher, nodePools *karpentercluster.NodePools, queue *Queue,
 	opts ...option.Function[ControllerOptions]) *Controller {
 
 	o := option.Resolve(append([]option.Function[ControllerOptions]{WithMethods(NewMethods(ctx, clk, nodeClaims, nodes, podsByNode, instanceTypes,
@@ -149,7 +149,7 @@ func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Clien
 // matches Nodes with, nil when node repair is disabled.
 func NewMethods(ctx context.Context, clk clock.Clock, nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes,
 	podsByNode *karpentercluster.PodIndex[string], instanceTypes *karpentercluster.InstanceTypes, repairPolicyMatcher *repair.PolicyMatcher,
-	nodePools *karpentercluster.NodePoolState, kubeClient client.Client, provisioner *provisioning.Provisioner, cp cloudprovider.CloudProvider,
+	nodePools *karpentercluster.NodePools, kubeClient client.Client, provisioner *provisioning.Provisioner, cp cloudprovider.CloudProvider,
 	recorder events.Recorder, queue *Queue) []Method {
 	c := MakeConsolidation(clk, nodeClaims, nodes, podsByNode, instanceTypes, nodePools, kubeClient, provisioner, cp, recorder, queue)
 	methods := []Method{}

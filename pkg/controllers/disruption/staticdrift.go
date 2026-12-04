@@ -22,6 +22,7 @@ import (
 
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -37,13 +38,13 @@ import (
 
 // StaticDrift is a subreconciler that deletes drifted static candidates.
 type StaticDrift struct {
-	nodePools   *karpentercluster.NodePoolState
+	nodePools   *karpentercluster.NodePools
 	provisioner *provisioning.Provisioner
 	recorder    events.Recorder
 	backoff     *DriftBackoff
 }
 
-func NewStaticDrift(nodePools *karpentercluster.NodePoolState, provisioner *provisioning.Provisioner, recorder events.Recorder, backoff *DriftBackoff) *StaticDrift {
+func NewStaticDrift(nodePools *karpentercluster.NodePools, provisioner *provisioning.Provisioner, recorder events.Recorder, backoff *DriftBackoff) *StaticDrift {
 	return &StaticDrift{
 		nodePools:   nodePools,
 		provisioner: provisioner,
@@ -77,7 +78,8 @@ func (d *StaticDrift) ComputeCommands(ctx context.Context, disruptionBudgetMappi
 		limit, ok := np.Spec.Limits[resources.Node]
 		nodeLimit := lo.Ternary(ok, limit.Value(), int64(math.MaxInt64))
 		// Current nodes, including in-flight ones
-		runningNodes, _, _ := d.nodePools.GetNodeCount(npName)
+		nodePool, _ := d.nodePools.Get(npName, client.UnsafeDisableDeepCopy)
+		runningNodes := nodePool.Derived.NodeClaims.Active
 
 		// We dont want to disrupt nodes until scale down is complete
 		if int64(runningNodes) > lo.FromPtr(np.Spec.Replicas) {

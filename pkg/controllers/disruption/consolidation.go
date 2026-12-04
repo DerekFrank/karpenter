@@ -60,7 +60,7 @@ type consolidation struct {
 	nodes         *karpentercluster.Nodes
 	podsByNode    *karpentercluster.PodIndex[string]
 	instanceTypes *karpentercluster.InstanceTypes
-	nodePools     *karpentercluster.NodePoolState
+	nodePools     *karpentercluster.NodePools
 	kubeClient    client.Client
 	provisioner   *provisioning.Provisioner
 	cloudProvider cloudprovider.CloudProvider
@@ -87,7 +87,7 @@ func (c *consolidation) SetNodePoolTotals(totals map[string]NodePoolTotals) {
 }
 
 func MakeConsolidation(clock clock.Clock, nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes, podsByNode *karpentercluster.PodIndex[string],
-	instanceTypes *karpentercluster.InstanceTypes, nodePools *karpentercluster.NodePoolState, kubeClient client.Client, provisioner *provisioning.Provisioner,
+	instanceTypes *karpentercluster.InstanceTypes, nodePools *karpentercluster.NodePools, kubeClient client.Client, provisioner *provisioning.Provisioner,
 	cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, queue *Queue) consolidation {
 	return consolidation{
 		queue:         queue,

@@ -209,8 +209,8 @@ func newSchedulerFromScenario(f *ScenarioFixture) *scheduling.Scheduler {
 		f.client,
 		f.nodePools,
 		nil, // deletingNodeNames
-		f.clusterState.NodePoolState,
-		f.clusterState.CapacityQuotaState,
+		f.clusterState.NodePools,
+		f.clusterState.CapacityQuotas,
 		f.nodeViews,
 		f.topology,
 		f.itsByNP,

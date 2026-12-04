@@ -53,7 +53,7 @@ import (
 type Controller struct {
 	kubeClient    client.Client
 	overlays      *cluster.NodeOverlays
-	nodePools     *cluster.NodePoolState
+	nodePools     *cluster.NodePools
 	nodeClasses   *cluster.NodeClasses
 	instanceTypes *cluster.InstanceTypes
 	adjustments   *cluster.Adjustments
@@ -67,7 +67,7 @@ func (c *Controller) Name() string {
 // NewController constructs a controller for node overlay validation, which reads the NodeOverlays, the NodePools and
 // their NodeClasses' instance types from cluster state, writes the overlays' status through kubeClient, and writes
 // their adjustments through adjustments.
-func NewController(clk clock.Clock, kubeClient client.Client, overlays *cluster.NodeOverlays, nodePools *cluster.NodePoolState,
+func NewController(clk clock.Clock, kubeClient client.Client, overlays *cluster.NodeOverlays, nodePools *cluster.NodePools,
 	nodeClasses *cluster.NodeClasses, instanceTypes *cluster.InstanceTypes, adjustments *cluster.Adjustments) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,

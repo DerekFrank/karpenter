@@ -51,36 +51,36 @@ var _ = Describe("NodePoolState", func() {
 
 	Context("ReserveReplicas", func() {
 		It("should reserve up to replicas less what is active and reserved", func() {
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 3, 5)).To(HaveLen(3))
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 5, 5)).To(HaveLen(2))
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 3, 5)).To(HaveLen(3))
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 5, 5)).To(HaveLen(2))
 		})
 
 		It("should grant partial capacity when replicas exceed the limit", func() {
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 4, 5)).To(HaveLen(4))
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 10, 5)).To(HaveLen(1))
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 4, 5)).To(HaveLen(4))
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 10, 5)).To(HaveLen(1))
 		})
 
 		It("should return no reservations when no capacity is available", func() {
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 5, 5)).To(HaveLen(5))
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 10, 5)).To(BeEmpty())
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, -1, 5)).To(BeEmpty())
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 5, 5)).To(HaveLen(5))
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 10, 5)).To(BeEmpty())
+			Expect(cs.NodePools.ReserveReplicas(np.Name, -1, 5)).To(BeEmpty())
 		})
 
 		It("should account for running NodeClaims", func() {
 			ExpectApplied(ctx, env.Client, nodeClaim)
-			ExpectNodePoolCounts(cs.NodePoolState, np.Name, 1, 0, 0)
+			ExpectNodePoolCounts(cs.NodePools, np.Name, 1, 0, 0)
 
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 10, 5)).To(HaveLen(4))
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 10, 5)).To(BeEmpty())
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 10, 5)).To(HaveLen(4))
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 10, 5)).To(BeEmpty())
 		})
 
 		It("should account for deleting NodeClaims", func() {
 			ExpectApplied(ctx, env.Client, nodeClaim)
-			ExpectNodePoolCounts(cs.NodePoolState, np.Name, 1, 0, 0)
+			ExpectNodePoolCounts(cs.NodePools, np.Name, 1, 0, 0)
 			Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
 
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 10, 5)).To(HaveLen(4))
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 10, 5)).To(BeEmpty())
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 10, 5)).To(HaveLen(4))
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 10, 5)).To(BeEmpty())
 		})
 
 		It("should never grant more than the limit to concurrent callers", func() {
@@ -88,7 +88,7 @@ var _ = Describe("NodePoolState", func() {
 			var granted atomic.Int64
 			for range 10 {
 				wg.Go(func() {
-					granted.Add(int64(len(cs.NodePoolState.ReserveReplicas(np.Name, 10, 5))))
+					granted.Add(int64(len(cs.NodePools.ReserveReplicas(np.Name, 10, 5))))
 				})
 			}
 			wg.Wait()
@@ -98,69 +98,69 @@ var _ = Describe("NodePoolState", func() {
 
 	Context("Reservations", func() {
 		It("should free a released reservation", func() {
-			reservations := cs.NodePoolState.ReserveReplicas(np.Name, 5, 5)
+			reservations := cs.NodePools.ReserveReplicas(np.Name, 5, 5)
 			Expect(reservations).To(HaveLen(5))
 			reservations[:2].Release()
-			ExpectNodePoolCounts(cs.NodePoolState, np.Name, 0, 0, 3)
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 5, 5)).To(HaveLen(2))
+			ExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 3)
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 5, 5)).To(HaveLen(2))
 		})
 
 		It("should release a reservation once", func() {
-			reservations := cs.NodePoolState.ReserveReplicas(np.Name, 2, 5)
+			reservations := cs.NodePools.ReserveReplicas(np.Name, 2, 5)
 			reservations[0].Release()
 			reservations[0].Release()
 			reservations[0].Bind(nodeClaim.Name)
-			ExpectNodePoolCounts(cs.NodePoolState, np.Name, 0, 0, 1)
+			ExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 1)
 		})
 
 		It("should hold a bound reservation until the NodeClaim counts, and never count the NodeClaim zero times", func() {
-			reservations := cs.NodePoolState.ReserveReplicas(np.Name, 1, 1)
+			reservations := cs.NodePools.ReserveReplicas(np.Name, 1, 1)
 			Expect(reservations).To(HaveLen(1))
 			reservations[0].Bind(nodeClaim.Name)
 
 			// Bound, but cluster state hasn't seen the NodeClaim yet: the reservation still holds its node.
-			ConsistentlyExpectNodePoolCounts(cs.NodePoolState, np.Name, 0, 0, 1)
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 1, 1)).To(BeEmpty())
+			ConsistentlyExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 1)
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 1, 1)).To(BeEmpty())
 
 			ExpectApplied(ctx, env.Client, nodeClaim)
-			ExpectNodePoolCounts(cs.NodePoolState, np.Name, 1, 0, 0)
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 1, 1)).To(BeEmpty())
+			ExpectNodePoolCounts(cs.NodePools, np.Name, 1, 0, 0)
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 1, 1)).To(BeEmpty())
 		})
 
 		It("should release a reservation bound to a NodeClaim the counts already include", func() {
-			reservations := cs.NodePoolState.ReserveReplicas(np.Name, 1, 2)
+			reservations := cs.NodePools.ReserveReplicas(np.Name, 1, 2)
 			ExpectApplied(ctx, env.Client, nodeClaim)
-			ExpectNodePoolCounts(cs.NodePoolState, np.Name, 1, 0, 1)
+			ExpectNodePoolCounts(cs.NodePools, np.Name, 1, 0, 1)
 
 			reservations[0].Bind(nodeClaim.Name)
-			ExpectNodePoolCounts(cs.NodePoolState, np.Name, 1, 0, 0)
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 2, 2)).To(HaveLen(1))
+			ExpectNodePoolCounts(cs.NodePools, np.Name, 1, 0, 0)
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 2, 2)).To(HaveLen(1))
 		})
 
 		It("should release a bound reservation whose NodeClaim is deleted before it counts", func() {
-			reservations := cs.NodePoolState.ReserveReplicas(np.Name, 1, 2)
+			reservations := cs.NodePools.ReserveReplicas(np.Name, 1, 2)
 			reservations[0].Bind(nodeClaim.Name)
-			ConsistentlyExpectNodePoolCounts(cs.NodePoolState, np.Name, 0, 0, 1)
+			ConsistentlyExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 1)
 
 			ExpectApplied(ctx, env.Client, nodeClaim)
 			ExpectDeleted(ctx, env.Client, nodeClaim)
-			ExpectNodePoolCounts(cs.NodePoolState, np.Name, 0, 0, 0)
+			ExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 0)
 		})
 
 		It("should expire a reservation that is never counted", func() {
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 1, 2)).To(HaveLen(1))
-			bound := cs.NodePoolState.ReserveReplicas(np.Name, 2, 2)
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 1, 2)).To(HaveLen(1))
+			bound := cs.NodePools.ReserveReplicas(np.Name, 2, 2)
 			bound[0].Bind(nodeClaim.Name)
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 3, 2)).To(BeEmpty())
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 3, 2)).To(BeEmpty())
 
 			env.Clock.Step(karpentercluster.ReservationTTL)
-			ExpectNodePoolCounts(cs.NodePoolState, np.Name, 0, 0, 0)
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 2, 2)).To(HaveLen(2))
+			ExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 0)
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 2, 2)).To(HaveLen(2))
 		})
 
 		It("should keep reservations while a NodePool has no NodeClaims", func() {
-			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 2, 5)).To(HaveLen(2))
-			ExpectNodePoolCounts(cs.NodePoolState, np.Name, 0, 0, 2)
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 2, 5)).To(HaveLen(2))
+			ExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 2)
 		})
 	})
 })
@@ -204,7 +204,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 			It("should track NodeClaim in running state when created with ProviderID", func() {
 				ExpectApplied(ctx, env.Client, nodeClaim)
 
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 
 				_, held := cs.NodeClaims.Get(nodeClaim.Name)
 				Expect(held).To(BeTrue())
@@ -223,7 +223,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 
 				ExpectApplied(ctx, env.Client, nodeClaimWithoutProvider)
 
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 
 				_, held := cs.NodeClaims.Get(nodeClaimWithoutProvider.Name)
 				Expect(held).To(BeTrue())
@@ -240,7 +240,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 
 				ExpectApplied(ctx, env.Client, nodeClaimWithoutNodePool)
 
-				ConsistentlyExpectNodePoolCounts(cs.NodePoolState, "", 0, 0, 0)
+				ConsistentlyExpectNodePoolCounts(cs.NodePools, "", 0, 0, 0)
 
 				_, held := cs.NodeClaims.Get(nodeClaimWithoutNodePool.Name)
 				Expect(held).To(BeTrue())
@@ -261,14 +261,14 @@ var _ = Describe("NodePoolState Tracking", func() {
 
 				ExpectApplied(ctx, env.Client, nodeClaim, nodeClaim3)
 
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 2, 0, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 0)
 			})
 
 			It("should track NodeClaims across different NodePools", func() {
 				ExpectApplied(ctx, env.Client, nodeClaim, nodeClaim2)
 
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool2.Name, 1, 0, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool2.Name, 1, 0, 0)
 			})
 		})
 
@@ -279,66 +279,66 @@ var _ = Describe("NodePoolState Tracking", func() {
 
 			It("should be a no-op when NodeClaim is already tracked and no state change", func() {
 				// Verify initial state
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 
 				// Update NodeClaim with annotation change (no state change)
 				nodeClaim.Annotations = map[string]string{"test": "annotation"}
 				ExpectApplied(ctx, env.Client, nodeClaim)
 
 				// State should remain the same
-				ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 			})
 
 			It("should handle NodeClaim ProviderID change", func() {
 				// Verify initial state
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 
 				// Change ProviderID
 				nodeClaim.Status.ProviderID = test.RandomProviderID()
 				ExpectApplied(ctx, env.Client, nodeClaim)
 
 				// Should still track the NodeClaim correctly
-				ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 			})
 
 			It("should count a NodeClaim as deleting once it's disrupted, and as active once the disruption clears", func() {
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 
 				nodeClaim.StatusConditions().SetTrueWithReason(v1.ConditionTypeDisruptionReason, string(v1.DisruptionReasonDrifted), string(v1.DisruptionReasonDrifted))
 				ExpectApplied(ctx, env.Client, nodeClaim)
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 1, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 1, 0)
 
 				nodeClaim.Annotations = map[string]string{"updated": "true"}
 				ExpectApplied(ctx, env.Client, nodeClaim)
-				ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 1, 0)
+				ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 1, 0)
 
 				Expect(nodeClaim.StatusConditions().Clear(v1.ConditionTypeDisruptionReason)).To(Succeed())
 				ExpectApplied(ctx, env.Client, nodeClaim)
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 			})
 
 			It("should count a NodeClaim as deleting once it's being deleted", func() {
 				nodeClaim.Finalizers = []string{v1.TerminationFinalizer}
 				ExpectApplied(ctx, env.Client, nodeClaim)
 				Expect(env.Client.Delete(ctx, nodeClaim)).To(Succeed())
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 1, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 1, 0)
 			})
 
 			It("should not change the counts when a node is marked for deletion", func() {
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 				Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
-				ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 			})
 
 			It("should handle NodeClaim cleanup correctly", func() {
 				ExpectApplied(ctx, env.Client, nodeClaim)
 
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 
 				// Delete the NodeClaim
 				ExpectDeleted(ctx, env.Client, nodeClaim)
 
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 0, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 0)
 			})
 		})
 
@@ -348,13 +348,13 @@ var _ = Describe("NodePoolState Tracking", func() {
 			})
 
 			It("should remove NodeClaim from nodepool state", func() {
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 				_, held := cs.NodeClaims.Get(nodeClaim.Name)
 				Expect(held).To(BeTrue())
 
 				ExpectDeleted(ctx, env.Client, nodeClaim)
 
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 0, 0)
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 0)
 				Eventually(func() bool { _, held := cs.NodeClaims.Get(nodeClaim.Name); return held }).Should(BeFalse())
 			})
 
@@ -371,37 +371,37 @@ var _ = Describe("NodePoolState Tracking", func() {
 			disrupted := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}}})
 			disrupted.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
 			ExpectApplied(ctx, env.Client, disrupted)
-			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 1, 0)
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 1, 0)
 
-			first := cs.NodePoolState.ReserveReplicas(nodePool.Name, 3, 5)
+			first := cs.NodePools.ReserveReplicas(nodePool.Name, 3, 5)
 			Expect(first).To(HaveLen(2))
-			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 1, 2)
-			second := cs.NodePoolState.ReserveReplicas(nodePool.Name, 10, 5)
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 1, 2)
+			second := cs.NodePools.ReserveReplicas(nodePool.Name, 10, 5)
 			Expect(second).To(HaveLen(1))
-			Expect(cs.NodePoolState.ReserveReplicas(nodePool.Name, 10, 5)).To(BeEmpty())
+			Expect(cs.NodePools.ReserveReplicas(nodePool.Name, 10, 5)).To(BeEmpty())
 
 			first.Release()
 			second.Release()
-			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 1, 0)
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 1, 0)
 		})
 
 		It("should keep reservations when a NodePool's last NodeClaim is deleted", func() {
-			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
-			Expect(cs.NodePoolState.ReserveReplicas(nodePool.Name, 3, 5)).To(HaveLen(2))
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
+			Expect(cs.NodePools.ReserveReplicas(nodePool.Name, 3, 5)).To(HaveLen(2))
 			ExpectDeleted(ctx, env.Client, nodeClaim)
-			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 0, 2)
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 2)
 		})
 
 		It("should reserve atomically under concurrent callers", func() {
-			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 			var wg sync.WaitGroup
 			var granted atomic.Int64
 			for range 50 {
-				wg.Go(func() { granted.Add(int64(len(cs.NodePoolState.ReserveReplicas(nodePool.Name, 10, 10)))) })
+				wg.Go(func() { granted.Add(int64(len(cs.NodePools.ReserveReplicas(nodePool.Name, 10, 10)))) })
 			}
 			wg.Wait()
 			Expect(granted.Load()).To(BeEquivalentTo(9))
-			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 9)
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 9)
 		})
 	})
 })

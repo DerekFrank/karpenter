@@ -62,7 +62,7 @@ type Controller struct {
 	cloudProvider cloudprovider.CloudProvider
 	nodeClaims    *karpentercluster.NodeClaims
 	podsByNode    *karpentercluster.PodIndex[string]
-	nodePools     *karpentercluster.NodePoolState
+	nodePools     *karpentercluster.NodePools
 	instanceTypes *karpentercluster.InstanceTypes
 	queue         *Queue
 
@@ -80,7 +80,7 @@ func NewController(
 	cloudProvider cloudprovider.CloudProvider,
 	nodeClaims *karpentercluster.NodeClaims,
 	podsByNode *karpentercluster.PodIndex[string],
-	nodePools *karpentercluster.NodePoolState,
+	nodePools *karpentercluster.NodePools,
 	instanceTypes *karpentercluster.InstanceTypes,
 	queue *Queue,
 ) *Controller {

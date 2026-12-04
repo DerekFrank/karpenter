@@ -156,8 +156,8 @@ var _ = Describe("Repair", func() {
 	// newRepairController builds an isolated repair-only disruption controller around the suite's repair policy matcher,
 	// which useRepairPolicies recompiles in place, so a spec that changes policies needn't build the controller again.
 	newRepairController := func() {
-		repair = disruption.NewRepair(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePoolState, env.Overlay, prov, cloudProvider, recorder, queue), cs.RepairPolicyMatcher)
-		repairController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePoolState, queue,
+		repair = disruption.NewRepair(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue), cs.RepairPolicyMatcher)
+		repairController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue,
 			disruption.WithMethods(repair))
 	}
 
@@ -936,8 +936,8 @@ var _ = Describe("Repair", func() {
 		injectedErr := errors.New("injected termination timestamp patch failure")
 		failingClient := &terminationTimestampPatchErrorClient{Client: env.Overlay, err: injectedErr, failNext: true}
 		failingQueue := disruption.NewQueue(failingClient, recorder, cs.NodeClaims, env.Clock, prov, cs.Deletion, driftBackoff)
-		failingRepair := disruption.NewRepair(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePoolState, failingClient, prov, cloudProvider, recorder, failingQueue), cs.RepairPolicyMatcher)
-		failingController := disruption.NewController(ctx, env.Clock, failingClient, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePoolState, failingQueue,
+		failingRepair := disruption.NewRepair(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, failingClient, prov, cloudProvider, recorder, failingQueue), cs.RepairPolicyMatcher)
+		failingController := disruption.NewController(ctx, env.Clock, failingClient, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, failingQueue,
 			disruption.WithMethods(failingRepair))
 
 		nodeClaim.Finalizers = append(nodeClaim.Finalizers, "karpenter.sh/test-finalizer")
@@ -1117,15 +1117,15 @@ var _ = Describe("Repair", func() {
 		markUnhealthy(nodes[0], "BadNode")
 		env.Clock.Step(31 * time.Minute)
 		// Another reserver holds a node against the NodePool before the repair pass starts.
-		ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 5, 0, 0)
-		held := cs.NodePoolState.ReserveReplicas(nodePool.Name, 6, math.MaxInt64)
+		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 5, 0, 0)
+		held := cs.NodePools.ReserveReplicas(nodePool.Name, 6, math.MaxInt64)
 		Expect(held).To(HaveLen(1))
 		DeferCleanup(held.Release)
 
 		ExpectSingletonReconciled(ctx, repairController)
 
 		Expect(queue.GetCommands()).To(BeEmpty())
-		Expect(cs.NodePoolState.Fields(nodePool.Name).Reserved).To(Equal(1), "repair reserved nothing")
+		Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).Reserved).To(Equal(1), "repair reserved nothing")
 	})
 	It("should honor a static NodePool node limit before reserving replacement capacity", func() {
 		nodePool = test.StaticNodePool(v1.NodePool{
@@ -1182,7 +1182,7 @@ var _ = Describe("Repair", func() {
 		delete(queue.NodeClaimToCommand, candidates[0].NodeClaim.Name)
 		queue.Unlock()
 
-		reservations := cs.NodePoolState.ReserveReplicas(nodePool.Name, 10, 6)
+		reservations := cs.NodePools.ReserveReplicas(nodePool.Name, 10, 6)
 		Expect(reservations).To(HaveLen(1))
 		reservations.Release()
 	})
@@ -1202,8 +1202,8 @@ var _ = Describe("Repair", func() {
 			recorder,
 			cloudProvider,
 			cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses,
-			cs.NodePoolState,
-			cs.CapacityQuotaState,
+			cs.NodePools,
+			cs.CapacityQuotas,
 			env.Clock,
 			deviceallocation.NewController(failingClient),
 			virtualpods.NewVirtualPodCache(failingClient),
@@ -1215,7 +1215,7 @@ var _ = Describe("Repair", func() {
 		failingRepair := disruption.NewRepair(disruption.MakeConsolidation(
 			env.Clock,
 			cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes,
-			cs.NodePoolState,
+			cs.NodePools,
 			failingClient,
 			failingProvisioner,
 			cloudProvider,

@@ -43,18 +43,11 @@ func (r Reservations) Release() {
 	}
 }
 
-// GetNodeCount returns the NodePool's active and deleting NodeClaims, and the nodes reserved for NodeClaims the counts
-// don't include yet.
-func (n *NodePoolState) GetNodeCount(nodePoolName string) (active, deleting, reserved int) {
-	f := n.Fields(nodePoolName)
-	return f.NodeClaims.Active, f.NodeClaims.Deleting, f.Reserved
-}
-
 // ReserveReplicas reserves nodes for a static NodePool's NodeClaims a caller is about to create, up to replicas less the
 // NodePool's active and reserved nodes, and without its active, deleting and reserved nodes exceeding limit, and returns
 // a Reservation for each. Each admit checks both bounds under the store's lock, so a node another controller reserves
 // meanwhile, such as a disruption replacement, counts against replicas however the two interleave.
-func (n *NodePoolState) ReserveReplicas(nodePoolName string, replicas, limit int64) Reservations {
+func (n *NodePools) ReserveReplicas(nodePoolName string, replicas, limit int64) Reservations {
 	return n.reservations.Reserve(nodePoolName, int(max(0, replicas)), 1, nil, func(f NodePoolFields) bool {
 		return int64(f.NodeClaims.Active+f.Reserved) <= replicas && int64(f.NodeClaims.Active+f.NodeClaims.Deleting+f.Reserved) <= limit
 	})
@@ -66,7 +59,7 @@ func (n *NodePoolState) ReserveReplicas(nodePoolName string, replicas, limit int
 // that its active nodes and the nodes others reserved don't exceed replicas, so a replacement is never staged while a
 // scale-down is due or another reserver's nodes already fill replicas. A replacement's own reservation, and those granted
 // before it, aren't counted against replicas, since each replaces a node that counts as active until it's marked.
-func (n *NodePoolState) ReserveReplacements(nodePoolName string, replicas, limit, wanted int64) (Reservations, bool) {
+func (n *NodePools) ReserveReplacements(nodePoolName string, replicas, limit, wanted int64) (Reservations, bool) {
 	var granted int
 	var overReplicas bool
 	reservations := n.reservations.Reserve(nodePoolName, int(max(0, wanted)), 1, nil, func(f NodePoolFields) bool {
@@ -93,7 +86,7 @@ type ResourceReservation = *state.Claim[string, string, resources.Resources]
 // it doesn't fit. replacing names NodeClaims that count now and stop counting before the new one launches, such as the
 // candidates a disruption command replaces, so what they count is credited. A caller reserving against several
 // NodePools reserves them in sorted name order and, on a refusal, releases every reservation it holds.
-func (n *NodePoolState) ReserveResources(nodePoolName string, limits, value corev1.ResourceList, replacing []string) ResourceReservation {
+func (n *NodePools) ReserveResources(nodePoolName string, limits, value corev1.ResourceList, replacing []string) ResourceReservation {
 	claims := n.resourceReservations.Reserve(nodePoolName, 1, resources.Resources(value), replacing, func(f NodePoolFields) bool {
 		return withinLimits(limits, f.Usage, f.ReservedResources)
 	})
@@ -101,12 +94,6 @@ func (n *NodePoolState) ReserveResources(nodePoolName string, limits, value core
 		return nil
 	}
 	return claims[0]
-}
-
-// ReservedResources returns what is held against the NodePool's resource limits for NodeClaims whose launched capacity
-// Usage doesn't count yet (NodePoolFields.ReservedResources). It's shared; copy it to change it.
-func (n *NodePoolState) ReservedResources(nodePoolName string) corev1.ResourceList {
-	return n.Fields(nodePoolName).ReservedResources
 }
 
 // withinLimits returns whether counted and held together are within every limit.

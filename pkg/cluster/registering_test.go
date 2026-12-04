@@ -90,8 +90,8 @@ var _ = Describe("Registering window", func() {
 				c.SchedulerNodeClaims++
 			}
 		}
-		c.Active, _, _ = cs.NodePoolState.GetNodeCount(nodePool.Name)
-		c.Launches = len(cs.NodePoolState.LaunchedNodes(nodePool.Name))
+		c.Active = DerivedOf(cs.NodePools.Reader, nodePool.Name).NodeClaims.Active
+		c.Launches = len(cs.NodePools.LaunchedNodes(nodePool.Name))
 		return c
 	}
 

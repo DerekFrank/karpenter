@@ -69,15 +69,17 @@ type legacyHealth struct {
 func deriveLegacyHealth(s State, unhealthy func(*corev1.Node) bool) legacyHealth {
 	return legacyHealth{
 		s:         s,
-		nodePools: s.NodePoolState.DeriveLegacyNodeHealth(s.Nodes, unhealthy),
+		nodePools: s.NodePools.DeriveLegacyNodeHealth(s.Nodes, unhealthy),
 		cluster:   s.Cluster.DeriveNodeHealth(s.Nodes, unhealthy),
 	}
 }
 
 func (h legacyHealth) NodePool(name string) NodeCounts {
-	return h.s.NodePoolState.Fields(name).LegacyNodeHealth
+	return derivedOf(h.s.NodePools.Reader, name).LegacyNodeHealth
 }
-func (h legacyHealth) Cluster() NodeCounts { return h.s.Cluster.Counts().NodeHealth }
+func (h legacyHealth) Cluster() NodeCounts {
+	return derivedOf(h.s.Cluster.Reader, TheCluster).NodeHealth
+}
 
 // start starts both counts' sources on queue, and waits for them to sync.
 func (h legacyHealth) start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request], enqueue func(*corev1.Node) bool) {
@@ -105,7 +107,7 @@ var _ = Describe("NodeHealth", func() {
 
 	It("should count Nodes per NodePool", func() {
 		s := newSuiteState(testContext(), WithRepairPolicyMatcher(testMatcher()))
-		nodePools := s.NodePoolState
+		nodePools := s.NodePools
 		apply(
 			suiteNode("a-1", "a", true), suiteNode("a-2", "a", false), suiteNode("a-3", "a", false),
 			suiteNode("b-1", "b", true),
@@ -118,10 +120,12 @@ var _ = Describe("NodeHealth", func() {
 			Status:     v1.NodeClaimStatus{ProviderID: "fake://launching"},
 		}))
 
-		health := func(name string) func() NodeCounts { return func() NodeCounts { return nodePools.NodeHealth(name) } }
+		health := func(name string) func() NodeCounts {
+			return func() NodeCounts { return derivedOf(nodePools.Reader, name).NodeHealth }
+		}
 		Eventually(health("a")).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 1}))
 		Eventually(health("b")).Should(Equal(NodeCounts{Nodes: 1, Unhealthy: 1}))
-		Expect(nodePools.NodeHealth("missing")).To(Equal(NodeCounts{}))
+		Expect(derivedOf(nodePools.Reader, "missing").NodeHealth).To(Equal(NodeCounts{}))
 
 		// A Node that recovers stops counting as unhealthy.
 		apply(suiteNode("a-1", "a", false))
@@ -249,7 +253,7 @@ var _ = Describe("NodeHealth", func() {
 		Expect(h.NodePool("a")).To(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
 		apply(suiteNode("a-3", "a", false))
 		Eventually(func() NodeCounts { return h.NodePool("a") }).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 2}))
-		Eventually(func() NodeCounts { return s.NodePoolState.NodeHealth("a") }).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 1}))
+		Eventually(func() NodeCounts { return derivedOf(s.NodePools.Reader, "a").NodeHealth }).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 1}))
 		Eventually(h.Cluster).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 2}))
 	})
 	// Writers race through env.Client, creating, changing and removing Nodes under a few names, and the counts settle
@@ -314,7 +318,7 @@ var _ = Describe("NodeHealth", func() {
 			}
 			got := map[string]NodeCounts{}
 			for _, name := range pools[1:] {
-				if health := c.NodePoolState.NodeHealth(name); health != (NodeCounts{}) {
+				if health := derivedOf(c.NodePools.Reader, name).NodeHealth; health != (NodeCounts{}) {
 					got[name] = health
 				}
 			}

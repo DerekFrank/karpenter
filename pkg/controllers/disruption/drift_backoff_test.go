@@ -359,7 +359,7 @@ var _ = Describe("DriftBackoff", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: ingress.Name}}})
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDrifted)
 		ExpectApplied(ctx, env.Client, nodeClaim, node)
-		Eventually(func() int { return cs.NodePoolState.Fields(ingress.Name).Drifted }).Should(Equal(1))
+		Eventually(func() int { return DerivedOf(cs.NodePools.Reader, ingress.Name).Drifted }).Should(Equal(1))
 
 		Expect(backoff.Fail(spark, env.Clock.Now())).To(BeTrue())
 		Expect(backoff.Fail(ingress, env.Clock.Now())).To(BeTrue())

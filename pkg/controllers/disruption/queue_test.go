@@ -140,7 +140,7 @@ var _ = Describe("Queue", func() {
 			Expect(ExpectNodeExists(ctx, env.Client, node1.Name).Spec.Taints).ToNot(ContainElement(v1.DisruptedNoScheduleTaint))
 			Expect(ExpectExists(ctx, env.Client, nodeClaim1).StatusConditions().Get(v1.ConditionTypeDisruptionReason)).To(BeNil())
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
-			Expect(cs.NodePoolState.Fields(nodePool.Name).ReservedResources).To(BeEmpty())
+			Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).ReservedResources).To(BeEmpty())
 		})
 	})
 	Context("Reconcile", func() {
@@ -321,7 +321,7 @@ var _ = Describe("Queue", func() {
 			// A single-node consolidation command's Decision() is "replace" (it has both
 			// candidates and replacements) while its ConsolidationType() is "single". The
 			// failures metric must report the consolidation type, not the decision.
-			c := disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePoolState, env.Overlay, prov, cloudProvider, recorder, queue)
+			c := disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 			cmd := &disruption.Command{
 				Method:            disruption.NewSingleNodeConsolidation(c),
 				CreationTimestamp: env.Clock.Now(),
@@ -593,7 +593,7 @@ var _ = Describe("Queue", func() {
 				return disruption.NewDrift(env.Overlay, prov, recorder, env.Clock, driftBackoff)
 			}
 			emptinessMethod := func() disruption.Method {
-				return disruption.NewEmptiness(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePoolState, env.Overlay, prov, cloudProvider, recorder, queue))
+				return disruption.NewEmptiness(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue))
 			}
 			withReplacement := func(nodePool *v1.NodePool) []*disruption.Replacement {
 				nct := scheduling.NewNodeClaimTemplate(nodePool)
@@ -614,7 +614,7 @@ var _ = Describe("Queue", func() {
 				// fails before the command ever enters the queue: the failure is never observed by Queue.Reconcile, so
 				// StartCommand itself must arm back-off.
 				failing := &nodeClaimCreateErrorClient{Client: env.Overlay}
-				p := provisioning.NewProvisioner(failing, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePoolState, cs.CapacityQuotaState, env.Clock, draController, virtualpods.NewVirtualPodCache(failing), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+				p := provisioning.NewProvisioner(failing, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(failing), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 				q := disruption.NewQueue(failing, recorder, cs.NodeClaims, env.Clock, p, cs.Deletion, driftBackoff)
 				err := q.StartCommand(ctx, cmd)
 				Expect(err).To(HaveOccurred())
@@ -707,7 +707,7 @@ var _ = Describe("Queue", func() {
 					return env.Sources(obj)
 				}))
 				DeferCleanup(unsynced.Close)
-				p := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePoolState, unsynced.CapacityQuotaState, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+				p := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, unsynced.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 				startRefused(p)
 				Expect(driftBackedOff(nodePool)).To(BeFalse())
 			})

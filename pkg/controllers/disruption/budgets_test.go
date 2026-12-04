@@ -191,7 +191,7 @@ var _ = Describe("NodePoolStats", func() {
 				wantNodes, wantDisrupting := recountNodePoolStats(cs.NodeClaims, nodes, reason)
 				// NodePool names are never empty, so nodes without the label count toward none.
 				for _, np := range []string{"a", "b"} {
-					numNodes, disrupting := disruption.NodePoolStats(cs.NodePoolState, np, reason)
+					numNodes, disrupting := disruption.NodePoolStats(cs.NodePools, np, reason)
 					Expect([]int{numNodes, disrupting}).To(Equal([]int{wantNodes[np], wantDisrupting[np]}),
 						"after change %d, NodePool %s for %s counts %d nodes and %d disrupting, want %d and %d", i, np, reason, numNodes, disrupting, wantNodes[np], wantDisrupting[np])
 				}

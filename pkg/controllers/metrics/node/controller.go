@@ -218,7 +218,8 @@ type Controller struct {
 
 // nodeCount is how many nodes cluster state reads: the launched NodeClaims, and the unmanaged Nodes.
 func (c *Controller) nodeCount() int {
-	counts := c.clusters.Counts()
+	cluster, _ := c.clusters.Get(karpentercluster.TheCluster)
+	counts := cluster.Derived
 	return counts.LaunchedNodeClaims + counts.UnmanagedNodes
 }
 

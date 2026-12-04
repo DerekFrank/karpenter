@@ -108,7 +108,7 @@ var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cloudProvider)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
-	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePoolState, cs.CapacityQuotaState, provClock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, provClock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 })
 
 var _ = AfterSuite(func() {
@@ -1063,8 +1063,8 @@ var _ = Describe("Provisioning", func() {
 				Expect(err).To(HaveOccurred())
 				Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
 				// The refused NodeClaim's reservation is released, and the created one's still holds.
-				Expect(cs.NodePoolState.Fields(nodePool.Name).ReservedResources).To(HaveKey(corev1.ResourceCPU))
-				Expect(cs.NodePoolState.Fields(nodePool.Name).ReservedResources[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
+				Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).ReservedResources).To(HaveKey(corev1.ResourceCPU))
+				Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).ReservedResources[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
 			})
 			It("should count a NodeClaim's launched capacity in place of its reservation once it launches", func() {
 				results := ExpectProvisionedResults(ctx, env.Client, prov, pod())
@@ -1076,7 +1076,7 @@ var _ = Describe("Provisioning", func() {
 				ExpectApplied(ctx, env.Client, nodeClaim)
 
 				Eventually(func(g Gomega) {
-					fields := cs.NodePoolState.Fields(nodePool.Name)
+					fields := DerivedOf(cs.NodePools.Reader, nodePool.Name)
 					g.Expect(fields.Usage[corev1.ResourceCPU]).To(BeComparableTo(resource.MustParse("2")))
 					g.Expect(fields.ReservedResources).To(BeEmpty())
 				}).Should(Succeed())

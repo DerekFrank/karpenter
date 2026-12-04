@@ -101,7 +101,7 @@ func (r Registration) Health() RegistrationHealth {
 // RegistrationHealth returns the NodePool's registration health from the outcomes recorded for its current spec, with
 // its NodeClass at nodeClassGeneration. With none recorded, such as after a restart or a spec change, it's
 // RegistrationUnknown.
-func (n *NodePoolState) RegistrationHealth(nodePool *v1.NodePool, nodeClassGeneration int64) RegistrationHealth {
+func (n *NodePools) RegistrationHealth(nodePool *v1.NodePool, nodeClassGeneration int64) RegistrationHealth {
 	e, _ := n.store.Get(nodePool.Name)
 	r := e.Intent.Registration.Value
 	if r.outcomes(RegistrationKeyOf(nodePool, nodeClassGeneration)) == nil {
@@ -117,7 +117,7 @@ type Registrations struct {
 	intent    *nodePoolIntent[Registration]
 }
 
-func newRegistrations(n *NodePoolState) *Registrations {
+func newRegistrations(n *NodePools) *Registrations {
 	return &Registrations{nodePools: n.store, intent: newIntent(n.store, nodePoolResource, metrics.NodePoolIntentStore, metrics.RegistrationIntentField,
 		func(i *NodePoolIntent) *state.Intended[Registration] { return &i.Registration })}
 }

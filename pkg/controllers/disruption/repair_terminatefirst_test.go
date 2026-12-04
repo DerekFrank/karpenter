@@ -66,8 +66,8 @@ var _ = Describe("Repair/TerminateFirst", func() {
 		useRepairPolicies([]cloudprovider.RepairPolicy{
 			{ConditionType: "BadNode", ConditionStatus: corev1.ConditionFalse, TolerationDuration: 30 * time.Minute, TerminationGracePeriod: lo.ToPtr(repairTGP), Action: cloudprovider.ReplaceNode},
 		})
-		repairController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePoolState, queue,
-			disruption.WithMethods(disruption.NewRepair(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePoolState, env.Overlay, prov, cloudProvider, recorder, queue), cs.RepairPolicyMatcher)))
+		repairController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue,
+			disruption.WithMethods(disruption.NewRepair(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue), cs.RepairPolicyMatcher)))
 	})
 
 	// staticNodePoolAtLimit: limit == replicas, so the pool is at its limit and can't stage a replacement.
@@ -145,8 +145,8 @@ var _ = Describe("Repair/TerminateFirst", func() {
 		// Simulate an outstanding reservation (an in-flight replacement from another command) consuming the only spare
 		// slot under the limit. A naive active-node count (1 < 2) would wrongly see headroom and replace-first. It's
 		// taken after the clock step, which would otherwise expire it.
-		ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
-		Expect(cs.NodePoolState.ReserveReplicas(nodePool.Name, 2, 2)).To(HaveLen(1))
+		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
+		Expect(cs.NodePools.ReserveReplicas(nodePool.Name, 2, 2)).To(HaveLen(1))
 
 		ExpectSingletonReconciled(ctx, repairController)
 
@@ -685,7 +685,7 @@ var _ = Describe("Repair/TerminateFirst", func() {
 			ExpectMetricCounterValue(disruption.TerminateFirstDecisionsTotal, 1, map[string]string{metrics.NodePoolLabel: nodePool.Name, metrics.ReasonLabel: "unhealthy", disruption.TerminateFirstReasonDim.Name: string(disruption.TerminateFirstNoReservedCapacity)})
 			Expect(cmds[0].Replacements).To(HaveLen(0))
 			// The delete-only path must not hold the limits.nodes slot it never uses.
-			Expect(cs.NodePoolState.ReserveReplicas(nodePool.Name, 10, 2)).To(HaveLen(1))
+			Expect(cs.NodePools.ReserveReplicas(nodePool.Name, 10, 2)).To(HaveLen(1))
 		})
 
 		// A node whose reservation is no longer offered frees no slot a refill could launch into, so terminating it first

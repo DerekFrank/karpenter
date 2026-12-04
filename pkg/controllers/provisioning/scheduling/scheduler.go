@@ -144,10 +144,10 @@ var IsConsolidationSimulation = func(opts *options) {
 func NewScheduler(
 	ctx context.Context,
 	kubeClient client.Client,
-	nodePools []*v1.NodePool,
+	pools []*v1.NodePool,
 	deletingNodeNames sets.Set[string],
-	nodePoolState *karpentercluster.NodePoolState,
-	capacityQuotas *karpentercluster.CapacityQuotaState,
+	nodePools *karpentercluster.NodePools,
+	capacityQuotas *karpentercluster.CapacityQuotas,
 	nodeViews []karpentercluster.NodeView,
 	topology *Topology,
 	instanceTypes map[string][]*cloudprovider.InstanceType,
@@ -173,7 +173,7 @@ func NewScheduler(
 	// if any of the nodePools add a taint with a prefer no schedule effect, we add a toleration for the taint
 	// during preference relaxation
 	toleratePreferNoSchedule := false
-	for _, np := range nodePools {
+	for _, np := range pools {
 		for _, taint := range np.Spec.Template.Spec.Taints {
 			if taint.Effect == corev1.TaintEffectPreferNoSchedule {
 				toleratePreferNoSchedule = true
@@ -182,7 +182,7 @@ func NewScheduler(
 	}
 	// Pre-filter instance types eligible for NodePools to reduce work done during scheduling loops for pods
 	// if no templates remain, we still want to build the scheduler so that Karpenter can ack pods which can schedule to existing and in-flight capacity
-	templates := lo.FilterMap(nodePools, func(np *v1.NodePool, _ int) (*NodeClaimTemplate, bool) {
+	templates := lo.FilterMap(pools, func(np *v1.NodePool, _ int) (*NodeClaimTemplate, bool) {
 		var err error
 		nct := NewNodeClaimTemplate(np)
 		nct.InstanceTypeOptions, _, err = filterInstanceTypesByRequirements(instanceTypes[np.Name], nct.Requirements, &corev1.Pod{}, corev1.ResourceList{}, []DaemonOverheadGroup{{InstanceTypes: instanceTypes[np.Name], HostPortUsage: scheduling.NewHostPortUsage()}}, corev1.ResourceList{}, minValuesPolicy == karpopts.MinValuesPolicyBestEffort)
@@ -210,8 +210,10 @@ func NewScheduler(
 		preferences:          &Preferences{ToleratePreferNoSchedule: toleratePreferNoSchedule},
 		// What's held against a NodePool's limits is for NodeClaims whose launched capacity no node counts yet, so it
 		// starts out spent. The reservation is the admission; planning around it only avoids refusals.
-		remainingResources: lo.SliceToMap(nodePools, func(np *v1.NodePool) (string, corev1.ResourceList) {
-			return np.Name, resources.Subtract(corev1.ResourceList(np.Spec.Limits), nodePoolState.ReservedResources(np.Name))
+		remainingResources: lo.SliceToMap(pools, func(np *v1.NodePool) (string, corev1.ResourceList) {
+			e, _ := nodePools.Get(np.Name, client.UnsafeDisableDeepCopy)
+			return np.Name, resources.Subtract(corev1.ResourceList(np.Spec.Limits), e.Derived.ReservedResources)
+
 		}),
 		clock:                     clock,
 		reservationManager:        reservationManager,
@@ -228,7 +230,7 @@ func NewScheduler(
 		predictionStore:           predictionStore,
 	}
 
-	npByName := lo.SliceToMap(nodePools, func(np *v1.NodePool) (string, *v1.NodePool) {
+	npByName := lo.SliceToMap(pools, func(np *v1.NodePool) (string, *v1.NodePool) {
 		return np.Name, np
 	})
 

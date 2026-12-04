@@ -60,7 +60,7 @@ var (
 	cloudProvider       *fake.CloudProvider
 	cs                  karpentercluster.State
 	recorder            *test.EventRecorder
-	npState             *karpentercluster.NodePoolState
+	nodePools           *karpentercluster.NodePools
 	registrations       *karpentercluster.Registrations
 	// registrationHealthController derives the NodeRegistrationHealthy condition from the outcomes lifecycle records.
 	registrationHealthController *registrationhealth.Controller
@@ -94,10 +94,10 @@ var _ = BeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cloudProvider)
-	npState = cs.NodePoolState
+	nodePools = cs.NodePools
 	registrations = cs.Registrations
 	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cs.PodsBySimulatedNodeClaim, cs.NodeClaimsByProviderID, registrations, nil)
-	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, npState)
+	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
 })
 
 // registrationNodeClass returns the NodeClass the NodePool references, which launch outcomes are recorded against.
@@ -120,7 +120,7 @@ func expectRegistrationHealth(nodePool *v1.NodePool, want karpentercluster.Regis
 	GinkgoHelper()
 	nodePool = ExpectExists(ctx, env.Client, nodePool)
 	nodeClass := ExpectExists(ctx, env.Client, registrationNodeClass(nodePool))
-	Expect(npState.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(want))
+	Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(want))
 }
 
 var _ = AfterSuite(func() {

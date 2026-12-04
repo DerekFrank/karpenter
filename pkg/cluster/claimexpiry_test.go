@@ -38,20 +38,20 @@ var _ = Describe("Claim expiry", func() {
 	})
 
 	reservedNodes := func() int {
-		_, _, reserved := cs.NodePoolState.GetNodeCount(nodePool.Name)
+		reserved := DerivedOf(cs.NodePools.Reader, nodePool.Name).Reserved
 		return reserved
 	}
 	It("should expire a node reservation that's never bound at its TTL, and count it", func() {
-		Expect(cs.NodePoolState.ReserveReplicas(nodePool.Name, 1, 2)).To(HaveLen(1))
+		Expect(cs.NodePools.ReserveReplicas(nodePool.Name, 1, 2)).To(HaveLen(1))
 		Expect(reservedNodes()).To(Equal(1))
 
 		env.Clock.Step(karpentercluster.ReservationTTL)
 		Eventually(reservedNodes).Should(Equal(0), "an expired reservation is held without another Reserve")
 		ExpectMetricCounterValue(karpentercluster.ClaimsExpiredTotal, 1, map[string]string{metrics.ClaimStoreLabel: metrics.NodePoolClaimStore.Name})
 	})
-	reservedResources := func() corev1.ResourceList { return cs.NodePoolState.ReservedResources(nodePool.Name) }
+	reservedResources := func() corev1.ResourceList { return DerivedOf(cs.NodePools.Reader, nodePool.Name).ReservedResources }
 	It("should expire a resource reservation that's never bound at its TTL", func() {
-		Expect(cs.NodePoolState.ReserveResources(nodePool.Name, limits, held, nil)).ToNot(BeNil())
+		Expect(cs.NodePools.ReserveResources(nodePool.Name, limits, held, nil)).ToNot(BeNil())
 		env.Clock.Step(karpentercluster.ReservationTTL)
 		Eventually(reservedResources).Should(BeEmpty())
 		ExpectMetricCounterValue(karpentercluster.ClaimsExpiredTotal, 1, map[string]string{metrics.ClaimStoreLabel: metrics.NodePoolClaimStore.Name})
@@ -60,7 +60,7 @@ var _ = Describe("Claim expiry", func() {
 		nodeClaim := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}}})
 		nodeClaim.Status = v1.NodeClaimStatus{}
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		reservation := cs.NodePoolState.ReserveResources(nodePool.Name, limits, held, nil)
+		reservation := cs.NodePools.ReserveResources(nodePool.Name, limits, held, nil)
 		Expect(reservation).ToNot(BeNil())
 		reservation.Bind(nodeClaim.Name)
 
@@ -75,7 +75,7 @@ var _ = Describe("Claim expiry", func() {
 		Eventually(reservedResources).Should(BeEmpty())
 	})
 	It("should expire a reservation bound to a NodeClaim that went before cluster state saw it", func() {
-		reservation := cs.NodePoolState.ReserveResources(nodePool.Name, limits, held, nil)
+		reservation := cs.NodePools.ReserveResources(nodePool.Name, limits, held, nil)
 		Expect(reservation).ToNot(BeNil())
 		reservation.Bind("never-seen")
 		env.Clock.Step(karpentercluster.ReservationTTL)

@@ -42,7 +42,7 @@ type Controller struct {
 	// kubeClient only writes: NodePools are read through nodePools.
 	kubeClient    writer
 	cloudProvider cloudprovider.CloudProvider
-	nodePools     *cluster.NodePoolState
+	nodePools     *cluster.NodePools
 }
 
 var BaseResources = corev1.ResourceList{
@@ -60,7 +60,7 @@ type writer interface {
 
 // NewController is a constructor. The controller reconciles a NodePool when it's created and whenever its fields
 // change.
-func NewController(kubeClient writer, cloudProvider cloudprovider.CloudProvider, nodePools *cluster.NodePoolState) *Controller {
+func NewController(kubeClient writer, cloudProvider cloudprovider.CloudProvider, nodePools *cluster.NodePools) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,

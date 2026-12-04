@@ -118,14 +118,14 @@ func NewControllers(
 	o := option.Resolve(opts...)
 	deviceAllocationController := deviceallocation.NewController(kubeClient)
 	virtualPodCache := virtualpods.NewVirtualPodCache(kubeClient)
-	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.Nodes, s.Pods, s.Cluster, s.PodsByNode, s.PodsByDaemonSet, s.InstanceTypes, s.NodeClasses, s.NodePoolState, s.CapacityQuotaState, clock,
+	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.Nodes, s.Pods, s.Cluster, s.PodsByNode, s.PodsByDaemonSet, s.InstanceTypes, s.NodeClasses, s.NodePools, s.CapacityQuotas, clock,
 		deviceAllocationController, virtualPodCache, predictionStore, s.Nomination, s.BufferPods, s.PodScheduling)
 	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder, s.NodeClaimsByProviderID)
 	disruptionQueue := disruption.NewQueue(kubeClient, recorder, s.NodeClaims, clock, p, s.Deletion,
 		disruption.NewDriftBackoff(clock, s.DriftBackoffs, s.DriftWindows))
 	controllers := []controller.Controller{
 		p, evictionQueue, disruptionQueue,
-		disruption.NewController(ctx, clock, kubeClient, p, cloudProvider, recorder, s.NodeClaims, s.Nodes, s.Cluster, s.PodsByNode, s.InstanceTypes, s.NodeClasses, s.RepairPolicyMatcher, s.NodePoolState, disruptionQueue),
+		disruption.NewController(ctx, clock, kubeClient, p, cloudProvider, recorder, s.NodeClaims, s.Nodes, s.Cluster, s.PodsByNode, s.InstanceTypes, s.NodeClasses, s.RepairPolicyMatcher, s.NodePools, disruptionQueue),
 		provisioning.NewPodController(kubeClient, p, s.PodScheduling),
 		provisioning.NewNodeController(kubeClient, p, s.Nodes),
 		nodepoolhash.NewController(kubeClient, cloudProvider),
@@ -133,15 +133,15 @@ func NewControllers(
 		pvcdriver.NewController(kubeClient, s.PVCs),
 		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, evictionQueue, recorder), recorder, s.Nodes, s.NodeClaims, s.NodeClaimsByProviderID),
 		nodepoolreadiness.NewController(clock, kubeClient, cloudProvider),
-		nodepoolregistrationhealth.NewController(clock, kubeClient, cloudProvider, s.NodePoolState),
-		nodepoolcounter.NewController(kubeClient, cloudProvider, s.NodePoolState),
+		nodepoolregistrationhealth.NewController(clock, kubeClient, cloudProvider, s.NodePools),
+		nodepoolcounter.NewController(kubeClient, cloudProvider, s.NodePools),
 		nodepoolvalidation.NewController(clock, kubeClient, cloudProvider),
 		podevents.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.NodeClaimsByProviderID),
 		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder, s.NodeClaimsByProviderID),
 		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.PodsBySimulatedNodeClaim, s.NodeClaimsByProviderID, s.Registrations, o.registrationHooks),
 		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider),
 		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider, s.InstanceTypes),
-		instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePoolState, s.InstanceTypePublisher),
+		instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePools, s.InstanceTypePublisher),
 		nodeclaimhydration.NewController(kubeClient, cloudProvider),
 		nodehydration.NewController(kubeClient, cloudProvider, s.NodeClaims),
 	}
@@ -153,7 +153,7 @@ func NewControllers(
 	if !options.FromContext(ctx).DisableClusterStateObservability {
 		controllers = append(controllers,
 			metricspod.NewController(s.Pods, s.Nodes),
-			metricsnodepool.NewController(clock, s.NodePoolState, cloudProvider),
+			metricsnodepool.NewController(clock, s.NodePools, cloudProvider),
 			metricsnode.NewController(s.NodeClaims, s.Nodes, s.Cluster),
 			status.NewController[*v1.NodeClaim](
 				kubeClient,
@@ -180,20 +180,20 @@ func NewControllers(
 	// The repair disruption method is registered in the disruption controller. --legacy-node-repair instead runs the
 	// legacy node.health controller.
 	if len(cloudProvider.RepairPolicies()) != 0 && options.FromContext(ctx).FeatureGates.NodeRepair && options.FromContext(ctx).LegacyNodeRepair {
-		controllers = append(controllers, legacyrepair.NewController(kubeClient, cloudProvider, s.Nodes, s.NodeClaims, s.NodeClaimsByProviderID, s.NodePoolState, s.Cluster, clock, recorder))
+		controllers = append(controllers, legacyrepair.NewController(kubeClient, cloudProvider, s.Nodes, s.NodeClaims, s.NodeClaimsByProviderID, s.NodePools, s.Cluster, clock, recorder))
 	}
 	// The quota controller enforces each CapacityQuota the CapacityQuota store holds, which follows them only with the
 	// CapacityQuota feature gate.
 	if options.FromContext(ctx).FeatureGates.CapacityQuota {
-		controllers = append(controllers, cluster.NewQuotaController(s.CapacityQuotaState))
+		controllers = append(controllers, cluster.NewQuotaController(s.CapacityQuotas))
 	}
 	if options.FromContext(ctx).FeatureGates.StaticCapacity {
-		controllers = append(controllers, staticprovisioning.NewController(cloudProvider, s.NodeClaims, s.NodePoolState, p))
-		controllers = append(controllers, staticdeprovisioning.NewController(kubeClient, s.NodePoolState, s.NodeClaims, s.Pods, s.PodsByNode, cloudProvider, clock, recorder))
+		controllers = append(controllers, staticprovisioning.NewController(cloudProvider, s.NodeClaims, s.NodePools, p))
+		controllers = append(controllers, staticdeprovisioning.NewController(kubeClient, s.NodePools, s.NodeClaims, s.Pods, s.PodsByNode, cloudProvider, clock, recorder))
 	}
 
 	if options.FromContext(ctx).FeatureGates.NodeOverlay {
-		controllers = append(controllers, nodeoverlay.NewController(clock, kubeClient, s.NodeOverlays, s.NodePoolState, s.NodeClasses, s.InstanceTypes, s.Adjustments))
+		controllers = append(controllers, nodeoverlay.NewController(clock, kubeClient, s.NodeOverlays, s.NodePools, s.NodeClasses, s.InstanceTypes, s.Adjustments))
 	}
 
 	if options.FromContext(ctx).FeatureGates.CapacityBuffer {
@@ -217,7 +217,7 @@ func NewControllers(
 		deletionCostQueue := deletioncost.NewQueue(kubeClient)
 		controllers = append(controllers,
 			deletionCostQueue,
-			deletioncost.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.PodsByNode, s.NodePoolState, s.InstanceTypes, deletionCostQueue),
+			deletioncost.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.PodsByNode, s.NodePools, s.InstanceTypes, deletionCostQueue),
 		)
 	}
 	if o.enableVPAPrediction && options.FromContext(ctx).FeatureGates.PredictionEnabled {

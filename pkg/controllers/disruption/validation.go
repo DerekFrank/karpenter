@@ -101,7 +101,7 @@ type validation struct {
 	nodeClaims    *karpentercluster.NodeClaims
 	podsByNode    *karpentercluster.PodIndex[string]
 	instanceTypes *karpentercluster.InstanceTypes
-	nodePools     *karpentercluster.NodePoolState
+	nodePools     *karpentercluster.NodePools
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
 	provisioner   *provisioning.Provisioner

@@ -50,7 +50,7 @@ func newState(ctx context.Context, clk clock.Clock, cloudProvider cloudprovider.
 
 // registerSources records srcs as what each of s's stores follows, for Put and Remove.
 func registerSources(s State, srcs *statetest.Sources) {
-	for _, wrapper := range []any{s.NodeClaims, s.Nodes, s.Pods, s.csiNodes, s.NodePoolState, s.CapacityQuotaState} {
+	for _, wrapper := range []any{s.NodeClaims, s.Nodes, s.Pods, s.csiNodes, s.NodePools, s.CapacityQuotas} {
 		sourcesOf.Store(wrapper, srcs)
 	}
 }
@@ -77,11 +77,11 @@ func (n *Nodes) Remove(name string) {
 	sources(n).Remove(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
 }
 
-func (n *NodePoolState) Put(nodePool *v1.NodePool) { sources(n).Put(nodePool) }
+func (n *NodePools) Put(nodePool *v1.NodePool) { sources(n).Put(nodePool) }
 
 // Put shows the CapacityQuota store a version of the CapacityQuota, as its source would, and enforces it, as the
 // quota controller would on the store's change.
-func (s *CapacityQuotaState) Put(capacityQuota *autoscalingv1beta1.CapacityQuota) {
+func (s *CapacityQuotas) Put(capacityQuota *autoscalingv1beta1.CapacityQuota) {
 	sources(s).Put(capacityQuota)
 	lo.Must0(s.rebuild(capacityQuota.Name))
 }

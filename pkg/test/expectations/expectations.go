@@ -71,6 +71,8 @@ import (
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	pscheduling "sigs.k8s.io/karpenter/pkg/scheduling"
+	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 	"sigs.k8s.io/karpenter/pkg/test"
 	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -100,6 +102,13 @@ func (r ProvisioningResult) Get(p *corev1.Pod) *Binding {
 		}
 	}
 	return nil
+}
+
+// DerivedOf is the fields derived about key, read from its entry without a copy: they're shared, and never change.
+// They count what counts toward key whether or not the store holds its object yet.
+func DerivedOf[K comparable, O, D, I any](r karpenterstate.Reader[K, O, D, I], key K) D {
+	e, _ := r.Get(key, client.UnsafeDisableDeepCopy)
+	return e.Derived
 }
 
 func ExpectExists[T client.Object](ctx context.Context, c client.Client, obj T) T {
@@ -1205,21 +1214,22 @@ func ExpectParallelized(fs ...func()) {
 // ExpectNodePoolCounts expects the NodePool's running, deleting and reserved node counts, once they settle. It passes as
 // soon as the counts match, so a caller that expects what it did to leave the counts unchanged uses
 // ConsistentlyExpectNodePoolCounts instead.
-func ExpectNodePoolCounts(nodePools *karpentercluster.NodePoolState, npName string, r, d, reservedNodes int) {
+func ExpectNodePoolCounts(nodePools *karpentercluster.NodePools, npName string, r, d, reservedNodes int) {
 	GinkgoHelper()
 	Eventually(nodePoolCounts(nodePools, npName, r, d, reservedNodes)).Should(Succeed())
 }
 
 // ConsistentlyExpectNodePoolCounts expects the NodePool's running, deleting and reserved node counts to hold, for a
 // caller that expects what it did to leave them unchanged, such as a reconcile that shouldn't launch or delete a node.
-func ConsistentlyExpectNodePoolCounts(nodePools *karpentercluster.NodePoolState, npName string, r, d, reservedNodes int) {
+func ConsistentlyExpectNodePoolCounts(nodePools *karpentercluster.NodePools, npName string, r, d, reservedNodes int) {
 	GinkgoHelper()
 	Consistently(nodePoolCounts(nodePools, npName, r, d, reservedNodes)).Should(Succeed())
 }
 
-func nodePoolCounts(nodePools *karpentercluster.NodePoolState, npName string, r, d, reservedNodes int) func(Gomega) {
+func nodePoolCounts(nodePools *karpentercluster.NodePools, npName string, r, d, reservedNodes int) func(Gomega) {
 	return func(g Gomega) {
-		running, deleting, reserved := nodePools.GetNodeCount(npName)
+		e, _ := nodePools.Get(npName)
+		running, deleting, reserved := e.Derived.NodeClaims.Active, e.Derived.NodeClaims.Deleting, e.Derived.Reserved
 		g.Expect(running).To(Equal(r), "running")
 		g.Expect(deleting).To(Equal(d), "deleting")
 		g.Expect(reserved).To(Equal(reservedNodes), "reserved")

@@ -184,7 +184,7 @@ var _ = Describe("Feed", func() {
 	var feed *instancetypes.Controller
 	BeforeEach(func() {
 		nodeClass = test.NodeClass()
-		feed = instancetypes.NewController(provider, s.NodeClasses, s.NodePoolState, s.InstanceTypePublisher)
+		feed = instancetypes.NewController(provider, s.NodeClasses, s.NodePools, s.InstanceTypePublisher)
 	})
 
 	Context("Under a manager", func() {
@@ -313,7 +313,7 @@ var _ = Describe("Feed", func() {
 		})
 		It("should leave a NodeClass failed, not pending, when the provider is behind its generation", func() {
 			cloudProvider.SetObservedGeneration(nodeClass.Name, nodeClass.Generation-1)
-			behind := instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePoolState, s.InstanceTypePublisher)
+			behind := instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePools, s.InstanceTypePublisher)
 			result, err := behind.Reconcile(ctx, request(nodeClass.Name))
 			Expect(err).ToNot(HaveOccurred())
 			Expect(result.Requeue).To(BeTrue()) //nolint:staticcheck // the feed requeues with backoff
@@ -321,7 +321,7 @@ var _ = Describe("Feed", func() {
 		})
 		It("should bound the provider's ask by Timeout, and leave a NodeClass failed, not pending, when it times out", func() {
 			timingOut := &timingOutProvider{CloudProvider: cloudProvider}
-			_, err := instancetypes.NewController(timingOut, s.NodeClasses, s.NodePoolState, s.InstanceTypePublisher).Reconcile(ctx, request(nodeClass.Name))
+			_, err := instancetypes.NewController(timingOut, s.NodeClasses, s.NodePools, s.InstanceTypePublisher).Reconcile(ctx, request(nodeClass.Name))
 			after := time.Now()
 			Expect(err).To(MatchError(context.DeadlineExceeded))
 			deadline := timingOut.deadline.Load()

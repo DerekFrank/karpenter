@@ -35,7 +35,7 @@ var TheCluster = Cluster{name: "cluster"}
 type ClusterDerived struct {
 	// UnlaunchedNodeClaims counts the NodeClaims without a providerID, deleting or not, which a decision that counts
 	// the cluster's nodes waits on (NodeClaimsLaunched). It isn't a NodePool's NodeClaims, which split by deletion
-	// rather than launch, nor NodePoolState.UnlaunchedNodeClaims, which leaves out the deleting ones.
+	// rather than launch, nor NodePools.UnlaunchedNodeClaims, which leaves out the deleting ones.
 	UnlaunchedNodeClaims int
 	// LaunchedNodeClaims counts the NodeClaims with a providerID (Launched), in flight and deleting ones included, fed
 	// by the NodeClaim store.
@@ -68,12 +68,6 @@ func newClusters() *Clusters {
 	return &Clusters{Reader: store.Reader, store: store}
 }
 
-// Counts returns the cluster-wide values.
-func (c *Clusters) Counts() ClusterDerived {
-	e, _ := c.Get(TheCluster)
-	return e.Derived
-}
-
 // deriveNodeClaims keeps the cluster's NodeClaim counts from the NodeClaim store: each NodeClaim counts one toward
 // UnlaunchedNodeClaims until it launches, and toward LaunchedNodeClaims from then on.
 func (c *Clusters) deriveNodeClaims(nodeClaims *NodeClaims) {
@@ -98,7 +92,7 @@ func (c *Clusters) deriveUnmanagedNodes(nodes *Nodes) {
 // derivePendingQuotas keeps PendingQuotas from the CapacityQuota store: each CapacityQuota whose spec isn't the one
 // its enforced quota was built from counts one. New builds it only with the CapacityQuota feature gate, since only
 // then does State.Register start the CapacityQuota store, whose sync the Derive's waits on.
-func (c *Clusters) derivePendingQuotas(quotas *CapacityQuotaState) {
+func (c *Clusters) derivePendingQuotas(quotas *CapacityQuotas) {
 	state.Derive(quotas.quotas.Reader, c.store,
 		func(_ string, e CapacityQuotaEntry) Cluster {
 			return lo.Ternary(specOf(e.Object).Equal(e.Intent.Enforced.Value.applied), Cluster{}, TheCluster)
@@ -110,7 +104,10 @@ func (c *Clusters) derivePendingQuotas(quotas *CapacityQuotaState) {
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,
 // which waits until none is launching since an unlaunched NodeClaim has no capacity yet. A controller calling it
 // declares the NodeClaim store with state.Requires and wakes on LaunchedSource.
-func (c *Clusters) NodeClaimsLaunched() bool { return c.Counts().UnlaunchedNodeClaims == 0 }
+func (c *Clusters) NodeClaimsLaunched() bool {
+	e, _ := c.Get(TheCluster)
+	return e.Derived.UnlaunchedNodeClaims == 0
+}
 
 // LaunchedSource is the cluster's counts as a source that wakes, under state.Wake, when NodeClaimsLaunched changes. It
 // wakes once the counts hold the change, so a pass it wakes reads NodeClaimsLaunched as the change left it, which a

@@ -50,10 +50,10 @@ import (
 // it writes, never State itself, so that each constructor says what it reads and writes, and Close it once the manager
 // stops.
 type State struct {
-	// NodePoolState keeps the fields of each NodePool, by name, and the reservations against its node limit.
-	NodePoolState *NodePoolState
-	// CapacityQuotaState keeps what counts against each CapacityQuota, by name, and the reservations against them.
-	CapacityQuotaState *CapacityQuotaState
+	// NodePools keeps the fields of each NodePool, by name, and the reservations against its node limit.
+	NodePools *NodePools
+	// CapacityQuotas keeps what counts against each CapacityQuota, by name, and the reservations against them.
+	CapacityQuotas *CapacityQuotas
 	// NodeClaims are the managed nodes, by NodeClaim name: each NodeClaim with its Node, that Node's usage and the
 	// intent kept about the node.
 	NodeClaims *NodeClaims
@@ -219,8 +219,8 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	nodeClaims.deriveNodes(nodes)
 	clusters.deriveNodeClaims(nodeClaims)
 	clusters.deriveUnmanagedNodes(nodes)
-	nodePools := newNodePoolState(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher)
-	quotaState := newCapacityQuotaState(ctx, clk, quotas, nodeClaims, nodes, clusters)
+	nodePools := newNodePools(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher)
+	quotaState := newCapacityQuotas(ctx, clk, quotas, nodeClaims, nodes, clusters)
 	if quotaState.follows {
 		clusters.derivePendingQuotas(quotaState)
 	}
@@ -236,8 +236,8 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		stores = append(stores, k.store)
 	}
 	return State{
-		NodePoolState:            nodePools,
-		CapacityQuotaState:       quotaState,
+		NodePools:                nodePools,
+		CapacityQuotas:           quotaState,
 		NodeClaims:               nodeClaims,
 		Nodes:                    nodes,
 		Pods:                     pods,
@@ -289,14 +289,14 @@ func (none) Holds(types.NamespacedName, types.UID) bool     { return false }
 // its workers until they're synced. It registers no controller: controllers.NewControllers builds every controller,
 // the quota controller (NewQuotaController) included.
 func (s State) Register(m manager.Manager) error {
-	stores := []manager.Runnable{s.NodeClaims.store, s.Nodes.store, s.Pods.store, s.csiNodes.store, s.NodePoolState.store}
+	stores := []manager.Runnable{s.NodeClaims.store, s.Nodes.store, s.Pods.store, s.csiNodes.store, s.NodePools.store}
 	for _, k := range s.NodeClasses.kinds {
 		stores = append(stores, k.store)
 	}
 	// The CapacityQuota store follows its source only with the CapacityQuota feature gate, and the NodeOverlay store only
 	// with the NodeOverlay feature gate.
-	if s.CapacityQuotaState.follows {
-		stores = append(stores, s.CapacityQuotaState.quotas)
+	if s.CapacityQuotas.follows {
+		stores = append(stores, s.CapacityQuotas.quotas)
 	}
 	if s.InstanceTypes.overlays {
 		stores = append(stores, s.NodeOverlays.store)

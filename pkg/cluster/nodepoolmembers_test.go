@@ -35,7 +35,7 @@ var _ = Describe("NodePool Members", func() {
 	// NodePools and go away.
 	It("should index each NodePool's Nodes and unlaunched NodeClaims as its members", func() {
 		cs := newSuiteState(testContext())
-		nodePools := cs.NodePoolState
+		nodePools := cs.NodePools
 		nodeClaim := func(name, nodePool, providerID string) *v1.NodeClaim {
 			nc := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{v1.NodePoolLabelKey: nodePool}}})
 			nc.Status.ProviderID = providerID
@@ -92,7 +92,7 @@ func checkNodePoolMembers(g Gomega, s State, np string) {
 			want = append(want, ViewOfNodeClaim(e).ProviderID())
 		}
 	}
-	for _, n := range s.NodePoolState.LaunchedNodes(np) {
+	for _, n := range s.NodePools.LaunchedNodes(np) {
 		got = append(got, ViewOfNodeClaim(n).ProviderID())
 	}
 	// Both reads return their members sorted.
@@ -104,7 +104,7 @@ func checkNodePoolMembers(g Gomega, s State, np string) {
 			want = append(want, nc.Name)
 		}
 	}
-	for _, nc := range s.NodePoolState.UnlaunchedNodeClaims(np) {
+	for _, nc := range s.NodePools.UnlaunchedNodeClaims(np) {
 		got = append(got, nc.Name)
 	}
 	slices.Sort(want)

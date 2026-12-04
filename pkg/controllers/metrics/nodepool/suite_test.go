@@ -67,7 +67,7 @@ var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cp)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
-	nodePoolController = nodepool.NewController(env.Clock, cs.NodePoolState, cp)
+	nodePoolController = nodepool.NewController(env.Clock, cs.NodePools, cp)
 	Expect(nodePoolController.Register(ctx, nil)).To(Succeed())
 	DeferCleanup(func() { crmetrics.Registry.Unregister(nodePoolController.Collector()) })
 })
@@ -212,7 +212,7 @@ var _ = Describe("Metrics", func() {
 		backOff := func() {
 			GinkgoHelper()
 			now := env.Clock.Now()
-			e, _ := cs.NodePoolState.Get(nodePool.Name)
+			e, _ := cs.NodePools.Get(nodePool.Name)
 			e.Intent.DriftBackoff.Value = karpentercluster.DriftBackoff{Level: 1, LastFailure: now}
 			Expect(cs.DriftBackoffs.Update(nodePool.Name, &e)).To(Succeed())
 			e.Intent.DriftWindow = state.Intended[int]{Value: 1, Until: now.Add(time.Minute)}

@@ -58,7 +58,7 @@ const (
 type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
-	nodePools     *karpentercluster.NodePoolState
+	nodePools     *karpentercluster.NodePools
 	// nodeClaims and pods are the stores the NodePool's members and the pods bound to a candidate's Node are read from,
 	// which the controller requires.
 	nodeClaims *karpentercluster.NodeClaims
@@ -72,7 +72,7 @@ type Controller struct {
 }
 
 // activeNodeClaims are a static NodePool's active NodeClaims, which are what it deprovisions down to, and its replicas.
-// The count comes from NodePoolState, where a NodeClaim stops being active once it's deleting or disrupted.
+// The count comes from NodePools, where a NodeClaim stops being active once it's deleting or disrupted.
 type activeNodeClaims struct {
 	Active   int
 	Replicas int64
@@ -87,7 +87,7 @@ func (c *Controller) activeNodeClaimsOf(_ string, e karpentercluster.NodePoolEnt
 	return activeNodeClaims{Active: e.Derived.NodeClaims.Active, Replicas: lo.FromPtr(np.Spec.Replicas)}
 }
 
-func NewController(kubeClient client.Client, nodePools *karpentercluster.NodePoolState, nodeClaims *karpentercluster.NodeClaims, pods *karpentercluster.Pods,
+func NewController(kubeClient client.Client, nodePools *karpentercluster.NodePools, nodeClaims *karpentercluster.NodeClaims, pods *karpentercluster.Pods,
 	podsByNode *karpentercluster.PodIndex[string], cloudProvider cloudprovider.CloudProvider, clock clock.Clock, recorder events.Recorder) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
@@ -112,7 +112,8 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 		return reconcile.Result{}, nil
 	}
 
-	runningNodeClaims, _, _ := c.nodePools.GetNodeCount(np.Name)
+	nodePool, _ := c.nodePools.Get(np.Name, client.UnsafeDisableDeepCopy)
+	runningNodeClaims := nodePool.Derived.NodeClaims.Active
 	desiredReplicas := lo.FromPtr(np.Spec.Replicas)
 	// To avoid race conditions between deprovisioning and the disruption controller,
 	// we only include running NodeClaims when counting for deprovisioning purposes.

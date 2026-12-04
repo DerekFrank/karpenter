@@ -86,7 +86,7 @@ type nodeClassKind struct {
 
 // newNodeClasses returns a store for each of the provider's NodeClass kinds, following sources, with the count of the
 // NodePools that reference each NodeClass.
-func newNodeClasses(clk clock.Clock, sources Sources, kinds []status.Object, nodePools *NodePoolState) *NodeClasses {
+func newNodeClasses(clk clock.Clock, sources Sources, kinds []status.Object, nodePools *NodePools) *NodeClasses {
 	n := &NodeClasses{}
 	for _, example := range kinds {
 		store := state.NewObjectStore[string, status.Object, NodeClassFields, NodeClassIntent](sources(example), state.WithClock(clk))

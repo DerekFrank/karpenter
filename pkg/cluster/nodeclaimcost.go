@@ -81,7 +81,7 @@ type nodeClaimCost struct {
 // NodeOverlays its NodePool meets applied. It Reads the NodeClaim's NodeClass, so that a publish or an evaluation prices it; its instance type,
 // so that a price the provider publishes reprices it; its offering, while an overlay prices one of the instance type's
 // offerings; and its NodePool, while an overlay whose condition the NodePool decides prices the offering.
-func (n *NodeClaims) deriveCost(ctx context.Context, instanceTypes *InstanceTypes, nodePools *NodePoolState) {
+func (n *NodeClaims) deriveCost(ctx context.Context, instanceTypes *InstanceTypes, nodePools *NodePools) {
 	c := &nodeClaimCost{ctx: ctx, log: log.FromContext(ctx), instanceTypes: instanceTypes, nodePools: nodePools.Reader}
 	opts := make([]state.DeriveOption, 0, len(instanceTypes.nodeClasses.kinds)+3)
 	for _, k := range instanceTypes.nodeClasses.kinds {

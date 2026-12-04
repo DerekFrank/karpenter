@@ -21,7 +21,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
@@ -98,11 +97,11 @@ type NodeClaimCounts struct {
 	Deleting int
 }
 
-// NodePoolState holds each NodePool's entry, by name: the NodePool, its NodePoolFields and its NodePoolIntent, and the
+// NodePools holds each NodePool's entry, by name: the NodePool, its NodePoolFields and its NodePoolIntent, and the
 // reservations against each NodePool's node and resource limits. Read NodePools through its Reader: Get and List
 // return the NodePool, a deep copy unless client.UnsafeDisableDeepCopy, with its fields. Its fields count what counts
 // toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
-type NodePoolState struct {
+type NodePools struct {
 	state.Reader[string, *v1.NodePool, NodePoolFields, NodePoolIntent]
 	// store is the NodePool object store, which the NodeClaim and Node Derives feed.
 	store *nodePoolStore
@@ -116,9 +115,9 @@ type NodePoolState struct {
 	legacyNodeHealth builtOnce
 }
 
-// newNodePoolState returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store
+// newNodePools returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store
 // follows from, the newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy.
-func newNodePoolState(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes, matcher *repair.PolicyMatcher) *NodePoolState {
+func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes, matcher *repair.PolicyMatcher) *NodePools {
 	store := state.NewObjectStore[string, *v1.NodePool, NodePoolFields, NodePoolIntent](from, state.WithClock(clk))
 	usage := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimUsageOf,
 		func(f *NodePoolFields) *corev1.ResourceList { return &f.Usage }, state.FromObject())
@@ -138,7 +137,7 @@ func newNodePoolState(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims
 			return newNodeCount(matcher != nil && matcher.MatchesAny(e.Object))
 		},
 		func(f *NodePoolFields) *NodeCounts { return &f.NodeHealth }, state.FromObject())
-	return &NodePoolState{
+	return &NodePools{
 		Reader: store.Reader,
 		store:  store,
 		// A NodeClaim counts against the node limit as soon as it exists, so the first time the counts see it settles
@@ -170,12 +169,6 @@ func nodePoolOfNode(_ string, node *corev1.Node) string {
 		return ""
 	}
 	return node.Labels[v1.NodePoolLabelKey]
-}
-
-// Fields returns the NodePool's derived fields, for a read of them alone.
-func (n *NodePoolState) Fields(nodePoolName string) NodePoolFields {
-	e, _ := n.Get(nodePoolName, client.UnsafeDisableDeepCopy)
-	return e.Derived
 }
 
 // nodeClaimDeleting returns whether a NodeClaim counts as deleting toward its NodePool's Usage and NodeClaims: it has a

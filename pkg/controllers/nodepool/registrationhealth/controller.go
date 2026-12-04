@@ -48,17 +48,17 @@ import (
 type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
-	// npState holds each NodePool's recorded launch outcomes, which go once the NodePool does.
-	npState *cluster.NodePoolState
-	clock   clock.Clock
+	// nodePools holds each NodePool's recorded launch outcomes, which go once the NodePool does.
+	nodePools *cluster.NodePools
+	clock     clock.Clock
 }
 
 // NewController returns the controller that sets each NodePool's NodeRegistrationHealthy condition.
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, npState *cluster.NodePoolState) *Controller {
+func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodePools *cluster.NodePools) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
-		npState:       npState,
+		nodePools:     nodePools,
 		clock:         clk,
 	}
 }
@@ -81,7 +81,7 @@ func (c *Controller) Reconcile(ctx context.Context, nodePool *v1.NodePool) (reco
 	stored := nodePool.DeepCopy()
 
 	// The outcomes count only for the spec they were recorded against, so a new NodePool or NodeClass spec has none.
-	health := c.npState.RegistrationHealth(nodePool, nodeClass.GetGeneration())
+	health := c.nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration())
 	switch health.Status {
 	case cluster.RegistrationHealthy:
 		nodePool.StatusConditions(status.WithClock(c.clock)).SetTrue(v1.ConditionTypeNodeRegistrationHealthy)
@@ -124,7 +124,7 @@ type registration struct {
 // spec change, and when a recorded outcome changes its health, and not on the NodePool's every status update. A
 // NodePool that's gone takes its outcomes with it, and needs no reconcile.
 func (c *Controller) registrations() source.SyncingSource {
-	return c.npState.Source(func(_ string, e cluster.NodePoolEntry) any {
+	return c.nodePools.Source(func(_ string, e cluster.NodePoolEntry) any {
 		r := e.Intent.Registration.Value
 		return registration{Generation: e.Object.Generation, Key: r.RegistrationKey, Health: r.Health()}
 	})

@@ -198,7 +198,7 @@ func (h *held) objectDepth(e ast.Expr, depth int) bool {
 			return false
 		}
 		if d.ranged {
-			// An element of what a pkg/cluster read returns, such as NodePoolState.UnlaunchedNodeClaims.
+			// An element of what a pkg/cluster read returns, such as NodePools.UnlaunchedNodeClaims.
 			_, object := v.Type().(*types.Pointer)
 			return object && h.sharedEntry(d.rhs, depth+1)
 		}
@@ -208,7 +208,7 @@ func (h *held) objectDepth(e ast.Expr, depth int) bool {
 }
 
 // sharedEntry returns whether e is a state.Entry, or holds entries, whose objects are a store's own: one a read
-// returned with client.UnsafeDisableDeepCopy, or a pkg/cluster function returned, such as NodePoolState.LaunchedNodes;
+// returned with client.UnsafeDisableDeepCopy, or a pkg/cluster function returned, such as NodePools.LaunchedNodes;
 // a parameter, which a caller may pass from either; a field of a struct, such as a disruption candidate's entry, built
 // from shared reads; or an element of any of those. An entry a read returned as a copy is the caller's own.
 func (h *held) sharedEntry(e ast.Expr, depth int) bool {

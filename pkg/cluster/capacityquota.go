@@ -222,11 +222,12 @@ func capacityCounted(usage resources.Resources) bool {
 func usedField(f *CapacityQuotaFields) *corev1.ResourceList     { return &f.Used }
 func reservedField(f *CapacityQuotaFields) *corev1.ResourceList { return &f.Reserved }
 
-// CapacityQuotaState holds each CapacityQuota's entry, by name, and the reservations against them. Each enforced quota
+// CapacityQuotas holds each CapacityQuota's entry, by name, and the reservations against them. Each enforced quota
 // has its own Derives into the CapacityQuota store, and its own claims, so that a NodeClaim that may match several
 // quotas is reserved against them one at a time, in sorted name order. The enforced quota and the spec it was built
 // from are the quota's intent, which the quota controller sets as it rebuilds them from the CapacityQuota store.
-type CapacityQuotaState struct {
+type CapacityQuotas struct {
+	state.Reader[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent]
 	// quotas is the CapacityQuota object store, which follows the overlay once State.Register starts it with the
 	// CapacityQuota feature gate, and which each quota's Derives feed.
 	quotas *state.Store[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent]
@@ -249,13 +250,14 @@ type CapacityQuotaState struct {
 	built map[string]*Quota // bounded: CapacityQuotas
 }
 
-// newCapacityQuotaState returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores, whose count
+// newCapacityQuotas returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores, whose count
 // of the quotas not enforced yet is clusters' PendingQuotas. Its CapacityQuota store follows from, the newest version
 // of each CapacityQuota, and the quota controller (NewQuotaController) enforces each quota it holds, both only with the
 // CapacityQuota feature gate.
-func newCapacityQuotaState(ctx context.Context, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes, clusters *Clusters) *CapacityQuotaState {
+func newCapacityQuotas(ctx context.Context, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes, clusters *Clusters) *CapacityQuotas {
 	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent](from, state.WithClock(clk))
-	return &CapacityQuotaState{
+	return &CapacityQuotas{
+		Reader: quotas.Reader,
 		quotas: quotas,
 		enforced: newIntent(quotas, capacityQuotaResource, metrics.CapacityQuotaIntentStore, metrics.EnforcedIntentField,
 			func(i *CapacityQuotaIntent) *state.Intended[enforcement] { return &i.Enforced }),
@@ -272,11 +274,11 @@ func newCapacityQuotaState(ctx context.Context, clk clock.Clock, from state.Newe
 // QuotaController enforces each CapacityQuota as the CapacityQuota store holds it, reconciling the quotas the store's
 // source enqueues. It builds each enforced quota's Derives and claims, so it lives in pkg/cluster with the stores they
 // write.
-type QuotaController struct{ s *CapacityQuotaState }
+type QuotaController struct{ s *CapacityQuotas }
 
 // NewQuotaController returns the controller that enforces each CapacityQuota, which controllers.NewControllers adds
 // with the CapacityQuota feature gate.
-func NewQuotaController(quotas *CapacityQuotaState) *QuotaController {
+func NewQuotaController(quotas *CapacityQuotas) *QuotaController {
 	return &QuotaController{s: quotas}
 }
 
@@ -308,7 +310,7 @@ func (c *QuotaController) Reconcile(_ context.Context, req reconcile.Request) (r
 // should; the claims held against the old ones are released. It records the quota it enforces with an Update of the
 // CapacityQuota's entry, which conflicts if the CapacityQuota changed since the read it was built from: it removes the
 // quota it built, keeps the one it enforced, and returns the Conflict, or the NotFound of a CapacityQuota that went.
-func (s *CapacityQuotaState) rebuild(name string) error {
+func (s *CapacityQuotas) rebuild(name string) error {
 	s.rebuilding.Lock()
 	defer s.rebuilding.Unlock()
 	e, exists := s.quotas.Get(name)
@@ -355,7 +357,7 @@ func (s *CapacityQuotaState) rebuild(name string) error {
 }
 
 // Quotas returns the quotas Karpenter enforces, sorted by name. They're shared; never modify one.
-func (s *CapacityQuotaState) Quotas() []*Quota {
+func (s *CapacityQuotas) Quotas() []*Quota {
 	var quotas []*Quota
 	for _, e := range s.quotas.List() {
 		if q := e.Intent.Enforced.Value.quota; q != nil {
@@ -366,25 +368,14 @@ func (s *CapacityQuotaState) Quotas() []*Quota {
 	return quotas
 }
 
-// Get returns the quota's derived fields.
-func (s *CapacityQuotaState) Get(name string) CapacityQuotaFields {
-	e, _ := s.quotas.Get(name)
-	return e.Derived
-}
-
-// Reserved returns what is held against the quota for NodeClaims whose launched capacity Used doesn't count yet
-// (CapacityQuotaFields.Reserved). It's shared; copy it to change it.
-func (s *CapacityQuotaState) Reserved(q *Quota) corev1.ResourceList {
-	return s.Get(q.Name).Reserved
-}
-
 // Synced returns whether the CapacityQuota store has applied its first List, every quota it holds is enforced as it
 // holds it (ClusterDerived.PendingQuotas), counting everything that counts against it, and no quota it no longer holds
 // is enforced. It waits on the CapacityQuota store alone, whose sync covers each quota's Derives from the NodeClaim and
 // Node stores, and PendingQuotas' Derive from it, which swept the store when New built it: the cluster's entry's
 // other Derives, from other stores, don't hold it.
-func (s *CapacityQuotaState) Synced() bool {
-	if !s.quotas.Synced() || s.clusters.Counts().PendingQuotas != 0 {
+func (s *CapacityQuotas) Synced() bool {
+	if cluster, _ := s.clusters.Get(TheCluster); !s.quotas.Synced() || cluster.Derived.PendingQuotas != 0 {
+
 		return false
 	}
 	s.rebuilding.Lock()
@@ -417,7 +408,7 @@ func (r QuotaReservations) Release() {
 // one at a time in sorted name order and, if a quota refuses, releases what it reserved and returns the quota's name.
 // replacing names NodeClaims that count now and stop counting before the new one launches, such as the candidates a
 // disruption command replaces, so what they count is credited.
-func (s *CapacityQuotaState) Reserve(requirements []scheduling.Requirements, value corev1.ResourceList, replacing []string) (QuotaReservations, string) {
+func (s *CapacityQuotas) Reserve(requirements []scheduling.Requirements, value corev1.ResourceList, replacing []string) (QuotaReservations, string) {
 	var reservations QuotaReservations
 	for _, q := range s.Quotas() {
 		if !q.MayMatchAny(requirements) {
