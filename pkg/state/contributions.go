@@ -48,11 +48,14 @@ type Value[V any] struct{ V V }
 // Update returns the value.
 func (v Value[V]) Update(V, Value[V]) V { return v.V }
 
-// Equal compares the values with V's own Equal when V is an Equaler[V], such as a value that's the same when it holds
+// equaler is a V that compares itself to another, cheaper than reflection would.
+type equaler[V any] interface{ Equal(V) bool }
+
+// Equal compares the values with V's own Equal when V has one, such as a value that's the same when it holds
 // the same maps, which reflection would walk, and with reflect.DeepEqual otherwise. A V that compares unequal though
 // the field would read the same, such as an equal quantity in another form, costs a write.
 func (v Value[V]) Equal(o Value[V]) bool {
-	if e, ok := any(v.V).(Equaler[V]); ok {
+	if e, ok := any(v.V).(equaler[V]); ok {
 		return e.Equal(o.V)
 	}
 	return reflect.DeepEqual(v.V, o.V)

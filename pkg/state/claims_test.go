@@ -50,6 +50,8 @@ type heldCPU int
 
 func (h heldCPU) Update(f int, prev heldCPU) int { return f + int(h-prev) }
 
+func (h heldCPU) Equal(o heldCPU) bool { return h == o }
+
 // reserved is the field claims hold in.
 func reserved(f *poolFields) *int { return &f.Reserved }
 

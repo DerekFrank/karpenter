@@ -63,6 +63,8 @@ func (u usage) Update(f poolUsage, prev usage) poolUsage {
 	return f
 }
 
+func (u usage) Equal(o usage) bool { return u == o }
+
 // usageField is the field of a NodePool's fields its NodeClaims' usage contributes to.
 func usageField(f *poolFields) *poolUsage { return &f.poolUsage }
 
@@ -151,6 +153,8 @@ func (c poolCPU) Update(f int64, prev poolCPU) int64 {
 	return f + int64(c-prev)
 }
 
+func (c poolCPU) Equal(o poolCPU) bool { return c == o }
+
 func cpuField(f *clusterFields) *int64 { return &f.CPU }
 
 // counted counts its Update calls, those on the zero counted that remove a source apart, to check how Derive
@@ -176,6 +180,8 @@ func (c counted) Update(f dispatches, prev counted) dispatches {
 	f.CPU += c.CPU - prev.CPU
 	return f
 }
+
+func (c counted) Equal(o counted) bool { return c == o }
 
 var _ = ginkgo.Describe("Join", func() {
 	ginkgo.It("should put a Node's name on its NodeClaim's entry", func() {

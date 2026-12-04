@@ -44,12 +44,8 @@ type Contribution[F, C any] interface {
 	// Update returns field with the receiver contributing to it in place of prev, the zero C if the source is new to
 	// the key. The zero receiver takes prev out.
 	Update(field F, prev C) F
-}
-
-// Equaler is a Contribution that compares itself to another, for one that's costly to compare by reflection. Equal
-// reports whether Update would leave the field holding either one the same. A Contribution that isn't an Equaler
-// compares with reflect.DeepEqual.
-type Equaler[C any] interface {
+	// Equal reports whether Update would leave the field the same holding the receiver or the other: only then is a
+	// recompute's contribution compared away. A false equal loses an update; a false unequal costs a write.
 	Equal(C) bool
 }
 
@@ -58,6 +54,8 @@ type Equaler[C any] interface {
 type Derivation[K1, K2 comparable, D2, C any] struct {
 	// update writes next in place of prev to the field the Derive names.
 	update func(fields *D2, next, prev C)
+	// equal is the contribution's Equal: whether next would leave the field as prev did.
+	equal func(prev, next C) bool
 	// read computes a source key's contribution, and returns the slot it computed it from.
 	read       func(K1) (slot any, next record[K2, C], contributes bool)
 	current    func(K1) any
@@ -302,6 +300,7 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 			f := field(fields)
 			*f = next.Update(*f, prev)
 		},
+		equal: func(prev, next C) bool { return next.Equal(prev) },
 		current: func(k K1) any {
 			v, _ := src.slots.Load(k)
 			return v
@@ -465,13 +464,13 @@ func (d *Derivation[K1, K2, D2, C]) remove(fields *D2, c C) {
 // in both takes next in place of prev, a key prev alone holds takes prev out, and a key next alone holds takes next in.
 func (d *Derivation[K1, K2, D2, C]) moveLocked(prev record[K2, C], had bool, next record[K2, C], contributes bool) {
 	if !next.set && had && contributes && prev.key == next.key {
-		if equal(prev.value, next.value) {
+		if d.equal(prev.value, next.value) {
 			return
 		}
 		d.to.derivedLocked(next.key, func(f *D2) { d.update(f, next.value, prev.value) }, 0)
 		return
 	}
-	same := !had || !contributes || equal(prev.value, next.value)
+	same := !had || !contributes || d.equal(prev.value, next.value)
 	if had {
 		for i := range prev.len() {
 			k := prev.at(i)
@@ -491,11 +490,4 @@ func (d *Derivation[K1, K2, D2, C]) moveLocked(prev record[K2, C], had bool, nex
 			}
 		}
 	}
-}
-
-func equal[C any](a, b C) bool {
-	if e, ok := any(b).(Equaler[C]); ok {
-		return e.Equal(a)
-	}
-	return reflect.DeepEqual(a, b)
 }

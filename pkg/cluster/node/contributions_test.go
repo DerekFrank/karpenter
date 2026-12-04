@@ -57,7 +57,7 @@ var _ = ginkgo.Describe("Contributions", func() {
 		value := func(n *corev1.Node) state.Value[[]repair.Match] {
 			return state.Value[[]repair.Match]{V: matcher.Match(n)}
 		}
-		// A slice is no Equaler, so its Value compares by reflection: the same policies match equal, and others don't.
+		// A slice has no Equal, so its Value compares by reflection: the same policies match equal, and others don't.
 		Expect(value(kernel).Equal(value(kernel))).To(BeTrue())
 		Expect(value(kernel).Equal(value(other))).To(BeFalse())
 	})

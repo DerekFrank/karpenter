@@ -27,7 +27,7 @@ in `Derived`. See [Claims](#claims).
 
 - **`pkg/state`** holds the primitives, which know no object kinds: `Entry`,
   `Store` and `Reader` (`NewObjectStore`, `NewStore`, with `WithClock` and
-  `WithFilter`), `Derive` (`Derivation`, `Contribution`, `Equaler`, `Keys`,
+  `WithFilter`), `Derive` (`Derivation`, `Contribution`, `Keys`,
   and the options `FromObject`, `Reads` and `Affects`), the shared contributions `Count`, `Sum`
   and `Value`, `NewIndex` (`Index`), `NewIntent` (`Intent`, `Intended`),
   `NewClaims` (`Claims`, `Claim`), and the sources `Reader.Source`, `Requires`
@@ -277,10 +277,14 @@ contribution computes together stay one struct field, such as
 The contribution is a type `C` that implements
 `state.Contribution[F, C]`, over the field's type `F`, not the whole `Derived`:
 
-- `Update(field, prev)` is its one method. It returns the field with the
-  receiver contributing in place of `prev`, the zero `C` when the source is
-  new to the key. The zero receiver takes `prev` out: the library removes a
-  contribution `c` with `zero.Update(field, c)`.
+- `Update(field, prev)` returns the field with the receiver contributing in
+  place of `prev`, the zero `C` when the source is new to the key. The zero
+  receiver takes `prev` out: the library removes a contribution `c` with
+  `zero.Update(field, c)`.
+- `Equal(other)` reports whether `Update` would leave the field the same
+  holding the receiver or `other`, so that a recompute that changed nothing
+  costs a comparison and no write. A false equal loses an update; a false
+  unequal only costs a write. Both methods are required.
 
 **`key` returns one key or a set of keys** (`state.Keys`): a
 `func(K1, Entry) K2`, or a `func(K1, Entry) []K2`, whose keys count once each
@@ -293,8 +297,7 @@ selects it.
 - a source new to a key gets `next.Update(field, zero)`;
 - a changed contribution to the same key gets `next.Update(field, prev)`;
 - an equal contribution gets nothing: no write and no notification.
-  Contributions compare with `Equal` when `C` implements `state.Equaler[C]`, and
-  with `reflect.DeepEqual` otherwise;
+  Contributions compare with their `Equal`;
 - a source that moves gets `zero.Update(field, prev)` at the old key, then
   `next.Update(field, zero)` at the new one;
 - a source that is gone, or whose key is zero, gets `zero.Update(field, prev)`
@@ -340,8 +343,8 @@ contribution's arithmetic is written and tested once:
   NodeClaim it names, or a CSINode's drivers onto its Node's entry: a second
   source contributing to the same key overwrites the first, and the first to
   leave zeroes what the other still contributes. Never fold many sources into
-  one key with it. A `Value` compares with `V`'s own `Equal` when `V` is a
-  `state.Equaler[V]`, as `cluster.LinkedNode` is, comparing its Node and usage
+  one key with it. A `Value` compares with `V`'s own `Equal` when `V` has
+  one, as `cluster.LinkedNode` does, comparing its Node and usage
   maps by reference rather than walking them, and with `reflect.DeepEqual`
   otherwise. A `V` that reads the same but compares unequal, such as a
   quantity in another form, costs a write.
@@ -395,9 +398,10 @@ contribution's arithmetic is written and tested once:
   copies a map or slice before changing it, as `resources.Resources` copies
   its list once. `Update` runs under the target's lock, so it never blocks and
   never does I/O.
-- **A named contribution holding maps or quantities implements `Equal`**,
-  comparing its fields with theirs (`resources.Resources.Equal`), so an
-  unchanged contribution costs a comparison and nothing else.
+- **Every contribution implements `Equal`**: one of comparable fields compares
+  with `==`, and one holding maps or quantities compares its fields with
+  theirs (`resources.Resources.Equal`), so an unchanged contribution costs a
+  comparison and nothing else.
 - **Fields are small, and none is a collection that grows with the cluster.**
   A map or slice field carries a `// bounded: <what bounds it>` comment, such
   as "pods per node". To relate many objects to one key, index them by it with

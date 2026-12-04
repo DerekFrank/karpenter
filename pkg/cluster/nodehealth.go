@@ -57,6 +57,8 @@ func (n nodeCount) Update(f NodeCounts, prev nodeCount) NodeCounts {
 	return f
 }
 
+func (n nodeCount) Equal(o nodeCount) bool { return n == o }
+
 // UnhealthyNodes are the unhealthy Nodes of node health counts a controller derived with its own policy, by the key
 // of the entry the counts are on: TheCluster, from Clusters.DeriveNodeHealth, or a NodePool's name, from
 // NodePools.DeriveLegacyNodeHealth. Its Source wakes the controller on the Nodes a threshold over the counts may
