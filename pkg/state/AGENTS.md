@@ -1057,6 +1057,12 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   status, such as its `NodeClassRef` or conditions, are read from the entry's
   `Object`.
 
+depguard (`.golangci.yaml`, run by `make verify`'s golangci-lint) keeps
+`pkg/state` kind-free: outside its `_test` files, `pkg/state` and its
+subpackages import neither `k8s.io/api/core/v1`, nor
+`sigs.k8s.io/karpenter/pkg/apis/...`, nor `sigs.k8s.io/karpenter/pkg/utils/resources`
+(the `state-kind-free` rule). Its specs build stores of any kind.
+
 ## Adding state
 
 1. Find the source: an API object (an object store), a Go type a feed reports

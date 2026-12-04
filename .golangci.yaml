@@ -61,6 +61,20 @@ linters:
               desc: pkg/state never depends on controllers
             - pkg: sigs.k8s.io/karpenter/pkg/cluster
               desc: pkg/cluster builds on pkg/state, not the reverse
+        # pkg/state's primitives know no object kinds: a kind's store, and a contribution to a kind's fields such as
+        # resources.Resources, live outside it. Its specs may build stores of any kind. See pkg/state/AGENTS.md.
+        state-kind-free:
+          files:
+            - "**/pkg/state/*.go"
+            - "**/pkg/state/**/*.go"
+            - "!$test"
+          deny:
+            - pkg: k8s.io/api/core/v1
+              desc: pkg/state knows no object kinds
+            - pkg: sigs.k8s.io/karpenter/pkg/apis
+              desc: pkg/state knows no object kinds
+            - pkg: sigs.k8s.io/karpenter/pkg/utils/resources
+              desc: pkg/state knows no resource lists; the shared contribution to one is resources.Resources
         cluster:
           files:
             - "**/pkg/cluster/*.go"
