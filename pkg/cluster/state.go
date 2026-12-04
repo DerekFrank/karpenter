@@ -60,8 +60,8 @@ type State struct {
 	Nodes *Nodes
 	// Pods are the pods, by namespaced name, with what the provisioner decided about each.
 	Pods *Pods
-	// CSINodes are the CSINodes, by name, whose drivers count on their Nodes' usage.
-	CSINodes *CSINodes
+	// csiNodes are the CSINodes, by name, whose drivers count on their Nodes' usage.
+	csiNodes *CSINodes
 	// PVCs are the PVCs' resolved CSI drivers, which the PVC driver controller feeds.
 	PVCs *PVCs
 	// Cluster is the cluster-wide counts.
@@ -74,8 +74,6 @@ type State struct {
 
 	// NodeClaimsByProviderID indexes the NodeClaims by providerID, for code that starts from a cloud instance.
 	NodeClaimsByProviderID *NodeClaimIndex[string]
-	// NodeClaimsByNodePool indexes the NodeClaims by their NodePool label.
-	NodeClaimsByNodePool *NodeClaimIndex[string]
 	// PodsByNode indexes the pods by spec.nodeName.
 	PodsByNode *PodIndex[string]
 	// PodsByDaemonSet indexes the pods by the DaemonSet that controls them, whose newest pod DaemonSetPod samples.
@@ -121,7 +119,7 @@ func WithRepairPolicyMatcher(matcher *repair.PolicyMatcher) option.Function[Opti
 type Sources func(obj client.Object) state.Newest
 
 // WithSources reads each kind's newest versions from sources rather than the overlay client, for a unit test that
-// builds cluster state without an API server and fills statetest.Objects as an informer would.
+// builds cluster state without an API server and fills statetest.Objects in place of the overlay.
 func WithSources(sources Sources) option.Function[Options] {
 	return func(o *Options) { o.sources = sources }
 }
@@ -196,13 +194,12 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		NodeClaims:               nodeClaims,
 		Nodes:                    nodes,
 		Pods:                     pods,
-		CSINodes:                 csiNodes,
+		csiNodes:                 csiNodes,
 		PVCs:                     pvcs,
 		Cluster:                  clusters,
 		Cost:                     cost,
 		RepairPolicyMatcher:      o.repairPolicyMatcher,
 		NodeClaimsByProviderID:   nodeClaims.byProviderID,
-		NodeClaimsByNodePool:     nodeClaims.byNodePool,
 		PodsByNode:               pods.byNode,
 		PodsByDaemonSet:          pods.byDaemonSet,
 		PodsBySimulatedNodeClaim: pods.bySimulatedNodeClaim,
@@ -240,8 +237,8 @@ func (none) Holds(types.NamespacedName, types.UID) bool     { return false }
 // once the manager's caches sync. A controller reading them declares it with state.Requires, which holds
 // its workers until they're synced. A controller adds only the stores it builds itself.
 func (s State) Register(m manager.Manager) error {
-	stores := []manager.Runnable{s.NodeClaims.store, s.Nodes.store, s.Pods.store, s.CSINodes.store, s.NodePoolState.store}
-	// The CapacityQuota store follows the informer only with the CapacityQuota feature gate.
+	stores := []manager.Runnable{s.NodeClaims.store, s.Nodes.store, s.Pods.store, s.csiNodes.store, s.NodePoolState.store}
+	// The CapacityQuota store follows its source only with the CapacityQuota feature gate.
 	if s.CapacityQuotaState.follows() {
 		stores = append(stores, s.CapacityQuotaState.quotas)
 	}

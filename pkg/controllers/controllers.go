@@ -185,7 +185,7 @@ func NewControllers(
 		controllers = append(controllers, legacyrepair.NewController(kubeClient, cloudProvider, s.Nodes, clock, recorder))
 	}
 	if options.FromContext(ctx).FeatureGates.StaticCapacity {
-		controllers = append(controllers, staticprovisioning.NewController(kubeClient, provisioning.StoresOf(s), s.NodePoolState, s.CapacityQuotaState, recorder, cloudProvider, p, clock, deviceAllocationController, virtualPodCache))
+		controllers = append(controllers, staticprovisioning.NewController(cloudProvider, provisioning.StoresOf(s), s.NodePoolState, p))
 		controllers = append(controllers, staticdeprovisioning.NewController(kubeClient, s.NodePoolState, s.PodsByNode, cloudProvider, clock, recorder))
 	}
 

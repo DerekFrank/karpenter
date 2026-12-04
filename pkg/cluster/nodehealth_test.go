@@ -74,53 +74,51 @@ func mapOf(h *NodeHealth) map[nodeHealthKey]NodeCounts {
 }
 
 var _ = Describe("NodeHealth", func() {
-	var s State
-	BeforeEach(func() {
-		s = newNodeHealthCluster()
-	})
+	// suiteNode is healthNode as the suite writes it through env.Client, which assigns its UID and resourceVersion.
+	suiteNode := func(name, nodePool string, bad bool) *corev1.Node {
+		node := healthNode(name, nodePool, bad)
+		node.UID, node.ResourceVersion = "", ""
+		return node
+	}
 
 	It("should count Nodes per NodePool", func() {
-		c, nodePools := s, s.NodePoolState
-		for _, node := range []*corev1.Node{
-			healthNode("a-1", "a", true), healthNode("a-2", "a", false), healthNode("a-3", "a", false),
-			healthNode("b-1", "b", true),
+		s := newSuiteState(testContext(), WithRepairPolicyMatcher(testMatcher()))
+		nodePools := s.NodePoolState
+		apply(
+			suiteNode("a-1", "a", true), suiteNode("a-2", "a", false), suiteNode("a-3", "a", false),
+			suiteNode("b-1", "b", true),
 			// An unmanaged Node counts toward no NodePool.
-			healthNode("unmanaged", "", true),
-		} {
-			c.Nodes.Put(node)
-		}
+			suiteNode("unmanaged", "", true),
+		)
 		// A NodeClaim without a Node isn't a node yet.
-		c.NodeClaims.Put(&v1.NodeClaim{
-			ObjectMeta: metav1.ObjectMeta{Name: "launching", UID: "launching", Labels: map[string]string{v1.NodePoolLabelKey: "a"}},
-			Spec:       v1.NodeClaimSpec{NodeClassRef: test.NodeClaim().Spec.NodeClassRef},
+		apply(test.NodeClaim(v1.NodeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "launching", Labels: map[string]string{v1.NodePoolLabelKey: "a"}},
 			Status:     v1.NodeClaimStatus{ProviderID: "fake://launching"},
-		})
+		}))
 
 		Expect(nodePools.NodeHealth("a")).To(Equal(NodeCounts{Nodes: 3, Unhealthy: 1}))
 		Expect(nodePools.NodeHealth("b")).To(Equal(NodeCounts{Nodes: 1, Unhealthy: 1}))
 		Expect(nodePools.NodeHealth("missing")).To(Equal(NodeCounts{}))
 
 		// A Node that recovers stops counting as unhealthy.
-		c.Nodes.Put(withResourceVersion(healthNode("a-1", "a", false), "2"))
+		apply(suiteNode("a-1", "a", false))
 		Expect(nodePools.NodeHealth("a")).To(Equal(NodeCounts{Nodes: 3, Unhealthy: 0}))
 		// A Node that moves between NodePools moves its count.
-		c.Nodes.Put(withResourceVersion(healthNode("b-1", "a", true), "2"))
+		b1 := suiteNode("b-1", "a", true)
+		apply(b1)
 		Expect(nodePools.NodeHealth("a")).To(Equal(NodeCounts{Nodes: 4, Unhealthy: 1}))
 		Expect(nodePools.NodeHealth("b")).To(Equal(NodeCounts{}))
 
 		// A Node that's gone stops counting, and a NodePool without Nodes leaves nothing behind.
-		c.Nodes.Remove("b-1")
-		e, _ := nodePools.store.Get("b")
+		remove(b1)
+		e, _ := nodePools.Get("b")
 		Expect(e.Derived).To(BeZero(), "NodePool b has fields after its last Node went")
 		Expect(nodePools.NodeHealth("a")).To(Equal(NodeCounts{Nodes: 3, Unhealthy: 0}))
 	})
 	It("should enqueue the unhealthy Nodes counted where the counts change, with Source", func() {
-		c := s
-		h := c.Nodes.DeriveNodeHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 })
-		c.Nodes.Put(healthNode("a-1", "a", true))
-		c.Nodes.Put(healthNode("a-2", "a", true))
-		c.Nodes.Put(healthNode("a-3", "a", false))
-		c.Nodes.Put(healthNode("b-1", "b", true))
+		s := newSuiteState(testContext())
+		h := s.Nodes.DeriveNodeHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 })
+		apply(suiteNode("a-1", "a", true), suiteNode("a-2", "a", true), suiteNode("a-3", "a", false), suiteNode("b-1", "b", true))
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		DeferCleanup(queue.ShutDown)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -138,28 +136,29 @@ var _ = Describe("NodeHealth", func() {
 		Expect(drain()).To(BeEmpty(), "want nothing until the counts change")
 
 		// a-1 recovering changes NodePool a's counts and the cluster's: the unhealthy Nodes of each are enqueued.
-		c.Nodes.Put(withResourceVersion(healthNode("a-1", "a", false), "2"))
+		apply(suiteNode("a-1", "a", false))
 		Expect(drain()).To(ConsistOf("a-2", "b-1"))
 
 		// A Node's change that leaves the counts as they were enqueues nothing.
-		updated := withResourceVersion(healthNode("a-3", "a", false), "2")
+		updated := suiteNode("a-3", "a", false)
 		updated.Annotations = map[string]string{"changed": "true"}
-		c.Nodes.Put(updated)
+		apply(updated)
 		Expect(drain()).To(BeEmpty())
 	})
 	It("should derive node health that counts with its own predicate and the Nodes already held", func() {
-		c := s
-		c.Nodes.Put(healthNode("a-1", "a", true))
-		c.Nodes.Put(healthNode("a-2", "a", false))
+		s := newSuiteState(testContext(), WithRepairPolicyMatcher(testMatcher()))
+		apply(suiteNode("a-1", "a", true), suiteNode("a-2", "a", false))
 		// Unhealthy here is a Node without the BadNode condition, the opposite of the matcher's.
-		h := c.Nodes.DeriveNodeHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) == 0 })
+		h := s.Nodes.DeriveNodeHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) == 0 })
 		Expect(h.NodePool("a")).To(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
-		c.Nodes.Put(healthNode("a-3", "a", false))
+		apply(suiteNode("a-3", "a", false))
 		Expect(h.NodePool("a")).To(Equal(NodeCounts{Nodes: 3, Unhealthy: 2}))
 		Expect(s.NodePoolState.NodeHealth("a")).To(Equal(NodeCounts{Nodes: 3, Unhealthy: 1}))
 		Expect(h.Cluster()).To(Equal(NodeCounts{Nodes: 3, Unhealthy: 2}))
 	})
+	// It races writers on statetest.Objects against a recount, which envtest makes impractical.
 	It("should converge after concurrent changes", func() {
+		s := newNodeHealthCluster()
 		c := s
 		pools := []string{"", "a", "b", "c"}
 		var wg sync.WaitGroup
@@ -192,7 +191,7 @@ var _ = Describe("NodeHealth", func() {
 		}
 		got := map[string]NodeCounts{}
 		for _, name := range pools[1:] {
-			if health := s.NodePoolState.NodeHealth(name); health != (NodeCounts{}) {
+			if health := c.NodePoolState.NodeHealth(name); health != (NodeCounts{}) {
 				got[name] = health
 			}
 		}

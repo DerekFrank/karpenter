@@ -19,7 +19,6 @@ package cluster
 import (
 	"context"
 
-	opmetrics "github.com/awslabs/operatorpkg/metrics"
 	"github.com/awslabs/operatorpkg/option"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -27,6 +26,8 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -58,99 +59,82 @@ func newSuiteState(ctx context.Context, opts ...option.Function[Options]) State 
 // back. An object being deleted keeps the finalizers that hold it. env.Client returns once every store following the overlay holds each write.
 func apply(objs ...client.Object) {
 	GinkgoHelper()
-	for _, obj := range objs {
-		Expect(upsert(obj)).To(Succeed())
-	}
-}
-
-// upsert is apply of one object, returning its error, for a spec's goroutine.
-func upsert(obj client.Object) error {
 	ctx := context.Background()
-	want := obj.DeepCopyObject().(client.Object)
-	if err := retry.OnError(retry.DefaultBackoff, func(err error) bool {
-		return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) || apierrors.IsNotFound(err)
-	},
-		func() error {
-			current := want.DeepCopyObject().(client.Object)
-			next := want.DeepCopyObject().(client.Object)
-			if err := env.Client.Get(ctx, client.ObjectKeyFromObject(want), current); err != nil {
-				if !apierrors.IsNotFound(err) {
+	for _, obj := range objs {
+		want := obj.DeepCopyObject().(client.Object)
+		Expect(retry.OnError(retry.DefaultBackoff, func(err error) bool {
+			return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) || apierrors.IsNotFound(err)
+		},
+			func() error {
+				current := want.DeepCopyObject().(client.Object)
+				next := want.DeepCopyObject().(client.Object)
+				if err := env.Client.Get(ctx, client.ObjectKeyFromObject(want), current); err != nil {
+					if !apierrors.IsNotFound(err) {
+						return err
+					}
+					next.SetResourceVersion("")
+					next.SetUID("")
+					if err := env.Client.Create(ctx, next); err != nil {
+						return err
+					}
+					current = next
+				} else {
+					next.SetResourceVersion(current.GetResourceVersion())
+					next.SetUID(current.GetUID())
+					next.SetDeletionTimestamp(current.GetDeletionTimestamp())
+					if !current.GetDeletionTimestamp().IsZero() {
+						// An object being deleted keeps the finalizers that hold it.
+						next.SetFinalizers(current.GetFinalizers())
+					}
+					if err := env.Client.Update(ctx, next); err != nil {
+						return err
+					}
+					current = next
+				}
+				status := want.DeepCopyObject().(client.Object)
+				status.SetResourceVersion(current.GetResourceVersion())
+				status.SetUID(current.GetUID())
+				status.SetDeletionTimestamp(current.GetDeletionTimestamp())
+				status.SetFinalizers(current.GetFinalizers())
+				if err := env.Client.Status().Update(ctx, status); err != nil && !apierrors.IsNotFound(err) {
 					return err
 				}
-				next.SetResourceVersion("")
-				next.SetUID("")
-				if err := env.Client.Create(ctx, next); err != nil {
-					return err
-				}
-				current = next
-			} else {
-				next.SetResourceVersion(current.GetResourceVersion())
-				next.SetUID(current.GetUID())
-				next.SetDeletionTimestamp(current.GetDeletionTimestamp())
-				if !current.GetDeletionTimestamp().IsZero() {
-					// An object being deleted keeps the finalizers that hold it.
-					next.SetFinalizers(current.GetFinalizers())
-				}
-				if err := env.Client.Update(ctx, next); err != nil {
-					return err
-				}
-				current = next
-			}
-			status := want.DeepCopyObject().(client.Object)
-			status.SetResourceVersion(current.GetResourceVersion())
-			status.SetUID(current.GetUID())
-			status.SetDeletionTimestamp(current.GetDeletionTimestamp())
-			status.SetFinalizers(current.GetFinalizers())
-			if err := env.Client.Status().Update(ctx, status); err != nil && !apierrors.IsNotFound(err) {
-				return err
-			}
-			return nil
-		}); err != nil {
-		return err
+				return nil
+			})).To(Succeed())
+		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
 	}
-	return env.Client.Get(ctx, client.ObjectKeyFromObject(obj), obj)
 }
 
 // remove deletes each object through env.Client, dropping its finalizers first, and returns once it's gone.
 func remove(objs ...client.Object) {
 	GinkgoHelper()
-	for _, obj := range objs {
-		Expect(removeNow(obj)).To(Succeed())
-	}
-}
-
-// removeNow is remove of one object, returning its error, for a spec's goroutine.
-func removeNow(obj client.Object) error {
 	ctx := context.Background()
-	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		current := obj.DeepCopyObject().(client.Object)
-		if err := env.Client.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
-			return err
+	for _, obj := range objs {
+		err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+			current := obj.DeepCopyObject().(client.Object)
+			if err := env.Client.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
+				return err
+			}
+			if len(current.GetFinalizers()) == 0 {
+				return nil
+			}
+			current.SetFinalizers(nil)
+			return env.Client.Update(ctx, current)
+		})
+		if !apierrors.IsNotFound(err) {
+			Expect(err).ToNot(HaveOccurred())
 		}
-		if len(current.GetFinalizers()) == 0 {
-			return nil
-		}
-		current.SetFinalizers(nil)
-		return env.Client.Update(ctx, current)
-	})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return err
+		zero := int64(0)
+		Expect(client.IgnoreNotFound(env.Client.Delete(ctx, obj.DeepCopyObject().(client.Object), &client.DeleteOptions{GracePeriodSeconds: &zero}))).To(Succeed())
 	}
-	zero := int64(0)
-	return client.IgnoreNotFound(env.Client.Delete(ctx, obj.DeepCopyObject().(client.Object), &client.DeleteOptions{GracePeriodSeconds: &zero}))
 }
 
 // markDeleting deletes the object through env.Client with a finalizer that holds it, so that it's being deleted, and
 // reads it back.
 func markDeleting(obj client.Object) {
 	GinkgoHelper()
-	Expect(markDeletingNow(obj)).To(Succeed())
-}
-
-// markDeletingNow is markDeleting, returning its error, for a spec's goroutine.
-func markDeletingNow(obj client.Object) error {
 	ctx := context.Background()
-	if err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+	Expect(retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		current := obj.DeepCopyObject().(client.Object)
 		if err := env.Client.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
 			return err
@@ -160,19 +144,24 @@ func markDeletingNow(obj client.Object) error {
 		}
 		current.SetFinalizers(append(current.GetFinalizers(), testFinalizer))
 		return env.Client.Update(ctx, current)
-	}); err != nil {
-		return err
-	}
-	if err := env.Client.Delete(ctx, obj.DeepCopyObject().(client.Object)); client.IgnoreNotFound(err) != nil {
-		return err
-	}
-	return env.Client.Get(ctx, client.ObjectKeyFromObject(obj), obj)
+	})).To(Succeed())
+	Expect(client.IgnoreNotFound(env.Client.Delete(ctx, obj.DeepCopyObject().(client.Object)))).To(Succeed())
+	Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
 }
 
-// ObserveIntentAttempts calls observe with the attempts each RetryOnConflict takes, and what it returns, until the
-// returned func restores the hook. It is not safe to call while writers run.
-func ObserveIntentAttempts(observe func(store, field opmetrics.Value, attempts int, err error)) func() {
-	prev := observeIntentAttempts
-	observeIntentAttempts = observe
-	return func() { observeIntentAttempts = prev }
+// GetClusterCost returns the total cost of all compute resources across
+// all NodePools in the cluster.
+func (cc *ClusterCost) GetClusterCost() float64 {
+	total := 0.0
+	for name, offerings := range cc.offerings.List() {
+		prices, _ := cc.prices.Get(name)
+		total += nodePoolCost(offerings.Derived, prices.Object)
+	}
+	return total
+}
+
+// UpdateOfferings prices the offerings a NodePool counts with instanceTypes, as RefreshPrices does with the cloud
+// provider's.
+func (cc *ClusterCost) UpdateOfferings(ctx context.Context, np *v1.NodePool, instanceTypes []*cloudprovider.InstanceType) {
+	cc.updateOfferings(ctx, np, instanceTypes)
 }

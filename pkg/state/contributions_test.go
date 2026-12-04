@@ -24,7 +24,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 )
 
-var _ = ginkgo.Describe("Shared Contributions", func() {
+var _ = ginkgo.Describe("Contributions", func() {
 	ginkgo.It("should keep the laws for a Count", func() {
 		for _, base := range []int{0, 3, -2} {
 			statetest.ExpectContribution(ginkgo.GinkgoT(), base, Count(1), Count(1))
@@ -67,5 +67,9 @@ var _ = ginkgo.Describe("Shared Contributions", func() {
 		e, ok := s.Get("x")
 		Expect(ok).To(BeTrue(), "a still contributes to x")
 		Expect(e.Derived.Node).To(BeEmpty(), "b's Delete zeroed the field a still contributes \"a\" to")
+	})
+	ginkgo.It("should keep the laws for the specs' contributions", func() {
+		statetest.ExpectContribution(ginkgo.GinkgoT(), poolFields{CPU: 3, Count: 1}, usage{CPU: 2, Count: 1}, usage{CPU: 8, Count: 1})
+		statetest.ExpectContribution(ginkgo.GinkgoT(), clusterFields{CPU: 5}, poolCPU(2), poolCPU(7))
 	})
 })

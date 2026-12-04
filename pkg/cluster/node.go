@@ -77,7 +77,7 @@ func newNodes(from state.Newest) *Nodes {
 func (n *Nodes) Unmanaged(opts ...client.ListOption) iter.Seq2[string, NodeEntry] {
 	return func(yield func(string, NodeEntry) bool) {
 		for name, e := range n.unmanaged.List(true, opts...) {
-			// An entry that changed since the index's Lookup may have become managed.
+			// An entry that changed since the index read its keys may have become managed.
 			if Unmanaged(e.Object) && !yield(name, e) {
 				return
 			}

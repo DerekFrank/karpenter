@@ -58,7 +58,6 @@ var (
 	nodeClaimController *nodeclaimlifecycle.Controller
 	env                 *test.Environment
 	cloudProvider       *fake.CloudProvider
-	cluster             karpentercluster.State
 	cs                  karpentercluster.State
 	recorder            *test.EventRecorder
 	npState             *karpentercluster.NodePoolState
@@ -96,10 +95,9 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
 	DeferCleanup(cs.Close)
-	cluster = cs
 	npState = cs.NodePoolState
 	registrations = cs.Registrations
-	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cluster.PodsBySimulatedNodeClaim, registrations, nil)
+	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cs.PodsBySimulatedNodeClaim, registrations, nil)
 	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, npState)
 })
 

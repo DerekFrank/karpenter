@@ -50,7 +50,7 @@ var _ = Describe("Suite Clock Wiring", func() {
 		// nominated reads the nomination as the entry holds it, without a clock of the spec's own: it holds until the
 		// cluster's clock lapses it.
 		nominated := func() bool {
-			e, _ := cluster.NodeClaims.Get(nodeClaim.Name, client.UnsafeDisableDeepCopy)
+			e, _ := cs.NodeClaims.Get(nodeClaim.Name, client.UnsafeDisableDeepCopy)
 			return e.Intent.Nomination.Value
 		}
 

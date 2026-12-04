@@ -16,5 +16,7 @@ limitations under the License.
 
 package deletioncost
 
-// CountChange counts a change of what the controller wakes on, as its sources do once Register starts them.
-func (c *Controller) CountChange() { c.countChange() }
+import "sigs.k8s.io/controller-runtime/pkg/source"
+
+// Wakes is the source of the changes Register counts, without the NodePool watch, for tests to start on a queue.
+func (c *Controller) Wakes() source.SyncingSource { return c.wakes() }

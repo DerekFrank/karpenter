@@ -54,7 +54,6 @@ import (
 var (
 	cs            karpentercluster.State
 	ctx           context.Context
-	cluster       karpentercluster.State
 	cloudProvider *fake.CloudProvider
 	controller    *static.Controller
 	env           *test.Environment
@@ -90,8 +89,7 @@ var _ = BeforeEach(func() {
 	cloudProvider.Reset()
 	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
 	DeferCleanup(cs.Close)
-	cluster = cs
-	controller = static.NewController(env.Overlay, cluster.NodePoolState, cluster.PodsByNode, cloudProvider, env.Clock, recorder)
+	controller = static.NewController(env.Overlay, cs.NodePoolState, cs.PodsByNode, cloudProvider, env.Clock, recorder)
 
 	// ensure any waiters on our clock are allowed to proceed before resetting our clock time
 	for env.Clock.HasWaiters() {
@@ -180,7 +178,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			ExpectDeletionTimestampSet(ctx, env.Client, nodePool)
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{nodes[0], nodes[1]}, []*v1.NodeClaim{nodeClaims[0], nodeClaims[1]})
-			Expect(NodeViews(cluster)).To(HaveLen(2))
+			Expect(NodeViews(cs)).To(HaveLen(2))
 			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 2, 0, 0)
 
 			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
@@ -215,7 +213,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaims[0], nodeClaims[1], nodes[0], nodes[1])
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{nodes[0], nodes[1]}, []*v1.NodeClaim{nodeClaims[0], nodeClaims[1]})
-			Expect(NodeViews(cluster)).To(HaveLen(2))
+			Expect(NodeViews(cs)).To(HaveLen(2))
 			// Verify the NodePool's counts
 			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 2, 0, 0)
 
@@ -253,7 +251,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			}
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
-			Expect(NodeViews(cluster)).To(HaveLen(4))
+			Expect(NodeViews(cs)).To(HaveLen(4))
 
 			// Verify the NodePool's counts
 			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 4, 0, 0)
@@ -301,7 +299,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 				ExpectApplied(ctx, env.Client, nodeClaims[i], nodes[i])
 			}
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
-			Expect(NodeViews(cluster)).To(HaveLen(4))
+			Expect(NodeViews(cs)).To(HaveLen(4))
 			// Verify the NodePool's counts
 			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 4, 0, 0)
 
@@ -340,7 +338,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 				ExpectApplied(ctx, env.Client, nodeClaims[i], nodes[i])
 			}
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
-			Expect(NodeViews(cluster)).To(HaveLen(3))
+			Expect(NodeViews(cs)).To(HaveLen(3))
 			// Verify the NodePool's counts
 			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 3, 0, 0)
 
@@ -373,7 +371,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 				nodePool.Spec.Replicas = new(int64(1))
 				ExpectApplied(ctx, env.Client, nodePool)
 
-				failingController := static.NewController(&failingClient{Client: env.Overlay}, cluster.NodePoolState, cluster.PodsByNode, cloudProvider, env.Clock, recorder)
+				failingController := static.NewController(&failingClient{Client: env.Overlay}, cs.NodePoolState, cs.PodsByNode, cloudProvider, env.Clock, recorder)
 
 				// Create 3 nodeclaims, so 2 need to be terminated
 				nodeClaims, nodes := test.NodeClaimsAndNodes(3, v1.NodeClaim{
@@ -398,7 +396,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 				}
 
 				ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
-				Expect(NodeViews(cluster)).To(HaveLen(3))
+				Expect(NodeViews(cs)).To(HaveLen(3))
 
 				// Verify the NodePool's counts
 				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 3, 0, 0)
@@ -465,7 +463,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 				ExpectApplied(ctx, env.Client, unresolvedNodeClaim1, unresolvedNodeClaim2)
 
 				ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
-				Expect(NodeViews(cluster)).To(HaveLen(2))
+				Expect(NodeViews(cs)).To(HaveLen(2))
 
 				ncCount := &v1.NodeClaimList{}
 				Expect(env.Client.List(ctx, ncCount)).To(Succeed())
@@ -532,7 +530,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 				}
 
 				ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
-				Expect(NodeViews(cluster)).To(HaveLen(4))
+				Expect(NodeViews(cs)).To(HaveLen(4))
 
 				// Verify the NodePool's counts
 				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 4, 0, 0)
@@ -591,7 +589,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 				ExpectApplied(ctx, env.Client, pod1, pod2)
 
 				ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
-				Expect(NodeViews(cluster)).To(HaveLen(4))
+				Expect(NodeViews(cs)).To(HaveLen(4))
 				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 4, 0, 0)
 
 				result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
@@ -822,7 +820,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 					ExpectMakeNodesAndNodeClaimsInitialized(
 						ctx, env.Client, env.Clock, nodes, nodeClaims,
 					)
-					Expect(NodeViews(cluster)).To(HaveLen(8))
+					Expect(NodeViews(cs)).To(HaveLen(8))
 				})
 				DescribeTable("scales down in disruption cost order",
 					func(replicas int64, expectIdx []int) {
@@ -897,7 +895,7 @@ var _ = Describe("Static Deprovisioning Wakes", func() {
 	var nodeClaim *v1.NodeClaim
 	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
 	BeforeEach(func() {
-		c := static.NewController(env.Overlay, cluster.NodePoolState, cluster.PodsByNode, cloudProvider, env.Clock, recorder)
+		c := static.NewController(env.Overlay, cs.NodePoolState, cs.PodsByNode, cloudProvider, env.Clock, recorder)
 		register(c)
 		nodePool = test.StaticNodePool()
 		nodePool.Spec.Replicas = new(int64(1))

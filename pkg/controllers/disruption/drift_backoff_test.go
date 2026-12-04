@@ -195,7 +195,7 @@ var _ = Describe("Drift back-off", func() {
 			Expect(level).To(Equal(2))
 			Expect(backedOff).To(BeTrue())
 
-			// Clear the Drifted condition on the NodeClaim and update cluster state.
+			// Clear the Drifted condition on the NodeClaim.
 			_ = nc.StatusConditions().Clear(v1.ConditionTypeDrifted)
 			ExpectApplied(ctx, env.Client, nc)
 

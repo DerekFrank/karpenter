@@ -182,12 +182,12 @@ func (cc *ClusterCost) RefreshPrices(ctx context.Context, np *v1.NodePool) error
 	if err != nil {
 		return serrors.Wrap(fmt.Errorf("getting instance types, %w", err), "NodePool", klog.KObj(np))
 	}
-	cc.UpdateOfferings(ctx, np, instanceTypes)
+	cc.updateOfferings(ctx, np, instanceTypes)
 	return nil
 }
 
-// UpdateOfferings prices the offerings a NodePool counts with instanceTypes, the NodePool's instance types.
-func (cc *ClusterCost) UpdateOfferings(ctx context.Context, np *v1.NodePool, instanceTypes []*cloudprovider.InstanceType) {
+// updateOfferings prices the offerings a NodePool counts with instanceTypes, the NodePool's instance types.
+func (cc *ClusterCost) updateOfferings(ctx context.Context, np *v1.NodePool, instanceTypes []*cloudprovider.InstanceType) {
 	byName := make(map[string]*cloudprovider.InstanceType, len(instanceTypes))
 	for _, it := range instanceTypes {
 		if it != nil {
@@ -215,17 +215,6 @@ func (cc *ClusterCost) UpdateOfferings(ctx context.Context, np *v1.NodePool, ins
 		log.FromContext(ctx).Error(fmt.Errorf("offering not found"), "offering price unknown, cost tracking will undercount for its nodeclaims until it's found",
 			"NodePool", klog.KObj(np), "instance-type", o.InstanceName, "zone", o.Zone, "capacity-type", o.CapacityType)
 	}
-}
-
-// GetClusterCost returns the total cost of all compute resources across
-// all NodePools in the cluster.
-func (cc *ClusterCost) GetClusterCost() float64 {
-	total := 0.0
-	for name, offerings := range cc.offerings.List() {
-		prices, _ := cc.prices.Get(name)
-		total += nodePoolCost(offerings.Derived, prices.Object)
-	}
-	return total
 }
 
 // OfferingsSource enqueues a NodePool, by name, whenever the set of offerings it counts changes, such as when a

@@ -61,7 +61,6 @@ import (
 var (
 	cs            karpentercluster.State
 	ctx           context.Context
-	cluster       karpentercluster.State
 	cloudProvider *fake.CloudProvider
 	prov          *provisioning.Provisioner
 	// provClock is the provisioner's view of env.Clock, which counts only what the provisioner waits on, not cluster
@@ -105,7 +104,6 @@ var _ = BeforeEach(func() {
 	pscheduling.DefaultTerminationGracePeriod = nil
 	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
 	DeferCleanup(cs.Close)
-	cluster = cs
 	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, cs.CapacityQuotaState, provClock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 })
 
@@ -339,8 +337,8 @@ var _ = Describe("Provisioning", func() {
 		// Provisioning should fail here since there are no valid nodePools to schedule the pod
 		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		ExpectNotScheduled(ctx, env.Client, pod)
-		Expect(PodSchedulingOf(cluster.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
-		Expect(PodSchedulingOf(cluster.Pods, nn).DecidedAt.IsZero()).To(BeFalse())
+		Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
+		Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt.IsZero()).To(BeFalse())
 		ExpectMetricHistogramSampleCountValue("karpenter_pods_scheduling_decision_duration_seconds", 1, nil)
 	})
 	It("should provision nodes for pods with supported node selectors", func() {
@@ -495,7 +493,7 @@ var _ = Describe("Provisioning", func() {
 
 		nodeClaim := &v1.NodeClaim{}
 		Expect(env.Client.Get(ctx, types.NamespacedName{Name: nodeClaims[0]}, nodeClaim)).To(Succeed())
-		Expect(PodSchedulingOf(cluster.Pods, client.ObjectKeyFromObject(pod)).NodeClaim).To(BeEquivalentTo(nodeClaim.Name))
+		Expect(PodSchedulingOf(cs.Pods, client.ObjectKeyFromObject(pod)).NodeClaim).To(BeEquivalentTo(nodeClaim.Name))
 
 		Expect(nodeClaim.Annotations).To(HaveKeyWithValue(v1.NodePoolHashAnnotationKey, hash))
 	})
@@ -914,18 +912,18 @@ var _ = Describe("Provisioning", func() {
 				}
 			})
 			It("should plan around what is held for them", func() {
-				results := ExpectProvisionedResults(ctx, env.Client, cloudProvider, prov, pod())
+				results := ExpectProvisionedResults(ctx, env.Client, prov, pod())
 				Expect(results.NewNodeClaims).To(HaveLen(1))
 				_, err := prov.CreateNodeClaims(ctx, results.NewNodeClaims)
 				Expect(err).ToNot(HaveOccurred())
 
 				// The NodeClaim hasn't launched, so no node counts its capacity, but its reservation does.
-				results = ExpectProvisionedResults(ctx, env.Client, cloudProvider, prov, pod())
+				results = ExpectProvisionedResults(ctx, env.Client, prov, pod())
 				Expect(results.NewNodeClaims).To(BeEmpty())
 			})
 			It("should refuse to create a NodeClaim that two solves both planned within the limit", func() {
-				first := ExpectProvisionedResults(ctx, env.Client, cloudProvider, prov, pod())
-				second := ExpectProvisionedResults(ctx, env.Client, cloudProvider, prov, pod())
+				first := ExpectProvisionedResults(ctx, env.Client, prov, pod())
+				second := ExpectProvisionedResults(ctx, env.Client, prov, pod())
 				Expect(first.NewNodeClaims).To(HaveLen(1))
 				Expect(second.NewNodeClaims).To(HaveLen(1))
 
@@ -939,7 +937,7 @@ var _ = Describe("Provisioning", func() {
 				Expect(cs.NodePoolState.Fields(nodePool.Name).ReservedResources[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
 			})
 			It("should count a NodeClaim's launched capacity in place of its reservation once it launches", func() {
-				results := ExpectProvisionedResults(ctx, env.Client, cloudProvider, prov, pod())
+				results := ExpectProvisionedResults(ctx, env.Client, prov, pod())
 				names, err := prov.CreateNodeClaims(ctx, results.NewNodeClaims)
 				Expect(err).ToNot(HaveOccurred())
 				nodeClaim := ExpectExists(ctx, env.Client, &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: names[0]}})

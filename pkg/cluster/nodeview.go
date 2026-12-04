@@ -267,9 +267,6 @@ func (v NodeView) DisruptionCost() float64 {
 	return disruptionutils.PerNodeBaseDisruptionCost + v.usage.DisruptionCost
 }
 
-// Usage is the usage of the pods bound to the Node, shared with the store: read it, never change it.
-func (v NodeView) Usage() *NodeUsage { return v.usage }
-
 // HostPortUsage returns a copy of the host ports the pods bound to the Node use, which the caller may add to.
 func (v NodeView) HostPortUsage() *scheduling.HostPortUsage {
 	if v.usage.HostPorts == nil {

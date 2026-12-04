@@ -251,7 +251,7 @@ func (q *Queue) waitOrTerminate(ctx context.Context, cmd *Command) (err error) {
 			// The NodeClaim got deleted after an initial eventual consistency delay
 			// This means that there was an ICE error or the Node initializationTTL expired
 			// In this case, the error is unrecoverable, so don't requeue.
-			if errors.IsNotFound(err) && !q.nodeClaims.Exists(cmd.Replacements[i].Name) {
+			if _, held := q.nodeClaims.Get(cmd.Replacements[i].Name, client.UnsafeDisableDeepCopy); errors.IsNotFound(err) && !held {
 				return NewUnrecoverableError(fmt.Errorf("replacement was deleted, %w", err))
 			}
 			waitErrs[i] = fmt.Errorf("getting node claim, %w", err)
@@ -299,8 +299,8 @@ func (q *Queue) waitOrTerminate(ctx context.Context, cmd *Command) (err error) {
 			}
 		}
 		if err := retry.OnError(retry.DefaultBackoff, func(err error) bool { return client.IgnoreNotFound(err) != nil }, func() error {
-			// The client writes the response into the NodeClaim it deletes, and cluster state shares its NodeClaim
-			// with the informer's cache.
+			// The client writes the response into the NodeClaim it deletes, and the candidate's NodeClaim is the store's
+			// own object, which it shares with the cache.
 			return q.kubeClient.Delete(ctx, cmd.Candidates[i].NodeClaim.DeepCopy())
 		}); err != nil {
 			errs[i] = client.IgnoreNotFound(err)

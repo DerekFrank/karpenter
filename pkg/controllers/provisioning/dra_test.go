@@ -137,8 +137,8 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		// Use a provisioner backed by a fresh deviceallocation controller so each test starts with clean
 		// allocated-device tracking state. The controller must be reconciled (hydrated) before a provisioning round
 		// that relies on the in-cluster allocated-device set — see provisionDRA.
-		draController = deviceallocation.NewController(env.Client)
-		draProvisioner = provisioning.NewProvisioner(env.Client, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, cs.CapacityQuotaState, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Client), nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+		draController = deviceallocation.NewController(env.Overlay)
+		draProvisioner = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, cs.CapacityQuotaState, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 	})
 
 	// provisionDRA reconciles the deviceallocation controller (so the allocator sees the current in-cluster allocated
@@ -628,7 +628,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			ExpectApplied(ctx, env.Client, pod)
 			ExpectResourceClaimsProcessed(ctx, env.Client, pod)
 			ExpectDeviceAllocationReconciled(ctx, env.Client, draController)
-			results := ExpectProvisionedResults(ctx, env.Client, cloudProvider, draProvisioner, pod)
+			results := ExpectProvisionedResults(ctx, env.Client, draProvisioner, pod)
 			Expect(results.DRAClaimAllocationMetadata).To(HaveKey(types.NamespacedName{Namespace: "default", Name: "gpu-claim"}))
 		})
 	})

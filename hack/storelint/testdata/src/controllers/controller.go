@@ -34,7 +34,9 @@ type Controller struct {
 	// wakes is a Derive target read only as a source.
 	wakes *state.Store[string, string, int, struct{}]
 	// read is a Derive target the controller reads.
-	read *state.Store[string, string, int, struct{}]
+	read   *state.Store[string, string, int, struct{}]
+	index  *state.Index[string, string, int, struct{}, string]
+	claims *state.Claims[int]
 }
 
 func newLocal() *state.Store[string, string, int, struct{}] {
@@ -44,12 +46,14 @@ func newLocal() *state.Store[string, string, int, struct{}] {
 func NewController(usage *cluster.NodePoolUsage) *Controller {
 	usage.NodeClaims.Subscribe(func() {}) // want `Subscribe in a constructor`
 	return &Controller{
-		usage: usage,
-		local: state.NewStore[string, string, int, struct{}](), // want `state.NewStore in a constructor`
+		usage:  usage,
+		local:  state.NewStore[string, string, int, struct{}](),                                                     // want `state.NewStore in a constructor`
+		index:  state.NewIndex(usage.Raw, func(string, state.Entry[string, int, struct{}]) []string { return nil }), // want `state.NewIndex in a constructor`
+		claims: state.NewClaims[int](nil),                                                                           // want `state.NewClaims in a constructor`
 	}
 }
 
-// Register builds the controller's local stores and adds one, but not the shared store it derives from.
+// Register builds the controller's local stores and adds one.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	c.local = state.NewStore[string, string, int, struct{}]()
 	c.wakes = state.NewStore[string, string, int, struct{}]()
@@ -58,10 +62,9 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	state.Derive(c.usage.NodeClaims, c.read)
 	_ = c.wakes.Source(nil)
 	c.usage.NodeClaims.Subscribe(func() {})
-	if err := m.Add(c.local); err != nil {
-		return err
-	}
-	return m.Add(c.usage.Store()) // want `c.usage.Store\(\) is a shared store`
+	_ = state.NewIndex(c.read, func(string, state.Entry[string, int, struct{}]) []string { return nil })
+	_ = state.NewClaims[int](state.Derive(c.usage.NodeClaims, c.local))
+	return m.Add(c.local)
 }
 
 // Reconcile reads what Register derived.
@@ -95,8 +98,10 @@ func (Other) Register(manager.Manager) error {
 	return nil
 }
 
-func helper() {
-	_ = state.NewStore[string, int, struct{}, struct{}]() // want `state.NewStore builds a store`
+func helper(store *state.Store[string, string, int, struct{}]) {
+	_ = state.NewStore[string, int, struct{}, struct{}]()                                               // want `state.NewStore builds a store`
+	_ = state.NewIndex(store, func(string, state.Entry[string, int, struct{}]) []string { return nil }) // want `state.NewIndex builds a store`
+	_ = state.NewClaims[int](nil)                                                                       // want `state.NewClaims builds a store`
 }
 
 var _ = state.NewObjectStore[string, string, struct{}, struct{}]() // want `state.NewObjectStore builds a store`
@@ -114,13 +119,13 @@ func (u untested) Update(f int, prev untested) int { return f + int(u-prev) }
 func (u untested) Delete(f int) int                { return f - int(u) }
 
 // disrupt writes a copy of the NodeClaim a store holds, never the NodeClaim itself.
-func disrupt(ctx context.Context, kubeClient client.Writer, node *cluster.ManagedNode) {
-	_ = kubeClient.Delete(ctx, node.NodeClaim)       // want `node.NodeClaim is the informer cache's object, which a client write overwrites`
-	_ = kubeClient.Patch(ctx, (node.NodeClaim), nil) // want `node.NodeClaim is the informer cache's object, which a client write overwrites`
-	_ = kubeClient.Delete(ctx, node.NodeClaim.DeepCopy())
-	_ = node.NodeClaim.StatusConditions() // want `node.NodeClaim is the informer cache's object, which StatusConditions\(\) writes`
-	_ = node.NodeClaim.StatusConditions(true)
-	_ = node.NodeClaim.DeepCopy().StatusConditions()
+func disrupt(ctx context.Context, kubeClient client.Writer, node cluster.NodeView) {
+	_ = kubeClient.Delete(ctx, node.NodeClaim())       // want `node.NodeClaim\(\) is the informer cache's object, which a client write overwrites`
+	_ = kubeClient.Patch(ctx, (node.NodeClaim()), nil) // want `node.NodeClaim\(\) is the informer cache's object, which a client write overwrites`
+	_ = kubeClient.Delete(ctx, node.NodeClaim().DeepCopy())
+	_ = node.NodeClaim().StatusConditions() // want `node.NodeClaim\(\) is the informer cache's object, which StatusConditions\(\) writes`
+	_ = node.NodeClaim().StatusConditions(true)
+	_ = node.NodeClaim().DeepCopy().StatusConditions()
 }
 
 // writeEntries writes the objects of entries read without a copy, which are the store's, and of entries read with one,

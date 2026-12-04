@@ -35,21 +35,31 @@ in `Derived`. See [Claims](#claims).
   `resources.Resources`, in `pkg/utils/resources`, so `pkg/state` knows no
   resource lists.
 - **`pkg/state/statetest`** checks a `Contribution`'s laws in tests, and holds
-  `Objects`, a source a test fills as an informer would.
+  `Objects`, a source a test fills in place of the overlay's.
 - **`pkg/state/overlay`** holds `overlay.Client`, the read-after-write client:
   its reads include its own writes before the informer delivers them.
 - **`pkg/cluster`** holds the cluster's state built from those primitives, one
   file and one type per object or synthetic object: `nodeclaim.go`
-  (`NodeClaims`, the managed nodes, with `NodeClaimsByProviderID` and
-  `NodeClaimsByNodePool`, the `Deletion`, `Nomination` and `BufferPods`
+  (`NodeClaims`, the managed nodes, with `NodeClaimsByProviderID` and an
+  unexported index by NodePool, the `Deletion`, `Nomination` and `BufferPods`
   handles, and `Registered`, `InFlight`, `Deleting`, `Nominated` and
   `HasBufferPods`), `node.go` (`Nodes` with `Unmanaged`, `CSINodes`),
   `nodeview.go` (`NodeKey` and `NodeView`), `nodeusage.go` (the pod usage on a
   Node's entry), `pod.go` (`Pods`, `PodsByNode`, `PodsByDaemonSet` and
   `PodsBySimulatedNodeClaim`, `DaemonSetPod`, `PodsOn`, and the
   `PodScheduling` handle), `pvc.go` (PVCs and their drivers), `cluster.go`
-  (the synthetic `Cluster{}` and its counts), `nodepool.go` (`NodePoolState`),
-  `capacityquota.go` and `cost.go` (`ClusterCost`). `state.go` composes them.
+  (the synthetic `Cluster{}` and its counts), `nodepool.go` (`NodePoolState`
+  and its fields), split by concern into `nodepooldisruption.go` (the
+  disruption budget counts), `nodepooldriftbackoff.go` (the `DriftBackoffs`
+  handle), `nodepoolmembers.go` (`LaunchedNodes` and
+  `UnlaunchedNodeClaims`), `nodepoolregistration.go` (the `Registrations`
+  handle and `RegistrationHealth`) and `nodepoolreservation.go` (the node
+  count, replica and resource reservations), `nodehealth.go` (`NodeHealth`,
+  the unhealthy Node counts per NodePool and cluster), `disruptioninputs.go`
+  (`DisruptionSource` and `RepairSource`), `capacityquota.go`, `cost.go`
+  (`ClusterCost`), `intent.go` (`newIntent`, which counts every handle's
+  conflicts, and `RetryOnConflict`) and `metrics.go` (the intent conflict,
+  intent retry and claim expiry counters). `state.go` composes them.
   `pkg/cluster/prediction` and `pkg/cluster/virtualpods` hold the prediction
   store and the CapacityBuffer virtual pods.
 - **`cluster.State`** holds every store's Reader, the indexes on them and the
@@ -117,7 +127,8 @@ There are two kinds of store. They differ only in where the object comes from:
   store holds only the NodeClaims of the cloud provider's node classes.
 - **An object store is a manager runnable.** `Start` waits for its source to
   sync, then applies every key the source holds. A store whose source has
-  synced when it's built applies them then.
+  synced when it's built applies them then. `Start` of a `NewStore` store
+  panics: it has no source.
 - **A feed upserts one entry with `Feed(key, obj)`.** `Feed` with the zero
   object drops the object, and the entry with it unless something contributes
   to it. `Feed` of an object store panics: its source feeds it.
@@ -163,12 +174,12 @@ There are two kinds of store. They differ only in where the object comes from:
   it.
 - **An index relates many objects to one key.** `pkg/cluster` exports its
   indexes on `cluster.State` as `<Store>By<Thing>`:
-  `NodeClaimsByProviderID` (the providerID is never a key),
-  `NodeClaimsByNodePool` (`NodePoolState.LaunchedNodes` and
-  `UnlaunchedNodeClaims`), `PodsByNode` (`cluster.PodsOn`), `PodsByDaemonSet`
+  `NodeClaimsByProviderID` (the providerID is never a key), `PodsByNode` (`cluster.PodsOn`), `PodsByDaemonSet`
   (`cluster.DaemonSetPod` picks a DaemonSet's newest pod from it) and
-  `PodsBySimulatedNodeClaim`. `Nodes.Unmanaged` reads the Node store's index of
-  unmanaged Nodes.
+  `PodsBySimulatedNodeClaim`. An index only `pkg/cluster` reads stays
+  unexported: `NodePoolState.LaunchedNodes` and `UnlaunchedNodeClaims` read the
+  NodeClaim store's index by NodePool, and `Nodes.Unmanaged` the Node store's
+  index of unmanaged Nodes.
 - **Index by a value that holds few keys**, such as a PVC or a NodeClaim. A
   write that moves a key into or out of a value copies that value's keys, so
   indexing many keys under one value, such as pods by namespace, makes every
@@ -223,7 +234,7 @@ which stops counting against its NodePool. A singleton entry keys by a
 non-zero value, as `cluster.TheCluster` does.
 
 `Derive` applies `from`'s entries before it returns, so a `Derive` made after
-its source filled sees everything. `Stop` unsubscribes. `Remove` takes back
+its source filled sees everything. `Remove` takes back
 everything the `Derivation` contributed and leaves nothing behind in its
 target, for a `Derive` whose configuration is replaced.
 
@@ -301,7 +312,8 @@ contribution's arithmetic is written and tested once:
 - **Fields are small, and none is a collection that grows with the cluster.**
   A map or slice field carries a `// bounded: <what bounds it>` comment, such
   as "pods per node". To relate many objects to one key, index them by it with
-  `NewIndex`, as `NodeClaimsByNodePool` does for `NodePoolState.LaunchedNodes`.
+  `NewIndex`, as the NodeClaim store's index by NodePool does for
+  `NodePoolState.LaunchedNodes`.
 - **A join is a `Derive` of a `Value` onto an entry.** The Node a NodeClaim's
   owner reference links, with its usage, is the NodeClaim entry's
   `Derived.Linked`, a `state.Value[LinkedNode]` contributed from the Node store.
@@ -329,9 +341,9 @@ request behind them.
   The `Derive` indexes its source store by `of`, and on each change of `dep`'s
   entry under a key, including one that appears or drops, touches each source
   key indexed under it, so the `Derive`s from the source recompute it; one
-  that reads no `dep` compares its unchanged contribution away. The touch
-  stores the entry in a new slot, so a recompute that read `dep` before it
-  changed is refused at commit, and the one the touch triggers holds. It stops
+  that reads no `dep` compares its unchanged contribution away. A recompute
+  that read `dep` before it changed is refused at commit, and the one the
+  touch triggers holds. It stops
   with its `Derivation`, and `Remove` drops its index.
 
 ## Intent
@@ -678,7 +690,7 @@ type NodeDerived struct {
   `DaemonSetLimits`, `DisruptionCost`, `HostPortUsage` and `VolumeUsage` (the
   view's own copies, which a scheduler adds simulated pods to),
   `Initialized`, `RebootInProgress`, `ProviderID`, `HostName`, `Name` (for
-  logs) and `NodeClaim()`, `Node()` and `Usage()` (the store's, read-only).
+  logs) and `NodeClaim()` and `Node()` (the store's, read-only).
   Labels and taints come from the NodeClaim until the Node registers; capacity
   and allocatable from the NodeClaim, in place of the Node's zero quantities,
   until it initializes. Capacity quotas read labels through the same helper.
@@ -786,16 +798,30 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
 - **`pkg/state`'s primitive specs and benchmarks drive stores through
   `statetest.Objects`**, filled with `Put` and `Remove`: `cluster.WithSources`
   for cluster state. `pkg/cluster` and controller specs write through
-  `env.Client`, except where envtest can't produce the state or makes the run
-  count impractical:
+  `env.Client`. The rule for an exception: a spec that races many writers
+  against a recount, which envtest makes impractical to run, or that starts
+  from sources that never sync, which envtest can't produce, builds cluster
+  state over `statetest.Objects` instead, as do benchmarks. Each exception is
+  named here by its spec text:
   - the scheduling properties harness, which runs thousands of generated cases
     per run;
-  - "should report how long cluster state has been unsynced while its stores
-    are" in metrics/node, and "Node stores should be at least as strongly
-    synced as the List check once its stores sync with no unlaunched
-    NodeClaims" in `pkg/cluster`, and "doesn't back off when the
-    CapacityQuotas haven't synced" in disruption's queue, which need sources
-    that never sync.
+  - races against a recount in `pkg/cluster`: "NodePool should keep fields
+    that match a recount of their definitions", "NodePoolState Recount should
+    match a recount of the latest version of each NodeClaim after every
+    change", "NodeHealth should converge after concurrent changes", "NodePool
+    Reservations Resources Concurrent reservers" (its two specs, "should never
+    exceed the limit or count a NodeClaim zero times" and "should admit
+    atomically under concurrency") and "CapacityQuota Concurrent reservers"
+    (its two specs, "should never exceed a quota or count a NodeClaim zero
+    times" and "should admit atomically under concurrency");
+  - sources that never sync: "should report how long cluster state has been
+    unsynced while its stores are" in metrics/node, "Node stores should be at
+    least as strongly synced as the List check once its stores sync with no
+    unlaunched NodeClaims" in `pkg/cluster`, and "doesn't back off when the
+    CapacityQuotas haven't synced" in disruption's queue;
+  - the benchmarks in `pkg/cluster` (`*_benchmark_test.go`, and the store
+    memory benchmark in `nodestate_test.go`) and in metrics' `bench_test.go`
+    files.
 - Drive an object store through its source, then assert on the target's `Get`,
   as `store_test.go` does.
 - Cover moving between keys ("Derive should move contributions between keys"),
@@ -824,8 +850,7 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
 - Start a source on a workqueue and assert on what it queues, as "Store Source
   should enqueue only keys that appear, disappear, or whose narrowed fields
   change" does, and as each controller's Wakes spec does for its narrowed
-  `Source` (disruption's `wakes_test.go`, termination's and hydration's
-  "Wakes" specs).
+  `Source` (disruption's "Wakes", "Termination Wakes" and "Hydration Wakes").
 - Test claims as `claims_test.go` does: race reservers that create and delete
   objects against a recount of what objects count and live claims hold, and
   check that what objects count stays within the limit ("Claims should never

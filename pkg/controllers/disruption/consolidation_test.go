@@ -40,6 +40,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -3179,7 +3180,7 @@ var _ = Describe("Consolidation", func() {
 				ExpectApplied(ctx, env.Client, nc)
 			}
 			// Reset the disruption controller so consolidation methods are not cached as consolidated
-			*queue = lo.FromPtr(disruption.NewQueue(env.Overlay, recorder, cluster.NodeClaims, env.Clock, prov, cs.Deletion, driftBackoff))
+			*queue = lo.FromPtr(disruption.NewQueue(env.Overlay, recorder, cs.NodeClaims, env.Clock, prov, cs.Deletion, driftBackoff))
 			disruptionController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, queue, clusterCost,
 				disruption.WithMethods(NewMethodsWithNopValidator()...))
 			ExpectSingletonReconciled(ctx, disruptionController)
@@ -3387,7 +3388,7 @@ var _ = Describe("Consolidation", func() {
 				})
 				m.StatusConditions().SetTrue(v1.ConditionTypeConsolidatable)
 				ExpectApplied(ctx, env.Client, pods[i])
-				n = ExpectRegistered(ctx, env.Client, m, n)
+				n = ExpectLinked(ctx, env.Client, m, n)
 				ExpectManualBinding(ctx, env.Client, pods[i], n)
 
 				if i == elem {
@@ -4892,15 +4893,14 @@ var _ = Describe("Consolidation", func() {
 			Expect(cs.Deletion.Mark(nodeClaims[0].Name)).To(Succeed())
 			ExpectProvisionedNoBinding(ctx, env.Client, cloudProvider, prov, lo.Map(pods, func(p *corev1.Pod, _ int) *corev1.Pod { return p.DeepCopy() })...)
 
-			// Make sure that the cluster state is aware of the current node state
 			nodes = ExpectNodes(ctx, env.Client)
 			Expect(nodes).To(HaveLen(2))
 			newNode, _ := lo.Find(nodes, func(n *corev1.Node) bool { return n.Name != oldNodeName })
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nil)
 
-			// Wait for the nomination cache to expire
-			time.Sleep(time.Second * 11)
+			// Step past the nomination window so the nominations lapse
+			env.Clock.Step(karpentercluster.NominationWindow(ctx) + time.Second)
 
 			// Re-create the pods to re-bind them
 			for i := range 2 {

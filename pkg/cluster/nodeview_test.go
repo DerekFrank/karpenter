@@ -198,13 +198,114 @@ var _ = Describe("Node model", func() {
 		apply(p)
 		pvc := types.NamespacedName{Namespace: "default", Name: "claim"}
 		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc}: 1}), "the PVC before its driver resolves")
-		// The PVC driver controller feeds the PVC store.
-		s.PVCs.store.Feed(pvc, PVCDriver{Driver: "csi", Resolved: true})
+		// The PVC driver controller resolves the PVC's driver from its StorageClass, as here.
+		sc := test.StorageClass(test.StorageClassOptions{Provisioner: new("csi")})
+		claim := test.PersistentVolumeClaim(test.PersistentVolumeClaimOptions{
+			ObjectMeta:       metav1.ObjectMeta{Name: pvc.Name, Namespace: pvc.Namespace},
+			StorageClassName: new(sc.Name),
+		})
+		apply(sc, claim)
+		Expect(s.PVCs.Resolve(testContext(), env.Client, claim)).To(Succeed())
 		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the NodeClaim once the driver resolves")
 		n, _ := s.Nodes.Get("n1")
 		Expect(n.Derived.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the Node")
 		s.PVCs.Forget(pvc)
 		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc}: 1}), "once the driver is forgotten")
+	})
+	// viewCount counts the nodes as the scheduler reads them: each launched NodeClaim's node, and each unmanaged Node.
+	viewCount := func() int {
+		n := 0
+		for _, e := range s.NodeClaims.List(client.UnsafeDisableDeepCopy) {
+			if Launched(e) {
+				n++
+			}
+		}
+		return n + len(unmanaged())
+	}
+	registeredNode := func(name, providerID, owner string) *corev1.Node {
+		return node(name, providerID, owner, map[string]string{v1.NodeRegisteredLabelKey: "true"})
+	}
+
+	It("should link a Node to the NodeClaim its owner reference names, whatever its providerID", func() {
+		apply(nodeClaim("nc", "fake://p1"), registeredNode("n1", "fake://other", "nc"))
+
+		Expect(viewCount()).To(Equal(1))
+		e := entry("nc")
+		Expect(e.Derived.Linked.Node).ToNot(BeNil())
+		Expect(e.Derived.Linked.Node.Name).To(Equal("n1"))
+	})
+	It("should not read an orphaned Node, with the NodePool label and no NodeClaim, as a node", func() {
+		apply(node("n1", "fake://p1", "", nil))
+
+		Expect(viewCount()).To(BeZero())
+		Expect(s.NodePoolState.LaunchedNodes("default")).To(BeEmpty())
+	})
+	It("should read an unmanaged Node, with no owning NodeClaim and no NodePool label, as its own node", func() {
+		plain := unmanagedNode("plain")
+		plain.Spec.ProviderID = "fake://p2"
+		apply(nodeClaim("nc", "fake://p1"), registeredNode("n1", "fake://p1", "nc"), plain)
+
+		Expect(viewCount()).To(Equal(2))
+		Expect(unmanaged()).To(ConsistOf("plain"))
+		e, _ := s.Nodes.Get("plain")
+		Expect(ViewOfNode(e).Managed()).To(BeFalse())
+		Expect(ViewOfNode(e).NodeClaim()).To(BeNil())
+
+		// Once a NodeClaim's owner reference names it, it's that NodeClaim's node. The providerID links nothing.
+		apply(nodeClaim("claiming", "fake://p2"))
+		Expect(viewCount()).To(Equal(3))
+		owned := unmanagedNode("plain")
+		owned.Spec.ProviderID = "fake://p2"
+		owned.OwnerReferences = []metav1.OwnerReference{{APIVersion: apis.Group + "/v1", Kind: "NodeClaim", Name: "claiming", UID: "claiming"}}
+		apply(owned)
+		Expect(viewCount()).To(Equal(2))
+		Expect(entry("claiming").Derived.Linked.Node.Name).To(Equal("plain"))
+	})
+	It("should keep intent kept about a NodeClaim before its launch once it launches", func() {
+		ctx := testContext()
+		apply(unlaunched("nc"))
+		Expect(viewCount()).To(BeZero())
+
+		Expect(s.Deletion.Mark("nc")).To(Succeed())
+		Expect(s.Nomination.Nominate(ctx, "nc")).To(Succeed())
+		Expect(s.BufferPods.Replace(map[string]int{"nc": 2})).To(Succeed())
+
+		apply(nodeClaim("nc", "fake://p1"), registeredNode("n1", "fake://p1", "nc"))
+
+		Expect(viewCount()).To(Equal(1))
+		e := entry("nc")
+		Expect(Deleting(e)).To(BeTrue())
+		Expect(Nominated(e, env.Clock.Now())).To(BeTrue())
+		Expect(e.Intent.BufferPods.Value).To(Equal(2))
+	})
+	It("should count an initialized NodeClaim whose Node is missing as NotReady for disruption budgets", func() {
+		nc := nodeClaim("nc", "fake://p1")
+		nc.StatusConditions().SetTrue(v1.ConditionTypeInitialized)
+		n := registeredNode("n1", "fake://p1", "nc")
+		n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
+		apply(nc, n)
+		Expect(s.NodePoolState.Disruption("default")).To(Equal(NodePoolDisruption{Nodes: 1}))
+
+		n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse}}
+		apply(n)
+		Expect(s.NodePoolState.Disruption("default")).To(Equal(NodePoolDisruption{Nodes: 1, NotReady: 1}))
+
+		remove(n)
+		Expect(s.NodePoolState.Disruption("default")).To(Equal(NodePoolDisruption{Nodes: 1, NotReady: 1}))
+
+		// A disrupting NodeClaim counts as Disrupting, not NotReady.
+		Expect(s.Deletion.Mark("nc")).To(Succeed())
+		Expect(s.NodePoolState.Disruption("default")).To(Equal(NodePoolDisruption{Nodes: 1, Disrupting: 1}))
+	})
+	It("should drop the intent kept about a NodeClaim once it's gone", func() {
+		nc := nodeClaim("nc", "fake://p1")
+		apply(nc, registeredNode("n1", "fake://p1", "nc"))
+		Expect(s.Deletion.Mark("nc")).To(Succeed())
+		remove(nc)
+
+		apply(nodeClaim("nc", "fake://p2"))
+		Expect(viewCount()).To(Equal(1))
+		Expect(Deleting(entry("nc"))).To(BeFalse())
 	})
 })
 

@@ -246,8 +246,6 @@ func createCandidates(disruptionCost float64, nodesPerNodePool ...int) ([]*disru
 			nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeConsolidatable)
 			ExpectApplied(ctx, env.Client, nodeClaim)
 
-			// Ensure the state is updated after all changes
-
 			nodeClaims = append(nodeClaims, nodeClaim)
 		}
 	}
@@ -261,7 +259,7 @@ func createCandidates(disruptionCost float64, nodesPerNodePool ...int) ([]*disru
 		nodeEntry := nodeClaimEntryOf(nodeClaim)
 		candidate, err := disruption.NewCandidate(
 			ctx,
-			cluster.PodsByNode,
+			cs.PodsByNode,
 			recorder,
 			env.Clock,
 			nodeEntry,

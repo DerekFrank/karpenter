@@ -217,6 +217,23 @@ var _ = Describe("DRA Scheduling Internals", func() {
 			Expect(draExistingNodeForTest(true, it).Superposed()).To(BeFalse())
 			Expect(draExistingNodeForTest(false, it).Superposed()).To(BeFalse())
 		})
+		It("should give two in-flight nodes, which have no providerID, distinct IDs", func() {
+			inFlight := func(name string) *draExistingNode {
+				nodeClaim := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}}
+				return &draExistingNode{en: &ExistingNode{NodeView: karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nodeClaim})}, instanceType: it}
+			}
+			a, b := inFlight("nodeclaim-a"), inFlight("nodeclaim-b")
+			Expect(a.en.ProviderID()).To(BeEmpty())
+			Expect(b.en.ProviderID()).To(BeEmpty())
+			Expect(a.ID()).ToNot(Equal(b.ID()))
+		})
+		It("should give a NodeClaim and an unmanaged Node of the same name distinct IDs", func() {
+			nodeClaim := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "same"}}
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "same"}}
+			managed := &draExistingNode{en: &ExistingNode{NodeView: karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nodeClaim})}}
+			unmanaged := &draExistingNode{en: &ExistingNode{NodeView: karpentercluster.ViewOfNode(karpentercluster.NodeEntry{Object: node})}}
+			Expect(managed.ID()).ToNot(Equal(unmanaged.ID()))
+		})
 	})
 })
 

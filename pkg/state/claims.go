@@ -152,9 +152,6 @@ func (c *Claims[K1, K, D, C, H]) Reserve(key K, n int, value H, replacing []K1, 
 	return claims
 }
 
-// Held returns the value the claim holds, whether or not it still holds it.
-func (cl *Claim[K1, K, H]) Held() H { return cl.held }
-
 // Bind ties the claim to the source it was reserved for, once created. The claim is released when the Derivation
 // counts that source, at once if it already has, or when the source stops contributing or goes away first. Once the
 // Derivation sees the source contributing, the claim doesn't expire.

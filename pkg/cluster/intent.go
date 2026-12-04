@@ -48,9 +48,6 @@ func newIntent[K comparable, O, D, I, V any](store *state.Store[K, O, D, I], res
 	return state.NewIntent(store, field, resource, fieldValue.Name, func() { IntentConflictsTotal.Inc(labels) })
 }
 
-// observeIntentAttempts is called with the attempts each RetryOnConflict took and what it returned, for tests.
-var observeIntentAttempts = func(store, field opmetrics.Value, attempts int, err error) {}
-
 // RetryOnConflict runs write, which reads an entry, changes an intent field of it and Updates it, as
 // retry.RetryOnConflict does with retry.DefaultRetry: again after each conflict, up to its steps. It counts each retry
 // against the store and the field in IntentRetriesTotal. It's for a writer that can't requeue, such as one inside a
@@ -58,14 +55,12 @@ var observeIntentAttempts = func(store, field opmetrics.Value, attempts int, err
 func RetryOnConflict(store, field opmetrics.Value, write func() error) error {
 	labels := intentLabels(store, field)
 	var attempts int
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if attempts++; attempts > 1 {
 			IntentRetriesTotal.Inc(labels)
 		}
 		return write()
 	})
-	observeIntentAttempts(store, field, attempts, err)
-	return err
 }
 
 // writeIntent writes value, with its Until, to key's field through h, as a Get, a change and an Update, again on a

@@ -47,7 +47,7 @@ type filterOption[S client.Object] struct{ in func(S) bool }
 
 func (filterOption[S]) storeOption() {}
 
-// WithFilter holds only the objects in accepts. A store holds every object of its kind, and a Derive's zero key does
+// WithFilter holds only the objects in accepts: those for which in returns true. A store holds every object of its kind, and a Derive's zero key does
 // the filtering; a filter is for a kind whose objects cost memory to hold, measured first.
 func WithFilter[S client.Object](in func(S) bool) StoreOption { return filterOption[S]{in: in} }
 
@@ -71,6 +71,12 @@ func keyOf[K comparable]() func(types.NamespacedName) K {
 // drops its entry's intent. from is the overlay client's Source for the kind, under the manager and in suites. It's
 // synced once from is and it has applied every key from held then; Start waits for that, as a manager runnable.
 func NewObjectStore[K comparable, S client.Object, D, I any](from Newest, opts ...StoreOption) *Store[K, S, D, I] {
+	s, _ := newObjectStore[K, S, D, I](from, opts...)
+	return s
+}
+
+// newObjectStore returns NewObjectStore's store, and what feeds it from its source.
+func newObjectStore[K comparable, S client.Object, D, I any](from Newest, opts ...StoreOption) (*Store[K, S, D, I], *newestOf[K, S, D, I]) {
 	key := keyOf[K]()
 	in := func(S) bool { return true }
 	var clk clock.WithDelayedExecution = clock.RealClock{}
@@ -86,37 +92,19 @@ func NewObjectStore[K comparable, S client.Object, D, I any](from Newest, opts .
 	}
 	c := newCore[K, S, D, I](clk)
 	n := &newestOf[K, S, D, I]{core: c, from: from, key: key, in: in}
-	c.feed = n
+	c.startFeed, c.feedSynced, c.stopFeed = n.start, n.synced, n.stop
 	n.unsubscribe = from.Subscribe(n.apply)
 	if from.HasSynced() {
 		n.sweep()
 	}
-	return &Store[K, S, D, I]{Reader[K, S, D, I]{c}}
-}
-
-// feeder feeds an object store from its kind's newest versions.
-type feeder interface {
-	start(ctx context.Context) error
-	synced() bool
-	// stop stops following the source.
-	stop()
+	return &Store[K, S, D, I]{Reader[K, S, D, I]{c}}, n
 }
 
 // Start waits for an object store's source to sync, then applies every object it holds, until ctx is done. It
-// implements manager.Runnable.
+// implements manager.Runnable. A store from NewStore has no source, so Start of one panics.
 func (s *Store[K, O, D, I]) Start(ctx context.Context) error {
-	if s.s.feed == nil {
-		<-ctx.Done()
-		return nil
+	if s.s.startFeed == nil {
+		panic("Start of a store from NewStore")
 	}
-	return s.s.feed.start(ctx)
-}
-
-// identity is an object's UID, or its namespaced name for an object that has none because it never went through the
-// API server.
-func identity(obj client.Object) types.UID {
-	if uid := obj.GetUID(); uid != "" {
-		return uid
-	}
-	return types.UID(client.ObjectKeyFromObject(obj).String())
+	return s.s.startFeed(ctx)
 }

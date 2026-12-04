@@ -86,8 +86,8 @@ type podContribution struct {
 	antiAffinity   bool
 }
 
-// podContributionOf returns a pod's contribution to its Node. It reads the drivers of the pod's PVCs from pvcs, whose
-// subscriber Touches the pod when one resolves. ctx carries the options that decide a pod's disruption cost.
+// podContributionOf returns a pod's contribution to its Node. It reads the drivers of the pod's PVCs from pvcs, and its
+// Derive's Reads recomputes the pod when one resolves. ctx carries the options that decide a pod's disruption cost.
 func podContributionOf(ctx context.Context, pvcs *PVCs) func(types.NamespacedName, PodEntry) podContribution {
 	return func(_ types.NamespacedName, e PodEntry) podContribution {
 		pod := e.Object

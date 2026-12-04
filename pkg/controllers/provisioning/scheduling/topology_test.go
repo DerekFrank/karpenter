@@ -788,7 +788,7 @@ var _ = Describe("Topology", func() {
 			}
 			nodeClaims := ExpectProvisionedNoNode(ctx, env.Client, cloudProvider, prov, pod)
 			Expect(nodeClaims).To(HaveLen(1))
-			results := ExpectProvisionedResults(ctx, env.Client, cloudProvider, prov, pod)
+			results := ExpectProvisionedResults(ctx, env.Client, prov, pod)
 			Expect(results.NewNodeClaims).To(BeEmpty())
 			Expect(results.PodErrors).To(BeEmpty())
 			Expect(results.ExistingNodeToPodMapping()).To(HaveKeyWithValue(
@@ -1344,7 +1344,7 @@ var _ = Describe("Topology", func() {
 					MaxSkew:           1,
 				}},
 			})
-			topology, err := scheduling.NewTopology(ctx, env.Client, cluster.Nodes, nil, []*v1.NodePool{nodePool},
+			topology, err := scheduling.NewTopology(ctx, env.Client, cs.Nodes, nil, []*v1.NodePool{nodePool},
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypes}, []*corev1.Pod{pod})
 			Expect(err).ToNot(HaveOccurred())
 			Expect(pod.Spec.TopologySpreadConstraints[0].LabelSelector.MatchExpressions).To(BeEmpty())
@@ -1373,7 +1373,7 @@ var _ = Describe("Topology", func() {
 					MaxSkew:           1,
 				}},
 			}, 3)
-			_, err := scheduling.NewTopology(ctx, env.Client, cluster.Nodes, nil, []*v1.NodePool{nodePool},
+			_, err := scheduling.NewTopology(ctx, env.Client, cs.Nodes, nil, []*v1.NodePool{nodePool},
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypes}, pods)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(selector.MatchExpressions).To(BeEmpty())

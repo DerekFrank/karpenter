@@ -72,3 +72,11 @@ func NewIntent[K comparable, O, D, I, V any](*Store[K, O, D, I]) *Intent[K, O, D
 }
 
 func (*Intent[K, O, D, I, V]) Update(K, *Entry[O, D, I]) error { return nil }
+
+func NewIndex[K comparable, O, D, I any, V comparable](*Store[K, O, D, I], func(K, Entry[O, D, I]) []V) *Index[K, O, D, I, V] {
+	return &Index[K, O, D, I, V]{}
+}
+
+type Claims[H any] struct{}
+
+func NewClaims[H any](*Derivation) *Claims[H] { return &Claims[H]{} }

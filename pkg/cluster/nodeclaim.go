@@ -90,7 +90,7 @@ type NodeClaimIndex[V comparable] = state.Index[string, *v1.NodeClaim, NodeClaim
 type NodeClaims struct {
 	state.Reader[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]
 	store *nodeClaimStore
-	// byProviderID and byNodePool are NodeClaimsByProviderID and NodeClaimsByNodePool.
+	// byProviderID is NodeClaimsByProviderID, and byNodePool indexes the NodeClaims by their NodePool label.
 	byProviderID *NodeClaimIndex[string]
 	byNodePool   *NodeClaimIndex[string]
 }
@@ -110,12 +110,6 @@ func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKin
 			return lo.Ternary(e.Object.Labels[v1.NodePoolLabelKey] != "", []string{e.Object.Labels[v1.NodePoolLabelKey]}, nil)
 		}),
 	}
-}
-
-// Exists returns whether cluster state holds the NodeClaim.
-func (n *NodeClaims) Exists(name string) bool {
-	_, ok := n.Get(name, client.UnsafeDisableDeepCopy)
-	return ok
 }
 
 // deriveNodes carries each tracked Node and its usage to the Linked field of the entry of the NodeClaim its

@@ -317,7 +317,7 @@ var _ = ginkgo.Describe("Derive Reads", func() {
 		pods.Feed(pod("a"), testPod{Node: "n", PVCs: []string{"x"}})
 		pvcs.Feed(pvc("x"), 2)
 		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 2, Count: 1}}))
-		d.Stop()
+		d.stop()
 		pvcs.Feed(pvc("x"), 5)
 		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 2, Count: 1}}), "once stopped, want no recompute")
 		d.Remove()

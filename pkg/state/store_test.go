@@ -174,51 +174,6 @@ func (c counted) Delete(f dispatches) dispatches {
 	return f
 }
 
-var _ = ginkgo.Describe("ObjectStore", func() {
-	ginkgo.It("should hold the newest version by name", func() {
-		nodeClaims, _, _ := newStores()
-		put(nodeClaims, nodeClaim("a", "x", 2, "2"))
-		put(nodeClaims, nodeClaim("a", "x", 1, "8"))
-		e, _ := nodeClaims.Get(types.NamespacedName{Name: "a"})
-		Expect(e.Object.ResourceVersion).To(Equal("2"), "a's version after an older version")
-		remove(nodeClaims, types.NamespacedName{Name: "a"})
-		_, ok := nodeClaims.Get(types.NamespacedName{Name: "a"})
-		Expect(ok).To(BeFalse(), "a is still there once forgotten")
-	})
-	ginkgo.It("should replace an object recreated under its name when its delete is missed", func() {
-		nodeClaims, s, _ := newStores()
-		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
-		recreated := nodeClaim("a", "y", 5, "4")
-		recreated.UID = "a-2"
-		put(nodeClaims, recreated)
-		_, ok := s.Get("x")
-		Expect(ok).To(BeFalse(), "the replaced object still contributes to x")
-		Expect(fields(s, "y")).To(cpuAndCount(4, 1), "y, want the recreated object's")
-		put(nodeClaims, nodeClaim("a", "x", 3, "2"))
-		_, ok = s.Get("x")
-		Expect(ok).To(BeFalse(), "a late version of the replaced object contributed again")
-	})
-	ginkgo.It("should hold Derived for a key until its object arrives", func() {
-		nodeClaims := newNodeClaims()
-		byName := objectStore[types.NamespacedName, *v1.NodeClaim, poolFields, struct{}]()
-		Derive(nodeClaims.Reader, byName, func(_ types.NamespacedName, e nodeClaimEntry) types.NamespacedName {
-			return types.NamespacedName{Name: e.Object.Labels[v1.NodePoolLabelKey]}
-		}, usageOf, whole)
-		var notes int
-		byName.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, poolFields, struct{}]) { notes++ })
-		put(nodeClaims, nodeClaim("a", "b", 1, "2"))
-		_, ok := byName.Get(types.NamespacedName{Name: "b"})
-		Expect(ok).To(BeFalse(), "b's entry exists before its object")
-		Expect(byName.List()).To(BeEmpty(), "List returned an entry without its object")
-		Expect(notes).To(BeZero(), "an entry that doesn't exist notified")
-		put(byName, nodeClaim("b", "", 2, "8"))
-		e, ok := byName.Get(types.NamespacedName{Name: "b"})
-		Expect(ok).To(BeTrue(), "b's entry once its object arrived")
-		Expect(e.Derived).To(cpuAndCount(2, 1), "b's Derived once its object arrived, want what waited for it")
-		Expect(notes).To(Equal(1), "notes once the object arrived")
-	})
-})
-
 var _ = ginkgo.Describe("Join", func() {
 	ginkgo.It("should put a Node's name on its NodeClaim's entry", func() {
 		nodeClaims := objectStore[string, *v1.NodeClaim, linked, struct{}]()
@@ -344,9 +299,6 @@ var _ = ginkgo.Describe("Store", func() {
 		}
 		<-done
 	})
-})
-
-var _ = ginkgo.Describe("Store", func() {
 	ginkgo.It("should hold an entry while it's fed or contributed to", func() {
 		type nameIntent struct{ Name Intended[string] }
 		nodeClaims := newNodeClaims()
@@ -376,6 +328,16 @@ var _ = ginkgo.Describe("Store", func() {
 	ginkgo.It("should panic on Feed of an object store", func() {
 		Expect(func() { newNodeClaims().Feed(types.NamespacedName{Name: "a"}, nodeClaim("a", "x", 1, "1")) }).
 			To(PanicWith(ContainSubstring("Feed of an object store")))
+	})
+	ginkgo.It("should panic on Start of a store from NewStore", func() {
+		Expect(func() { _ = NewStore[string, string, struct{}, struct{}]().Start(ctx) }).
+			To(PanicWith(ContainSubstring("Start of a store from NewStore")))
+	})
+	ginkgo.It("should panic on NewStore of a client.Object", func() {
+		Expect(func() { NewStore[string, *v1.NodeClaim, struct{}, struct{}]() }).
+			To(PanicWith(ContainSubstring("a client.Object")))
+		Expect(func() { NewStore[string, client.Object, struct{}, struct{}]() }).
+			To(PanicWith(ContainSubstring("a client.Object")))
 	})
 })
 
@@ -828,13 +790,6 @@ var _ = ginkgo.Describe("ObjectStore relist", func() {
 		_, ok := s.Get("x")
 		Expect(ok).To(BeFalse(), "x still has fields once the listing is empty")
 		Expect(fields(s, "y").Count).To(Equal(1), "y, want z, which is out of the relist's scope")
-	})
-})
-
-var _ = ginkgo.Describe("Contributions", func() {
-	ginkgo.It("should keep their laws", func() {
-		statetest.ExpectContribution(ginkgo.GinkgoT(), poolFields{CPU: 3, Count: 1}, usage{CPU: 2, Count: 1}, usage{CPU: 8, Count: 1})
-		statetest.ExpectContribution(ginkgo.GinkgoT(), clusterFields{CPU: 5}, poolCPU(2), poolCPU(7))
 	})
 })
 

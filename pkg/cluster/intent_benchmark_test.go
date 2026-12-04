@@ -17,13 +17,11 @@ limitations under the License.
 package cluster_test
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"runtime"
+	"maps"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -32,11 +30,11 @@ import (
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
 	"github.com/awslabs/operatorpkg/status"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	fakecp "sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
@@ -49,40 +47,47 @@ import (
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
-// siteStats are one call site's conditional intent writes: each RetryOnConflict it ran, by the attempts it took.
-type siteStats struct {
-	mu        sync.Mutex
-	writes    int
-	conflicts int
-	exhausted int
-	attempts  map[int]int
+// site is a call site of an intent writer: the field it writes, as fieldKey names it, and one call of it.
+type site struct {
+	field string
+	write func(w, i int)
 }
 
-func (s *siteStats) observe(attempts int, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.writes++
-	s.attempts[attempts]++
-	s.conflicts += attempts - 1
-	if apierrors.IsConflict(err) {
-		s.conflicts++
-		s.exhausted++
+// fieldKey names an intent field as "store[field]".
+func fieldKey(store, field opmetrics.Value) string {
+	return fmt.Sprintf("%s[%s]", store.Name, field.Name)
+}
+
+// intentCounts returns karpenter_cluster_state_<name>, an intent counter, by "store[field]".
+func intentCounts(b *testing.B, name string) map[string]float64 {
+	b.Helper()
+	families, err := crmetrics.Registry.Gather()
+	if err != nil {
+		b.Fatal(err)
 	}
-}
-
-// goroutineID returns the running goroutine's ID, which attributes a RetryOnConflict to the writer that ran it.
-func goroutineID() uint64 {
-	var buf [64]byte
-	n := runtime.Stack(buf[:], false)
-	id, _ := strconv.ParseUint(string(bytes.Fields(buf[:n])[1]), 10, 64)
-	return id
+	counts := map[string]float64{}
+	for _, family := range families {
+		if family.GetName() != "karpenter_cluster_state_"+name {
+			continue
+		}
+		for _, m := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range m.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			counts[fmt.Sprintf("%s[%s]", labels[metrics.StoreLabel], labels[metrics.IntentFieldLabel])] = m.GetCounter().GetValue()
+		}
+	}
+	return counts
 }
 
 // BenchmarkIntentConflictsUnderChurn runs every conditional intent writer at once, several goroutines each, while pods,
-// NodeClaims and Nodes churn and the clock steps, and reports each call site's conflicts per 1k writes and how many
-// attempts its writes took. A write is one RetryOnConflict: a Get, a change and an Update, again on each conflict. The
-// drift back-off reset is ResetUndrifted's own sequence, so that it also counts the resets that ran while a NodeClaim
-// of the NodePool drifted between the read and the commit, which Drifted, a derived field, doesn't conflict on.
+// NodeClaims and Nodes churn and the clock steps, and reports, for each intent field, the retries
+// (karpenter_cluster_state_intent_retries_total) and conflicts (karpenter_cluster_state_intent_conflicts_total) per 1k
+// of the writes the sites writing it made. A write is one call of a site; a RetryOnConflict in it is a Get, a change
+// and an Update, again on each conflict. The drift back-off reset is ResetUndrifted's own sequence, so that it also
+// counts the resets that ran while a NodeClaim of the NodePool drifted between the read and the commit, which Drifted,
+// a derived field, doesn't conflict on.
 // Run it with a fixed count, as -bench=IntentConflicts -benchtime=2000x, which is each writer's operations.
 func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 	const (
@@ -121,46 +126,28 @@ func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 		srcs.Put(version(pending[i].DeepCopy()))
 	}
 
-	// sites are the stats of each call site's writes of each field, as "site[field]".
-	var sitesMu sync.Mutex
-	sites := map[string]*siteStats{}
-	var at sync.Map // goroutine ID -> the call site it runs
-	defer karpentercluster.ObserveIntentAttempts(func(_, field opmetrics.Value, attempts int, err error) {
-		name, ok := at.Load(goroutineID())
-		if !ok {
-			return
-		}
-		key := fmt.Sprintf("%s[%s]", name, field.Name)
-		sitesMu.Lock()
-		s, ok := sites[key]
-		if !ok {
-			s = &siteStats{attempts: map[int]int{}}
-			sites[key] = s
-		}
-		sitesMu.Unlock()
-		s.observe(attempts, err)
-	})()
 	var resets, racedResets atomic.Int64
 	backoff := disruption.NewDriftBackoff(clk, st.NodePoolState, st.DriftBackoffs)
-	writers := map[string]func(w, i int){
-		"PodScheduling.Ack": func(w, i int) {
+	// writers are the call sites, by name, each with the intent field it writes.
+	writers := map[string]site{
+		"PodScheduling.Ack": {field: fieldKey(metrics.PodIntentStore, metrics.SchedulingIntentField), write: func(w, i int) {
 			st.PodScheduling.Ack(pending[(w*7919+i)%len(pending)])
-		},
-		"PodScheduling.MarkDecisions": func(w, i int) {
+		}},
+		"PodScheduling.MarkDecisions": {field: fieldKey(metrics.PodIntentStore, metrics.SchedulingIntentField), write: func(w, i int) {
 			pod := pending[(w*7919+i)%len(pending)]
 			st.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"pool-0": {pod}}, nil)
-		},
-		"PodScheduling.MapToNodeClaims": func(w, i int) {
+		}},
+		"PodScheduling.MapToNodeClaims": {field: fieldKey(metrics.PodIntentStore, metrics.SchedulingIntentField), write: func(w, i int) {
 			pod := pending[(w*7919+i)%len(pending)]
 			st.PodScheduling.MapToNodeClaims(map[string][]*corev1.Pod{fmt.Sprintf("nc-%d", i%2): {pod}})
-		},
-		"Registrations.Record": func(w, i int) {
+		}},
+		"Registrations.Record": {field: fieldKey(metrics.NodePoolIntentStore, metrics.RegistrationIntentField), write: func(w, i int) {
 			_ = st.Registrations.Record(nodePools[(w+i)%numNodePools], 1, karpentercluster.RegistrationOutcome{Registered: i%3 != 0, Reason: "Failed"})
-		},
-		"DriftBackoff.Fail": func(w, i int) {
+		}},
+		"DriftBackoff.Fail": {field: fieldKey(metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField), write: func(w, i int) {
 			_, _ = backoff.Fail(nodePools[(w+i)%numNodePools], clk.Now())
-		},
-		"DriftBackoff.ResetUndrifted": func(w, i int) {
+		}},
+		"DriftBackoff.ResetUndrifted": {field: fieldKey(metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField), write: func(w, i int) {
 			name := nodePools[(w+i)%numNodePools].Name
 			_ = karpentercluster.RetryOnConflict(metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField, func() error {
 				e, ok := st.NodePoolState.Get(name)
@@ -178,18 +165,18 @@ func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 				}
 				return nil
 			})
-		},
-		"Deletion.Mark/Unmark": func(w, i int) {
+		}},
+		"Deletion.Mark/Unmark": {field: fieldKey(metrics.NodeClaimIntentStore, metrics.DeletionIntentField), write: func(w, i int) {
 			name := f.nodeClaims[(w*31+i)%numNodes].Name
 			if i%2 == 0 {
 				_ = st.Deletion.Mark(name)
 			} else {
 				_ = st.Deletion.Unmark(name)
 			}
-		},
-		"Nomination.Nominate": func(w, i int) {
+		}},
+		"Nomination.Nominate": {field: fieldKey(metrics.NodeClaimIntentStore, metrics.NominationIntentField), write: func(w, i int) {
 			_ = st.Nomination.Nominate(ctx, f.nodeClaims[(w*31+i)%numNodes].Name)
-		},
+		}},
 	}
 
 	// Churn: pending pods' conditions, NodeClaims drifting and undrifting, Nodes' conditions, and the clock, which lapses
@@ -226,14 +213,14 @@ func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 		}
 	})
 
+	retriesBefore, conflictsBefore := intentCounts(b, "intent_retries_total"), intentCounts(b, "intent_conflicts_total")
 	b.ResetTimer()
 	var wg sync.WaitGroup
-	for name, write := range writers {
+	for _, write := range writers {
 		for w := range writersPerSite {
 			wg.Go(func() {
-				at.Store(goroutineID(), name)
 				for i := range b.N {
-					write(w, i)
+					write.write(w, i)
 				}
 			})
 		}
@@ -242,6 +229,7 @@ func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 	b.StopTimer()
 	stop.Store(true)
 	churn.Wait()
+	retries, conflicts := intentCounts(b, "intent_retries_total"), intentCounts(b, "intent_conflicts_total")
 
 	// report prints the run that measured, not the one that sized it.
 	report := func(format string, args ...any) {
@@ -249,26 +237,22 @@ func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 			fmt.Printf(format+"\n", args...)
 		}
 	}
-	names := make([]string, 0, len(sites))
-	for name := range sites {
-		names = append(names, name)
+	// writes counts each field's writes: every call of each site that writes it.
+	writes := map[string]int{}
+	for _, write := range writers {
+		writes[write.field] += writersPerSite * b.N
 	}
-	slices.Sort(names)
-	for _, name := range names {
-		s := sites[name]
-		var dist []string
-		for _, n := range slices.Sorted(func(yield func(int) bool) {
-			for n := range s.attempts {
-				if !yield(n) {
-					return
-				}
-			}
-		}) {
-			dist = append(dist, fmt.Sprintf("%d:%d", n, s.attempts[n]))
+	for field := range retries {
+		if retries[field] > retriesBefore[field] {
+			writes[field] += 0
 		}
-		report("%-32s writes=%-7d conflicts=%-6d per1k=%-8.3f exhausted=%d attempts{%s}", name, s.writes, s.conflicts,
-			1000*float64(s.conflicts)/float64(max(s.writes, 1)), s.exhausted, strings.Join(dist, " "))
-		b.ReportMetric(1000*float64(s.conflicts)/float64(max(s.writes, 1)), strings.ReplaceAll(name, ".", "_")+"-conflicts/1k")
+	}
+	for _, field := range slices.Sorted(maps.Keys(writes)) {
+		n := float64(max(writes[field], 1))
+		r, c := retries[field]-retriesBefore[field], conflicts[field]-conflictsBefore[field]
+		report("%-40s writes=%-7d retries=%-6.0f conflicts=%-6.0f retries/1k=%-8.3f conflicts/1k=%.3f", field, writes[field], r, c, 1000*r/n, 1000*c/n)
+		b.ReportMetric(1000*r/n, field+"-retries/1k")
+		b.ReportMetric(1000*c/n, field+"-conflicts/1k")
 	}
 	report("undrifted resets=%d, of which a NodeClaim drifted between the read and the commit=%d", resets.Load(), racedResets.Load())
 }

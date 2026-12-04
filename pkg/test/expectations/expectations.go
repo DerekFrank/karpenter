@@ -222,6 +222,8 @@ func ExpectSingletonReconciled(ctx context.Context, reconciler singleton.Reconci
 	return result
 }
 
+// ExpectSingletonReconcileFailed reconciles a singleton and expects an error, which it returns. Core's suites don't
+// use it; the AWS provider's suites call it.
 func ExpectSingletonReconcileFailed(ctx context.Context, reconciler singleton.Reconciler) error {
 	GinkgoHelper()
 	_, err := singleton.AsReconciler(reconciler).Reconcile(ctx, reconcile.Request{})
@@ -354,15 +356,7 @@ func ExpectProvisioned(ctx context.Context, c client.Client, cloudProvider cloud
 	for pod, binding := range result.Bindings {
 		// Only bind the pods that are passed through
 		if podKeys.Has(client.ObjectKeyFromObject(pod).String()) {
-			// We have to manually bind the pod to the node when using a fakeClient by setting the value for pod.Spec.NodeName
-			if strings.Contains(reflect.TypeOf(c).String(), "fake") {
-				pod.Spec.NodeName = binding.Node.Name
-				err := c.Update(ctx, pod)
-				Expect(err).ToNot(HaveOccurred())
-				ExpectExists(ctx, c, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: binding.Node.Name, Namespace: binding.Node.Namespace}})
-			} else {
-				ExpectManualBinding(ctx, c, pod, binding.Node)
-			}
+			ExpectManualBinding(ctx, c, pod, binding.Node)
 
 			if result.ResourceClaimAllocationMetadata != nil {
 				expectDRAClaimsAllocated(ctx, c, pod, binding, result.ResourceClaimAllocationMetadata)
@@ -468,13 +462,16 @@ func ExpectProvisionedNoBinding(ctx context.Context, c client.Client, cloudProvi
 	return result
 }
 
-func ExpectProvisionedResults(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, provisioner *provisioning.Provisioner, pods ...*corev1.Pod) scheduling.Results {
+// ExpectProvisionedResults applies the pods and runs one scheduling round, which it expects to succeed, without
+// creating its NodeClaims.
+func ExpectProvisionedResults(ctx context.Context, c client.Client, provisioner *provisioning.Provisioner, pods ...*corev1.Pod) scheduling.Results {
 	GinkgoHelper()
 	// Persist objects
 	for _, pod := range pods {
 		ExpectApplied(ctx, c, pod)
 	}
-	results, _ := provisioner.Schedule(ctx)
+	results, err := provisioner.Schedule(ctx)
+	Expect(err).ToNot(HaveOccurred())
 	return results
 }
 
@@ -791,6 +788,8 @@ func ExpectNodeClaimDeployedOrFailed(ctx context.Context, c client.Client, cloud
 	return nc, node
 }
 
+// ExpectNodeClaimsCascadeDeletion deletes the Nodes of the NodeClaims that are gone, as garbage collection would:
+// each Node whose owner reference names the NodeClaim.
 func ExpectNodeClaimsCascadeDeletion(ctx context.Context, c client.Client, nodeClaims ...*v1.NodeClaim) {
 	GinkgoHelper()
 	nodes := ExpectNodes(ctx, c)
@@ -800,8 +799,8 @@ func ExpectNodeClaimsCascadeDeletion(ctx context.Context, c client.Client, nodeC
 			continue
 		}
 		for _, node := range nodes {
-			if node.Spec.ProviderID == nodeClaim.Status.ProviderID {
-				Expect(c.Delete(ctx, node))
+			if karpentercluster.OwnerNodeClaim(node) == nodeClaim.Name {
+				Expect(c.Delete(ctx, node)).To(Succeed())
 				ExpectFinalizersRemoved(ctx, c, node)
 				ExpectNotFound(ctx, c, node)
 			}
@@ -1056,8 +1055,8 @@ func PodSchedulingOf(pods *karpentercluster.Pods, pod types.NamespacedName) karp
 	return e.Intent.Scheduling.Value
 }
 
-// NodeViews returns the views of the nodes the scheduler reads as existing capacity: each launched NodeClaim's node, and
-// each unmanaged Node. Their objects are the stores'.
+// NodeViews returns the views of every launched NodeClaim's node and every unmanaged Node, deleting or not, so it
+// counts more than the scheduler's existing capacity, which skips deleting nodes. Their objects are the stores'.
 func NodeViews(cluster karpentercluster.State) iter.Seq[karpentercluster.NodeView] {
 	return func(yield func(karpentercluster.NodeView) bool) {
 		for _, e := range cluster.NodeClaims.List(client.UnsafeDisableDeepCopy) {
@@ -1100,9 +1099,10 @@ func ExpectNodeClaimEntryExists(cluster karpentercluster.State, nodeClaim *v1.No
 	return e
 }
 
-// ExpectRegistered applies the NodeClaim, then its Node with the owner reference registration sets, which links the
-// Node to the NodeClaim in cluster state, and returns the Node as applied.
-func ExpectRegistered(ctx context.Context, c client.Client, nodeClaim *v1.NodeClaim, node *corev1.Node) *corev1.Node {
+// ExpectLinked applies the NodeClaim, then its Node with the owner reference registration sets, which links the Node
+// to the NodeClaim in cluster state, and returns the Node as applied. It sets no registered label or condition, so a
+// caller that needs the node registered sets them first.
+func ExpectLinked(ctx context.Context, c client.Client, nodeClaim *v1.NodeClaim, node *corev1.Node) *corev1.Node {
 	GinkgoHelper()
 	ExpectApplied(ctx, c, nodeClaim)
 	node = nodeclaimutils.UpdateNodeOwnerReferences(nodeClaim, node)
@@ -1148,21 +1148,6 @@ func EventuallyExpectTerminating(ctx context.Context, c client.Client, objs ...c
 		for _, obj := range objs {
 			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
 			g.Expect(obj.GetDeletionTimestamp().IsZero()).ToNot(BeTrue())
-		}
-	}, time.Second).Should(Succeed())
-}
-
-// ConsistentlyExpectNotTerminating ensures that the deletion timestamp is not set
-// We need this since there is some propagation time for the eviction API to set the deletionTimestamp
-//
-// Deprecated: unused by Karpenter and will be removed in v1.18.
-func ConsistentlyExpectNotTerminating(ctx context.Context, c client.Client, objs ...client.Object) {
-	GinkgoHelper()
-
-	Consistently(func(g Gomega) {
-		for _, obj := range objs {
-			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
-			g.Expect(obj.GetDeletionTimestamp().IsZero()).To(BeTrue())
 		}
 	}, time.Second).Should(Succeed())
 }

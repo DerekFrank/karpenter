@@ -151,8 +151,7 @@ func (reads[K1, O1, D1, I1, K3, O3, D3, I3]) deriveOption() {}
 // mountsOf)). On each change of dep's entry under a key, including one that appears or drops, the Derive recomputes
 // the contribution of each source entry that of returns the key for. It indexes the source store by of, so of runs
 // under the source store's lock on every change of an entry, and is pure, cheap and never blocks, like a contribution.
-// The recompute stores the source entry again in a new slot, so a recompute that read dep before it changed is refused
-// at commit, and the one the change triggers holds; every Derive from the source store recomputes the entry, and a
+// A recompute that read dep before it changed is refused at commit, and the one the change triggers holds; every Derive from the source store recomputes the entry, and a
 // Derive that reads no dep compares its unchanged contribution away.
 func Reads[K1 comparable, O1, D1, I1 any, K3 comparable, O3, D3, I3 any](dep Reader[K3, O3, D3, I3], of func(K1, Entry[O1, D1, I1]) []K3) DeriveOption {
 	return reads[K1, O1, D1, I1, K3, O3, D3, I3]{dep: dep, of: of}
@@ -248,7 +247,7 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 		d.fromSynced = func() bool { return true }
 	}
 	to.s.lock()
-	to.s.addSourceLocked(d, d.Synced, d.Stop)
+	to.s.addSourceLocked(d, d.synced, d.stop)
 	to.s.unlock()
 	for _, f := range follows {
 		d.follows = append(d.follows, f.follow(src))
@@ -265,12 +264,12 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 	return d
 }
 
-// Synced returns whether the target holds what from held once from synced.
-func (d *Derivation[K1, K2, D2, C]) Synced() bool { return d.swept.Load() && d.fromSynced() }
+// synced returns whether the target holds what from held once from synced.
+func (d *Derivation[K1, K2, D2, C]) synced() bool { return d.swept.Load() && d.fromSynced() }
 
-// Stop stops following from and the stores it Reads, leaving what it contributed, and stops the expiry of the Claims
+// stop stops following from and the stores it Reads, leaving what it contributed, and stops the expiry of the Claims
 // against it, whose claims then hold until they're bound and settled or released.
-func (d *Derivation[K1, K2, D2, C]) Stop() {
+func (d *Derivation[K1, K2, D2, C]) stop() {
 	d.unsubscribe()
 	for _, stop := range d.follows {
 		stop()

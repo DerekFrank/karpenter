@@ -32,12 +32,9 @@ func NewTestCandidate(entry karpentercluster.NodeClaimEntry, nodePool *v1.NodePo
 	return c
 }
 
-// testCandidate returns a Candidate with only its node, built from objects: a managed node of nodeClaim and its Node,
-// or, with no NodeClaim, a Node alone.
+// testCandidate returns a Candidate with only its node: the NodeClaim entry of nodeClaim, linked to node, which may be
+// nil for a node in flight.
 func testCandidate(nodeClaim *v1.NodeClaim, node *corev1.Node) *Candidate {
-	if nodeClaim == nil {
-		return &Candidate{NodeView: karpentercluster.ViewOfNode(karpentercluster.NodeEntry{Object: node}), Node: node}
-	}
 	return newCandidateNode(karpentercluster.NodeClaimEntry{Object: nodeClaim, Derived: karpentercluster.NodeClaimDerived{Linked: karpentercluster.LinkedNode{Node: node}}})
 }
 

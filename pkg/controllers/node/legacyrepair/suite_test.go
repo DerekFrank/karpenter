@@ -26,7 +26,11 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/scheme"
+	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -51,8 +55,19 @@ var env *test.Environment
 var cloudProvider *fake.CloudProvider
 var recorder *test.EventRecorder
 var queue *terminator.Queue
-var cluster karpentercluster.State
 var cs karpentercluster.State
+
+// register registers c on a manager that never starts, which derives the node health counts as the operator does.
+func register(c *legacyrepair.Controller) {
+	GinkgoHelper()
+	m, err := controllerruntime.NewManager(env.Config, controllerruntime.Options{
+		Scheme:     scheme.Scheme,
+		Metrics:    metricsserver.Options{BindAddress: "0"},
+		Controller: config.Controller{SkipNameValidation: new(true)},
+	})
+	Expect(err).ToNot(HaveOccurred())
+	Expect(c.Register(ctx, m)).To(Succeed())
+}
 
 // expectApplied applies the objects; env.Client waits for cluster state's Node and NodeClaim stores to see each write.
 func expectApplied(objects ...client.Object) {
@@ -100,9 +115,8 @@ var _ = Describe("Node Health", func() {
 		cloudProvider.Reset()
 		cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
 		DeferCleanup(cs.Close)
-		cluster = cs
-		healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cluster.Nodes, env.Clock, recorder)
-		healthController.DeriveHealth()
+		healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, env.Clock, recorder)
+		register(healthController)
 
 		nodePool = test.NodePool()
 		nodeClaim, node = test.NodeClaimAndNode(managedNodeClaim())
@@ -265,8 +279,8 @@ var _ = Describe("Node Health", func() {
 					Action:             cloudprovider.ReplaceNode,
 				},
 			}
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cluster.Nodes, env.Clock, recorder)
-			healthController.DeriveHealth()
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, env.Clock, recorder)
+			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:   "ValidUnhealthyCondition",
 				Status: corev1.ConditionFalse,
@@ -309,8 +323,8 @@ var _ = Describe("Node Health", func() {
 				TolerationDuration: 30 * time.Minute,
 				Action:             cloudprovider.RebootNode,
 			}}
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cluster.Nodes, env.Clock, recorder)
-			healthController.DeriveHealth()
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, env.Clock, recorder)
+			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:               "BadNode",
 				Status:             corev1.ConditionFalse,
@@ -339,8 +353,8 @@ var _ = Describe("Node Health", func() {
 					Action:             cloudprovider.ReplaceNode,
 				},
 			}
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cluster.Nodes, env.Clock, recorder)
-			healthController.DeriveHealth()
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, env.Clock, recorder)
+			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:               "BadNode",
 				Status:             corev1.ConditionFalse,
@@ -367,8 +381,8 @@ var _ = Describe("Node Health", func() {
 				TolerationDuration: 30 * time.Minute,
 				Action:             cloudprovider.ReplaceNode,
 			}}
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cluster.Nodes, env.Clock, recorder)
-			healthController.DeriveHealth()
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, env.Clock, recorder)
+			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:               "BadNode",
 				Status:             corev1.ConditionFalse,

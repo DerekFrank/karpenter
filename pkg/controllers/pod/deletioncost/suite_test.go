@@ -78,7 +78,6 @@ func totalRanked(groupA, groupBC, groupD []karpentercluster.NodeClaimEntry) int 
 
 var ctx context.Context
 var env *test.Environment
-var cluster karpentercluster.State
 var cloudProvider *fake.CloudProvider
 var queue *deletioncost.Queue
 
@@ -109,7 +108,6 @@ var _ = BeforeEach(func() {
 	queue = deletioncost.NewQueue(env.Overlay)
 	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
 	DeferCleanup(cs.Close)
-	cluster = cs
 })
 
 var _ = AfterEach(func() {

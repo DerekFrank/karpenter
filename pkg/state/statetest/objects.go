@@ -24,21 +24,26 @@ import (
 	"sync/atomic"
 
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Objects is a state.Newest that a unit test fills as an informer's store would, for a store built without an API
-// server, such as in pkg/state's and pkg/cluster's own tests and benchmarks. A suite with an API server follows the
-// overlay client's Source instead, and writes through the API server.
+// Objects is a state.Newest that a test fills in place of the overlay client's Source, for a store built without an
+// API server: pkg/state's primitive specs, benchmarks, and the exceptions pkg/state/AGENTS.md's Testing section lists
+// by spec text. Every other suite follows the overlay client's Source, and writes through the API server.
 type Objects struct {
 	mu          sync.RWMutex
 	objects     map[types.NamespacedName]client.Object
 	subscribers []*func(types.NamespacedName)
 	unsynced    atomic.Bool
+	// versions is the newest resourceVersion the Objects have held or assigned.
+	versions uint64
+	// stamped is the resourceVersion the Objects last assigned under each name.
+	stamped map[types.NamespacedName]string
 }
 
 func NewObjects() *Objects {
-	return &Objects{objects: map[types.NamespacedName]client.Object{}}
+	return &Objects{objects: map[types.NamespacedName]client.Object{}, stamped: map[types.NamespacedName]string{}}
 }
 
 // NewUnsyncedObjects returns Objects that report they haven't synced until SetSynced, as an informer before its first
@@ -53,12 +58,15 @@ func NewUnsyncedObjects() *Objects {
 func (o *Objects) SetSynced() { o.unsynced.Store(false) }
 
 // Put holds obj, unless it's an older version of the object held under its name, and notifies its key. An object with
-// another UID replaces the one held, and an object without a resourceVersion is always newest.
+// another UID replaces the one held. Put versions obj as the API server would: an object without a UID takes the UID
+// of the object held under its name, or a new one, and one without a resourceVersion, or with the one Put last
+// assigned under its name, takes the next resourceVersion, so it's newest.
 func (o *Objects) Put(obj client.Object) {
 	key := client.ObjectKeyFromObject(obj)
 	o.mu.Lock()
 	cur, ok := o.objects[key]
-	if ok && identity(cur) == identity(obj) && obj.GetResourceVersion() != "" && resourceVersion(obj) <= resourceVersion(cur) {
+	o.versionLocked(key, obj, cur, ok)
+	if ok && cur.GetUID() == obj.GetUID() && resourceVersion(obj) <= resourceVersion(cur) {
 		o.mu.Unlock()
 		return
 	}
@@ -72,9 +80,30 @@ func (o *Objects) Put(obj client.Object) {
 
 // Hold holds obj under its name without notifying, for a test of the versions a notification skips.
 func (o *Objects) Hold(obj client.Object) {
+	key := client.ObjectKeyFromObject(obj)
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.objects[client.ObjectKeyFromObject(obj)] = obj
+	cur, ok := o.objects[key]
+	o.versionLocked(key, obj, cur, ok)
+	o.objects[key] = obj
+}
+
+// versionLocked gives obj a UID and a resourceVersion, as Put describes.
+func (o *Objects) versionLocked(key types.NamespacedName, obj, cur client.Object, ok bool) {
+	if obj.GetUID() == "" {
+		uid := types.UID(uuid.NewUUID())
+		if ok {
+			uid = cur.GetUID()
+		}
+		obj.SetUID(uid)
+	}
+	if rv := obj.GetResourceVersion(); rv == "" || rv == o.stamped[key] {
+		o.versions++
+		obj.SetResourceVersion(strconv.FormatUint(o.versions, 10))
+		o.stamped[key] = obj.GetResourceVersion()
+		return
+	}
+	o.versions = max(o.versions, resourceVersion(obj))
 }
 
 // Drop drops the object under key without notifying, for a test that notifies separately.
@@ -138,7 +167,7 @@ func (o *Objects) HasSynced() bool { return !o.unsynced.Load() }
 
 func (o *Objects) Holds(key types.NamespacedName, uid types.UID) bool {
 	obj, ok := o.Get(key)
-	return ok && identity(obj) == uid
+	return ok && obj.GetUID() == uid
 }
 
 // Sources are the Objects of each kind, for a test that builds cluster state without an API server, which reads each
@@ -193,13 +222,6 @@ func (s *Sources) Remove(objs ...client.Object) {
 	for _, obj := range objs {
 		s.For(obj).Remove(client.ObjectKeyFromObject(obj))
 	}
-}
-
-func identity(obj client.Object) types.UID {
-	if uid := obj.GetUID(); uid != "" {
-		return uid
-	}
-	return types.UID(client.ObjectKeyFromObject(obj).String())
 }
 
 func resourceVersion(obj client.Object) uint64 {

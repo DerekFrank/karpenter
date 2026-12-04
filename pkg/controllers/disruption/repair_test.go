@@ -935,7 +935,7 @@ var _ = Describe("Repair", func() {
 		})
 		injectedErr := errors.New("injected termination timestamp patch failure")
 		failingClient := &terminationTimestampPatchErrorClient{Client: env.Overlay, err: injectedErr, failNext: true}
-		failingQueue := disruption.NewQueue(failingClient, recorder, cluster.NodeClaims, env.Clock, prov, cs.Deletion, driftBackoff)
+		failingQueue := disruption.NewQueue(failingClient, recorder, cs.NodeClaims, env.Clock, prov, cs.Deletion, driftBackoff)
 		failingRepair := disruption.NewRepair(disruption.MakeConsolidation(env.Clock, stores, cs.NodePoolState, failingClient, prov, cloudProvider, recorder, failingQueue))
 		failingController := disruption.NewController(ctx, env.Clock, failingClient, prov, cloudProvider, recorder, stores, cs.NodePoolState, failingQueue, clusterCost,
 			disruption.WithMethods(failingRepair))
@@ -1174,7 +1174,7 @@ var _ = Describe("Repair", func() {
 			failingClient,
 			recorder,
 			cloudProvider,
-			provisioning.StoresOf(cluster),
+			provisioning.StoresOf(cs),
 			cs.NodePoolState,
 			cs.CapacityQuotaState,
 			env.Clock,
@@ -1254,7 +1254,7 @@ var _ = Describe("Repair", func() {
 			n.Labels = lo.Assign(n.Labels, map[string]string{v1.NodeRegisteredLabelKey: "true", corev1.LabelInstanceTypeStable: "default-instance-type"})
 			nc.StatusConditions().SetTrue(v1.ConditionTypeLaunched)
 			nc.StatusConditions().SetTrue(v1.ConditionTypeRegistered)
-			*n = *ExpectRegistered(ctx, env.Client, nc, n)
+			*n = *ExpectLinked(ctx, env.Client, nc, n)
 		}
 
 		It("should repair an unhealthy node that never initialized", func() {
@@ -1280,7 +1280,7 @@ var _ = Describe("Repair", func() {
 			node.Labels = lo.Assign(node.Labels, map[string]string{corev1.LabelInstanceTypeStable: "default-instance-type"})
 			nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeLaunched)
 			// Linked by its owner reference, without the registered label.
-			node = ExpectRegistered(ctx, env.Client, nodeClaim, node)
+			node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 			markUnhealthy(node, "BadNode")
 			env.Clock.Step(31 * time.Minute)
 

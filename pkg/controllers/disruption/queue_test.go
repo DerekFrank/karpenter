@@ -591,8 +591,8 @@ var _ = Describe("Queue", func() {
 				// fails before the command ever enters the queue: the failure is never observed by Queue.Reconcile, so
 				// StartCommand itself must arm back-off.
 				failing := &nodeClaimCreateErrorClient{Client: env.Overlay}
-				p := provisioning.NewProvisioner(failing, recorder, cloudProvider, provisioning.StoresOf(cluster), cs.NodePoolState, cs.CapacityQuotaState, env.Clock, draController, virtualpods.NewVirtualPodCache(failing), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
-				q := disruption.NewQueue(failing, recorder, cluster.NodeClaims, env.Clock, p, cs.Deletion, driftBackoff)
+				p := provisioning.NewProvisioner(failing, recorder, cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, cs.CapacityQuotaState, env.Clock, draController, virtualpods.NewVirtualPodCache(failing), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+				q := disruption.NewQueue(failing, recorder, cs.NodeClaims, env.Clock, p, cs.Deletion, driftBackoff)
 				err := q.StartCommand(ctx, cmd)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("launching replacement nodeclaim"))
@@ -657,7 +657,7 @@ var _ = Describe("Queue", func() {
 			startRefused := func(p *provisioning.Provisioner) {
 				ExpectApplied(ctx, env.Client, nodeClaim1, node1, nodePool)
 				ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node1}, []*v1.NodeClaim{nodeClaim1})
-				q := disruption.NewQueue(env.Overlay, recorder, cluster.NodeClaims, env.Clock, p, cs.Deletion, driftBackoff)
+				q := disruption.NewQueue(env.Overlay, recorder, cs.NodeClaims, env.Clock, p, cs.Deletion, driftBackoff)
 				err := q.StartCommand(ctx, &disruption.Command{
 					Method:            driftMethod(),
 					CreationTimestamp: env.Clock.Now(),
@@ -678,7 +678,7 @@ var _ = Describe("Queue", func() {
 				ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodePoolDriftBackoff: new(true), CapacityQuota: new(true)}}))
 				// A CapacityQuota store whose source hasn't synced, as before the informer's first List.
 				unsynced := karpentercluster.NewCapacityQuotaState(ctx, env.Clock, statetest.NewUnsyncedObjects(), cs.NodeClaims, cs.Nodes)
-				p := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, provisioning.StoresOf(cluster), cs.NodePoolState, unsynced, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+				p := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, unsynced, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 				startRefused(p)
 				Expect(driftBackedOff(nodePool)).To(BeFalse())
 			})
@@ -704,7 +704,7 @@ var _ = Describe("Queue", func() {
 		Context("CalculateRetryDuration", func() {
 			DescribeTable("should calculate correct timeout based on queue length",
 				func(numCommands int, expectedDuration time.Duration) {
-					q := disruption.NewQueue(env.Overlay, recorder, cluster.NodeClaims, env.Clock, prov, cs.Deletion, driftBackoff)
+					q := disruption.NewQueue(env.Overlay, recorder, cs.NodeClaims, env.Clock, prov, cs.Deletion, driftBackoff)
 					q.Lock()
 					for i := range numCommands {
 						q.NodeClaimToCommand[strconv.Itoa(i)] = &disruption.Command{}

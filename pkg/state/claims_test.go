@@ -190,7 +190,7 @@ var _ = ginkgo.Describe("Claims", func() {
 		Expect(clk.HasWaiters()).To(BeFalse(), "kept a timer once no claim can expire")
 
 		claims.Reserve("x", 1, 1, nil, fitsCPU)
-		claims.derivation.Stop()
+		claims.derivation.stop()
 		Expect(clk.HasWaiters()).To(BeFalse(), "kept a timer once the Derivation stopped")
 		claims.Reserve("x", 1, 1, nil, fitsCPU)
 		Expect(clk.HasWaiters()).To(BeFalse(), "armed a timer after the Derivation stopped")

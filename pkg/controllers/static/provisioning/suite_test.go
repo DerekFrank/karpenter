@@ -100,7 +100,6 @@ func (f *timingOutNodePoolClient) Get(ctx context.Context, key client.ObjectKey,
 var (
 	cs            karpentercluster.State
 	ctx           context.Context
-	cluster       karpentercluster.State
 	cloudProvider *fake.CloudProvider
 	controller    *static.Controller
 	env           *test.Environment
@@ -124,10 +123,9 @@ var _ = BeforeEach(func() {
 	cloudProvider.Reset()
 	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
 	DeferCleanup(cs.Close)
-	cluster = cs
 	virtualPodCache := virtualpods.NewVirtualPodCache(env.Overlay)
-	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, cs.CapacityQuotaState, env.Clock, deviceallocation.NewController(env.Overlay), virtualPodCache, nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
-	controller = static.NewController(env.Overlay, provisioning.StoresOf(cluster), cluster.NodePoolState, cs.CapacityQuotaState, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, prov, env.Clock, deviceallocation.NewController(env.Overlay), virtualPodCache)
+	prov = newProvisioner(env.Overlay, virtualPodCache)
+	controller = static.NewController(cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, prov)
 
 	// ensure any waiters on our clock are allowed to proceed before resetting our clock time
 	for env.Clock.HasWaiters() {
@@ -135,6 +133,11 @@ var _ = BeforeEach(func() {
 	}
 	env.Clock.SetTime(time.Now())
 })
+
+// newProvisioner builds the operator's Provisioner over c, with every intent handle the operator gives it.
+func newProvisioner(c client.Client, virtualPodCache *virtualpods.Cache) *provisioning.Provisioner {
+	return provisioning.NewProvisioner(c, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, cs.CapacityQuotaState, env.Clock, deviceallocation.NewController(c), virtualPodCache, nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+}
 
 var _ = AfterSuite(func() {
 	Expect(env.Stop()).To(Succeed(), "Failed to stop environment")
@@ -153,7 +156,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			ExpectApplied(ctx, env.Client, nodePool)
 
 			// Create controller with failing client
-			failingController := static.NewController(&failingClient{Client: env.Overlay}, provisioning.StoresOf(cluster), cluster.NodePoolState, cs.CapacityQuotaState, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, prov, env.Clock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay))
+			failingController := static.NewController(cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, newProvisioner(&failingClient{Client: env.Overlay}, virtualpods.NewVirtualPodCache(env.Overlay)))
 
 			result, err := failingController.Reconcile(ctx, nodePool)
 			Expect(err).To(HaveOccurred())
@@ -172,7 +175,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 				nodePool := test.StaticNodePool()
 				nodePool.Spec.Replicas = new(int64(2))
 				ExpectApplied(ctx, env.Client, nodePool)
-				reconciler := static.NewController(newClient(env.Overlay), provisioning.StoresOf(cluster), cluster.NodePoolState, cs.CapacityQuotaState, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, prov, env.Clock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay))
+				reconciler := static.NewController(cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, newProvisioner(newClient(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay)))
 				reconcileCtx := ctx
 				if canceled {
 					var cancel context.CancelFunc
@@ -342,7 +345,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim1, nodeClaim2, node1, node2)
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node1, node2}, []*v1.NodeClaim{nodeClaim1, nodeClaim2})
-			Expect(NodeViews(cluster)).To(HaveLen(2))
+			Expect(NodeViews(cs)).To(HaveLen(2))
 			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 2, 0, 0)
 
 			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
@@ -395,7 +398,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim1, node1)
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node1}, []*v1.NodeClaim{nodeClaim1})
-			Expect(NodeViews(cluster)).To(HaveLen(1))
+			Expect(NodeViews(cs)).To(HaveLen(1))
 			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
 
 			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
@@ -482,7 +485,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim1, node1)
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node1}, []*v1.NodeClaim{nodeClaim1})
-			Expect(NodeViews(cluster)).To(HaveLen(1))
+			Expect(NodeViews(cs)).To(HaveLen(1))
 			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
 
 			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
@@ -653,10 +656,8 @@ var _ = Describe("Static Provisioning Controller", func() {
 				Expect(<-errs).ToNot(HaveOccurred())
 			}
 
-			// we should never observe > limit NodeClaims.
-			Eventually(func() {
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 10, 0, 0)
-			}, 5*time.Second)
+			// the reconciles together create exactly replicas NodeClaims, within the limit.
+			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 5, 0, 0)
 		})
 		It("should not over provision across many reconciles", func() {
 			nodePool := test.StaticNodePool()
@@ -678,11 +679,9 @@ var _ = Describe("Static Provisioning Controller", func() {
 				Expect(len(list.Items)).To(BeNumerically("<=", 10))
 			})
 
-			Eventually(func() {
-				ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
-				// at the end we should have the right counts for the NodePool
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 10, 0, 0)
-			}, 10*time.Second)
+			ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			// at the end the NodePool has exactly replicas NodeClaims
+			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 5, 0, 0)
 		})
 
 	})
@@ -756,7 +755,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 	var nodeClaim *v1.NodeClaim
 	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
 	BeforeEach(func() {
-		c := static.NewController(env.Overlay, provisioning.StoresOf(cluster), cluster.NodePoolState, cs.CapacityQuotaState, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, prov, env.Clock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay))
+		c := static.NewController(cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, prov)
 		register(c)
 		nodePool = test.StaticNodePool()
 		nodePool.Spec.Replicas = new(int64(2))

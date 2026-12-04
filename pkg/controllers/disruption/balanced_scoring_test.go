@@ -68,17 +68,15 @@ func makeInstanceType(name string, price float64) *cloudprovider.InstanceType {
 // nodeName is used for the node, poolName for the NodePool, instanceType may be nil,
 // and pods are the reschedulable pods assigned to the candidate.
 func makeCandidate(nodeName string, np *v1.NodePool, it *cloudprovider.InstanceType, pods []*corev1.Pod) *Candidate {
-	node := &corev1.Node{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: nodeName,
-			Labels: map[string]string{
-				v1.NodePoolLabelKey:      np.Name,
-				corev1.LabelTopologyZone: "test-zone-1",
-				v1.CapacityTypeLabelKey:  v1.CapacityTypeOnDemand,
-			},
+	meta := metav1.ObjectMeta{
+		Name: nodeName,
+		Labels: map[string]string{
+			v1.NodePoolLabelKey:      np.Name,
+			corev1.LabelTopologyZone: "test-zone-1",
+			v1.CapacityTypeLabelKey:  v1.CapacityTypeOnDemand,
 		},
 	}
-	c := testCandidate(nil, node)
+	c := testCandidate(&v1.NodeClaim{ObjectMeta: meta}, &corev1.Node{ObjectMeta: *meta.DeepCopy()})
 	// EvictionCost reads the PodDeletionCostManagement gate off the context, so
 	// default Options must be injected. Gate-branching specs live in suite_test.go.
 	c.instanceType = it

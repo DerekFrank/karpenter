@@ -109,6 +109,8 @@ func NodeClaimProviderIDFieldIndexer(ctx context.Context) func(cache.Cache) erro
 	}
 }
 
+// NodeClaimNodeClassRefFieldIndexer indexes NodeClaims by their nodeClassRef. Core's suites don't use it; the AWS
+// provider's suites call it.
 func NodeClaimNodeClassRefFieldIndexer(ctx context.Context) func(cache.Cache) error {
 	return func(c cache.Cache) error {
 		var err error
@@ -125,6 +127,8 @@ func NodeClaimNodeClassRefFieldIndexer(ctx context.Context) func(cache.Cache) er
 	}
 }
 
+// NodePoolNodeClassRefFieldIndexer indexes NodePools by their template's nodeClassRef. Core's suites don't use it;
+// the AWS provider's suites call it.
 func NodePoolNodeClassRefFieldIndexer(ctx context.Context) func(cache.Cache) error {
 	return func(c cache.Cache) error {
 		var err error

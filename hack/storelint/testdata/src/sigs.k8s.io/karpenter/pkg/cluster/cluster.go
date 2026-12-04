@@ -93,8 +93,6 @@ func (n *NodeClaim) DeepCopy() *NodeClaim {
 
 func (n *NodeClaim) StatusConditions(observedOnly ...bool) []string { return n.Conditions }
 
-type ManagedNode struct{ NodeClaim *NodeClaim }
-
 type Node struct{ Name string }
 
 func (n *Node) DeepCopy() *Node { return &Node{Name: n.Name} }

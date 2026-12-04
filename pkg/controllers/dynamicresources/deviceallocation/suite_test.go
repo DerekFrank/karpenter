@@ -70,7 +70,7 @@ var _ = AfterSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	controller = deviceallocation.NewController(env.Client)
+	controller = deviceallocation.NewController(env.Overlay)
 })
 
 var _ = AfterEach(func() {
@@ -771,7 +771,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claimA, claimB)
 
 				// triggerHydration() already called in BeforeEach; re-create controller to test fresh hydration
-				controller = deviceallocation.NewController(env.Client)
+				controller = deviceallocation.NewController(env.Overlay)
 				triggerHydration()
 
 				seq, err := controller.AllocatedDevices(ctx)

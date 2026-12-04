@@ -228,12 +228,12 @@ func reservedField(f *CapacityQuotaFields) *corev1.ResourceList { return &f.Rese
 // quotas is reserved against them one at a time, in sorted name order. The enforced quota and the spec it was built
 // from are the quota's intent, which the quota controller sets as it rebuilds them from the CapacityQuota store.
 type CapacityQuotaState struct {
-	// quotas is the CapacityQuota object store, which follows the informer once State.Register starts it with the
+	// quotas is the CapacityQuota object store, which follows the overlay once State.Register starts it with the
 	// CapacityQuota feature gate, and which each quota's Derives feed.
 	quotas *state.Store[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent]
 	// enforced is the handle of the quota intent, which the quota controller holds.
 	enforced *state.Intent[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent, enforcement]
-	// ctx carries the options, read once State.Register decides whether the CapacityQuota store follows the informer.
+	// ctx carries the options, read once State.Register decides whether the CapacityQuota store follows the overlay.
 	ctx context.Context
 	// pending counts, under the key true, the quotas whose spec isn't applied yet, derived from quotas.
 	pending    *state.Store[bool, struct{}, int, struct{}]

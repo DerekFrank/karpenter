@@ -45,7 +45,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 			corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
 		}}})
 		node.Status.Conditions = append(node.Status.Conditions, conditions...)
-		node = ExpectRegistered(ctx, env.Client, nodeClaim, node)
+		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 		return nodeClaim, node
 	}
 	updateNode := func(node *corev1.Node, mutate func(*corev1.Node)) {
@@ -64,9 +64,9 @@ var _ = Describe("Unhealthy Nodes", func() {
 	nodeClaimEntry := func(node *corev1.Node) karpentercluster.NodeClaimEntry { return nodeClaimEntryOf(node) }
 	unhealthyNames := func() []string {
 		var names []string
-		for _, e := range cluster.NodeClaims.List() {
+		for _, e := range cs.NodeClaims.List() {
 			// Past every policy's toleration, so this lists Nodes that match any policy.
-			if repairResult(cluster.Nodes, e, env.Clock.Now().Add(24*time.Hour)).Action != "" {
+			if repairResult(cs.Nodes, e, env.Clock.Now().Add(24*time.Hour)).Action != "" {
 				names = append(names, e.Derived.Linked.Node.Name)
 			}
 		}
@@ -76,9 +76,8 @@ var _ = Describe("Unhealthy Nodes", func() {
 	var matcher *repair.PolicyMatcher
 	// useMatcher builds cluster state around a matcher, as the operator does once at startup.
 	useMatcher := func(m *repair.PolicyMatcher) {
-		cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithRepairPolicyMatcher(m))
+		cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithRepairPolicyMatcher(m))
 		DeferCleanup(cs.Close)
-		cluster = cs
 	}
 
 	BeforeEach(func() {
@@ -97,7 +96,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 		managedNode()
 
 		Expect(unhealthyNames()).To(ConsistOf(unhealthy.Name))
-		Expect(repairResult(cluster.Nodes, nodeClaimEntry(unhealthy), env.Clock.Now()).Action).To(BeEmpty())
+		Expect(repairResult(cs.Nodes, nodeClaimEntry(unhealthy), env.Clock.Now()).Action).To(BeEmpty())
 	})
 	It("should match on condition type and status", func() {
 		_, unknown := managedNode(corev1.NodeCondition{Type: corev1.NodeReady, Status: corev1.ConditionUnknown})
@@ -115,21 +114,21 @@ var _ = Describe("Unhealthy Nodes", func() {
 		_, node := managedNode(badNode())
 
 		env.Clock.Step(31 * time.Minute)
-		result := repairResult(cluster.Nodes, nodeClaimEntry(node), env.Clock.Now())
+		result := repairResult(cs.Nodes, nodeClaimEntry(node), env.Clock.Now())
 		Expect(result.Action).To(Equal(cloudprovider.ReplaceNode))
 		Expect(result.Condition).To(Equal(corev1.NodeConditionType("BadNode")))
 	})
 	It("should re-match the policies when a condition's reason changes", func() {
 		_, node := managedNode(badNode())
 		env.Clock.Step(2 * time.Minute)
-		Expect(repairResult(cluster.Nodes, nodeClaimEntry(node), env.Clock.Now()).Action).To(BeEmpty())
+		Expect(repairResult(cs.Nodes, nodeClaimEntry(node), env.Clock.Now()).Action).To(BeEmpty())
 
 		updateNode(node, func(n *corev1.Node) {
 			n.Status.Conditions = []corev1.NodeCondition{badNode()}
 			n.Status.Conditions[0].Reason = "Kernel"
 			n.Status.Conditions[0].LastTransitionTime = metav1.NewTime(env.Clock.Now().Add(-2 * time.Minute))
 		})
-		Expect(repairResult(cluster.Nodes, nodeClaimEntry(node), env.Clock.Now()).ReasonRegex).To(Equal("^Kernel$"))
+		Expect(repairResult(cs.Nodes, nodeClaimEntry(node), env.Clock.Now()).ReasonRegex).To(Equal("^Kernel$"))
 	})
 	It("should mark a node healthy when its condition recovers", func() {
 		_, node := managedNode(badNode())
@@ -158,8 +157,8 @@ var _ = Describe("Unhealthy Nodes", func() {
 		ExpectNodeViewCount("==", 1)
 
 		Expect(unhealthyNames()).To(BeEmpty())
-		for _, e := range cluster.NodeClaims.List() {
-			Expect(repairResult(cluster.Nodes, e, env.Clock.Now().Add(time.Hour)).Action).To(BeEmpty())
+		for _, e := range cs.NodeClaims.List() {
+			Expect(repairResult(cs.Nodes, e, env.Clock.Now().Add(time.Hour)).Action).To(BeEmpty())
 		}
 	})
 	It("should match nodes in a newly constructed cluster", func() {

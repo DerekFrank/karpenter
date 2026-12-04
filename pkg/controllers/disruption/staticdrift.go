@@ -79,7 +79,7 @@ func (d *StaticDrift) ComputeCommands(ctx context.Context, disruptionBudgetMappi
 
 		limit, ok := np.Spec.Limits[resources.Node]
 		nodeLimit := lo.Ternary(ok, limit.Value(), int64(math.MaxInt64))
-		// Current nodes (includes in‑flight per your cluster state)
+		// Current nodes, including in-flight ones
 		runningNodes, _, _ := d.nodePools.GetNodeCount(npName)
 
 		// We dont want to disrupt nodes until scale down is complete

@@ -208,7 +208,8 @@ var _ = Describe("NodePoolState Tracking", func() {
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
 
-				Expect(cluster.NodeClaims.Exists(nodeClaim.Name)).To(BeTrue())
+				_, held := cs.NodeClaims.Get(nodeClaim.Name)
+				Expect(held).To(BeTrue())
 			})
 
 			It("should track NodeClaim without ProviderID", func() {
@@ -229,7 +230,8 @@ var _ = Describe("NodePoolState Tracking", func() {
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
 
-				Expect(cluster.NodeClaims.Exists(nodeClaimWithoutProvider.Name)).To(BeTrue())
+				_, held := cs.NodeClaims.Get(nodeClaimWithoutProvider.Name)
+				Expect(held).To(BeTrue())
 			})
 
 			It("should not track NodeClaim that has no nodepool", func() {
@@ -248,7 +250,8 @@ var _ = Describe("NodePoolState Tracking", func() {
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
 
-				Expect(cluster.NodeClaims.Exists(nodeClaimWithoutNodePool.Name)).To(BeTrue())
+				_, held := cs.NodeClaims.Get(nodeClaimWithoutNodePool.Name)
+				Expect(held).To(BeTrue())
 			})
 
 			It("should track multiple NodeClaims in the same NodePool", func() {
@@ -386,7 +389,8 @@ var _ = Describe("NodePoolState Tracking", func() {
 				Expect(running).To(Equal(1))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
-				Expect(cluster.NodeClaims.Exists(nodeClaim.Name)).To(BeTrue())
+				_, held := cs.NodeClaims.Get(nodeClaim.Name)
+				Expect(held).To(BeTrue())
 
 				ExpectDeleted(ctx, env.Client, nodeClaim)
 
@@ -394,7 +398,8 @@ var _ = Describe("NodePoolState Tracking", func() {
 				Expect(running).To(Equal(0))
 				Expect(deleting).To(Equal(0))
 				Expect(pendingdisruption).To(Equal(0))
-				Expect(cluster.NodeClaims.Exists(nodeClaim.Name)).To(BeFalse())
+				_, held = cs.NodeClaims.Get(nodeClaim.Name)
+				Expect(held).To(BeFalse())
 			})
 
 		})

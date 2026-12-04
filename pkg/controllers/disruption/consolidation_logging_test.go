@@ -477,11 +477,7 @@ var _ = Describe("Command.String", func() {
 })
 
 func mockCandidate(name string) *Candidate {
-	return testCandidate(nil, &corev1.Node{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name,
-		},
-	})
+	return testCandidate(&v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
 }
 
 var _ = Describe("Command.LogValues", func() {

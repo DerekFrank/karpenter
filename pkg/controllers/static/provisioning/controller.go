@@ -23,10 +23,8 @@ import (
 
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
-	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -36,11 +34,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
-	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
-	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 
@@ -53,7 +48,6 @@ import (
 )
 
 type Controller struct {
-	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
 	provisioner   *provisioning.Provisioner
 	nodeClaims    *karpentercluster.NodeClaims
@@ -74,16 +68,14 @@ func nodeCountsOf(_ string, e karpentercluster.NodePoolEntry) any {
 	return nodeCounts{NodeClaims: e.Derived.NodeClaims, Reserved: e.Derived.Reserved}
 }
 
-func NewController(kubeClient client.Client, stores provisioning.Stores, nodePools *karpentercluster.NodePoolState,
-	capacityQuotas *karpentercluster.CapacityQuotaState, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider, provisioner *provisioning.Provisioner, clock clock.Clock, deviceAllocationController *deviceallocation.Controller, virtualPodCache *virtualpods.Cache) *Controller {
+// NewController builds the static provisioning controller on the operator's one Provisioner, whose writes to the
+// pod scheduling, nomination and buffer pod handles are the provisioner's own.
+func NewController(cloudProvider cloudprovider.CloudProvider, stores provisioning.Stores, nodePools *karpentercluster.NodePoolState, provisioner *provisioning.Provisioner) *Controller {
 	return &Controller{
-		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
 		nodeClaims:    stores.NodeClaims,
 		nodePools:     nodePools,
-		// The controller creates NodeClaims and schedules no pods, so its provisioner writes neither nominations, buffer
-		// pod counts nor pod scheduling decisions.
-		provisioner: provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, stores, nodePools, capacityQuotas, clock, deviceAllocationController, virtualPodCache, nil, nil, nil, nil),
+		provisioner:   provisioner,
 	}
 }
 

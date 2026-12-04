@@ -48,12 +48,10 @@ import (
 )
 
 const (
-	statePkg     = "sigs.k8s.io/karpenter/pkg/state"
-	statetestPkg = "sigs.k8s.io/karpenter/pkg/state/statetest"
-	testPkg      = "sigs.k8s.io/karpenter/pkg/test"
-	clusterPkg   = "sigs.k8s.io/karpenter/pkg/cluster"
-	managerPkg   = "sigs.k8s.io/controller-runtime/pkg/manager"
-	clientPkg    = "sigs.k8s.io/controller-runtime/pkg/client"
+	statePkg   = "sigs.k8s.io/karpenter/pkg/state"
+	clusterPkg = "sigs.k8s.io/karpenter/pkg/cluster"
+	managerPkg = "sigs.k8s.io/controller-runtime/pkg/manager"
+	clientPkg  = "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // builders are the pkg/state functions that build a store, a Derive, Claims or an intent handle.
@@ -228,30 +226,18 @@ func stateRegister(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 	return named(pass.TypesInfo.TypeOf(fn.Recv.List[0].Type), clusterPkg, "State")
 }
 
-// addedSharedStore returns the store a manager.Manager's Add call adds, if it's a shared store: a state.Store reached
-// through a value of a type pkg/cluster declares.
+// addedSharedStore returns the store a manager.Manager's Add call adds in pkg/cluster, whose every store is shared.
+// Outside pkg/cluster a shared store can't be reached: pkg/cluster exports only its Readers, which checkExports enforces.
 func addedSharedStore(pass *analysis.Pass, call *ast.CallExpr) (ast.Expr, bool) {
+	if pass.Pkg.Path() != clusterPkg {
+		return nil, false
+	}
 	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
 	if !ok || fn.Name() != "Add" || fn.Pkg() == nil || fn.Pkg().Path() != managerPkg || len(call.Args) != 1 {
 		return nil, false
 	}
 	arg := ast.Unparen(call.Args[0])
-	if !named(pass.TypesInfo.TypeOf(arg), statePkg, "Store") {
-		return nil, false
-	}
-	for e := arg; ; {
-		if call, ok := ast.Unparen(e).(*ast.CallExpr); ok {
-			e = call.Fun
-		}
-		sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
-		if !ok {
-			return nil, false
-		}
-		if named(pass.TypesInfo.TypeOf(sel.X), clusterPkg, "") {
-			return arg, true
-		}
-		e = sel.X
-	}
+	return arg, named(pass.TypesInfo.TypeOf(arg), statePkg, "Store")
 }
 
 // writtenHeldObject returns the object a client write is passed, if it's an object a store holds.

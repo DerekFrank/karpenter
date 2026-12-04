@@ -85,13 +85,13 @@ var _ = Describe("CapacityQuota", func() {
 		nodePool("a")
 		nodePool("b")
 		applyQuota("teams", inNodePools("a", "b"), "3")
-		results := ExpectProvisionedResults(ctx, env.Client, cloudProvider, prov, pod("a"))
+		results := ExpectProvisionedResults(ctx, env.Client, prov, pod("a"))
 		Expect(results.NewNodeClaims).To(HaveLen(1))
 		_, err := prov.CreateNodeClaims(ctx, results.NewNodeClaims)
 		Expect(err).ToNot(HaveOccurred())
 
 		// The first NodeClaim hasn't launched; what it holds leaves too little for a second in the other NodePool.
-		results = ExpectProvisionedResults(ctx, env.Client, cloudProvider, prov, pod("b"))
+		results = ExpectProvisionedResults(ctx, env.Client, prov, pod("b"))
 		Expect(results.NewNodeClaims).To(BeEmpty())
 	})
 	It("should refuse a NodeClaim two solves both planned within a quota, and release its NodePool reservation", func() {
@@ -100,8 +100,8 @@ var _ = Describe("CapacityQuota", func() {
 		}})
 		ExpectApplied(ctx, env.Client, np)
 		applyQuota("team-a", inNodePools("a"), "3")
-		first := ExpectProvisionedResults(ctx, env.Client, cloudProvider, prov, pod("a"))
-		second := ExpectProvisionedResults(ctx, env.Client, cloudProvider, prov, pod("a"))
+		first := ExpectProvisionedResults(ctx, env.Client, prov, pod("a"))
+		second := ExpectProvisionedResults(ctx, env.Client, prov, pod("a"))
 		Expect(first.NewNodeClaims).To(HaveLen(1))
 		Expect(second.NewNodeClaims).To(HaveLen(1))
 

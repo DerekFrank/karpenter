@@ -19,6 +19,7 @@ limitations under the License.
 package state
 
 import (
+	"context"
 	"fmt"
 	"iter"
 	"reflect"
@@ -50,8 +51,8 @@ type Entry[O, D, I any] struct {
 // Intent's Update commits only if neither the entry's object nor the handle's own field changed since the entry was
 // read. Each is the store's write count when it last changed:
 //
-//   - object changes when the entry's object does: in an object store, a new UID or resourceVersion, and not the
-//     informer's own copy of a version the overlay held; in a store from NewStore, a new object the feed reports; and
+//   - object changes when the entry's object does: in an object store, a new UID or resourceVersion, and not
+//     another copy of the version it holds, such as the cache's copy of an overlay write; in a store from NewStore, a new object the feed reports; and
 //     in every store, the object or the entry arriving or going;
 //   - intents[i] changes when the field of the store's i-th intent handle does: an Update that changes it, or its
 //     value lapsing.
@@ -97,7 +98,7 @@ type slot[O, D, I any] struct {
 	fed bool
 	// gone are the UIDs an object store removed under the key while its source still holds them, so that a stale read
 	// of one is dropped.
-	gone []types.UID // bounded: objects removed under one name that the informer hasn't dropped, normally 0-1
+	gone []types.UID // bounded: objects removed under one name that the source still holds, normally 0-1
 }
 
 // core is a store's state, shared by its Reader and its Store.
@@ -110,8 +111,12 @@ type core[K comparable, O, D, I any] struct {
 	subscribers []*func(Change[K, O, D, I])
 	// pending are the changes made under mu, notified once it's released.
 	pending []Change[K, O, D, I]
-	// feed feeds an object store from its kind's objects, and is nil in a store from NewStore.
-	feed feeder
+	// startFeed, feedSynced and stopFeed are an object store's source's: startFeed waits for it to sync and applies
+	// what it holds, feedSynced returns whether it has, and stopFeed stops following it. They're nil in a store from
+	// NewStore.
+	startFeed  func(ctx context.Context) error
+	feedSynced func() bool
+	stopFeed   func()
 	// sources are the Derives into the store, by Derivation; it's synced once they are.
 	sources map[any]func() bool
 	// stops are what Close stops, by owner: each Derive into the store and the expiry timer.
@@ -143,8 +148,8 @@ type intentField[I any] struct {
 // are written only by the writers the model names.
 type Reader[K comparable, O, D, I any] struct{ s *core[K, O, D, I] }
 
-// Store is a store and its writes: Feed, of a store from NewStore. A Derive's target, a Claims', an intent handle's and
-// an Index's take a Store.
+// Store is a store and its writes: Feed, of a store from NewStore. A Derive's target, an intent handle's and an Index's
+// take a Store; Claims take the *Derivation they hold against.
 type Store[K comparable, O, D, I any] struct{ Reader[K, O, D, I] }
 
 func newCore[K comparable, O, D, I any](clk clock.WithDelayedExecution) *core[K, O, D, I] {
@@ -158,8 +163,12 @@ func newCore[K comparable, O, D, I any](clk clock.WithDelayedExecution) *core[K,
 // singleton Cluster{} or a NodePool's offerings: an entry exists while a feed reports its object (Feed) or something
 // contributes to it, a Derive or a claim. An entry that exists only by its contributions holds the zero O, so its
 // reader reads its key. Its intent lapses, and its claims expire, on the clock WithClock gives, or on the real clock;
-// it takes no other option, and panics naming one.
+// it takes no other option, and panics naming one. An O that's a client.Object panics: an API object's store is an
+// object store, and a NewStore object never reaches a client write.
 func NewStore[K comparable, O, D, I any](opts ...StoreOption) *Store[K, O, D, I] {
+	if t := reflect.TypeFor[O](); t.Implements(reflect.TypeFor[client.Object]()) {
+		panic(fmt.Sprintf("NewStore of %s, a client.Object: an API object's store is an object store", t))
+	}
 	var clk clock.WithDelayedExecution = clock.RealClock{}
 	for _, opt := range opts {
 		o, ok := opt.(clockOption)
@@ -261,11 +270,11 @@ func (r Reader[K, O, D, I]) Subscribe(fn func(Change[K, O, D, I])) func() {
 	}
 }
 
-// Synced returns whether the store holds what its sources held when it started: an object store following an informer
-// has applied its first List, and every Derive into the store has applied its source's entries.
+// Synced returns whether the store holds what its sources held when it started: an object store has applied every key
+// its source held once it synced, and every Derive into the store has applied its source's entries.
 func (r Reader[K, O, D, I]) Synced() bool {
 	s := r.s
-	if s.feed != nil && !s.feed.synced() {
+	if s.feedSynced != nil && !s.feedSynced() {
 		return false
 	}
 	// A Derive can add a source while a caller polls; read the sources under the lock, and call them after it, since
@@ -319,8 +328,8 @@ func (s *Store[K, O, D, I]) Close() {
 		stops = append(stops, stop)
 	}
 	c.stops = map[any]func(){}
-	if c.feed != nil {
-		stops = append(stops, c.feed.stop)
+	if c.stopFeed != nil {
+		stops = append(stops, c.stopFeed)
 	}
 	c.mu.Unlock()
 	// Each stop takes the lock of the store it stops following, or this one's.
@@ -333,7 +342,7 @@ func (s *Store[K, O, D, I]) Close() {
 // intent unless something still contributes to it. An object store's source feeds it, so Feed of one panics.
 func (s *Store[K, O, D, I]) Feed(key K, obj O) {
 	c := s.s
-	if c.feed != nil {
+	if c.startFeed != nil {
 		panic("Feed of an object store")
 	}
 	c.mu.Lock()
@@ -372,7 +381,7 @@ func (c *core[K, O, D, I]) derivedLocked(key K, update func(*D), refs int) {
 	if c.refs[key] += refs; c.refs[key] == 0 {
 		delete(c.refs, key)
 	}
-	if exists := cur.fed || c.refs[key] != 0; c.feed == nil && exists != cur.exists {
+	if exists := cur.fed || c.refs[key] != 0; c.startFeed == nil && exists != cur.exists {
 		next.exists = exists
 		c.existenceLocked(key, &next)
 	}
@@ -403,13 +412,13 @@ func (c *core[K, O, D, I]) feedLocked(key K, obj O, ok bool) {
 
 // objectLocked sets key's object, or removes it with ok false, which drops the entry and its intent, unless, in a store
 // from NewStore, something still contributes to it; Derived waits for the next object. A new object takes a new object
-// version, as does one that arrives or goes; the informer's own copy of the version the store holds, with its UID and
-// resourceVersion, keeps it.
+// version, as does one that arrives or goes; another copy of the version the store holds, with its UID and
+// resourceVersion, such as the cache's copy of an overlay write, keeps it.
 func (c *core[K, O, D, I]) objectLocked(key K, obj O, ok bool) {
 	cur, _ := c.load(key)
 	next := *cur
 	next.fed = ok
-	next.exists = ok || (c.feed == nil && c.refs[key] != 0)
+	next.exists = ok || (c.startFeed == nil && c.refs[key] != 0)
 	next.entry.Object = obj
 	if !next.exists || !cur.exists || cur.fed != ok || !sameVersion(cur.entry.Object, obj) {
 		c.existenceLocked(key, &next)
@@ -424,14 +433,14 @@ func (c *core[K, O, D, I]) objectVersionLocked() version {
 }
 
 // sameVersion returns whether a and b are one version of one API object, by UID and resourceVersion. Objects that
-// aren't API objects, such as a fed one, and an object without a resourceVersion, are never the same version.
+// aren't API objects, such as a fed one, are never the same version.
 func sameVersion[O any](a, b O) bool {
 	x, ok := any(a).(metav1.Object)
 	if !ok {
 		return false
 	}
 	y := any(b).(metav1.Object)
-	return x.GetUID() == y.GetUID() && x.GetResourceVersion() != "" && x.GetResourceVersion() == y.GetResourceVersion()
+	return x.GetUID() == y.GetUID() && x.GetResourceVersion() == y.GetResourceVersion()
 }
 
 // intentLocked replaces the Intent of key's entry with what update returns, if the entry exists, which writes the field

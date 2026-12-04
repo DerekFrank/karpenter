@@ -34,11 +34,11 @@ import (
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 )
 
-// The specs that race many writers against a recount, or that start from sources that haven't synced, build cluster
-// state without an API server: each object store follows statetest.Objects, which a spec fills with Put and Remove as
-// the informers would, through the store's accessor. Every write applies, with each Derive of it, before Put returns.
+// newState builds cluster state without an API server, for the exceptions pkg/state/AGENTS.md's Testing section lists:
+// each object store follows statetest.Objects, which a spec fills with Put and Remove on the store's wrapper. Every
+// write applies, with each Derive of it, before Put returns.
 
-// sourcesOf are the Objects each accessor's store follows, by the accessor.
+// sourcesOf are the Objects each store follows, by the store's wrapper, such as *NodeClaims.
 var sourcesOf sync.Map
 
 // newState builds cluster state over statetest.Sources, as New does over the overlay client.
@@ -51,23 +51,23 @@ func newState(ctx context.Context, clk clock.Clock, cloudProvider cloudprovider.
 
 // registerSources records srcs as what each of s's stores follows, for Put and Remove.
 func registerSources(s State, srcs *statetest.Sources) {
-	for _, accessor := range []any{s.NodeClaims, s.Nodes, s.Pods, s.CSINodes, s.NodePoolState, s.CapacityQuotaState} {
-		sourcesOf.Store(accessor, srcs)
+	for _, wrapper := range []any{s.NodeClaims, s.Nodes, s.Pods, s.csiNodes, s.NodePoolState, s.CapacityQuotaState} {
+		sourcesOf.Store(wrapper, srcs)
 	}
 }
 
-func sources(accessor any) *statetest.Sources {
-	srcs, ok := sourcesOf.Load(accessor)
+func sources(wrapper any) *statetest.Sources {
+	srcs, ok := sourcesOf.Load(wrapper)
 	if !ok {
-		panic("the accessor wasn't built by newState")
+		panic("the store wasn't built by newState")
 	}
 	return srcs.(*statetest.Sources)
 }
 
-// Put shows the NodeClaim store a version of the NodeClaim, as the informer would.
+// Put shows the NodeClaim store a version of the NodeClaim, as its source would.
 func (n *NodeClaims) Put(nodeClaim *v1.NodeClaim) { sources(n).Put(nodeClaim) }
 
-// Remove shows the NodeClaim store that the NodeClaim named name is gone, as the informer would.
+// Remove shows the NodeClaim store that the NodeClaim named name is gone, as its source would.
 func (n *NodeClaims) Remove(name string) {
 	sources(n).Remove(&v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}})
 }
@@ -80,7 +80,7 @@ func (n *Nodes) Remove(name string) {
 
 func (n *NodePoolState) Put(nodePool *v1.NodePool) { sources(n).Put(nodePool) }
 
-// Put shows the CapacityQuota store a version of the CapacityQuota, as the informer would, and enforces it, as the
+// Put shows the CapacityQuota store a version of the CapacityQuota, as its source would, and enforces it, as the
 // quota controller would on the store's change.
 func (s *CapacityQuotaState) Put(capacityQuota *autoscalingv1beta1.CapacityQuota) {
 	sources(s).Put(capacityQuota)

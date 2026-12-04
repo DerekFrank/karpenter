@@ -189,7 +189,7 @@ func (c *Controller) getDeprovisioningCandidates(ctx context.Context, np *v1.Nod
 		return candidates
 	}
 
-	// The NodePool's launched NodeClaims, from NodeClaimsByNodePool
+	// The NodePool's launched NodeClaims, from the NodeClaims' index by NodePool
 	nodes := lo.Filter(c.nodePools.LaunchedNodes(np.Name), func(n karpentercluster.NodeClaimEntry, _ int) bool { return !karpentercluster.Deleting(n) })
 
 	// Resolved nodes (empty first, then by disruption cost)

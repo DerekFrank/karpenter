@@ -25,12 +25,13 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 )
 
-// LaunchedNodes returns the entries of the NodePool's launched NodeClaims, sorted by providerID, read from
-// NodeClaimsByNodePool rather than a scan of every node. Their objects are the store's, so they must not be modified.
+// LaunchedNodes returns the entries of the NodePool's launched NodeClaims, sorted by providerID, read from the
+// NodeClaims' index by NodePool rather than a scan of every node. Their objects are the store's, so they must not be
+// modified.
 func (n *NodePoolState) LaunchedNodes(nodePoolName string) []NodeClaimEntry {
 	var nodes []NodeClaimEntry
 	for _, e := range n.nodeClaims.byNodePool.List(nodePoolName, client.UnsafeDisableDeepCopy) {
-		// An entry that changed since the Lookup may have left the NodePool.
+		// An entry that changed since the index read its keys may have left the NodePool.
 		if Launched(e) && e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName {
 			nodes = append(nodes, e)
 		}
@@ -42,7 +43,8 @@ func (n *NodePoolState) LaunchedNodes(nodePoolName string) []NodeClaimEntry {
 }
 
 // UnlaunchedNodeClaims returns the NodePool's NodeClaims that have neither a providerID nor a deletionTimestamp, sorted
-// by name, read from NodeClaimsByNodePool. They are shared with cluster state, so they must not be modified.
+// by name, read from the NodeClaims' index by NodePool. They are shared with cluster state, so they must not be
+// modified.
 func (n *NodePoolState) UnlaunchedNodeClaims(nodePoolName string) []*v1.NodeClaim {
 	var nodeClaims []*v1.NodeClaim
 	for _, e := range n.nodeClaims.byNodePool.List(nodePoolName, client.UnsafeDisableDeepCopy) {

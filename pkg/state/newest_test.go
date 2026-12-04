@@ -43,8 +43,19 @@ import (
 
 type objectNodeClaims = Store[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]
 
+// feeds are what feeds each store newObjectNodeClaims built, for a spec that applies a key itself.
+var feeds sync.Map // *objectNodeClaims -> *newestOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]
+
 func newObjectNodeClaims(from Newest) *objectNodeClaims {
-	return NewObjectStore[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](from)
+	store, feed := newObjectStore[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](from)
+	feeds.Store(store, feed)
+	return store
+}
+
+// feedOf returns what feeds a store newObjectNodeClaims built.
+func feedOf(store *objectNodeClaims) *newestOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent] {
+	feed, _ := feeds.Load(store)
+	return feed.(*newestOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent])
 }
 
 // recount returns the usage of each NodePool counted from the objects the store holds.
@@ -93,13 +104,13 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		Expect(changes).To(Equal(1))
 		before := dispatched
 		objects.Put(nc.DeepCopy())
-		nodeClaims.s.feed.(*newestOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]).apply(types.NamespacedName{Name: "a"})
+		feedOf(nodeClaims).apply(types.NamespacedName{Name: "a"})
 		Expect(changes).To(Equal(1), "changes for a version the store holds, want none")
 		Expect(dispatched).To(Equal(before), "contributions computed for a version the store holds, want none")
 		Expect(fields(counts, "x")).To(Equal(dispatches{Updates: 1, CPU: 2}))
 	})
 	ginkgo.It("should end equal to a recount when it skips intermediate versions", func() {
-		feed := nodeClaims.s.feed.(*newestOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent])
+		feed := feedOf(nodeClaims)
 		// Versions the notifications never see: the source moves on before each is applied.
 		objects.Hold(nodeClaim("a", "x", 1, "1"))
 		objects.Hold(nodeClaim("a", "y", 2, "2"))
@@ -115,7 +126,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		key := types.NamespacedName{Name: "a"}
 		hiding := &hides{Objects: statetest.NewObjects()}
 		store := newObjectNodeClaims(hiding)
-		feed := store.s.feed.(*newestOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent])
+		feed := feedOf(store)
 		stale := nodeClaim("a", "x", 1, "1")
 		hiding.Put(stale)
 		hiding.hidden = true
@@ -124,7 +135,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		Expect(ok).To(BeFalse(), "the store once the source hides the object as deleted")
 		feed.commit(key, key, stale, true)
 		_, ok = store.Get(key)
-		Expect(ok).To(BeFalse(), "the store once a read from before the removal commits, want it at infinity")
+		Expect(ok).To(BeFalse(), "the store once a read from before the removal commits, want it dropped")
 		hiding.Remove(key)
 		_, ok = store.s.slots.Load(key)
 		Expect(ok).To(BeFalse(), "the slot once the source drops the object, want its gone UID pruned")
@@ -136,13 +147,13 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		stale := nodeClaim("a", "x", 1, "1")
 		late := &lateRead{Objects: statetest.NewObjects(), stale: stale}
 		store := newObjectNodeClaims(late)
-		feed := store.s.feed.(*newestOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent])
+		feed := feedOf(store)
 		feed.apply(key)
 		_, ok := store.Get(key)
 		Expect(ok).To(BeFalse(), "the store holds the object a read from before its removal returned")
 	})
 	ginkgo.It("should drop an old UID's stale event once the name is recreated with a new UID", func() {
-		feed := nodeClaims.s.feed.(*newestOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent])
+		feed := feedOf(nodeClaims)
 		key := types.NamespacedName{Name: "a"}
 		old := nodeClaim("a", "x", 1, "1")
 		objects.Put(old)
@@ -155,7 +166,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		Expect(pooled(s)).To(Equal(map[string]poolFields{"y": {CPU: 4, Count: 1}}))
 	})
 	ginkgo.It("should keep the newer version when an older read commits late", func() {
-		feed := nodeClaims.s.feed.(*newestOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent])
+		feed := feedOf(nodeClaims)
 		key := types.NamespacedName{Name: "a"}
 		stale := nodeClaim("a", "x", 1, "1")
 		objects.Put(nodeClaim("a", "y", 2, "2"))
@@ -179,7 +190,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		Expect(pooled(s)).To(Equal(map[string]poolFields{"y": {CPU: 4, Count: 1}}))
 	})
 	ginkgo.It("should converge on the newest version under concurrent notifications for one key", func() {
-		feed := nodeClaims.s.feed.(*newestOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent])
+		feed := feedOf(nodeClaims)
 		key := types.NamespacedName{Name: "a"}
 		var rv atomic.Uint64
 		var wg sync.WaitGroup
@@ -243,6 +254,48 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		Expect(held).To(Equal(len(objects.Keys())))
 		Expect(pooled(s)).To(Equal(recount(nodeClaims)))
 	})
+	ginkgo.It("should hold the newest version by name", func() {
+		nodeClaims, _, _ := newStores()
+		put(nodeClaims, nodeClaim("a", "x", 2, "2"))
+		put(nodeClaims, nodeClaim("a", "x", 1, "8"))
+		e, _ := nodeClaims.Get(types.NamespacedName{Name: "a"})
+		Expect(e.Object.ResourceVersion).To(Equal("2"), "a's version after an older version")
+		remove(nodeClaims, types.NamespacedName{Name: "a"})
+		_, ok := nodeClaims.Get(types.NamespacedName{Name: "a"})
+		Expect(ok).To(BeFalse(), "a is still there once forgotten")
+	})
+	ginkgo.It("should replace an object recreated under its name when its delete is missed", func() {
+		nodeClaims, s, _ := newStores()
+		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
+		recreated := nodeClaim("a", "y", 5, "4")
+		recreated.UID = "a-2"
+		put(nodeClaims, recreated)
+		_, ok := s.Get("x")
+		Expect(ok).To(BeFalse(), "the replaced object still contributes to x")
+		Expect(fields(s, "y")).To(cpuAndCount(4, 1), "y, want the recreated object's")
+		put(nodeClaims, nodeClaim("a", "x", 3, "2"))
+		_, ok = s.Get("x")
+		Expect(ok).To(BeFalse(), "a late version of the replaced object contributed again")
+	})
+	ginkgo.It("should hold Derived for a key until its object arrives", func() {
+		nodeClaims := newNodeClaims()
+		byName := objectStore[types.NamespacedName, *v1.NodeClaim, poolFields, struct{}]()
+		Derive(nodeClaims.Reader, byName, func(_ types.NamespacedName, e nodeClaimEntry) types.NamespacedName {
+			return types.NamespacedName{Name: e.Object.Labels[v1.NodePoolLabelKey]}
+		}, usageOf, whole)
+		var notes int
+		byName.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, poolFields, struct{}]) { notes++ })
+		put(nodeClaims, nodeClaim("a", "b", 1, "2"))
+		_, ok := byName.Get(types.NamespacedName{Name: "b"})
+		Expect(ok).To(BeFalse(), "b's entry exists before its object")
+		Expect(byName.List()).To(BeEmpty(), "List returned an entry without its object")
+		Expect(notes).To(BeZero(), "an entry that doesn't exist notified")
+		put(byName, nodeClaim("b", "", 2, "8"))
+		e, ok := byName.Get(types.NamespacedName{Name: "b"})
+		Expect(ok).To(BeTrue(), "b's entry once its object arrived")
+		Expect(e.Derived).To(cpuAndCount(2, 1), "b's Derived once its object arrived, want what waited for it")
+		Expect(notes).To(Equal(1), "notes once the object arrived")
+	})
 })
 
 // storedInformer is a FakeInformer with a store, as the informer cache's informers have, which the overlay reads.
@@ -298,7 +351,7 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 			return usage{CPU: lo.Ternary[int64](e.Object.DeletionTimestamp.IsZero(), 0, 1), Count: 1}
 		}, whole)
 		nc = nodeClaim("a", "x", 0, "1")
-		nc.ResourceVersion, nc.UID = "", ""
+		nc.ResourceVersion, nc.UID = "", "a-1"
 		Expect(kubeClient.Create(ctx, nc)).To(Succeed())
 		informer.deliver(nc)
 	})

@@ -43,7 +43,6 @@ import (
 var ctx context.Context
 var env *test.Environment
 var cs karpentercluster.State
-var cluster karpentercluster.State
 var clusterCost *karpentercluster.ClusterCost
 var pvcDriverController *driver.Controller
 var pricingController *pricing.Controller
@@ -82,9 +81,8 @@ var _ = BeforeEach(func() {
 	cloudProvider.InstanceTypes = fake.InstanceTypesAssorted()
 	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
 	DeferCleanup(cs.Close)
-	cluster = cs
 	clusterCost = cs.Cost
-	pvcDriverController = driver.NewController(env.Overlay, cluster.PVCs)
+	pvcDriverController = driver.NewController(env.Overlay, cs.PVCs)
 	pricingController = pricing.NewController(env.Clock, cs.NodePoolState, clusterCost)
 	nodePool = test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "default"}})
 	ExpectApplied(ctx, env.Client, nodePool)

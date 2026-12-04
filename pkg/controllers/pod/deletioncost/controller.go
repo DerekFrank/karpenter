@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -105,12 +106,17 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 		Named(c.Name()).
 		WatchesRawSource(singleton.Source()).
 		WatchesRawSource(karpenterstate.Requires(c.nodeClaims, c.nodePools)).
-		WatchesRawSource(karpenterstate.Wake(c.countChange, c.nodeClaims.DisruptionSource())).
+		WatchesRawSource(c.wakes()).
 		Watches(&v1.NodePool{}, handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 			c.countChange()
 			return []reconcile.Request{{}}
 		}), builder.WithPredicates(predicate.GenerationChangedPredicate{}, nodepoolutils.IsManagedPredicateFuncs(c.cloudProvider))).
 		Complete(singleton.AsReconciler(c))
+}
+
+// wakes is the NodeClaim store narrowed to disruption's inputs, each change of which counts.
+func (c *Controller) wakes() source.SyncingSource {
+	return karpenterstate.Wake(c.countChange, c.nodeClaims.DisruptionSource())
 }
 
 func (c *Controller) countChange() { c.changes.Add(1) }

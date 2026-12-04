@@ -109,7 +109,13 @@ type draExistingNode struct {
 }
 
 func (d *draExistingNode) ID() dynamicresources.NodeClaimID {
-	return unique.Make(d.en.ProviderID())
+	// The node's key, not its providerID, which every in-flight node shares as "". The kind prefix keeps a NodeClaim and
+	// an unmanaged Node of the same name apart, and no draft NodeClaim's hostname placeholder carries it.
+	key := d.en.Key()
+	if key.NodeClaim != "" {
+		return unique.Make("nodeclaim/" + key.NodeClaim)
+	}
+	return unique.Make("node/" + key.Node)
 }
 
 func (d *draExistingNode) NodeName() string {

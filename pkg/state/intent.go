@@ -55,8 +55,8 @@ func (i Intended[V]) At(now time.Time) (V, bool) {
 //
 // Update conflicts exactly when, since the entry was read:
 //
-//   - its object changed: in an object store, a new UID or resourceVersion, but not the informer's copy of the
-//     version the overlay held; in a store from NewStore, a new object fed; or the object or the entry went and came
+//   - its object changed: in an object store, a new UID or resourceVersion, but not another copy of
+//     the version it holds, such as the cache's copy of an overlay write; in a store from NewStore, a new object fed; or the object or the entry went and came
 //     back;
 //   - or the handle's own field changed: another Update that changed it, or its value lapsing.
 //

@@ -51,7 +51,7 @@ var _ = BeforeSuite(func() {
 	ctx = options.ToContext(ctx, test.Options())
 
 	cloudProvider = fake.NewCloudProvider()
-	hydrationController = hydration.NewController(env.Client, cloudProvider)
+	hydrationController = hydration.NewController(env.Overlay, cloudProvider)
 })
 
 var _ = AfterSuite(func() {
