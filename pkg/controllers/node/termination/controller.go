@@ -115,6 +115,7 @@ func (c *Controller) finalize(ctx context.Context, node *corev1.Node) (reconcile
 	if !controllerutil.ContainsFinalizer(node, v1.TerminationFinalizer) {
 		return reconcile.Result{}, nil
 	}
+	// The provider's check of which Nodes are its own, which holds before the Node's NodeClaim has an entry.
 	if !nodeutils.IsManaged(node, c.cloudProvider) {
 		return reconcile.Result{}, nil
 	}
@@ -456,11 +457,12 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	// delete or becoming managed wakes it, as does its Ready status changing, which decides whether finalize asks the
 	// cloud provider if the instance is gone.
 	c.draining = c.nodes.Source(func(_ string, e karpentercluster.NodeEntry) any {
-		v := karpentercluster.ViewOfNode(e)
-		if !v.Deleting() || !nodeutils.IsManaged(e.Object, c.cloudProvider) {
+		// The Node's own deletion timestamp is what termination finalizes; IsManaged is the provider's check of which
+		// Nodes are its own, which needs no NodeClaim entry.
+		if e.Object.DeletionTimestamp.IsZero() || !nodeutils.IsManaged(e.Object, c.cloudProvider) {
 			return nil
 		}
-		return drainingView{Pods: v.Pods(), Ready: nodeutils.GetCondition(e.Object, corev1.NodeReady).Status}
+		return drainingView{Pods: karpentercluster.ViewOfNode(e).Pods(), Ready: nodeutils.GetCondition(e.Object, corev1.NodeReady).Status}
 
 	})
 

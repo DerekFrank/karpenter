@@ -469,6 +469,11 @@ err = s.DriftBackoffs.Update(name, &e)          // from the entry the last write
   instance type feed, which writes a NodeClass's published generation after
   its instance types, and its attempted generation after every ask of the
   provider. A controller without the handle can't write the intent.
+- **A handle whose writer can't be handed the entry reads its own store**, as
+  controller-runtime's client does: `DriftBackoffs` and `DriftWindows` embed
+  the NodePool Reader, so the disruption wrapper Gets, changes and Updates
+  through the one handle. A writer that already holds the entry, as the
+  provisioner does a NodeClaim's, is handed a handle with `Update` alone.
 - **An `Update` of an entry that doesn't exist writes nothing**, since intent
   about an object the store doesn't hold would outlive it.
 - **A value lapses at its `Until`**, or never for a zero `Until`. The store
@@ -798,10 +803,14 @@ type NodeDerived struct {
   managed, as termination reads a managed Node: without its NodeClaim, so its
   facts are the Node's own. Its methods are `Key`, `NodeName` (the Node's
   name, `""` while in flight, which pods' `spec.nodeName` compare against; not
-  an identity), `Managed` (a NodeClaim, or a Node that isn't `Unmanaged`),
-  `Deleting` (the one definition of a node's deletion: the deletion mark, the
-  NodeClaim's deletion timestamp or terminating instance, or the Node's
-  deletion timestamp), `Pods` (the count bound to the Node), `Labels`, `Annotations`, `Taints`, `Capacity`, `Allocatable`,
+  an identity), `Managed` (a NodeClaim, or a Node that isn't `Unmanaged`:
+  over Node entries, `ViewOfNode(e).Managed()` is exactly
+  `!Unmanaged(e.Object)`), `Deleting` (the one definition of a node's
+  deletion: a managed node's follows its NodeClaim, the deletion mark, the
+  NodeClaim's deletion timestamp or a terminating instance; only an unmanaged
+  Node's follows the Node's deletion timestamp, so a managed Node viewed
+  without its NodeClaim is never deleting), `Pods` (the count bound to the
+  Node), `Labels`, `Annotations`, `Taints`, `Capacity`, `Allocatable`,
   `Available`, `PodRequests`, `PodLimits`, `DaemonSetRequests`,
   `DaemonSetLimits`, `DisruptionCost`, `HostPortUsage` and `VolumeUsage` (the
   view's own copies, which a scheduler adds simulated pods to),

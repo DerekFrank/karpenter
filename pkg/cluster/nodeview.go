@@ -82,11 +82,16 @@ func (v NodeView) Key() NodeKey {
 // reference names a NodeClaim, or it's registering, with its NodePool label and before the owner reference lands.
 func (v NodeView) Managed() bool { return v.nodeClaim != nil || !Unmanaged(v.node) }
 
-// Deleting returns whether the node is going away, and its pods are reschedulable: the disruption queue marked a
-// managed node for deletion, its NodeClaim is being deleted or its instance is terminating (deleted), or its Node is
-// being deleted. It's the one definition of a node's deletion.
+// Deleting returns whether the node is going away, and its pods are reschedulable. It's the one definition of a
+// node's deletion. A managed node's follows its NodeClaim: the disruption queue marked it for deletion, or its
+// NodeClaim is being deleted or its instance is terminating (deleted). Only an unmanaged Node's follows the Node's own
+// deletion timestamp, so a view of a managed Node without its NodeClaim (ViewOfNode) is never deleting: read a
+// managed node's deletion through ViewOfNodeClaim.
 func (v NodeView) Deleting() bool {
-	return v.marked || (v.nodeClaim != nil && deleted(v.nodeClaim)) || (v.node != nil && !v.node.DeletionTimestamp.IsZero())
+	if v.nodeClaim != nil {
+		return v.marked || deleted(v.nodeClaim)
+	}
+	return v.node != nil && Unmanaged(v.node) && !v.node.DeletionTimestamp.IsZero()
 }
 
 // Pods is the number of pods bound to the Node that count on it: until each is terminal or gone.
