@@ -524,17 +524,28 @@ func ExpectNodeClaimDeployed(ctx context.Context, c client.Client, cloudProvider
 	node = nodeclaimutils.UpdateNodeOwnerReferences(nc, node)
 	nc.Status.NodeName = node.Name
 	ExpectApplied(ctx, c, nc, node)
-	expectResourceSlicesCreated(ctx, c, instanceTypes, nc, node)
+	expectResourceSlicesCreated(ctx, c, cloudProvider, instanceTypes, nc, node)
 	return nc, node, nil
 }
 
 // expectResourceSlicesCreated publishes the ResourceSlices of the devices the NodeClaim launched with, from its
 // instance type as instanceTypes publishes it, which it fails unless it does, or none for nil instanceTypes.
-func expectResourceSlicesCreated(ctx context.Context, c client.Client, instanceTypes *karpentercluster.InstanceTypes, nc *v1.NodeClaim, node *corev1.Node) {
+func expectResourceSlicesCreated(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *karpentercluster.InstanceTypes, nc *v1.NodeClaim, node *corev1.Node) {
 	GinkgoHelper()
 
 	instanceTypeName := nc.Labels[corev1.LabelInstanceTypeStable]
-	if instanceTypeName == "" || instanceTypes == nil {
+	if instanceTypeName == "" {
+		return
+	}
+	// nil instance types means the suite deploys no devices: a NodeClaim of an instance type with any fails.
+	if instanceTypes == nil {
+		if p, ok := cloudProvider.(interface {
+			InstanceTypesForNodeClass(string) []*cloudprovider.InstanceType
+		}); ok {
+			Expect(lo.ContainsBy(p.InstanceTypesForNodeClass(lo.FromPtr(nc.Spec.NodeClassRef).Name), func(it *cloudprovider.InstanceType) bool {
+				return it.Name == instanceTypeName && len(it.DynamicResources) != 0
+			})).To(BeFalse(), "instance type %q has devices, but no cluster state's instance types were passed to publish its ResourceSlices", instanceTypeName)
+		}
 		return
 	}
 	// The NodeClaim launched from its NodeClass's instance types, as the spec's cluster state published them.
