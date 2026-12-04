@@ -265,9 +265,9 @@ func (a affects[K1, K3, O3, D3, I3]) follow(touch func(K1)) func() {
 // set, a key in both its old and new sets takes next.Update(field, prev), one only in the old takes
 // zero.Update(field, prev), and one only in the new takes next.Update(field, zero), all committed once under to's lock.
 //
-// key, value and field are pure: key and value read only the source entry, never block and do no I/O. A value that
-// depends on another store's entries reads them, and the Reads option recomputes the source entry when they change.
-// FromObject is the option of a Derive that reads only the source's object.
+// key, value and field are pure: key and value read only the source entry, never block and do no I/O. A key or value
+// that depends on another store's entries reads them, and the Reads or Affects option recomputes the source entry when
+// they change. FromObject is the option of a Derive that reads only the source's object.
 //
 // Derive applies from's entries before it returns, and each change of from after from's lock is released, so to can
 // briefly lag from. to is synced once from is.
@@ -391,9 +391,8 @@ func (d *Derivation[K1, K2, D2, C]) stop() {
 }
 
 // Remove stops following from and takes back everything the Derivation contributed, ending the claims against it, for
-// a Derivation whose configuration is replaced, such as a CapacityQuota whose selector changed. The target forgets the
-// Derivation and its Claims, so a Derivation built and removed leaves nothing behind. A Claims against a removed
-// Derivation grants nothing.
+// a Derivation whose configuration is replaced. The target forgets the Derivation and its Claims, so a Derivation
+// built and removed leaves nothing behind. A Claims against a removed Derivation grants nothing.
 func (d *Derivation[K1, K2, D2, C]) Remove() {
 	d.unsubscribe()
 	for _, stop := range d.follows {

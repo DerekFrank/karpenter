@@ -171,8 +171,7 @@ func (v NodeView) Initialized() bool {
 func (v NodeView) Labels() map[string]string { return nodeLabels(v.nodeClaim, v.node) }
 
 // nodeLabels are the labels of the node a NodeClaim and its Node describe, either of which may be nil but not both:
-// the NodeClaim's until the Node registers, then the Node's. NodeView and capacity quotas read labels through it, so
-// they can't disagree.
+// the NodeClaim's until the Node registers, then the Node's.
 func nodeLabels(nodeClaim *v1.NodeClaim, node *corev1.Node) map[string]string {
 	if node == nil {
 		return nodeClaim.Labels

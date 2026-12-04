@@ -27,8 +27,8 @@ in `Derived`. See [Claims](#claims).
 
 - **`pkg/state`** holds the primitives, which know no object kinds: `Entry`,
   `Store` and `Reader` (`NewObjectStore`, `NewStore`, with `WithClock` and
-  `WithFilter`), `Derive` (`Derivation`, `Contribution`, `Equaler`, and the
-  options `FromObject` and `Reads`), the shared contributions `Count`, `Sum`
+  `WithFilter`), `Derive` (`Derivation`, `Contribution`, `Equaler`, `Keys`,
+  and the options `FromObject`, `Reads` and `Affects`), the shared contributions `Count`, `Sum`
   and `Value`, `NewIndex` (`Index`), `NewIntent` (`Intent`, `Intended`),
   `NewClaims` (`Claims`, `Claim`), and the sources `Reader.Source`, `Requires`
   and `Wake`. The shared contribution to a `corev1.ResourceList` field is
@@ -79,8 +79,8 @@ in `Derived`. See [Claims](#claims).
   `NodePools.DeriveLegacyNodeHealth`, which count by a controller's own
   policy and return its `UnhealthyNodes`), `disruptioninputs.go`
   (`DisruptionSource`), `capacityquota.go`
-  (`CapacityQuotas`, and the quota controller, `NewQuotaController`, which
-  builds each enforced quota's Derives and claims), `nodeclass.go`
+  (`CapacityQuotas`, their Derives from the NodeClaim and Node stores and their
+  one claims set, and the `QuotaEnforcement` handle of the enforced quota), `nodeclass.go`
   (`NodeClasses`, an object store per kind of NodeClass the provider supports,
   `Published` and `FeedStatusOf`), `instancetype.go` (`InstanceTypes`, the
   instance type and offering stores and their reads), `instancetypepublisher.go`
@@ -98,9 +98,10 @@ in `Derived`. See [Claims](#claims).
   disruption queue gets `Deletion`, the provisioner gets `Nomination`,
   `BufferPods` and `PodScheduling` (a `pod.Scheduling`), the nodeoverlay controller gets
   `Adjustments`, and the instance type feed
-  (`pkg/controllers/nodeclass/instancetypes`) gets `InstanceTypePublisher`.
-  `NewControllers` also adds the quota controller, with the CapacityQuota
-  feature gate. `State.Close` stops the stores once the manager stops. See
+  (`pkg/controllers/nodeclass/instancetypes`) gets `InstanceTypePublisher`,
+  and the quota controller (`pkg/controllers/capacityquota`), which
+  `NewControllers` adds with the CapacityQuota feature gate, gets
+  `QuotaEnforcement`. `State.Close` stops the stores once the manager stops. See
   [Startup](#startup).
 - **No store exists outside `pkg/cluster` and its subpackages.** A controller builds no store,
   `Derive`, index, intent handle or claim. A field whose value needs a
@@ -261,7 +262,7 @@ use it.
 `Derive(from, to, key, value, field, opts...)` keeps one field of `to`'s
 `Derived` fields up to date from `from`'s entries: each entry of `from`
 contributes `value(k, entry)` to the field `field` points to in the `Derived`
-fields of the key `key(k, entry)` returns in `to`. `field` is a
+fields of each key `key(k, entry)` returns in `to`. `field` is a
 `func(*D) *F`, as `NewIntent`'s is: `func(f *NodePoolFields) *int { return
 &f.Drifted }`.
 
@@ -281,6 +282,12 @@ The contribution is a type `C` that implements
   new to the key. The zero receiver takes `prev` out: the library removes a
   contribution `c` with `zero.Update(field, c)`.
 
+**`key` returns one key or a set of keys** (`state.Keys`): a
+`func(K1, Entry) K2`, or a `func(K1, Entry) []K2`, whose keys count once each
+however often it returns them. A single key is a set of one, and the zero key
+the empty set, such as a NodeClaim counting against every CapacityQuota that
+selects it.
+
 **Derive dispatches every change to `Update`:**
 
 - a source new to a key gets `next.Update(field, zero)`;
@@ -291,7 +298,12 @@ The contribution is a type `C` that implements
 - a source that moves gets `zero.Update(field, prev)` at the old key, then
   `next.Update(field, zero)` at the new one;
 - a source that is gone, or whose key is zero, gets `zero.Update(field, prev)`
-  at its old key.
+  at its old key;
+- keyed by a set, a key in both the old and the new set gets
+  `next.Update(field, prev)`, one only in the old `zero.Update(field, prev)`,
+  and one only in the new `next.Update(field, zero)`, all committed once under
+  the target's lock, so a subscriber sees every key of the recompute changed.
+  The contribution laws are those of one key.
 
 **The zero key contributes to nothing**, such as a NodeClaim being deleted,
 which stops counting against its NodePool. A singleton entry keys by a
@@ -306,7 +318,7 @@ target, for a `Derive` whose configuration is replaced.
 the source's object, such as a Node's NodePool label: it recomputes only when
 the object changes, so a change of the entry's `Derived`, such as a pod binding
 to the Node, costs a comparison. The source's object type is comparable, as a
-pointer to an API object is, and `FromObject` with `Reads` panics.
+pointer to an API object is, and `FromObject` with `Reads` or `Affects` panics.
 
 ### Shared contributions
 
@@ -432,6 +444,20 @@ request behind them.
   type, while an overlay prices one of the instance type's offerings. It
   Reads no NodePool: an overlay's condition is on the NodePool's name and
   template labels, which the NodeClaim carries as labels from its creation.
+- **`Affects(dep, affected)`** keeps current a `Derive` whose key or value
+  reads `dep` where no index of the sources finds those a change of `dep`
+  moves: on each change of `dep`'s entry, including one that appears or goes,
+  `affected(key, old, new)` returns the source keys to recompute, and the
+  `Derive` touches each through the same path `Reads` uses, so a recompute that
+  read `dep` before the change is refused at commit and the touched one holds.
+  Each recompute reads `dep` as it is, so changes delivered out of order still
+  converge. `affected` runs on the goroutine that changed `dep`, after its lock
+  is released, and may read stores; it never blocks. It stops with its
+  `Derivation`. The CapacityQuota Derives take it on the CapacityQuota store:
+  `affected` returns nothing unless the enforced quota changed, and otherwise
+  scans the sources, evaluating the old and the new selector on each, and
+  returns those whose answer differs. No index is kept: a quota's change is
+  rare, and the scan is O(sources).
 
 ## Intent
 
@@ -467,7 +493,7 @@ err = s.DriftBackoffs.Update(name, &e)          // from the entry the last write
   `apierrors.IsNotFound` is; on success `Update` writes the committed entry,
   at its new version, back into `e`.
 - **A writer that can requeue returns a conflict to its controller**, as the
-  undrifted reset and the CapacityQuota rebuild do. One that can't, inside a
+  undrifted reset and the CapacityQuota enforcement do. One that can't, inside a
   scheduling pass or as a command completes, reads and writes again with
   `cluster.RetryOnConflict`. `karpenter_cluster_state_intent_conflicts_total`
   counts every conflict `Update` returns, by store and field, and
@@ -554,9 +580,12 @@ nodeClaim.Reservation = reservations[0]                                         
   contributing, under the same lock.
 - **Every claim ends exactly once.** `Bind` it to its source key once created;
   the `Derivation` releases it when it counts that source at the claim's own
-  key, at once if it already has, or when the source stops contributing or goes
-  away first. A source contributing to another key settles nothing: it counts
-  nothing the claim holds.
+  key, one of the set a `Derive` keyed by a set counts it at, at once if it
+  already has, or when the source stops contributing or goes away first, or
+  leaves the claim's key after the `Derivation` saw it there. A source
+  contributing to other keys alone, never seen at the claim's, settles
+  nothing: it counts nothing the claim holds. A source holds at most one claim
+  per key of one `Claims`, so a NodeClaim holds one per CapacityQuota.
   `Release` it when the caller drops the create. Otherwise it expires.
 - **Expiry is an event.** A claim not bound, or bound to a source the
   `Derivation` hasn't seen contributing to the claim's key, expires at its TTL
@@ -581,11 +610,16 @@ nodeClaim.Reservation = reservations[0]                                         
 - **All-or-nothing across keys** reserves each key in sorted key order and
   releases everything on a refusal, as `Provisioner.ReserveLimits` does for a
   NodePool and its CapacityQuotas.
-- **A `Derive` whose configuration changes is rebuilt** by a controller driven
-  by the configuration's store source. Each CapacityQuota has its own
-  `Derive`s, with its selector captured when they're built; a spec change
-  builds new ones and `Remove`s the old, which releases the claims against
-  them. The enforced quota is the CapacityQuota's intent.
+- **A `Derive` whose configuration is another store's entries reads them**,
+  and is built once with the shared stores. CapacityQuotas are one `Derive`
+  from the NodeClaim store and one from the Node store, keyed by the set of the
+  quotas whose enforced selector selects the source, with `Affects` on the
+  CapacityQuota store, and one claims set against the NodeClaims' `Derive`. The
+  enforced quota is the CapacityQuota's intent, which the quota controller
+  writes; a change of it is a sweep, and a claim against a quota whose sweep
+  hasn't applied is refused as not synced (see the quota text in
+  [The node layout](#the-node-layout)). Claims outlive a quota's change of
+  limits or selector: the NodeClaim they hold for is still coming.
 
 ## Reading
 
@@ -691,14 +725,15 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
 ```
 
 1. **`cluster.New` constructs the shared stores,** their `Derive`s and their
-   intent handles. It reads the CapacityQuota feature gate once, and builds
-   the `Derive` of `ClusterDerived.PendingQuotas` only with it, so `Cluster{}`
-   syncs without it.
+   intent handles, the CapacityQuotas' Derives and claims set among them,
+   whatever the CapacityQuota feature gate: without it the CapacityQuota store
+   is never started, holds nothing, and its Derives count nothing. It reads
+   the gate once, to decide whether `State.Register` starts that store.
 2. **`State.Register(mgr)` starts every shared store, once**, as a manager
    runnable, and registers no controller.
 3. **`controllers.NewControllers` builds every controller,** the quota
-   controller (`cluster.NewQuotaController`) included, with the CapacityQuota
-   feature gate.
+   controller (`capacityquota.NewController`, given `State.QuotaEnforcement`)
+   included, with the CapacityQuota feature gate.
 4. **A controller's `Register`** declares its sources and `Requires`, and
    passes its policy to any `pkg/cluster` builder that needs one, as legacy
    repair calls `Clusters.DeriveNodeHealth` and
@@ -744,6 +779,10 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
 - **Cluster-wide values live on the `Cluster{}` entry,** whoever reads them,
   each a named field of `ClusterDerived` written by its own conditional-count
   `Derive`, a zero key not counting. There's no other single-number store.
+- **A controller that only writes intent lives in `pkg/controllers`,** with the
+  handle `pkg/cluster` gives it, as the quota controller writes the enforced
+  quota through `QuotaEnforcement`; the Derives that read the intent are built
+  with the shared stores. No controller lives in `pkg/cluster`.
 - **Policy lives with its owner:** repair matching in `node/health`,
   disruptability and budgets in `disruption`. A field whose value needs a
   controller's policy is derived in `pkg/cluster` through a builder the
@@ -840,10 +879,56 @@ type Derived struct {
   `DaemonSetLimits`, `DisruptionCost`, `HostPortUsage` and `VolumeUsage` (the
   view's own copies, which a scheduler adds simulated pods to),
   `Initialized`, `RebootInProgress`, `ProviderID`, `HostName`, `Name` (for
-  logs) and `NodeClaim()` and `Node()` (the store's, read-only).
+  logs), `Requirements` and `Complete`, and `NodeClaim()` and `Node()` (the
+  store's, read-only).
   Labels and taints come from the NodeClaim until the Node registers; capacity
   and allocatable from the NodeClaim, in place of the Node's zero quantities,
-  until it initializes. Capacity quotas read labels through the same helper.
+  until it initializes.
+- **A node's requirements are derived once from its Node's labels.**
+  `node.Derived.Requirements` is a `FromObject` `Derive` of the Node store onto
+  each Node's own entry, so it recomputes when the Node changes, never as pods
+  bind to it, and the NodeClaim's entry carries it in `Linked.Requirements`.
+  It's a `scheduling.SharedRequirements`, a read-only wrapper in
+  `pkg/scheduling`, which alone can copy a `Requirement`'s values: it exposes
+  `Compatible`, `IsCompatible`, `Intersects`, `Has`, `Keys`, `Len`, `Equal`,
+  `Same` and `Clone`, which returns `scheduling.Requirements` a reader may
+  change; no method changes the shared value. `NodeView.Complete()` is whether
+  the node's labels are known: its Node has registered, or it's unmanaged.
+  `NodeView.Requirements()` is the Node's derived requirements once complete,
+  and before, a NodeClaim's `spec.requirements`, built on each read. The
+  provisioner folds a NodePool's template labels into the requirements, and
+  resolves each custom label it writes from them, so every label it writes is
+  one they allow; but a custom label resolved from a requirement of several
+  values, and the cloud provider's labels written at launch, such as the zone,
+  pin values the requirements leave open. So the requirements of a node that
+  isn't complete are a superset of its future labels: CapacityQuotas match
+  them, but the scheduler, which would otherwise bind a pod to an in-flight
+  NodeClaim on a value it hasn't pinned, reads the labels of a node that isn't
+  complete and the shared requirements of one that is.
+- **A CapacityQuota selects a node by its requirements** (`Quota.Selects`):
+  `Requirements().IsCompatible(selector)`, with
+  `AllowUndefinedWellKnownLabels` only while the node isn't complete, as a
+  NodeClaim's requirements leave a well known label open; a complete node's
+  requirements are its labels, for which `IsCompatible` agrees with
+  `labels.Selector.Matches`. A NodeClaim counts against every quota that
+  selects it, by its requirements until its Node registers, and an unmanaged
+  Node by its own; `Quota.MayMatch` matches a solve's launch requirements as
+  the incomplete case does.
+- **A quota's selector change is a sweep.** Each `Quota` the quota controller
+  enforces has the next version. Each of the two Derives' `Affects` callbacks
+  records, per quota, the latest version it swept, once it has touched every
+  source the change moved. `CapacityQuotas.Reserve` checks, inside `admit`
+  under the CapacityQuota store's lock, that each Derive swept the version the
+  entry enforces, and otherwise refuses with a `QuotaRefusal` whose
+  `NotSynced` is set, which the provisioner returns as
+  `ErrCapacityQuotasNotSynced`, so the round retries and drift doesn't back
+  off. `CapacityQuotas.Synced` is the CapacityQuota store's sync and every
+  enforced quota swept. A CapacityQuota the controller hasn't enforced yet is
+  no quota: it neither counts nor refuses.
+- **Relabels are tolerated.** A quota is enforced only at creation, through
+  `Reserve`. A relabel moves a source between quotas without admission, and one
+  that takes a quota over its limit is counted, as Kubernetes ResourceQuota
+  treats changes after admission.
 - **What only a managed node has are functions of its `NodeClaimEntry`:**
   `Launched`, `Registered`, `InFlight` (`Derived.Linked.Node == nil`),
   `Nominated(e, now)` and `HasBufferPods`. They do no I/O and carry no policy.
@@ -868,8 +953,7 @@ type Derived struct {
   `state.Count` (or `NodeCounts`) toward `TheCluster` from its own `Derive`:
   `UnlaunchedNodeClaims` and `LaunchedNodeClaims` from the NodeClaim store,
   every NodeClaim, in flight and deleting ones included, counting toward one
-  by `Launched`; `UnmanagedNodes` from the Node store; `PendingQuotas` from
-  the CapacityQuota store, with the CapacityQuota feature gate; and
+  by `Launched`; `UnmanagedNodes` from the Node store; and
   `NodeHealth`, the tracked Nodes and those legacy repair's policies find
   unhealthy, from the Node store once legacy repair calls
   `Clusters.DeriveNodeHealth`. Legacy repair's per-NodePool counts are
@@ -1027,7 +1111,10 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   which storelint exports for each `pkg/cluster` function and method that
   builds one of the above, itself or through a function or method it calls,
   such as `Clusters.DeriveNodeHealth`, or a subpackage's `New`; `cluster.New`,
-  which builds the state every controller is given, carries none;
+  which builds the state every controller is given, carries none. There's no
+  exception: the CapacityQuotas' Derives and claims are built in `cluster.New`,
+  and the quota controller, in `pkg/controllers`, writes only intent through
+  its handle;
 - a `Derive` whose target, a variable or field of the package, is read only as
   a source (`Source`, `Subscribe`, `Synced`, `Close`): wake on the source
   store's narrowed `Source` instead;
@@ -1127,7 +1214,7 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   are, such as a loop over them or over a slice cut to their length, counts as
   handling them; a path that panics drops nothing. So it misses claims dropped
   inside a loop that handles only some of them, or by whatever they're passed
-  to, and it can't see that a refusal (`overReplicas`, a quota's name) means
+  to, and it can't see that a refusal (`overReplicas`, a `QuotaRefusal`) means
   nothing was granted: such a path releases what it was given all the same.
   It checks only functions named `Reserve*`;
 - outside `pkg/state` and tests, a `state.Claims.Reserve`, or a call of a
