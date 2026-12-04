@@ -303,11 +303,14 @@ func (c *CloudProvider) InstanceTypes(ctx context.Context, nodeClass client.Obje
 	return cloudprovider.InstanceTypeSet{Items: c.instanceTypesOf(name), ObservedGeneration: generation}, nil
 }
 
-// Reports returns whether InstanceTypes reports a set for the NodeClass named name at generation: no error is set for
-// it, and no observed generation other than generation.
+// Reports returns whether InstanceTypes reports a set for the NodeClass named name at generation: it isn't held, no
+// error is set for it, and no observed generation other than generation.
 func (c *CloudProvider) Reports(name string, generation int64) bool {
 	c.itMu.RLock()
 	defer c.itMu.RUnlock()
+	if _, ok := c.held[name]; ok {
+		return false
+	}
 	if _, ok := c.errorsForNodeClass[name]; ok {
 		return false
 	}
@@ -391,8 +394,8 @@ func (c *CloudProvider) ClearObservedGeneration(name string) {
 
 // HoldInstanceTypes makes InstanceTypes for the NodeClass named name block until the returned func is called, or its
 // ctx is done, as a provider whose answer is slow does, so that a spec can hold the NodeClass's instance types pending.
-// Release may be called more than once, and Reset releases every hold. A write that waits for the NodeClass to be
-// published, such as one through env.Client, blocks while it's held.
+// Release may be called more than once, and Reset releases every hold. While it's held, Reports is false for it, so a
+// write through env.Client doesn't wait for it to be published.
 func (c *CloudProvider) HoldInstanceTypes(name string) (release func()) {
 	c.itMu.Lock()
 	defer c.itMu.Unlock()

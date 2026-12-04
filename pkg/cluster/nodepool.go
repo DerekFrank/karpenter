@@ -112,8 +112,8 @@ type NodePoolState struct {
 	// and settled by it.
 	resourceReservations *state.Claims[string, string, NodePoolFields, nodeClaimUsage, resources.Resources]
 	nodeClaims           *NodeClaims
-	// legacyNodeHealth is the Derive of LegacyNodeHealth, which DeriveLegacyNodeHealth builds and replaces.
-	legacyNodeHealth replaced
+	// legacyNodeHealth records that DeriveLegacyNodeHealth built LegacyNodeHealth's Derive.
+	legacyNodeHealth builtOnce
 }
 
 // NewNodePoolState returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store

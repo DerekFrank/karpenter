@@ -90,9 +90,7 @@ in `Derived`. See [Claims](#claims).
   controller's policy is built by a `pkg/cluster` builder the controller calls
   from its `Register` with that policy, such as legacy repair's
   `Clusters.DeriveNodeHealth(nodes, unhealthy)`; while no controller calls it,
-  the field reads zero. The one exception, held for a separate decision on the
-  order a store delivers to its subscribers, is the pod metrics' progress
-  store, marked `//storelint:held`.
+  the field reads zero.
 - **Imports point one way:** controllers import `pkg/cluster`, which imports
   `pkg/state`. depguard (`.golangci.yaml`) enforces it. `hack/storelint`, run
   by `make verify`, enforces the rules in [Lint](#lint).
@@ -967,8 +965,7 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
 - a `Subscribe` in a `New*` function outside `pkg/state` and `pkg/cluster`;
 - a store, `Derive`, index, intent handle or `Claims` (`NewObjectStore`,
   `NewStore`, `Derive`, `NewIndex`, `NewIntent`, `NewClaims`) built anywhere
-  but `pkg/state` itself, `pkg/cluster` or a test, unless the line, or the line
-  above it, carries `//storelint:held <the decision it waits on>`;
+  but `pkg/state` itself, `pkg/cluster` or a test;
 - outside `pkg/state` and `pkg/cluster`, a call of a `pkg/cluster` builder
   anywhere but a `Register(context.Context, manager.Manager) error` method or a
   test. A builder is a method that carries the `builds` fact, which storelint

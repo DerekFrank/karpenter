@@ -218,19 +218,16 @@ func labelNames() []opmetrics.Label {
 	}
 }
 
-// progress is what the pod metrics have seen of a pod that was pending: whether it's still to start and to bind. A
-// duration is observed only for a pod seen pending, so that a restart doesn't observe the pods already running.
-type progress struct {
-	Starting bool
-	Binding  bool
-}
+// progress is what the pod metrics have seen of a pod that was pending. A duration is observed only for a pod seen
+// pending, so that a restart doesn't observe the pods already running.
+type progress = karpentercluster.PodProgress
 
 type Controller struct {
 	pods  *karpentercluster.Pods
 	nodes *karpentercluster.Nodes
 	// progress is fed by the subscriber, by pod: a synthetic store this controller alone reads, whose entry drops once
 	// the pod has started and bound, or is gone.
-	progress *state.Store[types.NamespacedName, progress, struct{}, struct{}]
+	progress *karpentercluster.PodProgresses
 }
 
 // NewController returns the pod metrics: gauges built at scrape time from the pod store, with what the provisioner
@@ -245,7 +242,7 @@ func (c *Controller) Name() string {
 
 // Register subscribes to the pod store and registers the Collector. Nothing reconciles.
 func (c *Controller) Register(_ context.Context, _ manager.Manager) error {
-	c.progress = state.NewStore[types.NamespacedName, progress, struct{}, struct{}]() //storelint:held the pod store's ordered delivery to subscribers
+	c.progress = c.pods.NewPodProgress()
 	c.pods.Subscribe(c.observe)
 	return crmetrics.Registry.Register(c.collector())
 }

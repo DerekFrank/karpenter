@@ -59,8 +59,8 @@ type ClusterEntry = state.Entry[struct{}, ClusterDerived, struct{}]
 type Clusters struct {
 	state.Reader[Cluster, struct{}, ClusterDerived, struct{}]
 	store *state.Store[Cluster, struct{}, ClusterDerived, struct{}]
-	// nodeHealth is the Derive of NodeHealth, which DeriveNodeHealth builds and replaces.
-	nodeHealth replaced
+	// nodeHealth records that DeriveNodeHealth built NodeHealth's Derive.
+	nodeHealth builtOnce
 }
 
 func newClusters() *Clusters {

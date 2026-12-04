@@ -302,6 +302,8 @@ var _ = Describe("Node Health", func() {
 					Action:             cloudprovider.ReplaceNode,
 				},
 			}
+			// The controller is rebuilt over the policies as they are now, on a fresh State: a State derives node health once.
+			cs = NewClusterState(ctx, env, cloudProvider)
 			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, cs.NodePoolState, cs.Cluster, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
@@ -346,6 +348,8 @@ var _ = Describe("Node Health", func() {
 				TolerationDuration: 30 * time.Minute,
 				Action:             cloudprovider.RebootNode,
 			}}
+			// The controller is rebuilt over the policies as they are now, on a fresh State: a State derives node health once.
+			cs = NewClusterState(ctx, env, cloudProvider)
 			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, cs.NodePoolState, cs.Cluster, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
@@ -376,6 +380,8 @@ var _ = Describe("Node Health", func() {
 					Action:             cloudprovider.ReplaceNode,
 				},
 			}
+			// The controller is rebuilt over the policies as they are now, on a fresh State: a State derives node health once.
+			cs = NewClusterState(ctx, env, cloudProvider)
 			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, cs.NodePoolState, cs.Cluster, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
@@ -404,6 +410,8 @@ var _ = Describe("Node Health", func() {
 				TolerationDuration: 30 * time.Minute,
 				Action:             cloudprovider.ReplaceNode,
 			}}
+			// The controller is rebuilt over the policies as they are now, on a fresh State: a State derives node health once.
+			cs = NewClusterState(ctx, env, cloudProvider)
 			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, cs.NodePoolState, cs.Cluster, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{

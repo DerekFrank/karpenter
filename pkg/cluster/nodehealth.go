@@ -18,6 +18,7 @@ package cluster
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/samber/lo"
@@ -68,33 +69,33 @@ type UnhealthyNodes[K comparable] struct {
 	counts state.Synced
 }
 
-// replaced is the Derive of a field a builder keeps, which the builder's next call replaces, so the field counts by one
-// policy, the latest.
-type replaced struct {
-	mu     sync.Mutex
-	remove func()
+// builtOnce records that a builder built its field's Derive, so that a second call, a second controller counting the
+// field by its own policy, panics naming the field rather than replace or double the first's counts.
+type builtOnce struct {
+	mu    sync.Mutex
+	built bool
 }
 
-// replace records the Derive remove takes back, and takes back the one it replaces, which the caller built remove's
-// Derive after, so the field never counts less than it should meanwhile.
-func (r *replaced) replace(remove func()) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.remove != nil {
-		r.remove()
+// build panics, naming field, if it's been called before.
+func (b *builtOnce) build(field string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.built {
+		panic(fmt.Sprintf("%s is already derived: its builder was called twice on the same State", field))
 	}
-	r.remove = remove
+	b.built = true
 }
 
 // DeriveNodeHealth keeps ClusterDerived.NodeHealth from now on: the counts of the tracked Nodes, and of those unhealthy
 // accepts, for a controller whose idea of unhealthy is its own policy, such as legacy repair's replace policies. It
-// builds a Derive and an index, so a controller calls it from its Register; a later call replaces the counts' Derive,
-// and the earlier call's Source enqueues by its own policy. unhealthy must be pure: it runs on every change of a Node.
+// builds a Derive and an index, so a controller calls it from its Register, once per State: a second call panics.
+// unhealthy must be pure: it runs on every change of a Node.
 func (c *Clusters) DeriveNodeHealth(nodes *Nodes, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[Cluster] {
-	c.nodeHealth.replace(state.Derive(nodes.Reader, c.store,
+	c.nodeHealth.build("ClusterDerived.NodeHealth")
+	state.Derive(nodes.Reader, c.store,
 		func(_ string, e NodeEntry) Cluster { return lo.Ternary(Tracked(e.Object), TheCluster, Cluster{}) },
 		func(_ string, e NodeEntry) nodeCount { return newNodeCount(unhealthy(e.Object)) },
-		func(d *ClusterDerived) *NodeCounts { return &d.NodeHealth }, state.FromObject()).Remove)
+		func(d *ClusterDerived) *NodeCounts { return &d.NodeHealth }, state.FromObject())
 	return &UnhealthyNodes[Cluster]{
 		byKey: state.NewIndex(nodes.store, func(_ string, e NodeEntry) []Cluster {
 			if !Tracked(e.Object) || !unhealthy(e.Object) {
@@ -115,13 +116,14 @@ func (c *Clusters) DeriveNodeHealth(nodes *Nodes, unhealthy func(*corev1.Node) b
 
 // DeriveLegacyNodeHealth keeps NodePoolFields.LegacyNodeHealth from now on: the counts of each NodePool's tracked Nodes
 // by their NodePool label, and of those unhealthy accepts, for a controller whose idea of unhealthy is its own policy,
-// as DeriveNodeHealth keeps the cluster's, and replaced as its are. It builds a Derive and an index, so a controller
-// calls it from its Register. unhealthy must be pure: it runs on every change of a Node.
+// as DeriveNodeHealth keeps the cluster's. It builds a Derive and an index, so a controller calls it from its Register,
+// once per State: a second call panics. unhealthy must be pure: it runs on every change of a Node.
 func (n *NodePoolState) DeriveLegacyNodeHealth(nodes *Nodes, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[string] {
-	n.legacyNodeHealth.replace(state.Derive(nodes.Reader, n.store,
+	n.legacyNodeHealth.build("NodePoolFields.LegacyNodeHealth")
+	state.Derive(nodes.Reader, n.store,
 		func(name string, e NodeEntry) string { return nodePoolOfNode(name, e.Object) },
 		func(_ string, e NodeEntry) nodeCount { return newNodeCount(unhealthy(e.Object)) },
-		func(f *NodePoolFields) *NodeCounts { return &f.LegacyNodeHealth }, state.FromObject()).Remove)
+		func(f *NodePoolFields) *NodeCounts { return &f.LegacyNodeHealth }, state.FromObject())
 	return &UnhealthyNodes[string]{
 		byKey: state.NewIndex(nodes.store, func(name string, e NodeEntry) []string {
 			np := nodePoolOfNode(name, e.Object)

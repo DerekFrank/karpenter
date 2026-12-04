@@ -129,7 +129,7 @@ func run(pass *analysis.Pass) (any, error) {
 func checkCall(pass *analysis.Pass, h *held, call *ast.CallExpr, stack []ast.Node) {
 	fn := enclosingFunc(stack)
 	constructor := isConstructor(fn) && !holdsState(pass.Pkg.Path())
-	if name, ok := builder(pass, call); ok && !holdsState(pass.Pkg.Path()) && !lineHas(pass, call.Pos(), "//storelint:held ") {
+	if name, ok := builder(pass, call); ok && !holdsState(pass.Pkg.Path()) {
 		pass.Reportf(call.Pos(), "state.%s builds a store: build it in pkg/cluster, behind a builder a controller's Register(context.Context, manager.Manager) error calls with its policy", name)
 	}
 	if name, ok := clusterBuilder(pass, call); ok && !holdsState(pass.Pkg.Path()) && !registerMethod(pass, fn) {

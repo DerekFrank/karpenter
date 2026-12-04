@@ -369,15 +369,15 @@ var _ = Describe("Emptiness", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-			// The NodeClass's spec changes, and the provider hasn't answered the feed's ask about its new generation. The
-			// patch goes through env.Overlay, which doesn't wait for the NodeClass to be published.
+			// The NodeClass's spec changes, and the provider hasn't answered the feed's ask about its new generation, so
+			// the patch doesn't wait for a publish.
 			release := cloudProvider.HoldInstanceTypes(nodePool.Spec.Template.Spec.NodeClassRef.Name)
 			DeferCleanup(release)
 			nodeClass := &testv1alpha1.TestNodeClass{}
 			Expect(env.Client.Get(ctx, client.ObjectKey{Name: nodePool.Spec.Template.Spec.NodeClassRef.Name}, nodeClass)).To(Succeed())
 			stored := nodeClass.DeepCopy()
 			nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
-			Expect(env.Overlay.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
+			Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
 			Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPending))
 
 			Expect(ExpectSingletonReconciled(ctx, disruptionController)).To(Equal(reconcile.Result{}), "want the wait to end on a wake, not a requeue")

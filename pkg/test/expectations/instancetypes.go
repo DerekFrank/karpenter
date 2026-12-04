@@ -194,8 +194,8 @@ func (f *instanceTypeFeed) await(ctx context.Context, refs []v1.NodeClassReferen
 
 // unpublished describes what a writer waits for of the NodeClass ref names, or returns "" when there's nothing to wait
 // for. There's something to wait for only when the stores hold the NodeClass, and then
-//   - while a NodePool references it and the provider reports a set for its generation, with no error and no observed
-//     generation behind it: its publish, Published at its generation by a reconcile that started after after;
+//   - while a NodePool references it and the provider reports a set for its generation, not held, with no error and no
+//     observed generation behind it: its publish, Published at its generation by a reconcile that started after after;
 //   - while none does: the drop of its published generation.
 func (f *instanceTypeFeed) unpublished(ref v1.NodeClassReference, after uint64) string {
 	e, ok := f.state.NodeClasses.Get(ref)

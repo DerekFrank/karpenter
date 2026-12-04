@@ -57,7 +57,7 @@ func NewController(usage *cluster.NodePoolUsage) *Controller {
 }
 
 // Register passes the controller's policy to a pkg/cluster builder and subscribes, which a Register may, and builds
-// stores, which it may not, but for one held on a line that says so.
+// stores, which it may not.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	c.usage.DeriveHealth(func(string) bool { return true })
 	c.usage.NodeClaims.Subscribe(func() {})
@@ -66,7 +66,7 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	state.Derive(c.usage.NodeClaims, c.wakes)                 // want `state.Derive builds a store` `wakes is read only as a source`
 	state.Derive(c.usage.NodeClaims, c.read)                  // want `state.Derive builds a store`
 	_ = c.wakes.Source(nil)
-	c.local = state.NewStore[string, string, int, struct{}]() //storelint:held a decision the store waits on
+	c.local = state.NewStore[string, string, int, struct{}]() // want `state.NewStore builds a store`
 	return m.Add(c.local)
 }
 

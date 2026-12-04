@@ -58,6 +58,30 @@ type PodSchedulingFields struct {
 type PodIndex[V comparable] = state.Index[types.NamespacedName, *corev1.Pod, struct{}, PodIntent, V]
 
 // Pods are the pods, by namespaced name: an object store, with the intent the provisioner keeps about each.
+// PodProgress is what the pod metrics have seen of a pod that was pending: whether it's still to start and to bind.
+type PodProgress struct {
+	Starting bool
+	Binding  bool
+}
+
+// PodProgresses are the PodProgress of each pod, which the pod metrics feed from their subscriber to the pod store and
+// alone read.
+type PodProgresses struct {
+	state.Reader[types.NamespacedName, PodProgress, struct{}, struct{}]
+	store *state.Store[types.NamespacedName, PodProgress, struct{}, struct{}]
+}
+
+// NewPodProgress builds the pod metrics' PodProgresses. It builds a store, so a controller calls it from its Register.
+func (p *Pods) NewPodProgress() *PodProgresses {
+	s := state.NewStore[types.NamespacedName, PodProgress, struct{}, struct{}]()
+	return &PodProgresses{Reader: s.Reader, store: s}
+}
+
+// Feed records a pod's progress. The zero PodProgress drops it.
+func (p *PodProgresses) Feed(key types.NamespacedName, progress PodProgress) {
+	p.store.Feed(key, progress)
+}
+
 type Pods struct {
 	state.Reader[types.NamespacedName, *corev1.Pod, struct{}, PodIntent]
 	store *state.Store[types.NamespacedName, *corev1.Pod, struct{}, PodIntent]

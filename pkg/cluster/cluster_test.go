@@ -71,7 +71,7 @@ var _ = Describe("Cluster", func() {
 		Eventually(func() int { return gated.Cluster.Counts().PendingQuotas }).Should(BeZero())
 		Expect(gated.CapacityQuotaState.Synced()).To(BeTrue())
 	})
-	It("should count node health by the policy of the latest DeriveNodeHealth and DeriveLegacyNodeHealth", func() {
+	It("should count node health by the policy DeriveNodeHealth and DeriveLegacyNodeHealth are built with, and panic on a second build", func() {
 		s := newSuiteState(testContext())
 		nodes := []*corev1.Node{healthNode("a-1", "a", true), healthNode("a-2", "a", false)}
 		for _, node := range nodes {
@@ -85,11 +85,10 @@ var _ = Describe("Cluster", func() {
 		Eventually(func() NodeCounts { return s.Cluster.Counts().NodeHealth }).Should(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
 		Eventually(func() NodeCounts { return s.NodePoolState.Fields("a").LegacyNodeHealth }).Should(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
 
-		// A later call replaces the counts, rather than adding to them.
+		// A second build of the same field is a double registration.
 		every := func(*corev1.Node) bool { return true }
-		s.Cluster.DeriveNodeHealth(s.Nodes, every)
-		s.NodePoolState.DeriveLegacyNodeHealth(s.Nodes, every)
-		Eventually(func() NodeCounts { return s.Cluster.Counts().NodeHealth }).Should(Equal(NodeCounts{Nodes: 2, Unhealthy: 2}))
-		Eventually(func() NodeCounts { return s.NodePoolState.Fields("a").LegacyNodeHealth }).Should(Equal(NodeCounts{Nodes: 2, Unhealthy: 2}))
+		Expect(func() { s.Cluster.DeriveNodeHealth(s.Nodes, every) }).To(PanicWith(ContainSubstring("ClusterDerived.NodeHealth")))
+		Expect(func() { s.NodePoolState.DeriveLegacyNodeHealth(s.Nodes, every) }).To(PanicWith(ContainSubstring("NodePoolFields.LegacyNodeHealth")))
+		Consistently(func() NodeCounts { return s.Cluster.Counts().NodeHealth }).Should(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
 	})
 })

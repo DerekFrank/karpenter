@@ -327,15 +327,15 @@ var _ = Describe("Provisioning", func() {
 			ExpectApplied(ctx, env.Client, nodePool, pod)
 			Expect(cs.InstanceTypes.FeedStatus(nodePool)).To(Equal(karpentercluster.FeedPublished))
 
-			// The NodeClass's spec changes, and the provider hasn't answered the feed's ask about its new generation. The
-			// patch goes through env.Overlay, which doesn't wait for the NodeClass to be published.
+			// The NodeClass's spec changes, and the provider hasn't answered the feed's ask about its new generation, so
+			// the patch doesn't wait for a publish.
 			release := cloudProvider.HoldInstanceTypes(nodePool.Spec.Template.Spec.NodeClassRef.Name)
 			DeferCleanup(release)
 			nodeClass := &v1alpha1.TestNodeClass{}
 			Expect(env.Client.Get(ctx, client.ObjectKey{Name: nodePool.Spec.Template.Spec.NodeClassRef.Name}, nodeClass)).To(Succeed())
 			stored := nodeClass.DeepCopy()
 			nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
-			Expect(env.Overlay.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
+			Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
 			Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPending))
 
 			prov.Trigger(pod.UID)
