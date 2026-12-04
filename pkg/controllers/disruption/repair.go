@@ -26,8 +26,8 @@ import (
 
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -35,8 +35,10 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
-	"sigs.k8s.io/karpenter/pkg/controllers/node/health"
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
@@ -54,15 +56,16 @@ const (
 // terminating workload-bearing nodes, orders candidates by rank + age/τ, and is vetoed by do-not-repair.
 type Repair struct {
 	consolidation
-	policyMatcher *health.RepairPolicyMatcher
+	policyMatcher *repair.PolicyMatcher
 	rebootHistory *RebootHistory
 }
 
-// NewRepair constructs the repair method around the matcher cluster state matches Nodes with. It panics when cluster
-// state has none, since health.NewRepairPolicyMatcher only returns nil when node repair is disabled or replaced by --legacy-node-repair.
-func NewRepair(c consolidation) *Repair {
-	policyMatcher := c.cluster.RepairPolicyMatcher()
+// NewRepair constructs the repair method around policyMatcher, the matcher cluster state matches Nodes with. It panics
+// when cluster state has none, since repair.NewPolicyMatcher only returns nil when node repair is disabled or replaced
+// by --legacy-node-repair.
+func NewRepair(c consolidation, policyMatcher *repair.PolicyMatcher) *Repair {
 	if policyMatcher == nil {
+
 		panic("node repair requires cluster state built with a repair policy matcher")
 	}
 	return &Repair{
@@ -85,7 +88,7 @@ func (r *Repair) ShouldDisrupt(ctx context.Context, c *Candidate) bool {
 		panic(fmt.Sprintf("repair candidate has no Node: %#v", c))
 	}
 	// Cluster state matches the Node against the repair policies as it changes; only the toleration is resolved here.
-	c.RepairPolicyResult = c.GetRepairResult(r.clock.Now())
+	c.RepairPolicyResult = repairResult(r.nodes, c.Entry, r.clock.Now())
 	// Resolve rejects an empty Action, so this also skips healthy Nodes and those still within toleration.
 	if !r.rebootHistory.Resolve(c) {
 		return false
@@ -138,12 +141,8 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 		}
 		return candidates[i].Name() < candidates[j].Name()
 	})
-	trippedPools, err := r.breakerTrippedPools(ctx)
-	if err != nil {
-		return []Command{}, err
-	}
 	for _, candidate := range candidates {
-		if trippedPools[candidate.NodePool.Name] {
+		if r.breakerTripped(candidate.NodePool.Name) {
 			r.recorder.Publish(disruptionevents.NodeRepairBlocked(candidate.Node, candidate.NodeClaim, candidate.NodePool,
 				fmt.Sprintf("more than %s of nodes in nodepool %q are unhealthy", repairUnhealthyThreshold, candidate.NodePool.Name))...)
 			continue
@@ -176,10 +175,11 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 		// Static NodePools aren't reactively scheduled, so repair can't simulate a replacement — it mirrors StaticDrift.
 		if candidate.OwnedByStaticNodePool() {
 			np := candidate.NodePool
-			active, _, pendingDisruption := r.cluster.NodePoolState.GetNodeCount(np.Name)
+			e, _ := r.nodePools.Get(np.Name, client.UnsafeDisableDeepCopy)
+			active := e.Derived.NodeClaims.Active
 
 			// Skip until scale-down completes: a replacement would just be surplus the deprovisioner deletes.
-			if int64(active+pendingDisruption) > lo.FromPtr(np.Spec.Replicas) {
+			if int64(active) > lo.FromPtr(np.Spec.Replicas) {
 				continue
 			}
 
@@ -189,7 +189,7 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 			// Checked only with terminate-first enabled, since without it there's nothing to do but replace first.
 			var reservationsFull bool
 			if terminateFirstEnabled {
-				full, offered, err := staticReservations(ctx, r.cloudProvider, np, nct)
+				full, offered, err := staticReservations(r.provisioner.InstanceTypes(), np, nct)
 				// Other candidates don't depend on this one, so one NodePool's failure doesn't stop repair for the rest.
 				if err != nil {
 					log.FromContext(ctx).Error(err, "skipping repair candidate, failed checking capacity reservations")
@@ -206,8 +206,19 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 			// Atomic accounting, not a naive count: deleting/already-reserved nodes would otherwise let repair burst
 			// past limits.nodes when commands race. A zero result reserves nothing, so the delete-only path leaks no
 			// reservation; a non-zero result's slot is consumed by the replacement staged below. Full reservations are
-			// checked first so the delete-only path never takes a slot.
-			if reservationsFull || r.cluster.NodePoolState.ReserveNodeCount(np.Name, nodeLimit, 1) == 0 {
+			// checked first so the delete-only path never takes a slot. The reservation checks replicas again,
+			// atomically, against the nodes other reservers hold too.
+			var reservations karpentercluster.Reservations
+			if !reservationsFull {
+				var overReplicas bool
+				reservations, overReplicas = r.nodePools.ReserveReplacements(np.Name, lo.FromPtr(np.Spec.Replicas), nodeLimit, 1)
+				if overReplicas {
+					// A refusal grants nothing here, since repair wants one; release whatever was granted all the same.
+					reservations.Release()
+					continue
+				}
+			}
+			if len(reservations) == 0 {
 				// Static provisioning refuses NotReady or deleting NodePools, so terminating first there would strand
 				// the workload with no replacement.
 				refillable := np.StatusConditions().Root().IsTrue() && np.DeletionTimestamp.IsZero()
@@ -223,7 +234,7 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 					TerminateFirstReason: lo.Ternary(reservationsFull, TerminateFirstNoReservedCapacity, TerminateFirstStaticAtLimit),
 				}}, nil
 			}
-			result := pscheduling.Results{NewNodeClaims: []*pscheduling.NodeClaim{{NodeClaimTemplate: *nct}}}
+			result := pscheduling.Results{NewNodeClaims: []*pscheduling.NodeClaim{{NodeClaimTemplate: *nct, Reservation: reservations[0]}}}
 			return []Command{{
 				Candidates:          []*Candidate{candidate},
 				Replacements:        replacementsFromNodeClaims(result.NewNodeClaims...),
@@ -232,7 +243,7 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 			}}, nil
 		}
 		// Repair pre-spins for all reschedulable workload, including pods whose eviction is currently blocked.
-		results, terminateFirst, err := SimulateSchedulingWithReservedFallback(ctx, r.kubeClient, r.cluster, r.provisioner, r.clock, r.recorder, candidate,
+		results, terminateFirst, err := SimulateSchedulingWithReservedFallback(ctx, r.kubeClient, r.provisioner, r.clock, r.recorder, candidate,
 			terminateFirstEnabled, SimulationOptions{IncludeBlockedCandidatePods: true})
 		if err != nil {
 			if errors.Is(err, errCandidateDeleting) {
@@ -300,44 +311,20 @@ func (r *Repair) commitReboot(ctx context.Context, candidate *Candidate) (bool, 
 	if err := r.kubeClient.Status().Patch(ctx, nodeClaim, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})); err != nil {
 		return false, err
 	}
-	// Make the reboot visible before the informer catches up.
-	r.cluster.UpdateNodeClaim(nodeClaim)
 	r.rebootHistory.RecordCommittedReboot(nodeClaim.UID)
 	log.FromContext(ctx).WithValues("NodeClaim", klog.KObj(nodeClaim)).Info("committed node reboot")
 	return true, nil
 }
 
-// breakerTrippedPools returns the NodePools whose unhealthy-node fraction exceeds repairUnhealthyThreshold. A node
-// counts as unhealthy as soon as one of its current conditions matches the provider policy set, regardless of policy
-// toleration. The threshold rounds up so one unhealthy node does not halt repair in small pools.
-func (r *Repair) breakerTrippedPools(ctx context.Context) (map[string]bool, error) {
-	// TODO: cache unhealthy node counts by NodePool from Node updates instead of recalculating them on every repair pass.
-	nodeList := &corev1.NodeList{}
-	if err := r.kubeClient.List(ctx, nodeList, client.UnsafeDisableDeepCopy); err != nil {
-		return nil, err
-	}
-	total := map[string]int{}
-	unhealthy := map[string]int{}
-	for i := range nodeList.Items {
-		node := &nodeList.Items[i]
-		nodePool := node.Labels[v1.NodePoolLabelKey]
-		if nodePool == "" {
-			continue
-		}
-		total[nodePool]++
-		if lo.SomeBy(node.Status.Conditions, r.policyMatcher.Matches) {
-			unhealthy[nodePool]++
-		}
-	}
-	tripped := map[string]bool{}
+// breakerTripped returns whether the NodePool's unhealthy-node fraction exceeds repairUnhealthyThreshold. It counts the
+// Nodes labeled with the NodePool that cluster state holds, with or without a NodeClaim, and a Node counts as unhealthy
+// as soon as one of its current conditions matches the provider policy set, regardless of policy toleration. The
+// threshold rounds up so one unhealthy node does not halt repair in small pools.
+func (r *Repair) breakerTripped(nodePool string) bool {
+	e, _ := r.nodePools.Get(nodePool, client.UnsafeDisableDeepCopy)
+	counts := e.Derived.NodeHealth
 	thresholdValue := intstr.FromString(repairUnhealthyThreshold)
-	for nodePool, count := range total {
-		threshold := lo.Must(intstr.GetScaledValueFromIntOrPercent(&thresholdValue, count, true))
-		if unhealthy[nodePool] > threshold {
-			tripped[nodePool] = true
-		}
-	}
-	return tripped, nil
+	return counts.Unhealthy > lo.Must(intstr.GetScaledValueFromIntOrPercent(&thresholdValue, counts.Nodes, true))
 }
 
 // effectiveDrainBound returns the drain bound for the candidate, carried on the Command and applied by the queue
@@ -346,7 +333,7 @@ func (r *Repair) breakerTrippedPools(ctx context.Context) (map[string]bool, erro
 // behavior).
 // TODO: the termination-timestamp deadline is a stopgap — replace once the termination flow has a formal contract
 // (kubernetes-sigs/karpenter#3029, Formalize Node Termination Contract).
-func effectiveDrainBound(c *Candidate, result health.RepairResult) *time.Duration {
+func effectiveDrainBound(c *Candidate, result repair.Result) *time.Duration {
 	if result.TerminationGracePeriod == nil {
 		return nil // inherit the NodeClaim's own TerminationGracePeriod
 	}
@@ -362,3 +349,25 @@ func (r *Repair) Reason() v1.DisruptionReason { return v1.DisruptionReasonUnheal
 func (r *Repair) Class() string { return RepairDisruptionClass }
 
 func (r *Repair) ConsolidationType() string { return "" }
+
+// repairResult returns the repair decision for the managed node's Node at now, from the policy matches cluster state
+// keeps current on the entry of the Node its NodeClaim's entry links. A node in flight has none. An empty Action means
+// no policy applies or none has waited out its toleration yet. Tolerations are measured from no earlier than the end
+// of the last reboot, since a node rejoins uninitialized after a successful reboot and its conditions may not have
+// caught up yet.
+func repairResult(nodes *clusternode.Store, e karpentercluster.NodeClaimEntry, now time.Time) repair.Result {
+	if karpentercluster.InFlight(e) {
+		return repair.Result{}
+	}
+	node, ok := nodes.Get(karpentercluster.ViewOfNodeClaim(e).NodeName(), client.UnsafeDisableDeepCopy)
+	if !ok {
+		return repair.Result{}
+	}
+	var rebootFinishedAt time.Time
+	for i := range e.Object.Status.Conditions {
+		if c := e.Object.Status.Conditions[i]; c.Type == v1.ConditionTypeRebooting && c.Status == metav1.ConditionFalse {
+			rebootFinishedAt = c.LastTransitionTime.Time
+		}
+	}
+	return repair.Resolve(node.Derived.RepairPolicyMatches, now, rebootFinishedAt)
+}
