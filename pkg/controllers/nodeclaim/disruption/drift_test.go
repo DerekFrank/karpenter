@@ -33,7 +33,6 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
-	cloudprovideroverlay "sigs.k8s.io/karpenter/pkg/cloudprovider/overlay"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/disruption"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodepool/hash"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -106,28 +105,23 @@ var _ = Describe("Drift", func() {
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).IsTrue()).To(BeTrue())
 	})
-	It("should add resource context to instance type errors", func() {
-		providerErr := errors.New("provider unavailable")
-		cp.ErrorsForNodePool[nodePool.Name] = providerErr
-		controller := disruption.NewController(env.Clock, env.Client, cloudprovideroverlay.Decorate(cp, nil, nil))
+	It("should not detect instance type drift while the NodeClass's instance types aren't synced", func() {
+		// The provider fails to report the NodeClass's instance types, so the feed never publishes them.
+		cp.SetErrorForNodeClass(nodeClaim.Spec.NodeClassRef.Name, errors.New("provider unavailable"))
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
+		Expect(cs.InstanceTypes.Synced(*nodeClaim.Spec.NodeClassRef)).To(BeFalse())
 		env.Clock.Step(time.Hour * 2)
+		ExpectObjectReconciled(ctx, env.Client, nodeClaimDisruptionController, nodeClaim)
 
-		_, err := controller.Reconcile(ctx, nodeClaim)
-		Expect(err).To(MatchError(fmt.Sprintf(
-			"getting drift, checking instance type drift, getting cloud provider instance types, %s (NodePool=%s) (NodeClaim=%s)",
-			providerErr,
-			nodePool.Name,
-			nodeClaim.Name,
-		)))
-		Expect(errors.Is(err, providerErr)).To(BeTrue())
+		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
+		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).IsTrue()).To(BeFalse())
 	})
 	It("should add NodeClaim context to drift errors", func() {
 		providerErr := errors.New("provider unavailable")
-		controller := disruption.NewController(env.Clock, env.Client, &erroringCloudProvider{
+		controller := disruption.NewController(env.Clock, env.Overlay, &erroringCloudProvider{
 			CloudProvider: cp,
 			err:           providerErr,
-		})
+		}, cs.InstanceTypes)
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 
 		_, err := controller.Reconcile(ctx, nodeClaim)
@@ -139,7 +133,7 @@ var _ = Describe("Drift", func() {
 		Expect(errors.Is(err, providerErr)).To(BeTrue())
 	})
 	It("should detect stale instance type drift if the instance type doesn't exist", func() {
-		cp.InstanceTypes = nil
+		cp.SetInstanceTypes(nil)
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 		env.Clock.Step(time.Hour * 2) // To move 2h past the creationTimestamp
 		ExpectObjectReconciled(ctx, env.Client, nodeClaimDisruptionController, nodeClaim)
@@ -148,10 +142,10 @@ var _ = Describe("Drift", func() {
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).IsTrue()).To(BeTrue())
 	})
 	It("should detect stale instance type drift if the instance type offerings doesn't exist", func() {
-		cp.InstanceTypes = lo.Map(cp.InstanceTypes, func(it *cloudprovider.InstanceType, _ int) *cloudprovider.InstanceType {
+		cp.SetInstanceTypes(lo.Map(cp.InstanceTypeList(), func(it *cloudprovider.InstanceType, _ int) *cloudprovider.InstanceType {
 			it.Offerings = cloudprovider.Offerings{}
 			return it
-		})
+		}))
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 		env.Clock.Step(time.Hour * 2) // To move 2h past the creationTimestamp
 		ExpectObjectReconciled(ctx, env.Client, nodeClaimDisruptionController, nodeClaim)
@@ -160,7 +154,7 @@ var _ = Describe("Drift", func() {
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).IsTrue()).To(BeTrue())
 	})
 	It("should detect stale instance type drift if the instance type offerings aren't compatible with the nodeclaim", func() {
-		cp.InstanceTypes = lo.Map(cp.InstanceTypes, func(it *cloudprovider.InstanceType, _ int) *cloudprovider.InstanceType {
+		cp.SetInstanceTypes(lo.Map(cp.InstanceTypeList(), func(it *cloudprovider.InstanceType, _ int) *cloudprovider.InstanceType {
 			if it.Name == nodeClaim.Labels[corev1.LabelInstanceTypeStable] {
 				for i := range it.Offerings {
 					it.Offerings[i].Requirements = scheduling.NewLabelRequirements(map[string]string{
@@ -169,7 +163,7 @@ var _ = Describe("Drift", func() {
 				}
 			}
 			return it
-		})
+		}))
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 		env.Clock.Step(time.Hour * 2) // To move 2h past the creationTimestamp
 		ExpectObjectReconciled(ctx, env.Client, nodeClaimDisruptionController, nodeClaim)
@@ -456,7 +450,7 @@ var _ = Describe("Drift", func() {
 	Context("NodePool Static Drift", func() {
 		var nodePoolController *hash.Controller
 		BeforeEach(func() {
-			nodePoolController = hash.NewController(env.Client, cp)
+			nodePoolController = hash.NewController(env.Overlay, cp)
 			nodePool = &v1.NodePool{
 				ObjectMeta: nodePool.ObjectMeta,
 				Spec: v1.NodePoolSpec{
@@ -521,7 +515,7 @@ var _ = Describe("Drift", func() {
 			Entry("Labels", v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{ObjectMeta: v1.ObjectMeta{Labels: map[string]string{"keyLabelTest": "valueLabelTest"}}}}}),
 			Entry("Taints", v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{Taints: []corev1.Taint{{Key: "keytest2taint", Effect: corev1.TaintEffectNoExecute}}}}}}),
 			Entry("StartupTaints", v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{StartupTaints: []corev1.Taint{{Key: "keytest2taint", Effect: corev1.TaintEffectNoExecute}}}}}}),
-			Entry("NodeClassRef Name", v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{NodeClassRef: &v1.NodeClassReference{Name: "testName"}}}}}),
+			Entry("NodeClassRef Name", v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{NodeClassRef: &v1.NodeClassReference{Name: "test-name"}}}}}),
 			Entry("ExpireAfter", v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{ExpireAfter: v1.MustParseNillableDuration("100m")}}}}),
 			Entry("TerminationGracePeriod", v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{TerminationGracePeriod: &metav1.Duration{Duration: 100 * time.Minute}}}}}),
 		)
@@ -625,7 +619,7 @@ var _ = Describe("Drift", func() {
 			v1.WellKnownLabels.Insert(fake.DriverModeGPULabelKey, fake.DriverModeNICLabelKey)
 			DeferCleanup(func() { v1.WellKnownLabels.Delete(fake.DriverModeGPULabelKey, fake.DriverModeNICLabelKey) })
 			modeIT = fake.DriverModeInstanceType("mode-it", 1, nil)
-			cp.InstanceTypes = []*cloudprovider.InstanceType{modeIT}
+			cp.SetInstanceTypes([]*cloudprovider.InstanceType{modeIT})
 			nodeClaim.Labels = lo.Assign(nodeClaim.Labels, map[string]string{
 				corev1.LabelInstanceTypeStable: modeIT.Name,
 				corev1.LabelTopologyZone:       "test-zone-1",
@@ -657,7 +651,7 @@ var _ = Describe("Drift", func() {
 		})
 		It("should not drift a labeled NodeClaim when its instance type's offerings omit the mode keys", func() {
 			// e.g. after the provider stops offering a mode dimension (a gate turned off)
-			cp.InstanceTypes = []*cloudprovider.InstanceType{fake.NewInstanceType(modeIT.Name)}
+			cp.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType(modeIT.Name)})
 			nodeClaim.Labels = lo.Assign(nodeClaim.Labels, map[string]string{
 				fake.DriverModeGPULabelKey: fake.DriverModeDRA,
 				fake.DriverModeNICLabelKey: fake.DriverModeDevicePlugin,
@@ -670,7 +664,7 @@ var _ = Describe("Drift", func() {
 			for _, o := range dneIT.Offerings {
 				o.Requirements.Add(scheduling.NewRequirement(fake.DriverModeGPULabelKey, corev1.NodeSelectorOpDoesNotExist))
 			}
-			cp.InstanceTypes = []*cloudprovider.InstanceType{dneIT}
+			cp.SetInstanceTypes([]*cloudprovider.InstanceType{dneIT})
 			nodeClaim.Labels = lo.Assign(nodeClaim.Labels, map[string]string{fake.DriverModeGPULabelKey: fake.DriverModeDRA})
 			expectDrifted(true)
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).Reason).To(Equal(string(disruption.InstanceTypeNotFound)))
