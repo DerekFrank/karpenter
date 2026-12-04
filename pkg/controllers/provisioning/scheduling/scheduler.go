@@ -873,7 +873,7 @@ func (s *Scheduler) getCompatibleDaemonPods(ctx context.Context, node karpenterc
 		if s.shouldSkipDaemonPod(ctx, p) {
 			continue
 		}
-		if s.isDaemonPodCompatibleWithNode(p, taints, node.Labels()) {
+		if s.isDaemonPodCompatibleWithNode(p, taints, labelRequirements(node)) {
 			daemons = append(daemons, p)
 		}
 	}
@@ -886,11 +886,11 @@ func (s *Scheduler) shouldSkipDaemonPod(ctx context.Context, p *corev1.Pod) bool
 }
 
 // isDaemonPodCompatibleWithNode checks if a daemon pod is compatible with the node
-func (s *Scheduler) isDaemonPodCompatibleWithNode(p *corev1.Pod, taints []corev1.Taint, nodeLabels map[string]string) bool {
+func (s *Scheduler) isDaemonPodCompatibleWithNode(p *corev1.Pod, taints []corev1.Taint, nodeRequirements scheduling.SharedRequirements) bool {
 	if err := scheduling.Taints(taints).ToleratesPod(p); err != nil {
 		return false
 	}
-	if err := scheduling.NewLabelRequirements(nodeLabels).Compatible(scheduling.NewStrictPodRequirements(p)); err != nil {
+	if err := nodeRequirements.Compatible(scheduling.NewStrictPodRequirements(p)); err != nil {
 		return false
 	}
 	return true

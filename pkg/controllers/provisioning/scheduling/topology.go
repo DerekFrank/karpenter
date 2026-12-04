@@ -23,17 +23,13 @@ import (
 	"sort"
 
 	"github.com/awslabs/operatorpkg/option"
-	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/samber/lo"
 	"go.uber.org/multierr"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
-	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -381,7 +377,7 @@ func (t *Topology) countDomains(ctx context.Context, tg *TopologyGroup) error {
 			continue
 		}
 		// ignore the node if it doesn't match the topology group
-		if !tg.nodeFilter.Matches(node.Spec.Taints, scheduling.NewLabelRequirements(node.Labels)) {
+		if !tg.nodeFilter.Matches(node.Spec.Taints, labelRequirements(n)) {
 			continue
 		}
 		domain, exists := n.Labels()[tg.Key]
@@ -399,7 +395,7 @@ func (t *Topology) countDomains(ctx context.Context, tg *TopologyGroup) error {
 		return pods[i].Spec.NodeName < pods[j].Spec.NodeName
 	})
 	var previousNode *corev1.Node
-	var previousNodeRequirements scheduling.Requirements
+	var previousNodeRequirements scheduling.SharedRequirements
 
 	for i, p := range pods {
 		if IgnoredForTopology(&pods[i]) {
@@ -410,25 +406,23 @@ func (t *Topology) countDomains(ctx context.Context, tg *TopologyGroup) error {
 			continue
 		}
 		var node *corev1.Node
-		var nodeRequirements scheduling.Requirements
+		var nodeRequirements scheduling.SharedRequirements
 		if previousNode != nil && previousNode.Name == p.Spec.NodeName {
 			// no need to look up the node since we already have it
 			node = previousNode
 			nodeRequirements = previousNodeRequirements
 		} else {
-			node = &corev1.Node{}
-			if err := t.kubeClient.Get(ctx, types.NamespacedName{Name: p.Spec.NodeName}, node); err != nil {
+			e, ok := t.nodes.Get(p.Spec.NodeName, client.UnsafeDisableDeepCopy)
+			if !ok {
 				// Pods that cannot be evicted can be leaked in the API Server after
 				// a Node is removed. Since pod bindings are immutable, these pods
 				// cannot be recovered, and will be deleted by the pod lifecycle
 				// garbage collector. These pods are not running, and should not
 				// impact future topology calculations.
-				if errors.IsNotFound(err) {
-					continue
-				}
-				return serrors.Wrap(fmt.Errorf("getting node, %w", err), "Node", klog.KRef("", p.Spec.NodeName))
+				continue
 			}
-			nodeRequirements = scheduling.NewLabelRequirements(node.Labels)
+			// The Node store's own Node, read-only, and its requirements, derived once from its labels.
+			node, nodeRequirements = e.Object, e.Derived.Requirements
 
 			// assign back to previous node so we can hopefully re-use these in the next iteration
 			previousNode = node

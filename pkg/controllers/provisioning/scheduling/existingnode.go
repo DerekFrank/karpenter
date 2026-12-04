@@ -78,13 +78,23 @@ func NewExistingNode(n karpentercluster.NodeView, topology *Topology, taints []v
 		cachedTaints:            taints,
 		topology:                topology,
 		remainingResources:      resources.Subtract(available, daemonResources),
-		requirements:            scheduling.NewLabelRequirements(n.Labels()),
+		requirements:            labelRequirements(n).Clone(),
 		isUnderConsolidateAfter: isUnderConsolidateAfter,
 		instanceType:            instanceType,
 	}
 	node.requirements.Add(scheduling.NewRequirement(v1.LabelHostname, v1.NodeSelectorOpIn, n.HostName()))
 	topology.Register(v1.LabelHostname, n.HostName())
 	return node
+}
+
+// labelRequirements are the requirements of the labels the node has: a complete node's, derived from its Node's labels
+// and shared, and those of the labels an in-flight NodeClaim has. An in-flight NodeClaim's spec.requirements leave open
+// values its labels don't have yet, such as its zone, which the scheduler mustn't assume a pod bound to it gets.
+func labelRequirements(n karpentercluster.NodeView) scheduling.SharedRequirements {
+	if n.Complete() {
+		return n.Requirements()
+	}
+	return scheduling.Share(scheduling.NewLabelRequirements(n.Labels()))
 }
 
 // HostPortUsage is the host ports the node's pods and the pods scheduled to it use.
