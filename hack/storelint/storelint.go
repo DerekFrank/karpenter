@@ -36,6 +36,12 @@ limitations under the License.
 //   - A Derive's target has a reader besides a source: waking a controller on part of an entry is Source's job.
 //   - A Derive's or NewClaims' field func returns the address of one field of the Derived it's given (&d.X), never its
 //     parameter, the whole Derived, in tests too: one Derive writes one field.
+//   - Each intent field of a store type has one handle, built in one place outside tests: one state.NewIntent, or one
+//     call of a function that passes its own store and field func on to one, such as pkg/cluster/internal/intent's New.
+//   - Only Derives and Claims write Derived: outside pkg/state, tests included, nothing assigns an entry's Derived or a
+//     part of it.
+//   - Only an intent's handle writes it: outside tests, an assignment to an entry's intent field is in a package that
+//     holds the field's handle, and is followed, in the innermost function it's in, by an Update of that handle.
 package storelint
 
 import (
@@ -81,7 +87,7 @@ var Analyzer = &analysis.Analyzer{
 	Doc:       "checks where state stores are built and started, that the objects they hold aren't written, and the rules of pkg/state/AGENTS.md",
 	Requires:  []*analysis.Analyzer{inspect.Analyzer},
 	Run:       run,
-	FactTypes: []analysis.Fact{new(builds)},
+	FactTypes: []analysis.Fact{new(builds), new(intentConstructor), new(handles), new(intentHandles)},
 }
 
 // builds is the fact of a pkg/cluster function or method that builds a store, a Derive, an index, an intent handle or
@@ -125,6 +131,8 @@ func run(pass *analysis.Pass) (any, error) {
 	checkWakeFilters(pass, in)
 	checkNodeEntryFields(pass, in)
 	checkFieldFuncs(pass, in)
+	checkIntents(pass, h)
+	checkDerivedWrites(pass, h, in)
 	return nil, nil
 }
 

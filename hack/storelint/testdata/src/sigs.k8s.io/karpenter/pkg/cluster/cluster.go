@@ -12,6 +12,8 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+
+The package fact is reported at the start of the package's first file. // want package:"intentHandles"
 */
 
 // Package cluster is a stand-in for pkg/cluster: it builds the shared stores, and only its State.Register adds them to

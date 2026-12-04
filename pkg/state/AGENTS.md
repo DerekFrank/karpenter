@@ -1055,7 +1055,40 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   `Spec.Taints`, `Status.Capacity` or `Status.Allocatable` of a
   `NodeClaimEntry`'s or `node.Entry`'s `Object`. A NodeClaim's own spec and
   status, such as its `NodeClassRef` or conditions, are read from the entry's
-  `Object`.
+  `Object`;
+- a second handle of one intent field of one store type built outside tests:
+  each field has one `state.NewIntent`, or one call of a function that passes
+  its own store and field func on to one, such as
+  `pkg/cluster/internal/intent`'s `New` (the `intentConstructor` fact). The
+  field is what the field func returns the address of (`&i.X`); a field func
+  storelint can't resolve to a func literal or a declared func names no field,
+  and isn't counted. A call in a loop, as `newNodeClasses` builds each
+  NodeClass kind's handles, is one place. Each package exports where it built
+  its handles (the `intentHandles` fact), and a package checks its own against
+  those of the packages it imports, so two packages that don't import each
+  other aren't compared; only the package holding a store's raw `*state.Store`
+  can build a handle on it, so in practice that's one package;
+- outside `pkg/state`, tests included, an assignment to an entry's `Derived` or
+  a part of it (`e.Derived`, `e.Derived.X`, `p.Derived.X` through a pointer to
+  the entry, or through a local defined as `&e.Derived` or `&e.Derived.X`):
+  only `Derive`s and `Claims` write `Derived`;
+- outside tests, an assignment to an entry's intent field (`e.Intent.X`,
+  `e.Intent.X.Value`, `p.Intent.X` through a pointer to the entry, or through a
+  local defined as `&e.Intent` or `&e.Intent.X`) in a package that holds no
+  handle of `X`, or with no `Update` of `X`'s handle after it, by position, in
+  the innermost function or func literal it's in. A package holds a handle of
+  `X` if it builds one, or declares a variable, field or parameter of a type
+  that holds one, such as `*cluster.DriftWindows` (the `handles` fact, on each
+  type a field of which a handle is stored in). An `Update` of `X`'s handle is
+  `state.Intent`'s `Update` on a variable or field the package stored that
+  handle in, or an `Update*` method of a type that holds it. A write through an
+  entry its function is passed, with no `Update` after it, makes the function a
+  helper, and each call of the helper in the package is then a write of `X`,
+  checked the same way. It misses a write through a func that returns the
+  field, as `intent.Write` does with its field func, or through a pointer to it
+  passed to a func, as `pod.Scheduling`'s `change` does; an `Update` reached
+  only in a loop's next iteration; and an `Update` of an entry other than the
+  one written.
 
 depguard (`.golangci.yaml`, run by `make verify`'s golangci-lint) keeps
 `pkg/state` kind-free: outside its `_test` files, `pkg/state` and its

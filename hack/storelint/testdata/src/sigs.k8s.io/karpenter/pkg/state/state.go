@@ -67,7 +67,7 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any](Reader[K1, O1, D1, I1
 
 type Intent[K comparable, O, D, I, V any] struct{}
 
-func NewIntent[K comparable, O, D, I, V any](*Store[K, O, D, I]) *Intent[K, O, D, I, V] {
+func NewIntent[K comparable, O, D, I, V any](*Store[K, O, D, I], func(*I) *Intended[V]) *Intent[K, O, D, I, V] {
 	return &Intent[K, O, D, I, V]{}
 }
 
