@@ -29,7 +29,7 @@ import (
 // written, RequeueAfter without a deadline or a poll, Contributions without a law test, unbounded collections in a store's fields, raw stores
 // exported from pkg/cluster, Derives read only as a source, intent handles built twice, Derived and Intent written
 // outside their writers, claims a path drops, a Reserve's n computed from a store read, and tests that build
-// cluster state without WithSources.
+// cluster state without WithSources, and intent Updates of entries no Get of their key returned.
 func TestStoresAreBuiltAndStartedWhereTheDesignSays(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), storelint.Analyzer, "controllers", "sigs.k8s.io/karpenter/pkg/cluster", "sigs.k8s.io/karpenter/pkg/cluster/pool",
 		"sigs.k8s.io/karpenter/pkg/state")

@@ -187,11 +187,11 @@ func updateIntent(nodeClaims *cluster.NodeClaims, deletion *cluster.Deletion, in
 	_ = deletion.Update("a", &shared) // want `shared was read without a copy, so its Intent is the store's own`
 	_ = intent.Update("a", &(shared)) // want `shared was read without a copy, so its Intent is the store's own`
 	for name, e := range nodeClaims.List(client.UnsafeDisableDeepCopy) {
-		_ = deletion.Update(name, &e)       // want `e was read without a copy, so its Intent is the store's own`
-		_ = deletion.UpdateWindow(name, &e) // want `e was read without a copy, so its Intent is the store's own`
+		_ = deletion.Update(name, &e)       // want `e was read without a copy, so its Intent is the store's own` `deletion.Update Updates &e, which it took from a range over a List or an index`
+		_ = deletion.UpdateWindow(name, &e) // want `e was read without a copy, so its Intent is the store's own` `deletion.UpdateWindow Updates &e, which it took from a range`
 	}
 	for name, e := range nodeClaims.List() {
-		_ = deletion.Update(name, &e)
+		_ = deletion.Update(name, &e) // want `deletion.Update Updates &e, which it took from a range over a List or an index: Update an entry a Get of name returned in the same function`
 	}
 }
 

@@ -1123,7 +1123,36 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   suite builds it with `expectations.NewClusterState`, and a test over
   `statetest.Objects` passes `WithSources`. A `New(opts...)` whose options it
   can't see into isn't reported. `pkg/cluster`'s own specs, which build their
-  state in `export_test.go`, are outside it.
+  state in `export_test.go`, are outside it;
+- outside `pkg/state` and tests, an intent handle's `Update(key, &e)` (a
+  `state.Intent`'s `Update`, or an `Update*` method of a type with the
+  `handles` fact) whose `e` didn't come from a `Get` of the same key in the
+  innermost function or func literal it's in: the check-then-act of intent,
+  whose optimistic lock guards only what was read for that key. `e` is `&e`, a
+  pointer variable, or a local defined as `&e`. The last assignment of `e`
+  before the `Update`, by position, must be a `Get` of a `pkg/state` or
+  `pkg/cluster` type, such as a Reader or a handle that embeds one
+  (`DriftBackoffs`, `DriftWindows`), whose key is the same expression, by its
+  text, as the `Update`'s; or an earlier `Update` of the same key since then
+  wrote `e` back. A `pkg/cluster` `Get` that returns a Reader's `Get` of a key
+  computed from its parameters carries the `getsKey` fact, and its key is that
+  one: `NodeClasses.Get(ref)` reads `ref.Name`. It reports an entry passed in
+  as a parameter, read under a different key, taken from a range over a `List`
+  or an index, built fresh, returned by anything else, or read outside the
+  func literal the `Update` is in. A function that `Update`s the entry it's
+  passed, at a key that's a parameter or a field of one, carries the
+  `updatesEntry` fact instead, and each of its calls, in its package or
+  another, is checked as that `Update`, one level up and no further, as
+  `InstanceTypePublisher.Publish`'s are, which the instance type feed passes
+  the entry it read before asking the provider. An `Update*` method of a type
+  that holds a handle, which passes its own entry on, is the handle's `Update`,
+  and its calls are checked instead. It misses an entry reassigned on another
+  branch than the one the `Update` follows, or in a loop's earlier iteration;
+  keys that are equal but written differently, which it reports, and ones
+  written the same but bound to different values by shadowing, which it
+  accepts; a function with the `updatesEntry` fact that nothing calls; and
+  entries reached through fields or a slice rather than a variable, which it
+  reports.
 
 depguard (`.golangci.yaml`, run by `make verify`'s golangci-lint) keeps
 `pkg/state` kind-free: outside its `_test` files, `pkg/state` and its

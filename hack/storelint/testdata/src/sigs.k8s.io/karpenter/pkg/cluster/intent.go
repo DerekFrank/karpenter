@@ -80,3 +80,21 @@ func (b *backoffs) late(name string) {
 	e.Intent.Backoff.Value = 1 // want `e.Intent.Backoff.Value writes the intent cluster.PoolIntent.Backoff with no Update of its handle after it`
 	e.Intent.Unheld.Value = 1  // want `e.Intent.Unheld.Value writes the intent cluster.PoolIntent.Unheld in a package that holds no handle of it`
 }
+
+// Ref names a pool.
+type Ref struct{ Kind, Name string }
+
+// Classes reads pools by their Ref.
+type Classes struct{ store *poolStore }
+
+// Get reads the pool ref names, by its name.
+func (c *Classes) Get(ref Ref) (PoolEntry, bool) { return c.store.Get(ref.Name) } // want Get:"getsKey"
+
+// Publisher writes the window of an entry its caller read before it asked something slow.
+type Publisher struct{ windows *Windows }
+
+// Publish writes the window to e, the entry of the pool ref names its caller read.
+func (p *Publisher) Publish(ref Ref, e *PoolEntry) error { // want Publish:"updatesEntry"
+	e.Intent.Window.Value = 1
+	return p.windows.Update(ref.Name, e)
+}

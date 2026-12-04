@@ -85,6 +85,7 @@ func checkIntents(pass *analysis.Pass, h *held) {
 	checkOneHandle(pass, constructions)
 	in.collectHeld()
 	in.checkWrites()
+	in.checkUpdatedEntries()
 }
 
 // constructorOf returns the store and field argument indexes of call, if it builds an intent handle.

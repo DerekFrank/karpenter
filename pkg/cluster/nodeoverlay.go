@@ -183,12 +183,17 @@ func (a *Adjustments) Publish(capacity map[InstanceTypeKey]CapacityOverlays, pri
 	}
 	var errs error
 	for _, k := range a.nodeClasses.kinds {
-		for name, e := range k.store.List() {
-			if done := evaluated[k.ref(name)]; e.Intent.OverlaysEvaluated.Value != done {
-				e.Intent.OverlaysEvaluated = state.Intended[int64]{Value: done}
-				if err := k.evaluated.Update(name, &e); err != nil && errs == nil {
-					errs = err
-				}
+		// A read without a copy rules out the NodeClasses whose evaluated generation holds already; each other is read
+		// again with a copy, by its name, and Updated from that read.
+		for name, shared := range k.store.List(client.UnsafeDisableDeepCopy) {
+			done := evaluated[k.ref(name)]
+			if shared.Intent.OverlaysEvaluated.Value == done {
+				continue
+			}
+			e, _ := k.store.Get(name)
+			e.Intent.OverlaysEvaluated = state.Intended[int64]{Value: done}
+			if err := k.evaluated.Update(name, &e); err != nil && errs == nil {
+				errs = err
 			}
 		}
 	}

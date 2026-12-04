@@ -51,6 +51,11 @@ limitations under the License.
 //     of a store in the same function.
 //   - A test outside pkg/state and pkg/cluster builds cluster state over the env's Sources: its cluster.New passes
 //     cluster.WithSources, as expectations.NewClusterState, which a suite uses, does.
+//   - An intent handle's Update(key, &e) Updates an entry a Get of the same key returned in the same function: outside
+//     pkg/state and tests, the last assignment of e before the Update is a Get of a pkg/state or pkg/cluster Reader,
+//     or a handle that embeds one, by the same key expression, or an earlier Update of the same key wrote e back. A
+//     function that Updates the entry it's passed, at a key computed from its parameters, carries the updatesEntry
+//     fact, and its calls are checked in its place, one level up; checkUpdatedEntries says how.
 package storelint
 
 import (
@@ -97,7 +102,7 @@ var Analyzer = &analysis.Analyzer{
 	Doc:       "checks where state stores are built and started, that the objects they hold aren't written, and the rules of pkg/state/AGENTS.md",
 	Requires:  []*analysis.Analyzer{inspect.Analyzer, buildssa.Analyzer},
 	Run:       run,
-	FactTypes: []analysis.Fact{new(builds), new(intentConstructor), new(handles), new(intentHandles), new(reserveCount)},
+	FactTypes: []analysis.Fact{new(builds), new(intentConstructor), new(handles), new(intentHandles), new(reserveCount), new(getsKey), new(updatesEntry)},
 }
 
 // builds is the fact of a pkg/cluster function or method that builds a store, a Derive, an index, an intent handle or

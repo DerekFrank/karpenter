@@ -151,9 +151,10 @@ type Deletion struct {
 	intent *state.Intent[string, *NodeClaim, NodeClaimDerived, struct{}, bool]
 }
 
-func (d *Deletion) Update(name string, e *NodeClaimEntry) error { return d.intent.Update(name, e) }
+// Deletion's intent is never built, so it holds no handle, and its Updates are of the entries their callers pass.
+func (d *Deletion) Update(name string, e *NodeClaimEntry) error { return d.intent.Update(name, e) } // want Update:"updatesEntry"
 
-func (d *Deletion) UpdateWindow(name string, e *NodeClaimEntry) error {
+func (d *Deletion) UpdateWindow(name string, e *NodeClaimEntry) error { // want UpdateWindow:"updatesEntry"
 	return d.intent.Update(name, e)
 }
 
