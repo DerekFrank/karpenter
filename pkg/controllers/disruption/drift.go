@@ -22,8 +22,8 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
-	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -32,27 +32,22 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/events"
-	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/state/nodepoolbackoff"
 )
 
 // Drift is a subreconciler that deletes drifted candidates.
 type Drift struct {
 	kubeClient  client.Client
-	cluster     *state.Cluster
 	provisioner *provisioning.Provisioner
 	recorder    events.Recorder
 	clock       clock.Clock
-	backoff     *nodepoolbackoff.State
+	backoff     *DriftBackoff
 }
 
-func NewDrift(kubeClient client.Client, cluster *state.Cluster, provisioner *provisioning.Provisioner, recorder events.Recorder, clk clock.Clock, backoff *nodepoolbackoff.State) *Drift {
+func NewDrift(kubeClient client.Client, provisioner *provisioning.Provisioner, recorder events.Recorder, clk clock.Clock, backoff *DriftBackoff) *Drift {
 	return &Drift{
 		kubeClient:  kubeClient,
-		cluster:     cluster,
 		provisioner: provisioner,
 		recorder:    recorder,
 		clock:       clk,
@@ -62,7 +57,7 @@ func NewDrift(kubeClient client.Client, cluster *state.Cluster, provisioner *pro
 
 // ShouldDisrupt is a predicate used to filter candidates
 func (d *Drift) ShouldDisrupt(ctx context.Context, c *Candidate) bool {
-	return !c.OwnedByStaticNodePool() && c.NodeClaim.StatusConditions().Get(string(d.Reason())).IsTrue()
+	return !c.OwnedByStaticNodePool() && c.NodeClaim.StatusConditions(status.WithObservedOnly()).Get(string(d.Reason())).IsTrue()
 }
 
 // ComputeCommand generates a disruption command given candidates
@@ -70,8 +65,8 @@ func (d *Drift) ComputeCommands(ctx context.Context, disruptionBudgetMapping map
 	initDriftBackoffMetrics(ctx, d.backoff, lo.Uniq(lo.Map(candidates, func(c *Candidate, _ int) string { return c.NodePool.Name }))...)
 
 	sort.Slice(candidates, func(i int, j int) bool {
-		return candidates[i].NodeClaim.StatusConditions().Get(string(d.Reason())).LastTransitionTime.Time.Before(
-			candidates[j].NodeClaim.StatusConditions().Get(string(d.Reason())).LastTransitionTime.Time)
+		return candidates[i].NodeClaim.StatusConditions(status.WithObservedOnly()).Get(string(d.Reason())).LastTransitionTime.Time.Before(
+			candidates[j].NodeClaim.StatusConditions(status.WithObservedOnly()).Get(string(d.Reason())).LastTransitionTime.Time)
 	})
 
 	emptyCandidates, nonEmptyCandidates := lo.FilterReject(candidates, func(c *Candidate, _ int) bool {
@@ -94,7 +89,7 @@ func (d *Drift) ComputeCommands(ctx context.Context, disruptionBudgetMapping map
 		// Simulate rescheduling the candidate's pods. When they can't be replaced-first and the candidate holds a full
 		// reservation, this reports terminate-first (RFC #3203): delete the candidate and let reactive provisioning
 		// refill the freed slot. See SimulateSchedulingWithReservedFallback.
-		results, terminateFirst, err := SimulateSchedulingWithReservedFallback(ctx, d.kubeClient, d.cluster, d.provisioner, d.clock, d.recorder, candidate, options.FromContext(ctx).FeatureGates.TerminateFirstDrift, SimulationOptions{})
+		results, terminateFirst, err := SimulateSchedulingWithReservedFallback(ctx, d.kubeClient, d.provisioner, d.clock, d.recorder, candidate, options.FromContext(ctx).FeatureGates.TerminateFirstDrift, SimulationOptions{})
 		if err != nil {
 			// if a candidate is now deleting, just retry
 			if errors.Is(err, errCandidateDeleting) {
@@ -140,48 +135,4 @@ func (d *Drift) Class() string {
 
 func (d *Drift) ConsolidationType() string {
 	return ""
-}
-
-func driftBackoffEnabled(ctx context.Context, backoff *nodepoolbackoff.State) bool {
-	return options.FromContext(ctx).FeatureGates.NodePoolDriftBackoff && backoff != nil
-}
-
-// clearUndriftedNodePoolBackoffs resets back-off state (including escalated level) for any NodePool
-// that no longer has any non-deleted drifted NodeClaims in cluster state.
-func clearUndriftedNodePoolBackoffs(ctx context.Context, cluster *state.Cluster, backoff *nodepoolbackoff.State) {
-	if !driftBackoffEnabled(ctx, backoff) {
-		return
-	}
-	driftedNodePools := sets.New[string]()
-	for n := range cluster.Nodes() {
-		if n.NodeClaim != nil && !n.Deleted() && n.NodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).IsTrue() {
-			driftedNodePools.Insert(n.Labels()[v1.NodePoolLabelKey])
-		}
-	}
-	backoff.ResetUndrifted(driftedNodePools)
-}
-
-// initDriftBackoffMetrics registers a zero-valued back-off counter for each NodePool so the metric is visible (at 0)
-// for healthy pools rather than being absent until the first back-off. Add(0) is idempotent: it only ensures the
-// series exists and never clobbers an incremented value.
-func initDriftBackoffMetrics(ctx context.Context, backoff *nodepoolbackoff.State, nodePoolNames ...string) {
-	if !driftBackoffEnabled(ctx, backoff) {
-		return
-	}
-	for _, nodePoolName := range nodePoolNames {
-		DriftBackoffsTotal.Add(0, map[string]string{metrics.NodePoolLabel: nodePoolName})
-	}
-}
-
-// isDriftBackedOff reports whether the NodePool is currently backed off after repeated unrecoverable drift replacement
-// failures, publishing an event when it is.
-func isDriftBackedOff(ctx context.Context, backoff *nodepoolbackoff.State, recorder events.Recorder, nodePool *v1.NodePool) bool {
-	if !driftBackoffEnabled(ctx, backoff) {
-		return false
-	}
-	level, until, backedOff := backoff.GetBackoff(nodePool)
-	if backedOff {
-		recorder.Publish(disruptionevents.NodePoolDriftBackoff(nodePool, until, level))
-	}
-	return backedOff
 }

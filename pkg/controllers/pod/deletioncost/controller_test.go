@@ -29,7 +29,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	crreconcile "sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/controllers/pod/deletioncost"
@@ -92,12 +94,12 @@ var _ = Describe("Controller", func() {
 		pod0 := rsOwnedPod(test.PodOptions{NodeName: nodes[0].Name})
 		pod1 := rsOwnedPod(test.PodOptions{NodeName: nodes[1].Name})
 		ExpectApplied(ctx, env.Client, pod0, pod1)
-		ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-		controller := deletioncost.NewController(env.Clock, env.Client, cloudProvider, cluster, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
 		result, err := controller.Reconcile(ctx)
 		Expect(err).ToNot(HaveOccurred())
-		Expect(result.RequeueAfter).To(Equal(time.Minute))
+		Expect(result.RequeueAfter).To(Equal(5 * time.Minute))
 		ExpectObjectReconciled(ctx, env.Client, queue, pod0)
 		ExpectObjectReconciled(ctx, env.Client, queue, pod1)
 
@@ -136,9 +138,9 @@ var _ = Describe("Controller", func() {
 			}}},
 		})
 		ExpectApplied(ctx, env.Client, rsPod, jobPod)
-		ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-		controller := deletioncost.NewController(env.Clock, env.Client, cloudProvider, cluster, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
 		_, err := controller.Reconcile(ctx)
 		Expect(err).ToNot(HaveOccurred())
 
@@ -190,9 +192,9 @@ var _ = Describe("Controller", func() {
 		})
 		controlPod := rsOwnedPod(test.PodOptions{NodeName: nodes[1].Name})
 		ExpectApplied(ctx, env.Client, pinnedNodeRSPod, nonControllerRSPod, controlPod)
-		ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-		controller := deletioncost.NewController(env.Clock, env.Client, cloudProvider, cluster, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
 		_, err := controller.Reconcile(ctx)
 		Expect(err).ToNot(HaveOccurred())
 
@@ -219,9 +221,9 @@ var _ = Describe("Controller", func() {
 			}}},
 		})
 		ExpectApplied(ctx, env.Client, jobPod)
-		ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-		controller := deletioncost.NewController(env.Clock, env.Client, cloudProvider, cluster, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
 		_, err := controller.Reconcile(ctx)
 		Expect(err).ToNot(HaveOccurred())
 
@@ -237,12 +239,12 @@ var _ = Describe("Controller", func() {
 
 	It("should not advance the consolidation cursor when the cluster is empty", func() {
 		// Regression: the len(nodes)==0 short-circuit must not advance
-		// lastConsolidationState, or the first cycle after nodes appear takes the
+		// the ranked cursor, or the first cycle after nodes appear takes the
 		// "unchanged" short-circuit and never ranks.
-		controller := deletioncost.NewController(env.Clock, env.Client, cloudProvider, cluster, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
 		result, err := controller.Reconcile(ctx)
 		Expect(err).To(Succeed())
-		Expect(result.RequeueAfter).To(Equal(time.Minute))
+		Expect(result.RequeueAfter).To(BeZero(), "a node appearing wakes the controller")
 
 		nodeClaims, nodes := test.NodeClaimsAndNodes(1, v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}},
@@ -254,7 +256,7 @@ var _ = Describe("Controller", func() {
 		}
 		pod := rsOwnedPod(test.PodOptions{NodeName: nodes[0].Name})
 		ExpectApplied(ctx, env.Client, pod)
-		ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
 		_, err = controller.Reconcile(ctx)
 		Expect(err).To(Succeed())
@@ -264,31 +266,6 @@ var _ = Describe("Controller", func() {
 		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(pod), observed)).To(Succeed())
 		Expect(observed.Annotations).To(HaveKey(corev1.PodDeletionCost),
 			"second reconcile must rank the newly-added node; if the cursor were advanced by the empty first reconcile, the second would short-circuit")
-	})
-
-	It("should requeue with 1s backoff when cluster state is not synced", func() {
-		// Applies a NodeClaim + Node to the API server without pushing them into
-		// the state.Cluster informer, then clears hasSynced so Synced() re-runs
-		// its deep check and finds state missing the applied node.
-		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}},
-			Status:     v1.NodeClaimStatus{Allocatable: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}},
-		})
-		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-		pod := rsOwnedPod(test.PodOptions{NodeName: node.Name})
-		ExpectApplied(ctx, env.Client, pod)
-		// Skipping ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated is the
-		// point: state.Cluster must not observe the applied node/nodeclaim.
-		cluster.SetSynced(false)
-
-		controller := deletioncost.NewController(env.Clock, env.Client, cloudProvider, cluster, queue)
-		result, err := controller.Reconcile(ctx)
-		Expect(err).ToNot(HaveOccurred())
-		Expect(result.RequeueAfter).To(Equal(time.Second))
-
-		observed := &corev1.Pod{}
-		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(pod), observed)).To(Succeed())
-		Expect(observed.Annotations).ToNot(HaveKey(corev1.PodDeletionCost))
 	})
 
 	It("should retry on the same state after a failed reconcile (skip cursor is not advanced on error)", func() {
@@ -305,15 +282,15 @@ var _ = Describe("Controller", func() {
 		ExpectApplied(ctx, env.Client, nodeClaims[0], nodes[0])
 		pod := rsOwnedPod(test.PodOptions{NodeName: nodes[0].Name})
 		ExpectApplied(ctx, env.Client, pod)
-		ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-		failing := &toggleablePDBListFailingClient{Client: env.Client, fail: true}
-		controller := deletioncost.NewController(env.Clock, failing, cloudProvider, cluster, queue)
+		failing := &toggleablePDBListFailingClient{Client: env.Overlay, fail: true}
+		controller := deletioncost.NewController(env.Clock, failing, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
 
 		_, err := controller.Reconcile(ctx)
 		Expect(err).To(HaveOccurred())
 
-		// Reuses the SAME controller instance so lastConsolidationState survives.
+		// Reuses the SAME controller instance so the ranked cursor survives.
 		failing.fail = false
 		_, err = controller.Reconcile(ctx)
 		Expect(err).ToNot(HaveOccurred())
@@ -336,13 +313,13 @@ var _ = Describe("Controller", func() {
 		}
 		pod := rsOwnedPod(test.PodOptions{NodeName: nodes[0].Name})
 		ExpectApplied(ctx, env.Client, pod)
-		ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-		controller := deletioncost.NewController(env.Clock, env.Client, cloudProvider, cluster, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
 
 		result, err := controller.Reconcile(ctx)
 		Expect(err).To(Succeed())
-		Expect(result.RequeueAfter).To(Equal(time.Minute))
+		Expect(result.RequeueAfter).To(Equal(5 * time.Minute))
 		ExpectObjectReconciled(ctx, env.Client, queue, pod)
 
 		afterFirst := &corev1.Pod{}
@@ -352,13 +329,56 @@ var _ = Describe("Controller", func() {
 		// An unchanged ResourceVersion is the evidence that no second patch fired.
 		result, err = controller.Reconcile(ctx)
 		Expect(err).To(Succeed())
-		Expect(result.RequeueAfter).To(Equal(time.Minute))
+		Expect(result.RequeueAfter).To(Equal(5 * time.Minute))
 		Expect(queue.Has(pod)).To(BeFalse())
 
 		afterSecond := &corev1.Pod{}
 		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(pod), afterSecond)).To(Succeed())
 		Expect(afterSecond.ResourceVersion).To(Equal(afterFirst.ResourceVersion),
 			"second reconcile should have taken the change-detection short-circuit and not enqueued the pod")
+	})
+
+	It("should rank again once what it wakes on changes, or the revalidation period passes", func() {
+		nodeClaims, nodes := test.NodeClaimsAndNodes(1, v1.NodeClaim{
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}},
+			Status:     v1.NodeClaimStatus{Allocatable: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}},
+		})
+		ExpectApplied(ctx, env.Client, nodePool, nodeClaims[0], nodes[0])
+		ExpectApplied(ctx, env.Client, rsOwnedPod(test.PodOptions{NodeName: nodes[0].Name}))
+		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+		reconcile := func() time.Duration {
+			GinkgoHelper()
+			result, err := controller.Reconcile(ctx)
+			Expect(err).To(Succeed())
+			return result.RequeueAfter
+		}
+
+		wakes := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[crreconcile.Request]())
+		DeferCleanup(wakes.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(controller.Wakes().Start(started, wakes)).To(Succeed())
+		drain := func() {
+			for wakes.Len() > 0 {
+				req, _ := wakes.Get()
+				wakes.Done(req)
+			}
+		}
+		drain()
+
+		Expect(reconcile()).To(Equal(5*time.Minute), "want the first run to rank")
+		env.Clock.Step(time.Minute)
+		Expect(reconcile()).To(Equal(4*time.Minute), "want a run with nothing changed to skip until the period passes")
+
+		// Drifting the NodeClaim changes what disruption decides on, which the source counts.
+		nodeClaims[0].StatusConditions().SetTrue(v1.ConditionTypeDrifted)
+		ExpectApplied(ctx, env.Client, nodeClaims[0])
+		Eventually(wakes.Len).Should(BeNumerically(">", 0))
+		Expect(reconcile()).To(Equal(5*time.Minute), "want a run after a change to rank")
+
+		env.Clock.Step(5 * time.Minute)
+		Expect(reconcile()).To(Equal(5*time.Minute), "want a run after the period to rank")
 	})
 
 	// Cap-boundary cases live in ranking_test.go's "Bounded labeling" Context;
@@ -415,10 +435,10 @@ var _ = Describe("Controller", func() {
 
 			nodes := []*corev1.Node{nodePool0, nodeOther1, nodeOther2}
 			nodeClaims := []*v1.NodeClaim{ncPool0, ncOther1, ncOther2}
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			failing := &pdbListFailingClient{Client: env.Client}
-			controller := deletioncost.NewController(env.Clock, failing, cloudProvider, cluster, queue)
+			failing := &pdbListFailingClient{Client: env.Overlay}
+			controller := deletioncost.NewController(env.Clock, failing, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).To(HaveOccurred(), "current behavior: PDB list failure aborts the whole reconcile")
 

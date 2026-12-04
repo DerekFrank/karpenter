@@ -29,11 +29,9 @@ import (
 
 	coreapis "sigs.k8s.io/karpenter/pkg/apis"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/pod/deletioncost"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
-	"sigs.k8s.io/karpenter/pkg/controllers/state/informer"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/state/cost"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -48,35 +46,39 @@ type nodeRankInfo struct {
 
 // rankInfoFor folds the three RankNodes slices into a per-node lookup: RankForBC
 // for B/C, math.MinInt32 for A, cleanup=true for D.
-func rankInfoFor(name string, groupA, groupBC, groupD []*state.StateNode) nodeRankInfo {
+var cs karpentercluster.State
+
+func rankInfoFor(name string, groupA, groupBC, groupD []karpentercluster.NodeClaimEntry) nodeRankInfo {
 	for _, n := range groupA {
-		if n.Node != nil && n.Node.Name == name {
+		if nodeNameOf(n) == name {
 			return nodeRankInfo{rank: math.MinInt32, cleanup: false, found: true}
 		}
 	}
 	for i, n := range groupBC {
-		if n.Node != nil && n.Node.Name == name {
+		if nodeNameOf(n) == name {
 			return nodeRankInfo{rank: deletioncost.RankForBC(i, len(groupBC)), cleanup: false, found: true}
 		}
 	}
 	for _, n := range groupD {
-		if n.Node != nil && n.Node.Name == name {
+		if nodeNameOf(n) == name {
 			return nodeRankInfo{cleanup: true, found: true}
 		}
 	}
 	return nodeRankInfo{}
 }
 
-func totalRanked(groupA, groupBC, groupD []*state.StateNode) int {
+// nodeNameOf is the name of the managed node's Node, "" while it has none.
+func nodeNameOf(n karpentercluster.NodeClaimEntry) string {
+	return karpentercluster.ViewOfNodeClaim(n).NodeName()
+}
+
+func totalRanked(groupA, groupBC, groupD []karpentercluster.NodeClaimEntry) int {
 	return len(groupA) + len(groupBC) + len(groupD)
 }
 
 var ctx context.Context
 var env *test.Environment
-var cluster *state.Cluster
 var cloudProvider *fake.CloudProvider
-var nodeStateController *informer.NodeController
-var nodeClaimStateController *informer.NodeClaimController
 var queue *deletioncost.Queue
 
 func TestAPIs(t *testing.T) {
@@ -94,10 +96,6 @@ var _ = BeforeSuite(func() {
 
 	ctx = options.ToContext(ctx, opts)
 	cloudProvider = fake.NewCloudProvider()
-	cluster = state.NewCluster(env.Clock, env.Client, cloudProvider)
-	nodeStateController = informer.NewNodeController(env.Client, cluster)
-	clusterCost := cost.NewClusterCost(ctx, cloudProvider, env.Client)
-	nodeClaimStateController = informer.NewNodeClaimController(env.Client, cloudProvider, cluster, clusterCost)
 })
 
 var _ = AfterSuite(func() {
@@ -106,13 +104,15 @@ var _ = AfterSuite(func() {
 
 var _ = BeforeEach(func() {
 	cloudProvider.Reset()
-	cloudProvider.InstanceTypes = fake.InstanceTypesAssorted()
-	queue = deletioncost.NewQueue(env.Client)
+	cloudProvider.SetInstanceTypes(fake.InstanceTypesAssorted())
+	queue = deletioncost.NewQueue(env.Overlay)
+	cs = NewClusterState(ctx, env, cloudProvider)
+	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
+	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 })
 
 var _ = AfterEach(func() {
 	ExpectCleanedUp(ctx, env.Client)
-	cluster.Reset()
 })
 
 func rsOwnedPod(opts ...test.PodOptions) *corev1.Pod {

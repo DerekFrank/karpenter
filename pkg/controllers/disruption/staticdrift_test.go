@@ -17,6 +17,7 @@ limitations under the License.
 package disruption_test
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -27,8 +28,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
@@ -83,9 +82,8 @@ var _ = Describe("StaticDrift", func() {
 			}))
 			nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDrifted)
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController,
-				[]*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
-			Expect(nodePoolBackoff.Fail(nodePool, env.Clock.Now())).To(BeTrue())
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			Expect(driftBackoff.Fail(nodePool, env.Clock.Now())).To(BeTrue())
 		})
 
 		It("should skip a backed-off static NodePool until its window expires", func() {
@@ -146,7 +144,7 @@ var _ = Describe("StaticDrift", func() {
 				ExpectApplied(ctx, env.Client, nodeClaims[i], nodes[i])
 			}
 
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
 			// Should only allow 2 nodes to be disrupted because of budget
@@ -155,22 +153,21 @@ var _ = Describe("StaticDrift", func() {
 				metrics.ReasonLabel:   strings.ToLower(string(v1.DisruptionReasonDrifted)),
 			})
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, numNodes, 2, 0)
+			// Verify the NodePool's counts
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, numNodes, 2, 0)
 
 			// Execute commands, should only delete 2 nodes
 			cmds := queue.GetCommands()
 			Expect(cmds).To(HaveLen(2))
 			for _, cmd := range cmds {
-				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cluster, cloudProvider, cmd)
+				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
 				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
 				// Cascade any deletion of the nodeClaims to the nodes
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
-				ExpectReconcileSucceeded(ctx, nodeClaimStateController, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 			}
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, numNodes, 0, 0)
+			// Verify the NodePool's counts
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, numNodes, 0, 0)
 
 			Expect(len(ExpectNodeClaims(ctx, env.Client))).To(Equal(numNodes))
 			ExpectMetricCounterValue(disruption.DecisionsPerformedTotal, 2, map[string]string{
@@ -205,7 +202,7 @@ var _ = Describe("StaticDrift", func() {
 				ExpectApplied(ctx, env.Client, nodeClaims[i], nodes[i])
 			}
 
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
 			// Should only allow 1 nodes to be disrupted because of budget
@@ -214,23 +211,22 @@ var _ = Describe("StaticDrift", func() {
 				metrics.ReasonLabel:   strings.ToLower(string(v1.DisruptionReasonDrifted)),
 			})
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, numNodes, 1, 0)
+			// Verify the NodePool's counts
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, numNodes, 1, 0)
 
 			// Execute commands, should only delete 1 nodes
 			cmds := queue.GetCommands()
 			Expect(cmds).To(HaveLen(1))
 			for _, cmd := range cmds {
-				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cluster, cloudProvider, cmd)
+				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
 				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
 
 				// Cascade any deletion of the nodeClaims to the nodes
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
-				ExpectReconcileSucceeded(ctx, nodeClaimStateController, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 			}
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, numNodes, 0, 0)
+			// Verify the NodePool's counts
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, numNodes, 0, 0)
 
 			Expect(len(ExpectNodeClaims(ctx, env.Client))).To(Equal(numNodes))
 			ExpectMetricCounterValue(disruption.DecisionsPerformedTotal, 1, map[string]string{
@@ -341,7 +337,7 @@ var _ = Describe("StaticDrift", func() {
 				ExpectApplied(ctx, env.Client, n)
 			}
 
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, allNodes, allNodeClaims)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, allNodes, allNodeClaims)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
 			ExpectMetricGaugeValue(disruption.NodePoolAllowedDisruptions, 1, map[string]string{
@@ -357,10 +353,10 @@ var _ = Describe("StaticDrift", func() {
 				metrics.ReasonLabel:   strings.ToLower(string(v1.DisruptionReasonDrifted)),
 			})
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool1.Name, 2, 1, 0)
-			ExpectStateNodePoolCount(cluster, nodePool2.Name, 2, 2, 0)
-			ExpectStateNodePoolCount(cluster, nodePool3.Name, 2, 2, 0)
+			// Verify the NodePool's counts
+			ExpectNodePoolCounts(cs.NodePools, nodePool1.Name, 2, 1, 0)
+			ExpectNodePoolCounts(cs.NodePools, nodePool2.Name, 2, 2, 0)
+			ExpectNodePoolCounts(cs.NodePools, nodePool3.Name, 2, 2, 0)
 
 			// Execute commands, should drift 5 nodes total
 			cmds := queue.GetCommands()
@@ -377,17 +373,16 @@ var _ = Describe("StaticDrift", func() {
 
 			// Execute the commands
 			for _, cmd := range cmds {
-				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cluster, cloudProvider, cmd)
+				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
 				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
 				// Cascade any deletion of the nodeClaims to the nodes
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
-				ExpectReconcileSucceeded(ctx, nodeClaimStateController, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 			}
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool1.Name, 2, 0, 0)
-			ExpectStateNodePoolCount(cluster, nodePool2.Name, 2, 0, 0)
-			ExpectStateNodePoolCount(cluster, nodePool3.Name, 2, 0, 0)
+			// Verify the NodePool's counts
+			ExpectNodePoolCounts(cs.NodePools, nodePool1.Name, 2, 0, 0)
+			ExpectNodePoolCounts(cs.NodePools, nodePool2.Name, 2, 0, 0)
+			ExpectNodePoolCounts(cs.NodePools, nodePool3.Name, 2, 0, 0)
 
 			Expect(len(ExpectNodeClaims(ctx, env.Client))).To(Equal(len(allNodes)))
 
@@ -429,11 +424,13 @@ var _ = Describe("StaticDrift", func() {
 				ExpectApplied(ctx, env.Client, nodeClaims[i], nodes[i])
 			}
 
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
+			// The counts settle before the reconcile, so the check after it sees what the reconcile left.
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 5, 0, 0)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, 5, 0, 0)
+			// The reconcile leaves the counts unchanged
+			ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 5, 0, 0)
 
 			// Since we cannot acquire limits, we should not have any drifts
 			cmds := queue.GetCommands()
@@ -469,7 +466,7 @@ var _ = Describe("StaticDrift", func() {
 				ExpectApplied(ctx, env.Client, nodeClaims[i], nodes[i])
 			}
 
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
 			ExpectMetricGaugeValue(disruption.NodePoolAllowedDisruptions, 2, map[string]string{
@@ -477,23 +474,22 @@ var _ = Describe("StaticDrift", func() {
 				metrics.ReasonLabel:   strings.ToLower(string(v1.DisruptionReasonDrifted)),
 			})
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, 2, 2, 0)
+			// Verify the NodePool's counts
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 2, 0)
 
 			// Should drift nodes since we can scale up to target
 			cmds := queue.GetCommands()
 			Expect(cmds).To(HaveLen(2))
 			Expect(recorder.Calls(events.DisruptionBlocked)).To(Equal(0))
 			for _, cmd := range cmds {
-				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cluster, cloudProvider, cmd)
+				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
 				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
 				// Cascade any deletion of the nodeClaims to the nodes
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
-				ExpectReconcileSucceeded(ctx, nodeClaimStateController, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 			}
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, 2, 0, 0)
+			// Verify the NodePool's counts
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 0)
 
 			Expect(len(ExpectNodeClaims(ctx, env.Client))).To(Equal(2))
 			ExpectMetricCounterValue(disruption.DecisionsPerformedTotal, 2, map[string]string{
@@ -528,7 +524,7 @@ var _ = Describe("StaticDrift", func() {
 				ExpectApplied(ctx, env.Client, nodeClaims[i], nodes[i])
 			}
 
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
 			ExpectMetricGaugeValue(disruption.NodePoolAllowedDisruptions, 5, map[string]string{
@@ -536,22 +532,21 @@ var _ = Describe("StaticDrift", func() {
 				metrics.ReasonLabel:   strings.ToLower(string(v1.DisruptionReasonDrifted)),
 			})
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, 5, 2, 0)
+			// Verify the NodePool's counts
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 5, 2, 0)
 
 			// Should drift 2 nodes since we can only acquire 2 limit
 			cmds := queue.GetCommands()
 			Expect(cmds).To(HaveLen(2))
 			for _, cmd := range cmds {
-				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cluster, cloudProvider, cmd)
+				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
 				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
 				// Cascade any deletion of the nodeClaims to the nodes
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
-				ExpectReconcileSucceeded(ctx, nodeClaimStateController, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 			}
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, 5, 0, 0)
+			// Verify the NodePool's counts
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 5, 0, 0)
 
 			Expect(len(ExpectNodeClaims(ctx, env.Client))).To(Equal(5))
 			ExpectMetricCounterValue(disruption.DecisionsPerformedTotal, 2, map[string]string{
@@ -586,34 +581,48 @@ var _ = Describe("StaticDrift", func() {
 				ExpectApplied(ctx, env.Client, nodeClaims[i], nodes[i])
 			}
 
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
 			for i := range 5 {
 				ExpectSingletonReconciled(ctx, disruptionController)
 
-				// Verify StateNodePool Has been updated
-				ExpectStateNodePoolCount(cluster, nodePool.Name, 5, 1, 0)
+				// Verify the NodePool's counts
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 5, 1, 0)
 
 				cmds := queue.GetCommands()
 				Expect(cmds).To(HaveLen(1))
 				for _, cmd := range cmds {
-					ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cluster, cloudProvider, cmd)
+					ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
 					// Any point in time we should not go over limit
 					Expect(len(ExpectNodeClaims(ctx, env.Client))).To(Equal(6))
 					ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
 					// Cascade any deletion of the nodeClaims to the nodes
 					ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
-					ExpectReconcileSucceeded(ctx, nodeClaimStateController, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 				}
 
-				// Verify StateNodePool Has been updated
-				ExpectStateNodePoolCount(cluster, nodePool.Name, 5, 0, 0)
+				// Verify the NodePool's counts
+				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 5, 0, 0)
 
 				Expect(len(ExpectNodeClaims(ctx, env.Client))).To(Equal(5))
 				ExpectMetricCounterValue(disruption.DecisionsPerformedTotal, float64(i+1), map[string]string{
 					metrics.ReasonLabel: strings.ToLower(string(v1.DisruptionReasonDrifted)),
 				})
 			}
+		})
+		It("should not stage a replacement while another reserver's nodes fill the NodePool's replicas", func() {
+			nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDrifted)
+			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			// Another reserver holds a node against the NodePool before the drift pass starts.
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
+			held := cs.NodePools.ReserveReplicas(nodePool.Name, 2, math.MaxInt64)
+			Expect(held).To(HaveLen(1))
+			DeferCleanup(held.Release)
+
+			ExpectSingletonReconciled(ctx, disruptionController)
+
+			Expect(queue.GetCommands()).To(BeEmpty())
+			Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).Reserved).To(Equal(1), "drift reserved nothing")
 		})
 		It("should wait until nodes are deprovisioned when we are overscaled", func() {
 			nodePool.Spec.Replicas = new(int64(1)) // Target 1, but have 2
@@ -656,11 +665,13 @@ var _ = Describe("StaticDrift", func() {
 			ExpectManualBinding(ctx, env.Client, pods[0], nodes[0])
 
 			// 1st node is drifted
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
+			// The counts settle before the reconcile, so the check after it sees what the reconcile left.
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 0)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, 2, 0, 0)
+			// The reconcile leaves the counts unchanged
+			ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 0)
 
 			// Should not disrupt drifted nodes
 			cmds := queue.GetCommands()
@@ -671,8 +682,6 @@ var _ = Describe("StaticDrift", func() {
 
 			// reconcile
 			ExpectNodeClaimsCascadeDeletion(ctx, env.Client, nodeClaims[1])
-			ExpectReconcileSucceeded(ctx, nodeStateController, client.ObjectKeyFromObject(nodes[1]))
-			ExpectReconcileSucceeded(ctx, nodeClaimStateController, client.ObjectKeyFromObject(nodeClaims[1]))
 
 			remainingNodeClaims := &v1.NodeClaimList{}
 			remainingNodes := &corev1.NodeList{}
@@ -683,22 +692,21 @@ var _ = Describe("StaticDrift", func() {
 
 			ExpectSingletonReconciled(ctx, disruptionController)
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, 1, 1, 0)
+			// Verify the NodePool's counts
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 1, 0)
 
 			// Should drift nodes since we already scaled down nodes to replicas
 			cmds = queue.GetCommands()
 			Expect(cmds).To(HaveLen(1))
 			for _, cmd := range cmds {
-				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cluster, cloudProvider, cmd)
+				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
 				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
 				// Cascade any deletion of the nodeClaims to the nodes
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
-				ExpectReconcileSucceeded(ctx, nodeClaimStateController, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 			}
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, 1, 0, 0)
+			// Verify the NodePool's counts
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 
 			Expect(len(ExpectNodeClaims(ctx, env.Client))).To(Equal(1))
 			ExpectMetricCounterValue(disruption.DecisionsPerformedTotal, 1, map[string]string{
@@ -813,7 +821,7 @@ var _ = Describe("StaticDrift", func() {
 			allNodeClaims := append(nodeClaims1, nodeClaims2...)
 			allNodeClaims = append(allNodeClaims, nodeClaims3...)
 
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, allNodes, allNodeClaims)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, allNodes, allNodeClaims)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
 			ExpectMetricGaugeValue(disruption.NodePoolAllowedDisruptions, 2, map[string]string{
@@ -840,20 +848,22 @@ var _ = Describe("StaticDrift", func() {
 			}
 			Expect(nodePoolNames[nodePool1.Name]).To(Equal(2))
 			Expect(nodePoolNames[nodePool3.Name]).To(Equal(2))
+			ExpectNodePoolCounts(cs.NodePools, nodePool1.Name, 2, 2, 0)
+			ExpectNodePoolCounts(cs.NodePools, nodePool2.Name, 2, 0, 0)
+			ExpectNodePoolCounts(cs.NodePools, nodePool3.Name, 2, 2, 0)
 
 			// Execute the commands
 			for _, cmd := range cmds {
-				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cluster, cloudProvider, cmd)
+				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
 				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
 				// Cascade any deletion of the nodeClaims to the nodes
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
-				ExpectReconcileSucceeded(ctx, nodeClaimStateController, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 			}
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool1.Name, 2, 0, 0)
-			ExpectStateNodePoolCount(cluster, nodePool2.Name, 2, 0, 0)
-			ExpectStateNodePoolCount(cluster, nodePool3.Name, 2, 0, 0)
+			// Verify the NodePool's counts
+			ExpectNodePoolCounts(cs.NodePools, nodePool1.Name, 2, 0, 0)
+			ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool2.Name, 2, 0, 0)
+			ExpectNodePoolCounts(cs.NodePools, nodePool3.Name, 2, 0, 0)
 
 			Expect(len(ExpectNodeClaims(ctx, env.Client))).To(Equal(len(allNodes)))
 
@@ -868,7 +878,7 @@ var _ = Describe("StaticDrift", func() {
 			nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDrifted)
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 			ExpectSingletonReconciled(ctx, disruptionController)
 
 			// Should not drift any nodes when target is 0
@@ -903,11 +913,11 @@ var _ = Describe("StaticDrift", func() {
 
 			}
 
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, 5, 5, 0)
+			// Verify the NodePool's counts
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 5, 5, 0)
 
 			// Should drift the node since no limits are constraining it
 			cmds := queue.GetCommands()
@@ -918,12 +928,13 @@ var _ = Describe("StaticDrift", func() {
 			nodePool.Spec.Replicas = new(int64(1))
 			ExpectApplied(ctx, env.Client, nodeClaim, node, nodePool)
 
-			// inform cluster state about nodes and nodeclaims
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			// The counts settle before the reconcile, so the check after it sees what the reconcile left.
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, 1, 0, 0)
+			// The reconcile leaves the counts unchanged
+			ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 
 			// Should not drift any nodes
 			cmds := queue.GetCommands()
@@ -934,12 +945,13 @@ var _ = Describe("StaticDrift", func() {
 			nodeClaim.StatusConditions().SetFalse(v1.ConditionTypeDrifted, "NotDrifted", "NotDrifted")
 			ExpectApplied(ctx, env.Client, nodeClaim, node, nodePool)
 
-			// inform cluster state about nodes and nodeclaims
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			// The counts settle before the reconcile, so the check after it sees what the reconcile left.
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, 1, 0, 0)
+			// The reconcile leaves the counts unchanged
+			ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 
 			// Should not drift any nodes
 			cmds := queue.GetCommands()
@@ -950,13 +962,14 @@ var _ = Describe("StaticDrift", func() {
 			node.Annotations = lo.Assign(node.Annotations, map[string]string{v1.DoNotDisruptAnnotationKey: "true"})
 			ExpectApplied(ctx, env.Client, nodeClaim, node, nodePool)
 
-			// inform cluster state about nodes and nodeclaims
-			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
+			// The counts settle before the reconcile, so the check after it sees what the reconcile left.
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
-			// Verify StateNodePool Has been updated
-			ExpectStateNodePoolCount(cluster, nodePool.Name, 1, 0, 0)
+			// The reconcile leaves the counts unchanged
+			ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 
 			// Should not drift any nodes
 			cmds := queue.GetCommands()

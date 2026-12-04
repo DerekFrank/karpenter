@@ -36,16 +36,15 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	operatorlogging "sigs.k8s.io/karpenter/pkg/operator/logging"
 	pkgscheduling "sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/state/cost"
-	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
 )
@@ -59,29 +58,26 @@ type SimulationOptions struct {
 }
 
 // SimulateScheduling determines whether candidate workloads can be rescheduled after disruption.
-func SimulateScheduling(ctx context.Context, kubeClient client.Client, cluster *state.Cluster, provisioner *provisioning.Provisioner, clk clock.Clock, recorder events.Recorder,
+func SimulateScheduling(ctx context.Context, kubeClient client.Client, provisioner *provisioning.Provisioner, clk clock.Clock, recorder events.Recorder,
 	schedulerOpts []scheduling.Options, simulationOpts SimulationOptions, candidates ...*Candidate,
 ) (scheduling.Results, error) {
-	candidateNames := sets.New[string](lo.Map(candidates, func(t *Candidate, i int) string { return t.Name() })...)
-	nodes := cluster.DeepCopyNodes()
-	deletingNodes := nodes.Deleting()
-	stateNodes := lo.Filter(nodes.Active(), func(n *state.StateNode, _ int) bool {
-		return !candidateNames.Has(n.Name())
+	candidateKeys := sets.New(lo.Map(candidates, func(t *Candidate, i int) karpentercluster.NodeKey { return t.Key() })...)
+	// The cluster's capacity, as the provisioner schedules onto it.
+	activeNodes, deletingNodes := provisioner.ExistingNodes()
+	remainingNodes := lo.Filter(activeNodes, func(n karpentercluster.NodeView, _ int) bool {
+		return !candidateKeys.Has(n.Key())
 	})
 
 	// We do one final check to ensure that the node that we are attempting to consolidate isn't
-	// already handled for deletion by some other controller. This could happen if the node was markedForDeletion
-	// between returning the candidates and getting the stateNodes above
-	if _, ok := lo.Find(deletingNodes, func(n *state.StateNode) bool {
-		return candidateNames.Has(n.Name())
+	// already handled for deletion by some other controller. This could happen if the node was marked for deletion
+	// between returning the candidates and getting the remainingNodes above
+	if _, ok := lo.Find(deletingNodes, func(n karpentercluster.NodeView) bool {
+		return candidateKeys.Has(n.Key())
 	}); ok {
 		return scheduling.Results{}, errCandidateDeleting
 	}
 
-	pods, err := provisioner.GetPendingPods(ctx)
-	if err != nil {
-		return scheduling.Results{}, fmt.Errorf("determining pending pods, %w", err)
-	}
+	pods := provisioner.GetPendingPods(ctx)
 
 	// candidatePods are the pods on consolidation candidate nodes that we will reschedule. Their UIDs feed
 	// deletingPodUIDs below so the DRA allocator frees the devices they hold and re-allocates their claims onto the
@@ -108,7 +104,7 @@ func SimulateScheduling(ctx context.Context, kubeClient client.Client, cluster *
 	}
 	pods = append(pods, candidatePods...)
 
-	deletingNodePods, err := deletingNodes.CurrentlyReschedulablePods(ctx, kubeClient, clk, recorder)
+	deletingNodePods, err := provisioner.CurrentlyReschedulablePods(ctx, deletingNodes...)
 	if err != nil {
 		return scheduling.Results{}, fmt.Errorf("failed to get pods from deleting nodes, %w", err)
 	}
@@ -126,7 +122,7 @@ func SimulateScheduling(ctx context.Context, kubeClient client.Client, cluster *
 	scheduler, err := provisioner.NewScheduler(
 		log.IntoContext(ctx, operatorlogging.NopLogger),
 		pods,
-		stateNodes,
+		remainingNodes,
 		deletingPodUIDs,
 		opts...,
 	)
@@ -191,7 +187,6 @@ func SimulateScheduling(ctx context.Context, kubeClient client.Client, cluster *
 func SimulateSchedulingWithReservedFallback(
 	ctx context.Context,
 	kubeClient client.Client,
-	cluster *state.Cluster,
 	provisioner *provisioning.Provisioner,
 	clk clock.Clock,
 	recorder events.Recorder,
@@ -200,7 +195,7 @@ func SimulateSchedulingWithReservedFallback(
 	simulationOpts SimulationOptions,
 ) (results scheduling.Results, terminateFirst bool, err error) {
 	// Pass 1: replace-first feasibility.
-	results, err = SimulateScheduling(ctx, kubeClient, cluster, provisioner, clk, recorder, nil, simulationOpts, candidate)
+	results, err = SimulateScheduling(ctx, kubeClient, provisioner, clk, recorder, nil, simulationOpts, candidate)
 	if err != nil || results.AllNonPendingPodsScheduled() {
 		return results, false, err
 	}
@@ -212,13 +207,13 @@ func SimulateSchedulingWithReservedFallback(
 	if !terminateFirstEnabled || candidate.capacityType != v1.CapacityTypeReserved || reservationID == "" {
 		return results, false, nil
 	}
-	if awaitsTransientCapacity(ctx, provisioner.CloudProvider(), candidate) {
+	if awaitsTransientCapacity(ctx, provisioner.InstanceTypes(), candidate) {
 		return results, false, nil
 	}
 
 	// Pass 2: terminate-first feasibility — credit the candidate's reservation slot back and require every pod to place
 	// under strict mode.
-	tfResults, err := SimulateScheduling(ctx, kubeClient, cluster, provisioner, clk, recorder,
+	tfResults, err := SimulateScheduling(ctx, kubeClient, provisioner, clk, recorder,
 		[]scheduling.Options{scheduling.DisableReservedCapacityFallback, scheduling.CreditReservationCapacity(reservationID, 1)}, simulationOpts, candidate)
 	if err != nil {
 		return results, false, err
@@ -232,27 +227,6 @@ func SimulateSchedulingWithReservedFallback(
 	return results, false, nil
 }
 
-// UninitializedNodeError tracks a special pod error for disruption where pods schedule to a node
-// that hasn't been initialized yet, meaning that we can't be confident to make a disruption decision based off of it
-type UninitializedNodeError struct {
-	*scheduling.ExistingNode
-}
-
-func NewUninitializedNodeError(node *scheduling.ExistingNode) *UninitializedNodeError {
-	return &UninitializedNodeError{ExistingNode: node}
-}
-
-func (u *UninitializedNodeError) Error() string {
-	var info []string
-	if u.NodeClaim != nil {
-		info = append(info, fmt.Sprintf("nodeclaim/%s", u.NodeClaim.Name))
-	}
-	if u.Node != nil {
-		info = append(info, fmt.Sprintf("node/%s", u.Node.Name))
-	}
-	return fmt.Sprintf("would schedule against uninitialized %s", strings.Join(info, ", "))
-}
-
 // instanceTypesAreSubset returns true if the lhs slice of instance types are a subset of the rhs.
 func instanceTypesAreSubset(lhs []*cloudprovider.InstanceType, rhs []*cloudprovider.InstanceType) bool {
 	rhsNames := sets.New[string](lo.Map(rhs, func(t *cloudprovider.InstanceType, i int) string { return t.Name })...)
@@ -261,21 +235,24 @@ func instanceTypesAreSubset(lhs []*cloudprovider.InstanceType, rhs []*cloudprovi
 }
 
 // GetCandidates returns nodes that appear to be currently deprovisionable based off of their nodePool.
-func GetCandidates(ctx context.Context, cluster *state.Cluster, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+// The candidates are the launched NodeClaims, with the pods bound to their Nodes, and their NodePools' instance types.
+func GetCandidates(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *pod.Index[string],
+	instanceTypes *karpentercluster.InstanceTypes, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
-	candidates, _, err := GetCandidatesWithTotals(ctx, cluster, kubeClient, recorder, clk, cloudProvider, shouldDisrupt, disruptionClass, queue, nil)
+	candidates, _, err := GetCandidatesWithTotals(ctx, nodeClaims, podsByNode, instanceTypes, kubeClient, recorder, clk, cloudProvider, shouldDisrupt, disruptionClass, queue, nil)
 	return candidates, err
 }
 
 // GetCandidatesWithTotals returns candidates and NodePoolTotals computed from all
 // candidates before filtering, so balanced scoring normalizes against the full pool.
-// When clusterCost is non-nil, TotalCost is read from precomputed cluster state
-// rather than re-summed from candidates.
-func GetCandidatesWithTotals(ctx context.Context, cluster *state.Cluster, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
-	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, clusterCost *cost.ClusterCost,
+// When nodePools is non-nil, TotalCost is each NodePool's derived Cost rather
+// than re-summed from candidates.
+func GetCandidatesWithTotals(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *pod.Index[string],
+	instanceTypes *karpentercluster.InstanceTypes, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, nodePools *karpentercluster.NodePools,
 ) ([]*Candidate, map[string]NodePoolTotals, error) {
-	nodePoolMap, nodePoolToInstanceTypesMap, err := BuildNodePoolMap(ctx, kubeClient, cloudProvider)
+	nodePoolMap, nodePoolToInstanceTypesMap, err := BuildNodePoolMap(ctx, kubeClient, cloudProvider, instanceTypes)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -288,14 +265,18 @@ func GetCandidatesWithTotals(ctx context.Context, cluster *state.Cluster, kubeCl
 	// Using a fixed value is important for repair which tie-breaks candidates based on their DisruptionCost.
 	// We don't want the order in which candidates are evaluated to affect their DisruptionCost.
 	var fixedNowClk clock.Clock = fixedNowClock{Clock: clk, now: clk.Now()}
-	allNodes := cluster.DeepCopyNodes()
-	allCandidates := lo.FilterMap(allNodes, func(n *state.StateNode, _ int) (*Candidate, bool) {
-		cn, e := NewCandidate(ctx, kubeClient, recorder, fixedNowClk, n, pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruptionClass)
+	// The candidates only read their entries; one that's written is copied first.
+	allNodes := launchedNodeClaims(nodeClaims)
+	allCandidates := lo.FilterMap(allNodes, func(n karpentercluster.NodeClaimEntry, _ int) (*Candidate, bool) {
+		cn, e := NewCandidate(ctx, podsByNode, recorder,
+			fixedNowClk, n, pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruptionClass)
 		return cn, e == nil
 	})
 	// Compute totals using ALL nodes for disruption cost denominator (RFC requirement:
 	// "Non-candidate nodes still contribute to the denominators").
-	nodePoolTotals := computeNodePoolTotals(ctx, allCandidates, []*state.StateNode(allNodes), clusterCost)
+	nodePoolTotals := computeNodePoolTotals(ctx, allCandidates, lo.Map(allNodes, func(n karpentercluster.NodeClaimEntry, _ int) karpentercluster.NodeView {
+		return karpentercluster.ViewOfNodeClaim(n)
+	}), nodePools)
 	filtered := lo.Filter(allCandidates, func(c *Candidate, _ int) bool { return shouldDisrupt(ctx, c) })
 	return filtered, nodePoolTotals, nil
 }
@@ -309,8 +290,9 @@ type fixedNowClock struct {
 func (c fixedNowClock) Now() time.Time                  { return c.now }
 func (c fixedNowClock) Since(t time.Time) time.Duration { return c.now.Sub(t) }
 
-// BuildNodePoolMap builds a provName -> nodePool map and a provName -> instanceName -> instance type map
-func BuildNodePoolMap(ctx context.Context, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider) (map[string]*v1.NodePool, map[string]map[string]*cloudprovider.InstanceType, error) {
+// BuildNodePoolMap builds a provName -> nodePool map and a provName -> instanceName -> instance type map, each
+// NodePool's instance types read from instanceTypes with its NodeOverlays applied.
+func BuildNodePoolMap(ctx context.Context, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *karpentercluster.InstanceTypes) (map[string]*v1.NodePool, map[string]map[string]*cloudprovider.InstanceType, error) {
 	nodePoolMap := map[string]*v1.NodePool{}
 	nodePools, err := nodepoolutils.ListManaged(ctx, kubeClient, cloudProvider)
 	if err != nil {
@@ -321,15 +303,11 @@ func BuildNodePoolMap(ctx context.Context, kubeClient client.Client, cloudProvid
 	for _, np := range nodePools {
 		nodePoolMap[np.Name] = np
 
-		nodePoolInstanceTypes, err := cloudProvider.GetInstanceTypes(ctx, np)
-		if err != nil {
-			if cloudprovider.IsUnevaluatedNodePoolError(err) {
-				log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).Error(err, "skipping, node overlays are not applied")
-				continue
-			}
+		nodePoolInstanceTypes, ok := instanceTypes.NodePool(np)
+		if !ok {
 			// don't error out on building the node pool, we just won't be able to handle any nodes that
-			// were created by it
-			log.FromContext(ctx).Error(err, "failed listing instance types", "nodepool", np.Name)
+			// were created by it until its instance types sync
+			log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("skipping, awaiting its instance types")
 			continue
 		}
 		if len(nodePoolInstanceTypes) == 0 {
@@ -343,23 +321,38 @@ func BuildNodePoolMap(ctx context.Context, kubeClient client.Client, cloudProvid
 	return nodePoolMap, nodePoolToInstanceTypesMap, nil
 }
 
-// The disrupting count is reason-dependent, so pass the same reason on to
-// MustGetAllowedDisruptions or NodePoolBudgetMap.
-func NodePoolStats(cluster *state.Cluster, reason v1.DisruptionReason) (numNodes, disrupting map[string]int) {
-	return NodePoolStatsFromNodes(cluster.DeepCopyNodes(), reason)
+// NodePoolStats returns the NodePool's nodes counted toward its disruption budgets, and how many of them already
+// consume the budget for reason. A node consumes a budget when it is:
+//  1. Marked for deletion (a disruption is already in flight),
+//  2. Rebooting, or re-initializing after a successful reboot (an in-place disruption is still in flight), for every
+//     reason, so that other methods don't disrupt concurrently and exceed the budget, or
+//  3. NotReady, except for the Unhealthy (repair) budget.
+//
+// Repair must not count merely-unhealthy nodes: NotReady is precisely repair's trigger, so counting those nodes against
+// the repair budget would let a wave of unhealthy nodes starve the very budget that repairs them (a node.health cohort
+// could zero the budget and freeze repair). An in-flight repair still counts once its candidate carries the deletion mark.
+// Other reasons keep the reason-agnostic "unhealthy nodes consume budget" semantics introduced for consolidation/drift
+// (kubernetes-sigs/karpenter#981). Cluster state derives the counts as nodes change; karpentercluster.NodePoolFields.Disruption
+// says which nodes count.
+func NodePoolStats(nodePools *karpentercluster.NodePools, nodePool string, reason v1.DisruptionReason) (numNodes, disrupting int) {
+	e, _ := nodePools.Get(nodePool, client.UnsafeDisableDeepCopy)
+	d := e.Derived.Disruption
+	return d.Nodes, d.Disrupting + lo.Ternary(reason == v1.DisruptionReasonUnhealthy, 0, d.NotReady)
 }
 
-func NodePoolBudgetMap(ctx context.Context, clk clock.Clock, nodePools map[string]*v1.NodePool, numNodes, disrupting map[string]int, reason v1.DisruptionReason) map[string]int {
+// NodePoolBudgetMap returns the disruptions each NodePool still allows for reason, clamped to zero.
+func NodePoolBudgetMap(ctx context.Context, clk clock.Clock, nodePools *karpentercluster.NodePools, managed map[string]*v1.NodePool, reason v1.DisruptionReason) map[string]int {
 	out := map[string]int{}
-	for name, np := range nodePools {
-		allowed := np.MustGetAllowedDisruptions(clk, numNodes[name], reason)
-		remaining := allowed - disrupting[name]
+	for name, np := range managed {
+		numNodes, disrupting := NodePoolStats(nodePools, name, reason)
+		allowed := np.MustGetAllowedDisruptions(clk, numNodes, reason)
+		remaining := allowed - disrupting
 		if remaining < 0 {
 			log.FromContext(ctx).V(1).WithValues(
 				"nodePool", name,
 				"reason", string(reason),
 				"allowed", allowed,
-				"disrupting", disrupting[name],
+				"disrupting", disrupting,
 			).Info("disruption budget already exhausted; clamping to 0")
 			remaining = 0
 		}
@@ -368,73 +361,26 @@ func NodePoolBudgetMap(ctx context.Context, clk clock.Clock, nodePools map[strin
 	return out
 }
 
-// NodePoolStats against a snapshot the caller already holds.
-func NodePoolStatsFromNodes(nodes []*state.StateNode, reason v1.DisruptionReason) (numNodes, disrupting map[string]int) {
-	numNodes = map[string]int{}
-	disrupting = map[string]int{}
-	for _, node := range nodes {
-		// We only consider nodes that we own and are initialized towards the total.
-		// If a node is launched/registered, but not initialized, pods aren't scheduled
-		// to the node, and these are treated as unhealthy until they're cleaned up.
-		// This prevents odd roundup cases with percentages where replacement nodes that
-		// aren't initialized could be counted towards the total, resulting in more disruptions
-		// to active nodes than desired, where Karpenter should wait for these nodes to be
-		// healthy before continuing. Reboot resets Initialized at issuance, but the node
-		// still counts against the budget until it re-initializes after the reboot
-		// succeeds, so a stuck re-initialization keeps holding the budget.
-		rebootDisrupting := node.RebootInProgress() || node.RebootReinitializing()
-		if !node.Managed() || (!node.Initialized() && !rebootDisrupting) {
-			continue
-		}
-
-		// Additionally, don't consider nodeclaims that have the terminating condition. A nodeclaim should have
-		// the Terminating condition only when the node is drained and cloudprovider.Delete() was successful
-		// on the underlying cloud provider machine.
-		if node.NodeClaim.StatusConditions().Get(v1.ConditionTypeInstanceTerminating).IsTrue() {
-			continue
-		}
-
-		nodePool := node.Labels()[v1.NodePoolLabelKey]
-		numNodes[nodePool]++
-
-		// A node is subtracted from the allowed disruptions when it is:
-		//   1. Marked for deletion (a disruption is already in flight),
-		//   2. Rebooting or re-initializing after a reboot (an in-place disruption is still in flight), for every reason, or
-		//   3. NotReady — EXCEPT for the Unhealthy (repair) budget.
-		// Repair must not count merely-unhealthy nodes: NotReady is precisely repair's trigger, so counting those
-		// nodes against the repair budget would let a wave of unhealthy nodes starve the very budget that repairs them
-		// (a node.health cohort could zero the budget and freeze repair). An in-flight repair still counts once its
-		// candidate is MarkedForDeletion. Other reasons keep the reason-agnostic "unhealthy nodes consume budget"
-		// semantics introduced for consolidation/drift (kubernetes-sigs/karpenter#981).
-		notReady := nodeutils.GetCondition(node.Node, corev1.NodeReady).Status != corev1.ConditionTrue
-		// Count reboots against every disruption budget until the node re-initializes, otherwise
-		// other methods could disrupt concurrently and exceed the NodePool budget.
-		if node.MarkedForDeletion() || rebootDisrupting || (notReady && reason != v1.DisruptionReasonUnhealthy) {
-			disrupting[nodePool]++
-		}
-	}
-	return numNodes, disrupting
-}
-
 // BuildDisruptionBudgets prepares our disruption budget mapping. The disruption budget maps each disruption reason to the number of allowed disruptions.
 // We calculate allowed disruptions by taking the max disruptions allowed by disruption reason and subtracting the number of nodes that are NotReady and already being deleted by that disruption reason.
-func BuildDisruptionBudgetMapping(ctx context.Context, cluster *state.Cluster, clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, reason v1.DisruptionReason) (map[string]int, error) {
+func BuildDisruptionBudgetMapping(ctx context.Context, nodePools *karpentercluster.NodePools, clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, reason v1.DisruptionReason) (map[string]int, error) {
 	disruptionBudgetMapping := map[string]int{}
-	numNodes, disrupting := NodePoolStats(cluster, reason)
-	nodePools, err := nodepoolutils.ListManaged(ctx, kubeClient, cloudProvider)
+	managed, err := nodepoolutils.ListManaged(ctx, kubeClient, cloudProvider)
 	if err != nil {
 		return disruptionBudgetMapping, fmt.Errorf("listing node pools, %w", err)
 	}
-	for _, nodePool := range nodePools {
-		allowedDisruptions := nodePool.MustGetAllowedDisruptions(clk, numNodes[nodePool.Name], reason)
-		disruptionBudgetMapping[nodePool.Name] = lo.Max([]int{allowedDisruptions - disrupting[nodePool.Name], 0})
+	for _, nodePool := range managed {
+		numNodes, disrupting := NodePoolStats(nodePools, nodePool.Name, reason)
+
+		allowedDisruptions := nodePool.MustGetAllowedDisruptions(clk, numNodes, reason)
+		disruptionBudgetMapping[nodePool.Name] = lo.Max([]int{allowedDisruptions - disrupting, 0})
 		NodePoolAllowedDisruptions.Set(float64(allowedDisruptions), map[string]string{
 			metrics.NodePoolLabel: nodePool.Name, metrics.ReasonLabel: strings.ToLower(string(reason)),
 		})
-		NodePoolNodesConsumingBudgets.Set(float64(disrupting[nodePool.Name]), map[string]string{
+		NodePoolNodesConsumingBudgets.Set(float64(disrupting), map[string]string{
 			metrics.NodePoolLabel: nodePool.Name, metrics.ReasonLabel: strings.ToLower(string(reason)),
 		})
-		if numNodes[nodePool.Name] != 0 && allowedDisruptions == 0 {
+		if numNodes != 0 && allowedDisruptions == 0 {
 			recorder.Publish(disruptionevents.NodePoolBlockedForDisruptionReason(nodePool, reason))
 		}
 	}
@@ -472,10 +418,10 @@ func templateCompatibleOffering(nct *scheduling.NodeClaimTemplate, it *cloudprov
 // replacement doesn't depend on a reservation slot, so the NodePool waits for that capacity rather than terminating
 // first. A non-reserved offering that isn't Compatible can never launch, so it doesn't count. A static
 // replacement is the bare NodePool template, so this is an offering lookup rather than a scheduling simulation.
-func staticReservations(ctx context.Context, cloudProvider cloudprovider.CloudProvider, np *v1.NodePool, nct *scheduling.NodeClaimTemplate) (bool, sets.Set[string], error) {
-	its, err := cloudProvider.GetInstanceTypes(ctx, np)
-	if err != nil {
-		return false, nil, serrors.Wrap(fmt.Errorf("getting instance types, %w", err), "NodePool", klog.KObj(np))
+func staticReservations(instanceTypes *karpentercluster.InstanceTypes, np *v1.NodePool, nct *scheduling.NodeClaimTemplate) (bool, sets.Set[string], error) {
+	its, ok := instanceTypes.NodePool(np)
+	if !ok {
+		return false, nil, serrors.Wrap(fmt.Errorf("instance types aren't synced"), "NodePool", klog.KObj(np))
 	}
 	offered := sets.New[string]()
 	for _, it := range its {
@@ -501,12 +447,12 @@ func staticReservations(ctx context.Context, cloudProvider cloudprovider.CloudPr
 
 // awaitsTransientCapacity reports whether the candidate's NodePool has a non-reserved offering that's only transiently
 // unavailable (Compatible but not Available) and that every reschedulable pod could use.
-func awaitsTransientCapacity(ctx context.Context, cloudProvider cloudprovider.CloudProvider, c *Candidate) bool {
+func awaitsTransientCapacity(ctx context.Context, instanceTypes *karpentercluster.InstanceTypes, c *Candidate) bool {
 	// The simulation drops instance types with no Available offering, so look them up.
-	its, err := cloudProvider.GetInstanceTypes(ctx, c.NodePool)
-	if err != nil {
+	its, ok := instanceTypes.NodePool(c.NodePool)
+	if !ok {
 		// We can't rule out a fallback that may come back, so wait.
-		log.FromContext(ctx).Error(serrors.Wrap(fmt.Errorf("getting instance types, %w", err), "NodePool", klog.KObj(c.NodePool)), "waiting instead of terminating first")
+		log.FromContext(ctx).WithValues("NodePool", klog.KObj(c.NodePool)).Info("waiting instead of terminating first, its instance types aren't synced")
 		return true
 	}
 	nct := scheduling.NewNodeClaimTemplate(c.NodePool)

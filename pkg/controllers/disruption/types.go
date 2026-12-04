@@ -30,16 +30,17 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
+	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
-	"sigs.k8s.io/karpenter/pkg/controllers/node/health"
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
+
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -77,10 +78,17 @@ type Method interface {
 
 type CandidateFilter func(context.Context, *Candidate) bool
 
-// Candidate is a state.StateNode that we are considering for disruption along with extra information to be used in
-// making that determination
+// Candidate is a managed node that we are considering for disruption, read from its NodeClaim's entry, along with extra
+// information to be used in making that determination. Its NodeView reads the node's facts.
 type Candidate struct {
-	*state.StateNode
+	karpentercluster.NodeView
+	// Entry is the node's NodeClaim entry as the candidate was built from it. Its objects are the store's: read-only.
+	Entry karpentercluster.NodeClaimEntry
+	// NodeClaim and Node are the view's objects, the store's, which a caller must copy before changing or writing. The
+	// queue replaces NodeClaim with a fresher read before it deletes it.
+	NodeClaim *v1.NodeClaim
+	Node      *corev1.Node
+
 	instanceType      *cloudprovider.InstanceType
 	NodePool          *v1.NodePool
 	zone              string
@@ -102,7 +110,7 @@ type Candidate struct {
 	TerminationGracePeriod *time.Duration
 	// RepairPolicyResult is the policy decision for this candidate's current node snapshot. ShouldDisrupt populates it,
 	// so a repair pass evaluates each candidate once before sorting and constructing a command.
-	RepairPolicyResult health.RepairResult
+	RepairPolicyResult repair.Result
 	// RebootEscalated reports that recent reboot history converted a reboot decision to replacement.
 	RebootEscalated bool
 }
@@ -147,11 +155,12 @@ func (c *Candidate) IsEmpty() bool {
 	return c.RescheduleDisruptionCost <= disruptionutils.PerNodeBaseDisruptionCost
 }
 
-func NewCandidate(ctx context.Context, kubeClient client.Client, recorder events.Recorder, clk clock.Clock, node *state.StateNode, pdbs pdb.Limits,
+func NewCandidate(ctx context.Context, podsByNode *clusterpod.Index[string], recorder events.Recorder, clk clock.Clock, entry karpentercluster.NodeClaimEntry, pdbs pdb.Limits,
 	nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType, queue *Queue, disruptionClass string,
 ) (*Candidate, error) {
+	node := newCandidateNode(entry)
 	// If the orchestration queue is already considering a candidate we want to disrupt, don't consider it a candidate.
-	if queue.HasAny(node.ProviderID()) {
+	if queue.HasNode(entry) {
 		return nil, fmt.Errorf("candidate is already being disrupted")
 	}
 	if disruptionClass == RepairDisruptionClass && node.NodeClaim != nil && node.Labels()[v1.NodePoolLabelKey] == "" {
@@ -160,12 +169,12 @@ func NewCandidate(ctx context.Context, kubeClient client.Client, recorder events
 		return nil, serrors.Wrap(fmt.Errorf("repair requires a nodepool"), "NodeClaim", klog.KObj(node.NodeClaim))
 	}
 
-	err := node.ValidateNodeDisruptable(clk)
+	err := ValidateNodeDisruptable(entry, clk)
 	if err != nil {
 		// Repair is voluntary but is NOT discretionary: do-not-disrupt was never intended to strand a broken node.
 		// Nor is a node that never initializes left stranded, since nothing else replaces it.
 		if disruptionClass == RepairDisruptionClass {
-			err = state.IgnoreNodeUninitializedError(state.IgnoreNodeDoNotDisruptError(err))
+			err = IgnoreNodeUninitializedError(IgnoreNodeDoNotDisruptError(err))
 		}
 		if err != nil {
 			// Only emit an event for Karpenter-managed nodes.
@@ -173,7 +182,7 @@ func NewCandidate(ctx context.Context, kubeClient client.Client, recorder events
 				recorder.Publish(disruptionevents.Blocked(node.Node, node.NodeClaim, pretty.Sentence(err.Error()))...)
 			}
 			err = fmt.Errorf("validating node for disruption, %w", err)
-			if node.Node == nil || !node.Registered() {
+			if node.Node == nil || !karpentercluster.Registered(entry) {
 				return nil, serrors.Wrap(err, "NodeClaim", klog.KObj(node.NodeClaim))
 			}
 			return nil, serrors.Wrap(err, "Node", klog.KObj(node.Node))
@@ -191,7 +200,7 @@ func NewCandidate(ctx context.Context, kubeClient client.Client, recorder events
 	}
 	// We only care if instanceType in non-empty consolidation to do price-comparison.
 	instanceType := instanceTypeMap[node.Labels()[corev1.LabelInstanceTypeStable]]
-	pods, err := node.ValidatePodsDisruptable(ctx, kubeClient, pdbs, clk, recorder)
+	pods, err := ValidatePodsDisruptable(podsByNode, entry, pdbs, clk, recorder)
 	hasPodBlockers := false
 	if err != nil {
 		// Repair resolves its policy deadline after candidate construction, so retain whether pod blockers were ignored
@@ -199,10 +208,10 @@ func NewCandidate(ctx context.Context, kubeClient client.Client, recorder events
 		validationErr := err
 		switch {
 		case disruptionClass == RepairDisruptionClass:
-			validationErr = state.IgnorePodBlockEvictionError(err)
+			validationErr = IgnorePodBlockEvictionError(err)
 			hasPodBlockers = validationErr == nil
 		case disruptionClass == EventualDisruptionClass && node.NodeClaim.Spec.TerminationGracePeriod != nil:
-			validationErr = state.IgnorePodBlockEvictionError(err)
+			validationErr = IgnorePodBlockEvictionError(err)
 		}
 		if validationErr != nil {
 			recorder.Publish(disruptionevents.Blocked(node.Node, node.NodeClaim, pretty.Sentence(err.Error()))...)
@@ -212,7 +221,10 @@ func NewCandidate(ctx context.Context, kubeClient client.Client, recorder events
 	reschedulable := lo.Filter(pods, func(p *corev1.Pod, _ int) bool { return pod.IsReschedulable(p) })
 	price, _ := cloudprovider.PriceNodeClaim(ctx, node.NodeClaim, instanceType)
 	return &Candidate{
-		StateNode:         node,
+		NodeView:          node.NodeView,
+		Entry:             node.Entry,
+		NodeClaim:         node.NodeClaim,
+		Node:              node.Node,
 		instanceType:      instanceType,
 		NodePool:          nodePool,
 		capacityType:      node.Labels()[v1.CapacityTypeLabelKey],
@@ -224,6 +236,12 @@ func NewCandidate(ctx context.Context, kubeClient client.Client, recorder events
 		Price:                    price,
 		RescheduleDisruptionCost: disruptionutils.ComputeRescheduleDisruptionCost(ctx, reschedulable),
 	}, nil
+}
+
+// newCandidateNode returns the candidate of a NodeClaim entry, with only its node: its view, entry and objects.
+func newCandidateNode(entry karpentercluster.NodeClaimEntry) *Candidate {
+	view := karpentercluster.ViewOfNodeClaim(entry)
+	return &Candidate{NodeView: view, Entry: entry, NodeClaim: view.NodeClaim(), Node: view.Node()}
 }
 
 type Replacement struct {
@@ -322,21 +340,9 @@ func (c Command) Decision() Decision {
 	}
 }
 
-// PoolDisruptionCost returns the disruption cost for a given pool. If the
-// pre-computed map is populated, it reads from there; otherwise it falls back
-// to computing from candidates (for backwards compat in tests).
+// PoolDisruptionCost returns the disruption cost for a given pool, from the costs computed when the command was built.
 func (c Command) PoolDisruptionCost(poolName string) float64 {
-	if c.PoolDisruptionCosts != nil {
-		return c.PoolDisruptionCosts[poolName]
-	}
-	// Fallback: compute from candidates directly.
-	var cost float64
-	for _, cand := range c.Candidates {
-		if cand.NodePool.Name == poolName {
-			cost += cand.RescheduleDisruptionCost
-		}
-	}
-	return cost
+	return c.PoolDisruptionCosts[poolName]
 }
 
 // computePoolDisruptionCosts groups candidates by NodePool name and sums
