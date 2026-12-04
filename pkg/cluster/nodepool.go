@@ -227,6 +227,9 @@ func (c nodeClaimCount) Update(f NodeClaimCounts, prev nodeClaimCount) NodeClaim
 	return f
 }
 
+// Equal compares the counts directly, so an unchanged contribution costs a comparison and no reflection.
+func (c nodeClaimCount) Equal(o nodeClaimCount) bool { return c == o }
+
 // nodeClaimDrifted is a NodeClaim's contribution to its NodePool's Drifted count: one while its Drifted condition is
 // true and it isn't deleting.
 func nodeClaimDrifted(_ string, e NodeClaimEntry) state.Count {

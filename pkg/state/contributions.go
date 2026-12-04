@@ -25,12 +25,18 @@ type Count int
 // Update returns f with n in place of prev.
 func (n Count) Update(f int, prev Count) int { return f + int(n) - int(prev) }
 
+// Equal compares counts directly, so an unchanged one costs a comparison and no reflection.
+func (n Count) Equal(o Count) bool { return n == o }
+
 // Sum is a contribution of x to a float64 field that sums every source's, such as a pod's eviction cost to its Node's
 // disruption cost. The zero Sum contributes nothing.
 type Sum float64
 
 // Update returns f with x in place of prev.
 func (x Sum) Update(f float64, prev Sum) float64 { return f + (float64(x) - float64(prev)) }
+
+// Equal compares sums directly, so an unchanged one costs a comparison and no reflection.
+func (x Sum) Equal(o Sum) bool { return x == o }
 
 // Value is a contribution that sets a field to V, for a join such as a Node onto its NodeClaim's entry: Update sets the
 // field to V, so the zero Value, which removes a source, zeroes it. It keeps the contribution laws only while each key

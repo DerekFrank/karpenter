@@ -94,6 +94,9 @@ func (c nodeClaimDisruptionCount) Update(f NodePoolDisruption, prev nodeClaimDis
 	return f
 }
 
+// Equal compares the counts directly, so an unchanged contribution costs a comparison and no reflection.
+func (c nodeClaimDisruptionCount) Equal(o nodeClaimDisruptionCount) bool { return c == o }
+
 // nodeClaimDisruption returns a counted NodeClaim's contribution to its NodePool's disruption counts. A NodeClaim
 // without a linked Node reads as not Ready: an initialized NodeClaim's Node has registered, so it has the owner
 // reference that links it, and a missing one is gone.
