@@ -456,6 +456,9 @@ func (p *Provisioner) Schedule(ctx context.Context) (scheduler.Results, error) {
 		return scheduler.Results{}, err
 	}
 	results = results.TruncateInstanceTypes(ctx, scheduler.MaxInstanceTypes)
+	if options.FromContext(ctx).FeatureGates.CapacityBuffer {
+		results.InfeasiblePods = p.InfeasiblePods(ctx, results.PodErrors, IsVirtualPod)
+	}
 	reservedOfferingErrors := results.ReservedOfferingErrors()
 	if len(reservedOfferingErrors) != 0 {
 		log.FromContext(ctx).V(1).WithValues(

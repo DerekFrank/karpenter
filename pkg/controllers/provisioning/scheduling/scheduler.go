@@ -102,6 +102,8 @@ type options struct {
 	// disruption candidate will free when it is terminated. Used by the terminate-first "would the pods fit once the
 	// slot is freed?" pass.
 	creditReservationCapacity map[string]int
+	// assumeAvailable treats every Compatible offering as Available and ignores NodePool limits. See AssumeAvailable.
+	assumeAvailable bool
 }
 
 type Options = option.Function[options]
@@ -141,6 +143,40 @@ var IsConsolidationSimulation = func(opts *options) {
 	opts.enforceConsolidateAfter = true
 }
 
+// AssumeAvailable makes the scheduler answer "could these pods ever launch?" rather than "can they launch now?". Every
+// offering that is Compatible with its NodeClass is treated as Available with unlimited reservation capacity, and
+// NodePool limits are ignored. A pod that fails anyway can't launch until a NodePool, NodeClass or the pod changes.
+var AssumeAvailable = func(opts *options) {
+	opts.assumeAvailable = true
+}
+
+// assumeAvailable returns the instance types with every Compatible offering Available and every reservation unlimited.
+// Instance types that would change are copied, so the shared ones, and the allocatable and device sets cached on them,
+// are left alone. The others are returned as they are, with their caches already warm, and each instance type is
+// copied at most once even when several NodePools share it.
+func assumeAvailable(instanceTypes map[string][]*cloudprovider.InstanceType) map[string][]*cloudprovider.InstanceType {
+	copies := map[*cloudprovider.InstanceType]*cloudprovider.InstanceType{}
+	return lo.MapValues(instanceTypes, func(its []*cloudprovider.InstanceType, _ string) []*cloudprovider.InstanceType {
+		return lo.Map(its, func(it *cloudprovider.InstanceType, _ int) *cloudprovider.InstanceType {
+			if !lo.ContainsBy(it.Offerings, func(o *cloudprovider.Offering) bool {
+				return o.Available != o.Compatible || o.CapacityType() == v1.CapacityTypeReserved
+			}) {
+				return it
+			}
+			if c, ok := copies[it]; ok {
+				return c
+			}
+			c := it.DeepCopy()
+			for _, o := range c.Offerings {
+				o.Available = o.Compatible
+				o.ReservationCapacity = math.MaxInt32
+			}
+			copies[it] = c
+			return c
+		})
+	})
+}
+
 func NewScheduler(
 	ctx context.Context,
 	kubeClient client.Client,
@@ -160,6 +196,9 @@ func NewScheduler(
 ) *Scheduler {
 	resolved := option.Resolve(opts...)
 	minValuesPolicy := resolved.minValuesPolicy
+	if resolved.assumeAvailable {
+		instanceTypes = assumeAvailable(instanceTypes)
+	}
 
 	// Seed the reservation manager, then credit back any slots the caller expects a disruption candidate to free on
 	// termination (terminate-first "would the pods fit once freed?" pass).
@@ -180,9 +219,11 @@ func NewScheduler(
 	}
 	// Pre-filter instance types eligible for NodePools to reduce work done during scheduling loops for pods
 	// if no templates remain, we still want to build the scheduler so that Karpenter can ack pods which can schedule to existing and in-flight capacity
+	allTemplates := make([]*NodeClaimTemplate, 0, len(nodePools))
 	templates := lo.FilterMap(nodePools, func(np *v1.NodePool, _ int) (*NodeClaimTemplate, bool) {
 		var err error
 		nct := NewNodeClaimTemplate(np)
+		allTemplates = append(allTemplates, nct)
 		nct.InstanceTypeOptions, _, err = filterInstanceTypesByRequirements(instanceTypes[np.Name], nct.Requirements, &corev1.Pod{}, corev1.ResourceList{}, []DaemonOverheadGroup{{InstanceTypes: instanceTypes[np.Name], HostPortUsage: scheduling.NewHostPortUsage()}}, corev1.ResourceList{}, minValuesPolicy == karpopts.MinValuesPolicyBestEffort)
 		if len(nct.InstanceTypeOptions) == 0 {
 			if instanceTypeFilterErr, ok := lo.ErrorsAs[InstanceTypeFilterError](err); ok && instanceTypeFilterErr.minValuesIncompatibleErr != nil {
@@ -208,7 +249,7 @@ func NewScheduler(
 		recorder:             recorder,
 		preferences:          &Preferences{ToleratePreferNoSchedule: toleratePreferNoSchedule},
 		remainingResources: lo.SliceToMap(nodePools, func(np *v1.NodePool) (string, corev1.ResourceList) {
-			return np.Name, corev1.ResourceList(np.Spec.Limits)
+			return np.Name, lo.Ternary(resolved.assumeAvailable, corev1.ResourceList{}, corev1.ResourceList(np.Spec.Limits))
 		}),
 		clock:                     clock,
 		reservationManager:        reservationManager,
@@ -223,6 +264,7 @@ func NewScheduler(
 		cachedOwnerResolutions:    prediction.OwnerResolutions{},
 		deletingPodUIDs:           deletingPodUIDs,
 		predictionStore:           predictionStore,
+		allNodeClaimTemplates:     allTemplates,
 	}
 
 	npByName := lo.SliceToMap(nodePools, func(np *v1.NodePool) (string, *v1.NodePool) {
@@ -243,6 +285,15 @@ func NewScheduler(
 	s.deletingNodeNames = deletingNodeNames
 	s.calculateExistingNodeClaims(ctx, stateNodes, daemonSetPods, nodeToNodePool, resolved.enforceConsolidateAfter)
 	return s
+}
+
+// HasUnresolvedNodePools reports whether some NodePool's instance types couldn't be resolved, so the scheduler couldn't
+// consider it at all.
+func (s *Scheduler) HasUnresolvedNodePools() bool {
+	return lo.SomeBy(s.allNodeClaimTemplates, func(nct *NodeClaimTemplate) bool {
+		_, ok := s.instanceTypes[nct.NodePoolName]
+		return !ok
+	})
 }
 
 type PodData struct {
@@ -295,6 +346,9 @@ type Scheduler struct {
 	cachedOwnerResolutions prediction.OwnerResolutions
 	deletingPodUIDs        sets.Set[types.UID] // pods being rescheduled off their nodes, the only ones predictions apply to
 	predictionStore        *prediction.Store
+	// allNodeClaimTemplates includes the templates of NodePools whose instance types were all filtered out before
+	// scheduling. See HasUnresolvedNodePools.
+	allNodeClaimTemplates []*NodeClaimTemplate
 }
 
 // DRAError indicates a pod will not be attempted to be scheduled because it has Dynamic Resource Allocation requirements
@@ -322,6 +376,9 @@ type Results struct {
 	ExistingNodes              []*ExistingNode
 	PodErrors                  map[*corev1.Pod]error
 	DRAClaimAllocationMetadata map[types.NamespacedName]*dynamicresources.ResourceClaimAllocationMetadata
+	// InfeasiblePods are failed pods that no NodePool can ever launch a node for until a NodePool, NodeClass or the pod
+	// changes. The scheduler doesn't set it; the provisioner fills it in for CapacityBuffer virtual pods.
+	InfeasiblePods sets.Set[types.UID]
 }
 
 // Record sends eventing and log messages back for the results that were produced from a scheduling run
