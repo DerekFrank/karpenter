@@ -24,7 +24,7 @@ import (
 )
 
 // Contribution is what one entry of a store contributes to one field of the Derived fields of an entry of another: the
-// field its Derive names. F is that field's type, or the Derived type itself for a Derive that names the whole struct.
+// field its Derive names. F is that field's type, never the whole Derived struct.
 // Derive dispatches each change to Update, and removes a contribution with the zero C as the receiver:
 //   - new to a key: next.Update(field, zero);
 //   - same key, contribution changed: next.Update(field, prev);
@@ -151,7 +151,8 @@ func (reads[K1, O1, D1, I1, K3, O3, D3, I3]) deriveOption() {}
 // mountsOf)). On each change of dep's entry under a key, including one that appears or drops, the Derive recomputes
 // the contribution of each source entry that of returns the key for. It indexes the source store by of, so of runs
 // under the source store's lock on every change of an entry, and is pure, cheap and never blocks, like a contribution.
-// A recompute that read dep before it changed is refused at commit, and the one the change triggers holds; every Derive from the source store recomputes the entry, and a
+// of may read the entries of the stores the Derive Reads, such as a NodeClaim's offering, found through the instance
+// type it Reads: each recompute a dep's change triggers indexes the source entry again. A recompute that read dep before it changed is refused at commit, and the one the change triggers holds; every Derive from the source store recomputes the entry, and a
 // Derive that reads no dep compares its unchanged contribution away.
 func Reads[K1 comparable, O1, D1, I1 any, K3 comparable, O3, D3, I3 any](dep Reader[K3, O3, D3, I3], of func(K1, Entry[O1, D1, I1]) []K3) DeriveOption {
 	return reads[K1, O1, D1, I1, K3, O3, D3, I3]{dep: dep, of: of}
@@ -173,9 +174,9 @@ func (r reads[K1, O1, D1, I1, K3, O3, D3, I3]) follow(src *core[K1, O1, D1, I1])
 // Derive keeps one field of the Derived fields of to's entries up to date from from's entries, such as each NodeClaim's
 // capacity summed onto its NodePool's Usage. Each entry of from contributes value(key, entry) to the field that field
 // points to in the Derived fields under the key that key(key, entry) returns in to, dispatched to the contribution's
-// Update as Contribution describes. field returns a pointer into the fields it's given, as NewIntent's does,
-// such as func(f *NodePoolFields) *int { return &f.Drifted }, or the fields themselves, func(f *D) *D { return f }, for
-// a contribution to the whole struct. A zero key means an entry contributes to nothing. A join is a Derive onto an
+// Update as Contribution describes. field returns the address of one field of the fields it's given, as NewIntent's
+// does, such as func(f *NodePoolFields) *int { return &f.Drifted }, never the fields themselves: a Derived that is the
+// field alone is a one-field struct. A zero key means an entry contributes to nothing. A join is a Derive onto an
 // entry, such as a Node onto its NodeClaim's entry.
 //
 // key, value and field are pure: key and value read only the source entry, never block and do no I/O. A value that depends on another

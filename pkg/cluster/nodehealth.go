@@ -44,11 +44,17 @@ type nodeHealthKey struct {
 	Cluster bool
 }
 
+// nodeHealthFields are the fields derived under a nodeHealthKey.
+type nodeHealthFields struct {
+	// Health counts the Nodes under the key, and the unhealthy ones among them.
+	Health NodeCounts
+}
+
 // NodeHealth keeps NodeCounts per NodePool and across the cluster for a caller's own idea of unhealthy
 // (DeriveNodeHealth), derived from the Node store. A Node counts once cluster state tracks it (Tracked), and stops
 // counting once it's gone. The counts per NodePool by the repair policy matcher are NodePoolFields.NodeHealth.
 type NodeHealth struct {
-	store *state.Store[nodeHealthKey, struct{}, NodeCounts, struct{}]
+	store *state.Store[nodeHealthKey, struct{}, nodeHealthFields, struct{}]
 	// unhealthyNodes indexes each unhealthy Node under the keys it counts toward: its NodePool's, and the cluster's once
 	// tracked.
 	unhealthyNodes *state.Index[string, *corev1.Node, NodeDerived, struct{}, nodeHealthKey]
@@ -57,13 +63,13 @@ type NodeHealth struct {
 // NodePool returns the counts of the Nodes labeled with the NodePool.
 func (h *NodeHealth) NodePool(name string) NodeCounts {
 	e, _ := h.store.Get(nodeHealthKey{NodePool: name})
-	return e.Derived
+	return e.Derived.Health
 }
 
 // Cluster returns the counts of every Node in the cluster, managed or not.
 func (h *NodeHealth) Cluster() NodeCounts {
 	e, _ := h.store.Get(nodeHealthKey{Cluster: true})
-	return e.Derived
+	return e.Derived.Health
 }
 
 // nodeCount is a Node's contribution to its counts: one node, and one unhealthy node if it's unhealthy. The zero
@@ -88,7 +94,7 @@ func (n nodeCount) Update(f NodeCounts, prev nodeCount) NodeCounts {
 // controller calls it from its Register. unhealthy must be pure: it runs on every change of a Node.
 func (n *Nodes) DeriveNodeHealth(unhealthy func(*corev1.Node) bool) *NodeHealth {
 	h := &NodeHealth{
-		store: state.NewStore[nodeHealthKey, struct{}, NodeCounts, struct{}](),
+		store: state.NewStore[nodeHealthKey, struct{}, nodeHealthFields, struct{}](),
 		unhealthyNodes: state.NewIndex(n.store, func(_ string, e NodeEntry) []nodeHealthKey {
 			if !unhealthy(e.Object) {
 				return nil
@@ -104,7 +110,7 @@ func (n *Nodes) DeriveNodeHealth(unhealthy func(*corev1.Node) bool) *NodeHealth 
 		}),
 	}
 	value := func(_ string, e NodeEntry) nodeCount { return newNodeCount(unhealthy(e.Object)) }
-	counts := func(f *NodeCounts) *NodeCounts { return f }
+	counts := func(f *nodeHealthFields) *NodeCounts { return &f.Health }
 	state.Derive(n.Reader, h.store, func(_ string, e NodeEntry) nodeHealthKey {
 		if np := nodePoolOfNode("", e.Object); np != "" {
 			return nodeHealthKey{NodePool: np}
@@ -134,7 +140,7 @@ type nodeHealthSource struct {
 
 func (src nodeHealthSource) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
 	h := src.h
-	context.AfterFunc(ctx, h.store.Subscribe(func(c state.Change[nodeHealthKey, struct{}, NodeCounts, struct{}]) {
+	context.AfterFunc(ctx, h.store.Subscribe(func(c state.Change[nodeHealthKey, struct{}, nodeHealthFields, struct{}]) {
 		if c.Existed == c.Exists && c.Old.Derived == c.New.Derived {
 			return
 		}

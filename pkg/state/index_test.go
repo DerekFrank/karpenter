@@ -74,7 +74,7 @@ func volumeStores() (pods *testPods, pvcs *testPVCs, nodes *pools, d *Derivation
 			n, _ := recomputes.LoadOrStore(k, new(atomic.Int64))
 			n.(*atomic.Int64).Add(1)
 			return volumeUsage(pvcs, k, e.Object)
-		}, whole, Reads(pvcs.Reader, mountsPVC))
+		}, usageField, Reads(pvcs.Reader, mountsPVC))
 	return pods, pvcs, nodes, d, recomputes
 }
 
@@ -163,7 +163,7 @@ var _ = ginkgo.Describe("Index", func() {
 		})
 		Derive(nodeClaims.Reader, nodes, func(types.NamespacedName, nodeClaimEntry) types.NamespacedName {
 			return types.NamespacedName{Name: "n"}
-		}, usageOf, whole)
+		}, usageOf, usageField)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		Expect(keysOf(cpu, 2)).To(BeEmpty(), "Derived waiting for its object, want it unindexed")
 		put(nodes, nodeClaim("n", "x", 1, "0"))
@@ -275,20 +275,20 @@ var _ = ginkgo.Describe("Derive Reads", func() {
 		pods.Feed(pod("b"), testPod{Node: "n", PVCs: []string{"x", "y"}})
 		pods.Feed(pod("c"), testPod{Node: "m", PVCs: []string{"y"}})
 		pods.Feed(pod("d"), testPod{Node: "m"})
-		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 7, Count: 2}, "m": {CPU: 3, Count: 2}}))
+		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 7, Count: 2}}, "m": {poolUsage: poolUsage{CPU: 3, Count: 2}}}))
 		before := map[string]int64{}
 		for _, name := range []string{"a", "b", "c", "d"} {
 			before[name] = recomputed(recomputes, pod(name))
 		}
 		pvcs.Feed(pvc("x"), 5)
-		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 13, Count: 2}, "m": {CPU: 3, Count: 2}}), "once x grew")
+		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 13, Count: 2}}, "m": {poolUsage: poolUsage{CPU: 3, Count: 2}}}), "once x grew")
 		for name, want := range map[string]int64{"a": 1, "b": 1, "c": 0, "d": 0} {
 			Expect(recomputed(recomputes, pod(name))-before[name]).To(Equal(want), "%s's recomputes on x's change", name)
 		}
 		pvcs.Feed(pvc("y"), 0)
-		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 10, Count: 2}, "m": {CPU: 0, Count: 2}}), "once y is gone")
+		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 10, Count: 2}}, "m": {poolUsage: poolUsage{CPU: 0, Count: 2}}}), "once y is gone")
 		pvcs.Feed(pvc("y"), 1)
-		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 11, Count: 2}, "m": {CPU: 1, Count: 2}}), "once y is back")
+		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 11, Count: 2}}, "m": {poolUsage: poolUsage{CPU: 1, Count: 2}}}), "once y is back")
 	})
 	ginkgo.It("should not commit a recompute that read the dependency from before it changed", func() {
 		pods, pvcs, nodes, d, _ := volumeStores()
@@ -296,9 +296,9 @@ var _ = ginkgo.Describe("Derive Reads", func() {
 		pods.Feed(pod("a"), testPod{Node: "n", PVCs: []string{"x"}})
 		commit := staleRead(d, pod("a"))
 		pvcs.Feed(pvc("x"), 6)
-		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 6, Count: 1}}), "the recompute the dependency's change triggers")
+		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 6, Count: 1}}}), "the recompute the dependency's change triggers")
 		Expect(commit()).To(BeFalse(), "a commit that read the dependency before it changed, want it refused")
-		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 6, Count: 1}}), "want the recompute from the new dependency to hold")
+		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 6, Count: 1}}}), "want the recompute from the new dependency to hold")
 	})
 	ginkgo.It("should do nothing on a change of a key no entry indexes", func() {
 		pods, pvcs, nodes, _, recomputes := volumeStores()
@@ -310,16 +310,16 @@ var _ = ginkgo.Describe("Derive Reads", func() {
 		pvcs.Feed(types.NamespacedName{Namespace: "elsewhere", Name: "x"}, 4)
 		Expect(recomputed(recomputes, pod("a"))).To(Equal(before), "a's recomputes")
 		Expect(changes.Load()).To(BeZero(), "the pods' notifications")
-		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 0, Count: 1}}))
+		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 0, Count: 1}}}))
 	})
 	ginkgo.It("should stop with its Derivation, and leave no index on the source once removed", func() {
 		pods, pvcs, nodes, d, _ := volumeStores()
 		pods.Feed(pod("a"), testPod{Node: "n", PVCs: []string{"x"}})
 		pvcs.Feed(pvc("x"), 2)
-		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 2, Count: 1}}))
+		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 2, Count: 1}}}))
 		d.stop()
 		pvcs.Feed(pvc("x"), 5)
-		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 2, Count: 1}}), "once stopped, want no recompute")
+		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 2, Count: 1}}}), "once stopped, want no recompute")
 		d.Remove()
 		pods.s.mu.Lock()
 		defer pods.s.mu.Unlock()
@@ -329,9 +329,11 @@ var _ = ginkgo.Describe("Derive Reads", func() {
 		pods, pvcs, nodes, _, _ := volumeStores()
 		key := func(_ types.NamespacedName, e testPodEntry) string { return e.Object.Node }
 		value := func(types.NamespacedName, testPodEntry) usage { return usage{} }
-		Expect(func() { Derive(pods.Reader, nodes, key, value, whole, FromObject(), Reads(pvcs.Reader, mountsPVC)) }).
+		Expect(func() {
+			Derive(pods.Reader, nodes, key, value, usageField, FromObject(), Reads(pvcs.Reader, mountsPVC))
+		}).
 			To(PanicWith(ContainSubstring("FromObject and Reads")))
-		Expect(func() { Derive(pods.Reader, nodes, key, value, whole, FromObject()) }).To(PanicWith(ContainSubstring("isn't comparable")))
+		Expect(func() { Derive(pods.Reader, nodes, key, value, usageField, FromObject()) }).To(PanicWith(ContainSubstring("isn't comparable")))
 	})
 	ginkgo.It("should converge on a recount under concurrent dependency and target churn", func() {
 		pods, pvcs, nodes, _, _ := volumeStores()

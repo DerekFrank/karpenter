@@ -24,12 +24,15 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/metrics/nodepool"
@@ -63,7 +66,7 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cp)
 	UseInstanceTypeFeed(cs, cp)
-	nodePoolController = nodepool.NewController(env.Clock, cs.NodePoolState, cp, cs.Cost)
+	nodePoolController = nodepool.NewController(env.Clock, cs.NodePoolState, cp)
 	Expect(nodePoolController.Register(ctx, nil)).To(Succeed())
 	DeferCleanup(func() { crmetrics.Registry.Unregister(nodePoolController.Collector()) })
 })
@@ -125,6 +128,28 @@ var _ = Describe("Metrics", func() {
 		Entry("should update the nodepool limit metrics", true),
 		Entry("should ignore nodepools not managed by this instance of Karpenter", false),
 	)
+	It("should emit the nodepool's cost, the sum of its NodeClaims' costs", func() {
+		it := fake.NewInstanceType("cost-instance")
+		cp.InstanceTypeList = []*cloudprovider.InstanceType{it}
+		DeferCleanup(func() { cp.InstanceTypeList = nil })
+		ExpectApplied(ctx, env.Client, nodePool)
+		ExpectInstanceTypesPublished(ctx, env.Client)
+		offering := it.Offerings[0]
+		nodeClaims := lo.Times(2, func(int) *v1.NodeClaim {
+			return test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
+				v1.NodePoolLabelKey:            nodePool.Name,
+				corev1.LabelInstanceTypeStable: it.Name,
+				corev1.LabelTopologyZone:       offering.Zone(),
+				v1.CapacityTypeLabelKey:        offering.CapacityType(),
+			}}})
+		})
+		ExpectApplied(ctx, env.Client, nodeClaims[0], nodeClaims[1])
+		Eventually(func(g Gomega) {
+			m, found := FindMetricWithLabelValues("karpenter_nodepools_cost_total", map[string]string{metrics.NodePoolLabel: nodePool.Name})
+			g.Expect(found).To(BeTrue())
+			g.Expect(m.GetGauge().GetValue()).To(BeNumerically("~", 2*offering.Price, 1e-9))
+		}).Should(Succeed())
+	})
 	It("should update the nodepool usage metrics", func() {
 		resources := corev1.ResourceList{
 			corev1.ResourceCPU:              resource.MustParse("10"),

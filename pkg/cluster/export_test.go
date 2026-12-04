@@ -26,8 +26,6 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -148,31 +146,4 @@ func markDeleting(obj client.Object) {
 	})).To(Succeed())
 	Expect(client.IgnoreNotFound(env.Client.Delete(ctx, obj.DeepCopyObject().(client.Object)))).To(Succeed())
 	Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
-}
-
-// GetClusterCost returns the total cost of all compute resources across
-// all NodePools in the cluster.
-func (cc *ClusterCost) GetClusterCost() float64 {
-	total := 0.0
-	for name, offerings := range cc.offerings.List() {
-		prices, _ := cc.prices.Get(name)
-		total += nodePoolCost(offerings.Derived, prices.Object)
-	}
-	return total
-}
-
-// CountedOfferings returns how many NodeClaims the NodePool counts priced by their offering, priced or not.
-func (cc *ClusterCost) CountedOfferings(nodePoolName string) int {
-	e, _ := cc.offerings.Get(nodePoolName)
-	n := 0
-	for _, count := range e.Derived.Offerings {
-		n += count
-	}
-	return n
-}
-
-// UpdateOfferings prices the offerings a NodePool counts with instanceTypes, as RefreshPrices does with the cloud
-// provider's.
-func (cc *ClusterCost) UpdateOfferings(ctx context.Context, np *v1.NodePool, instanceTypes []*cloudprovider.InstanceType) {
-	cc.updateOfferings(ctx, np, instanceTypes)
 }

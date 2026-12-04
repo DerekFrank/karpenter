@@ -44,7 +44,7 @@ var _ = ginkgo.Describe("Derive commit-if-current", func() {
 		commit := staleRead(d, key)
 		put(nodeClaims, nodeClaim("a", "y", 2, "4"))
 		Expect(commit()).To(BeFalse(), "a commit from the replaced entry, want it refused")
-		Expect(pooled(s)).To(Equal(map[string]poolFields{"y": {CPU: 4, Count: 1}}))
+		Expect(pooled(s)).To(Equal(map[string]poolFields{"y": {poolUsage: poolUsage{CPU: 4, Count: 1}}}))
 	})
 	ginkgo.It("should not commit a recompute from before the source's removal", func() {
 		nodeClaims, s, d := newStores()
@@ -64,13 +64,13 @@ var _ = ginkgo.Describe("Derive commit-if-current", func() {
 			f, _ := scale.Get("scale")
 			u.CPU *= f.Object
 			return u
-		}, whole, Reads(scale.Reader, func(types.NamespacedName, nodeClaimEntry) []string { return []string{"scale"} }))
+		}, usageField, Reads(scale.Reader, func(types.NamespacedName, nodeClaimEntry) []string { return []string{"scale"} }))
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		commit := staleRead(d, types.NamespacedName{Name: "a"})
 		scale.Feed("scale", 3)
-		Expect(pooled(pools)).To(Equal(map[string]poolFields{"x": {CPU: 6, Count: 1}}), "the recompute the dependency's change triggers")
+		Expect(pooled(pools)).To(Equal(map[string]poolFields{"x": {poolUsage: poolUsage{CPU: 6, Count: 1}}}), "the recompute the dependency's change triggers")
 		Expect(commit()).To(BeFalse(), "a commit that read the dependency before it changed, want it refused")
-		Expect(pooled(pools)).To(Equal(map[string]poolFields{"x": {CPU: 6, Count: 1}}), "want the recompute from the new dependency to hold")
+		Expect(pooled(pools)).To(Equal(map[string]poolFields{"x": {poolUsage: poolUsage{CPU: 6, Count: 1}}}), "want the recompute from the new dependency to hold")
 	})
 	ginkgo.It("should apply a key that drops and reappears in a derived store, and refuse a recompute from before it dropped", func() {
 		nodeClaims, pools, _ := newStores()
@@ -78,7 +78,7 @@ var _ = ginkgo.Describe("Derive commit-if-current", func() {
 		d := Derive(pools.Reader, totals, func(string, Entry[string, poolFields, struct{}]) string { return "all" },
 			func(_ string, e Entry[string, poolFields, struct{}]) usage {
 				return usage{CPU: e.Derived.CPU, Count: 1}
-			}, whole)
+			}, usageField)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		commit := staleRead(d, "x")
 		remove(nodeClaims, types.NamespacedName{Name: "a"})
@@ -86,7 +86,7 @@ var _ = ginkgo.Describe("Derive commit-if-current", func() {
 		Expect(ok).To(BeFalse(), "x once nothing contributes to it")
 		put(nodeClaims, nodeClaim("b", "x", 2, "5"))
 		Expect(commit()).To(BeFalse(), "a commit from before x dropped, want it refused")
-		Expect(pooled(totals)).To(Equal(map[string]poolFields{"all": {CPU: 5, Count: 1}}),
+		Expect(pooled(totals)).To(Equal(map[string]poolFields{"all": {poolUsage: poolUsage{CPU: 5, Count: 1}}}),
 			"the totals once x reappears, want its new entry, not the recompute from before it dropped")
 	})
 })

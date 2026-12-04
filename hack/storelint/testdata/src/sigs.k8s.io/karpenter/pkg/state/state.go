@@ -61,7 +61,7 @@ type Derivation struct{}
 
 func (Derivation) Remove() {}
 
-func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any](Reader[K1, O1, D1, I1], *Store[K2, O2, D2, I2]) *Derivation {
+func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any](Reader[K1, O1, D1, I1], *Store[K2, O2, D2, I2], ...any) *Derivation {
 	return &Derivation{}
 }
 
@@ -79,4 +79,4 @@ func NewIndex[K comparable, O, D, I any, V comparable](*Store[K, O, D, I], func(
 
 type Claims[H any] struct{}
 
-func NewClaims[H any](*Derivation) *Claims[H] { return &Claims[H]{} }
+func NewClaims[H any](*Derivation, ...any) *Claims[H] { return &Claims[H]{} }

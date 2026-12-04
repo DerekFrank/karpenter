@@ -60,7 +60,8 @@ func recount(nodeClaims *objectNodeClaims) map[string]poolFields {
 	for k, e := range nodeClaims.List() {
 		u := usageOf(k, e)
 		f := want[poolOf(k, e)]
-		want[poolOf(k, e)] = u.Update(f, usage{})
+		f.poolUsage = u.Update(f.poolUsage, usage{})
+		want[poolOf(k, e)] = f
 	}
 	return want
 }
@@ -75,7 +76,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		objects = source.Objects
 		nodeClaims = newObjectNodeClaims(source)
 		s = newPools()
-		Derive(nodeClaims.Reader, s, poolOf, usageOf, whole)
+		Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
 	})
 
 	ginkgo.It("should apply the newest version on each notification, and drop the entry once it's gone", func() {
@@ -92,11 +93,11 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 	ginkgo.It("should do nothing for a duplicate delivery", func() {
 		var changes, dispatched int
 		nodeClaims.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]) { changes++ })
-		counts := NewStore[string, string, dispatches, struct{}]()
+		counts := NewStore[string, string, dispatchFields, struct{}]()
 		Derive(nodeClaims.Reader, counts, poolOf, func(_ types.NamespacedName, e nodeClaimEntry) counted {
 			dispatched++
 			return counted{Name: e.Object.Name, CPU: e.Object.Status.Capacity.Cpu().Value()}
-		}, whole)
+		}, dispatchesField)
 		nc := nodeClaim("a", "x", 1, "2")
 		objects.Put(nc)
 		Expect(changes).To(Equal(1))
@@ -105,7 +106,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		objects.Notify(types.NamespacedName{Name: "a"})
 		Expect(changes).To(Equal(1), "changes for a version the store holds, want none")
 		Expect(dispatched).To(Equal(before), "contributions computed for a version the store holds, want none")
-		Expect(fields(counts, "x")).To(Equal(dispatches{Updates: 1, CPU: 2}))
+		Expect(fields(counts, "x").dispatches).To(Equal(dispatches{Updates: 1, CPU: 2}))
 	})
 	ginkgo.It("should end equal to a recount when it skips intermediate versions", func() {
 		// Versions the notifications never see: the source moves on before each is applied.
@@ -155,7 +156,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		Expect(changed.Load()).To(BeZero(), "changes once the old UID's event arrives late")
 		e, _ := nodeClaims.Get(key)
 		Expect(e.Object.UID).To(Equal(types.UID("a-2")), "the store once the old UID's event arrives late")
-		Expect(pooled(s)).To(Equal(map[string]poolFields{"y": {CPU: 4, Count: 1}}))
+		Expect(pooled(s)).To(Equal(map[string]poolFields{"y": {poolUsage: poolUsage{CPU: 4, Count: 1}}}))
 	})
 	ginkgo.It("should keep the newer version when an older read commits late", func() {
 		key := types.NamespacedName{Name: "a"}
@@ -180,7 +181,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		Expect(ok).To(BeTrue())
 		Expect(e.Object.UID).To(Equal(types.UID("a-2")))
 		Expect(e.Intent.Deletion.Value).To(BeFalse(), "the replacement's intent, want none")
-		Expect(pooled(s)).To(Equal(map[string]poolFields{"y": {CPU: 4, Count: 1}}))
+		Expect(pooled(s)).To(Equal(map[string]poolFields{"y": {poolUsage: poolUsage{CPU: 4, Count: 1}}}))
 	})
 	ginkgo.It("should converge on the newest version under concurrent notifications for one key", func() {
 		key := types.NamespacedName{Name: "a"}
@@ -274,7 +275,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		byName := objectStore[types.NamespacedName, *v1.NodeClaim, poolFields, struct{}]()
 		Derive(nodeClaims.Reader, byName, func(_ types.NamespacedName, e nodeClaimEntry) types.NamespacedName {
 			return types.NamespacedName{Name: e.Object.Labels[v1.NodePoolLabelKey]}
-		}, usageOf, whole)
+		}, usageOf, usageField)
 		var notes int
 		byName.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, poolFields, struct{}]) { notes++ })
 		put(nodeClaims, nodeClaim("a", "b", 1, "2"))
@@ -341,7 +342,7 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 		s = newPools()
 		Derive(nodeClaims.Reader, s, poolOf, func(_ types.NamespacedName, e nodeClaimEntry) usage {
 			return usage{CPU: lo.Ternary[int64](e.Object.DeletionTimestamp.IsZero(), 0, 1), Count: 1}
-		}, whole)
+		}, usageField)
 		nc = nodeClaim("a", "x", 0, "1")
 		nc.ResourceVersion, nc.UID = "", "a-1"
 		Expect(kubeClient.Create(ctx, nc)).To(Succeed())
@@ -361,7 +362,7 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 		informer.deliver(stale)
 		got, _ := held()
 		Expect(got.ResourceVersion).To(Equal(nc.ResourceVersion), "the store's version after a late delivery of an older one")
-		Expect(pooled(s)).To(Equal(map[string]poolFields{"y": {Count: 1}}))
+		Expect(pooled(s)).To(Equal(map[string]poolFields{"y": {poolUsage: poolUsage{Count: 1}}}))
 		informer.deliver(nc)
 		cached, _ := lo.Must2(informer.store.Get(nc))
 		got, _ = held()
@@ -400,7 +401,7 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 		got, ok := held()
 		Expect(ok).To(BeTrue(), "a new object under the name")
 		Expect(got.UID).To(Equal(types.UID("a-2")))
-		Expect(pooled(s)).To(Equal(map[string]poolFields{"z": {Count: 1}}))
+		Expect(pooled(s)).To(Equal(map[string]poolFields{"z": {poolUsage: poolUsage{Count: 1}}}))
 	})
 	ginkgo.It("should hold an object a finalizer keeps as deleting, and drop it once the finalizer goes", func() {
 		stored := nc.DeepCopy()
@@ -412,7 +413,7 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 		got, ok := held()
 		Expect(ok).To(BeTrue(), "the store once the delete returns, want the terminating NodeClaim")
 		Expect(got.DeletionTimestamp.IsZero()).To(BeFalse())
-		Expect(pooled(s)).To(Equal(map[string]poolFields{"x": {CPU: 1, Count: 1}}), "x once the delete returns, want the NodeClaim counted as deleting")
+		Expect(pooled(s)).To(Equal(map[string]poolFields{"x": {poolUsage: poolUsage{CPU: 1, Count: 1}}}), "x once the delete returns, want the NodeClaim counted as deleting")
 		read := &v1.NodeClaim{}
 		Expect(kubeClient.Get(ctx, client.ObjectKeyFromObject(nc), read)).To(Succeed())
 		Expect(read.DeletionTimestamp.IsZero()).To(BeFalse())

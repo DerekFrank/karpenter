@@ -161,7 +161,7 @@ func newCore[K comparable, O, D, I any](clk clock.WithDelayedExecution) *core[K,
 }
 
 // NewStore returns a store of Go types a feed reports, such as a PVC's resolved driver, or of keys alone, such as the
-// singleton Cluster{} or a NodePool's offerings: an entry exists while a feed reports its object (Feed) or something
+// singleton Cluster{} or a NodePool's unhealthy Node counts: an entry exists while a feed reports its object (Feed) or something
 // contributes to it, a Derive or a claim. An entry that exists only by its contributions holds the zero O, so its
 // reader reads its key. Its intent lapses, and its claims expire, on the clock WithClock gives, or on the real clock;
 // it takes no other option, and panics naming one. An O that's a client.Object panics: an API object's store is an
@@ -300,8 +300,9 @@ func (r Reader[K, O, D, I]) Synced() bool {
 // touch stores key's entry again in a new slot and notifies its subscribers, so that the Derives from the store
 // recompute key's contribution, for a contribution that reads another store's entry that changed, such as a pod's,
 // which reads the drivers of the PVCs it mounts. The new slot refuses the commit of a recompute that read the other
-// store before it changed, as a changed entry would. The entry is unchanged, so its index values are too. A Derive's
-// Reads is its caller.
+// store before it changed, as a changed entry would. It indexes the entry again, so that a Reads' of that reads the
+// stores the Derive follows, such as a NodeClaim's offering, found through its instance type, re-runs with them. A
+// Derive's Reads is its caller.
 func (c *core[K, O, D, I]) touch(key K) {
 	c.mu.Lock()
 	cur, ok := c.load(key)
@@ -310,6 +311,7 @@ func (c *core[K, O, D, I]) touch(key K) {
 		return
 	}
 	next := *cur
+	c.indexLocked(key, &next)
 	c.slots.Store(key, &next)
 	c.pending = append(c.pending, Change[K, O, D, I]{Key: key, Old: cur.entry, New: next.entry, Existed: true, Exists: true})
 	c.unlock()

@@ -133,3 +133,35 @@ func LaunchedNodes() []NodeClaimEntry { return nil }
 
 // Unlaunched returns objects a store holds, uncopied.
 func Unlaunched() []*NodeClaim { return nil }
+
+// Counts are a store's Derived fields that one Derive wrote whole.
+type Counts struct {
+	Active int
+	Usage  Usage
+}
+
+// usageField returns the address of one field.
+func usageField(c *Counts) *Usage { return &c.Usage }
+
+// wholeField returns its parameter, the whole Derived.
+func wholeField(c *Counts) *Counts { return c }
+
+// deriveFields derives one field per Derive, and reports each field func that returns its parameter.
+func deriveFields(nodeClaims *state.Store[string, string, Fields, struct{}]) {
+	counts := state.NewStore[string, struct{}, Counts, struct{}]()
+	key := func(string, state.Entry[string, Fields, struct{}]) string { return "" }
+	d := state.Derive(nodeClaims.Reader, counts, key, nil, func(c *Counts) *int { return &c.Active })
+	state.Derive(nodeClaims.Reader, counts, key, nil, func(c *Counts) *map[string]int { return &c.Usage.Resources })
+	state.Derive(nodeClaims.Reader, counts, key, nil, usageField)
+	state.Derive(nodeClaims.Reader, counts, key, nil, func(c *Counts) *Counts { return c }) // want `the field func of state.Derive returns its parameter, the whole Derived`
+	state.Derive(nodeClaims.Reader, counts, key, nil, wholeField)                           // want `the field func of state.Derive returns its parameter, the whole Derived`
+	whole := func(c *Counts) *Counts { return c }
+	state.Derive(nodeClaims.Reader, counts, key, nil, whole) // want `the field func of state.Derive returns its parameter, the whole Derived`
+	_ = state.NewClaims[int](d, func(c *Counts) *int { return &c.Active })
+	_ = state.NewClaims[int](d, whole) // want `the field func of state.NewClaims returns its parameter, the whole Derived`
+	var field func(*Counts) *int
+	if key("", state.Entry[string, Fields, struct{}]{}) == "" {
+		field = func(c *Counts) *int { return &c.Active }
+	}
+	_ = state.NewClaims[int](d, field)
+}

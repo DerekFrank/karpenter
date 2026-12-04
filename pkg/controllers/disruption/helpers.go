@@ -243,10 +243,10 @@ func GetCandidates(ctx context.Context, cluster Stores, kubeClient client.Client
 
 // GetCandidatesWithTotals returns candidates and NodePoolTotals computed from all
 // candidates before filtering, so balanced scoring normalizes against the full pool.
-// When clusterCost is non-nil, TotalCost is read from precomputed cluster state
-// rather than re-summed from candidates.
+// When nodePools is non-nil, TotalCost is each NodePool's derived Cost rather
+// than re-summed from candidates.
 func GetCandidatesWithTotals(ctx context.Context, cluster Stores, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
-	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, clusterCost *karpentercluster.ClusterCost,
+	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, nodePools *karpentercluster.NodePoolState,
 ) ([]*Candidate, map[string]NodePoolTotals, error) {
 	nodePoolMap, nodePoolToInstanceTypesMap, err := BuildNodePoolMap(ctx, kubeClient, cloudProvider, cluster.InstanceTypes)
 	if err != nil {
@@ -271,7 +271,7 @@ func GetCandidatesWithTotals(ctx context.Context, cluster Stores, kubeClient cli
 	// "Non-candidate nodes still contribute to the denominators").
 	nodePoolTotals := computeNodePoolTotals(ctx, allCandidates, lo.Map(allNodes, func(n karpentercluster.NodeClaimEntry, _ int) karpentercluster.NodeView {
 		return karpentercluster.ViewOfNodeClaim(n)
-	}), clusterCost)
+	}), nodePools)
 	filtered := lo.Filter(allCandidates, func(c *Candidate, _ int) bool { return shouldDisrupt(ctx, c) })
 	return filtered, nodePoolTotals, nil
 }

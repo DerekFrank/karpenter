@@ -157,7 +157,7 @@ var _ = Describe("Repair", func() {
 	// which useRepairPolicies recompiles in place, so a spec that changes policies needn't build the controller again.
 	newRepairController := func() {
 		repair = disruption.NewRepair(disruption.MakeConsolidation(env.Clock, stores, cs.NodePoolState, env.Overlay, prov, cloudProvider, recorder, queue))
-		repairController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, queue, clusterCost,
+		repairController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, queue,
 			disruption.WithMethods(repair))
 	}
 
@@ -937,7 +937,7 @@ var _ = Describe("Repair", func() {
 		failingClient := &terminationTimestampPatchErrorClient{Client: env.Overlay, err: injectedErr, failNext: true}
 		failingQueue := disruption.NewQueue(failingClient, recorder, cs.NodeClaims, env.Clock, prov, cs.Deletion, driftBackoff)
 		failingRepair := disruption.NewRepair(disruption.MakeConsolidation(env.Clock, stores, cs.NodePoolState, failingClient, prov, cloudProvider, recorder, failingQueue))
-		failingController := disruption.NewController(ctx, env.Clock, failingClient, prov, cloudProvider, recorder, stores, cs.NodePoolState, failingQueue, clusterCost,
+		failingController := disruption.NewController(ctx, env.Clock, failingClient, prov, cloudProvider, recorder, stores, cs.NodePoolState, failingQueue,
 			disruption.WithMethods(failingRepair))
 
 		nodeClaim.Finalizers = append(nodeClaim.Finalizers, "karpenter.sh/test-finalizer")

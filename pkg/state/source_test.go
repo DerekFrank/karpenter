@@ -106,11 +106,13 @@ var _ = ginkgo.Describe("Store Source", func() {
 		defer cancel()
 		type usage struct{ Pods, CPU int }
 		nodes := NewStore[string, usage, struct{}, struct{}]()
-		pods := NewStore[string, string, int, struct{}]()
+		type podCount struct{ Pods int }
+		pods := NewStore[string, string, podCount, struct{}]()
 		Derive(nodes.Reader, pods, func(key string, e Entry[usage, struct{}, struct{}]) string {
 			return lo.Ternary(e.Object.Pods > 0, key, "")
 		},
-			func(_ string, e Entry[usage, struct{}, struct{}]) Value[int] { return Value[int]{V: e.Object.Pods} }, whole)
+			func(_ string, e Entry[usage, struct{}, struct{}]) Value[int] { return Value[int]{V: e.Object.Pods} },
+			func(f *podCount) *int { return &f.Pods })
 		queue := newQueue()
 		Expect(pods.Source(nil).Start(ctx, queue)).To(Succeed())
 		set(nodes, "a", usage{Pods: 1, CPU: 1})
@@ -125,7 +127,7 @@ var _ = ginkgo.Describe("Store Source", func() {
 		from := statetest.NewUnsyncedObjects()
 		nodeClaims := NewObjectStore[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](from)
 		pools := newPools()
-		Derive(nodeClaims.Reader, pools, poolOf, usageOf, whole)
+		Derive(nodeClaims.Reader, pools, poolOf, usageOf, usageField)
 		waitCtx, waitCancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer waitCancel()
 		Expect(pools.Source(nil).WaitForSync(waitCtx)).ToNot(Succeed(), "WaitForSync returned before the store its fields derive from synced")

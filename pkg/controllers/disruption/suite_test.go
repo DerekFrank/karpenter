@@ -59,7 +59,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
-	"sigs.k8s.io/karpenter/pkg/controllers/nodepool/pricing"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -72,13 +71,11 @@ import (
 
 var ctx context.Context
 var env *test.Environment
-var clusterCost *karpentercluster.ClusterCost
 var cs karpentercluster.State
 
 // stores are the stores of cluster that disruption reads.
 var stores disruption.Stores
 var disruptionController *disruption.Controller
-var pricingController *pricing.Controller
 var prov *provisioning.Provisioner
 var draController *deviceallocation.Controller
 var store *prediction.Store
@@ -143,8 +140,6 @@ var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cloudProvider, karpentercluster.WithRepairPolicyMatcher(repairPolicyMatcher))
 	UseInstanceTypeFeed(cs, cloudProvider)
 	stores = disruption.StoresOf(cs)
-	clusterCost = cs.Cost
-	pricingController = pricing.NewController(env.Clock, cs.NodePoolState, clusterCost)
 
 	// Rebuild the DRA device-allocation controller and the provisioner bound to it each test so DRA tracking state
 	// (which the controller accumulates across reconciles and never resets) doesn't leak between specs. This must
@@ -161,7 +156,7 @@ var _ = BeforeEach(func() {
 	env.Clock.SetTime(time.Now())
 	driftBackoff = disruption.NewDriftBackoff(env.Clock, cs.NodePoolState, cs.DriftBackoffs)
 	*queue = lo.FromPtr(disruption.NewQueue(env.Overlay, recorder, cs.NodeClaims, env.Clock, prov, cs.Deletion, driftBackoff))
-	disruptionController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, queue, clusterCost, disruption.WithMethods(NewMethodsWithNopValidator()...))
+	disruptionController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
 
 	// Reset Feature Flags to test defaults
 	ctx = options.ToContext(ctx, test.Options())
@@ -496,7 +491,7 @@ var _ = Describe("Simulate Scheduling", func() {
 
 		p := provisioning.NewProvisioner(hangCreateClient, recorder, cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, cs.CapacityQuotaState, env.Clock, deviceallocation.NewController(hangCreateClient), virtualpods.NewVirtualPodCache(hangCreateClient), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 		q := disruption.NewQueue(hangCreateClient, recorder, cs.NodeClaims, env.Clock, p, cs.Deletion, driftBackoff)
-		dc := disruption.NewController(ctx, env.Clock, hangCreateClient, p, cloudProvider, recorder, stores, cs.NodePoolState, q, clusterCost)
+		dc := disruption.NewController(ctx, env.Clock, hangCreateClient, p, cloudProvider, recorder, stores, cs.NodePoolState, q)
 
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{
@@ -2441,17 +2436,38 @@ func (h *hangCreateClient) Create(_ context.Context, _ client.Object, _ ...clien
 	return nil
 }
 
-// expectPriced prices the offerings each NodePool's NodeClaims count, as the pricing controller does for each NodePool
-// it's woken for.
+// expectPriced publishes the instance types and waits for each NodeClaim's cost to be its offering's price in its
+// NodePool's instance types, and each NodePool's cost to be the sum of its NodeClaims'.
 func expectPriced() {
 	GinkgoHelper()
-	// The pricing controller prices from the published instance types.
 	ExpectInstanceTypesPublished(ctx, env.Client)
-	nodePools := &v1.NodePoolList{}
-	Expect(env.Client.List(ctx, nodePools)).To(Succeed())
-	for i := range nodePools.Items {
-		ExpectReconcileSucceeded(ctx, pricingController, client.ObjectKeyFromObject(&nodePools.Items[i]))
-	}
+	Eventually(func(g Gomega) {
+		costs := map[string]float64{}
+		for _, e := range cs.NodeClaims.List(client.UnsafeDisableDeepCopy) {
+			name := e.Object.Labels[v1.NodePoolLabelKey]
+			np, ok := cs.NodePoolState.Get(name, client.UnsafeDisableDeepCopy)
+			if !ok {
+				continue
+			}
+			its, ok := cs.InstanceTypes.NodePool(np.Object)
+			g.Expect(ok).To(BeTrue())
+			it, ok := lo.Find(its, func(it *cloudprovider.InstanceType) bool {
+				return it.Name == e.Object.Labels[corev1.LabelInstanceTypeStable]
+			})
+			if !ok {
+				continue
+			}
+			price, ok := it.OfferingPrice(e.Object.Labels[corev1.LabelTopologyZone], e.Object.Labels[v1.CapacityTypeLabelKey])
+			if !ok {
+				continue
+			}
+			g.Expect(e.Derived.Cost).To(BeNumerically("~", price, 1e-9), e.Object.Name)
+			costs[name] += price
+		}
+		for name, cost := range costs {
+			g.Expect(cs.NodePoolState.Fields(name).Cost).To(BeNumerically("~", cost, 1e-9), name)
+		}
+	}).Should(Succeed())
 }
 
 // driftBackedOff returns whether the NodePool's drift back-off window holds now.

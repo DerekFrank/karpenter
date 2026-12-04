@@ -48,22 +48,31 @@ import (
 
 var _ = Describe("NodePool", func() {
 	It("should keep the contribution laws for NodePool contributions", func() {
-		active := nodeClaimContribution{usage: resources.Resources(nodeResources("2")), capacityCounted: true, active: 1, nodes: 1}
-		notReady := nodeClaimContribution{
-			usage: resources.Resources(nodeResources("4")), capacityCounted: true, active: 1, nodes: 1, notReady: 1, drifted: 1,
-		}
-		// A NodeClaim being deleted counts only as deleting, and as disrupting.
-		deleting := nodeClaimContribution{deleting: 1, nodes: 1, disrupting: 1}
-		unlaunched := nodeClaimContribution{usage: resources.Resources{resources.Node: resource.MustParse("1")}, active: 1}
-		for _, b := range []NodePoolNodeClaims{{}, contributionBase().NodePoolNodeClaims} {
-			for _, pair := range [][2]nodeClaimContribution{{active, notReady}, {notReady, deleting}, {unlaunched, active}, {deleting, unlaunched}} {
+		base := contributionBase()
+		launched := nodeClaimUsage{usage: resources.Resources(nodeResources("2")), capacityCounted: true}
+		larger := nodeClaimUsage{usage: resources.Resources(nodeResources("4")), capacityCounted: true}
+		unlaunched := nodeClaimUsage{usage: resources.Resources{resources.Node: resource.MustParse("1")}}
+		// A NodeClaim being deleted contributes no usage.
+		deletingUsage := nodeClaimUsage{deleting: true}
+		for _, b := range []corev1.ResourceList{nil, base.Usage} {
+			for _, pair := range [][2]nodeClaimUsage{{launched, larger}, {larger, deletingUsage}, {unlaunched, launched}, {deletingUsage, unlaunched}} {
 				statetest.ExpectContribution(GinkgoT(), b, pair[0], pair[1])
 			}
 		}
-		// A NodeClaim's whole usage leaving drops the resources it zeroes, and an empty NodePool's fields are zero.
-		f := nodeClaimContribution{}.Update(active.Update(NodePoolNodeClaims{}, nodeClaimContribution{}), active)
-		Expect(equality.Semantic.DeepEqual(f, NodePoolNodeClaims{})).To(BeTrue(), "fields = %+v once its only NodeClaim left, want zero", f)
-		Expect(f.Usage).To(BeNil(), "fields = %+v once its only NodeClaim left, want zero", f)
+		for _, b := range []NodeClaimCounts{{}, base.NodeClaims} {
+			statetest.ExpectContribution(GinkgoT(), b, nodeClaimCount{active: 1}, nodeClaimCount{deleting: 1})
+		}
+		ready := nodeClaimDisruptionCount{nodes: 1}
+		notReady := nodeClaimDisruptionCount{nodes: 1, notReady: 1}
+		disrupting := nodeClaimDisruptionCount{nodes: 1, disrupting: 1}
+		for _, b := range []NodePoolDisruption{{}, base.Disruption} {
+			for _, pair := range [][2]nodeClaimDisruptionCount{{ready, notReady}, {notReady, disrupting}, {disrupting, ready}} {
+				statetest.ExpectContribution(GinkgoT(), b, pair[0], pair[1])
+			}
+		}
+		// A NodeClaim's whole usage leaving drops the resources it zeroes, and an empty NodePool's usage is nil.
+		f := nodeClaimUsage{}.Update(launched.Update(nil, nodeClaimUsage{}), launched)
+		Expect(f).To(BeNil(), "usage = %+v once its only NodeClaim left, want nil", f)
 	})
 	// Changes NodeClaims and Nodes at random, concurrently, through the stores' own sources, and checks each NodePool's
 	// fields against a recount of the stores by each field's definition: the usage, the NodeClaim counts, the
@@ -107,10 +116,8 @@ func nodeResources(q string) corev1.ResourceList {
 // contributionBase is a NodePool's fields with every field set, for the contribution laws to hold against.
 func contributionBase() NodePoolFields {
 	return NodePoolFields{
-		NodePoolNodeClaims: NodePoolNodeClaims{
-			Usage: nodeResources("8"), NodeClaims: NodeClaimCounts{Active: 3, Deleting: 1},
-			Disruption: NodePoolDisruption{Nodes: 4, Disrupting: 1, NotReady: 2},
-		},
+		Usage: nodeResources("8"), NodeClaims: NodeClaimCounts{Active: 3, Deleting: 1},
+		Disruption: NodePoolDisruption{Nodes: 4, Disrupting: 1, NotReady: 2},
 		NodeHealth: NodeCounts{Nodes: 3, Unhealthy: 1}, Reserved: 2, ReservedResources: nodeResources("4"),
 	}
 }

@@ -89,14 +89,13 @@ var (
 type Controller struct {
 	nodePools     *karpentercluster.NodePoolState
 	cloudProvider cloudprovider.CloudProvider
-	clusterCost   *karpentercluster.ClusterCost
 	clock         clock.Clock
 }
 
 // NewController returns the NodePool metrics, which read cluster state's NodePools and their cost at scrape time, as
 // of clk.
-func NewController(clk clock.Clock, nodePools *karpentercluster.NodePoolState, cloudProvider cloudprovider.CloudProvider, clusterCost *karpentercluster.ClusterCost) *Controller {
-	return &Controller{nodePools: nodePools, cloudProvider: cloudProvider, clusterCost: clusterCost, clock: clk}
+func NewController(clk clock.Clock, nodePools *karpentercluster.NodePoolState, cloudProvider cloudprovider.CloudProvider) *Controller {
+	return &Controller{nodePools: nodePools, cloudProvider: cloudProvider, clock: clk}
 }
 
 func (c *Controller) Name() string {
@@ -122,7 +121,7 @@ func (c *Controller) collect(emit metrics.Emit) {
 		if !nodepoolutils.IsManaged(nodePool, c.cloudProvider) {
 			continue
 		}
-		emit.Gauge(ClusterCost, c.clusterCost.GetNodepoolCost(nodePool), nodePool.Name)
+		emit.Gauge(ClusterCost, e.Derived.Cost, nodePool.Name)
 		if _, until, backedOff := karpentercluster.DriftBackoffAt(e, now); backedOff {
 			emit.Gauge(DriftBackoffSeconds, until.Sub(now).Seconds(), nodePool.Name)
 		}

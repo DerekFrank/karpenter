@@ -37,15 +37,15 @@ type NodePoolTotals struct {
 }
 
 // computeNodePoolTotals builds NodePoolTotals for each pool represented in
-// allCandidates. TotalCost is read from ClusterCost (precomputed cluster state)
-// when available, falling back to summing candidate prices. TotalDisruptionCost
+// allCandidates. TotalCost is the NodePool's derived Cost (NodePoolFields.Cost)
+// when nodePools is given and the cost is positive, falling back to summing candidate prices. TotalDisruptionCost
 // is computed from ALL nodes in the pool (not just candidates), per the RFC:
 // "Non-candidate nodes still contribute to the denominators."
 //
 // For candidate nodes, we use the accurate RescheduleDisruptionCost already
 // computed from pod objects. For non-candidate nodes, we use the exact
 // disruption cost maintained incrementally on the node's usage.
-func computeNodePoolTotals(_ context.Context, allCandidates []*Candidate, allNodes []karpentercluster.NodeView, clusterCost *karpentercluster.ClusterCost) map[string]NodePoolTotals {
+func computeNodePoolTotals(_ context.Context, allCandidates []*Candidate, allNodes []karpentercluster.NodeView, nodePools *karpentercluster.NodePoolState) map[string]NodePoolTotals {
 	// Build candidate lookup by node key for O(1) access.
 	candidateByKey := make(map[karpentercluster.NodeKey]*Candidate, len(allCandidates))
 	for _, c := range allCandidates {
@@ -89,8 +89,8 @@ func computeNodePoolTotals(_ context.Context, allCandidates []*Candidate, allNod
 	totalsMap := make(map[string]NodePoolTotals, len(accum))
 	for name, a := range accum {
 		totalCost := a.totalCostFallback
-		if clusterCost != nil {
-			if cc := clusterCost.GetNodepoolCost(a.nodePool); cc > 0 {
+		if nodePools != nil {
+			if cc := nodePools.Fields(name).Cost; cc > 0 {
 				totalCost = cc
 			}
 		}

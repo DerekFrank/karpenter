@@ -31,6 +31,8 @@ limitations under the License.
 //   - A map or slice field of a store's Derived or Intent fields says what bounds it with a // bounded: comment.
 //   - pkg/cluster exports no raw *state.Store, only Readers and intent handles.
 //   - A Derive's target has a reader besides a source: waking a controller on part of an entry is Source's job.
+//   - A Derive's or NewClaims' field func returns the address of one field of the Derived it's given (&d.X), never its
+//     parameter, the whole Derived, in tests too: one Derive writes one field.
 package storelint
 
 import (
@@ -106,6 +108,7 @@ func run(pass *analysis.Pass) (any, error) {
 	checkExports(pass)
 	checkWakeFilters(pass, in)
 	checkNodeEntryFields(pass, in)
+	checkFieldFuncs(pass, in)
 	return nil, nil
 }
 

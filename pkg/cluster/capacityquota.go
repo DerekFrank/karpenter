@@ -223,6 +223,12 @@ func capacityCounted(usage resources.Resources) bool {
 func usedField(f *CapacityQuotaFields) *corev1.ResourceList     { return &f.Used }
 func reservedField(f *CapacityQuotaFields) *corev1.ResourceList { return &f.Reserved }
 
+// pendingQuotas are the fields derived under the pending store's one key.
+type pendingQuotas struct {
+	// Pending counts the CapacityQuotas whose spec isn't applied yet.
+	Pending int
+}
+
 // CapacityQuotaState holds each CapacityQuota's entry, by name, and the reservations against them. Each enforced quota
 // has its own Derives into the CapacityQuota store, and its own claims, so that a NodeClaim that may match several
 // quotas is reserved against them one at a time, in sorted name order. The enforced quota and the spec it was built
@@ -236,7 +242,7 @@ type CapacityQuotaState struct {
 	// ctx carries the options, read once State.Register decides whether the CapacityQuota store follows the overlay.
 	ctx context.Context
 	// pending counts, under the key true, the quotas whose spec isn't applied yet, derived from quotas.
-	pending    *state.Store[bool, struct{}, int, struct{}]
+	pending    *state.Store[bool, struct{}, pendingQuotas, struct{}]
 	nodeClaims *NodeClaims
 	nodes      *Nodes
 	clock      clock.Clock
@@ -259,7 +265,7 @@ func NewCapacityQuotaState(ctx context.Context, clk clock.Clock, from state.Newe
 		enforced: newIntent(quotas, capacityQuotaResource, metrics.CapacityQuotaIntentStore, metrics.EnforcedIntentField,
 			func(i *CapacityQuotaIntent) *state.Intended[enforcement] { return &i.Enforced }),
 		ctx:        ctx,
-		pending:    state.NewStore[bool, struct{}, int, struct{}](),
+		pending:    state.NewStore[bool, struct{}, pendingQuotas, struct{}](),
 		nodeClaims: nodeClaims,
 		nodes:      nodes,
 		clock:      clk,
@@ -271,7 +277,7 @@ func NewCapacityQuotaState(ctx context.Context, clk clock.Clock, from state.Newe
 			return !specOf(e.Object).Equal(e.Intent.Enforced.Value.applied)
 		},
 		func(string, CapacityQuotaEntry) state.Count { return 1 },
-		func(n *int) *int { return n })
+		func(f *pendingQuotas) *int { return &f.Pending })
 	return s
 }
 
@@ -391,7 +397,7 @@ func (s *CapacityQuotaState) Reserved(q *Quota) corev1.ResourceList {
 // holds it, counting everything that counts against it, and no quota it no longer holds is enforced.
 func (s *CapacityQuotaState) Synced() bool {
 	pending, _ := s.pending.Get(true)
-	if !s.quotas.Synced() || !s.pending.Synced() || pending.Derived != 0 {
+	if !s.quotas.Synced() || !s.pending.Synced() || pending.Derived.Pending != 0 {
 		return false
 	}
 	s.rebuilding.Lock()

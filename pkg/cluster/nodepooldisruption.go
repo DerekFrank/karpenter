@@ -23,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/state"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 )
 
@@ -71,6 +72,31 @@ func rebootDisrupting(nodeClaim *v1.NodeClaim) bool {
 	}
 	cond, ok := lo.Find(nodeClaim.Status.Conditions, func(c status.Condition) bool { return c.Type == v1.ConditionTypeRebooting })
 	return ok && cond.Status == metav1.ConditionFalse && cond.Reason == v1.RebootReasonSucceeded
+}
+
+// nodeClaimDisruptionCount is a NodeClaim's contribution to its NodePool's disruption counts, each written through a
+// state.Count, so the zero one removes prev part by part.
+type nodeClaimDisruptionCount struct {
+	nodes      state.Count
+	disrupting state.Count
+	notReady   state.Count
+}
+
+// nodeClaimDisruptionOf returns a NodeClaim's contribution to its NodePool's disruption counts, which reads its linked
+// Node from its own entry: nothing unless it counts for disruption.
+func nodeClaimDisruptionOf(_ string, e NodeClaimEntry) nodeClaimDisruptionCount {
+	if !countsForDisruption(e) {
+		return nodeClaimDisruptionCount{}
+	}
+	d := nodeClaimDisruption(e, e.Derived.Linked.Node)
+	return nodeClaimDisruptionCount{nodes: state.Count(d.Nodes), disrupting: state.Count(d.Disrupting), notReady: state.Count(d.NotReady)}
+}
+
+func (c nodeClaimDisruptionCount) Update(f NodePoolDisruption, prev nodeClaimDisruptionCount) NodePoolDisruption {
+	f.Nodes = c.nodes.Update(f.Nodes, prev.nodes)
+	f.Disrupting = c.disrupting.Update(f.Disrupting, prev.disrupting)
+	f.NotReady = c.notReady.Update(f.NotReady, prev.notReady)
+	return f
 }
 
 // nodeClaimDisruption returns a counted NodeClaim's contribution to its NodePool's disruption counts. A NodeClaim

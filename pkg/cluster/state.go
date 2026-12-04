@@ -67,8 +67,6 @@ type State struct {
 	PVCs *PVCs
 	// Cluster is the cluster-wide counts.
 	Cluster *Clusters
-	// Cost keeps the cost of each NodePool's NodeClaims, priced by the pricing controller.
-	Cost *ClusterCost
 	// NodeClasses are the provider's NodeClasses, by reference: each with the count of the NodePools that reference it
 	// and the generation whose instance types are published.
 	NodeClasses *NodeClasses
@@ -225,9 +223,9 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	instanceTypes := newInstanceTypes(ctx, nodeClasses)
 	nodeOverlays := newNodeOverlays(overlays)
 	adjustments := newAdjustments(instanceTypes, nodeClasses)
-	cost := newClusterCost(ctx, instanceTypes, nodeClaims)
+	nodeClaims.deriveCost(ctx, instanceTypes, nodePools)
 	stores := []interface{ Close() }{nodeClaims.store, nodes.store, pods.store, csiNodes.store, pvcs.store, clusters.store,
-		nodePools.store, quotaState.quotas, quotaState.pending, cost.offerings, cost.prices, instanceTypes.store, instanceTypes.offerings,
+		nodePools.store, quotaState.quotas, quotaState.pending, instanceTypes.store, instanceTypes.offerings,
 		nodeOverlays.store, adjustments.capacity, adjustments.price}
 	for _, k := range nodeClasses.kinds {
 		stores = append(stores, k.store)
@@ -241,7 +239,6 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		csiNodes:                 csiNodes,
 		PVCs:                     pvcs,
 		Cluster:                  clusters,
-		Cost:                     cost,
 		NodeClasses:              nodeClasses,
 		InstanceTypes:            instanceTypes,
 		NodeOverlays:             nodeOverlays,

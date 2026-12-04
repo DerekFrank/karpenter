@@ -110,7 +110,6 @@ type Controller struct {
 	recorder      events.Recorder
 	clock         clock.Clock
 	cloudProvider cloudprovider.CloudProvider
-	clusterCost   *karpentercluster.ClusterCost
 	methods       []Method
 	mu            sync.Mutex
 	lastRun       map[string]time.Time
@@ -130,7 +129,7 @@ func WithMethods(methods ...Method) option.Function[ControllerOptions] {
 }
 
 func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Client, provisioner *provisioning.Provisioner,
-	cp cloudprovider.CloudProvider, recorder events.Recorder, cluster Stores, nodePools *karpentercluster.NodePoolState, queue *Queue, clusterCost *karpentercluster.ClusterCost, opts ...option.Function[ControllerOptions]) *Controller {
+	cp cloudprovider.CloudProvider, recorder events.Recorder, cluster Stores, nodePools *karpentercluster.NodePoolState, queue *Queue, opts ...option.Function[ControllerOptions]) *Controller {
 
 	o := option.Resolve(append([]option.Function[ControllerOptions]{WithMethods(NewMethods(ctx, clk, cluster, nodePools, kubeClient, provisioner, cp, recorder, queue)...)}, opts...)...)
 	return &Controller{
@@ -142,7 +141,6 @@ func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Clien
 		provisioner:   provisioner,
 		recorder:      recorder,
 		cloudProvider: cp,
-		clusterCost:   clusterCost,
 		lastRun:       map[string]time.Time{},
 		changes:       &changes{},
 		methods:       o.methods,
@@ -294,7 +292,7 @@ func (c *Controller) disrupt(ctx context.Context, disruption Method) (bool, erro
 		metrics.ReasonLabel:    strings.ToLower(string(disruption.Reason())),
 		ConsolidationTypeLabel: disruption.ConsolidationType(),
 	})()
-	candidates, nodePoolTotals, err := GetCandidatesWithTotals(ctx, c.cluster, c.kubeClient, c.recorder, c.clock, c.cloudProvider, disruption.ShouldDisrupt, disruption.Class(), c.queue, c.clusterCost)
+	candidates, nodePoolTotals, err := GetCandidatesWithTotals(ctx, c.cluster, c.kubeClient, c.recorder, c.clock, c.cloudProvider, disruption.ShouldDisrupt, disruption.Class(), c.queue, c.nodePools)
 	if err != nil {
 		return false, fmt.Errorf("determining candidates, %w", err)
 	}

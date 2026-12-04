@@ -76,7 +76,7 @@ var _ = Describe("Wakes", func() {
 	}
 	BeforeEach(func() {
 		emptiness = disruption.NewEmptiness(disruption.MakeConsolidation(env.Clock, stores, cs.NodePoolState, env.Overlay, prov, cloudProvider, recorder, queue), disruption.WithValidator(NopValidator{}))
-		controller = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, queue, clusterCost, disruption.WithMethods(emptiness))
+		controller = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, queue, disruption.WithMethods(emptiness))
 		register(controller)
 		wakes = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		DeferCleanup(wakes.ShutDown)

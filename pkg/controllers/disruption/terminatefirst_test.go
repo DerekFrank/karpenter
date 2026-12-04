@@ -115,7 +115,7 @@ var _ = Describe("TerminateFirstDrift", func() {
 				},
 			})
 			nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDrifted)
-			staticDriftController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, queue, clusterCost,
+			staticDriftController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, queue,
 				disruption.WithMethods(disruption.NewStaticDrift(cs.NodePoolState, prov, recorder, driftBackoff)))
 		})
 
@@ -522,7 +522,7 @@ var _ = Describe("TerminateFirstDrift", func() {
 				},
 			})
 			nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDrifted)
-			driftController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, queue, clusterCost,
+			driftController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, queue,
 				disruption.WithMethods(disruption.NewDrift(env.Overlay, prov, recorder, env.Clock, driftBackoff)))
 		}
 

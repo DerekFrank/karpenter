@@ -44,6 +44,11 @@ type NodeClaimDerived struct {
 	// each tracked Node's owner reference. A pod event writes the Node's entry, then this one. It's the zero LinkedNode
 	// while the NodeClaim is in flight, before registration sets the owner reference, and once the Node is gone.
 	Linked LinkedNode
+	// Cost is what the NodeClaim costs per hour: the price the NodeClaimPriceProvider gives for the NodeClaim alone, or
+	// its offering's price, from the instance type and offering stores, with the NodeOverlays its NodePool meets
+	// applied. It's 0 for a NodeClaim without every costLabel, or one nothing prices. Derived from the NodeClaim's own
+	// entry (deriveCost).
+	Cost float64
 }
 
 // LinkedNode is the tracked Node whose owner reference names a NodeClaim, and the usage on that Node's entry. The

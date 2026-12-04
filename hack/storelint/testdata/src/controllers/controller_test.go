@@ -29,3 +29,9 @@ func TestBuildsStores(t *testing.T) {
 	state.Derive(s.Reader, state.NewStore[string, string, int, struct{}]())
 	statetest.ExpectContribution(t, 0, tested(1), tested(2))
 }
+
+// A test's Derive writes one field too.
+func TestDerivesOneField(t *testing.T) {
+	s := state.NewStore[string, string, int, struct{}]()
+	state.Derive(s.Reader, state.NewStore[string, string, int, struct{}](), nil, nil, func(n *int) *int { return n }) // want `the field func of state.Derive returns its parameter, the whole Derived`
+}

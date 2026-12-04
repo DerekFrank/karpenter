@@ -38,7 +38,7 @@ const cpuLimit = 40
 // store whose claims expire on clk, calling onExpire, if it isn't nil, for each that expires.
 func newCPUClaims(clk *clocktesting.FakeClock, onExpire func(string, heldCPU)) (*pools, *nodeClaimStore, *Claims[types.NamespacedName, string, poolFields, usage, heldCPU]) {
 	nodeClaims, s := newNodeClaims(), NewStore[string, string, poolFields, struct{}](WithClock(clk))
-	derivation := Derive(nodeClaims.Reader, s, poolOf, usageOf, whole)
+	derivation := Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
 	claims := NewClaims(derivation, reserved,
 		func(u usage) bool { return u.CPU > 0 },
 		time.Minute, onExpire)

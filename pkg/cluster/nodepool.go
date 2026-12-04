@@ -51,27 +51,12 @@ type nodePoolStore = state.Store[string, *v1.NodePool, NodePoolFields, NodePoolI
 // NodePoolFields are the fields derived about each NodePool, on its entry, so that a reservation against the NodePool's
 // node limit is admitted atomically with the counts it checks.
 //
-// The NodeClaim side, NodePoolNodeClaims, comes from the NodeClaim store, through one Derive keyed by each NodeClaim's
-// NodePool label (nodeClaimContribution). The Node side comes from the Node store, keyed by each Node's NodePool label.
-// The NodeClaim-side field that reads the NodeClaim's Node (Disruption.NotReady) reads it from the NodeClaim's own
-// entry, whose Derived.Linked.Node the Node store contributes, so it sees a Node change one hop after NodeHealth does:
-// for a moment they can disagree, and each converges.
+// The NodeClaim side comes from the NodeClaim store, one Derive per field, each keyed by the NodeClaim's NodePool
+// label. The Node side comes from the Node store, keyed by each Node's NodePool label. The NodeClaim-side field that
+// reads the NodeClaim's Node (Disruption.NotReady) reads it from the NodeClaim's own entry, whose Derived.Linked.Node
+// the Node store contributes, so it sees a Node change one hop after NodeHealth does: for a moment they can disagree,
+// and each converges.
 type NodePoolFields struct {
-	NodePoolNodeClaims
-	// NodeHealth counts the NodePool's tracked Nodes by their NodePool label, and those with a condition that matches
-	// a repair policy, fed by the Node store. A Node counts once cluster state tracks it, and until it's gone.
-	NodeHealth NodeCounts
-	// Reserved is the number of nodes held against the NodePool's node limit for NodeClaims a controller is creating
-	// and NodeClaims doesn't count yet, held by claims.
-	Reserved int
-	// ReservedResources is what is held against the NodePool's resource limits for NodeClaims a controller is creating
-	// and whose launched capacity Usage doesn't count yet: the most each could launch with, and one resources.Node,
-	// held by claims.
-	ReservedResources corev1.ResourceList // bounded: resource names
-}
-
-// NodePoolNodeClaims are the fields a NodePool's NodeClaims contribute to its entry (nodeClaimContribution).
-type NodePoolNodeClaims struct {
 	// Usage is the NodePool's status.resources: the status.capacity of each of its NodeClaims, launched or not, and
 	// one resources.Node each. A NodeClaim stops counting once it has a deletionTimestamp or its DisruptionReason
 	// condition is true, so that a NodePool's published usage drops as soon as a NodeClaim is on its way out.
@@ -82,12 +67,25 @@ type NodePoolNodeClaims struct {
 	// only the nodes a budget protects.
 	NodeClaims NodeClaimCounts
 	// Disruption counts the NodePool's nodes for its disruption budgets: only launched NodeClaims that are initialized,
-	// rebooting or re-initializing after a reboot, until their instance terminates, disrupting by the deletion mark rather than DisruptionReason. It
-	// isn't NodeClaims, which counts every NodeClaim against the node limit.
+	// rebooting or re-initializing after a reboot, until their instance terminates, disrupting by the deletion mark
+	// rather than DisruptionReason. It isn't NodeClaims, which counts every NodeClaim against the node limit.
 	Disruption NodePoolDisruption
 	// Drifted counts the NodePool's NodeClaims whose Drifted condition is true, until they're deleting: they have a
 	// deletionTimestamp or their instance is terminating.
 	Drifted int
+	// Cost is what the NodePool's NodeClaims cost per hour: the sum of their NodeClaimDerived.Cost, each until it's
+	// gone.
+	Cost float64
+	// NodeHealth counts the NodePool's tracked Nodes by their NodePool label, and those with a condition that matches
+	// a repair policy, fed by the Node store. A Node counts once cluster state tracks it, and until it's gone.
+	NodeHealth NodeCounts
+	// Reserved is the number of nodes held against the NodePool's node limit for NodeClaims a controller is creating
+	// and NodeClaims doesn't count yet, held by claims.
+	Reserved int
+	// ReservedResources is what is held against the NodePool's resource limits for NodeClaims a controller is creating
+	// and whose launched capacity Usage doesn't count yet: the most each could launch with, and one resources.Node,
+	// held by claims.
+	ReservedResources corev1.ResourceList // bounded: resource names
 }
 
 // NodeClaimCounts are a NodePool's NodeClaims by state.
@@ -104,12 +102,11 @@ type NodePoolState struct {
 	state.Reader[string, *v1.NodePool, NodePoolFields, NodePoolIntent]
 	// store is the NodePool object store, which the NodeClaim and Node Derives feed.
 	store *nodePoolStore
-	// members is the Derive from the NodeClaim store, which the claims settle against.
-	members *state.Derivation[string, string, NodePoolFields, nodeClaimContribution]
-	// reservations hold nodes in Reserved against each NodePool's node limit.
-	reservations *state.Claims[string, string, NodePoolFields, nodeClaimContribution, state.Count]
-	// resourceReservations hold in ReservedResources against each NodePool's resource limits, admitted against Usage.
-	resourceReservations *state.Claims[string, string, NodePoolFields, nodeClaimContribution, resources.Resources]
+	// reservations hold nodes in Reserved against each NodePool's node limit, settled by the NodeClaims counts.
+	reservations *state.Claims[string, string, NodePoolFields, nodeClaimCount, state.Count]
+	// resourceReservations hold in ReservedResources against each NodePool's resource limits, admitted against Usage
+	// and settled by it.
+	resourceReservations *state.Claims[string, string, NodePoolFields, nodeClaimUsage, resources.Resources]
 	nodeClaims           *NodeClaims
 }
 
@@ -117,27 +114,38 @@ type NodePoolState struct {
 // follows from, the newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy.
 func NewNodePoolState(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes, matcher *repair.PolicyMatcher) *NodePoolState {
 	store := state.NewObjectStore[string, *v1.NodePool, NodePoolFields, NodePoolIntent](from, state.WithClock(clk))
-	members := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimContributionOf, nodeClaimsField)
+	usage := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimUsageOf,
+		func(f *NodePoolFields) *corev1.ResourceList { return &f.Usage }, state.FromObject())
+	counts := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimCountOf,
+		func(f *NodePoolFields) *NodeClaimCounts { return &f.NodeClaims }, state.FromObject())
+	state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimDrifted,
+		func(f *NodePoolFields) *int { return &f.Drifted }, state.FromObject())
+	// A NodeClaim's disruption counts read its linked Node and its deletion mark, and its cost its own Derived.Cost, so
+	// they recompute on every change of its entry.
+	state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimDisruptionOf,
+		func(f *NodePoolFields) *NodePoolDisruption { return &f.Disruption })
+	state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim,
+		func(_ string, e NodeClaimEntry) state.Sum { return state.Sum(e.Derived.Cost) },
+		func(f *NodePoolFields) *float64 { return &f.Cost })
 	state.Derive(nodes.Reader, store, func(name string, e NodeEntry) string { return nodePoolOfNode(name, e.Object) },
 		func(_ string, e NodeEntry) nodeCount {
 			return newNodeCount(matcher != nil && matcher.MatchesAny(e.Object))
 		},
 		func(f *NodePoolFields) *NodeCounts { return &f.NodeHealth }, state.FromObject())
 	return &NodePoolState{
-		Reader:  store.Reader,
-		store:   store,
-		members: members,
+		Reader: store.Reader,
+		store:  store,
 		// A NodeClaim counts against the node limit as soon as it exists, so the first time the counts see it settles
 		// its reservation.
-		reservations: state.NewClaims(members, func(f *NodePoolFields) *int { return &f.Reserved },
-			func(nodeClaimContribution) bool { return true },
+		reservations: state.NewClaims(counts, func(f *NodePoolFields) *int { return &f.Reserved },
+			func(nodeClaimCount) bool { return true },
 			ReservationTTL, countExpiry[string, state.Count](metrics.NodePoolClaimStore),
 		),
 		// A NodeClaim's Usage counts what a resource reservation held for it once it counts the NodeClaim's launched
 		// capacity, or never will once the NodeClaim is deleting. Until then the reservation's resources.Node counts
 		// twice, held and counted, which only refuses a later admission.
-		resourceReservations: state.NewClaims(members, func(f *NodePoolFields) *corev1.ResourceList { return &f.ReservedResources },
-			func(c nodeClaimContribution) bool { return c.capacityCounted || c.deleting > 0 },
+		resourceReservations: state.NewClaims(usage, func(f *NodePoolFields) *corev1.ResourceList { return &f.ReservedResources },
+			func(c nodeClaimUsage) bool { return c.capacityCounted || c.deleting },
 			ReservationTTL, countExpiry[string, resources.Resources](metrics.NodePoolClaimStore),
 		),
 		nodeClaims: nodeClaims,
@@ -145,7 +153,7 @@ func NewNodePoolState(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims
 }
 
 // nodePoolOfNodeClaim is the NodePool a NodeClaim counts toward: its NodePool label, for as long as it exists. Each
-// field of its contribution decides whether it counts there.
+// field's contribution decides whether it counts there.
 func nodePoolOfNodeClaim(_ string, e NodeClaimEntry) string {
 	return e.Object.Labels[v1.NodePoolLabelKey]
 }
@@ -164,58 +172,65 @@ func (n *NodePoolState) Fields(nodePoolName string) NodePoolFields {
 	return e.Derived
 }
 
-// nodeClaimContribution is a NodeClaim's contribution to its NodePool's NodePoolNodeClaims, each field written through
-// a shared contribution, so the zero nodeClaimContribution removes prev part by part. Each part is zero where the
-// NodeClaim doesn't count toward the field it feeds.
-type nodeClaimContribution struct {
+// nodeClaimDeleting returns whether a NodeClaim counts as deleting toward its NodePool's Usage and NodeClaims: it has a
+// deletionTimestamp or its DisruptionReason condition is true.
+func nodeClaimDeleting(nodeClaim *v1.NodeClaim) bool {
+	return !nodeClaim.DeletionTimestamp.IsZero() || conditionTrue(nodeClaim, v1.ConditionTypeDisruptionReason)
+}
+
+// nodeClaimUsage is a NodeClaim's contribution to its NodePool's Usage: its capacity and one resources.Node while it
+// isn't deleting, and nothing once it is. It also carries what settles a resource reservation held for the NodeClaim:
+// whether usage counts its launched capacity, and whether it's deleting.
+type nodeClaimUsage struct {
 	usage resources.Resources
 	// capacityCounted is whether usage counts the NodeClaim's launched capacity.
 	capacityCounted bool
-	active          state.Count
-	deleting        state.Count
-	nodes           state.Count
-	disrupting      state.Count
-	notReady        state.Count
-	drifted         state.Count
+	deleting        bool
 }
 
-// nodeClaimsField is the field of a NodePool's entry its NodeClaims contribute to.
-func nodeClaimsField(f *NodePoolFields) *NodePoolNodeClaims { return &f.NodePoolNodeClaims }
-
-// nodeClaimContributionOf returns a NodeClaim's contribution to its NodePool, which reads its linked Node from its
-// own entry.
-func nodeClaimContributionOf(_ string, e NodeClaimEntry) nodeClaimContribution {
+func nodeClaimUsageOf(_ string, e NodeClaimEntry) nodeClaimUsage {
 	nodeClaim := e.Object
-	var c nodeClaimContribution
-	if !nodeClaim.DeletionTimestamp.IsZero() || conditionTrue(nodeClaim, v1.ConditionTypeDisruptionReason) {
-		c.deleting = 1
-	} else {
-		c.active = 1
-		c.usage = resources.Resources(lo.Assign(nodeClaim.Status.Capacity, corev1.ResourceList{resources.Node: resource.MustParse("1")}))
-		c.capacityCounted = len(nodeClaim.Status.Capacity) > 0
+	if nodeClaimDeleting(nodeClaim) {
+		return nodeClaimUsage{deleting: true}
 	}
-	if countsForDisruption(e) {
-		d := nodeClaimDisruption(e, e.Derived.Linked.Node)
-		c.nodes, c.disrupting, c.notReady = state.Count(d.Nodes), state.Count(d.Disrupting), state.Count(d.NotReady)
+	return nodeClaimUsage{
+		usage:           resources.Resources(lo.Assign(nodeClaim.Status.Capacity, corev1.ResourceList{resources.Node: resource.MustParse("1")})),
+		capacityCounted: len(nodeClaim.Status.Capacity) > 0,
 	}
-	if !deleted(nodeClaim) && conditionTrue(nodeClaim, v1.ConditionTypeDrifted) {
-		c.drifted = 1
-	}
-	return c
 }
 
-func (c nodeClaimContribution) Update(f NodePoolNodeClaims, prev nodeClaimContribution) NodePoolNodeClaims {
-	f.Usage = c.usage.Update(f.Usage, prev.usage)
-	f.NodeClaims.Active = c.active.Update(f.NodeClaims.Active, prev.active)
-	f.NodeClaims.Deleting = c.deleting.Update(f.NodeClaims.Deleting, prev.deleting)
-	f.Disruption.Nodes = c.nodes.Update(f.Disruption.Nodes, prev.nodes)
-	f.Disruption.Disrupting = c.disrupting.Update(f.Disruption.Disrupting, prev.disrupting)
-	f.Disruption.NotReady = c.notReady.Update(f.Disruption.NotReady, prev.notReady)
-	f.Drifted = c.drifted.Update(f.Drifted, prev.drifted)
+func (c nodeClaimUsage) Update(f corev1.ResourceList, prev nodeClaimUsage) corev1.ResourceList {
+	return c.usage.Update(f, prev.usage)
+}
+
+func (c nodeClaimUsage) Equal(o nodeClaimUsage) bool {
+	return c.capacityCounted == o.capacityCounted && c.deleting == o.deleting && c.usage.Equal(o.usage)
+}
+
+// nodeClaimCount is a NodeClaim's contribution to its NodePool's NodeClaims counts: one active, or one deleting.
+type nodeClaimCount struct {
+	active   state.Count
+	deleting state.Count
+}
+
+func nodeClaimCountOf(_ string, e NodeClaimEntry) nodeClaimCount {
+	if nodeClaimDeleting(e.Object) {
+		return nodeClaimCount{deleting: 1}
+	}
+	return nodeClaimCount{active: 1}
+}
+
+func (c nodeClaimCount) Update(f NodeClaimCounts, prev nodeClaimCount) NodeClaimCounts {
+	f.Active = c.active.Update(f.Active, prev.active)
+	f.Deleting = c.deleting.Update(f.Deleting, prev.deleting)
 	return f
 }
 
-func (c nodeClaimContribution) Equal(o nodeClaimContribution) bool {
-	return c.capacityCounted == o.capacityCounted && c.active == o.active && c.deleting == o.deleting && c.nodes == o.nodes &&
-		c.disrupting == o.disrupting && c.notReady == o.notReady && c.drifted == o.drifted && c.usage.Equal(o.usage)
+// nodeClaimDrifted is a NodeClaim's contribution to its NodePool's Drifted count: one while its Drifted condition is
+// true and it isn't deleting.
+func nodeClaimDrifted(_ string, e NodeClaimEntry) state.Count {
+	if !deleted(e.Object) && conditionTrue(e.Object, v1.ConditionTypeDrifted) {
+		return 1
+	}
+	return 0
 }

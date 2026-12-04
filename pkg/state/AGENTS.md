@@ -43,7 +43,8 @@ in `Derived`. See [Claims](#claims).
   (`NodeClaims`, the managed nodes, with `NodeClaimsByProviderID` and an
   unexported index by NodePool, the `Deletion`, `Nomination` and `BufferPods`
   handles, and `Registered`, `InFlight`, `Deleting`, `Nominated` and
-  `HasBufferPods`), `node.go` (`Nodes` with `Unmanaged`, `CSINodes`),
+  `HasBufferPods`), `nodeclaimcost.go` (each NodeClaim's cost, priced onto
+  its own entry), `node.go` (`Nodes` with `Unmanaged`, `CSINodes`),
   `nodeview.go` (`NodeKey` and `NodeView`), `nodeusage.go` (the pod usage on a
   Node's entry), `pod.go` (`Pods`, `PodsByNode`, `PodsByDaemonSet` and
   `PodsBySimulatedNodeClaim`, `DaemonSetPod`, `PodsOn`, and the
@@ -57,8 +58,7 @@ in `Derived`. See [Claims](#claims).
   count, replica, replacement and resource reservations), `nodehealth.go`
   (`NodeHealth`, the unhealthy Node counts per NodePool and cluster),
   `disruptioninputs.go`
-  (`DisruptionSource` and `RepairSource`), `capacityquota.go`, `cost.go`
-  (`ClusterCost`), `nodeclass.go` (`NodeClasses`, an object store per kind
+  (`DisruptionSource` and `RepairSource`), `capacityquota.go`, `nodeclass.go` (`NodeClasses`, an object store per kind
   of NodeClass the provider supports, and `Published`), `instancetype.go`
   (`InstanceTypes`, the instance type and offering stores and their reads),
   `instancetypepublisher.go` (the `InstanceTypePublisher` handle of those
@@ -97,7 +97,7 @@ There are two kinds of store. They differ only in where the object comes from:
   object, or a new UID replaces it under the same name. A `NewStore` store's
   entry exists while a feed reports its object or a `Derive` or a claim
   contributes to it, and drops once neither does. An entry of a key alone,
-  such as the `Cluster{}` entry or a NodePool's offerings, has the zero
+  such as the `Cluster{}` entry or a NodePool's unhealthy Node counts, has the zero
   object, so its store's `O` is `struct{}` and its readers read its key.
 - **Intent drops with its entry.** A new object under an old name starts with
   no intent.
@@ -136,8 +136,8 @@ There are two kinds of store. They differ only in where the object comes from:
   operator overlays them. An object store holds the informer's own objects, or
   the overlay's copy of a write until the informer delivers its own.
 - **A store holds every object of its kind.** A `Derive`'s zero key does the
-  filtering, as cost's Derives do for NodeClaims without the labels that price
-  them. `WithFilter` is for a kind whose readers would all have to
+  filtering, as the cost Derive does for NodeClaims without the labels that
+  price them. `WithFilter` is for a kind whose readers would all have to
   filter, or whose objects cost memory to hold, measured first: the NodeClaim
   store holds only the NodeClaims of the cloud provider's node classes.
 - **An object store is a manager runnable.** `Start` waits for its source to
@@ -230,8 +230,18 @@ carries it to the stores that use it.
 contributes `value(k, entry)` to the field `field` points to in the `Derived`
 fields of the key `key(k, entry)` returns in `to`. `field` is a
 `func(*D) *F`, as `NewIntent`'s is: `func(f *NodePoolFields) *int { return
-&f.Drifted }`. A `Derive` that writes a whole struct passes
-`func(d *D) *D { return d }`. The contribution is a type `C` that implements
+&f.Drifted }`.
+
+**One field per `Derive`.** `field` returns the address of one field of the
+`Derived` fields it's given, never the fields themselves: each field has its
+own `Derive`, so each recomputes, compares and settles claims on its own, and
+one that reads only the object takes `FromObject` though another field of the
+same source doesn't. A store whose `Derived` is the field itself wraps it in a
+one-field struct, as `NodeHealth`'s counts are `nodeHealthFields{Health}` and
+the CapacityQuotas pending their spec are `pendingQuotas{Pending}`. Values one
+contribution computes together stay one struct field, such as
+`NodeClaimDerived.Linked`, `NodeDerived.Usage` and `NodePoolFields.NodeHealth`.
+The contribution is a type `C` that implements
 `state.Contribution[F, C]`, over the field's type `F`, not the whole `Derived`:
 
 - `Update(field, prev)` is its one method. It returns the field with the
@@ -301,28 +311,29 @@ contribution's arithmetic is written and tested once:
   `state.Count` into `ClusterDerived.UnlaunchedNodeClaims`, or
   `resources.Resources` into a CapacityQuota's `Used`, and needs no type of
   its own.
-- **A contribution to several fields is a named type over a sub-struct**, such
-  as `podContribution` over `NodeUsage`, `nodeClaimContribution` over
-  `NodePoolNodeClaims` or `nodeCount` over `NodeCounts`, which its `Derive`'s
-  `field` names. Its `Update` writes each field of the sub-struct through a
+- **A contribution to a struct field is a named type over its struct**, such
+  as `podContribution` over `NodeUsage`, `nodeClaimDisruptionCount` over
+  `NodePoolDisruption` or `nodeCount` over `NodeCounts`, which its `Derive`'s
+  `field` names. Its `Update` writes each field of the struct through a
   shared contribution: `f.Requests = p.requests.Update(f.Requests,
-  prev.requests)`, so its zero value removes `prev` part by part. It stays
+  prev.requests)`, so its zero value removes `prev` part by part. A
+  contribution can carry what isn't in its field for the claims settling on
+  it: `nodeClaimUsage` carries whether a NodeClaim's capacity counts, and
+  whether it's deleting, beside the usage it writes. It stays
   small, since `Derive` keeps one per source in a
   map, which holds a record over 128 bytes in an allocation of its own:
   `podContribution` keeps flags it turns into a `state.Count` as it writes
   them.
 - **A custom fold is kept only where no shared contribution fits**, with the
   reason in its comment: a pod's host ports, volumes and anti-affinity pods,
-  folded in by the pod's key or its PVCs, and a NodeClaim's offering counts,
-  a count per map key (`nodeClaimOffering`).
+  folded in by the pod's key or its PVCs.
 - **`Update` is correct on a zero receiver.** A contribution carries only its
   value; the `Derive`'s `key` supplies the key it counts at. Whatever `Update`
   needs to take `prev`'s part out stays in the contribution's value and is
   read from `prev`, never from the receiver or the `Derive`'s source key:
   `podContribution` holds its pod, and takes `prev`'s host ports and
   anti-affinity pod out by `prev`'s pod's key and puts the receiver's in by
-  its own, and `nodeClaimOffering` holds `n`, 1, so the zero one adds nothing
-  and takes out `prev`'s one.
+  its own.
 - **Every contribution satisfies the laws:** `zero.Update(field, zero)` is
   `field`; `zero.Update(c.Update(field, zero), c)` is `field` again; and
   `c.Update(field, prev)` equals `c.Update(zero.Update(field, prev), zero)`.
@@ -380,6 +391,12 @@ request behind them.
   that read `dep` before it changed is refused at commit, and the one `dep`'s
   change triggers holds. It stops
   with its `Derivation`, and `Remove` drops its index.
+- **`of` may read the stores the `Derive` `Reads`**, as each recompute a
+  `dep`'s change triggers indexes the source entry again: a NodeClaim's cost
+  `Reads` its instance type by its labels, its offering, found through that
+  instance type, while an overlay prices one of the instance type's offerings,
+  and its NodePool while an overlay whose condition the NodePool decides
+  prices it, so a NodeClaim no overlay prices follows no NodePool.
 
 ## Intent
 
@@ -477,7 +494,11 @@ nodeClaim.Reservation = reservations[0]                                         
   to the field `field` points to, as a `Derive`'s does: `Update` from zero
   holds it, and the zero `H`'s `Update` in place of it releases it. A NodePool's node reservations hold a
   `state.Count` in `Reserved`, and its resource reservations a
-  `resources.Resources` in `ReservedResources`. `H` is named when `onExpire`
+  `resources.Resources` in `ReservedResources`, each against the `Derive`
+  whose contribution settles it: the node reservations against the NodeClaim
+  counts' (`NodeClaims`), the resource reservations against `Usage`'s, whose
+  `nodeClaimUsage` says whether it counts a NodeClaim's launched capacity or
+  the NodeClaim is deleting. `H` is named when `onExpire`
   is nil, since nothing else infers it. `counts` returns whether a source's
   contribution counts what its claim held. Several `Claims` can hold against
   one `Derivation`, each settled by its own `counts`.
@@ -679,6 +700,7 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
 type NodeClaimEntry = state.Entry[*v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]
 type NodeClaimDerived struct {
     Linked LinkedNode // a state.Value from the Node store; zero while in flight
+    Cost   float64    // a state.Value from its own entry, reading its instance type, offering and NodePool
 }
 type LinkedNode struct {
     Node  *corev1.Node // the Node whose owner reference names this NodeClaim
@@ -771,6 +793,21 @@ type NodeDerived struct {
   reschedule.
 - **The cluster-wide counts are the synthetic `Cluster{}` entry**, derived
   from the NodeClaim store.
+- **A NodeClaim's cost is on its own entry.** `NodeClaimDerived.Cost` is the
+  price the `NodeClaimPriceProvider` gives for the NodeClaim alone, or its
+  offering's price, the first offering of its NodeClass's instance type in its
+  zone and capacity type, with the NodeOverlays its NodePool meets applied:
+  a `Derive` from the NodeClaim store onto itself, keyed by the NodeClaim's
+  name while it has every label that prices it. An offering the instance type
+  stores don't have prices it at 0, logged once per offering once its
+  NodeClass's instance types are published.
+- **A NodePool's entry sums its NodeClaims**, one `Derive` per field of
+  `NodePoolFields`, each keyed by the NodeClaim's NodePool label: `Usage` and
+  the `NodeClaims` counts (`FromObject`), `Drifted` (`FromObject`, a
+  `state.Count`), `Disruption`, which reads the NodeClaim's linked Node and
+  deletion mark, and `Cost`, a `state.Sum` of each NodeClaim's
+  `Derived.Cost`, which the NodePool metrics and balanced consolidation read.
+  A NodePool's `Cost` goes with its entry.
 
 ## The instance type layout
 
@@ -840,8 +877,9 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
   read. With the NodeOverlay feature gate, read once in `cluster.New`, it
   waits for the NodeClass's `OverlaysEvaluated` intent.
 - **Consumers read the stores:** the provisioner, disruption's candidates,
-  static reservations and transient capacity, deletion cost and cost's
-  pricing read `InstanceTypes.NodePool`; drift reads the NodeClaim's
+  static reservations and transient capacity and deletion cost read
+  `InstanceTypes.NodePool`; a NodeClaim's cost reads its instance type and
+  offering by key; drift reads the NodeClaim's
   instance type by key (`InstanceTypes.InstanceType`); consolidation wakes
   on the offerings' `TermsOf`.
 
@@ -864,6 +902,9 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
 - a shared store added to a manager anywhere but `cluster.State.Register`;
 - a `RequeueAfter` in a controller that reads stores, unless the line carries
   `//storelint:deadline <reason>` or `//storelint:poll <what it polls>`;
+- a `Derive`'s or a `NewClaims`' `field` that returns its parameter, the
+  whole `Derived`, rather than the address of one field (`&d.X`): a func
+  literal, a function the package declares, or a variable assigned one;
 - a `Contribution` type without a `statetest.ExpectContribution` test in the
   package that declares it, `pkg/state` included: a shared contribution is
   checked once, where it's declared, and a package that only uses one owes no
@@ -893,12 +934,13 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
 2. Put the fields on the entry of the object they describe, and comment each
    with what it holds, which store feeds it, and when a source stops counting.
 3. Pick the shared contribution for each field (`state.Count`, `state.Sum`,
-   `state.Value` for a join, `resources.Resources`). For several fields at
-   once, write a contribution type over their sub-struct whose `Update` writes
-   each field through a shared one, correct on a zero receiver, and, for maps,
-   `Equal`; a custom fold only where none fits, saying why.
-4. `Derive` it, naming the field it writes, and check a contribution type's laws
-   with `statetest`.
+   `state.Value` for a join, `resources.Resources`). For values one
+   contribution computes together, keep them one struct field and write a
+   contribution type over it whose `Update` writes each of its fields through a
+   shared one, correct on a zero receiver, and, for maps, `Equal`; a custom
+   fold only where none fits, saying why.
+4. `Derive` each field on its own, naming the field it writes (`&d.X`), and
+   check a contribution type's laws with `statetest`.
 5. Read it through its store's `Reader`, or a node's through its `NodeView`.
 
 ## Testing

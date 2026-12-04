@@ -68,6 +68,8 @@ func newStoreFixture(numNodes, podsPerNode int) *storeFixture {
 		labels := map[string]string{
 			v1.NodePoolLabelKey:            fmt.Sprintf("pool-%d", i%10),
 			corev1.LabelInstanceTypeStable: "m5.large",
+			corev1.LabelTopologyZone:       "test-zone-1",
+			v1.CapacityTypeLabelKey:        v1.CapacityTypeOnDemand,
 			v1.NodeInitializedLabelKey:     "true",
 			v1.NodeRegisteredLabelKey:      "true",
 		}
@@ -258,6 +260,40 @@ func BenchmarkClusterSnapshotUnderChurn(b *testing.B) {
 	slices.Sort(reads)
 	b.ReportMetric(float64(reads[len(reads)*99/100].Microseconds()), "p99-snapshot-µs")
 	b.ReportMetric(float64(writes.Load())/elapsed.Seconds(), "pod-writes/s")
+}
+
+// BenchmarkClusterNodeClaimChurn updates one NodeClaim's status at a time: its Drifted condition, which changes its
+// NodePool's drifted count, or its last pod event time, which changes no derived field.
+func BenchmarkClusterNodeClaimChurn(b *testing.B) {
+	for _, update := range []struct {
+		name string
+		fn   func(*v1.NodeClaim, int) *v1.NodeClaim
+	}{{"drifted", func(nc *v1.NodeClaim, i int) *v1.NodeClaim {
+		nc = nc.DeepCopy()
+		if i%2 == 0 {
+			nc.StatusConditions().SetTrue(v1.ConditionTypeDrifted)
+		} else {
+			_ = nc.StatusConditions().Clear(v1.ConditionTypeDrifted)
+		}
+		return nc
+	}}, {"podevent", func(nc *v1.NodeClaim, i int) *v1.NodeClaim {
+		nc = nc.DeepCopy()
+		nc.Status.LastPodEventTime = metav1.NewTime(time.Unix(int64(i), 0))
+		return nc
+	}}} {
+		b.Run(update.name, func(b *testing.B) {
+			f := newStoreFixture(1000, 30)
+			f.ingest()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := range b.N {
+				n := i % len(f.nodeClaims)
+				nc := update.fn(f.nodeClaims[n], i/len(f.nodeClaims))
+				f.version(nc)
+				f.srcs.Put(nc)
+			}
+		})
+	}
 }
 
 // BenchmarkNodeClaimsList lists 5000 NodeClaims, copying each object, as a reader that writes them does, and without a

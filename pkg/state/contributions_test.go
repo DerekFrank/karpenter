@@ -50,9 +50,9 @@ var _ = ginkgo.Describe("Contributions", func() {
 			func(f *poolFields) *int { return &f.Reserved })
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		put(nodeClaims, nodeClaim("b", "x", 1, "4"))
-		Expect(fields(s, "x")).To(Equal(poolFields{Count: 2, Reserved: 6}))
+		Expect(fields(s, "x")).To(Equal(poolFields{poolUsage: poolUsage{Count: 2}, Reserved: 6}))
 		remove(nodeClaims, types.NamespacedName{Name: "a"})
-		Expect(fields(s, "x")).To(Equal(poolFields{Count: 1, Reserved: 4}))
+		Expect(fields(s, "x")).To(Equal(poolFields{poolUsage: poolUsage{Count: 1}, Reserved: 4}))
 	})
 	// A Value keeps the laws one contribution at a time, yet folds two sources into one key wrong: the first to leave
 	// zeroes what the other still contributes. A many-to-one fold is a Count, a Sum or a contribution of its own.
@@ -69,7 +69,7 @@ var _ = ginkgo.Describe("Contributions", func() {
 		Expect(e.Derived.Node).To(BeEmpty(), "b's removal zeroed the field a still contributes \"a\" to")
 	})
 	ginkgo.It("should keep the laws for the specs' contributions", func() {
-		statetest.ExpectContribution(ginkgo.GinkgoT(), poolFields{CPU: 3, Count: 1}, usage{CPU: 2, Count: 1}, usage{CPU: 8, Count: 1})
-		statetest.ExpectContribution(ginkgo.GinkgoT(), clusterFields{CPU: 5}, poolCPU(2), poolCPU(7))
+		statetest.ExpectContribution(ginkgo.GinkgoT(), poolUsage{CPU: 3, Count: 1}, usage{CPU: 2, Count: 1}, usage{CPU: 8, Count: 1})
+		statetest.ExpectContribution(ginkgo.GinkgoT(), int64(5), poolCPU(2), poolCPU(7))
 	})
 })

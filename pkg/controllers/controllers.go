@@ -59,7 +59,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeoverlay"
 	nodepoolcounter "sigs.k8s.io/karpenter/pkg/controllers/nodepool/counter"
 	nodepoolhash "sigs.k8s.io/karpenter/pkg/controllers/nodepool/hash"
-	nodepoolpricing "sigs.k8s.io/karpenter/pkg/controllers/nodepool/pricing"
 	nodepoolreadiness "sigs.k8s.io/karpenter/pkg/controllers/nodepool/readiness"
 	nodepoolregistrationhealth "sigs.k8s.io/karpenter/pkg/controllers/nodepool/registrationhealth"
 	nodepoolvalidation "sigs.k8s.io/karpenter/pkg/controllers/nodepool/validation"
@@ -126,13 +125,12 @@ func NewControllers(
 		disruption.NewDriftBackoff(clock, s.NodePoolState, s.DriftBackoffs))
 	controllers := []controller.Controller{
 		p, evictionQueue, disruptionQueue,
-		disruption.NewController(ctx, clock, kubeClient, p, cloudProvider, recorder, disruption.StoresOf(s), s.NodePoolState, disruptionQueue, s.Cost),
+		disruption.NewController(ctx, clock, kubeClient, p, cloudProvider, recorder, disruption.StoresOf(s), s.NodePoolState, disruptionQueue),
 		provisioning.NewPodController(kubeClient, p, s.PodScheduling),
 		provisioning.NewNodeController(kubeClient, p),
 		nodepoolhash.NewController(kubeClient, cloudProvider),
 		expiration.NewController(clock, kubeClient, cloudProvider),
 		pvcdriver.NewController(kubeClient, s.PVCs),
-		nodepoolpricing.NewController(clock, s.NodePoolState, s.Cost),
 		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, evictionQueue, recorder), recorder, s.Nodes, s.NodeClaims, s.NodeClaimsByProviderID),
 		nodepoolreadiness.NewController(clock, kubeClient, cloudProvider),
 		nodepoolregistrationhealth.NewController(clock, kubeClient, cloudProvider, s.NodePoolState),
@@ -155,7 +153,7 @@ func NewControllers(
 	if !options.FromContext(ctx).DisableClusterStateObservability {
 		controllers = append(controllers,
 			metricspod.NewController(s.Pods, s.Nodes),
-			metricsnodepool.NewController(clock, s.NodePoolState, cloudProvider, s.Cost),
+			metricsnodepool.NewController(clock, s.NodePoolState, cloudProvider),
 			metricsnode.NewController(s.NodeClaims, s.Nodes),
 			status.NewController[*v1.NodeClaim](
 				kubeClient,
