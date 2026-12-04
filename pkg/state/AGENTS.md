@@ -42,25 +42,26 @@ in `Derived`. See [Claims](#claims).
   file and one type per object or synthetic object: `nodeclaim.go`
   (`NodeClaims`, the managed nodes, with `NodeClaimsByProviderID` and an
   unexported index by NodePool, the `Deletion`, `Nomination` and `BufferPods`
-  handles, and `Registered`, `InFlight`, `Deleting`, `Nominated` and
+  handles, and `Registered`, `InFlight`, `Nominated` and
   `HasBufferPods`), `nodeclaimcost.go` (each NodeClaim's cost, priced onto its
   own entry), `node.go` (`Nodes` with `Unmanaged`, `CSINodes`), `nodeview.go`
   (`NodeKey` and `NodeView`), `nodeusage.go` (the pod usage on a Node's entry),
   `pod.go` (`Pods`, `PodsByNode`, `PodsByDaemonSet` and
   `PodsBySimulatedNodeClaim`, `DaemonSetPod`, `PodsOn`, and the `PodScheduling`
   handle), `pvc.go` (PVCs and their drivers), `cluster.go` (the synthetic
-  `Cluster{}` and its cluster-wide values), `nodepool.go` (`NodePoolState` and
+  `Cluster{}` and its cluster-wide values), `nodepool.go` (`NodePools` and
   its fields), split by concern into `nodepooldisruption.go` (the disruption
-  budget counts), `nodepooldriftbackoff.go` (the `DriftBackoffs` handle),
+  budget counts), `nodepooldriftbackoff.go` (the `DriftBackoffs` and
+  `DriftWindows` handles),
   `nodepoolmembers.go` (`LaunchedNodes` and `UnlaunchedNodeClaims`),
   `nodepoolregistration.go` (the `Registrations` handle and
   `RegistrationHealth`) and `nodepoolreservation.go` (the node count, replica,
   replacement and resource reservations), `nodehealth.go` (`NodeCounts`,
-  `NodePoolState.NodeHealth`, and the builders `Clusters.DeriveNodeHealth` and
-  `NodePoolState.DeriveLegacyNodeHealth`, which count by a controller's own
+  `NodePoolFields.NodeHealth`, and the builders `Clusters.DeriveNodeHealth` and
+  `NodePools.DeriveLegacyNodeHealth`, which count by a controller's own
   policy and return its `UnhealthyNodes`), `disruptioninputs.go`
   (`DisruptionSource` and `RepairSource`), `capacityquota.go`
-  (`CapacityQuotaState`, and the quota controller, `NewQuotaController`, which
+  (`CapacityQuotas`, and the quota controller, `NewQuotaController`, which
   builds each enforced quota's Derives and claims), `nodeclass.go`
   (`NodeClasses`, an object store per kind of NodeClass the provider supports,
   `Published` and `FeedStatusOf`), `instancetype.go` (`InstanceTypes`, the
@@ -206,7 +207,7 @@ There are two kinds of store. They differ only in where the object comes from:
   `NodeClaimsByProviderID` (the providerID is never a key), `PodsByNode` (`cluster.PodsOn`), `PodsByDaemonSet`
   (`cluster.DaemonSetPod` picks a DaemonSet's newest pod from it) and
   `PodsBySimulatedNodeClaim`. An index only `pkg/cluster` reads stays
-  unexported: `NodePoolState.LaunchedNodes` and `UnlaunchedNodeClaims` read the
+  unexported: `NodePools.LaunchedNodes` and `UnlaunchedNodeClaims` read the
   NodeClaim store's index by NodePool, `InstanceTypes` its index of the
   instance types by NodeClass, `Nodes.Unmanaged` the Node store's
   index of unmanaged Nodes, and `UnhealthyNodes.Source` the Node store's index
@@ -231,8 +232,10 @@ Each part of an entry has one kind of writer:
 
 Data Karpenter reads with I/O lives in its own store, keyed by its own
 object, and drops with that object: a CSINode in the CSINode object store, a
-PVC's resolved driver in the `PVCs` store, which a feed reports. A `Derive`
-carries it to the stores that use it.
+PVC's resolved driver in the `PVCs` store, which the PVC driver controller
+resolves, the I/O outside `pkg/cluster`, and feeds (`PVCs.Feed`, and
+`PVCs.Drop` once the PVC is gone). A `Derive` carries it to the stores that
+use it.
 
 ## Derive
 
@@ -368,7 +371,7 @@ contribution's arithmetic is written and tested once:
   A map or slice field carries a `// bounded: <what bounds it>` comment, such
   as "pods per node". To relate many objects to one key, index them by it with
   `NewIndex`, as the NodeClaim store's index by NodePool does for
-  `NodePoolState.LaunchedNodes`.
+  `NodePools.LaunchedNodes`.
 - **A join is a `Derive` of a `Value` onto an entry.** The Node a NodeClaim's
   owner reference links, by the NodeClaim's name and UID, with its usage, is the
   NodeClaim entry's `Derived.Linked`, a `state.Value[LinkedNode]` contributed
@@ -414,9 +417,9 @@ request behind them.
 ## Intent
 
 ```go
-e, ok := s.NodePoolState.Get(name)              // the NodePool and its Intent are deep copies
+e, ok := s.NodePools.Get(name)              // the NodePool and its Intent are deep copies
 e.Intent.DriftWindow = state.Intended[int]{Value: 1, Until: now.Add(time.Minute)} // lapses at Until
-err := s.DriftBackoffs.UpdateWindow(name, &e)   // apierrors.IsConflict, IsNotFound
+err := s.DriftWindows.Update(name, &e)          // apierrors.IsConflict, IsNotFound
 e.Intent.DriftBackoff.Value.Level++             // change the handle's field
 err = s.DriftBackoffs.Update(name, &e)          // from the entry the last write wrote back
 ```
@@ -457,8 +460,9 @@ err = s.DriftBackoffs.Update(name, &e)          // from the entry the last write
   entries) for the provisioner and the pod controller that acks the pods it
   triggers it for, `Registrations` (`Record`) for the NodeClaim lifecycle
   controller, whose recorded launch outcomes the registration health
-  controller reads to set `NodeRegistrationHealthy`, `DriftBackoffs`
-  (`Update`, `UpdateWindow`, `Reset`) for disruption, and `Adjustments`
+  controller reads to set `NodeRegistrationHealthy`, `DriftBackoffs` and
+  `DriftWindows` (`Update`, `Reset`, one per field, each reading the
+  NodePools' entries it writes) for disruption, and `Adjustments`
   (`Publish`) for the nodeoverlay controller, which records on each
   NodeClass's entry the published generation it matched the overlays
   against, and `InstanceTypePublisher` (`Publish`, `Attempt`, `Drop`) for the
@@ -562,7 +566,7 @@ nodeClaim.Reservation = reservations[0]                                         
 ## Reading
 
 ```go
-np, ok := s.NodePoolState.Get(name)  // an Entry; the NodePool is a deep copy
+np, ok := s.NodePools.Get(name)  // an Entry; the NodePool is a deep copy
 np.Object.Spec.Limits
 np.Derived.Usage                     // fields derived about it, shared
 kubeClient.Status().Patch(ctx, np.Object, client.MergeFrom(stored))
@@ -674,7 +678,7 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
 4. **A controller's `Register`** declares its sources and `Requires`, and
    passes its policy to any `pkg/cluster` builder that needs one, as legacy
    repair calls `Clusters.DeriveNodeHealth` and
-   `NodePoolState.DeriveLegacyNodeHealth` with its replace policies. A builder
+   `NodePools.DeriveLegacyNodeHealth` with its replace policies. A builder
    builds its field once per State: a second call panics, naming the field.
 5. **`WaitForSync` orders startup.** Each object store applies its source once synced and marks itself
    synced, and each controller's workers wait on its sources and `Requires`.
@@ -787,12 +791,17 @@ type NodeDerived struct {
   (`nodeutils.NodeClaimForNodeFrom`, `nodeclaimutils.WithProviderID`), and
   `Requires` the NodeClaim store where nothing else enqueues every key.
 - **`NodeView` is how a reader sees a node's facts:** a concrete struct of
-  three pointers (NodeClaim, Node, usage), passed by value, from
-  `cluster.ViewOfNodeClaim(entry)` or `cluster.ViewOfNode(entry)`, since Go
-  defines no methods on an alias of another package's instantiated generic
-  type. Its methods are `Key`, `NodeName` (the Node's name, `""` while in
-  flight, which pods' `spec.nodeName` compare against; not an identity),
-  `Managed`, `Labels`, `Annotations`, `Taints`, `Capacity`, `Allocatable`,
+  three pointers (NodeClaim, Node, usage) and the deletion mark, passed by
+  value, from `cluster.ViewOfNodeClaim(entry)` or `cluster.ViewOfNode(entry)`,
+  since Go defines no methods on an alias of another package's instantiated
+  generic type. `ViewOfNode` views a Node from its own entry, unmanaged or
+  managed, as termination reads a managed Node: without its NodeClaim, so its
+  facts are the Node's own. Its methods are `Key`, `NodeName` (the Node's
+  name, `""` while in flight, which pods' `spec.nodeName` compare against; not
+  an identity), `Managed` (a NodeClaim, or a Node that isn't `Unmanaged`),
+  `Deleting` (the one definition of a node's deletion: the deletion mark, the
+  NodeClaim's deletion timestamp or terminating instance, or the Node's
+  deletion timestamp), `Pods` (the count bound to the Node), `Labels`, `Annotations`, `Taints`, `Capacity`, `Allocatable`,
   `Available`, `PodRequests`, `PodLimits`, `DaemonSetRequests`,
   `DaemonSetLimits`, `DisruptionCost`, `HostPortUsage` and `VolumeUsage` (the
   view's own copies, which a scheduler adds simulated pods to),
@@ -802,8 +811,7 @@ type NodeDerived struct {
   and allocatable from the NodeClaim, in place of the Node's zero quantities,
   until it initializes. Capacity quotas read labels through the same helper.
 - **What only a managed node has are functions of its `NodeClaimEntry`:**
-  `Launched`, `Registered`, `InFlight` (`Derived.Linked.Node == nil`), `Deleting`
-  (the deletion mark, a deletion timestamp or a terminating instance),
+  `Launched`, `Registered`, `InFlight` (`Derived.Linked.Node == nil`),
   `Nominated(e, now)` and `HasBufferPods`. They do no I/O and carry no policy.
   Anything that addresses a node, such as a nomination, the deletion mark or a
   disruption candidate, uses the managed node's entry: Karpenter holds no
@@ -818,11 +826,11 @@ type NodeDerived struct {
   meanwhile count on the Node's entry and join the NodeClaim's entry once the
   owner reference lands.
 - **The scheduler's existing capacity** is each launched NodeClaim's node that
-  isn't `Deleting`, and each unmanaged Node that isn't being deleted, read
+  isn't `Deleting`, and each unmanaged Node that isn't `Deleting`, read
   without a copy (`Provisioner.ExistingNodes`); the deleting ones' pods
   reschedule.
 - **The cluster-wide values are the synthetic `Cluster{}` entry's
-  `ClusterDerived`**, read with `Clusters.Counts()`, each field a
+  `ClusterDerived`**, read with `Cluster.Get(cluster.TheCluster)`, each field a
   `state.Count` (or `NodeCounts`) toward `TheCluster` from its own `Derive`:
   `UnlaunchedNodeClaims` and `LaunchedNodeClaims` from the NodeClaim store,
   every NodeClaim, in flight and deleting ones included, counting toward one
@@ -831,7 +839,7 @@ type NodeDerived struct {
   `NodeHealth`, the tracked Nodes and those legacy repair's policies find
   unhealthy, from the Node store once legacy repair calls
   `Clusters.DeriveNodeHealth`. Legacy repair's per-NodePool counts are
-  `NodePoolFields.LegacyNodeHealth`, from `NodePoolState.DeriveLegacyNodeHealth`,
+  `NodePoolFields.LegacyNodeHealth`, from `NodePools.DeriveLegacyNodeHealth`,
   apart from the matcher's `NodeHealth` the repair breaker reads.
 - **A NodeClaim's cost is on its own entry.** `NodeClaimDerived.Cost` is the
   price the `NodeClaimPriceProvider` gives for the NodeClaim alone, or its
