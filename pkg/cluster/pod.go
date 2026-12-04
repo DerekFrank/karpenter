@@ -64,8 +64,10 @@ type PodProgress struct {
 	Binding  bool
 }
 
-// PodProgresses are the PodProgress of each pod, which the pod metrics feed from their subscriber to the pod store and
-// alone read.
+// PodProgresses are the pods seen pending since this process started, with the PodProgress of each, which the pod
+// metrics feed from their subscriber to the pod store and alone read. It's a stand-in until the pod store delivers to
+// its subscribers in order: then the pod metrics observe each change's edges, counting only pods created after the pod
+// store synced, with no state of their own, and this goes.
 type PodProgresses struct {
 	state.Reader[types.NamespacedName, PodProgress, struct{}, struct{}]
 	store *state.Store[types.NamespacedName, PodProgress, struct{}, struct{}]
