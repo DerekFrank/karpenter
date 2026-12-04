@@ -19,8 +19,10 @@ package deletioncost
 import (
 	"context"
 	"fmt"
+	"iter"
 	"math"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/awslabs/operatorpkg/reconciler"
@@ -32,18 +34,24 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
+	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 )
 
 const (
-	reconcileInterval = time.Minute
+	// revalidationPeriod is the longest the controller skips its work while nothing it wakes on changes. Some inputs of
+	// the ranking show only with time, or aren't in a store it wakes on: disruption budget schedules,
+	// PodDisruptionBudgets and VPA predictions.
+	revalidationPeriod = 5 * time.Minute
 	// At ~30 pods/node this keeps worst-case per-cycle pod writes near the
 	// RFC's 1,500 write target.
 	maxNodesPerCycle = 50
@@ -53,34 +61,63 @@ type Controller struct {
 	clock         clock.Clock
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
-	cluster       *state.Cluster
+	nodeClaims    *karpentercluster.NodeClaims
+	podsByNode    *clusterpod.Index[string]
+	nodePools     *karpentercluster.NodePools
+	instanceTypes *karpentercluster.InstanceTypes
 	queue         *Queue
 
-	lastConsolidationState time.Time
+	// changes counts the changes of what the controller wakes on. ranked is whether a run has ranked the nodes, and
+	// rankedChanges and rankedAt the count it saw and when.
+	changes       atomic.Uint64
+	ranked        bool
+	rankedChanges uint64
+	rankedAt      time.Time
 }
 
 func NewController(
 	clk clock.Clock,
 	kubeClient client.Client,
 	cloudProvider cloudprovider.CloudProvider,
-	cluster *state.Cluster,
+	nodeClaims *karpentercluster.NodeClaims,
+	podsByNode *clusterpod.Index[string],
+	nodePools *karpentercluster.NodePools,
+	instanceTypes *karpentercluster.InstanceTypes,
 	queue *Queue,
 ) *Controller {
 	return &Controller{
+		instanceTypes: instanceTypes,
 		clock:         clk,
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
-		cluster:       cluster,
+		nodeClaims:    nodeClaims,
+		podsByNode:    podsByNode,
+		nodePools:     nodePools,
 		queue:         queue,
 	}
 }
 
+// Register wakes the controller on what disruption wakes on, which decides how disruption would rank the nodes: the
+// NodeClaim store narrowed to disruption's inputs, a managed NodePool's spec changing, through its generation, and the
+// instance types' shapes and offerings' terms, with their NodeOverlays. Each change counts, so that the controller skips its work until one comes, or for revalidationPeriod.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(singleton.Source()).
+		WatchesRawSource(karpenterstate.Requires(c.nodeClaims, c.nodePools)).
+		WatchesRawSource(c.wakes()).
 		Complete(singleton.AsReconciler(c))
 }
+
+// wakes is the NodeClaim store narrowed to disruption's inputs, the NodePool store narrowed to each managed NodePool's
+// generation, and the instance types' shapes and offerings' terms the ranking prices nodes by, with their NodeOverlays,
+// each change of which counts.
+func (c *Controller) wakes() source.SyncingSource {
+	return karpenterstate.Wake(c.countChange, c.nodeClaims.DisruptionSource(), disruption.NodePoolSpecSource(c.nodePools, c.cloudProvider),
+		c.instanceTypes.Source(karpentercluster.ShapeOf), c.instanceTypes.Offerings.Source(karpentercluster.TermsOf))
+}
+
+func (c *Controller) countChange() { c.changes.Add(1) }
 
 func (c *Controller) Name() string {
 	return "pod.deletioncost"
@@ -91,35 +128,27 @@ func (c *Controller) Name() string {
 func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
 
-	if !c.cluster.Synced(ctx) {
-		return reconciler.Result{RequeueAfter: time.Second}, nil
-	}
-
-	// Assigned only after enqueueing succeeds, so a mid-reconcile error retries
+	// Recorded only after enqueueing succeeds, so a mid-reconcile error retries
 	// against the same state. Do not hoist the assignment up here.
-	currentState := c.cluster.ConsolidationState()
-	if currentState.Equal(c.lastConsolidationState) {
+	changes := c.changes.Load()
+	if c.ranked && changes == c.rankedChanges && c.clock.Since(c.rankedAt) < revalidationPeriod {
 		log.FromContext(ctx).V(1).Info("no changes detected, skipping pod deletion cost update")
-		return reconciler.Result{RequeueAfter: reconcileInterval}, nil
+		return reconciler.Result{RequeueAfter: revalidationPeriod - c.clock.Since(c.rankedAt)}, nil //storelint:poll PodDisruptionBudgets and VPA predictions, which no store holds, and budget schedules
 	}
 
-	// Pointer aliases, not deep copies. Torn reads are acceptable: the writes are
-	// best-effort and the next reconcile picks up any drift.
-	var nodes []*state.StateNode
-	for n := range c.cluster.Nodes() {
-		nodes = append(nodes, n)
-	}
-	if len(nodes) == 0 {
-		return reconciler.Result{RequeueAfter: reconcileInterval}, nil
+	// RankNodes reads the nodes from cluster state; skip the NodePool lookups when there are none. A node appearing
+	// wakes the controller.
+	if _, ok := first(c.nodeClaims.List(client.UnsafeDisableDeepCopy)); !ok {
+		return reconciler.Result{}, nil
 	}
 
 	// Shared with consolidation so both resolve instance types identically.
-	nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, c.kubeClient, c.cloudProvider)
+	nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, c.kubeClient, c.cloudProvider, c.instanceTypes)
 	if err != nil {
 		return reconciler.Result{}, fmt.Errorf("building node pool map, %w", err)
 	}
 
-	groupA, groupBC, groupD, err := RankNodes(ctx, c.kubeClient, c.clock, nodes, nodePoolMap, nodePoolToInstanceTypesMap)
+	groupA, groupBC, groupD, err := RankNodes(ctx, c.kubeClient, c.clock, c.nodeClaims, c.podsByNode, c.nodePools, nodePoolMap, nodePoolToInstanceTypesMap)
 	if err != nil {
 		return reconciler.Result{}, fmt.Errorf("ranking nodes, %w", err)
 	}
@@ -133,17 +162,17 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 		total += count
 	}
 
-	c.lastConsolidationState = currentState
+	c.ranked, c.rankedChanges, c.rankedAt = true, changes, c.clock.Now()
 
 	if total > 0 {
 		log.FromContext(ctx).V(1).WithValues("nodeCount", total).Info("enqueued pod deletion cost annotation writes")
 	}
-	return reconciler.Result{RequeueAfter: reconcileInterval}, nil
+	return reconciler.Result{RequeueAfter: revalidationPeriod}, nil //storelint:poll PodDisruptionBudgets and VPA predictions, which no store holds, and budget schedules
 }
 
 // Group A bypasses the per-cycle cap so nodes already being torn down always
 // annotate promptly. Returns per-nodepool counts of nodes annotated.
-func (c *Controller) enqueueAnnotationWrites(ctx context.Context, groupA, groupBC, groupD []*state.StateNode) map[string]int {
+func (c *Controller) enqueueAnnotationWrites(ctx context.Context, groupA, groupBC, groupD []karpentercluster.NodeClaimEntry) map[string]int {
 	perNodePool := map[string]int{}
 	for _, node := range groupA {
 		c.tryEnqueueNode(ctx, node, math.MinInt32, false, perNodePool)
@@ -158,8 +187,8 @@ func (c *Controller) enqueueAnnotationWrites(ctx context.Context, groupA, groupB
 	return perNodePool
 }
 
-func (c *Controller) tryEnqueueNode(ctx context.Context, node *state.StateNode, rank int, cleanup bool, perNodePool map[string]int) bool {
-	pods, _ := node.Pods(ctx, c.kubeClient)
+func (c *Controller) tryEnqueueNode(_ context.Context, node karpentercluster.NodeClaimEntry, rank int, cleanup bool, perNodePool map[string]int) bool {
+	pods := clusterpod.BoundTo(c.podsByNode, karpentercluster.ViewOfNodeClaim(node).NodeName())
 	// kube-controller-manager's ReplicaSet controller is the only in-tree consumer
 	// of corev1.PodDeletionCost, so writing it on a pod controlled by any other
 	// kind has no effect. Filter before the no-op guard so the guard, the enqueue
@@ -171,11 +200,11 @@ func (c *Controller) tryEnqueueNode(ctx context.Context, node *state.StateNode, 
 	for _, pod := range pods {
 		c.queue.Add(pod, rank, cleanup)
 	}
-	perNodePool[node.Labels()[v1.NodePoolLabelKey]]++
+	perNodePool[labelsOf(node)[v1.NodePoolLabelKey]]++
 	return true
 }
 
-func (c *Controller) enqueueCapped(ctx context.Context, nodes []*state.StateNode, budget int, perNodePool map[string]int, rankAt func(i int) (int, bool)) int {
+func (c *Controller) enqueueCapped(ctx context.Context, nodes []karpentercluster.NodeClaimEntry, budget int, perNodePool map[string]int, rankAt func(i int) (int, bool)) int {
 	if budget <= 0 {
 		return 0
 	}
@@ -209,4 +238,13 @@ func podHasDesiredAnnotation(pod *corev1.Pod, rank int, cleanup bool) bool {
 		return !has
 	}
 	return pod.Annotations[corev1.PodDeletionCost] == strconv.Itoa(rank)
+}
+
+// first returns the first value of seq, and whether it has one.
+func first[K, V any](seq iter.Seq2[K, V]) (V, bool) {
+	for _, v := range seq {
+		return v, true
+	}
+	var zero V
+	return zero, false
 }
