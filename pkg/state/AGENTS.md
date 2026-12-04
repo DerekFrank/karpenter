@@ -674,8 +674,8 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
 4. **A controller's `Register`** declares its sources and `Requires`, and
    passes its policy to any `pkg/cluster` builder that needs one, as legacy
    repair calls `Clusters.DeriveNodeHealth` and
-   `NodePoolState.DeriveLegacyNodeHealth` with its replace policies. A later
-   call of a builder replaces the field's `Derive`.
+   `NodePoolState.DeriveLegacyNodeHealth` with its replace policies. A builder
+   builds its field once per State: a second call panics, naming the field.
 5. **`WaitForSync` orders startup.** Each object store applies its source once synced and marks itself
    synced, and each controller's workers wait on its sources and `Requires`.
    No constructor outside `pkg/state` and `pkg/cluster` calls a builder or
@@ -839,7 +839,9 @@ type NodeDerived struct {
   zone and capacity type, and of its reservation for a reserved NodeClaim,
   with the NodeOverlays its NodePool meets applied: a `Derive` from the
   NodeClaim store onto itself, keyed by the NodeClaim's name while it has
-  every label that prices it. It's 0 until the NodeClaim's NodeClass, by its
+  every label that prices it. The provider's price for the NodeClaim alone
+  comes from neither the published set nor the overlays, so it waits on
+  neither; the offering's price is 0 until the NodeClaim's NodeClass, by its
   own `NodeClassRef`, has its instance types published, and with the
   NodeOverlay feature gate its NodeOverlays evaluated, for its current
   generation. An offering the instance type stores don't have then prices it

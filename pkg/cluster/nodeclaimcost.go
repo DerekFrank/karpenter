@@ -75,10 +75,10 @@ type nodeClaimCost struct {
 	unpriced sync.Map
 }
 
-// deriveCost prices each NodeClaim with every costLabel onto its entry's Derived.Cost, once its NodeClass's instance
-// types are published, with its NodeOverlays evaluated, for its current generation, and 0 until then: the price the
-// NodeClaimPriceProvider gives for the NodeClaim alone, or its offering's price with the NodeOverlays its NodePool
-// meets applied. It Reads the NodeClaim's NodeClass, so that a publish or an evaluation prices it; its instance type,
+// deriveCost prices each NodeClaim with every costLabel onto its entry's Derived.Cost: the price the
+// NodeClaimPriceProvider gives for the NodeClaim alone, or else, once its NodeClass's instance types are published,
+// with its NodeOverlays evaluated, for its current generation, and 0 until then, its offering's price with the
+// NodeOverlays its NodePool meets applied. It Reads the NodeClaim's NodeClass, so that a publish or an evaluation prices it; its instance type,
 // so that a price the provider publishes reprices it; its offering, while an overlay prices one of the instance type's
 // offerings; and its NodePool, while an overlay whose condition the NodePool decides prices the offering.
 func (n *NodeClaims) deriveCost(ctx context.Context, instanceTypes *InstanceTypes, nodePools *NodePoolState) {
@@ -197,15 +197,17 @@ func (p PriceOverlays) dependOnNodePool() bool {
 	return len(p) > 0 && len(p[0].Condition) > 0
 }
 
-// price returns what a NodeClaim with every costLabel costs per hour: 0 until its NodeClass's instance types are
-// published, with its NodeOverlays evaluated, for its current generation, and 0, logged once per offering, when nothing
-// prices it.
+// price returns what a NodeClaim with every costLabel costs per hour: the price the NodeClaimPriceProvider gives for
+// the NodeClaim alone, or else its offering's, which is 0 until its NodeClass's instance types are published, with its
+// NodeOverlays evaluated, for its current generation, and 0, logged once per offering, when nothing prices it.
 func (c *nodeClaimCost) price(nodeClaim *v1.NodeClaim) float64 {
-	if !c.instanceTypes.evaluated(c.instanceTypes.nodeClasses.Get(*nodeClaim.Spec.NodeClassRef, client.UnsafeDisableDeepCopy)) {
-		return 0
-	}
+	// A price the provider gives the NodeClaim alone comes from neither the published instance types nor the overlays,
+	// so it doesn't wait on them.
 	if price, ok := cloudprovider.PriceNodeClaim(c.ctx, nodeClaim, nil); ok {
 		return price
+	}
+	if !c.instanceTypes.evaluated(c.instanceTypes.nodeClasses.Get(*nodeClaim.Spec.NodeClassRef, client.UnsafeDisableDeepCopy)) {
+		return 0
 	}
 	o, _ := pricedOfferingOf(nodeClaim)
 	it, _ := c.instanceTypes.Get(o.instanceType, client.UnsafeDisableDeepCopy)

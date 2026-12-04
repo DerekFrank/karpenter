@@ -329,6 +329,22 @@ var _ = Describe("Cost", func() {
 			ExpectDeleted(ctx, env.Client, annotated)
 			Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 4.00, 1e-9))
 		})
+		It("should price a NodeClaim the provider prices alone while its NodeClass's current generation isn't published", func() {
+			annotated := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeOnDemand)
+			annotated.Annotations = map[string]string{priceAnnotation: "0.75"}
+			unannotated := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeOnDemand)
+			ExpectApplied(ctx, env.Client, annotated, unannotated)
+			Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 3.75, 1e-9))
+			nodeClass := test.DefaultNodeClass()
+			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(nodeClass), nodeClass)).To(Succeed())
+			cloudProvider.SetObservedGeneration(nodeClass.Name, nodeClass.Generation)
+			nodeClass.Spec.Tags = map[string]string{"republish": test.RandomName()}
+			ExpectApplied(ctx, env.Client, nodeClass)
+			// The offering-priced NodeClaim waits for the publish; the provider-priced one doesn't.
+			Eventually(nodeClaimCost(cs, unannotated)).Should(BeZero())
+			Consistently(nodeClaimCost(cs, annotated)).Should(BeNumerically("~", 0.75, 1e-9))
+			Expect(nodePoolCost(cs, pool)()).To(BeNumerically("~", 0.75, 1e-9))
+		})
 	})
 	It("should match a recount of its NodeClaims after concurrent creates and deletes", func() {
 		const writers, perWriter = 5, 6
