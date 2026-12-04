@@ -29,13 +29,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
-	"sigs.k8s.io/karpenter/pkg/state/virtualpods"
+	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
 
 	corev1 "k8s.io/api/core/v1"
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/capacitybuffer"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
@@ -54,25 +55,23 @@ import (
 	nodeclaimlifecycle "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/podevents"
 	nodeclaimreboot "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/reboot"
+	"sigs.k8s.io/karpenter/pkg/controllers/nodeclass/instancetypes"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeoverlay"
 	nodepoolcounter "sigs.k8s.io/karpenter/pkg/controllers/nodepool/counter"
 	nodepoolhash "sigs.k8s.io/karpenter/pkg/controllers/nodepool/hash"
 	nodepoolreadiness "sigs.k8s.io/karpenter/pkg/controllers/nodepool/readiness"
 	nodepoolregistrationhealth "sigs.k8s.io/karpenter/pkg/controllers/nodepool/registrationhealth"
 	nodepoolvalidation "sigs.k8s.io/karpenter/pkg/controllers/nodepool/validation"
+	pvcdriver "sigs.k8s.io/karpenter/pkg/controllers/persistentvolumeclaim/driver"
 	"sigs.k8s.io/karpenter/pkg/controllers/pod/deletioncost"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
-	"sigs.k8s.io/karpenter/pkg/controllers/state/informer"
-	statenodeclaimgc "sigs.k8s.io/karpenter/pkg/controllers/state/nodeclaimgc"
+
+	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	staticdeprovisioning "sigs.k8s.io/karpenter/pkg/controllers/static/deprovisioning"
 	staticprovisioning "sigs.k8s.io/karpenter/pkg/controllers/static/provisioning"
+	"sigs.k8s.io/karpenter/pkg/controllers/vpa"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/state/cost"
-	"sigs.k8s.io/karpenter/pkg/state/nodepoolbackoff"
-	"sigs.k8s.io/karpenter/pkg/state/nodepoolhealth"
-	"sigs.k8s.io/karpenter/pkg/state/prediction"
 )
 
 type ControllerOptions struct {
@@ -103,6 +102,8 @@ func WithRegistrationHook(hook cloudprovider.NodeLifecycleHook) option.Function[
 	}
 }
 
+// NewControllers returns Karpenter's controllers, which read the cluster's state from s. The caller builds s with
+// cluster.New and starts its stores with s.Register.
 func NewControllers(
 	ctx context.Context,
 	mgr manager.Manager,
@@ -110,47 +111,39 @@ func NewControllers(
 	kubeClient client.Client,
 	recorder events.Recorder,
 	cloudProvider cloudprovider.CloudProvider,
-	overlayUndecoratedCloudProvider cloudprovider.CloudProvider,
-	cluster *state.Cluster,
-	instanceTypeStore *nodeoverlay.InstanceTypeStore,
+	s cluster.State,
 	predictionStore *prediction.Store,
 	opts ...option.Function[ControllerOptions],
 ) []controller.Controller {
 	o := option.Resolve(opts...)
 	deviceAllocationController := deviceallocation.NewController(kubeClient)
 	virtualPodCache := virtualpods.NewVirtualPodCache(kubeClient)
-	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, cluster, clock, deviceAllocationController, virtualPodCache, predictionStore)
-	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder)
-	driftBackoff := nodepoolbackoff.NewState(clock)
-	disruptionQueue := disruption.NewQueue(kubeClient, recorder, cluster, clock, p, driftBackoff)
-	npState := nodepoolhealth.NewState()
-	clusterCost := cost.NewClusterCost(ctx, cloudProvider, kubeClient)
+	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.Nodes, s.Pods, s.Cluster, s.PodsByNode, s.PodsByDaemonSet, s.InstanceTypes, s.NodeClasses, s.NodePools, s.CapacityQuotas, clock,
+		deviceAllocationController, virtualPodCache, predictionStore, s.Nomination, s.BufferPods, s.PodScheduling)
+	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder, s.NodeClaimsByProviderID)
+	disruptionQueue := disruption.NewQueue(kubeClient, recorder, s.NodeClaims, clock, p, s.Deletion,
+		disruption.NewDriftBackoff(clock, s.DriftBackoffs, s.DriftWindows))
 	controllers := []controller.Controller{
 		p, evictionQueue, disruptionQueue,
-		disruption.NewController(ctx, clock, kubeClient, p, cloudProvider, recorder, cluster, disruptionQueue, clusterCost),
-		provisioning.NewPodController(kubeClient, p, cluster),
-		provisioning.NewNodeController(kubeClient, p),
+		disruption.NewController(ctx, clock, kubeClient, p, cloudProvider, recorder, s.NodeClaims, s.Nodes, s.Cluster, s.PodsByNode, s.InstanceTypes, s.NodeClasses, s.RepairPolicyMatcher, s.NodePools, disruptionQueue),
+		provisioning.NewPodController(kubeClient, p, s.PodScheduling),
+		provisioning.NewNodeController(kubeClient, p, s.Nodes),
 		nodepoolhash.NewController(kubeClient, cloudProvider),
 		expiration.NewController(clock, kubeClient, cloudProvider),
-		informer.NewDaemonSetController(kubeClient, cluster),
-		informer.NewNodeController(kubeClient, cluster),
-		informer.NewPodController(kubeClient, cluster),
-		informer.NewNodePoolController(kubeClient, cloudProvider, cluster, clusterCost, driftBackoff),
-		informer.NewNodeClaimController(kubeClient, cloudProvider, cluster, clusterCost),
-		informer.NewPricingController(kubeClient, cloudProvider, clusterCost),
-		statenodeclaimgc.NewController(kubeClient, cluster),
-		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, evictionQueue, recorder), recorder),
+		pvcdriver.NewController(kubeClient, s.PVCs),
+		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, evictionQueue, recorder), recorder, s.Nodes, s.NodeClaims, s.NodeClaimsByProviderID),
 		nodepoolreadiness.NewController(clock, kubeClient, cloudProvider),
-		nodepoolregistrationhealth.NewController(clock, kubeClient, cloudProvider, npState),
-		nodepoolcounter.NewController(kubeClient, cloudProvider, cluster),
+		nodepoolregistrationhealth.NewController(clock, kubeClient, cloudProvider, s.NodePools),
+		nodepoolcounter.NewController(kubeClient, cloudProvider, s.NodePools),
 		nodepoolvalidation.NewController(clock, kubeClient, cloudProvider),
-		podevents.NewController(clock, kubeClient, cloudProvider),
-		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder),
-		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, cluster, npState, o.registrationHooks),
+		podevents.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.NodeClaimsByProviderID),
+		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder, s.NodeClaimsByProviderID),
+		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.PodsBySimulatedNodeClaim, s.NodeClaimsByProviderID, s.Registrations, o.registrationHooks),
 		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider),
-		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider),
+		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider, s.InstanceTypes),
+		instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePools, s.InstanceTypePublisher),
 		nodeclaimhydration.NewController(kubeClient, cloudProvider),
-		nodehydration.NewController(kubeClient, cloudProvider),
+		nodehydration.NewController(kubeClient, cloudProvider, s.NodeClaims),
 	}
 
 	if !options.FromContext(ctx).IgnoreDRARequests {
@@ -159,9 +152,9 @@ func NewControllers(
 
 	if !options.FromContext(ctx).DisableClusterStateObservability {
 		controllers = append(controllers,
-			metricspod.NewController(kubeClient, cluster),
-			metricsnodepool.NewController(kubeClient, cloudProvider, clusterCost, driftBackoff),
-			metricsnode.NewController(cluster),
+			metricspod.NewController(s.Pods, s.Nodes),
+			metricsnodepool.NewController(clock, s.NodePools, cloudProvider),
+			metricsnode.NewController(s.NodeClaims, s.Nodes, s.Cluster),
 			status.NewController[*v1.NodeClaim](
 				kubeClient,
 				mgr.GetEventRecorderFor("karpenter"), //nolint:staticcheck // SA1019: will be replaced by mgr.GetEventRecorder once operatorpkg is updated
@@ -187,15 +180,20 @@ func NewControllers(
 	// The repair disruption method is registered in the disruption controller. --legacy-node-repair instead runs the
 	// legacy node.health controller.
 	if len(cloudProvider.RepairPolicies()) != 0 && options.FromContext(ctx).FeatureGates.NodeRepair && options.FromContext(ctx).LegacyNodeRepair {
-		controllers = append(controllers, legacyrepair.NewController(kubeClient, cloudProvider, clock, recorder))
+		controllers = append(controllers, legacyrepair.NewController(kubeClient, cloudProvider, s.Nodes, s.NodeClaims, s.NodeClaimsByProviderID, s.NodePools, s.Cluster, clock, recorder))
+	}
+	// The quota controller enforces each CapacityQuota the CapacityQuota store holds, which follows them only with the
+	// CapacityQuota feature gate.
+	if options.FromContext(ctx).FeatureGates.CapacityQuota {
+		controllers = append(controllers, cluster.NewQuotaController(s.CapacityQuotas))
 	}
 	if options.FromContext(ctx).FeatureGates.StaticCapacity {
-		controllers = append(controllers, staticprovisioning.NewController(kubeClient, cluster, recorder, cloudProvider, p, clock, deviceAllocationController, virtualPodCache))
-		controllers = append(controllers, staticdeprovisioning.NewController(kubeClient, cluster, cloudProvider, clock, recorder))
+		controllers = append(controllers, staticprovisioning.NewController(cloudProvider, s.NodeClaims, s.NodePools, p))
+		controllers = append(controllers, staticdeprovisioning.NewController(kubeClient, s.NodePools, s.NodeClaims, s.Pods, s.PodsByNode, cloudProvider, clock, recorder))
 	}
 
 	if options.FromContext(ctx).FeatureGates.NodeOverlay {
-		controllers = append(controllers, nodeoverlay.NewController(clock, kubeClient, overlayUndecoratedCloudProvider, instanceTypeStore, cluster))
+		controllers = append(controllers, nodeoverlay.NewController(clock, kubeClient, s.NodeOverlays, s.NodePools, s.NodeClasses, s.InstanceTypes, s.Adjustments))
 	}
 
 	if options.FromContext(ctx).FeatureGates.CapacityBuffer {
@@ -219,11 +217,11 @@ func NewControllers(
 		deletionCostQueue := deletioncost.NewQueue(kubeClient)
 		controllers = append(controllers,
 			deletionCostQueue,
-			deletioncost.NewController(clock, kubeClient, cloudProvider, cluster, deletionCostQueue),
+			deletioncost.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.PodsByNode, s.NodePools, s.InstanceTypes, deletionCostQueue),
 		)
 	}
 	if o.enableVPAPrediction && options.FromContext(ctx).FeatureGates.PredictionEnabled {
-		controllers = append(controllers, informer.NewVPAController(kubeClient, predictionStore, cluster, recorder))
+		controllers = append(controllers, vpa.NewController(kubeClient, predictionStore, recorder))
 	}
 
 	return controllers
