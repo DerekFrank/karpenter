@@ -27,7 +27,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -248,22 +247,10 @@ func await(ctx context.Context, what string, obj client.Object, detail func() st
 // publish of the instance types of an env-run instance type feed (expectations.NewClusterState), which observes the
 // stores and never notifies one itself.
 type Awaiter interface {
-	// BeforeWrite is called before a write of obj, or its removal, so that it can read what the stores hold before the
-	// write. It returns what the write waits for once the cache and the stores hold it, or its removal: a func, called
-	// with the object as written, that returns once what follows from the write has settled, or an error once ctx,
-	// bounded by the write's sync timeout, is done.
-	BeforeWrite(obj client.Object) Await
-}
-
-// Await is what an Awaiter waits for of a write: see Awaiter.BeforeWrite.
-type Await func(ctx context.Context, obj client.Object) error
-
-// awaits are what a write waits for of each Awaiter.
-type awaits []Await
-
-// before calls each Awaiter before a write of obj, and returns what the write waits for of each.
-func (c *SyncingClient) before(obj client.Object) awaits {
-	return lo.Map(c.Awaiters(), func(a Awaiter, _ int) Await { return a.BeforeWrite(obj) })
+	// AwaitWrite is called once the cache and the stores hold a write of obj, or its removal, with the object as
+	// written. It returns once what follows from the write has settled, or an error once ctx, bounded by the write's
+	// sync timeout, is done.
+	AwaitWrite(ctx context.Context, obj client.Object) error
 }
 
 // AddAwaiter makes each write wait for a, and fail with its error. It returns a func that removes a.
@@ -290,11 +277,11 @@ func (c *SyncingClient) Awaiters() []Awaiter {
 }
 
 // awaited waits for each Awaiter of a write of obj.
-func (c *SyncingClient) awaited(ctx context.Context, obj client.Object, w awaits) error {
+func (c *SyncingClient) awaited(ctx context.Context, obj client.Object) error {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
-	for _, await := range w {
-		if err := await(ctx, obj); err != nil {
+	for _, a := range c.Awaiters() {
+		if err := a.AwaitWrite(ctx, obj); err != nil {
 			return err
 		}
 	}
@@ -303,19 +290,19 @@ func (c *SyncingClient) awaited(ctx context.Context, obj client.Object, w awaits
 
 // synced waits until the cache and every store following obj's kind hold obj's version, or a newer one, then for each
 // Awaiter.
-func (c *SyncingClient) synced(ctx context.Context, obj client.Object, w awaits) error {
+func (c *SyncingClient) synced(ctx context.Context, obj client.Object) error {
 	if err := c.holds(ctx, obj); err != nil {
 		return err
 	}
-	return c.awaited(ctx, obj, w)
+	return c.awaited(ctx, obj)
 }
 
 // removed waits until neither the cache nor any store following obj's kind holds obj, then for each Awaiter.
-func (c *SyncingClient) removed(ctx context.Context, obj client.Object, w awaits) error {
+func (c *SyncingClient) removed(ctx context.Context, obj client.Object) error {
 	if err := c.drops(ctx, obj); err != nil {
 		return err
 	}
-	return c.awaited(ctx, obj, w)
+	return c.awaited(ctx, obj)
 }
 
 // holds waits until the cache, and every store following obj's kind, hold obj's version, or a newer one.
@@ -393,11 +380,11 @@ func (c *SyncingClient) drops(ctx context.Context, obj client.Object) error {
 
 // refreshed waits for the cache and cluster state to see the object under obj's key as the API server has it now, for
 // a write that returns no object, such as a Binding or an eviction.
-func (c *SyncingClient) refreshed(ctx context.Context, obj client.Object, w awaits) error {
+func (c *SyncingClient) refreshed(ctx context.Context, obj client.Object) error {
 	current := obj.DeepCopyObject().(client.Object)
 	if err := c.direct.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
 		if apierrors.IsNotFound(err) {
-			return c.removed(ctx, obj, w)
+			return c.removed(ctx, obj)
 		}
 		if uncached(err) {
 			// A kind the client can't read back, such as an applied object of a kind outside the scheme, has nothing to
@@ -406,63 +393,58 @@ func (c *SyncingClient) refreshed(ctx context.Context, obj client.Object, w awai
 		}
 		return err
 	}
-	return c.synced(ctx, current, w)
+	return c.synced(ctx, current)
 }
 
 func (c *SyncingClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
 	// A Binding's create returns no object: wait for the pod it binds, as the API server has it.
 	if _, ok := obj.(*corev1.Binding); ok {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: obj.GetNamespace(), Name: obj.GetName()}}
-		w := c.before(pod)
 		if err := c.writer.Create(ctx, obj, opts...); err != nil {
 			return err
 		}
-		return c.refreshed(ctx, pod, w)
+		return c.refreshed(ctx, pod)
 	}
-	w := c.before(obj)
 	if err := c.writer.Create(ctx, obj, opts...); err != nil {
 		return err
 	}
-	return c.synced(ctx, obj, w)
+	return c.synced(ctx, obj)
 }
 
 func (c *SyncingClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
-	w := c.before(obj)
 	if err := c.writer.Update(ctx, obj, opts...); err != nil {
 		return err
 	}
-	return c.written(ctx, obj, w)
+	return c.written(ctx, obj)
 }
 
 func (c *SyncingClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-	w := c.before(obj)
 	if err := c.writer.Patch(ctx, obj, patch, opts...); err != nil {
 		return err
 	}
-	return c.written(ctx, obj, w)
+	return c.written(ctx, obj)
 }
 
 // written waits for a write that returned obj: the object as stored, or one the write removed, such as an update that
 // removes the last finalizer of an object being deleted.
-func (c *SyncingClient) written(ctx context.Context, obj client.Object, w awaits) error {
+func (c *SyncingClient) written(ctx context.Context, obj client.Object) error {
 	if obj.GetDeletionTimestamp() != nil && len(obj.GetFinalizers()) == 0 {
-		return c.removed(ctx, obj, w)
+		return c.removed(ctx, obj)
 	}
-	return c.synced(ctx, obj, w)
+	return c.synced(ctx, obj)
 }
 
 // Delete waits for a delete: the object as the delete left it, which the API server returns when a finalizer holds it,
 // or its removal.
 func (c *SyncingClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
 	rv := obj.GetResourceVersion()
-	w := c.before(obj)
 	if err := c.writer.Delete(ctx, obj, opts...); err != nil {
 		return err
 	}
 	if obj.GetResourceVersion() != rv && obj.GetDeletionTimestamp() != nil && len(obj.GetFinalizers()) > 0 {
-		return c.synced(ctx, obj, w)
+		return c.synced(ctx, obj)
 	}
-	return c.refreshed(ctx, obj, w)
+	return c.refreshed(ctx, obj)
 }
 
 // DeleteAllOf waits for the removal of each object the delete removed, and for each one a finalizer holds as deleting.
@@ -483,12 +465,11 @@ func (c *SyncingClient) DeleteAllOf(ctx context.Context, obj client.Object, opts
 	if err != nil {
 		return err
 	}
-	w := lo.Map(items, func(item runtime.Object, _ int) awaits { return c.before(item.(client.Object)) })
 	if err := c.writer.DeleteAllOf(ctx, obj, opts...); err != nil {
 		return err
 	}
-	for i, item := range items {
-		if err := c.refreshed(ctx, item.(client.Object), w[i]); err != nil {
+	for _, item := range items {
+		if err := c.refreshed(ctx, item.(client.Object)); err != nil {
 			return err
 		}
 	}
@@ -501,11 +482,10 @@ func (c *SyncingClient) Apply(ctx context.Context, obj runtime.ApplyConfiguratio
 	if err != nil {
 		return err
 	}
-	w := c.before(target)
 	if err := c.writer.Apply(ctx, obj, opts...); err != nil {
 		return err
 	}
-	return c.refreshed(ctx, target, w)
+	return c.refreshed(ctx, target)
 }
 
 // applyTarget is the object an apply configuration names, which a write of it waits for as the API server has it.
@@ -542,33 +522,30 @@ type syncingSubResourceClient struct {
 
 // Create waits for the object the subresource belongs to, such as an evicted pod, as the API server has it.
 func (s *syncingSubResourceClient) Create(ctx context.Context, obj client.Object, subResource client.Object, opts ...client.SubResourceCreateOption) error {
-	w := s.parent.before(obj)
 	if err := s.SubResourceClient.Create(ctx, obj, subResource, opts...); err != nil {
 		return err
 	}
-	return s.parent.refreshed(ctx, obj, w)
+	return s.parent.refreshed(ctx, obj)
 }
 
 func (s *syncingSubResourceClient) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-	w := s.parent.before(obj)
 	if err := s.SubResourceClient.Update(ctx, obj, opts...); err != nil {
 		return err
 	}
 	if (&client.SubResourceUpdateOptions{}).ApplyOptions(opts).SubResourceBody != nil {
-		return s.parent.refreshed(ctx, obj, w)
+		return s.parent.refreshed(ctx, obj)
 	}
-	return s.parent.written(ctx, obj, w)
+	return s.parent.written(ctx, obj)
 }
 
 func (s *syncingSubResourceClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-	w := s.parent.before(obj)
 	if err := s.SubResourceClient.Patch(ctx, obj, patch, opts...); err != nil {
 		return err
 	}
 	if (&client.SubResourcePatchOptions{}).ApplyOptions(opts).SubResourceBody != nil {
-		return s.parent.refreshed(ctx, obj, w)
+		return s.parent.refreshed(ctx, obj)
 	}
-	return s.parent.written(ctx, obj, w)
+	return s.parent.written(ctx, obj)
 }
 
 // Apply waits for the object the apply configuration names, as the API server has it.
@@ -577,11 +554,10 @@ func (s *syncingSubResourceClient) Apply(ctx context.Context, obj runtime.ApplyC
 	if err != nil {
 		return err
 	}
-	w := s.parent.before(target)
 	if err := s.SubResourceClient.Apply(ctx, obj, opts...); err != nil {
 		return err
 	}
-	return s.parent.refreshed(ctx, target, w)
+	return s.parent.refreshed(ctx, target)
 }
 
 func resourceVersion(obj client.Object) uint64 {

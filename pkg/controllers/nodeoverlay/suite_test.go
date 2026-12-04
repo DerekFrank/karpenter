@@ -2568,8 +2568,8 @@ var _ = Describe("Instance Type Controller", func() {
 	})
 	It("should have an empty instance types set when cloudprovider return an error", func() {
 		// The provider fails for the NodePool's NodeClass from the start, so its instance types are never published.
-		nodePool = withNodeClass(test.NodePool(), "erroring")
 		cloudProvider.SetErrorForNodeClass("erroring", fmt.Errorf("test error"))
+		nodePool = withNodeClass(test.NodePool(), "erroring")
 		overlayPrice := test.NodeOverlay(v1alpha1.NodeOverlay{
 			Spec: v1alpha1.NodeOverlaySpec{
 				Requirements: []v1alpha1.NodeSelectorRequirement{
@@ -2630,10 +2630,10 @@ var _ = Describe("Instance Type Controller", func() {
 
 var _ = Describe("Failure Isolation", func() {
 	It("should evaluate healthy NodePools when one NodePool's NodeClass fails InstanceTypes", func() {
+		// Inject an error for only the broken NodePool's NodeClass, from the start
+		cloudProvider.SetErrorForNodeClass("broken", fmt.Errorf("resolving node class, AKSNodeClass not found"))
 		// Create a second NodePool that will fail
 		brokenNodePool := withNodeClass(test.NodePool(), "broken")
-		// Inject an error for only the broken NodePool's NodeClass
-		cloudProvider.SetErrorForNodeClass("broken", fmt.Errorf("resolving node class, AKSNodeClass not found"))
 		ExpectApplied(ctx, env.Client, nodePool, brokenNodePool)
 
 		// Reconcile returns the aggregated per-NodePool errors so they
@@ -2653,8 +2653,8 @@ var _ = Describe("Failure Isolation", func() {
 		Expect(errors.Is(err, errUnevaluated)).To(BeTrue())
 	})
 	It("should update the store even when one NodePool fails", func() {
-		brokenNodePool := withNodeClass(test.NodePool(), "broken")
 		cloudProvider.SetErrorForNodeClass("broken", fmt.Errorf("resolving node class, AKSNodeClass not found"))
+		brokenNodePool := withNodeClass(test.NodePool(), "broken")
 		ExpectApplied(ctx, env.Client, nodePool, brokenNodePool)
 
 		// Before reconcile, healthy pool should be unevaluated
@@ -2679,10 +2679,10 @@ var _ = Describe("Failure Isolation", func() {
 		Expect(result).To(Equal(reconcile.Result{}))
 	})
 	It("should recover when a previously failing NodePool becomes healthy", func() {
-		brokenNodePool := withNodeClass(test.NodePool(), "broken")
 		// First reconcile: one pool fails, so the reconciler returns the
 		// multierr and controller-runtime handles requeue via rate limiter.
 		cloudProvider.SetErrorForNodeClass("broken", fmt.Errorf("resolving node class, AKSNodeClass not found"))
+		brokenNodePool := withNodeClass(test.NodePool(), "broken")
 		ExpectApplied(ctx, env.Client, nodePool, brokenNodePool)
 		reconcileOverlaysFailed()
 

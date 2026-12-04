@@ -89,7 +89,7 @@ var _ = Describe("NewClusterState", func() {
 		e, ok := s.NodeClasses.Get(ref)
 		return ok && karpentercluster.Published(e)
 	}
-	It("should return a write of a NodePool once the instance type feed publishes its NodeClass", func() {
+	It("should return a write of a NodePool's NodeClass once the instance type feed publishes it", func() {
 		s := NewClusterState(ctx, env, cloudProvider)
 		ExpectApplied(ctx, env.Client, nodeClass, nodePool)
 		Expect(published(s)).To(BeTrue())
@@ -141,41 +141,38 @@ var _ = Describe("NewClusterState", func() {
 		cloudProvider.ClearObservedGeneration(nodeClass.Name)
 		Expect(published(s)).To(BeTrue())
 	})
-	It("should return a NodePool's removal once the feed drops its NodeClass", func() {
+	It("should keep a NodeClass published once a NodePool's removal leaves it unreferenced", func() {
 		s := NewClusterState(ctx, env, cloudProvider)
 		ExpectApplied(ctx, env.Client, nodeClass, nodePool)
 		Expect(published(s)).To(BeTrue())
 		ExpectDeleted(ctx, env.Client, nodePool)
-		e, ok := s.NodeClasses.Get(ref)
-		Expect(ok).To(BeTrue())
-		Expect(e.Intent.Published.Value).To(BeZero())
+		Consistently(func() bool { return published(s) }, 300*time.Millisecond).Should(BeTrue())
 	})
-	It("should return a NodePool's move to another NodeClass once the feed drops the NodeClass it left", func() {
+	It("should keep the NodeClass a NodePool moves off published", func() {
 		s := NewClusterState(ctx, env, cloudProvider)
 		other := test.NodeClass()
+		otherRef := v1.NodeClassReference{Group: ref.Group, Kind: ref.Kind, Name: other.Name}
 		ExpectApplied(ctx, env.Client, nodeClass, other, nodePool)
 		Expect(published(s)).To(BeTrue())
-		// A reconcile of the NodeClass the NodePool leaves is in flight, held by the provider, so its drop waits behind
-		// it: the provider releases it a while after the stores count the move.
-		f := feedOf(s)
-		release := cloudProvider.HoldInstanceTypes(nodeClass.Name)
-		DeferCleanup(release)
-		cloudProvider.EmitInstanceTypeChange(nodeClass.Name)
-		Eventually(func() uint64 { return f.started.Load() - f.returned.Load() }).Should(Equal(uint64(1)))
-		go func() {
-			defer GinkgoRecover()
-			Eventually(func() int {
-				e, _ := s.NodeClasses.Get(ref)
-				return e.Derived.NodePools
-			}).Should(BeZero())
-			time.Sleep(200 * time.Millisecond)
-			release()
-		}()
 		nodePool.Spec.Template.Spec.NodeClassRef.Name = other.Name
 		ExpectApplied(ctx, env.Client, nodePool)
-		e, ok := s.NodeClasses.Get(ref)
+		e, ok := s.NodeClasses.Get(otherRef)
 		Expect(ok).To(BeTrue())
-		Expect(e.Intent.Published.Value).To(BeZero())
+		Expect(karpentercluster.Published(e)).To(BeTrue())
+		Consistently(func() bool { return published(s) }, 300*time.Millisecond).Should(BeTrue(), "the NodeClass the NodePool left stays published")
+	})
+	It("should return a NodeClass's write once the feed publishes it, whether or not a NodePool references it", func() {
+		s := NewClusterState(ctx, env, cloudProvider)
+		ExpectApplied(ctx, env.Client, nodeClass)
+		Expect(published(s)).To(BeTrue())
+	})
+	It("should build cluster state at once when the provider fails for a NodeClass no NodePool references", func() {
+		cloudProvider.SetErrorForNodeClass(nodeClass.Name, errors.New("unavailable"))
+		ExpectApplied(ctx, env.Client, nodeClass)
+		start := time.Now()
+		s := NewClusterState(ctx, env, cloudProvider)
+		Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
+		Consistently(func() bool { return published(s) }, time.Second).Should(BeFalse())
 	})
 	It("should stop the instance type feed once its reconcile in flight returns, and run none after", func() {
 		s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed())

@@ -907,7 +907,7 @@ type InstanceTypeKey struct { NodeClass v1.NodeClassReference; Name string }
 type OfferingKey struct { NodeClass v1.NodeClassReference; InstanceType, Offering string } // Offering: its requirements' string
 type InstanceType struct { *cloudprovider.InstanceType; Generation int64 }                // the provider's, shared and immutable
 type Offering struct { *cloudprovider.Offering; Generation int64 }
-type NodeClassEntry = state.Entry[status.Object, NodeClassFields, NodeClassIntent]
+type NodeClassEntry = state.Entry[status.Object, struct{}, NodeClassIntent]
 type InstanceTypeEntry = state.Entry[InstanceType, InstanceTypeDerived, struct{}]
 type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
 ```
@@ -915,10 +915,10 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
 - **The stores are flat, NodePool → NodeClass → instance type → offering**,
   each under its own key. `NodeClasses` is an object store per kind
   `GetSupportedNodeClasses` returns, keyed by name, read by the
-  `NodeClassReference` a NodePool holds. Its `Derived.NodePools` counts the
-  NodePools that reference it, a `state.Count` from the NodePool store. Its
-  intent holds three generations, each written by one handle: `Published`,
-  the generation whose instance types are published, and `Attempted`, the
+  `NodeClassReference` a NodePool holds. Nothing is derived about a
+  NodeClass, so its `Derived` is `struct{}`. Its intent holds three
+  generations, each written by one handle: `Published`, the generation whose
+  instance types are published, and `Attempted`, the
   generation the feed last asked the provider about, each by its own handle
   that the feed holds through `InstanceTypePublisher`, and
   `OverlaysEvaluated`, the published generation the nodeoverlay controller
@@ -936,22 +936,23 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
 - **The instance type feed is the stores' one writer**, the controller in
   `pkg/controllers/nodeclass/instancetypes`, keyed by NodeClass name, which
   writes through the `InstanceTypePublisher` handle (`Publish`, `Attempt`,
-  `Drop`). It wakes on each NodeClass's object and on whether a NodePool
-  references it (`NodeClasses.NamedSource`), on `InstanceTypeChanges()`, and,
-  while a NodePool references the NodeClass, on a one-hour floor resync, a
-  `//storelint:poll` of the provider's instance types, which no store holds
-  until the feed asks. Its reconcile reads the NodeClass's entry and asks the
-  provider outside every lock, with a context bounded by
-  `instancetypes.Timeout`, one minute. It publishes only a set the provider
+  `Drop`). It publishes every NodeClass the stores hold, whether or not a
+  NodePool references it, so the provider is asked about an unused or
+  unready NodeClass too, and may fail for it harmlessly. It wakes on each
+  NodeClass's object's resourceVersion (`NodeClasses.NamedSource`), on
+  `InstanceTypeChanges()`, and, for each NodeClass the stores hold, on a
+  one-hour floor resync, a `//storelint:poll` of the provider's instance
+  types, which no store holds until the feed asks. Its reconcile reads the
+  NodeClass's entry and asks the provider outside every lock, with a context
+  bounded by `instancetypes.Timeout`, one minute. It publishes only a set the provider
   reports for the NodeClass's current generation. A provider behind that
   generation, an error, or a timeout keeps the set the stores hold and
   requeues. Every outcome records the generation as `Attempted`.
-- **A NodeClass's NodePool count reaching 0 drops it,** as does the NodeClass
-  going: `Drop` clears its `Published` and `Attempted` first, then drops its
-  entries, so no reader sees a published generation without its entries, and
-  drift never reads an instance type as gone from a NodeClass that reads as
-  published. A NodeClass no NodePool references isn't polled; a NodePool
-  coming to reference it enqueues it.
+- **Only the NodeClass going drops it:** `Drop` clears its `Published` and
+  `Attempted` first, then drops its entries, so no reader sees a published
+  generation without its entries, and drift never reads an instance type as
+  gone from a NodeClass that reads as published. A NodePool that stops
+  referencing a NodeClass leaves it published.
 - **A publish is entry by entry, like an informer's relist:** it `Feed`s each
   instance type and offering the set adds or changes, each at the set's
   generation, then drops what the set no longer has, offerings before their
@@ -969,8 +970,8 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
   - **published:** `Published` is its generation (`Published`,
     `InstanceTypes.Synced`), an empty set included.
   - **pending:** `Attempted` is behind its generation, so the feed hasn't
-    asked the provider about it yet. A spec change makes a NodeClass pending,
-    and so does a `Drop`, until the feed runs again.
+    asked the provider about it yet. A new NodeClass is pending, and a spec
+    change makes one pending, until the feed runs again.
   - **failed:** `Attempted` is its generation and `Published` isn't, after a
     provider error, a timeout, or a provider behind the generation.
 
@@ -1240,8 +1241,8 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
 - **`NewClusterState` runs the instance type feed**, the production
   `nodeclass.instancetypes` controller, against the State and the suite's
   provider, as an unmanaged controller-runtime controller woken by the
-  controller's own `Sources`: the NodeClass and NodePool stores and the
-  provider's `InstanceTypeChanges`. A cleanup registered after `State.Close`'s
+  controller's own `Sources`: the NodeClass stores and the provider's
+  `InstanceTypeChanges`. A cleanup registered after `State.Close`'s
   stops it first, since cleanups run last-registered first, and returns once its
   reconcile in flight has returned ("should stop the instance type feed once its
   reconcile in flight returns, and run none after"). A spec that reconciles the
@@ -1258,18 +1259,17 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   until released. The instance types it reports are its own: a
   spec changes new or copied ones and sets them.
 - **The env drains publishes as it drains writes, by observing**: a write
-  through `env.Client` of a NodePool, or its removal, or of a NodeClass,
-  returns once the feed has published the NodeClass, `Published` at its
-  generation, or dropped it once no NodePool references it; a setter returns
-  once a reconcile that started after its change has published each NodeClass
-  it affects; and `NewClusterState` returns once the NodeClasses the API
-  server already holds are published. Each waits only when there's something
-  to wait for: the stores hold the NodeClass, and, while a NodePool references
-  it, the provider reports a set for its generation, not held, with no error
-  and no observed generation behind it. A NodePool's move to another NodeClass
-  waits for both: the publish of the new one and the drop of the one it left.
-  Otherwise it returns once the stores hold the write. A wait that times out
-  names each NodeClass, its generation and `Published`. A spec of a publish
+  through `env.Client` of a NodeClass returns once the feed has published it,
+  `Published` at its generation, whether or not a NodePool references it; a
+  setter returns once a reconcile that started after its change has published
+  each NodeClass it affects; and `NewClusterState` returns once the
+  NodeClasses the API server already holds are published. Each waits only
+  when there's something to wait for: the stores hold the NodeClass, and the
+  provider reports a set for its generation, not held, with no error and no
+  observed generation behind it. A NodePool's write waits for no publish,
+  since no NodeClass's publish depends on it. Otherwise a write returns once
+  the stores hold it. A wait that times out names each NodeClass, its
+  generation and `Published`. A spec of a publish
   that fails or lags sets the error or the observed generation through the
   setter, and asserts with `Eventually` or `Consistently` that the NodeClass
   stays unpublished.

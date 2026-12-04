@@ -4890,7 +4890,7 @@ var _ = Context("Scheduling", func() {
 	Describe("Reserved Instance Types", func() {
 		BeforeEach(func() {
 			cloudProvider.Reset()
-			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
+			instanceTypes := []*cloudprovider.InstanceType{
 				fake.NewInstanceType("large-instance-type",
 					fake.WithResources(map[corev1.ResourceName]resource.Quantity{
 						corev1.ResourceCPU:    resource.MustParse("6"),
@@ -4909,8 +4909,9 @@ var _ = Context("Scheduling", func() {
 						corev1.ResourceMemory: resource.MustParse("2Gi"),
 					}),
 				),
-			})
-			reservedInstanceTypes := []*cloudprovider.InstanceType{cloudProvider.InstanceTypeList()[1], cloudProvider.InstanceTypeList()[2]}
+			}
+			// The reserved offerings are added before the provider reports the instance types, which are its own once set.
+			reservedInstanceTypes := []*cloudprovider.InstanceType{instanceTypes[1], instanceTypes[2]}
 			for _, it := range reservedInstanceTypes {
 				it.Requirements.Get(v1.CapacityTypeLabelKey).Insert(v1.CapacityTypeReserved)
 				it.Offerings = append(it.Offerings, &cloudprovider.Offering{
@@ -4925,6 +4926,7 @@ var _ = Context("Scheduling", func() {
 					Price: fake.PriceFromResources(it.Capacity) / 100_000.0,
 				})
 			}
+			cloudProvider.SetInstanceTypes(instanceTypes)
 			ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{ReservedCapacity: new(true)}}))
 		})
 		It("shouldn't fallback to on-demand or spot when compatible reserved offerings are available", func() {

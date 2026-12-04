@@ -1278,9 +1278,9 @@ func WithoutInstanceTypeFeed() option.Function[ClusterStateOptions] {
 // when the spec ends. ctx carries the options its derived fields read.
 //
 // Unless WithoutInstanceTypeFeed, it runs the production instance type feed against the state and cloudProvider, as
-// the manager does, woken by its own Sources: the NodeClass and NodePool stores, and cloudProvider's
-// InstanceTypeChanges. A write through env.Client of a NodePool or a NodeClass then returns once the NodeClass is
-// published, and a setter of the fake provider once its change is, whenever there's something to wait for (see
+// the manager does, woken by its own Sources: the NodeClass stores, and cloudProvider's InstanceTypeChanges. A write
+// through env.Client of a NodeClass then returns once it's published, whether or not a NodePool references it, and a
+// setter of the fake provider once its change is, whenever there's something to wait for (see
 // instanceTypeFeed.unpublished), and NewClusterState returns once the NodeClasses the API server already holds are.
 // The feed stops when the spec ends, before the State closes: its cleanup is registered after the State's, and Ginkgo
 // runs cleanups last registered first. It stops once no reconcile of it runs, so none reads a closing store.

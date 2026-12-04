@@ -141,7 +141,7 @@ func NewControllers(
 		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.PodsBySimulatedNodeClaim, s.NodeClaimsByProviderID, s.Registrations, o.registrationHooks),
 		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider),
 		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider, s.InstanceTypes),
-		instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePools, s.InstanceTypePublisher),
+		instancetypes.NewController(cloudProvider, s.NodeClasses, s.InstanceTypePublisher),
 		nodeclaimhydration.NewController(kubeClient, cloudProvider),
 		nodehydration.NewController(kubeClient, cloudProvider, s.NodeClaims),
 	}

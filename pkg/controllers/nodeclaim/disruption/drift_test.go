@@ -106,9 +106,11 @@ var _ = Describe("Drift", func() {
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).IsTrue()).To(BeTrue())
 	})
 	It("should not detect instance type drift while the NodeClass's instance types aren't synced", func() {
-		// The provider fails to report the NodeClass's instance types, so the feed never publishes them.
+		// The provider fails to report the NodeClass's instance types, so the feed never publishes its next generation.
 		cp.SetErrorForNodeClass(nodeClaim.Spec.NodeClassRef.Name, errors.New("provider unavailable"))
-		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
+		nodeClass := ExpectExists(ctx, env.Client, test.DefaultNodeClass())
+		nodeClass.Spec.Tags = map[string]string{"changed": "true"}
+		ExpectApplied(ctx, env.Client, nodeClass, nodePool, nodeClaim)
 		Expect(cs.InstanceTypes.Synced(*nodeClaim.Spec.NodeClassRef)).To(BeFalse())
 		env.Clock.Step(time.Hour * 2)
 		ExpectObjectReconciled(ctx, env.Client, nodeClaimDisruptionController, nodeClaim)

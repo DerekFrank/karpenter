@@ -35,16 +35,9 @@ import (
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
-// NodeClassEntry is a NodeClass's entry: the provider's NodeClass, the NodePools that reference it, and the generation
-// of it whose instance types the feed published.
-type NodeClassEntry = state.Entry[status.Object, NodeClassFields, NodeClassIntent]
-
-// NodeClassFields are the fields derived about a NodeClass.
-type NodeClassFields struct {
-	// NodePools counts the NodePools whose nodeClassRef references the NodeClass, from the NodePool store, until they're
-	// gone. The feed asks the provider only about a NodeClass a NodePool references.
-	NodePools int
-}
+// NodeClassEntry is a NodeClass's entry: the provider's NodeClass and the generations of it the instance type feed
+// published and attempted. Nothing is derived about a NodeClass.
+type NodeClassEntry = state.Entry[status.Object, struct{}, NodeClassIntent]
 
 // NodeClassIntent is what Karpenter decided about a NodeClass. It drops with the NodeClass.
 type NodeClassIntent struct {
@@ -64,7 +57,7 @@ type NodeClassIntent struct {
 	OverlaysEvaluated state.Intended[int64]
 }
 
-type nodeClassStore = state.Store[string, status.Object, NodeClassFields, NodeClassIntent]
+type nodeClassStore = state.Store[string, status.Object, struct{}, NodeClassIntent]
 
 // NodeClasses are the provider's NodeClasses: an object store for each kind GetSupportedNodeClasses returns, keyed by
 // name within its kind, and read by the NodeClassReference a NodePool's nodeClassRef holds. The NodeClass objects are
@@ -79,28 +72,18 @@ type nodeClassKind struct {
 	store *nodeClassStore
 	// published and attempted are the handles of the published and attempted generations, each the instance type
 	// feed's alone, which it holds through InstanceTypePublisher.
-	published *state.Intent[string, status.Object, NodeClassFields, NodeClassIntent, int64]
-	attempted *state.Intent[string, status.Object, NodeClassFields, NodeClassIntent, int64]
+	published *state.Intent[string, status.Object, struct{}, NodeClassIntent, int64]
+	attempted *state.Intent[string, status.Object, struct{}, NodeClassIntent, int64]
 	// evaluated is the handle of the overlay evaluation, which the Adjustments handle holds.
-	evaluated *state.Intent[string, status.Object, NodeClassFields, NodeClassIntent, int64]
+	evaluated *state.Intent[string, status.Object, struct{}, NodeClassIntent, int64]
 }
 
-// newNodeClasses returns a store for each of the provider's NodeClass kinds, following sources, with the count of the
-// NodePools that reference each NodeClass.
-func newNodeClasses(clk clock.Clock, sources Sources, kinds []status.Object, nodePools *NodePools) *NodeClasses {
+// newNodeClasses returns a store for each of the provider's NodeClass kinds, following sources.
+func newNodeClasses(clk clock.Clock, sources Sources, kinds []status.Object) *NodeClasses {
 	n := &NodeClasses{}
 	for _, example := range kinds {
-		store := state.NewObjectStore[string, status.Object, NodeClassFields, NodeClassIntent](sources(example), state.WithClock(clk))
+		store := state.NewObjectStore[string, status.Object, struct{}, NodeClassIntent](sources(example), state.WithClock(clk))
 		gk := object.GVK(example).GroupKind()
-		state.Derive(nodePools.Reader, store,
-			func(_ string, e NodePoolEntry) string {
-				if ref := e.Object.Spec.Template.Spec.NodeClassRef; ref != nil && ref.GroupKind() == gk {
-					return ref.Name
-				}
-				return ""
-			},
-			func(string, NodePoolEntry) state.Count { return 1 },
-			func(f *NodeClassFields) *int { return &f.NodePools }, state.FromObject())
 		n.kinds = append(n.kinds, &nodeClassKind{
 			gk:    gk,
 			store: store,
@@ -215,7 +198,7 @@ const (
 	// FeedPublished is a NodeClass whose instance types are published for its current generation (Published).
 	FeedPublished FeedStatus = iota
 	// FeedPending is a NodeClass the feed hasn't yet asked the provider about at its current generation: Attempted is
-	// behind its generation. A NodeClass no NodePool referenced is pending once one does, until the feed runs.
+	// behind its generation.
 	FeedPending
 	// FeedFailed is a NodeClass the feed asked the provider about at its current generation without publishing it:
 	// Attempted is its generation and Published isn't, after a provider error or timeout, or a provider behind it.

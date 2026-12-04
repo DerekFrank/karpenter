@@ -73,10 +73,9 @@ func (p *InstanceTypePublisher) Attempt(ref v1.NodeClassReference, generation in
 		metrics.NodeClassIntentStore, metrics.AttemptedIntentField, ref.Name, state.Intended[int64]{Value: generation})
 }
 
-// Drop clears the published and attempted generations of a NodeClass that's gone or that no NodePool references, then
-// drops its instance types and offerings, so that no reader sees its published generation without its entries, and a
-// NodePool that comes to reference it is pending until the feed asks the provider again. A clear that conflicts once
-// its retries run out returns the conflict before the entries drop, for the caller to requeue.
+// Drop clears the published and attempted generations of a NodeClass that's gone, then drops its instance types and
+// offerings, so that no reader sees its published generation without its entries. A clear that conflicts once its
+// retries run out returns the conflict before the entries drop, for the caller to requeue.
 func (p *InstanceTypePublisher) Drop(ref v1.NodeClassReference) error {
 	if k := p.nodeClasses.kind(ref); k != nil {
 		if err := intent.Write(k.store.Reader, k.published, func(i *NodeClassIntent) *state.Intended[int64] { return &i.Published },

@@ -229,7 +229,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	if quotaState.follows {
 		clusters.derivePendingQuotas(quotaState)
 	}
-	nodeClasses := newNodeClasses(clk, sources, cloudProvider.GetSupportedNodeClasses(), nodePools)
+	nodeClasses := newNodeClasses(clk, sources, cloudProvider.GetSupportedNodeClasses())
 	instanceTypes := newInstanceTypes(ctx, nodeClasses)
 	nodeOverlays := newNodeOverlays(overlays)
 	adjustments := newAdjustments(instanceTypes, nodeClasses)

@@ -48,9 +48,9 @@ const publishTimeout = 30 * time.Second
 
 // instanceTypeFeed is the production instance type feed (pkg/controllers/nodeclass/instancetypes) that
 // NewClusterState runs against a spec's cluster state, as the manager runs it: a controller-runtime controller,
-// unmanaged, woken by the controller's own Sources (the NodeClass and NodePool stores and the provider's
-// InstanceTypeChanges). It's also the env.Client Awaiter that makes a write of a NodePool or a NodeClass return once
-// the NodeClass is published, and the provider's await that makes a setter return once its change is.
+// unmanaged, woken by the controller's own Sources (the NodeClass stores and the provider's InstanceTypeChanges). It's
+// also the env.Client Awaiter that makes a write of a NodeClass return once it's published, and the provider's await
+// that makes a setter return once its change is.
 type instanceTypeFeed struct {
 	// ctx is the spec's, which a setter's wait is bounded by.
 	ctx        context.Context
@@ -75,7 +75,7 @@ func startInstanceTypeFeed(ctx context.Context, env *test.Environment, cloudProv
 		ctx:        ctx,
 		state:      s,
 		provider:   cloudProvider,
-		controller: instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePools, s.InstanceTypePublisher),
+		controller: instancetypes.NewController(cloudProvider, s.NodeClasses, s.InstanceTypePublisher),
 		settled:    map[string]uint64{},
 	}
 	c, err := controller.NewTypedUnmanaged[reconcile.Request](f.controller.Name(), controller.TypedOptions[reconcile.Request]{
@@ -129,32 +129,15 @@ func (f *instanceTypeFeed) Reconcile(ctx context.Context, req reconcile.Request)
 	return result, err
 }
 
-// BeforeWrite reads, before a write of a NodePool, the NodeClass the stores hold it referencing. The write, or its
-// removal, returns once that NodeClass, which the write may leave unreferenced, and the one the NodePool written
-// references are each published or dropped, and a write of a NodeClass once it is, if there's something to wait for
-// (see unpublished).
-func (f *instanceTypeFeed) BeforeWrite(obj client.Object) test.Await {
-	var before []v1.NodeClassReference
-	if _, ok := obj.(*v1.NodePool); ok {
-		if e, ok := f.state.NodePools.Get(obj.GetName(), client.UnsafeDisableDeepCopy); ok {
-			if ref := e.Object.Spec.Template.Spec.NodeClassRef; ref != nil {
-				before = append(before, *ref)
-			}
-		}
+// AwaitWrite returns once a NodeClass written is published, if there's something to wait for (see unpublished). A
+// write of anything else, a NodePool included, returns at once: whether a NodeClass is published doesn't depend on
+// the NodePools that reference it.
+func (f *instanceTypeFeed) AwaitWrite(ctx context.Context, obj client.Object) error {
+	gk := object.GVK(obj).GroupKind()
+	if !lo.ContainsBy(f.provider.GetSupportedNodeClasses(), func(nc status.Object) bool { return object.GVK(nc).GroupKind() == gk }) {
+		return nil
 	}
-	return func(ctx context.Context, obj client.Object) error {
-		refs := before
-		if nodePool, ok := obj.(*v1.NodePool); ok {
-			if ref := nodePool.Spec.Template.Spec.NodeClassRef; ref != nil && !lo.Contains(refs, *ref) {
-				refs = append(refs, *ref)
-			}
-		} else if gk := object.GVK(obj).GroupKind(); lo.ContainsBy(f.provider.GetSupportedNodeClasses(), func(nc status.Object) bool {
-			return object.GVK(nc).GroupKind() == gk
-		}) {
-			refs = append(refs, v1.NodeClassReference{Group: gk.Group, Kind: gk.Kind, Name: obj.GetName()})
-		}
-		return f.await(ctx, refs, 0)
-	}
+	return f.await(ctx, []v1.NodeClassReference{{Group: gk.Group, Kind: gk.Kind, Name: obj.GetName()}}, 0)
 }
 
 // awaitPublished returns once each NodeClass the stores hold is published, if there's something to wait for: a State
@@ -213,22 +196,15 @@ func (f *instanceTypeFeed) await(ctx context.Context, refs []v1.NodeClassReferen
 }
 
 // unpublished describes what a writer waits for of the NodeClass ref names, or returns "" when there's nothing to wait
-// for. There's something to wait for only when the stores hold the NodeClass, and then
-//   - while a NodePool references it and the provider reports a set for its generation, not held, with no error and no
-//     observed generation behind it: its publish, Published at its generation by a reconcile that started after after;
-//   - while none does: the drop of its published generation.
+// for. There's something to wait for only when the stores hold the NodeClass and the provider reports a set for its
+// generation, not held, with no error and no observed generation behind it, whether or not a NodePool references it:
+// its publish, Published at its generation by a reconcile that started after after.
 func (f *instanceTypeFeed) unpublished(ref v1.NodeClassReference, after uint64) string {
 	e, ok := f.state.NodeClasses.Get(ref)
 	if !ok {
 		return ""
 	}
 	generation, published := e.Object.GetGeneration(), e.Intent.Published.Value
-	if !f.referenced(ref) {
-		if published == 0 {
-			return ""
-		}
-		return fmt.Sprintf("the drop of NodeClass %s, which no NodePool references (generation %d, Published %d)", ref.Name, generation, published)
-	}
 	if p, ok := f.provider.(interface{ Reports(string, int64) bool }); ok && !p.Reports(ref.Name, generation) {
 		return ""
 	}
@@ -239,14 +215,4 @@ func (f *instanceTypeFeed) unpublished(ref v1.NodeClassReference, after uint64) 
 		return ""
 	}
 	return fmt.Sprintf("NodeClass %s (generation %d, Published %d)", ref.Name, generation, published)
-}
-
-// referenced returns whether a NodePool the stores hold references the NodeClass.
-func (f *instanceTypeFeed) referenced(ref v1.NodeClassReference) bool {
-	for _, e := range f.state.NodePools.List(client.UnsafeDisableDeepCopy) {
-		if r := e.Object.Spec.Template.Spec.NodeClassRef; r != nil && *r == ref {
-			return true
-		}
-	}
-	return false
 }

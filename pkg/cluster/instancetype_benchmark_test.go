@@ -66,7 +66,7 @@ func newInstanceTypeFixture(b *testing.B) *instanceTypeFixture {
 }
 
 func (f *instanceTypeFixture) publish(b *testing.B) {
-	if _, err := instancetypes.NewController(f.provider, f.cs.NodeClasses, f.cs.NodePools, f.cs.InstanceTypePublisher).Reconcile(options.ToContext(context.Background(), test.Options()), f.request); err != nil {
+	if _, err := instancetypes.NewController(f.provider, f.cs.NodeClasses, f.cs.InstanceTypePublisher).Reconcile(options.ToContext(context.Background(), test.Options()), f.request); err != nil {
 		b.Fatal(err)
 	}
 }

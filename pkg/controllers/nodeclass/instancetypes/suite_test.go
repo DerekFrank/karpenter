@@ -165,14 +165,10 @@ func instanceTypeNames(name string) []string {
 	return names
 }
 
-// referenced waits for s to count a NodePool's reference to the NodeClass named name.
-func referenced(name string, n int) {
+// held waits for s to hold the NodeClass named name.
+func held(name string) {
 	GinkgoHelper()
-	Eventually(func(g Gomega) {
-		e, ok := s.NodeClasses.Get(refOf(name))
-		g.Expect(ok).To(BeTrue())
-		g.Expect(e.Derived.NodePools).To(Equal(n))
-	}).Should(Succeed())
+	Eventually(func() bool { _, ok := s.NodeClasses.Get(refOf(name)); return ok }).Should(BeTrue())
 }
 
 func request(name string) reconcile.Request {
@@ -184,7 +180,7 @@ var _ = Describe("Feed", func() {
 	var feed *instancetypes.Controller
 	BeforeEach(func() {
 		nodeClass = test.NodeClass()
-		feed = instancetypes.NewController(provider, s.NodeClasses, s.NodePools, s.InstanceTypePublisher)
+		feed = instancetypes.NewController(provider, s.NodeClasses, s.InstanceTypePublisher)
 	})
 
 	Context("Under a manager", func() {
@@ -211,17 +207,17 @@ var _ = Describe("Feed", func() {
 				Eventually(done, 10*time.Second).Should(BeClosed())
 			})
 		}
-		It("should publish a NodeClass once a NodePool references it, and not ask about it before", func() {
+		It("should publish a NodeClass no NodePool references", func() {
 			ExpectApplied(ctx, env.Client, nodeClass)
 			start()
-			Consistently(func() int { return provider.askedFor(nodeClass.Name) }, 300*time.Millisecond).Should(BeZero(),
-				"the provider isn't asked about a NodeClass no NodePool references")
-			Expect(feedStatus(nodeClass.Name)).To(Equal(cluster.FeedPending))
-
-			ExpectApplied(ctx, env.Client, nodePoolFor(nodeClass.Name))
-			Eventually(func() cluster.FeedStatus { return feedStatus(nodeClass.Name) }).Should(Equal(cluster.FeedPublished),
-				"the NodeClass's Referenced flip enqueues it")
+			Eventually(func() cluster.FeedStatus { return feedStatus(nodeClass.Name) }).Should(Equal(cluster.FeedPublished))
 			Expect(instanceTypeNames(nodeClass.Name)).To(HaveLen(len(fake.DefaultInstanceTypes())))
+
+			// A NodePool coming to reference it asks nothing more of the provider.
+			asked := provider.askedFor(nodeClass.Name)
+			ExpectApplied(ctx, env.Client, nodePoolFor(nodeClass.Name))
+			Consistently(func() int { return provider.askedFor(nodeClass.Name) }, 300*time.Millisecond).Should(Equal(asked))
+			Expect(feedStatus(nodeClass.Name)).To(Equal(cluster.FeedPublished))
 		})
 		It("should republish a NodeClass whose spec changes, at its new generation", func() {
 			ExpectApplied(ctx, env.Client, nodeClass, nodePoolFor(nodeClass.Name))
@@ -262,20 +258,20 @@ var _ = Describe("Feed", func() {
 			Eventually(func() []string { return instanceTypeNames(nodeClass.Name) }).Should(ConsistOf("every"))
 			Eventually(func() []string { return instanceTypeNames(other.Name) }).Should(ConsistOf("every"))
 		})
-		It("should drop a NodeClass's instance types and published generation once no NodePool references it", func() {
+		It("should keep a NodeClass's instance types published once no NodePool references it, and drop them once it's deleted", func() {
 			nodePool := nodePoolFor(nodeClass.Name)
 			ExpectApplied(ctx, env.Client, nodeClass, nodePool)
 			start()
 			Eventually(func() cluster.FeedStatus { return feedStatus(nodeClass.Name) }).Should(Equal(cluster.FeedPublished))
 
 			ExpectDeleted(ctx, env.Client, nodePool)
-			Eventually(func(g Gomega) {
-				e, ok := s.NodeClasses.Get(refOf(nodeClass.Name))
-				g.Expect(ok).To(BeTrue())
-				g.Expect(e.Intent.Published.Value).To(BeZero())
-				g.Expect(e.Intent.Attempted.Value).To(BeZero())
-				g.Expect(instanceTypeNames(nodeClass.Name)).To(BeEmpty())
-			}).Should(Succeed())
+			Consistently(func(g Gomega) {
+				g.Expect(feedStatus(nodeClass.Name)).To(Equal(cluster.FeedPublished))
+				g.Expect(instanceTypeNames(nodeClass.Name)).To(HaveLen(len(fake.DefaultInstanceTypes())))
+			}, 300*time.Millisecond).Should(Succeed())
+
+			ExpectDeleted(ctx, env.Client, nodeClass)
+			Eventually(func() []string { return instanceTypeNames(nodeClass.Name) }).Should(BeEmpty())
 		})
 	})
 
@@ -284,17 +280,19 @@ var _ = Describe("Feed", func() {
 		BeforeEach(func() {
 			nodePool = nodePoolFor(nodeClass.Name)
 			ExpectApplied(ctx, env.Client, nodeClass, nodePool)
-			referenced(nodeClass.Name, 1)
+			held(nodeClass.Name)
 		})
-		It("should poll a NodeClass a NodePool references, and not one that's unreferenced or gone", func() {
+		It("should ask about and poll every NodeClass, referenced or not, and not one that's gone", func() {
 			Expect(lo.Must(feed.Reconcile(ctx, request(nodeClass.Name)))).To(Equal(reconcile.Result{RequeueAfter: instancetypes.Resync}))
 
 			unreferenced := test.NodeClass()
 			ExpectApplied(ctx, env.Client, unreferenced)
-			referenced(unreferenced.Name, 0)
-			Expect(lo.Must(feed.Reconcile(ctx, request(unreferenced.Name)))).To(Equal(reconcile.Result{}))
+			held(unreferenced.Name)
+			Expect(lo.Must(feed.Reconcile(ctx, request(unreferenced.Name)))).To(Equal(reconcile.Result{RequeueAfter: instancetypes.Resync}))
+			Expect(provider.askedFor(unreferenced.Name)).To(Equal(1))
+			Expect(feedStatus(unreferenced.Name)).To(Equal(cluster.FeedPublished))
 			Expect(lo.Must(feed.Reconcile(ctx, request("gone")))).To(Equal(reconcile.Result{}))
-			Expect(provider.askedFor(unreferenced.Name)).To(BeZero())
+			Expect(provider.askedFor("gone")).To(BeZero())
 		})
 		It("should publish an empty set, and record it attempted", func() {
 			provider.set(nodeClass.Name)
@@ -313,7 +311,7 @@ var _ = Describe("Feed", func() {
 		})
 		It("should leave a NodeClass failed, not pending, when the provider is behind its generation", func() {
 			cloudProvider.SetObservedGeneration(nodeClass.Name, nodeClass.Generation-1)
-			behind := instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePools, s.InstanceTypePublisher)
+			behind := instancetypes.NewController(cloudProvider, s.NodeClasses, s.InstanceTypePublisher)
 			result, err := behind.Reconcile(ctx, request(nodeClass.Name))
 			Expect(err).ToNot(HaveOccurred())
 			Expect(result.Requeue).To(BeTrue()) //nolint:staticcheck // the feed requeues with backoff
@@ -321,7 +319,7 @@ var _ = Describe("Feed", func() {
 		})
 		It("should bound the provider's ask by Timeout, and leave a NodeClass failed, not pending, when it times out", func() {
 			timingOut := &timingOutProvider{CloudProvider: cloudProvider}
-			_, err := instancetypes.NewController(timingOut, s.NodeClasses, s.NodePools, s.InstanceTypePublisher).Reconcile(ctx, request(nodeClass.Name))
+			_, err := instancetypes.NewController(timingOut, s.NodeClasses, s.InstanceTypePublisher).Reconcile(ctx, request(nodeClass.Name))
 			after := time.Now()
 			Expect(err).To(MatchError(context.DeadlineExceeded))
 			deadline := timingOut.deadline.Load()
@@ -340,11 +338,11 @@ var _ = Describe("Feed", func() {
 			Expect(lo.Must(feed.Reconcile(ctx, request(nodeClass.Name)))).To(Equal(reconcile.Result{RequeueAfter: instancetypes.Resync}))
 			Expect(feedStatus(nodeClass.Name)).To(Equal(cluster.FeedPublished))
 		})
-		It("should clear the published generation before it drops the entries", func() {
+		It("should clear the published generation of a NodeClass that's gone before it drops the entries", func() {
 			lo.Must(feed.Reconcile(ctx, request(nodeClass.Name)))
 			Expect(feedStatus(nodeClass.Name)).To(Equal(cluster.FeedPublished))
-			ExpectDeleted(ctx, env.Client, nodePool)
-			referenced(nodeClass.Name, 0)
+			ExpectDeleted(ctx, env.Client, nodeClass)
+			Eventually(func() bool { _, ok := s.NodeClasses.Get(refOf(nodeClass.Name)); return ok }).Should(BeFalse())
 
 			var drops, publishedAtDrop atomic.Int64
 			stop := s.InstanceTypes.Subscribe(func(c state.Change[cluster.InstanceTypeKey, cluster.InstanceType, cluster.InstanceTypeDerived, struct{}]) {
