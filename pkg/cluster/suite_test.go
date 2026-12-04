@@ -79,7 +79,7 @@ var _ = AfterSuite(func() {
 var _ = BeforeEach(func() {
 	env.Clock.SetTime(time.Now())
 	cloudProvider.InstanceTypes = fake.InstanceTypesAssorted()
-	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
+	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
 	clusterCost = cs.Cost
 	pvcDriverController = driver.NewController(env.Overlay, cs.PVCs)

@@ -28,6 +28,7 @@ import (
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -132,9 +133,11 @@ var _ = Describe("CapacityQuota", func() {
 		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod("a"))
 		nodeClaims := ExpectNodeClaims(ctx, env.Client)
 		Expect(nodeClaims).To(HaveLen(1))
-		fields := cs.CapacityQuotaState.Get("team-a")
-		Expect(fields.Reserved).To(BeEmpty())
-		Expect(fields.Used[corev1.ResourceCPU]).To(BeComparableTo(nodeClaims[0].Status.Capacity[corev1.ResourceCPU]))
+		Eventually(func(g Gomega) {
+			fields := cs.CapacityQuotaState.Get("team-a")
+			g.Expect(fields.Reserved).To(BeEmpty())
+			g.Expect(fields.Used[corev1.ResourceCPU]).To(BeComparableTo(nodeClaims[0].Status.Capacity[corev1.ResourceCPU]))
+		}).Should(Succeed())
 	})
 	It("should stop enforcing a quota once it's deleted", func() {
 		nodePool("a")
@@ -148,6 +151,6 @@ var _ = Describe("CapacityQuota", func() {
 		quotas = nil
 		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, blocked)
 		ExpectScheduled(ctx, env.Client, blocked)
-		Expect(cs.CapacityQuotaState.Get("team-a")).To(BeZero())
+		Eventually(func() karpentercluster.CapacityQuotaFields { return cs.CapacityQuotaState.Get("team-a") }).Should(BeZero())
 	})
 })

@@ -153,8 +153,8 @@ There are two kinds of store. They differ only in where the object comes from:
   against it no longer expire, and the store's expiry timer stops. The entries
   stay as they were. It's idempotent. `cluster.State.Close` closes every store
   `cluster.New` built.
-- **A `Derive`'s `Reads` is the only way to touch a key**, so the `Derive`s
-  from its store recompute it: `touch` is internal to `pkg/state`. See
+- **A `Derive`'s `Reads` is the only way to make the `Derive`s from a store
+  recompute a key**; the recompute is internal to `pkg/state`. See
   [Keeping values pure](#keeping-values-pure).
 
 ### Index
@@ -348,11 +348,11 @@ request behind them.
   `dep` a source entry reads, such as
   `Derive(pods, nodes, podNodeKey, podContributionOf(ctx, pvcs), usageField, state.Reads(pvcs, mountsPVCs))`.
   The `Derive` indexes its source store by `of`, and on each change of `dep`'s
-  entry under a key, including one that appears or drops, touches each source
-  key indexed under it, so the `Derive`s from the source recompute it; one
+  entry under a key, including one that appears or drops, the `Derive`s from
+  the source recompute each source key indexed under it; one
   that reads no `dep` compares its unchanged contribution away. A recompute
-  that read `dep` before it changed is refused at commit, and the one the
-  touch triggers holds. It stops
+  that read `dep` before it changed is refused at commit, and the one `dep`'s
+  change triggers holds. It stops
   with its `Derivation`, and `Remove` drops its index.
 
 ## Intent
@@ -437,8 +437,8 @@ decision against a limit counts what is already on its way. Admission and the
 handoff to the counted object happen under the store's one lock.
 
 ```go
-reservations = r.cluster.NodePoolState.ReserveNodeCount(np.Name, nodeLimit, 1) // admits atomically against counted + held
-nodeClaim.Reservation = reservations[0]                                         // the provisioner binds or releases it
+reservations, _ := r.nodePools.ReserveReplacements(np.Name, replicas, nodeLimit, 1) // admits atomically against counted + held
+nodeClaim.Reservation = reservations[0]                                             // the provisioner binds or releases it
 ```
 
 - **`state.NewClaims[H](derivation, field, counts, ttl, onExpire)`** makes
@@ -804,40 +804,51 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
 - **A suite runs against the envtest API server, its cache and the overlay**,
   as the manager does: `test.NewEnvironment` builds them.
 - **Each spec builds its own cluster state**, in `BeforeEach`, with
-  `cluster.New(ctx, env.Clock, env.Overlay, cloudProvider)` and
-  `DeferCleanup(s.Close)`, and builds there the controllers under test that
+  `cluster.New(ctx, env.Clock, env.Overlay, cloudProvider, cluster.WithSources(env.Sources))`
+  and `DeferCleanup(s.Close)`, and builds there the controllers under test that
   take it. A new State reads what the API server holds, so no spec sees
-  another's intent, claims or derived fields.
+  another's intent, claims or derived fields. `env.Sources` is the overlay's
+  Source of each kind, which `env.Client` observes.
 - **The controller under test gets `env.Overlay`**, as it gets the manager's
   client in production: its writes reach the stores before they return.
 - **The suite writes through `env.Client`**, as a third party: it writes to the
-  API server directly, and each write returns once the cache and every store
-  following the overlay hold it, or its removal. `ExpectApplied`,
-  `ExpectDeleted` and every other write through it wait the same way. A spec
-  reconciles only the controller under test, and asserts on what the stores
-  show. A suite has no other sync points; a spec that needs one is missing a
-  helper.
+  API server directly. `ExpectApplied` and friends wait, by observing the
+  stores, until they show each object's resourceVersion or removal: each
+  store built over `env.Sources` reads the object on each key the overlay
+  notifies, and `env.Client` records what the Source served before each
+  notification the store has finished applying, or as the store swept it
+  while it was built. It never notifies a store itself. A spec reconciles only the controller under test, and asserts on
+  what the stores show.
+- **What follows from a write settles asynchronously**: derived fields,
+  indexes, counts, wakes and claim settles. A spec asserts it with
+  `Eventually(func(g Gomega) {...}).Should(Succeed())` or
+  `Eventually(...).Should(matcher)`. Every `Eventually` asserts. `Eventually`
+  polls real time and never steps `env.Clock`, so a spec that needs time to
+  pass steps the clock before the `Eventually`. An assertion that reads only
+  the object just written needs no `Eventually`.
+- **Production code carries no test-only hooks**: no interface, setter or
+  method exists only so a spec can swap or fail a dependency.
 - **`env.APIServer`** reads back a controller's write to a kind the overlay
   doesn't record.
 - **`pkg/state`'s primitive specs and benchmarks drive stores through
   `statetest.Objects`**, filled with `Put` and `Remove`: `cluster.WithSources`
   for cluster state. `pkg/cluster` and controller specs write through
-  `env.Client`. The rule for an exception: a spec that races many writers
-  against a recount, which envtest makes impractical to run, or that starts
-  from sources that never sync, which envtest can't produce, builds cluster
-  state over `statetest.Objects` instead, as do benchmarks. Each exception is
-  named here by its spec text:
+  `env.Client`, concurrent writers included, as "NodeHealth should converge
+  after concurrent changes", "NodePool Reservations Resources Concurrent
+  reservers" and "CapacityQuota Concurrent reservers" do. The rule for an
+  exception: a spec that writes what the API server can't produce, such as a
+  stale version arriving late, a deletion undone or a UID kept across a
+  recreation, or that starts from sources that never sync, which envtest can't
+  produce, builds cluster state over `statetest.Objects` instead, as do
+  benchmarks. Each exception is named here by its spec text:
   - the scheduling properties harness, which runs thousands of generated cases
     per run;
-  - races against a recount in `pkg/cluster`: "NodePool should keep fields
-    that match a recount of their definitions", "NodePoolState Recount should
-    match a recount of the latest version of each NodeClaim after every
-    change", "NodeHealth should converge after concurrent changes", "NodePool
-    Reservations Resources Concurrent reservers" (its two specs, "should never
-    exceed the limit or count a NodeClaim zero times" and "should admit
-    atomically under concurrency") and "CapacityQuota Concurrent reservers"
-    (its two specs, "should never exceed a quota or count a NodeClaim zero
-    times" and "should admit atomically under concurrency");
+  - recounts in `pkg/cluster` of writes the API server can't produce: "NodePool
+    should keep fields that match a recount of their definitions", whose
+    writers set and clear a NodeClaim's deletion timestamp and keep each name's
+    UID across recreations, and "NodePoolState Recount should match a recount
+    of the latest version of each NodeClaim after every change", which delivers
+    stale versions late;
   - sources that never sync: "should report how long cluster state has been
     unsynced while its stores are" in metrics/node, "Node stores should be at
     least as strongly synced as the List check once its stores sync with no

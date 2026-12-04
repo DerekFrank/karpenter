@@ -121,7 +121,7 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	cloudProvider.Reset()
-	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
+	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
 	virtualPodCache := virtualpods.NewVirtualPodCache(env.Overlay)
 	prov = newProvisioner(env.Overlay, virtualPodCache)
@@ -772,40 +772,40 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		started, stop := context.WithCancel(ctx)
 		DeferCleanup(stop)
 		Expect(c.Counts().Start(started, queue)).To(Succeed())
-		Expect(drain(queue)).To(Equal([]string{nodePool.Name}), "want each NodePool cluster state holds on Start")
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want each NodePool cluster state holds on Start")
 	})
 	It("should wake for a NodePool whose NodeClaims come, start deleting or go", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		Expect(drain(queue)).To(Equal([]string{nodePool.Name}), "want the NodePool for its new NodeClaim")
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its new NodeClaim")
 
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		Expect(drain(queue)).To(Equal([]string{nodePool.Name}), "want the NodePool for its NodeClaim deleting")
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its NodeClaim deleting")
 
 		ExpectDeleted(ctx, env.Client, nodeClaim)
-		Expect(drain(queue)).To(Equal([]string{nodePool.Name}), "want the NodePool for its NodeClaim going away")
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its NodeClaim going away")
 	})
 	It("should wake for a NodePool whose reservations change", func() {
 		reservations := cs.NodePoolState.ReserveNodeCount(nodePool.Name, 10, 1)
 		Expect(reservations).To(HaveLen(1))
-		Expect(drain(queue)).To(Equal([]string{nodePool.Name}), "want the NodePool for its reservation")
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its reservation")
 		reservations.Release()
-		Expect(drain(queue)).To(Equal([]string{nodePool.Name}), "want the NodePool for its released reservation")
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its released reservation")
 	})
 	It("should not wake for a NodePool whose usage or node health change", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		Expect(drain(queue)).To(Equal([]string{nodePool.Name}))
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}))
 
 		nodeClaim.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		Expect(new(cs.NodePoolState.Fields(nodePool.Name).Usage[corev1.ResourceCPU]).Value()).To(Equal(int64(2)))
+		Eventually(func() int64 { return new(cs.NodePoolState.Fields(nodePool.Name).Usage[corev1.ResourceCPU]).Value() }).Should(Equal(int64(2)))
 
 		node := test.Node(test.NodeOptions{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 			v1.NodePoolLabelKey:            nodePool.Name,
 			corev1.LabelInstanceTypeStable: "instance-type",
 		}}, ProviderID: nodeClaim.Status.ProviderID})
 		ExpectApplied(ctx, env.Client, node)
-		Expect(cs.NodePoolState.Fields(nodePool.Name).NodeHealth.Nodes).To(Equal(1))
+		Eventually(func() int { return cs.NodePoolState.Fields(nodePool.Name).NodeHealth.Nodes }).Should(Equal(1))
 		Expect(drain(queue)).To(BeEmpty(), "want nothing for the NodePool's usage and node health")
 	})
 	It("should wake once reservations that make up the shortfall expire, without a requeue, and provision in their place", func() {
@@ -814,13 +814,12 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
 		Expect(result.RequeueAfter).To(BeZero())
 		ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 0, 2)
-		Expect(drain(queue)).To(Equal([]string{nodePool.Name}))
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}))
 
 		// They expire at their TTL with nothing reading them, which changes the counts that wake the controller.
 		env.Clock.Step(karpentercluster.ReservationTTL)
-		_, _, reserved := cs.NodePoolState.GetNodeCount(nodePool.Name)
-		Expect(reserved).To(BeZero())
-		Expect(drain(queue)).To(Equal([]string{nodePool.Name}))
+		ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 0, 0)
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}))
 		ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
 		nodeClaims := &v1.NodeClaimList{}
 		Expect(env.Client.List(ctx, nodeClaims)).To(Succeed())

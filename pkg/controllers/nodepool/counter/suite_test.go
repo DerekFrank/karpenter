@@ -60,7 +60,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	s := cluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
+	s := cluster.New(ctx, env.Clock, env.Overlay, cloudProvider, cluster.WithSources(env.Sources))
 	DeferCleanup(s.Close)
 	nodePools = s.NodePoolState
 	nodePoolController = counter.NewController(env.Overlay, cloudProvider, nodePools)
@@ -73,6 +73,21 @@ var _ = AfterSuite(func() {
 var nodePool *v1.NodePool
 var nodeClaim, nodeClaim2 *v1.NodeClaim
 var expected corev1.ResourceList
+
+// expectReconciled reconciles np until its status passes check, and returns it as the API server has it: the counts
+// the controller writes follow from a test write, which cluster state settles asynchronously.
+func expectReconciled(np *v1.NodePool, check func(g Gomega, np *v1.NodePool)) *v1.NodePool {
+	GinkgoHelper()
+	var got *v1.NodePool
+	Eventually(func(g Gomega) {
+		_, err := nodePoolController.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(np)})
+		g.Expect(err).ToNot(HaveOccurred())
+		got = np.DeepCopy()
+		g.Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(np), got)).To(Succeed())
+		check(g, got)
+	}).Should(Succeed())
+	return got
+}
 
 var _ = Describe("Counter", func() {
 	BeforeEach(func() {
@@ -140,9 +155,9 @@ var _ = Describe("Counter", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
-		nodePool = ExpectExists(ctx, env.Client, nodePool)
-		Expect(nodePool.Status.Resources).To(BeNil())
+		nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+			g.Expect(nodePool.Status.Resources).To(BeNil())
+		})
 	})
 	It("should set well-known resource to zero when no nodes exist in the cluster", func() {
 		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
@@ -159,18 +174,14 @@ var _ = Describe("Counter", func() {
 		}
 		ExpectApplied(ctx, env.Client, node, nodeClaim)
 
-		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
-		nodePool = ExpectExists(ctx, env.Client, nodePool)
-
 		expected = resources.MergeInto(expected, nodeClaim.Status.Capacity)
 		expected[resources.Node] = resource.MustParse("1")
-		Expect(nodePool.Status.Resources).To(BeComparableTo(expected))
+		nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+			g.Expect(nodePool.Status.Resources).To(BeComparableTo(expected))
+		})
 	})
 	It("should decrease the counter when an existing NodeClaim is deleted", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim, nodeClaim2)
-
-		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
-		nodePool = ExpectExists(ctx, env.Client, nodePool)
 
 		expected = resources.MergeInto(expected, corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("600m"),
@@ -178,16 +189,18 @@ var _ = Describe("Counter", func() {
 			corev1.ResourceMemory: resource.MustParse("6Gi"),
 			resources.Node:        resource.MustParse("2"),
 		})
-		Expect(nodePool.Status.Resources).To(BeComparableTo(expected))
+		nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+			g.Expect(nodePool.Status.Resources).To(BeComparableTo(expected))
+		})
 
 		ExpectDeleted(ctx, env.Client, nodeClaim)
-		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
-		nodePool = ExpectExists(ctx, env.Client, nodePool)
 
 		expected = counter.BaseResources.DeepCopy()
 		expected = resources.MergeInto(expected, nodeClaim2.Status.Capacity)
 		expected[resources.Node] = resource.MustParse("1")
-		Expect(nodePool.Status.Resources).To(BeComparableTo(expected))
+		nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+			g.Expect(nodePool.Status.Resources).To(BeComparableTo(expected))
+		})
 	})
 	It("should reconcile a NodePool whenever its usage changes", func() {
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
@@ -202,7 +215,7 @@ var _ = Describe("Counter", func() {
 		queue.Done(req)
 		expectQueued := func() {
 			GinkgoHelper()
-			Expect(queue.Len()).To(Equal(1))
+			Eventually(queue.Len).Should(Equal(1))
 			req, _ := queue.Get()
 			Expect(req.Name).To(Equal(nodePool.Name))
 			queue.Done(req)
@@ -218,27 +231,27 @@ var _ = Describe("Counter", func() {
 		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
 
 		ExpectDeleted(ctx, env.Client, nodeClaim)
-		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
-		nodePool = ExpectExists(ctx, env.Client, nodePool)
-		Expect(nodePool.Status.Resources).To(BeComparableTo(counter.BaseResources))
+		nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+			g.Expect(nodePool.Status.Resources).To(BeComparableTo(counter.BaseResources))
+		})
 	})
 	It("should stop counting a NodeClaim once it's disrupted", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim, nodeClaim2)
 		nodeClaim.StatusConditions().SetTrueWithReason(v1.ConditionTypeDisruptionReason, string(v1.DisruptionReasonDrifted), string(v1.DisruptionReasonDrifted))
 		ExpectApplied(ctx, env.Client, nodeClaim)
 
-		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
-		nodePool = ExpectExists(ctx, env.Client, nodePool)
-		Expect(*nodePool.Status.Nodes).To(Equal(int64(1)))
+		nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+			g.Expect(*nodePool.Status.Nodes).To(Equal(int64(1)))
+		})
 	})
 	It("should stop counting a NodeClaim once it's being deleted", func() {
 		nodeClaim.Finalizers = []string{v1.TerminationFinalizer}
 		ExpectApplied(ctx, env.Client, nodeClaim, nodeClaim2)
 		Expect(env.Client.Delete(ctx, nodeClaim)).To(Succeed())
 
-		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
-		nodePool = ExpectExists(ctx, env.Client, nodePool)
-		Expect(*nodePool.Status.Nodes).To(Equal(int64(1)))
+		nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+			g.Expect(*nodePool.Status.Nodes).To(Equal(int64(1)))
+		})
 	})
 
 	Context("Status.Nodes Field", func() {
@@ -255,24 +268,24 @@ var _ = Describe("Counter", func() {
 			Expect(*nodePool.Status.Nodes).To(Equal(int64(0)))
 
 			ExpectApplied(ctx, env.Client, nodeClaim)
-			ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
-			nodePool = ExpectExists(ctx, env.Client, nodePool)
-			Expect(*nodePool.Status.Nodes).To(Equal(int64(1)))
+			nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+				g.Expect(*nodePool.Status.Nodes).To(Equal(int64(1)))
+			})
 
 			ExpectApplied(ctx, env.Client, nodeClaim2)
-			ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
-			nodePool = ExpectExists(ctx, env.Client, nodePool)
-			Expect(*nodePool.Status.Nodes).To(Equal(int64(2)))
+			nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+				g.Expect(*nodePool.Status.Nodes).To(Equal(int64(2)))
+			})
 
 			ExpectDeleted(ctx, env.Client, nodeClaim)
-			ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
-			nodePool = ExpectExists(ctx, env.Client, nodePool)
-			Expect(*nodePool.Status.Nodes).To(Equal(int64(1)))
+			nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+				g.Expect(*nodePool.Status.Nodes).To(Equal(int64(1)))
+			})
 
 			ExpectDeleted(ctx, env.Client, nodeClaim2)
-			ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
-			nodePool = ExpectExists(ctx, env.Client, nodePool)
-			Expect(*nodePool.Status.Nodes).To(Equal(int64(0)))
+			nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+				g.Expect(*nodePool.Status.Nodes).To(Equal(int64(0)))
+			})
 		})
 		It("should count the NodeClaims of a static NodePool, not its replicas", func() {
 			staticNodePool := test.StaticNodePool(v1.NodePool{Spec: v1.NodePoolSpec{Replicas: new(int64(3))}})
@@ -286,13 +299,13 @@ var _ = Describe("Counter", func() {
 			}
 			ExpectApplied(ctx, env.Client, nodeClaim)
 
-			ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
-			ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(staticNodePool))
-			nodePool = ExpectExists(ctx, env.Client, nodePool)
-			staticNodePool = ExpectExists(ctx, env.Client, staticNodePool)
-			Expect(*nodePool.Status.Nodes).To(Equal(int64(1)))
-			Expect(*staticNodePool.Status.Nodes).To(Equal(int64(2)))
-			Expect(*staticNodePool.Spec.Replicas).To(Equal(int64(3)))
+			expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+				g.Expect(*nodePool.Status.Nodes).To(Equal(int64(1)))
+			})
+			expectReconciled(staticNodePool, func(g Gomega, staticNodePool *v1.NodePool) {
+				g.Expect(*staticNodePool.Status.Nodes).To(Equal(int64(2)))
+				g.Expect(*staticNodePool.Spec.Replicas).To(Equal(int64(3)))
+			})
 		})
 	})
 })

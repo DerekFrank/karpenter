@@ -104,7 +104,7 @@ var _ = BeforeEach(func() {
 	env.Clock.SetTime(time.Now())
 	karpentercluster.PodSchedulingDecisionSeconds.Reset()
 	pscheduling.DefaultTerminationGracePeriod = nil
-	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
+	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
 	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, cs.CapacityQuotaState, provClock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 })
@@ -262,7 +262,7 @@ var _ = Describe("Provisioning", func() {
 		// The launching NodeClaim has no zone label, so the pod can't schedule to it and needs a NodeClaim of its own.
 		pod := test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{corev1.LabelTopologyZone: "test-zone-1"}})
 		ExpectApplied(ctx, env.Client, nodePool, launching, pod)
-		Expect(cs.Cluster.NodeClaimsLaunched()).To(BeFalse())
+		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeFalse())
 
 		done := make(chan reconcile.Result, 2)
 		DeferCleanup(func() {
@@ -295,7 +295,7 @@ var _ = Describe("Provisioning", func() {
 
 		launching.Status.ProviderID = test.RandomProviderID()
 		ExpectApplied(ctx, env.Client, launching)
-		Expect(cs.Cluster.NodeClaimsLaunched()).To(BeTrue())
+		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeTrue())
 		Eventually(wakes.Len).Should(Equal(1), "want a wake for the launch")
 
 		// The reconcile the launch wakes schedules the pods the wait held, with no trigger of its own.
@@ -998,9 +998,11 @@ var _ = Describe("Provisioning", func() {
 				nodeClaim.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
 				ExpectApplied(ctx, env.Client, nodeClaim)
 
-				fields := cs.NodePoolState.Fields(nodePool.Name)
-				Expect(fields.Usage[corev1.ResourceCPU]).To(BeComparableTo(resource.MustParse("2")))
-				Expect(fields.ReservedResources).To(BeEmpty())
+				Eventually(func(g Gomega) {
+					fields := cs.NodePoolState.Fields(nodePool.Name)
+					g.Expect(fields.Usage[corev1.ResourceCPU]).To(BeComparableTo(resource.MustParse("2")))
+					g.Expect(fields.ReservedResources).To(BeEmpty())
+				}).Should(Succeed())
 			})
 		})
 		It("should not schedule if limits would be exceeded (node)", func() {

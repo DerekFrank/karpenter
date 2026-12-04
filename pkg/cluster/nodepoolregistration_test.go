@@ -211,7 +211,6 @@ var _ = Describe("NodePool Registration", func() {
 		remove(np)
 		apply(replacement)
 		Expect(registration(s, np.Name).Outcomes).To(BeNil(), "outcomes once another NodePool took the name, want none")
-		f := s.Fields(np.Name)
-		Expect(f.NodeClaims.Active).To(Equal(1), "fields = %+v once another NodePool took the name, want the counts kept", f)
+		Eventually(func() int { return s.Fields(np.Name).NodeClaims.Active }).Should(Equal(1), "once another NodePool took the name, want the counts kept")
 	})
 })

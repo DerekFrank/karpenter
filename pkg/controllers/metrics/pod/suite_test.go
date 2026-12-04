@@ -61,7 +61,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	cluster = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
+	cluster = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cluster.Close)
 	podController = pod.NewController(cluster.Pods, cluster.Nodes)
 	Expect(podController.Register(ctx, nil)).To(Succeed())

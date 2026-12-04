@@ -106,7 +106,7 @@ var _ = BeforeEach(func() {
 	cloudProvider.Reset()
 	cloudProvider.InstanceTypes = fake.InstanceTypesAssorted()
 	queue = deletioncost.NewQueue(env.Overlay)
-	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
+	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
 })
 

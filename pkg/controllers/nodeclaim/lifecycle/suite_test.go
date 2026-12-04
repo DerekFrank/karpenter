@@ -93,7 +93,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
+	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
 	npState = cs.NodePoolState
 	registrations = cs.Registrations

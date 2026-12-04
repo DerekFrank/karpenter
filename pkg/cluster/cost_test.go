@@ -300,13 +300,9 @@ var _ = Describe("ClusterCost", func() {
 			trackNodeClaim(spotNodeClaim2)
 
 			// Verify initial costs
-			initialNodePool1Cost := clusterCost.GetNodepoolCost(testNodePool)
-			initialNodePool2Cost := clusterCost.GetNodepoolCost(testNodePool2)
-			initialClusterCost := clusterCost.GetClusterCost()
-
-			Expect(initialNodePool1Cost).To(BeNumerically("~", 4.50, 0.001)) // 1.50 + 3.00
-			Expect(initialNodePool2Cost).To(BeNumerically("~", 1.50, 0.001)) // 1.50
-			Expect(initialClusterCost).To(BeNumerically("~", 6.00, 0.001))   // 4.50 + 1.50
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("~", 4.50, 0.001))  // 1.50 + 3.00
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool2) }).Should(BeNumerically("~", 1.50, 0.001)) // 1.50
+			Eventually(clusterCost.GetClusterCost).Should(BeNumerically("~", 6.00, 0.001))                                           // 4.50 + 1.50
 
 			// Simulate cloud provider price changes
 			updatedSpotOffering := &cloudprovider.Offering{
@@ -370,15 +366,15 @@ var _ = Describe("ClusterCost", func() {
 			anchor := createTestNodeClaim(testNodePool, odInstance.Name, onDemandOffering.CapacityType(), onDemandOffering.Zone())
 			anchor.Name = "anchor"
 			trackNodeClaim(anchor)
-			Expect(clusterCost.GetClusterCost()).To(BeNumerically("~", 3.00, 0.001))
+			Eventually(clusterCost.GetClusterCost).Should(BeNumerically("~", 3.00, 0.001))
 
 			// Add and remove a spot nodeclaim
 			nc1 := createTestNodeClaim(testNodePool, spotInstance.Name, spotOffering.CapacityType(), spotOffering.Zone())
 			nc1.Name = "spot-first"
 			trackNodeClaim(nc1)
-			Expect(clusterCost.GetClusterCost()).To(BeNumerically("~", 4.50, 0.001))
+			Eventually(clusterCost.GetClusterCost).Should(BeNumerically("~", 4.50, 0.001))
 			ExpectDeleted(ctx, env.Client, nc1)
-			Expect(clusterCost.GetClusterCost()).To(BeNumerically("~", 3.00, 0.001))
+			Eventually(clusterCost.GetClusterCost).Should(BeNumerically("~", 3.00, 0.001))
 
 			// Re-add spot — the spot offering key left the NodePool's offerings, but the NodePool keeps
 			// counting the anchor.
@@ -386,9 +382,7 @@ var _ = Describe("ClusterCost", func() {
 			nc2.Name = "spot-second"
 			trackNodeClaim(nc2)
 
-			cost := clusterCost.GetClusterCost()
-			Expect(cost).To(BeNumerically("~", 4.50, 0.001),
-				fmt.Sprintf("cost should be 4.50 (3.00 anchor + 1.50 spot), got %v", cost))
+			Eventually(clusterCost.GetClusterCost).Should(BeNumerically("~", 4.50, 0.001), "cost should be 4.50 (3.00 anchor + 1.50 spot)")
 
 			// Reprice the NodePool, which costs every offering it counts. A spot offering counted zero
 			// times would cost 0*1.50 + 1*3.00 = 3.00 instead of 4.50.
@@ -403,14 +397,14 @@ var _ = Describe("ClusterCost", func() {
 		It("should move a NodeClaim's cost when its offering changes", func() {
 			nodeClaim := createTestNodeClaim(testNodePool, testInstanceType.Name, spotOffering.CapacityType(), spotOffering.Zone())
 			trackNodeClaim(nodeClaim)
-			Expect(clusterCost.GetNodepoolCost(testNodePool)).To(BeNumerically("~", 1.50, 0.001))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("~", 1.50, 0.001))
 
 			// Each new version is a copy, as the API server's object is to a reader.
 			nodeClaim = nodeClaim.DeepCopy()
 			nodeClaim.Labels[v1.CapacityTypeLabelKey] = onDemandOffering.CapacityType()
 			trackNodeClaim(nodeClaim)
-			Expect(clusterCost.GetNodepoolCost(testNodePool)).To(BeNumerically("~", 3.00, 0.001))
-			Expect(clusterCost.GetClusterCost()).To(BeNumerically("~", 3.00, 0.001))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("~", 3.00, 0.001))
+			Eventually(clusterCost.GetClusterCost).Should(BeNumerically("~", 3.00, 0.001))
 		})
 		It("should move a NodeClaim's cost when its NodePool changes", func() {
 			nodeClaim := createTestNodeClaim(testNodePool, testInstanceType.Name, spotOffering.CapacityType(), spotOffering.Zone())
@@ -419,9 +413,9 @@ var _ = Describe("ClusterCost", func() {
 			nodeClaim = nodeClaim.DeepCopy()
 			nodeClaim.Labels[v1.NodePoolLabelKey] = testNodePool2.Name
 			trackNodeClaim(nodeClaim)
-			Expect(clusterCost.GetNodepoolCost(testNodePool)).To(BeNumerically("==", 0))
-			Expect(clusterCost.GetNodepoolCost(testNodePool2)).To(BeNumerically("~", 1.50, 0.001))
-			Expect(clusterCost.GetClusterCost()).To(BeNumerically("~", 1.50, 0.001))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("==", 0))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool2) }).Should(BeNumerically("~", 1.50, 0.001))
+			Eventually(clusterCost.GetClusterCost).Should(BeNumerically("~", 1.50, 0.001))
 		})
 		It("should stop counting a NodeClaim that loses a necessary label, and count it again once it's back", func() {
 			nodeClaim := createTestNodeClaim(testNodePool, testInstanceType.Name, spotOffering.CapacityType(), spotOffering.Zone())
@@ -430,19 +424,19 @@ var _ = Describe("ClusterCost", func() {
 			nodeClaim = nodeClaim.DeepCopy()
 			delete(nodeClaim.Labels, corev1.LabelTopologyZone)
 			trackNodeClaim(nodeClaim)
-			Expect(clusterCost.GetClusterCost()).To(BeNumerically("==", 0))
+			Eventually(clusterCost.GetClusterCost).Should(BeNumerically("==", 0))
 
 			nodeClaim = nodeClaim.DeepCopy()
 			nodeClaim.Labels[corev1.LabelTopologyZone] = spotOffering.Zone()
 			trackNodeClaim(nodeClaim)
-			Expect(clusterCost.GetClusterCost()).To(BeNumerically("~", 1.50, 0.001))
+			Eventually(clusterCost.GetClusterCost).Should(BeNumerically("~", 1.50, 0.001))
 		})
 		It("should count a NodeClaim once however often it's observed", func() {
 			nodeClaim := createTestNodeClaim(testNodePool, testInstanceType.Name, spotOffering.CapacityType(), spotOffering.Zone())
 			for range 3 {
 				trackNodeClaim(nodeClaim)
 			}
-			Expect(clusterCost.GetNodepoolCost(testNodePool)).To(BeNumerically("~", 1.50, 0.001))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("~", 1.50, 0.001))
 		})
 	})
 
@@ -454,11 +448,11 @@ var _ = Describe("ClusterCost", func() {
 			trackNodeClaim(other)
 
 			clusterCost.DropPrices(testNodePool.Name)
-			Expect(clusterCost.GetNodepoolCost(testNodePool)).To(BeNumerically("==", 0))
-			Expect(clusterCost.GetNodepoolCost(testNodePool2)).To(BeNumerically("~", 3.00, 0.001))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("==", 0))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool2) }).Should(BeNumerically("~", 3.00, 0.001))
 
 			ExpectDeleted(ctx, env.Client, nodeClaim)
-			Expect(clusterCost.GetClusterCost()).To(BeNumerically("~", 3.00, 0.001))
+			Eventually(clusterCost.GetClusterCost).Should(BeNumerically("~", 3.00, 0.001))
 		})
 		It("should drop the prices of a NodePool the pricing controller doesn't find", func() {
 			nodeClaim := createTestNodeClaim(testNodePool, testInstanceType.Name, spotOffering.CapacityType(), spotOffering.Zone())
@@ -466,7 +460,7 @@ var _ = Describe("ClusterCost", func() {
 			ExpectDeleted(ctx, env.Client, testNodePool)
 
 			ExpectReconcileSucceeded(ctx, pricingController, client.ObjectKeyFromObject(testNodePool))
-			Expect(clusterCost.GetNodepoolCost(testNodePool)).To(BeNumerically("==", 0))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("==", 0))
 		})
 	})
 
@@ -476,26 +470,26 @@ var _ = Describe("ClusterCost", func() {
 			onDemand := createTestNodeClaim(testNodePool2, testInstanceType.Name, onDemandOffering.CapacityType(), onDemandOffering.Zone())
 			trackNodeClaim(spot)
 			trackNodeClaim(onDemand)
-			Expect(clusterCost.GetClusterCost()).To(BeNumerically("~", 4.50, 0.001))
+			Eventually(clusterCost.GetClusterCost).Should(BeNumerically("~", 4.50, 0.001))
 
 			spotOffering.Price = 2.00
 			onDemandOffering.Price = 5.00
 			// Observing a NodeClaim of an offering already priced doesn't read prices again.
 			trackNodeClaim(spot)
-			Expect(clusterCost.GetClusterCost()).To(BeNumerically("~", 4.50, 0.001))
+			Eventually(clusterCost.GetClusterCost).Should(BeNumerically("~", 4.50, 0.001))
 
 			// The prices hold for the refresh period.
 			env.Clock.Step(time.Hour)
 			ExpectReconcileSucceeded(ctx, pricingController, client.ObjectKeyFromObject(testNodePool))
 			ExpectReconcileSucceeded(ctx, pricingController, client.ObjectKeyFromObject(testNodePool2))
-			Expect(clusterCost.GetNodepoolCost(testNodePool)).To(BeNumerically("~", 2.00, 0.001))
-			Expect(clusterCost.GetNodepoolCost(testNodePool2)).To(BeNumerically("~", 5.00, 0.001))
-			Expect(clusterCost.GetClusterCost()).To(BeNumerically("~", 7.00, 0.001))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("~", 2.00, 0.001))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool2) }).Should(BeNumerically("~", 5.00, 0.001))
+			Eventually(clusterCost.GetClusterCost).Should(BeNumerically("~", 7.00, 0.001))
 		})
 		It("should count an offering the cloud provider doesn't have at nothing until a refresh finds it", func() {
 			nodeClaim := createTestNodeClaim(testNodePool, "unknown-instance", spotOffering.CapacityType(), spotOffering.Zone())
 			trackNodeClaim(nodeClaim)
-			Expect(clusterCost.GetNodepoolCost(testNodePool)).To(BeNumerically("==", 0))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("==", 0))
 
 			cloudProvider.InstanceTypes = append(cloudProvider.InstanceTypes, &cloudprovider.InstanceType{
 				Name:      "unknown-instance",
@@ -503,10 +497,10 @@ var _ = Describe("ClusterCost", func() {
 			})
 			// An offering priced as not found holds until the refresh period passes.
 			ExpectReconcileSucceeded(ctx, pricingController, client.ObjectKeyFromObject(testNodePool))
-			Expect(clusterCost.GetNodepoolCost(testNodePool)).To(BeNumerically("==", 0))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("==", 0))
 			env.Clock.Step(time.Hour)
 			ExpectReconcileSucceeded(ctx, pricingController, client.ObjectKeyFromObject(testNodePool))
-			Expect(clusterCost.GetNodepoolCost(testNodePool)).To(BeNumerically("~", 1.50, 0.001))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("~", 1.50, 0.001))
 		})
 	})
 
@@ -524,7 +518,7 @@ var _ = Describe("ClusterCost", func() {
 
 			trackNodeClaim(annotated)
 			trackNodeClaim(unannotated)
-			Expect(clusterCost.GetNodepoolCost(testNodePool)).To(BeNumerically("~", 3.75, 0.001)) // 0.75 + 3.00
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("~", 3.75, 0.001)) // 0.75 + 3.00
 		})
 		It("should reprice NodeClaims with the pricer when offerings change", func() {
 			annotated := createTestNodeClaim(testNodePool, testInstanceType.Name, onDemandOffering.CapacityType(), onDemandOffering.Zone())
@@ -536,7 +530,7 @@ var _ = Describe("ClusterCost", func() {
 
 			onDemandOffering.Price = 4.00
 			clusterCost.UpdateOfferings(ctx, testNodePool, cloudProvider.InstanceTypes)
-			Expect(clusterCost.GetNodepoolCost(testNodePool)).To(BeNumerically("~", 4.75, 0.001)) // 0.75 + 4.00
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("~", 4.75, 0.001)) // 0.75 + 4.00
 		})
 		It("should remove a NodeClaim's pricer price when it's deleted", func() {
 			annotated := createTestNodeClaim(testNodePool, testInstanceType.Name, onDemandOffering.CapacityType(), onDemandOffering.Zone())
@@ -547,7 +541,7 @@ var _ = Describe("ClusterCost", func() {
 			trackNodeClaim(unannotated)
 
 			ExpectDeleted(ctx, env.Client, annotated)
-			Expect(clusterCost.GetNodepoolCost(testNodePool)).To(BeNumerically("~", 3.00, 0.001))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("~", 3.00, 0.001))
 		})
 	})
 	Context("Concurrency", func() {
@@ -567,9 +561,8 @@ var _ = Describe("ClusterCost", func() {
 			trackNodeClaim(nodeClaims...)
 
 			// Verify setup
-			initialCost := clusterCost.GetNodepoolCost(testNodePool)
 			expectedInitialCost := float64(totalOperations) * spotOffering.Price
-			Expect(initialCost).To(BeNumerically("~", expectedInitialCost, 0.001))
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("~", expectedInitialCost, 0.001))
 
 			var wg sync.WaitGroup
 			wg.Add(numGoroutines)
@@ -589,8 +582,7 @@ var _ = Describe("ClusterCost", func() {
 			wg.Wait()
 
 			// Verify final cost is zero after all removals
-			finalCost := clusterCost.GetNodepoolCost(testNodePool)
-			Expect(finalCost).To(BeNumerically("==", 0.0),
+			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("==", 0.0),
 				"Final cost should be zero after removing all nodeclaims")
 		})
 
@@ -719,14 +711,14 @@ func RunTrackNodeClaimTest(clusterCost *karpentercluster.ClusterCost, np *v1.Nod
 	trackNodeClaim(nodeClaim)
 
 	// Verify that nodepool cost has been updated correctly
-	finalNodePoolCost := clusterCost.GetNodepoolCost(np)
-	Expect(finalNodePoolCost).To(BeNumerically("~", expectedNodePoolCost, 0.001),
+	Eventually(func() float64 { return clusterCost.GetNodepoolCost(np) }).Should(BeNumerically("~", expectedNodePoolCost, 0.001),
 		"NodePool cost should match expected value after adding nodeclaim")
+	finalNodePoolCost := clusterCost.GetNodepoolCost(np)
 
 	// Verify that cluster cost has been updated correctly
-	finalClusterCost := clusterCost.GetClusterCost()
-	Expect(finalClusterCost).To(BeNumerically("~", expectedClusterCost, 0.001),
+	Eventually(clusterCost.GetClusterCost).Should(BeNumerically("~", expectedClusterCost, 0.001),
 		"Cluster cost should match expected value after adding nodeclaim")
+	finalClusterCost := clusterCost.GetClusterCost()
 
 	// Verify that costs have increased (or stayed same if starting from expected value)
 	Expect(finalNodePoolCost).To(BeNumerically(">=", initialNodePoolCost),
@@ -745,14 +737,14 @@ func RunDeleteNodeClaimTest(clusterCost *karpentercluster.ClusterCost, nodeClaim
 	ExpectDeleted(ctx, env.Client, nodeClaim)
 
 	// Verify that nodepool cost has been updated correctly
-	finalNodePoolCost := clusterCost.GetNodepoolCost(np)
-	Expect(finalNodePoolCost).To(BeNumerically("~", expectedNodePoolCost, 0.001),
+	Eventually(func() float64 { return clusterCost.GetNodepoolCost(np) }).Should(BeNumerically("~", expectedNodePoolCost, 0.001),
 		"NodePool cost should match expected value after removing nodeclaim")
+	finalNodePoolCost := clusterCost.GetNodepoolCost(np)
 
 	// Verify that cluster cost has been updated correctly
-	finalClusterCost := clusterCost.GetClusterCost()
-	Expect(finalClusterCost).To(BeNumerically("~", expectedClusterCost, 0.001),
+	Eventually(clusterCost.GetClusterCost).Should(BeNumerically("~", expectedClusterCost, 0.001),
 		"Cluster cost should match expected value after removing nodeclaim")
+	finalClusterCost := clusterCost.GetClusterCost()
 
 	// Verify that costs have decreased (or stayed same if at zero)
 	Expect(finalNodePoolCost).To(BeNumerically("<=", initialNodePoolCost),

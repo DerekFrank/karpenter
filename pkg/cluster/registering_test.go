@@ -70,6 +70,17 @@ var _ = Describe("Registering window", func() {
 	type counts struct {
 		Scheduler, SchedulerNodeClaims, Active, Launches int
 	}
+	// expectLinked expects the NodeClaim's node to link its Node, once the link settles.
+	expectLinked := func() {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			e, ok := cs.NodeClaims.Get(nodeClaim.Name)
+			g.Expect(ok).To(BeTrue())
+			n := karpentercluster.ViewOfNodeClaim(e)
+			g.Expect(n.Node()).ToNot(BeNil())
+			g.Expect(n.Node().Name).To(Equal(node.Name))
+		}).Should(Succeed())
+	}
 	countsNow := func() counts {
 		GinkgoHelper()
 		nodes := slices.Collect(nodeViews())
@@ -86,32 +97,28 @@ var _ = Describe("Registering window", func() {
 
 	It("should count a Node that registers with its NodePool label once, as its NodeClaim's node, before and after the owner reference lands", func() {
 		apply(nodeClaim, node)
-		window := countsNow()
-		Expect(window).To(Equal(counts{Scheduler: 1, SchedulerNodeClaims: 1, Active: 1, Launches: 1}), "counts in the window")
+		window := counts{Scheduler: 1, SchedulerNodeClaims: 1, Active: 1, Launches: 1}
+		Eventually(countsNow).Should(Equal(window), "counts in the window")
 		n := karpentercluster.ViewOfNodeClaim(ExpectNodeClaimEntryExists(cs, nodeClaim))
 		Expect(n.Node()).To(BeNil(), "the NodeClaim's node links its Node before the owner reference lands")
 		Expect(n.Managed()).To(BeTrue())
 
 		linkOwner()
-		Expect(countsNow()).To(Equal(window), "counts once the owner reference landed")
-		n = karpentercluster.ViewOfNodeClaim(ExpectNodeClaimEntryExists(cs, nodeClaim))
-		Expect(n.Node()).ToNot(BeNil())
-		Expect(n.Node().Name).To(Equal(node.Name))
+		Eventually(countsNow).Should(Equal(window), "counts once the owner reference landed")
+		expectLinked()
 	})
 	It("should read a Node that registers without its NodePool label as unmanaged until the owner reference lands, then converge", func() {
 		delete(node.Labels, v1.NodePoolLabelKey)
 		apply(nodeClaim, node)
-		window := countsNow()
 		// The scheduler can count the machine twice for a loop.
-		Expect(window).To(Equal(counts{Scheduler: 2, SchedulerNodeClaims: 1, Active: 1, Launches: 1}), "counts in the window")
+		window := counts{Scheduler: 2, SchedulerNodeClaims: 1, Active: 1, Launches: 1}
+		Eventually(countsNow).Should(Equal(window), "counts in the window")
 		Expect(ExpectNodeViewExists(cs, node).Managed()).To(BeFalse(), "the Node reads as unmanaged in the window")
 		AddReportEntry("registering window without the NodePool label", fmt.Sprintf("%+v", window))
 
 		linkOwner()
-		Expect(countsNow()).To(Equal(counts{Scheduler: 1, SchedulerNodeClaims: 1, Active: 1, Launches: 1}), "counts once the owner reference landed")
-		n := karpentercluster.ViewOfNodeClaim(ExpectNodeClaimEntryExists(cs, nodeClaim))
-		Expect(n.Node()).ToNot(BeNil())
-		Expect(n.Node().Name).To(Equal(node.Name))
+		Eventually(countsNow).Should(Equal(counts{Scheduler: 1, SchedulerNodeClaims: 1, Active: 1, Launches: 1}), "counts once the owner reference landed")
+		expectLinked()
 	})
 	It("should count DaemonSet pods bound in the window on the Node, and on the NodeClaim's node once the owner reference lands", func() {
 		daemonSet := test.DaemonSet()
@@ -155,15 +162,15 @@ var _ = Describe("Registering window", func() {
 				LinksNode:     n.Node() != nil,
 			}
 		}
-		window := see()
 		// The pods count on the Node's entry in the window, and the NodeClaim's node reads none of them.
-		Expect(window).To(Equal(seen{Pods: 0, PodCPU: "0", DaemonSetCPU: "0", AvailableCPU: "4", NodeEntryPods: 3, NodeEntryCPU: "300m"}), "what the scheduler sees in the window")
+		Eventually(see).Should(Equal(seen{Pods: 0, PodCPU: "0", DaemonSetCPU: "0", AvailableCPU: "4", NodeEntryPods: 3, NodeEntryCPU: "300m"}), "what the scheduler sees in the window")
+		window := see()
 		AddReportEntry("daemonset pods in the registering window, before the owner reference", fmt.Sprintf("%+v", window))
 
 		linkOwner()
-		after := see()
-		Expect(after).To(Equal(seen{Pods: 3, PodCPU: "300m", DaemonSetCPU: "300m", AvailableCPU: "3700m", NodeEntryPods: 3, NodeEntryCPU: "300m", LinksNode: true}),
+		Eventually(see).Should(Equal(seen{Pods: 3, PodCPU: "300m", DaemonSetCPU: "300m", AvailableCPU: "3700m", NodeEntryPods: 3, NodeEntryCPU: "300m", LinksNode: true}),
 			"what the scheduler sees once the owner reference landed")
+		after := see()
 		AddReportEntry("daemonset pods in the registering window, after the owner reference", fmt.Sprintf("%+v", after))
 		ExpectDeleted(ctx, env.Client, daemonSet)
 		for _, pod := range pods {

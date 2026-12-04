@@ -800,7 +800,8 @@ func ExpectNodeClaimDeployedOrFailed(ctx context.Context, c client.Client, cloud
 
 // ExpectNodeClaimsCascadeDeletion deletes the Nodes of the NodeClaims that are gone, as garbage collection would:
 // each Node whose owner reference names the NodeClaim. It fails on a gone NodeClaim whose Node, by providerID, has no
-// such owner reference, which garbage collection would leave behind; a NodeClaim the fixture gave no Node has none.
+// such owner reference, or one naming another NodeClaim, which garbage collection would leave behind; a NodeClaim the
+// fixture gave no Node has none.
 func ExpectNodeClaimsCascadeDeletion(ctx context.Context, c client.Client, nodeClaims ...*v1.NodeClaim) {
 	GinkgoHelper()
 	nodes := ExpectNodes(ctx, c)
@@ -809,21 +810,14 @@ func ExpectNodeClaimsCascadeDeletion(ctx context.Context, c client.Client, nodeC
 		if !errors.IsNotFound(err) {
 			continue
 		}
-		owned := false
 		for _, node := range nodes {
 			if karpentercluster.OwnerNodeClaim(node) == nodeClaim.Name {
-				owned = true
 				Expect(c.Delete(ctx, node)).To(Succeed())
 				ExpectFinalizersRemoved(ctx, c, node)
 				ExpectNotFound(ctx, c, node)
+				continue
 			}
-		}
-		if owned || nodeClaim.Status.ProviderID == "" {
-			continue
-		}
-		for _, node := range nodes {
-			unlinked := node.Spec.ProviderID == nodeClaim.Status.ProviderID && karpentercluster.OwnerNodeClaim(node) == ""
-			Expect(unlinked).To(BeFalse(),
+			Expect(nodeClaim.Status.ProviderID != "" && node.Spec.ProviderID == nodeClaim.Status.ProviderID).To(BeFalse(),
 				"Node %s of deleted NodeClaim %s has no owner reference to it, so nothing cascades its deletion: link it (ExpectLinked)", node.Name, nodeClaim.Name)
 		}
 	}
@@ -1095,21 +1089,27 @@ func NodeViews(cluster karpentercluster.State) iter.Seq[karpentercluster.NodeVie
 }
 
 // ExpectNodeViewExists returns the view of the node whose Node is node: the launched NodeClaim's entry that links
-// it, or its own entry for an unmanaged Node. Its objects are copies.
+// it, or its own entry for an unmanaged Node, once cluster state shows one, since the link settles asynchronously. Its
+// objects are copies.
 func ExpectNodeViewExists(cluster karpentercluster.State, node *corev1.Node) karpentercluster.NodeView {
 	GinkgoHelper()
-	for _, e := range cluster.NodeClaims.List() {
-		if karpentercluster.Launched(e) && karpentercluster.ViewOfNodeClaim(e).NodeName() == node.Name {
-			return karpentercluster.ViewOfNodeClaim(e)
+	var view karpentercluster.NodeView
+	Eventually(func(g Gomega) {
+		for _, e := range cluster.NodeClaims.List() {
+			if karpentercluster.Launched(e) && karpentercluster.ViewOfNodeClaim(e).NodeName() == node.Name {
+				view = karpentercluster.ViewOfNodeClaim(e)
+				return
+			}
 		}
-	}
-	for _, e := range cluster.Nodes.Unmanaged() {
-		if e.Object.Name == node.Name {
-			return karpentercluster.ViewOfNode(e)
+		for _, e := range cluster.Nodes.Unmanaged() {
+			if e.Object.Name == node.Name {
+				view = karpentercluster.ViewOfNode(e)
+				return
+			}
 		}
-	}
-	Fail(fmt.Sprintf("expected a node for Node %s in cluster state", node.Name))
-	return karpentercluster.NodeView{}
+		g.Expect(false).To(BeTrue(), "expected a node for Node %s in cluster state", node.Name)
+	}).Should(Succeed())
+	return view
 }
 
 // ExpectNodeClaimEntryExists returns the entry of the NodeClaim named nodeClaim's name in the NodeClaim store. Its
@@ -1187,11 +1187,13 @@ func ExpectParallelized(fs ...func()) {
 	wg.Wait()
 }
 
+// ExpectNodePoolCounts expects the NodePool's running, deleting and reserved node counts, once they settle.
 func ExpectNodePoolCounts(nodePools *karpentercluster.NodePoolState, npName string, r, d, reservedNodes int) {
 	GinkgoHelper()
-
-	running, deleting, reserved := nodePools.GetNodeCount(npName)
-	Expect(running).To(Equal(r))
-	Expect(deleting).To(Equal(d))
-	Expect(reserved).To(Equal(reservedNodes))
+	Eventually(func(g Gomega) {
+		running, deleting, reserved := nodePools.GetNodeCount(npName)
+		g.Expect(running).To(Equal(r), "running")
+		g.Expect(deleting).To(Equal(d), "deleting")
+		g.Expect(reserved).To(Equal(reservedNodes), "reserved")
+	}).Should(Succeed())
 }

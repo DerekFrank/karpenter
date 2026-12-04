@@ -46,14 +46,14 @@ var _ = Describe("Claim expiry", func() {
 		Expect(reservedNodes()).To(Equal(1))
 
 		env.Clock.Step(karpentercluster.ReservationTTL)
-		Expect(reservedNodes()).To(Equal(0), "an expired reservation is held without another Reserve")
+		Eventually(reservedNodes).Should(Equal(0), "an expired reservation is held without another Reserve")
 		ExpectMetricCounterValue(karpentercluster.ClaimsExpiredTotal, 1, map[string]string{metrics.ClaimStoreLabel: metrics.NodePoolClaimStore.Name})
 	})
 	reservedResources := func() corev1.ResourceList { return cs.NodePoolState.ReservedResources(nodePool.Name) }
 	It("should expire a resource reservation that's never bound at its TTL", func() {
 		Expect(cs.NodePoolState.ReserveResources(nodePool.Name, limits, held, nil)).ToNot(BeNil())
 		env.Clock.Step(karpentercluster.ReservationTTL)
-		Expect(reservedResources()).To(BeEmpty())
+		Eventually(reservedResources).Should(BeEmpty())
 		ExpectMetricCounterValue(karpentercluster.ClaimsExpiredTotal, 1, map[string]string{metrics.ClaimStoreLabel: metrics.NodePoolClaimStore.Name})
 	})
 	It("should hold a reservation bound to a NodeClaim cluster state sees past its TTL, until the NodeClaim goes", func() {
@@ -72,14 +72,14 @@ var _ = Describe("Claim expiry", func() {
 
 		ExpectFinalizersRemoved(ctx, env.Client, nodeClaim)
 		ExpectDeleted(ctx, env.Client, nodeClaim)
-		Expect(cs.NodePoolState.ReservedResources(nodePool.Name)).To(BeEmpty())
+		Eventually(reservedResources).Should(BeEmpty())
 	})
 	It("should expire a reservation bound to a NodeClaim that went before cluster state saw it", func() {
 		reservation := cs.NodePoolState.ReserveResources(nodePool.Name, limits, held, nil)
 		Expect(reservation).ToNot(BeNil())
 		reservation.Bind("never-seen")
 		env.Clock.Step(karpentercluster.ReservationTTL)
-		Expect(reservedResources()).To(BeEmpty())
+		Eventually(reservedResources).Should(BeEmpty())
 		ExpectMetricCounterValue(karpentercluster.ClaimsExpiredTotal, 1, map[string]string{metrics.ClaimStoreLabel: metrics.NodePoolClaimStore.Name})
 	})
 })

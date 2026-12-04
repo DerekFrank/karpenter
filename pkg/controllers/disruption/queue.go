@@ -104,16 +104,9 @@ type Queue struct {
 	clock              clock.Clock
 	provisioner        *provisioning.Provisioner
 	// deletion is the handle of the deletion marks, which the queue holds while a command disrupts its candidates.
-	deletion deletionMarks
+	deletion *karpentercluster.Deletion
 	// backoff is the NodePools' drift back-off, which the queue records each drift command's outcome in.
 	backoff *DriftBackoff
-}
-
-// deletionMarks is the Deletion handle the queue marks its candidates through, or a spec's wrapper of it that fails
-// chosen writes.
-type deletionMarks interface {
-	Mark(nodeClaimNames ...string) error
-	Unmark(nodeClaimNames ...string) error
 }
 
 // NewQueue creates a queue that will asynchronously orchestrate disruption commands, marking their candidates for

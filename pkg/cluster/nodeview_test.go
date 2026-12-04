@@ -52,7 +52,8 @@ var _ = Describe("Node model", func() {
 		nc.Status.ProviderID = ""
 		return nc
 	}
-	// node is a Node with the NodePool label from kubelet registration, owned by owner if it's set.
+	// node is a Node with the NodePool label from kubelet registration, owned by owner if it's set: the NodeClaim the API
+	// server holds under that name, by its UID, or no UID for one it doesn't hold, which a spec doesn't apply.
 	node := func(name, providerID, owner string, extra map[string]string) *corev1.Node {
 		labels := map[string]string{v1.NodePoolLabelKey: "default", corev1.LabelInstanceTypeStable: "x", "node": "label"}
 		maps.Copy(labels, extra)
@@ -61,7 +62,9 @@ var _ = Describe("Node model", func() {
 			Spec:       corev1.NodeSpec{ProviderID: providerID},
 		}
 		if owner != "" {
-			n.OwnerReferences = []metav1.OwnerReference{{APIVersion: apis.Group + "/v1", Kind: "NodeClaim", Name: owner, UID: types.UID(owner)}}
+			owning := &v1.NodeClaim{}
+			Expect(client.IgnoreNotFound(env.Client.Get(context.Background(), client.ObjectKey{Name: owner}, owning))).To(Succeed())
+			n.OwnerReferences = []metav1.OwnerReference{{APIVersion: apis.Group + "/v1", Kind: "NodeClaim", Name: owner, UID: owning.UID}}
 		}
 		return n
 	}
@@ -83,6 +86,12 @@ var _ = Describe("Node model", func() {
 		Expect(ok).To(BeTrue())
 		return e
 	}
+	// entryOf is entry through g, for a check inside Eventually.
+	entryOf := func(g Gomega, name string) NodeClaimEntry {
+		e, ok := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
+		g.Expect(ok).To(BeTrue())
+		return e
+	}
 	unmanaged := func() []string {
 		var names []string
 		for name := range s.Nodes.Unmanaged() {
@@ -95,39 +104,51 @@ var _ = Describe("Node model", func() {
 		apply(nodeClaim("nc", "fake://p1"))
 		Expect(InFlight(entry("nc"))).To(BeTrue(), "a NodeClaim without a Node is in flight")
 		apply(node("n1", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"}))
-		e := entry("nc")
-		Expect(e.Derived.Linked.Node).ToNot(BeNil())
-		Expect(e.Derived.Linked.Node.Name).To(Equal("n1"))
-		Expect(Registered(e)).To(BeTrue())
-		Expect(e.Derived.Linked.Usage.Pods).To(BeZero())
+		Eventually(func(g Gomega) {
+			e := entryOf(g, "nc")
+			g.Expect(e.Derived.Linked.Node).ToNot(BeNil())
+			g.Expect(e.Derived.Linked.Node.Name).To(Equal("n1"))
+			g.Expect(Registered(e)).To(BeTrue())
+			g.Expect(e.Derived.Linked.Usage.Pods).To(BeZero())
+		}).Should(Succeed())
 
 		b := pod("b", "n1", "500m")
 		apply(pod("a", "n1", "1"), b)
-		e = entry("nc")
-		Expect(e.Derived.Linked.Usage.Pods).To(Equal(2), "the pods bound to the Node, on its NodeClaim's entry")
-		Expect(e.Derived.Linked.Usage.Requests.Cpu().String()).To(Equal("1500m"))
-		requests := ViewOfNodeClaim(e).PodRequests()
-		Expect(requests.Cpu().String()).To(Equal("1500m"))
-		nodeEntry, _ := s.Nodes.Get("n1")
-		Expect(nodeEntry.Derived.Usage.Pods).To(Equal(2), "the Node's own entry")
+		Eventually(func(g Gomega) {
+			e := entryOf(g, "nc")
+			g.Expect(e.Derived.Linked.Usage.Pods).To(Equal(2), "the pods bound to the Node, on its NodeClaim's entry")
+			g.Expect(e.Derived.Linked.Usage.Requests.Cpu().String()).To(Equal("1500m"))
+			requests := ViewOfNodeClaim(e).PodRequests()
+			g.Expect(requests.Cpu().String()).To(Equal("1500m"))
+			nodeEntry, _ := s.Nodes.Get("n1")
+			g.Expect(nodeEntry.Derived.Usage.Pods).To(Equal(2), "the Node's own entry")
+		}).Should(Succeed())
 
 		remove(b)
-		Expect(entry("nc").Derived.Linked.Usage.Pods).To(Equal(1), "once a pod leaves")
+		Eventually(func(g Gomega) {
+			g.Expect(entryOf(g, "nc").Derived.Linked.Usage.Pods).To(Equal(1), "once a pod leaves")
+		}).Should(Succeed())
 
 		// Without the owner reference, the Node is registering again and the NodeClaim is in flight.
 		apply(node("n1", "fake://p1", "", map[string]string{v1.NodeRegisteredLabelKey: "true"}))
-		e = entry("nc")
-		Expect(e.Derived.Linked.Node).To(BeNil(), "the owner reference is gone")
-		Expect(e.Derived.Linked.Usage.Pods).To(BeZero())
-		Expect(InFlight(e)).To(BeTrue())
+		Eventually(func(g Gomega) {
+			e := entryOf(g, "nc")
+			g.Expect(e.Derived.Linked.Node).To(BeNil(), "the owner reference is gone")
+			g.Expect(e.Derived.Linked.Usage.Pods).To(BeZero())
+			g.Expect(InFlight(e)).To(BeTrue())
+		}).Should(Succeed())
 
 		n := node("n1", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"})
 		apply(n)
-		Expect(entry("nc").Derived.Linked.Usage.Pods).To(Equal(1), "once the owner reference lands again")
+		Eventually(func(g Gomega) {
+			g.Expect(entryOf(g, "nc").Derived.Linked.Usage.Pods).To(Equal(1), "once the owner reference lands again")
+		}).Should(Succeed())
 		remove(n)
-		e = entry("nc")
-		Expect(e.Derived.Linked.Node).To(BeNil(), "the Node is gone")
-		Expect(e.Derived.Linked.Usage).To(Equal(NodeUsage{}))
+		Eventually(func(g Gomega) {
+			e := entryOf(g, "nc")
+			g.Expect(e.Derived.Linked.Node).To(BeNil(), "the Node is gone")
+			g.Expect(e.Derived.Linked.Usage).To(Equal(NodeUsage{}))
+		}).Should(Succeed())
 	})
 	It("should wake LaunchedSource once the cluster's counts hold a change of NodeClaimsLaunched, and not otherwise", func() {
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
@@ -147,15 +168,17 @@ var _ = Describe("Node model", func() {
 		woken()
 		launched = nil
 
+		// wakes drains the queue and returns what each pass woken so far read.
+		wakes := func() []bool {
+			woken()
+			return launched
+		}
 		apply(unlaunched("a"))
-		woken()
-		Expect(launched).To(Equal([]bool{false}), "a NodeClaim launching")
+		Eventually(wakes).Should(Equal([]bool{false}), "a NodeClaim launching")
 		apply(unlaunched("b"))
-		woken()
-		Expect(launched).To(Equal([]bool{false}), "woken by a second NodeClaim while one is already launching")
+		Eventually(wakes).Should(Equal([]bool{false}), "woken by a second NodeClaim while one is already launching")
 		apply(nodeClaim("a", "fake://p1"), nodeClaim("b", "fake://p2"))
-		woken()
-		Expect(launched).To(Equal([]bool{false, true}), "every NodeClaim launched, read by the pass it woke")
+		Eventually(wakes).Should(Equal([]bool{false, true}), "every NodeClaim launched, read by the pass it woke")
 	})
 	It("should link a Node only to the NodeClaim whose UID its owner reference names", func() {
 		old := nodeClaim("nc", "fake://p1")
@@ -163,36 +186,45 @@ var _ = Describe("Node model", func() {
 		n := node("n1", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"})
 		n.OwnerReferences[0].UID = entry("nc").Object.UID
 		apply(n)
-		Expect(entry("nc").Derived.Linked.Node).ToNot(BeNil(), "the Node owned by the NodeClaim")
+		Eventually(func(g Gomega) {
+			g.Expect(entryOf(g, "nc").Derived.Linked.Node).ToNot(BeNil(), "the Node owned by the NodeClaim")
+		}).Should(Succeed())
 
 		// The NodeClaim is recreated under the same name; the Node left from the old one still names the old UID.
 		remove(old)
 		apply(nodeClaim("nc", "fake://p2"))
 		e := entry("nc")
 		Expect(e.Object.UID).ToNot(Equal(n.OwnerReferences[0].UID))
-		Expect(e.Derived.Linked.Node).To(BeNil(), "the new NodeClaim got the old NodeClaim's Node")
-		Expect(InFlight(e)).To(BeTrue())
+		Eventually(func(g Gomega) {
+			recreated := entryOf(g, "nc")
+			g.Expect(recreated.Derived.Linked.Node).To(BeNil(), "the new NodeClaim got the old NodeClaim's Node")
+			g.Expect(InFlight(recreated)).To(BeTrue())
+		}).Should(Succeed())
 
 		// A Node whose owner reference names the new UID links.
 		n.OwnerReferences[0].UID = e.Object.UID
 		apply(n)
-		Expect(entry("nc").Derived.Linked.Node).ToNot(BeNil(), "the Node owned by the new NodeClaim")
+		Eventually(func(g Gomega) {
+			g.Expect(entryOf(g, "nc").Derived.Linked.Node).ToNot(BeNil(), "the Node owned by the new NodeClaim")
+		}).Should(Succeed())
 	})
 	It("should leave a registering Node out of Unmanaged, and read a Node with neither an owner nor the NodePool label as unmanaged", func() {
 		apply(nodeClaim("nc", "fake://p1"), node("registering", "fake://p1", "", nil), plainNode())
-		Expect(unmanaged()).To(ConsistOf("plain"))
-		Expect(InFlight(entry("nc"))).To(BeTrue(), "the registering Node's NodeClaim counts it, in flight")
+		Eventually(unmanaged).Should(ConsistOf("plain"))
+		Eventually(func(g Gomega) {
+			g.Expect(InFlight(entryOf(g, "nc"))).To(BeTrue(), "the registering Node's NodeClaim counts it, in flight")
+		}).Should(Succeed())
 
 		// A plain Node a NodeClaim's owner reference comes to name is managed.
 		owned := plainNode()
 		owned.OwnerReferences = []metav1.OwnerReference{{APIVersion: apis.Group + "/v1", Kind: "NodeClaim", Name: "other", UID: "other"}}
 		apply(owned)
-		Expect(unmanaged()).To(BeEmpty())
+		Eventually(unmanaged).Should(BeEmpty())
 		plain := plainNode()
 		apply(plain)
-		Expect(unmanaged()).To(ConsistOf("plain"))
+		Eventually(unmanaged).Should(ConsistOf("plain"))
 		remove(plain)
-		Expect(unmanaged()).To(BeEmpty())
+		Eventually(unmanaged).Should(BeEmpty())
 	})
 	It("should read a node's labels as capacity quotas do", func() {
 		nc := nodeClaim("nc", "fake://p1")
@@ -216,12 +248,15 @@ var _ = Describe("Node model", func() {
 	})
 	It("should index the NodeClaims by providerID and the pods by their Node", func() {
 		a := nodeClaim("a", "fake://p1")
+		byProviderID := func(providerID string) func() []string {
+			return func() []string { return indexKeys(s.NodeClaimsByProviderID, providerID) }
+		}
 		apply(a, unlaunched("b"))
-		Expect(indexKeys(s.NodeClaimsByProviderID, "fake://p1")).To(ConsistOf("a"))
+		Eventually(byProviderID("fake://p1")).Should(ConsistOf("a"))
 		apply(nodeClaim("b", "fake://p2"))
-		Expect(indexKeys(s.NodeClaimsByProviderID, "fake://p2")).To(ConsistOf("b"), "once b launches")
+		Eventually(byProviderID("fake://p2")).Should(ConsistOf("b"), "once b launches")
 		remove(a)
-		Expect(indexKeys(s.NodeClaimsByProviderID, "fake://p1")).To(BeEmpty())
+		Eventually(byProviderID("fake://p1")).Should(BeEmpty())
 
 		apply(pod("x", "n1", "1"), pod("y", "n1", "1"), pod("z", "n2", "1"))
 		names := func(pods []*corev1.Pod) []string {
@@ -231,7 +266,10 @@ var _ = Describe("Node model", func() {
 			}
 			return out
 		}
-		Expect(names(PodsOn(s.PodsByNode, "n1"))).To(ConsistOf("x", "y"))
+		on := func(nodeName string) func() []string {
+			return func() []string { return names(PodsOn(s.PodsByNode, nodeName)) }
+		}
+		Eventually(on("n1")).Should(ConsistOf("x", "y"))
 		Expect(PodsOn(s.PodsByNode, "")).To(BeEmpty(), "a node in flight has no pods")
 		held, _ := s.Pods.Get(types.NamespacedName{Namespace: "default", Name: "x"}, client.UnsafeDisableDeepCopy)
 		for _, p := range PodsOn(s.PodsByNode, "n1") {
@@ -241,16 +279,19 @@ var _ = Describe("Node model", func() {
 		y := pod("y", "n1", "1")
 		remove(y)
 		apply(pod("y", "n2", "1"))
-		Expect(names(PodsOn(s.PodsByNode, "n1"))).To(ConsistOf("x"))
-		Expect(names(PodsOn(s.PodsByNode, "n2"))).To(ConsistOf("y", "z"))
+		Eventually(on("n1")).Should(ConsistOf("x"))
+		Eventually(on("n2")).Should(ConsistOf("y", "z"))
 	})
 	It("should recompute a pod's volumes on its Node and NodeClaim once its PVC's driver resolves", func() {
-		apply(nodeClaim("nc", "fake://p1"), node("n1", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"}))
+		apply(nodeClaim("nc", "fake://p1"))
+		apply(node("n1", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"}))
 		p := pod("a", "n1", "1")
 		p.Spec.Volumes = []corev1.Volume{{Name: "v", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "claim"}}}}
 		apply(p)
 		pvc := types.NamespacedName{Namespace: "default", Name: "claim"}
-		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc}: 1}), "the PVC before its driver resolves")
+		Eventually(func(g Gomega) {
+			g.Expect(entryOf(g, "nc").Derived.Linked.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc}: 1}), "the PVC before its driver resolves")
+		}).Should(Succeed())
 		// The PVC driver controller resolves the PVC's driver from its StorageClass, as here.
 		sc := test.StorageClass(test.StorageClassOptions{Provisioner: new("csi")})
 		claim := test.PersistentVolumeClaim(test.PersistentVolumeClaimOptions{
@@ -280,44 +321,52 @@ var _ = Describe("Node model", func() {
 	}
 
 	It("should link a Node to the NodeClaim its owner reference names, whatever its providerID", func() {
-		apply(nodeClaim("nc", "fake://p1"), registeredNode("n1", "fake://other", "nc"))
+		apply(nodeClaim("nc", "fake://p1"))
+		apply(registeredNode("n1", "fake://other", "nc"))
 
-		Expect(viewCount()).To(Equal(1))
-		e := entry("nc")
-		Expect(e.Derived.Linked.Node).ToNot(BeNil())
-		Expect(e.Derived.Linked.Node.Name).To(Equal("n1"))
+		Eventually(viewCount).Should(Equal(1))
+		Eventually(func(g Gomega) {
+			e := entryOf(g, "nc")
+			g.Expect(e.Derived.Linked.Node).ToNot(BeNil())
+			g.Expect(e.Derived.Linked.Node.Name).To(Equal("n1"))
+		}).Should(Succeed())
 	})
 	It("should not read an orphaned Node, with the NodePool label and no NodeClaim, as a node", func() {
 		apply(node("n1", "fake://p1", "", nil))
 
-		Expect(viewCount()).To(BeZero())
-		Expect(s.NodePoolState.LaunchedNodes("default")).To(BeEmpty())
+		Eventually(viewCount).Should(BeZero())
+		Eventually(func() []NodeClaimEntry { return s.NodePoolState.LaunchedNodes("default") }).Should(BeEmpty())
 	})
 	It("should read an unmanaged Node, with no owning NodeClaim and no NodePool label, as its own node", func() {
 		plain := plainNode()
 		plain.Spec.ProviderID = "fake://p2"
-		apply(nodeClaim("nc", "fake://p1"), registeredNode("n1", "fake://p1", "nc"), plain)
+		apply(nodeClaim("nc", "fake://p1"))
+		apply(registeredNode("n1", "fake://p1", "nc"), plain)
 
-		Expect(viewCount()).To(Equal(2))
-		Expect(unmanaged()).To(ConsistOf("plain"))
+		Eventually(viewCount).Should(Equal(2))
+		Eventually(unmanaged).Should(ConsistOf("plain"))
 		e, _ := s.Nodes.Get("plain")
 		Expect(ViewOfNode(e).Managed()).To(BeFalse())
 		Expect(ViewOfNode(e).NodeClaim()).To(BeNil())
 
 		// Once a NodeClaim's owner reference names it, it's that NodeClaim's node. The providerID links nothing.
 		apply(nodeClaim("claiming", "fake://p2"))
-		Expect(viewCount()).To(Equal(3))
+		Eventually(viewCount).Should(Equal(3))
 		owned := plainNode()
 		owned.Spec.ProviderID = "fake://p2"
-		owned.OwnerReferences = []metav1.OwnerReference{{APIVersion: apis.Group + "/v1", Kind: "NodeClaim", Name: "claiming", UID: "claiming"}}
+		owned.OwnerReferences = []metav1.OwnerReference{{APIVersion: apis.Group + "/v1", Kind: "NodeClaim", Name: "claiming", UID: entry("claiming").Object.UID}}
 		apply(owned)
-		Expect(viewCount()).To(Equal(2))
-		Expect(entry("claiming").Derived.Linked.Node.Name).To(Equal("plain"))
+		Eventually(viewCount).Should(Equal(2))
+		Eventually(func(g Gomega) {
+			linked := entryOf(g, "claiming").Derived.Linked.Node
+			g.Expect(linked).ToNot(BeNil())
+			g.Expect(linked.Name).To(Equal("plain"))
+		}).Should(Succeed())
 	})
 	It("should keep intent kept about a NodeClaim before its launch once it launches", func() {
 		ctx := testContext()
 		apply(unlaunched("nc"))
-		Expect(viewCount()).To(BeZero())
+		Eventually(viewCount).Should(BeZero())
 
 		Expect(s.Deletion.Mark("nc")).To(Succeed())
 		Expect(s.Nomination.Nominate(ctx, "nc")).To(Succeed())
@@ -325,7 +374,7 @@ var _ = Describe("Node model", func() {
 
 		apply(nodeClaim("nc", "fake://p1"), registeredNode("n1", "fake://p1", "nc"))
 
-		Expect(viewCount()).To(Equal(1))
+		Eventually(viewCount).Should(Equal(1))
 		e := entry("nc")
 		Expect(Deleting(e)).To(BeTrue())
 		Expect(Nominated(e, env.Clock.Now())).To(BeTrue())
@@ -334,17 +383,19 @@ var _ = Describe("Node model", func() {
 	It("should count an initialized NodeClaim whose Node is missing as NotReady for disruption budgets", func() {
 		nc := nodeClaim("nc", "fake://p1")
 		nc.StatusConditions().SetTrue(v1.ConditionTypeInitialized)
+		disruption := func() NodePoolDisruption { return s.NodePoolState.Disruption("default") }
+		apply(nc)
 		n := registeredNode("n1", "fake://p1", "nc")
 		n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
-		apply(nc, n)
-		Expect(s.NodePoolState.Disruption("default")).To(Equal(NodePoolDisruption{Nodes: 1}))
+		apply(n)
+		Eventually(disruption).Should(Equal(NodePoolDisruption{Nodes: 1}))
 
 		n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse}}
 		apply(n)
-		Expect(s.NodePoolState.Disruption("default")).To(Equal(NodePoolDisruption{Nodes: 1, NotReady: 1}))
+		Eventually(disruption).Should(Equal(NodePoolDisruption{Nodes: 1, NotReady: 1}))
 
 		remove(n)
-		Expect(s.NodePoolState.Disruption("default")).To(Equal(NodePoolDisruption{Nodes: 1, NotReady: 1}))
+		Eventually(disruption).Should(Equal(NodePoolDisruption{Nodes: 1, NotReady: 1}))
 
 		// A disrupting NodeClaim counts as Disrupting, not NotReady.
 		Expect(s.Deletion.Mark("nc")).To(Succeed())
@@ -352,13 +403,16 @@ var _ = Describe("Node model", func() {
 	})
 	It("should drop the intent kept about a NodeClaim once it's gone", func() {
 		nc := nodeClaim("nc", "fake://p1")
-		apply(nc, registeredNode("n1", "fake://p1", "nc"))
+		apply(nc)
+		apply(registeredNode("n1", "fake://p1", "nc"))
 		Expect(s.Deletion.Mark("nc")).To(Succeed())
 		remove(nc)
 
 		apply(nodeClaim("nc", "fake://p2"))
-		Expect(viewCount()).To(Equal(1))
-		Expect(Deleting(entry("nc"))).To(BeFalse())
+		Eventually(viewCount).Should(Equal(1))
+		Eventually(func(g Gomega) {
+			g.Expect(Deleting(entryOf(g, "nc"))).To(BeFalse())
+		}).Should(Succeed())
 	})
 })
 

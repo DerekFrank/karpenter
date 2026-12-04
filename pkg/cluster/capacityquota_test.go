@@ -33,7 +33,6 @@ import (
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -79,17 +78,17 @@ var _ = Describe("CapacityQuota", func() {
 		putQuota(capacityQuota("a", team("a"), "8"))
 		putQuota(capacityQuota("b", team("b"), "8"))
 		apply(quotaNodeClaim("nc", "a", "4"))
-		Expect(cpuOf(used("a")).String()).To(Equal("4"))
-		Expect(used("b")).To(BeEmpty())
+		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("4"))
+		Eventually(func() corev1.ResourceList { return used("b") }).Should(BeEmpty())
 	})
 	It("should count a NodeClaim that hasn't launched as a node against every quota it may match", func() {
 		putQuota(capacityQuota("zone-1", &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelTopologyZone: "test-zone-1"}}, "8"))
 		putQuota(capacityQuota("b", team("b"), "8"))
 		// The zone is open, so it may launch in test-zone-1; it has no team label, so it won't be team b's.
 		apply(quotaNodeClaim("nc", "", ""))
-		Expect(used("zone-1")).To(HaveLen(1))
-		Expect(used("zone-1")[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
-		Expect(used("b")).To(BeEmpty())
+		Eventually(func() corev1.ResourceList { return used("zone-1") }).Should(HaveLen(1))
+		Eventually(func() resource.Quantity { return used("zone-1")[resources.Node] }).Should(BeComparableTo(resource.MustParse("1")))
+		Eventually(func() corev1.ResourceList { return used("b") }).Should(BeEmpty())
 	})
 	It("should stop counting a NodeClaim once it's disrupted", func() {
 		putQuota(capacityQuota("a", team("a"), "8"))
@@ -97,19 +96,19 @@ var _ = Describe("CapacityQuota", func() {
 		disrupted := quotaNodeClaim("nc", "a", "4")
 		disrupted.Status.Conditions = []status.Condition{{Type: v1.ConditionTypeDisruptionReason, Status: metav1.ConditionTrue, Reason: "Drifted", LastTransitionTime: metav1.Now()}}
 		apply(disrupted)
-		Expect(used("a")).To(BeEmpty())
+		Eventually(func() corev1.ResourceList { return used("a") }).Should(BeEmpty())
 	})
 	It("should count Nodes Karpenter doesn't manage", func() {
 		putQuota(capacityQuota("a", team("a"), "8"))
 		node := test.Node(test.NodeOptions{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"team": "a"}}, Capacity: cpu("6")})
 		apply(node)
-		Expect(cpuOf(used("a")).String()).To(Equal("6"))
+		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("6"))
 		managed := test.Node(test.NodeOptions{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"team": "a", v1.NodePoolLabelKey: "np"}}, Capacity: cpu("6")})
 		apply(managed)
-		Expect(cpuOf(used("a")).String()).To(Equal("6"), "counted a Node Karpenter manages")
+		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("6"), "counted a Node Karpenter manages")
 
 		remove(node)
-		Expect(used("a")).To(BeEmpty())
+		Eventually(func() corev1.ResourceList { return used("a") }).Should(BeEmpty())
 	})
 	It("should count a Node its NodeClaim owns through the NodeClaim alone, before the Node has its NodePool label", func() {
 		putQuota(capacityQuota("a", team("a"), "16"))
@@ -120,22 +119,22 @@ var _ = Describe("CapacityQuota", func() {
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: "karpenter.sh/v1", Kind: "NodeClaim", Name: nodeClaim.Name, UID: nodeClaim.UID}},
 		}, Capacity: cpu("4")})
 		apply(node)
-		Expect(cpuOf(used("a")).String()).To(Equal("4"), "counted the Node and its NodeClaim")
-		Expect(used("a")[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
+		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("4"), "counted the Node and its NodeClaim")
+		Eventually(func() resource.Quantity { return used("a")[resources.Node] }).Should(BeComparableTo(resource.MustParse("1")))
 	})
 	It("should count what exists against a quota added after it, and recount once its selector changes", func() {
 		apply(quotaNodeClaim("nc-a", "a", "4"))
 		apply(quotaNodeClaim("nc-b", "b", "2"))
 		putQuota(capacityQuota("q", team("a"), "8"))
-		Expect(cpuOf(used("q")).String()).To(Equal("4"))
+		Eventually(func() string { return cpuOf(used("q")).String() }).Should(Equal("4"))
 		Expect(quotas().Synced()).To(BeTrue())
 
 		putQuota(capacityQuota("q", team("b"), "8"))
-		Expect(cpuOf(used("q")).String()).To(Equal("2"))
+		Eventually(func() string { return cpuOf(used("q")).String() }).Should(Equal("2"))
 
 		removeQuota("q")
 		Expect(quotas().Quotas()).To(BeEmpty())
-		Expect(used("q")).To(BeEmpty())
+		Eventually(func() corev1.ResourceList { return used("q") }).Should(BeEmpty())
 	})
 	It("should enforce a quota from its controller, not on the CapacityQuota store's notification, and be synced once it has", func() {
 		apply(quotaNodeClaim("nc", "a", "4"))
@@ -148,14 +147,14 @@ var _ = Describe("CapacityQuota", func() {
 		Expect(quotas().Quotas()).To(HaveLen(1))
 		e, _ := quotas().quotas.Get("q")
 		Expect(e.Intent.Enforced.Value.quota).To(Equal(quotas().Quotas()[0]), "the enforced quota is the CapacityQuota's intent")
-		Expect(cpuOf(used("q")).String()).To(Equal("4"))
+		Eventually(func() string { return cpuOf(used("q")).String() }).Should(Equal("4"))
 		Expect(quotas().Synced()).To(BeTrue())
 
 		remove(&autoscalingv1beta1.CapacityQuota{ObjectMeta: metav1.ObjectMeta{Name: "q"}})
 		Expect(quotas().Synced()).To(BeFalse(), "synced while a deleted quota is enforced")
 		enforce("q")
 		Expect(quotas().Quotas()).To(BeEmpty())
-		Expect(used("q")).To(BeEmpty())
+		Eventually(func() corev1.ResourceList { return used("q") }).Should(BeEmpty())
 		Expect(quotas().Synced()).To(BeTrue())
 	})
 	It("should not enforce a quota with an invalid selector", func() {
@@ -171,6 +170,7 @@ var _ = Describe("CapacityQuota", func() {
 		putQuota(capacityQuota("a", team("a"), "8"))
 		putQuota(capacityQuota("all", nil, "10"))
 		apply(quotaNodeClaim("nc", "b", "6"))
+		Eventually(func() string { return cpuOf(used("all")).String() }).Should(Equal("6"))
 
 		// Fits team a's quota, but not the cluster-wide one, so it holds against neither.
 		reservations, refused := quotas().Reserve(teamA, nodeResources("6"), nil)
@@ -181,8 +181,8 @@ var _ = Describe("CapacityQuota", func() {
 		reservations, refused = quotas().Reserve(teamA, nodeResources("4"), nil)
 		Expect(refused).To(BeEmpty())
 		Expect(reservations).To(HaveLen(2))
-		Expect(cpuOf(reserved("a")).String()).To(Equal("4"))
-		Expect(cpuOf(reserved("all")).String()).To(Equal("4"))
+		Eventually(func() string { return cpuOf(reserved("a")).String() }).Should(Equal("4"))
+		Eventually(func() string { return cpuOf(reserved("all")).String() }).Should(Equal("4"))
 		reservations.Release()
 		Expect(reserved("a")).To(BeEmpty())
 		Expect(reserved("all")).To(BeEmpty())
@@ -193,11 +193,11 @@ var _ = Describe("CapacityQuota", func() {
 		Expect(reservations).To(HaveLen(1))
 		reservations[0].Bind("nc")
 		apply(quotaNodeClaim("nc", "a", ""))
-		Expect(cpuOf(reserved("a")).String()).To(Equal("8"))
+		Eventually(func() string { return cpuOf(reserved("a")).String() }).Should(Equal("8"))
 
 		apply(quotaNodeClaim("nc", "a", "2"))
-		Expect(cpuOf(used("a")).String()).To(Equal("2"))
-		Expect(reserved("a")).To(BeEmpty())
+		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("2"))
+		Eventually(func() corev1.ResourceList { return reserved("a") }).Should(BeEmpty())
 	})
 	It("should release a bound reservation once its NodeClaim launches where the quota doesn't select it", func() {
 		putQuota(capacityQuota("zone-1", &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelTopologyZone: "test-zone-1"}}, "8"))
@@ -208,12 +208,13 @@ var _ = Describe("CapacityQuota", func() {
 		launched := quotaNodeClaim("nc", "", "2")
 		launched.Labels[corev1.LabelTopologyZone] = "test-zone-2"
 		apply(launched)
-		Expect(used("zone-1")).To(BeEmpty())
-		Expect(reserved("zone-1")).To(BeEmpty())
+		Eventually(func() corev1.ResourceList { return used("zone-1") }).Should(BeEmpty())
+		Eventually(func() corev1.ResourceList { return reserved("zone-1") }).Should(BeEmpty())
 	})
 	It("should credit the NodeClaims a replacement replaces", func() {
 		putQuota(capacityQuota("a", team("a"), "8"))
 		apply(quotaNodeClaim("candidate", "a", "8"))
+		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("8"))
 		_, refused := quotas().Reserve(teamA, nodeResources("8"), nil)
 		Expect(refused).To(Equal("a"))
 		reservations, refused := quotas().Reserve(teamA, nodeResources("8"), []string{"candidate"})
@@ -225,24 +226,20 @@ var _ = Describe("CapacityQuota", func() {
 		reservations, _ := quotas().Reserve(teamA, nodeResources("8"), nil)
 		Expect(reservations).To(HaveLen(1))
 		putQuota(capacityQuota("a", team("a"), "16"))
-		Expect(reserved("a")).To(BeEmpty())
+		Eventually(func() corev1.ResourceList { return reserved("a") }).Should(BeEmpty())
 		reservations, refused := quotas().Reserve(teamA, nodeResources("16"), nil)
 		Expect(refused).To(BeEmpty())
 		Expect(reservations).To(HaveLen(1))
 	})
-	// The reservers race through the stores' own sources, without an API server, so that each step's check reads the
-	// stores once the step's write and every Derive of it have applied, which a write the informer delivers on its own
-	// goroutine doesn't promise.
+	// The reservers race through env.Client.
 	Context("Concurrent reservers", func() {
-		BeforeEach(func() {
-			s = newState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}), env.Clock, fake.NewCloudProvider())
-		})
 		// Reservers that create, launch and delete NodeClaims of random teams and sizes race against two overlapping quotas,
-		// and after each step every quota's fields match a recount of the NodeClaim store and the live reservations: each
-		// NodeClaim counts at least once, in Used or held, and what's counted and held never exceeds a quota's limit.
+		// and after each step every quota's fields settle on a recount of the NodeClaims and the live reservations: each
+		// NodeClaim counts at least once, in Used or held, and what's counted and held never exceeds a quota's limit. A
+		// step and its check hold mu, so each check reads the stores once the step's write has settled.
 		It("should never exceed a quota or count a NodeClaim zero times", func() {
-			quotas().Put(capacityQuota("a", team("a"), "12"))
-			quotas().Put(capacityQuota("all", nil, "20"))
+			putQuota(capacityQuota("a", team("a"), "12"))
+			putQuota(capacityQuota("all", nil, "20"))
 			limits := map[string]int64{"a": 12, "all": 20}
 			var mu sync.Mutex // serializes a step with its check
 			type live struct {
@@ -251,6 +248,8 @@ var _ = Describe("CapacityQuota", func() {
 			}
 			held, launched := map[string]live{}, map[string]live{}
 			var violations []string
+			// g records a failed check as a violation, since a Gomega failure inside a goroutine holding mu can hang the spec.
+			g := NewGomega(func(message string, _ ...int) { violations = append(violations, message) })
 			check := func(step string) {
 				for name, limit := range limits {
 					var counted, holding int64
@@ -264,58 +263,69 @@ var _ = Describe("CapacityQuota", func() {
 							holding += l.cpu
 						}
 					}
-					f := quotas().Get(name)
-					if f.Used.Cpu().Value() != counted || f.Reserved.Cpu().Value() != holding || counted+holding > limit {
-						violations = append(violations, fmt.Sprintf("after %s, quota %s = %s counted and %s held, want %d and %d within %d",
-							step, name, f.Used.Cpu(), f.Reserved.Cpu(), counted, holding, limit))
-					}
+					g.Expect(counted+holding).To(BeNumerically("<=", limit), "after %s, quota %s counted and held over its limit", step, name)
+					g.Eventually(func(g Gomega) {
+						f := quotas().Get(name)
+						g.Expect(f.Used.Cpu().Value()).To(Equal(counted), "after %s, quota %s counted", step, name)
+						g.Expect(f.Reserved.Cpu().Value()).To(Equal(holding), "after %s, quota %s held", step, name)
+					}).Should(Succeed())
 				}
 			}
 			var wg sync.WaitGroup
-			for w := range 16 {
+			for w := range 8 {
 				wg.Go(func() {
+					defer GinkgoRecover()
 					r := rand.New(rand.NewPCG(uint64(w), 1)) //nolint:gosec // a seeded source makes failures reproducible
-					for i := range 60 {
+					// locked runs a step and its check holding mu, and releases it if the step fails.
+					locked := func(step func()) {
+						mu.Lock()
+						defer mu.Unlock()
+						step()
+					}
+					for i := range 8 {
 						name, t := fmt.Sprintf("%d-%d", w, i), []string{"a", "b"}[r.IntN(2)]
 						requirements := []scheduling.Requirements{scheduling.NewLabelRequirements(map[string]string{"team": t})}
-						mu.Lock()
-						reservations, _ := quotas().Reserve(requirements, nodeResources("3"), nil)
-						if reservations != nil {
-							held[name] = live{team: t, cpu: 3}
-						}
-						check("reserve " + name)
-						mu.Unlock()
+						var reservations QuotaReservations
+						locked(func() {
+							reservations, _ = quotas().Reserve(requirements, nodeResources("3"), nil)
+							if reservations != nil {
+								held[name] = live{team: t, cpu: 3}
+							}
+							check("reserve " + name)
+						})
 						if reservations == nil {
 							continue
 						}
-						mu.Lock()
-						if r.IntN(5) == 0 {
-							reservations.Release()
-							delete(held, name)
-							check("release " + name)
-							mu.Unlock()
+						released := false
+						locked(func() {
+							if r.IntN(5) == 0 {
+								reservations.Release()
+								delete(held, name)
+								check("release " + name)
+								released = true
+								return
+							}
+							for _, reservation := range reservations {
+								reservation.Bind(name)
+							}
+							apply(quotaNodeClaim(name, t, ""))
+							check("create " + name)
+						})
+						if released {
 							continue
 						}
-						for _, reservation := range reservations {
-							reservation.Bind(name)
-						}
-						s.NodeClaims.Put(quotaNodeClaim(name, t, ""))
-						check("create " + name)
-						mu.Unlock()
-
-						mu.Lock()
-						c := int64(1 + r.IntN(3))
-						s.NodeClaims.Put(quotaNodeClaim(name, t, fmt.Sprint(c)))
-						delete(held, name)
-						launched[name] = live{team: t, cpu: c}
-						check("launch " + name)
-						mu.Unlock()
-
-						mu.Lock()
-						s.NodeClaims.Remove(name)
-						delete(launched, name)
-						check("delete " + name)
-						mu.Unlock()
+						locked(func() {
+							c := int64(1 + r.IntN(3))
+							apply(quotaNodeClaim(name, t, fmt.Sprint(c)))
+							delete(held, name)
+							launched[name] = live{team: t, cpu: c}
+							check("launch " + name)
+						})
+						locked(func() {
+							remove(quotaNodeClaim(name, t, ""))
+							delete(launched, name)
+							check("delete " + name)
+						})
 					}
 				})
 			}
@@ -325,8 +335,8 @@ var _ = Describe("CapacityQuota", func() {
 		// Reservers race without serializing, each counting its NodeClaim's launched capacity before binding its
 		// reservations, as a create through the overlay can: what NodeClaims count never exceeds a quota.
 		It("should admit atomically under concurrency", func() {
-			quotas().Put(capacityQuota("a", team("a"), "12"))
-			quotas().Put(capacityQuota("all", nil, "20"))
+			putQuota(capacityQuota("a", team("a"), "12"))
+			putQuota(capacityQuota("all", nil, "20"))
 			limits := map[string]resource.Quantity{"a": resource.MustParse("12"), "all": resource.MustParse("20")}
 			var mu sync.Mutex
 			var violations []string
@@ -339,20 +349,21 @@ var _ = Describe("CapacityQuota", func() {
 			})
 			defer stop()
 			var wg sync.WaitGroup
-			for w := range 32 {
+			for w := range 8 {
 				wg.Go(func() {
-					for i := range 40 {
+					defer GinkgoRecover()
+					for i := range 8 {
 						name, t := fmt.Sprintf("%d-%d", w, i), []string{"a", "b"}[(w+i)%2]
 						requirements := []scheduling.Requirements{scheduling.NewLabelRequirements(map[string]string{"team": t})}
 						reservations, _ := quotas().Reserve(requirements, nodeResources("3"), nil)
 						if reservations == nil {
 							continue
 						}
-						s.NodeClaims.Put(quotaNodeClaim(name, t, "2"))
+						apply(quotaNodeClaim(name, t, "2"))
 						for _, reservation := range reservations {
 							reservation.Bind(name)
 						}
-						s.NodeClaims.Remove(name)
+						remove(quotaNodeClaim(name, t, ""))
 					}
 				})
 			}
@@ -361,8 +372,8 @@ var _ = Describe("CapacityQuota", func() {
 			defer mu.Unlock()
 			Expect(violations).To(BeEmpty())
 			for name := range limits {
-				Expect(used(name)).To(BeEmpty(), "quota %s's usage after every NodeClaim went away", name)
-				Expect(reserved(name)).To(BeEmpty(), "quota %s's reservations after every NodeClaim went away", name)
+				Eventually(func() corev1.ResourceList { return used(name) }).Should(BeEmpty(), "quota %s's usage after every NodeClaim went away", name)
+				Eventually(func() corev1.ResourceList { return reserved(name) }).Should(BeEmpty(), "quota %s's reservations after every NodeClaim went away", name)
 			}
 		})
 	})

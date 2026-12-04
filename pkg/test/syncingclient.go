@@ -18,18 +18,25 @@ package test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
+	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/overlay"
 )
 
@@ -39,10 +46,11 @@ const syncTimeout = 30 * time.Second
 
 // SyncingClient is a suite's client: the third party the controller under test shares the cluster with. It writes to
 // the API server directly, not through the overlay, so its writes reach the cache and cluster state through the
-// informer, as another writer's do. Each write returns once the cache holds it and, for a kind the overlay follows,
-// once every store following the overlay holds it, or its removal: the overlay's Source has delivered the write's
-// resourceVersion, or the object's removal, to every store. It reads through the overlay client, as the controller
-// under test does.
+// informer, as another writer's do. Each write returns once the cache holds it and, for a kind a store built over
+// Sources follows, once every such store holds it, or its removal. It learns that by observing: each store reads the
+// object from its Source on each key the overlay notifies, and the client records what the Source served before each
+// notification the store has finished applying. It never notifies a store itself. It reads through the overlay client,
+// as the controller under test does.
 type SyncingClient struct {
 	// Client is the overlay client, which the SyncingClient reads through.
 	*overlay.Client
@@ -50,12 +58,130 @@ type SyncingClient struct {
 	writer client.Client
 	// direct reads the API server, for a write that returns no object, such as a Binding.
 	direct client.Reader
+
+	mu sync.Mutex
+	// observed are the Sources of the stores following each kind, which a write of the kind waits on.
+	observed map[schema.GroupKind]map[*observedSource]struct{}
 }
 
 // NewSyncingClient returns a client that reads through overlaid, and writes through writer, which shares overlaid's
-// cache but not its overlay, then waits for overlaid's cache and Sources to see each write.
+// cache but not its overlay, then waits for overlaid's cache and the stores following its Sources to see each write.
 func NewSyncingClient(overlaid *overlay.Client, writer client.Client, direct client.Reader) *SyncingClient {
-	return &SyncingClient{Client: overlaid, writer: writer, direct: direct}
+	return &SyncingClient{Client: overlaid, writer: writer, direct: direct, observed: map[schema.GroupKind]map[*observedSource]struct{}{}}
+}
+
+// Sources returns the overlay's Source of obj's kind, observed, or nil for a kind the overlay doesn't overlay. A suite
+// builds cluster state over it, with cluster.WithSources(env.Client.Sources), so that each write through the client
+// returns once every store following obj's kind holds it.
+func (c *SyncingClient) Sources(obj client.Object) state.Newest {
+	src, err := c.Source(obj)
+	if err != nil {
+		return nil
+	}
+	gvk, err := apiutil.GVKForObject(obj, c.Scheme())
+	if err != nil {
+		return nil
+	}
+	return &observedSource{Source: src, kind: gvk.GroupKind(), client: c, applied: map[types.NamespacedName]served{}}
+}
+
+// observedSource is a Source one store follows, which records, for each key, what the Source served before the latest
+// notification the store finished applying: the store holds that version, or a newer one, or its removal.
+type observedSource struct {
+	*overlay.Source
+	kind   schema.GroupKind
+	client *SyncingClient
+
+	mu      sync.Mutex
+	applied map[types.NamespacedName]served
+}
+
+// served is what a Source served under a key: an object's UID and resourceVersion, or nothing. seq orders the reads.
+type served struct {
+	seq    uint64
+	exists bool
+	uid    types.UID
+	rv     uint64
+}
+
+// seq orders every observedSource's reads.
+var seq atomic.Uint64
+
+func (s *observedSource) read(key types.NamespacedName) served {
+	n := seq.Add(1)
+	obj, ok := s.Get(key)
+	if !ok {
+		return served{seq: n}
+	}
+	return served{seq: n, exists: true, uid: obj.GetUID(), rv: resourceVersion(obj)}
+}
+
+// Subscribe subscribes fn, the store's apply, and records what the Source served before each notification once fn
+// returns, since fn reads the Source again and holds what it reads.
+func (s *observedSource) Subscribe(fn func(types.NamespacedName)) func() {
+	stop := s.Source.Subscribe(func(key types.NamespacedName) {
+		before := s.read(key)
+		fn(key)
+		s.recordApplied(key, before)
+	})
+	s.client.observe(s, true)
+	return func() {
+		stop()
+		s.client.observe(s, false)
+	}
+}
+
+// Keys returns the Source's keys, which a store reads to sweep them as it's built, and records what the Source serves
+// under each: the sweep, which runs before cluster.New returns, reads each again and holds that version or a newer one.
+func (s *observedSource) Keys() []types.NamespacedName {
+	keys := s.Source.Keys()
+	for _, key := range keys {
+		s.recordApplied(key, s.read(key))
+	}
+	return keys
+}
+
+func (s *observedSource) recordApplied(key types.NamespacedName, v served) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v.seq > s.applied[key].seq {
+		s.applied[key] = v
+	}
+}
+
+func (s *observedSource) get(key types.NamespacedName) (served, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.applied[key]
+	return v, ok
+}
+
+func (c *SyncingClient) observe(s *observedSource, on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !on {
+		delete(c.observed[s.kind], s)
+		return
+	}
+	if c.observed[s.kind] == nil {
+		c.observed[s.kind] = map[*observedSource]struct{}{}
+	}
+	c.observed[s.kind][s] = struct{}{}
+}
+
+// stores returns the observed Sources of obj's kind.
+func (c *SyncingClient) stores(obj client.Object) []*observedSource {
+	gvk, err := apiutil.GVKForObject(obj, c.Scheme())
+	if err != nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var sources []*observedSource
+	for s := range c.observed[gvk.GroupKind()] {
+		sources = append(sources, s)
+	}
+	return sources
 }
 
 // await polls done until it returns true, backing off from 1ms to 20ms, or fails once ctx is done.
@@ -73,40 +199,72 @@ func await(ctx context.Context, what string, obj client.Object, done func(contex
 	}
 }
 
-// synced waits until the cache and cluster state hold obj's version, or a newer one.
+// synced waits until the cache, and every store following obj's kind, hold obj's version, or a newer one.
 func (c *SyncingClient) synced(ctx context.Context, obj client.Object) error {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
-	if src, err := c.Source(obj); err == nil {
-		return await(ctx, "cluster state", obj, func(context.Context) (bool, error) { return src.Delivered(obj), nil })
+	if stores := c.stores(obj); len(stores) > 0 {
+		key, rv := client.ObjectKeyFromObject(obj), resourceVersion(obj)
+		return await(ctx, "cluster state", obj, func(ctx context.Context) (bool, error) {
+			for _, s := range stores {
+				v, ok := s.get(key)
+				switch {
+				case !ok:
+					return false, nil
+				case v.exists && v.uid == obj.GetUID() && v.rv >= rv:
+				case v.exists && v.uid != obj.GetUID() && v.rv > rv:
+				case v.exists:
+					return false, nil
+				default:
+					// The store holds nothing under the key: it saw obj's removal if the API server no longer has obj.
+					if gone, err := c.gone(ctx, obj); err != nil || !gone {
+						return false, err
+					}
+				}
+			}
+			return true, nil
+		})
 	}
 	return await(ctx, "the cache", obj, func(ctx context.Context) (bool, error) {
 		cached := obj.DeepCopyObject().(client.Object)
-		switch err := c.Client.Get(ctx, client.ObjectKeyFromObject(obj), cached); {
-		case apierrors.IsNotFound(err):
-			return false, nil
-		case err != nil:
-			// A kind the cache can't watch has nothing to wait for.
-			return true, nil //nolint:nilerr
+		if err := c.Get(ctx, client.ObjectKeyFromObject(obj), cached); err != nil {
+			return false, client.IgnoreNotFound(err)
 		}
 		return cached.GetUID() != obj.GetUID() || resourceVersion(cached) >= resourceVersion(obj), nil
 	})
 }
 
-// removed waits until neither the cache nor cluster state holds obj.
+// gone returns whether the API server no longer holds obj, by its UID.
+func (c *SyncingClient) gone(ctx context.Context, obj client.Object) (bool, error) {
+	current := obj.DeepCopyObject().(client.Object)
+	if err := c.direct.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
+		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
+	}
+	return current.GetUID() != obj.GetUID(), nil
+}
+
+// removed waits until neither the cache nor any store following obj's kind holds obj.
 func (c *SyncingClient) removed(ctx context.Context, obj client.Object) error {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
-	if src, err := c.Source(obj); err == nil {
-		return await(ctx, "cluster state to drop", obj, func(context.Context) (bool, error) { return src.Removed(obj), nil })
+	if stores := c.stores(obj); len(stores) > 0 {
+		key := client.ObjectKeyFromObject(obj)
+		return await(ctx, "cluster state to drop", obj, func(context.Context) (bool, error) {
+			for _, s := range stores {
+				if v, ok := s.get(key); !ok || (v.exists && (obj.GetUID() == "" || v.uid == obj.GetUID())) {
+					return false, nil
+				}
+			}
+			return true, nil
+		})
 	}
 	return await(ctx, "the cache to drop", obj, func(ctx context.Context) (bool, error) {
 		cached := obj.DeepCopyObject().(client.Object)
-		err := c.Client.Get(ctx, client.ObjectKeyFromObject(obj), cached)
+		err := c.Get(ctx, client.ObjectKeyFromObject(obj), cached)
 		if apierrors.IsNotFound(err) {
 			return true, nil
 		}
-		return err == nil && obj.GetUID() != "" && cached.GetUID() != obj.GetUID(), client.IgnoreNotFound(err)
+		return err == nil && obj.GetUID() != "" && cached.GetUID() != obj.GetUID(), err
 	})
 }
 
@@ -200,6 +358,35 @@ func (c *SyncingClient) DeleteAllOf(ctx context.Context, obj client.Object, opts
 	return nil
 }
 
+// Apply waits for the object the apply configuration names, as the API server has it.
+func (c *SyncingClient) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	if err := c.writer.Apply(ctx, obj, opts...); err != nil {
+		return err
+	}
+	return c.applied(ctx, obj)
+}
+
+// applied waits for the object an apply configuration names, as the API server has it.
+func (c *SyncingClient) applied(ctx context.Context, obj runtime.ApplyConfiguration) error {
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	u := &unstructured.Unstructured{}
+	if err := u.UnmarshalJSON(raw); err != nil {
+		return err
+	}
+	var target client.Object = u
+	if typed, err := c.Scheme().New(u.GroupVersionKind()); err == nil {
+		if o, ok := typed.(client.Object); ok {
+			o.SetNamespace(u.GetNamespace())
+			o.SetName(u.GetName())
+			target = o
+		}
+	}
+	return c.refreshed(ctx, target)
+}
+
 func (c *SyncingClient) Status() client.SubResourceWriter { return c.SubResource("status") }
 
 func (c *SyncingClient) SubResource(subResource string) client.SubResourceClient {
@@ -239,8 +426,12 @@ func (s *syncingSubResourceClient) Patch(ctx context.Context, obj client.Object,
 	return s.parent.written(ctx, obj)
 }
 
+// Apply waits for the object the apply configuration names, as the API server has it.
 func (s *syncingSubResourceClient) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-	return s.SubResourceClient.Apply(ctx, obj, opts...)
+	if err := s.SubResourceClient.Apply(ctx, obj, opts...); err != nil {
+		return err
+	}
+	return s.parent.applied(ctx, obj)
 }
 
 func resourceVersion(obj client.Object) uint64 {

@@ -65,7 +65,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	cs := cluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
+	cs := cluster.New(ctx, env.Clock, env.Overlay, cloudProvider, cluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
 	npState, registrations = cs.NodePoolState, cs.Registrations
 	nodePools = npState
@@ -282,17 +282,17 @@ var _ = Describe("RegistrationHealth Wakes", func() {
 	It("should wake for a NodePool when it appears, its spec or registration health changes, or it goes, and not on its status", func() {
 		np := test.NodePool()
 		ExpectApplied(ctx, env.Client, np)
-		Expect(drain()).To(Equal([]string{np.Name}), "want the NodePool once it's seen")
+		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once it's seen")
 
 		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Registered: true})).To(Succeed())
-		Expect(drain()).To(Equal([]string{np.Name}), "want the NodePool once an outcome makes it healthy")
+		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once an outcome makes it healthy")
 		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Registered: true})).To(Succeed())
 		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
 		Expect(drain()).To(BeEmpty(), "want nothing for outcomes that leave its health")
 		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
-		Expect(drain()).To(Equal([]string{np.Name}), "want the NodePool once an outcome makes it unhealthy")
+		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once an outcome makes it unhealthy")
 		Expect(registrations.Record(np, 2, cluster.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
-		Expect(drain()).To(Equal([]string{np.Name}), "want the NodePool once outcomes are recorded for a new spec")
+		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once outcomes are recorded for a new spec")
 
 		np.StatusConditions().SetTrue(v1.ConditionTypeNodeRegistrationHealthy)
 		ExpectApplied(ctx, env.Client, np)
@@ -300,9 +300,9 @@ var _ = Describe("RegistrationHealth Wakes", func() {
 
 		np.Spec.Limits = map[corev1.ResourceName]resource.Quantity{corev1.ResourceCPU: resource.MustParse("14")}
 		ExpectApplied(ctx, env.Client, np)
-		Expect(drain()).To(Equal([]string{np.Name}), "want the NodePool once its spec changes")
+		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once its spec changes")
 
 		ExpectDeleted(ctx, env.Client, np)
-		Expect(drain()).To(Equal([]string{np.Name}), "want the NodePool once it's gone")
+		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once it's gone")
 	})
 })

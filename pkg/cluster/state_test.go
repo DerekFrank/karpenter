@@ -99,12 +99,12 @@ var _ = Describe("Volume Usage/Limits", func() {
 			ExpectReconcileSucceeded(ctx, pvcDriverController, client.ObjectKeyFromObject(pvc))
 		}
 		ExpectNodeViewCount("==", 1)
-		view := ExpectNodeViewExists(cs, node)
-
-		// Adding more volumes should cause an error since we are at the volume limits
-		Expect(view.VolumeUsage().ExceedsLimits(scheduling.Volumes{
-			csiProvider: sets.New("test"),
-		})).ToNot(BeNil())
+		expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+			// Adding more volumes should cause an error since we are at the volume limits
+			g.Expect(view.VolumeUsage().ExceedsLimits(scheduling.Volumes{
+				csiProvider: sets.New("test"),
+			})).ToNot(BeNil())
+		})
 	})
 	DescribeTable("should treat a published driver without an attachment limit as unbounded",
 		func(allocatable *storagev1.VolumeNodeResources) {
@@ -112,11 +112,13 @@ var _ = Describe("Volume Usage/Limits", func() {
 			ExpectApplied(ctx, env.Client, csiNode)
 			node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 
-			volumeUsage := ExpectNodeViewExists(cs, node).VolumeUsage()
-			volumeUsage.AddFallbackLimit(csiProvider, 1)
-			Expect(volumeUsage.ExceedsLimits(scheduling.Volumes{
-				csiProvider: sets.New("volume-a", "volume-b"),
-			})).To(Succeed())
+			expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+				volumeUsage := view.VolumeUsage()
+				volumeUsage.AddFallbackLimit(csiProvider, 1)
+				g.Expect(volumeUsage.ExceedsLimits(scheduling.Volumes{
+					csiProvider: sets.New("volume-a", "volume-b"),
+				})).To(Succeed())
+			})
 		},
 		Entry("without allocatable data", nil),
 		Entry("without an allocatable count", &storagev1.VolumeNodeResources{}),
@@ -137,13 +139,12 @@ var _ = Describe("Volume Usage/Limits", func() {
 			ExpectReconcileSucceeded(ctx, pvcDriverController, client.ObjectKeyFromObject(pvc))
 		}
 		ExpectNodeViewCount("==", 1)
-		view := ExpectNodeViewExists(cs, node)
-
-		// Adding more volumes should cause an error since we are at the volume limits
-		Expect(view.VolumeUsage().ExceedsLimits(scheduling.Volumes{
-			csiProvider: sets.New("test"),
-		})).ToNot(BeNil())
-
+		expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+			// Adding more volumes should cause an error since we are at the volume limits
+			g.Expect(view.VolumeUsage().ExceedsLimits(scheduling.Volumes{
+				csiProvider: sets.New("test"),
+			})).ToNot(BeNil())
+		})
 	})
 	It("should ignore the volume usage limits breach if the pod update is for an already tracked pod", func() {
 		ExpectApplied(ctx, env.Client, sc, csiNode)
@@ -163,12 +164,12 @@ var _ = Describe("Volume Usage/Limits", func() {
 			ExpectReconcileSucceeded(ctx, pvcDriverController, client.ObjectKeyFromObject(pvc))
 		}
 		ExpectNodeViewCount("==", 1)
-		view := ExpectNodeViewExists(cs, node)
-
-		// Adding more volumes should not cause an error since this PVC volume is already tracked
-		Expect(view.VolumeUsage().ExceedsLimits(scheduling.Volumes{
-			csiProvider: sets.New(client.ObjectKeyFromObject(pvcs[5]).String()),
-		})).To(BeNil())
+		expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+			// Adding more volumes should not cause an error since this PVC volume is already tracked
+			g.Expect(view.VolumeUsage().ExceedsLimits(scheduling.Volumes{
+				csiProvider: sets.New(client.ObjectKeyFromObject(pvcs[5]).String()),
+			})).To(BeNil())
+		})
 	})
 })
 
@@ -197,16 +198,16 @@ var _ = Describe("HostPort Usage", func() {
 			ExpectManualBinding(ctx, env.Client, pod, node)
 		}
 		ExpectNodeViewCount("==", 1)
-		view := ExpectNodeViewExists(cs, node)
-
-		// Adding a conflicting host port should cause an error
-		Expect(view.HostPortUsage().Conflicts(test.Pod(), []scheduling.HostPort{
-			{
-				IP:       net.IP("0.0.0.0"),
-				Port:     int32(5),
-				Protocol: corev1.ProtocolTCP,
-			},
-		})).ToNot(BeNil())
+		expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+			// Adding a conflicting host port should cause an error
+			g.Expect(view.HostPortUsage().Conflicts(test.Pod(), []scheduling.HostPort{
+				{
+					IP:       net.IP("0.0.0.0"),
+					Port:     int32(5),
+					Protocol: corev1.ProtocolTCP,
+				},
+			})).ToNot(BeNil())
+		})
 	})
 	It("should maintain the host port usage state when receiving NodeClaim updates", func() {
 		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
@@ -218,16 +219,16 @@ var _ = Describe("HostPort Usage", func() {
 			ExpectManualBinding(ctx, env.Client, pod, node)
 		}
 		ExpectNodeViewCount("==", 1)
-		view := ExpectNodeViewExists(cs, node)
-
-		// Adding a conflicting host port should cause an error
-		Expect(view.HostPortUsage().Conflicts(test.Pod(), []scheduling.HostPort{
-			{
-				IP:       net.IP("0.0.0.0"),
-				Port:     int32(5),
-				Protocol: corev1.ProtocolTCP,
-			},
-		})).ToNot(BeNil())
+		expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+			// Adding a conflicting host port should cause an error
+			g.Expect(view.HostPortUsage().Conflicts(test.Pod(), []scheduling.HostPort{
+				{
+					IP:       net.IP("0.0.0.0"),
+					Port:     int32(5),
+					Protocol: corev1.ProtocolTCP,
+				},
+			})).ToNot(BeNil())
+		})
 	})
 	It("should ignore the host port usage conflict if the pod update is for an already tracked pod", func() {
 		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
@@ -241,16 +242,16 @@ var _ = Describe("HostPort Usage", func() {
 			ExpectManualBinding(ctx, env.Client, pod, node)
 		}
 		ExpectNodeViewCount("==", 1)
-		view := ExpectNodeViewExists(cs, node)
-
-		// Adding a conflicting host port should not cause an error since this port is already tracked for the pod
-		Expect(view.HostPortUsage().Conflicts(pods[5], []scheduling.HostPort{
-			{
-				IP:       net.IP("0.0.0.0"),
-				Port:     int32(5),
-				Protocol: corev1.ProtocolTCP,
-			},
-		})).To(BeNil())
+		expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+			// Adding a conflicting host port should not cause an error since this port is already tracked for the pod
+			g.Expect(view.HostPortUsage().Conflicts(pods[5], []scheduling.HostPort{
+				{
+					IP:       net.IP("0.0.0.0"),
+					Port:     int32(5),
+					Protocol: corev1.ProtocolTCP,
+				},
+			})).To(BeNil())
+		})
 	})
 })
 
@@ -306,7 +307,7 @@ var _ = Describe("Node Resource Level", func() {
 		ExpectApplied(ctx, env.Client, node)
 
 		// two pods, but neither is bound to the node so the node's CPU requests should be zero
-		ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0.0")}, ExpectNodeViewExists(cs, node).PodRequests())
+		expectViewResources(node, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0.0")}, karpentercluster.NodeView.PodRequests)
 	})
 	It("should count new pods bound to nodes", func() {
 		pod1 := test.UnschedulablePod(test.PodOptions{
@@ -335,10 +336,10 @@ var _ = Describe("Node Resource Level", func() {
 
 		ExpectManualBinding(ctx, env.Client, pod1, node)
 
-		ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1.5")}, ExpectNodeViewExists(cs, node).PodRequests())
+		expectViewResources(node, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1.5")}, karpentercluster.NodeView.PodRequests)
 
 		ExpectManualBinding(ctx, env.Client, pod2, node)
-		ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3.5")}, ExpectNodeViewExists(cs, node).PodRequests())
+		expectViewResources(node, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3.5")}, karpentercluster.NodeView.PodRequests)
 	})
 	It("should count existing pods bound to nodes", func() {
 		pod1 := test.UnschedulablePod(test.PodOptions{
@@ -370,7 +371,7 @@ var _ = Describe("Node Resource Level", func() {
 		ExpectManualBinding(ctx, env.Client, pod2, node)
 
 		// that we just noticed
-		ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3.5")}, ExpectNodeViewExists(cs, node).PodRequests())
+		expectViewResources(node, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3.5")}, karpentercluster.NodeView.PodRequests)
 	})
 	It("should subtract requests if the pod is deleted", func() {
 		pod1 := test.UnschedulablePod(test.PodOptions{
@@ -400,14 +401,14 @@ var _ = Describe("Node Resource Level", func() {
 		ExpectManualBinding(ctx, env.Client, pod1, node)
 		ExpectManualBinding(ctx, env.Client, pod2, node)
 
-		ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3.5")}, ExpectNodeViewExists(cs, node).PodRequests())
+		expectViewResources(node, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3.5")}, karpentercluster.NodeView.PodRequests)
 
 		// delete the pods and the CPU usage should go down
 		ExpectDeleted(ctx, env.Client, pod2)
-		ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1.5")}, ExpectNodeViewExists(cs, node).PodRequests())
+		expectViewResources(node, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1.5")}, karpentercluster.NodeView.PodRequests)
 
 		ExpectDeleted(ctx, env.Client, pod1)
-		ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0")}, ExpectNodeViewExists(cs, node).PodRequests())
+		expectViewResources(node, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0")}, karpentercluster.NodeView.PodRequests)
 	})
 	It("should not add requests if the pod is terminal", func() {
 		pod1 := test.UnschedulablePod(test.PodOptions{
@@ -439,7 +440,7 @@ var _ = Describe("Node Resource Level", func() {
 		ExpectManualBinding(ctx, env.Client, pod1, node)
 		ExpectManualBinding(ctx, env.Client, pod2, node)
 
-		ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0")}, ExpectNodeViewExists(cs, node).PodRequests())
+		expectViewResources(node, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0")}, karpentercluster.NodeView.PodRequests)
 	})
 	It("should stop tracking nodes that are deleted", func() {
 		pod1 := test.UnschedulablePod(test.PodOptions{
@@ -462,16 +463,16 @@ var _ = Describe("Node Resource Level", func() {
 
 		ExpectManualBinding(ctx, env.Client, pod1, node)
 
-		for n := range nodeViews() {
-			ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2.5")}, n.Available())
-			ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1.5")}, n.PodRequests())
-		}
+		Eventually(func(g Gomega) {
+			for n := range nodeViews() {
+				expectResources(g, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2.5")}, n.Available())
+				expectResources(g, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1.5")}, n.PodRequests())
+			}
+		}).Should(Succeed())
 
 		// delete the node and its view should disappear as well
 		ExpectDeleted(ctx, env.Client, node)
-		for range nodeViews() {
-			Fail("shouldn't be called as the node was deleted")
-		}
+		ExpectNodeViewCount("==", 0)
 	})
 	It("should track pods correctly if we miss events or they are consolidated", func() {
 		pod1 := test.UnschedulablePod(test.PodOptions{
@@ -495,10 +496,12 @@ var _ = Describe("Node Resource Level", func() {
 
 		ExpectManualBinding(ctx, env.Client, pod1, node1)
 
-		for n := range nodeViews() {
-			ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2.5")}, n.Available())
-			ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1.5")}, n.PodRequests())
-		}
+		Eventually(func(g Gomega) {
+			for n := range nodeViews() {
+				expectResources(g, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2.5")}, n.Available())
+				expectResources(g, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1.5")}, n.PodRequests())
+			}
+		}).Should(Succeed())
 
 		ExpectDeleted(ctx, env.Client, pod1)
 
@@ -527,16 +530,18 @@ var _ = Describe("Node Resource Level", func() {
 		// deleted the pod and then recreated it, but simulated only receiving an event on the new pod after it has
 		// bound and not getting the new node event entirely
 
-		for n := range nodeViews() {
-			if n.Node().Name == node1.Name {
-				// not on node1 any longer, so it should be fully free
-				ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}, n.Available())
-				ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0")}, n.PodRequests())
-			} else {
-				ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3")}, n.Available())
-				ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("5")}, n.PodRequests())
+		Eventually(func(g Gomega) {
+			for n := range nodeViews() {
+				if n.Node().Name == node1.Name {
+					// not on node1 any longer, so it should be fully free
+					expectResources(g, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}, n.Available())
+					expectResources(g, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0")}, n.PodRequests())
+				} else {
+					expectResources(g, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3")}, n.Available())
+					expectResources(g, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("5")}, n.PodRequests())
+				}
 			}
-		}
+		}).Should(Succeed())
 
 	})
 	// nolint:gosec
@@ -561,10 +566,10 @@ var _ = Describe("Node Resource Level", func() {
 			ProviderID: test.RandomProviderID(),
 		})
 		ExpectApplied(ctx, env.Client, node)
-		ExpectResources(corev1.ResourceList{
+		expectViewResources(node, corev1.ResourceList{
 			corev1.ResourceCPU:  resource.MustParse("0"),
 			corev1.ResourcePods: resource.MustParse("0"),
-		}, ExpectNodeViewExists(cs, node).PodRequests())
+		}, karpentercluster.NodeView.PodRequests)
 
 		sum := 0.0
 		podCount := 0
@@ -574,25 +579,25 @@ var _ = Describe("Node Resource Level", func() {
 			podCount++
 
 			sum += pod.Spec.Containers[0].Resources.Requests.Cpu().AsApproximateFloat64()
-			ExpectResources(corev1.ResourceList{
+			expectViewResources(node, corev1.ResourceList{
 				corev1.ResourceCPU:  resource.MustParse(fmt.Sprintf("%1.1f", sum)),
 				corev1.ResourcePods: resource.MustParse(fmt.Sprintf("%d", podCount)),
-			}, ExpectNodeViewExists(cs, node).PodRequests())
+			}, karpentercluster.NodeView.PodRequests)
 		}
 
 		for _, pod := range pods {
 			ExpectDeleted(ctx, env.Client, pod)
 			sum -= pod.Spec.Containers[0].Resources.Requests.Cpu().AsApproximateFloat64()
 			podCount--
-			ExpectResources(corev1.ResourceList{
+			expectViewResources(node, corev1.ResourceList{
 				corev1.ResourceCPU:  resource.MustParse(fmt.Sprintf("%1.1f", sum)),
 				corev1.ResourcePods: resource.MustParse(fmt.Sprintf("%d", podCount)),
-			}, ExpectNodeViewExists(cs, node).PodRequests())
+			}, karpentercluster.NodeView.PodRequests)
 		}
-		ExpectResources(corev1.ResourceList{
+		expectViewResources(node, corev1.ResourceList{
 			corev1.ResourceCPU:  resource.MustParse("0"),
 			corev1.ResourcePods: resource.MustParse("0"),
-		}, ExpectNodeViewExists(cs, node).PodRequests())
+		}, karpentercluster.NodeView.PodRequests)
 	})
 	It("should track daemonset requested resources separately", func() {
 		ds := test.DaemonSet(
@@ -643,27 +648,27 @@ var _ = Describe("Node Resource Level", func() {
 		ExpectManualBinding(ctx, env.Client, pod1, node)
 
 		// daemonset pod isn't bound yet
-		ExpectResources(corev1.ResourceList{
+		expectViewResources(node, corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("0"),
 			corev1.ResourceMemory: resource.MustParse("0"),
-		}, ExpectNodeViewExists(cs, node).DaemonSetRequests())
-		ExpectResources(corev1.ResourceList{
+		}, karpentercluster.NodeView.DaemonSetRequests)
+		expectViewResources(node, corev1.ResourceList{
 			corev1.ResourceCPU: resource.MustParse("1.5"),
-		}, ExpectNodeViewExists(cs, node).PodRequests())
+		}, karpentercluster.NodeView.PodRequests)
 
 		ExpectApplied(ctx, env.Client, dsPod)
 		ExpectManualBinding(ctx, env.Client, dsPod, node)
 
 		// just the DS request portion
-		ExpectResources(corev1.ResourceList{
+		expectViewResources(node, corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("1"),
 			corev1.ResourceMemory: resource.MustParse("2Gi"),
-		}, ExpectNodeViewExists(cs, node).DaemonSetRequests())
+		}, karpentercluster.NodeView.DaemonSetRequests)
 		// total request
-		ExpectResources(corev1.ResourceList{
+		expectViewResources(node, corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("2.5"),
 			corev1.ResourceMemory: resource.MustParse("2Gi"),
-		}, ExpectNodeViewExists(cs, node).PodRequests())
+		}, karpentercluster.NodeView.PodRequests)
 	})
 	It("should mark node for deletion when node is deleted", func() {
 		node := test.Node(test.NodeOptions{
@@ -686,7 +691,9 @@ var _ = Describe("Node Resource Level", func() {
 
 		ExpectNodeExists(ctx, env.Client, node.Name)
 		// An unmanaged Node with a deletion timestamp is deleting: its pods reschedule.
-		Expect(ExpectNodeViewExists(cs, node).Node().DeletionTimestamp.IsZero()).To(BeFalse())
+		expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+			g.Expect(view.Node().DeletionTimestamp.IsZero()).To(BeFalse())
+		})
 	})
 	It("should mark node for deletion when nodeclaim is deleted", func() {
 		nodeClaim := test.NodeClaim(v1.NodeClaim{
@@ -814,13 +821,7 @@ var _ = Describe("Pod Anti-Affinity", func() {
 		ExpectApplied(ctx, env.Client, node)
 		ExpectManualBinding(ctx, env.Client, pod, node)
 
-		foundPodCount := 0
-		cs.Nodes.ForPodsWithAntiAffinity(func(p *corev1.Pod, n *corev1.Node) bool {
-			foundPodCount++
-			Expect(p.Name).To(Equal(pod.Name))
-			return true
-		})
-		Expect(foundPodCount).To(BeNumerically("==", 1))
+		Eventually(antiAffinityPods).Should(ConsistOf(pod.Name))
 	})
 	It("should not track pods with preferred anti-affinity", func() {
 		pod := test.UnschedulablePod(test.PodOptions{
@@ -856,13 +857,7 @@ var _ = Describe("Pod Anti-Affinity", func() {
 		ExpectApplied(ctx, env.Client, node)
 		ExpectManualBinding(ctx, env.Client, pod, node)
 
-		foundPodCount := 0
-		cs.Nodes.ForPodsWithAntiAffinity(func(p *corev1.Pod, n *corev1.Node) bool {
-			foundPodCount++
-			Fail("shouldn't track pods with preferred anti-affinity")
-			return true
-		})
-		Expect(foundPodCount).To(BeNumerically("==", 0))
+		Eventually(antiAffinityPods).Should(BeEmpty())
 	})
 	It("should stop tracking pods with required anti-affinity if the pod is deleted", func() {
 		pod := test.UnschedulablePod(test.PodOptions{
@@ -895,22 +890,10 @@ var _ = Describe("Pod Anti-Affinity", func() {
 		ExpectApplied(ctx, env.Client, node)
 		ExpectManualBinding(ctx, env.Client, pod, node)
 
-		foundPodCount := 0
-		cs.Nodes.ForPodsWithAntiAffinity(func(p *corev1.Pod, n *corev1.Node) bool {
-			foundPodCount++
-			Expect(p.Name).To(Equal(pod.Name))
-			return true
-		})
-		Expect(foundPodCount).To(BeNumerically("==", 1))
+		Eventually(antiAffinityPods).Should(ConsistOf(pod.Name))
 
 		ExpectDeleted(ctx, env.Client, client.Object(pod))
-		foundPodCount = 0
-		cs.Nodes.ForPodsWithAntiAffinity(func(p *corev1.Pod, n *corev1.Node) bool {
-			foundPodCount++
-			Fail("should not be called as the pod was deleted")
-			return true
-		})
-		Expect(foundPodCount).To(BeNumerically("==", 0))
+		Eventually(antiAffinityPods).Should(BeEmpty())
 	})
 	It("should handle events out of order", func() {
 		pod := test.UnschedulablePod(test.PodOptions{
@@ -946,12 +929,7 @@ var _ = Describe("Pod Anti-Affinity", func() {
 		// simulate receiving the node deletion before the pod deletion
 		ExpectDeleted(ctx, env.Client, node)
 
-		foundPodCount := 0
-		cs.Nodes.ForPodsWithAntiAffinity(func(p *corev1.Pod, n *corev1.Node) bool {
-			foundPodCount++
-			return true
-		})
-		Expect(foundPodCount).To(BeNumerically("==", 0))
+		Eventually(antiAffinityPods).Should(BeEmpty())
 	})
 })
 
@@ -973,7 +951,7 @@ var _ = Describe("NodeClaimsLaunched", func() {
 			}()
 		}
 		wg.Wait()
-		Expect(cs.Cluster.NodeClaimsLaunched()).To(BeTrue())
+		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeTrue())
 	})
 	It("should be true once every NodeClaim has launched, alongside registered and unmanaged Nodes", func() {
 		// Deploy 250 nodes to the cluster that also have nodeclaims
@@ -1023,7 +1001,7 @@ var _ = Describe("NodeClaimsLaunched", func() {
 			}()
 		}
 		wg.Wait()
-		Expect(cs.Cluster.NodeClaimsLaunched()).To(BeTrue())
+		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeTrue())
 	})
 	It("should be true once every registered NodeClaim has launched", func() {
 		// Deploy 500 nodeClaims to the cluster, apply the linked nodes, but don't sync them
@@ -1045,7 +1023,7 @@ var _ = Describe("NodeClaimsLaunched", func() {
 			}()
 		}
 		wg.Wait()
-		Expect(cs.Cluster.NodeClaimsLaunched()).To(BeTrue())
+		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeTrue())
 	})
 	It("should be false while a NodeClaim has no providerID", func() {
 		// Deploy 1000 nodeClaims and sync them all with the cluster
@@ -1068,24 +1046,24 @@ var _ = Describe("NodeClaimsLaunched", func() {
 			}(i)
 		}
 		wg.Wait()
-		Expect(cs.Cluster.NodeClaimsLaunched()).To(BeFalse())
+		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeFalse())
 	})
 	It("should be false while a NodeClaim hasn't launched", func() {
 		nodeClaim := test.NodeClaim()
 		nodeClaim.Status.ProviderID = ""
 
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		Expect(cs.Cluster.NodeClaimsLaunched()).To(BeFalse())
+		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeFalse())
 	})
 	It("should be true once an unlaunched NodeClaim is deleted", func() {
 		nodeClaim := test.NodeClaim(v1.NodeClaim{})
 		nodeClaim.Status.ProviderID = ""
 
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		Expect(cs.Cluster.NodeClaimsLaunched()).To(BeFalse())
+		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeFalse())
 
 		ExpectDeleted(ctx, env.Client, nodeClaim)
-		Expect(cs.Cluster.NodeClaimsLaunched()).To(BeTrue())
+		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeTrue())
 	})
 })
 
@@ -1097,8 +1075,7 @@ var _ = Describe("DaemonSet Pods", func() {
 			}},
 		)
 		ExpectApplied(ctx, env.Client, daemonset)
-		daemonsetPod := karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset)
-		Expect(daemonsetPod).To(BeNil())
+		Eventually(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
 	})
 	It("should return a DaemonSet's pod once it's created", func() {
 		daemonset := test.DaemonSet(
@@ -1188,15 +1165,15 @@ var _ = Describe("DaemonSet Pods", func() {
 		ExpectApplied(ctx, env.Client, older)
 		time.Sleep(time.Second) // Making sure the two pods have different creationTime
 		ExpectApplied(ctx, env.Client, newer)
-		Expect(karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset).Name).To(Equal(newer.Name))
+		Eventually(func() string { return daemonSetPodName(daemonset) }).Should(Equal(newer.Name))
 
 		// The sample is the newest pod left, chosen at read time from the DaemonSet's pods.
 		ExpectDeleted(ctx, env.Client, newer)
-		Expect(karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset).Name).To(Equal(older.Name))
+		Eventually(func() string { return daemonSetPodName(daemonset) }).Should(Equal(older.Name))
 
 		// The DaemonSet goes with its last pod, though the DaemonSet itself remains.
 		ExpectDeleted(ctx, env.Client, older)
-		Expect(karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset)).To(BeNil())
+		Eventually(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
 	})
 	It("should drop the DaemonSet's pod once the pod is orphaned", func() {
 		daemonset := test.DaemonSet()
@@ -1205,13 +1182,13 @@ var _ = Describe("DaemonSet Pods", func() {
 			APIVersion: "apps/v1", Kind: "DaemonSet", Name: daemonset.Name, UID: daemonset.UID, Controller: new(true),
 		}}}})
 		ExpectApplied(ctx, env.Client, pod)
-		Expect(karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset)).ToNot(BeNil())
+		Eventually(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).ShouldNot(BeNil())
 
 		// The garbage collector orphans a deleted DaemonSet's pods by dropping their owner reference.
 		ExpectDeleted(ctx, env.Client, daemonset)
 		pod.OwnerReferences = nil
 		ExpectApplied(ctx, env.Client, pod)
-		Expect(karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset)).To(BeNil())
+		Eventually(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
 	})
 	It("should have no pod for a DaemonSet once it and its pod are deleted", func() {
 		daemonset := test.DaemonSet(
@@ -1242,7 +1219,7 @@ var _ = Describe("DaemonSet Pods", func() {
 
 		ExpectDeleted(ctx, env.Client, daemonset, daemonsetPod)
 
-		Expect(karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset)).To(BeNil())
+		Eventually(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
 	})
 	It("should return only pods the DaemonSet owns", func() {
 		daemonset := test.DaemonSet(
@@ -1257,7 +1234,7 @@ var _ = Describe("DaemonSet Pods", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, lo.Map(otherPods, func(p *corev1.Pod, _ int) client.Object { return p })...)
-		Expect(karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset)).To(BeNil())
+		Eventually(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
 	})
 })
 
@@ -1322,8 +1299,9 @@ var _ = Describe("Taints", func() {
 			}
 			node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 
-			view := ExpectNodeViewExists(cs, node)
-			Expect(view.Taints()).To(HaveLen(0))
+			expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+				g.Expect(view.Taints()).To(HaveLen(0))
+			})
 		})
 		It("should not consider NodeReadinessController taints on a managed node that isn't initialized", func() {
 			node.Spec.Taints = []corev1.Taint{
@@ -1332,8 +1310,9 @@ var _ = Describe("Taints", func() {
 			}
 			node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 
-			view := ExpectNodeViewExists(cs, node)
-			Expect(view.Taints()).To(HaveLen(0))
+			expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+				g.Expect(view.Taints()).To(HaveLen(0))
+			})
 		})
 		It("should consider ephemeral taints on a managed node after the node is initialized", func() {
 			node = ExpectLinked(ctx, env.Client, nodeClaim, node)
@@ -1349,14 +1328,15 @@ var _ = Describe("Taints", func() {
 			}
 			ExpectApplied(ctx, env.Client, node)
 
-			view := ExpectNodeViewExists(cs, node)
-			Expect(view.Taints()).To(HaveLen(4))
-			Expect(view.Taints()).To(ContainElements(
-				corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule},
-				corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoExecute},
-				corev1.Taint{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoSchedule},
-				corev1.Taint{Key: cloudproviderapi.TaintExternalCloudProvider, Effect: corev1.TaintEffectNoSchedule, Value: "true"},
-			))
+			expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+				g.Expect(view.Taints()).To(HaveLen(4))
+				g.Expect(view.Taints()).To(ContainElements(
+					corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule},
+					corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoExecute},
+					corev1.Taint{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoSchedule},
+					corev1.Taint{Key: cloudproviderapi.TaintExternalCloudProvider, Effect: corev1.TaintEffectNoSchedule, Value: "true"},
+				))
+			})
 		})
 		It("should consider startup taints on a managed node that isn't initialized", func() {
 			nodeClaim.Spec.StartupTaints = []corev1.Taint{
@@ -1369,8 +1349,9 @@ var _ = Describe("Taints", func() {
 			}
 			node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 
-			view := ExpectNodeViewExists(cs, node)
-			Expect(view.Taints()).To(HaveLen(0))
+			expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+				g.Expect(view.Taints()).To(HaveLen(0))
+			})
 		})
 		It("should consider startup taints on a managed node after the node is initialized", func() {
 			nodeClaim.Spec.StartupTaints = []corev1.Taint{
@@ -1385,12 +1366,13 @@ var _ = Describe("Taints", func() {
 			ExpectMakeNodesInitialized(ctx, env.Client, env.Clock, node)
 			ExpectMakeNodeClaimsInitialized(ctx, env.Client, env.Clock, nodeClaim)
 
-			view := ExpectNodeViewExists(cs, node)
-			Expect(view.Taints()).To(HaveLen(2))
-			Expect(view.Taints()).To(ContainElements(
-				corev1.Taint{Key: "taint-key", Value: "taint-value", Effect: corev1.TaintEffectNoSchedule},
-				corev1.Taint{Key: "taint-key2", Value: "taint-value2", Effect: corev1.TaintEffectNoExecute},
-			))
+			expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+				g.Expect(view.Taints()).To(HaveLen(2))
+				g.Expect(view.Taints()).To(ContainElements(
+					corev1.Taint{Key: "taint-key", Value: "taint-value", Effect: corev1.TaintEffectNoSchedule},
+					corev1.Taint{Key: "taint-key2", Value: "taint-value2", Effect: corev1.TaintEffectNoExecute},
+				))
+			})
 		})
 	})
 	Context("Unmanaged", func() {
@@ -1403,14 +1385,15 @@ var _ = Describe("Taints", func() {
 			}
 			ExpectApplied(ctx, env.Client, node)
 
-			view := ExpectNodeViewExists(cs, node)
-			Expect(view.Taints()).To(HaveLen(4))
-			Expect(view.Taints()).To(ContainElements(
-				corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule},
-				corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoExecute},
-				corev1.Taint{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoSchedule},
-				corev1.Taint{Key: cloudproviderapi.TaintExternalCloudProvider, Effect: corev1.TaintEffectNoSchedule, Value: "true"},
-			))
+			expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+				g.Expect(view.Taints()).To(HaveLen(4))
+				g.Expect(view.Taints()).To(ContainElements(
+					corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule},
+					corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoExecute},
+					corev1.Taint{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoSchedule},
+					corev1.Taint{Key: cloudproviderapi.TaintExternalCloudProvider, Effect: corev1.TaintEffectNoSchedule, Value: "true"},
+				))
+			})
 		})
 		It("should consider ephemeral taints on an unmanaged node after the node is initialized", func() {
 			ExpectApplied(ctx, env.Client, node)
@@ -1426,14 +1409,15 @@ var _ = Describe("Taints", func() {
 
 			ExpectApplied(ctx, env.Client, node)
 
-			view := ExpectNodeViewExists(cs, node)
-			Expect(view.Taints()).To(HaveLen(4))
-			Expect(view.Taints()).To(ContainElements(
-				corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule},
-				corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoExecute},
-				corev1.Taint{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoSchedule},
-				corev1.Taint{Key: cloudproviderapi.TaintExternalCloudProvider, Effect: corev1.TaintEffectNoSchedule, Value: "true"},
-			))
+			expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+				g.Expect(view.Taints()).To(HaveLen(4))
+				g.Expect(view.Taints()).To(ContainElements(
+					corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule},
+					corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoExecute},
+					corev1.Taint{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoSchedule},
+					corev1.Taint{Key: cloudproviderapi.TaintExternalCloudProvider, Effect: corev1.TaintEffectNoSchedule, Value: "true"},
+				))
+			})
 		})
 	})
 })
@@ -1456,10 +1440,11 @@ var _ = Describe("NodeView Capacity", func() {
 		ExpectMakeNodesInitialized(ctx, env.Client, env.Clock, node)
 		ExpectMakeNodeClaimsInitialized(ctx, env.Client, env.Clock, nodeClaim)
 
-		view := ExpectNodeViewExists(cs, node)
-		capacity := view.Capacity()
+		expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+			capacity := view.Capacity()
 
-		Expect(capacity[resources.Node]).To(Equal(resource.MustParse("1")))
+			g.Expect(capacity[resources.Node]).To(Equal(resource.MustParse("1")))
+		})
 	})
 	It("should include resources.Node in capacity for a NodeClaim without a Node", func() {
 		nodeClaim := test.NodeClaim(v1.NodeClaim{
@@ -1497,31 +1482,89 @@ var _ = Describe("NodeView Capacity", func() {
 		// Don't initialize - leave as uninitialized
 		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 
-		view := ExpectNodeViewExists(cs, node)
-		capacity := view.Capacity()
+		expectView(node, func(g Gomega, view karpentercluster.NodeView) {
+			capacity := view.Capacity()
 
-		Expect(capacity[resources.Node]).To(Equal(resource.MustParse("1")))
+			g.Expect(capacity[resources.Node]).To(Equal(resource.MustParse("1")))
+		})
 	})
 })
 
-func ExpectNodeViewCount(comparator string, count int) int {
+// ExpectNodeViewCount expects the number of nodes the scheduler reads to compare to count, once it settles.
+func ExpectNodeViewCount(comparator string, count int) {
 	GinkgoHelper()
-	c := 0
-	for range nodeViews() {
-		c++
+	Eventually(func() int {
+		c := 0
+		for range nodeViews() {
+			c++
+		}
+		return c
+	}).Should(BeNumerically(comparator, count))
+}
+
+// viewOf returns the view of the node whose Node is node, as ExpectNodeViewExists finds it, and whether there's one.
+func viewOf(node *corev1.Node) (karpentercluster.NodeView, bool) {
+	for view := range nodeViews() {
+		if view.NodeName() == node.Name {
+			return view, true
+		}
 	}
-	Expect(c).To(BeNumerically(comparator, count))
-	return c
+	return karpentercluster.NodeView{}, false
+}
+
+// expectView runs check on the view of the node whose Node is node until it passes, since what follows from a write
+// settles asynchronously.
+func expectView(node *corev1.Node, check func(g Gomega, view karpentercluster.NodeView)) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		view, ok := viewOf(node)
+		g.Expect(ok).To(BeTrue(), "expected a node for Node %s in cluster state", node.Name)
+		check(g, view)
+	}).Should(Succeed())
+}
+
+// expectResources expects each of want's resources in got, as ExpectResources compares them, through g.
+func expectResources(g Gomega, want, got corev1.ResourceList) {
+	for k, v := range want {
+		gotV := got[k]
+		g.Expect(v.Value()).To(BeNumerically("~", gotV.Value()), "%s", k)
+	}
+}
+
+// expectViewResources expects what read returns of the node's view to hold want, once it settles.
+func expectViewResources(node *corev1.Node, want corev1.ResourceList, read func(karpentercluster.NodeView) corev1.ResourceList) {
+	GinkgoHelper()
+	expectView(node, func(g Gomega, view karpentercluster.NodeView) { expectResources(g, want, read(view)) })
 }
 
 // expectDaemonSetPod expects cluster state's newest pod of the DaemonSet to be pod. Cluster state holds the informer's
 // pod, whose TypeMeta the cache sets, so the pods compare without it.
 func expectDaemonSetPod(daemonset *appsv1.DaemonSet, pod *corev1.Pod) {
 	GinkgoHelper()
-	got := karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset)
-	Expect(got).ToNot(BeNil())
-	Expect(got.ObjectMeta).To(Equal(pod.ObjectMeta))
-	Expect(got.Spec).To(Equal(pod.Spec))
+	Eventually(func(g Gomega) {
+		got := karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset)
+		g.Expect(got).ToNot(BeNil())
+		g.Expect(got.ObjectMeta).To(Equal(pod.ObjectMeta))
+		g.Expect(got.Spec).To(Equal(pod.Spec))
+	}).Should(Succeed())
+}
+
+// daemonSetPodName is the name of cluster state's newest pod of the DaemonSet, or "" for none.
+func daemonSetPodName(daemonset *appsv1.DaemonSet) string {
+	if pod := karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset); pod != nil {
+		return pod.Name
+	}
+	return ""
+}
+
+// antiAffinityPods are the names of the pods with required anti-affinity cluster state tracks.
+func antiAffinityPods() []string {
+	var names []string
+	cs.Nodes.ForPodsWithAntiAffinity(func(p *corev1.Pod, _ *corev1.Node) bool {
+		names = append(names, p.Name)
+		return true
+	})
+	return names
 }
 
 // nodeViews are the nodes as the scheduler reads them: each launched NodeClaim's node, and each unmanaged Node.

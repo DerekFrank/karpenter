@@ -191,7 +191,7 @@ func (c *Claims[K1, K, D, C, H]) release(claim *Claim[K1, K, H]) {
 }
 
 // settleLocked releases the claim bound to source once the Derivation counts it at the claim's key, or once it stops
-// contributing or is gone. A claim whose source contributes to its key without counting it no longer expires, and a
+// contributing or is gone. A claim whose source contributes to its key without counting it doesn't expire, and a
 // source contributing to another key leaves its claim as it was: it counts nothing the claim holds.
 func (c *Claims[K1, K, D, C, H]) settleLocked(source K1, key K, value C, contributes bool) {
 	claim, ok := c.bound[source]

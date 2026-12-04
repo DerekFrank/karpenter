@@ -68,7 +68,7 @@ var _ = AfterSuite(func() {
 
 var _ = BeforeEach(func() {
 	recorder.Reset()
-	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cp)
+	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cp, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
 	nodeClaimConsistencyController = consistency.NewController(env.Clock, env.Overlay, cp, recorder, cs.NodeClaimsByProviderID)
 })

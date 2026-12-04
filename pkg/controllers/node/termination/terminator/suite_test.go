@@ -77,7 +77,7 @@ var _ = AfterSuite(func() {
 
 var _ = BeforeEach(func() {
 	recorder.Reset() // Reset the events that we captured during the run
-	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, fake.NewCloudProvider())
+	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, fake.NewCloudProvider(), karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
 	// Shut down the queue and restart it to ensure no races
 	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, cs.NodeClaimsByProviderID))

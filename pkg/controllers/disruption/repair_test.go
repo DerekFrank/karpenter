@@ -1117,7 +1117,7 @@ var _ = Describe("Repair", func() {
 		}
 		markUnhealthy(nodes[0], "BadNode")
 		env.Clock.Step(31 * time.Minute)
-		// Another reserver holds a node against the NodePool between repair's read of its counts and its reservation.
+		// Another reserver holds a node against the NodePool before the repair pass starts.
 		held := cs.NodePoolState.ReserveNodeCount(nodePool.Name, math.MaxInt64, 1)
 		Expect(held).To(HaveLen(1))
 		DeferCleanup(held.Release)

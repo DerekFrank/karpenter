@@ -87,7 +87,7 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	cloudProvider.Reset()
-	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
+	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
 	controller = static.NewController(env.Overlay, cs.NodePoolState, cs.PodsByNode, cloudProvider, env.Clock, recorder)
 
@@ -909,22 +909,22 @@ var _ = Describe("Static Deprovisioning Wakes", func() {
 		started, stop := context.WithCancel(ctx)
 		DeferCleanup(stop)
 		Expect(c.Active().Start(started, queue)).To(Succeed())
-		Expect(drain(queue)).To(Equal([]string{nodePool.Name}), "want each NodePool cluster state holds on Start")
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want each NodePool cluster state holds on Start")
 	})
 	It("should wake for a NodePool whose active NodeClaims change", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		Expect(drain(queue)).To(Equal([]string{nodePool.Name}), "want the NodePool for its new NodeClaim")
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its new NodeClaim")
 
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		Expect(drain(queue)).To(Equal([]string{nodePool.Name}), "want the NodePool for its NodeClaim no longer active")
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its NodeClaim no longer active")
 	})
 	It("should not wake for a NodePool whose deleting NodeClaims or reservations change", func() {
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 1, 0)
 		// The NodeClaim's create lands before its status, so it was active for that write, which wakes the NodePool.
-		Expect(drain(queue)).To(Equal([]string{nodePool.Name}), "want the NodePool for the NodeClaim its create made active")
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for the NodeClaim its create made active")
 
 		ExpectDeleted(ctx, env.Client, nodeClaim)
 		ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 0, 0)

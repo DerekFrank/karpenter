@@ -91,7 +91,7 @@ var _ = AfterSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	cs := karpentercluster.New(options.ToContext(ctx, test.Options()), env.Clock, env.Overlay, cloudProvider)
+	cs := karpentercluster.New(options.ToContext(ctx, test.Options()), env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
 	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, cs.NodeClaimsByProviderID))
 })

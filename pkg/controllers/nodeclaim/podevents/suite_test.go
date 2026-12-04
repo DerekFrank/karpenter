@@ -66,7 +66,7 @@ var _ = AfterSuite(func() {
 var _ = BeforeEach(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	env.Clock.SetTime(time.Now())
-	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cp)
+	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cp, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
 	podEventsController = podevents.NewController(env.Clock, env.Overlay, cp, cs.NodeClaims, cs.NodeClaimsByProviderID)
 })

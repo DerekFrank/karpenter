@@ -110,7 +110,7 @@ var _ = Describe("Node Health", func() {
 	BeforeEach(func() {
 		env.Clock.SetTime(time.Now())
 		cloudProvider.Reset()
-		cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
+		cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 		DeferCleanup(cs.Close)
 		healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, env.Clock, recorder)
 		register(healthController)

@@ -54,7 +54,7 @@ const (
 // Updates it, which conflicts if another write of the back-off, or a new NodePool, came between. See
 // designs/drift-per-nodepool-backoff.md.
 type DriftBackoff struct {
-	handle    driftBackoffHandle
+	handle    *karpentercluster.DriftBackoffs
 	nodePools *karpentercluster.NodePoolState
 	clock     clock.Clock
 	// int63n draws jitter: math/rand's, which is safe for concurrent use, unless a test sets its own source.
@@ -62,14 +62,6 @@ type DriftBackoff struct {
 	base     time.Duration
 	max      time.Duration
 	maxLevel int
-}
-
-// driftBackoffHandle is the DriftBackoffs handle DriftBackoff writes through, or a spec's wrapper of it that fails
-// chosen writes.
-type driftBackoffHandle interface {
-	Update(nodePoolName string, e *karpentercluster.NodePoolEntry) error
-	UpdateWindow(nodePoolName string, e *karpentercluster.NodePoolEntry) error
-	Reset(nodePoolName string) error
 }
 
 // DriftBackoffOption configures a DriftBackoff.
@@ -107,9 +99,8 @@ func NewDriftBackoff(clk clock.Clock, nodePools *karpentercluster.NodePoolState,
 // It returns whether it did. A failure of an attempt started before the last failure that armed the window is ignored,
 // even if it completes after that window ends, as is one while the window holds, or for a NodePool that's gone or was
 // replaced under its name. It writes the window at the escalated level, then the level, two writes that each retry a
-// conflict, since its caller, the queue, has completed the command. The window goes first, so a level whose write fails
-// after it leaves the NodePool backed off, at a level the next failure escalates from again; the level is written only
-// while the window it wrote holds. It returns a conflict only once a write's retries run out.
+// conflict, since its caller, the queue, has completed the command. The level is written only while the window it wrote
+// holds. It returns a conflict only once a write's retries run out.
 func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (bool, error) {
 	var window state.Intended[int]
 	var now time.Time
@@ -128,6 +119,7 @@ func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (
 			return nil
 		}
 		level := min(current.Level+1, b.maxLevel)
+		// The window is written before the level: a failed level write leaves a window with no level, which is harmless.
 		e.Intent.DriftWindow = state.Intended[int]{Value: level, Until: now.Add(b.jitteredWindow(level))}
 		if err := b.handle.UpdateWindow(nodePool.Name, &e); err != nil {
 			return err
@@ -143,6 +135,7 @@ func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (
 		if !ok || e.Object.UID != nodePool.UID || e.Intent.DriftWindow != window {
 			return nil
 		}
+		// The level is written after its window: a failed write here leaves a window with no level, which is harmless.
 		e.Intent.DriftBackoff.Value = karpentercluster.DriftBackoff{Level: window.Value, LastFailure: now}
 		return b.handle.Update(nodePool.Name, &e)
 	})

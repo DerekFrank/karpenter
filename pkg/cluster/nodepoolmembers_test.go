@@ -21,6 +21,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -58,16 +59,18 @@ var _ = Describe("NodePool Members", func() {
 		node := &corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{Name: "n1", Labels: map[string]string{
 				v1.NodePoolLabelKey: "b", v1.NodeRegisteredLabelKey: "true", corev1.LabelInstanceTypeStable: "x",
-			}, OwnerReferences: []metav1.OwnerReference{{APIVersion: apis.Group + "/v1", Kind: "NodeClaim", Name: "nc-1", UID: "nc-1"}}},
+			}, OwnerReferences: []metav1.OwnerReference{{APIVersion: apis.Group + "/v1", Kind: "NodeClaim", Name: "nc-1", UID: lo.Must(cs.NodeClaims.Get("nc-1")).Object.UID}}},
 			Spec: corev1.NodeSpec{ProviderID: "fake://p1"},
 		}
 		apply(node)
 		expect()
 		// LaunchedNodes(a) is the launched NodeClaims, the first linked to n1 by its owner reference.
-		launched := nodePools.LaunchedNodes("a")
-		Expect(launched).To(HaveLen(2))
-		Expect(launched[0].Derived.Linked.Node).ToNot(BeNil())
-		Expect(launched[0].Derived.Linked.Node.Name).To(Equal("n1"))
+		Eventually(func(g Gomega) {
+			launched := nodePools.LaunchedNodes("a")
+			g.Expect(launched).To(HaveLen(2))
+			g.Expect(launched[0].Derived.Linked.Node).ToNot(BeNil())
+			g.Expect(launched[0].Derived.Linked.Node.Name).To(Equal("n1"))
+		}).Should(Succeed())
 		remove(node)
 		expect()
 		remove(nodeClaim("nc-1", "a", ""), nodeClaim("nc-3", "a", ""))
@@ -75,9 +78,14 @@ var _ = Describe("NodePool Members", func() {
 	})
 })
 
-// expectNodePoolMembers checks the NodePool's members read from its index against a scan of every node and NodeClaim.
+// expectNodePoolMembers checks the NodePool's members read from its index against a scan of every node and NodeClaim,
+// once they settle.
 func expectNodePoolMembers(s State, np string) {
 	GinkgoHelper()
+	Eventually(func(g Gomega) { checkNodePoolMembers(g, s, np) }).Should(Succeed())
+}
+
+func checkNodePoolMembers(g Gomega, s State, np string) {
 	var want, got []string
 	for _, e := range s.NodeClaims.List() {
 		if Launched(e) && e.Object.Labels[v1.NodePoolLabelKey] == np {
@@ -89,7 +97,7 @@ func expectNodePoolMembers(s State, np string) {
 	}
 	// Both reads return their members sorted.
 	slices.Sort(want)
-	Expect(slices.Equal(got, want)).To(BeTrue(), "LaunchedNodes(%q) = %v, want %v", np, got, want)
+	g.Expect(slices.Equal(got, want)).To(BeTrue(), "LaunchedNodes(%q) = %v, want %v", np, got, want)
 	want, got = nil, nil
 	for _, f := range s.NodeClaims.List() {
 		if nc := f.Object; nc.Labels[v1.NodePoolLabelKey] == np && nc.Status.ProviderID == "" && nc.DeletionTimestamp.IsZero() {
@@ -100,5 +108,5 @@ func expectNodePoolMembers(s State, np string) {
 		got = append(got, nc.Name)
 	}
 	slices.Sort(want)
-	Expect(slices.Equal(got, want)).To(BeTrue(), "UnlaunchedNodeClaims(%q) = %v, want %v", np, got, want)
+	g.Expect(slices.Equal(got, want)).To(BeTrue(), "UnlaunchedNodeClaims(%q) = %v, want %v", np, got, want)
 }

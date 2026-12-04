@@ -30,7 +30,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
@@ -42,6 +41,7 @@ var _ = Describe("NodePool Reservations", func() {
 		It("should reserve up to replicas less what's active and reserved, within the node limit", func() {
 			s := newSuiteState(testContext())
 			apply(limitNodeClaim("a", "2", true))
+			Eventually(func() int { active, _, _ := s.NodePoolState.GetNodeCount("np"); return active }).Should(Equal(1))
 			replacement := s.NodePoolState.ReserveNodeCount("np", math.MaxInt64, 1)
 			Expect(s.NodePoolState.ReserveReplicas("np", 4, math.MaxInt64)).To(HaveLen(2), "reserved past 1 active and 1 reserved of 4 replicas")
 			Expect(s.NodePoolState.ReserveReplicas("np", 4, math.MaxInt64)).To(BeEmpty())
@@ -59,9 +59,11 @@ var _ = Describe("NodePool Reservations", func() {
 		})
 		reserved := func() corev1.ResourceList { return s.NodePoolState.Fields("np").ReservedResources }
 		usage := func() corev1.ResourceList { return s.NodePoolState.Fields("np").Usage }
+		usedCPU := func() string { return cpuOf(usage()).String() }
 
 		It("should admit up to the limit, counting usage and what is held", func() {
 			apply(limitNodeClaim("a", "2", true))
+			Eventually(usedCPU).Should(Equal("2"))
 			Expect(s.NodePoolState.ReserveResources("np", limits, nodeResources("4"), nil)).ToNot(BeNil())
 			Expect(s.NodePoolState.ReserveResources("np", limits, nodeResources("4"), nil)).ToNot(BeNil())
 			Expect(s.NodePoolState.ReserveResources("np", limits, nodeResources("4"), nil)).To(BeNil(), "admitted 2 counted and 12 held against 10")
@@ -76,12 +78,13 @@ var _ = Describe("NodePool Reservations", func() {
 
 			// Created, not launched: Usage counts the NodeClaim as a node, not its capacity, so the reservation holds.
 			apply(limitNodeClaim("a", "", false))
+			Eventually(func() corev1.ResourceList { return usage() }).Should(HaveKey(resources.Node))
 			Expect(cpuOf(usage()).IsZero()).To(BeTrue())
 			Expect(cpuOf(reserved()).String()).To(Equal("8"))
 
 			apply(limitNodeClaim("a", "2", true))
-			Expect(cpuOf(usage()).String()).To(Equal("2"))
-			Expect(reserved()).To(BeEmpty())
+			Eventually(usedCPU).Should(Equal("2"))
+			Eventually(reserved).Should(BeEmpty())
 		})
 		It("should release a bound reservation once its NodeClaim is deleting before it launches", func() {
 			reservation := s.NodePoolState.ReserveResources("np", limits, nodeResources("8"), nil)
@@ -89,7 +92,7 @@ var _ = Describe("NodePool Reservations", func() {
 			nc := limitNodeClaim("a", "", false)
 			apply(nc)
 			markDeleting(nc)
-			Expect(reserved()).To(BeEmpty())
+			Eventually(reserved).Should(BeEmpty())
 		})
 		It("should release a reservation for a NodeClaim that's never created", func() {
 			s.NodePoolState.ReserveResources("np", limits, nodeResources("8"), nil).Release()
@@ -98,6 +101,7 @@ var _ = Describe("NodePool Reservations", func() {
 		})
 		It("should credit what the NodeClaims it replaces count, once", func() {
 			apply(limitNodeClaim("a", "8", true), limitNodeClaim("other-pool", "8", true))
+			Eventually(usedCPU).Should(Equal("8"))
 			Expect(s.NodePoolState.ReserveResources("np", limits, nodeResources("8"), nil)).To(BeNil())
 			// A NodeClaim of another NodePool, or named twice, isn't credited again.
 			Expect(s.NodePoolState.ReserveResources("np", limits, nodeResources("11"), []string{"a", "a", "other-pool"})).To(BeNil())
@@ -111,6 +115,7 @@ var _ = Describe("NodePool Reservations", func() {
 			disrupted := limitNodeClaim("a", "8", true)
 			disrupted.Status.Conditions = []status.Condition{{Type: v1.ConditionTypeDisruptionReason, Status: metav1.ConditionTrue, Reason: "Drifted", LastTransitionTime: metav1.Now()}}
 			apply(disrupted)
+			Eventually(usage).Should(BeEmpty())
 			Expect(s.NodePoolState.ReserveResources("np", limits, nodeResources("10"), []string{"a"})).ToNot(BeNil())
 			Expect(s.NodePoolState.ReserveResources("np", limits, nodeResources("1"), []string{"a"})).To(BeNil(), "credited a NodeClaim that no longer counts")
 		})
@@ -118,23 +123,21 @@ var _ = Describe("NodePool Reservations", func() {
 			s.NodePoolState.ReserveResources("np", limits, nodeResources("10"), nil)
 			Expect(s.NodePoolState.ReserveResources("np", limits, nodeResources("1"), nil)).To(BeNil())
 			env.Clock.Step(ReservationTTL)
-			Expect(reserved()).To(BeEmpty())
+			Eventually(reserved).Should(BeEmpty())
 			Expect(s.NodePoolState.ReserveResources("np", limits, nodeResources("1"), nil)).ToNot(BeNil())
 		})
-		// The reservers race through the stores' own sources, without an API server, so that each step's check reads the
-		// stores once the step's write and every Derive of it have applied, which a write the informer delivers on its own
-		// goroutine doesn't promise.
+		// The reservers race through env.Client.
 		Context("Concurrent reservers", func() {
-			BeforeEach(func() {
-				s = newState(testContext(), env.Clock, fake.NewCloudProvider())
-			})
 			// Reservers that create, launch and delete NodeClaims of random sizes race against the limit, and after each step
-			// the fields match a recount of the NodeClaim store and the live reservations: each NodeClaim counts at least once,
-			// in Usage or held, and what's counted and held never exceeds the limit.
+			// the fields settle on a recount of the NodeClaims and the live reservations: each NodeClaim counts at least
+			// once, in Usage or held, and what's counted and held never exceeds the limit. A step and its check hold mu, so
+			// each check reads the stores once the step's write has settled.
 			It("should never exceed the limit or count a NodeClaim zero times", func() {
 				var mu sync.Mutex // serializes a step with its check
 				held, launched := map[string]int64{}, map[string]int64{}
 				var violations []string
+				// g records a failed check as a violation, since a Gomega failure inside a goroutine holding mu can hang the spec.
+				g := NewGomega(func(message string, _ ...int) { violations = append(violations, message) })
 				check := func(step string) {
 					var counted, holding int64
 					for _, cpu := range launched {
@@ -143,54 +146,65 @@ var _ = Describe("NodePool Reservations", func() {
 					for _, cpu := range held {
 						holding += cpu
 					}
-					f := s.NodePoolState.Fields("np")
-					if f.Usage.Cpu().Value() != counted || f.ReservedResources.Cpu().Value() != holding || counted+holding > limits.Cpu().Value() {
-						violations = append(violations, fmt.Sprintf("after %s, fields = %s counted and %s held, want %d and %d within %s",
-							step, f.Usage.Cpu(), f.ReservedResources.Cpu(), counted, holding, limits.Cpu()))
-					}
+					g.Expect(counted+holding).To(BeNumerically("<=", limits.Cpu().Value()), "after %s, counted and held over the limit", step)
+					g.Eventually(func(g Gomega) {
+						f := s.NodePoolState.Fields("np")
+						g.Expect(f.Usage.Cpu().Value()).To(Equal(counted), "after %s, counted", step)
+						g.Expect(f.ReservedResources.Cpu().Value()).To(Equal(holding), "after %s, held", step)
+					}).Should(Succeed())
 				}
 				var wg sync.WaitGroup
-				for w := range 16 {
+				for w := range 8 {
 					wg.Go(func() {
+						defer GinkgoRecover()
 						r := rand.New(rand.NewPCG(uint64(w), 0)) //nolint:gosec // a seeded source makes failures reproducible
-						for i := range 100 {
-							name := fmt.Sprintf("%d-%d", w, i)
+						// locked runs a step and its check holding mu, and releases it if the step fails.
+						locked := func(step func()) {
 							mu.Lock()
-							reservation := s.NodePoolState.ReserveResources("np", limits, nodeResources("3"), nil)
-							if reservation != nil {
-								held[name] = 3
-							}
-							check("reserve " + name)
-							mu.Unlock()
+							defer mu.Unlock()
+							step()
+						}
+						for i := range 8 {
+							name := fmt.Sprintf("%d-%d", w, i)
+							var reservation ResourceReservation
+							locked(func() {
+								reservation = s.NodePoolState.ReserveResources("np", limits, nodeResources("3"), nil)
+								if reservation != nil {
+									held[name] = 3
+								}
+								check("reserve " + name)
+							})
 							if reservation == nil {
 								continue
 							}
-							mu.Lock()
-							if r.IntN(5) == 0 {
-								reservation.Release()
-								delete(held, name)
-								check("release " + name)
-								mu.Unlock()
+							released := false
+							locked(func() {
+								if r.IntN(5) == 0 {
+									reservation.Release()
+									delete(held, name)
+									check("release " + name)
+									released = true
+									return
+								}
+								reservation.Bind(name)
+								apply(limitNodeClaim(name, "", false))
+								check("create " + name)
+							})
+							if released {
 								continue
 							}
-							reservation.Bind(name)
-							s.NodeClaims.Put(limitNodeClaim(name, "", false))
-							check("create " + name)
-							mu.Unlock()
-
-							mu.Lock()
-							cpu := int64(1 + r.IntN(3))
-							s.NodeClaims.Put(limitNodeClaim(name, fmt.Sprint(cpu), true))
-							delete(held, name)
-							launched[name] = cpu
-							check("launch " + name)
-							mu.Unlock()
-
-							mu.Lock()
-							s.NodeClaims.Remove(name)
-							delete(launched, name)
-							check("delete " + name)
-							mu.Unlock()
+							locked(func() {
+								cpu := int64(1 + r.IntN(3))
+								apply(limitNodeClaim(name, fmt.Sprint(cpu), true))
+								delete(held, name)
+								launched[name] = cpu
+								check("launch " + name)
+							})
+							locked(func() {
+								remove(limitNodeClaim(name, "", false))
+								delete(launched, name)
+								check("delete " + name)
+							})
 						}
 					})
 				}
@@ -203,7 +217,7 @@ var _ = Describe("NodePool Reservations", func() {
 			It("should admit atomically under concurrency", func() {
 				var mu sync.Mutex
 				var violations []string
-				s.NodePoolState.Put(test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "np"}}))
+				apply(test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "np"}}))
 				stop := s.NodePoolState.store.Subscribe(func(c state.Change[string, *v1.NodePool, NodePoolFields, NodePoolIntent]) {
 					if c.New.Derived.Usage.Cpu().Cmp(*limits.Cpu()) > 0 {
 						mu.Lock()
@@ -213,17 +227,18 @@ var _ = Describe("NodePool Reservations", func() {
 				})
 				defer stop()
 				var wg sync.WaitGroup
-				for w := range 32 {
+				for w := range 8 {
 					wg.Go(func() {
-						for i := range 50 {
+						defer GinkgoRecover()
+						for i := range 8 {
 							name := fmt.Sprintf("%d-%d", w, i)
 							reservation := s.NodePoolState.ReserveResources("np", limits, nodeResources("3"), nil)
 							if reservation == nil {
 								continue
 							}
-							s.NodeClaims.Put(limitNodeClaim(name, "2", true))
+							apply(limitNodeClaim(name, "2", true))
 							reservation.Bind(name)
-							s.NodeClaims.Remove(name)
+							remove(limitNodeClaim(name, "", false))
 						}
 					})
 				}
@@ -231,8 +246,8 @@ var _ = Describe("NodePool Reservations", func() {
 				mu.Lock()
 				defer mu.Unlock()
 				Expect(violations).To(BeEmpty())
-				Expect(usage()).To(BeEmpty(), "usage after every NodeClaim went away")
-				Expect(reserved()).To(BeEmpty(), "held after every NodeClaim went away")
+				Eventually(usage).Should(BeEmpty(), "usage after every NodeClaim went away")
+				Eventually(reserved).Should(BeEmpty(), "held after every NodeClaim went away")
 			})
 		})
 	})

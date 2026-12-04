@@ -40,6 +40,7 @@ import (
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/overlay"
 	"sigs.k8s.io/karpenter/pkg/utils/env"
 )
@@ -239,4 +240,10 @@ func (e *Environment) Stop() error {
 	close(e.Done)
 	e.Cancel()
 	return e.Environment.Stop()
+}
+
+// Sources is env.Client's Sources, for a suite that builds cluster state with cluster.WithSources(env.Sources), so that
+// each write through env.Client returns once every store of that state following the written kind holds it.
+func (e *Environment) Sources(obj client.Object) state.Newest {
+	return e.Client.(*SyncingClient).Sources(obj)
 }

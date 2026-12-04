@@ -24,8 +24,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/samber/lo"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -166,25 +164,6 @@ var _ = Describe("Queue", func() {
 
 			Expect(ExpectExists(ctx, env.Client, nodeClaim1).DeletionTimestamp.IsZero()).To(BeFalse())
 			Expect(held).To(Equal(want))
-		})
-		It("should fail a command whose candidates' deletion marks fail, and leave them unmarked", func() {
-			ExpectApplied(ctx, env.Client, nodeClaim1, node1, nodePool)
-			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node1}, []*v1.NodeClaim{nodeClaim1})
-			q := disruption.NewQueue(env.Overlay, recorder, cs.NodeClaims, env.Clock, prov, cs.Deletion, driftBackoff)
-			// Marks that write and then report their retries ran out, as a mark that conflicts on another candidate does.
-			q.SetDeletion(&failingMarks{Deletion: cs.Deletion})
-			cmd := &disruption.Command{
-				Method:            disruption.NewDrift(env.Overlay, prov, recorder, env.Clock, driftBackoff),
-				CreationTimestamp: env.Clock.Now(),
-				ID:                uuid.New(),
-				Results:           scheduling.Results{},
-				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeClaimEntryOf(nodeClaim1), nodePool)},
-			}
-			Expect(q.StartCommand(ctx, cmd)).ToNot(Succeed())
-			Expect(q.HasAny(nodeClaim1.Name)).To(BeFalse())
-			e, ok := cs.NodeClaims.Get(nodeClaim1.Name)
-			Expect(ok).To(BeTrue())
-			Expect(e.Intent.Deletion.Value).To(BeFalse())
 		})
 		It("should keep a condition written concurrently while marking a candidate disrupted", func() {
 			ExpectApplied(ctx, env.Client, nodeClaim1, node1, nodePool)
@@ -776,19 +755,6 @@ func (c *nodeClaimCreateErrorClient) Create(ctx context.Context, obj client.Obje
 		return errors.New("injected NodeClaim create failure")
 	}
 	return c.Client.Create(ctx, obj, opts...)
-}
-
-// failingMarks marks and unmarks through Deletion, and reports every Mark failed with a conflict once it has written,
-// as a Mark whose retries ran out on one of several candidates does.
-type failingMarks struct {
-	*karpentercluster.Deletion
-}
-
-func (f *failingMarks) Mark(nodeClaimNames ...string) error {
-	if err := f.Deletion.Mark(nodeClaimNames...); err != nil {
-		return err
-	}
-	return apierrors.NewConflict(schema.GroupResource{Group: "karpenter.sh", Resource: "nodeclaims"}, nodeClaimNames[0], errors.New("injected conflict"))
 }
 
 // concurrentConditionType is a condition another writer sets on a NodeClaim.

@@ -64,7 +64,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
+	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
 	nodeState = cs.NodeClaims
 	hydrationController = hydration.NewController(env.Overlay, cloudProvider, nodeState)
@@ -159,13 +159,13 @@ var _ = Describe("Hydration Wakes", func() {
 		node = ExpectExists(ctx, env.Client, node)
 		node = nodeclaimutils.UpdateNodeOwnerReferences(nodeClaim, node)
 		ExpectApplied(ctx, env.Client, node)
-		Expect(drain()).To(Equal([]string{nodeClaim.Name}), "want the NodeClaim once it's seen with its Node")
+		Eventually(drain).Should(Equal([]string{nodeClaim.Name}), "want the NodeClaim once it's seen with its Node")
 
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeConsolidatable)
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		Expect(drain()).To(BeEmpty(), "want nothing for the NodeClaim's status")
 
 		ExpectDeleted(ctx, env.Client, nodeClaim)
-		Expect(drain()).To(Equal([]string{nodeClaim.Name}), "want the NodeClaim once it's gone")
+		Eventually(drain).Should(Equal([]string{nodeClaim.Name}), "want the NodeClaim once it's gone")
 	})
 })

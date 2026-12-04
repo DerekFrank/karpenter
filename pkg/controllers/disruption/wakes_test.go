@@ -18,6 +18,7 @@ package disruption_test
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -84,21 +85,21 @@ var _ = Describe("Wakes", func() {
 		nodeClaim, node = test.NodeClaimAndNode(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}}})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
-		Expect(drain()).To(BeTrue(), "want a wake for the new node")
+		Eventually(drain).Should(BeTrue(), "want a wake for the new node")
 	})
 	It("should wake on the pods and node changes consolidation decides on, and not on pod status or nominations", func() {
 		pod := test.Pod(test.PodOptions{NodeName: node.Name})
 		ExpectApplied(ctx, env.Client, pod)
-		Expect(drain()).To(BeTrue(), "want a wake for the pod binding")
+		Eventually(drain).Should(BeTrue(), "want a wake for the pod binding")
 
 		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 		Expect(env.Client.Status().Update(ctx, pod)).To(Succeed())
 		Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name)).To(Succeed())
-		Expect(drain()).To(BeFalse(), "want nothing for the pod's status or the node's nomination")
+		Consistently(drain, 200*time.Millisecond).Should(BeFalse(), "want nothing for the pod's status or the node's nomination")
 
 		pod.Annotations = map[string]string{v1.DoNotDisruptAnnotationKey: "true"}
 		ExpectApplied(ctx, env.Client, pod)
-		Expect(drain()).To(BeTrue(), "want a wake for the pod's do-not-disrupt annotation")
+		Eventually(drain).Should(BeTrue(), "want a wake for the pod's do-not-disrupt annotation")
 
 		Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
 		Expect(drain()).To(BeTrue(), "want a wake for the node's deletion mark")

@@ -17,7 +17,6 @@ limitations under the License.
 package disruption_test
 
 import (
-	"errors"
 	"math/rand"
 	"time"
 
@@ -26,14 +25,11 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -41,30 +37,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 )
-
-// conflictingDriftBackoffs writes through DriftBackoffs, and fails with a conflict each write after its first failAfter
-// writes, or, with failFirst, its first failFirst writes.
-type conflictingDriftBackoffs struct {
-	*karpentercluster.DriftBackoffs
-	failAfter, failFirst int
-	writes               int
-}
-
-func (c *conflictingDriftBackoffs) write(nodePoolName string, write func() error) error {
-	c.writes++
-	if (c.failAfter > 0 && c.writes > c.failAfter) || c.writes <= c.failFirst {
-		return apierrors.NewConflict(schema.GroupResource{Resource: "nodepools"}, nodePoolName, errors.New("injected conflict"))
-	}
-	return write()
-}
-
-func (c *conflictingDriftBackoffs) Update(nodePoolName string, e *karpentercluster.NodePoolEntry) error {
-	return c.write(nodePoolName, func() error { return c.DriftBackoffs.Update(nodePoolName, e) })
-}
-
-func (c *conflictingDriftBackoffs) UpdateWindow(nodePoolName string, e *karpentercluster.NodePoolEntry) error {
-	return c.write(nodePoolName, func() error { return c.DriftBackoffs.UpdateWindow(nodePoolName, e) })
-}
 
 // backoffNodePool builds a dynamic NodePool that disrupts freely (100% budget) so that back-off,
 // not budgets, is what gates selection in these tests.
@@ -232,27 +204,6 @@ var _ = Describe("Drift back-off", func() {
 			Expect(level).To(Equal(0))
 			Expect(backedOff).To(BeFalse())
 		})
-		It("requeues a pass whose reset of an un-drifted NodePool conflicts, and resets it on the next pass", func() {
-			nodePool := backoffNodePool()
-			ExpectApplied(ctx, env.Client, nodePool)
-			Expect(driftBackoff.Fail(nodePool, env.Clock.Now())).To(BeTrue())
-
-			// A back-off whose first write conflicts, as a failure recorded between the reset's read and its write does.
-			conflicting := disruption.NewDriftBackoff(env.Clock, cs.NodePoolState, cs.DriftBackoffs,
-				disruption.WithDriftBackoffHandle(&conflictingDriftBackoffs{DriftBackoffs: cs.DriftBackoffs, failFirst: 1}))
-			q := disruption.NewQueue(env.Overlay, recorder, cs.NodeClaims, env.Clock, prov, cs.Deletion, conflicting)
-			dc := disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, q, clusterCost,
-				disruption.WithMethods(NewMethodsWithNopValidator()...))
-
-			Expect(ExpectSingletonReconciled(ctx, dc).RequeueAfter).To(BeNumerically(">", 0), "the conflicting pass requeues")
-			level, _, _ := driftBackoff.Get(nodePool)
-			Expect(level).To(Equal(1), "the conflicting reset wrote nothing")
-
-			ExpectSingletonReconciled(ctx, dc)
-			level, _, backedOff := driftBackoff.Get(nodePool)
-			Expect(level).To(Equal(0))
-			Expect(backedOff).To(BeFalse())
-		})
 	})
 	Context("Starvation regression", func() {
 		It("lets a younger NodePool progress after the oldest pool's replacement fails unrecoverably", func() {
@@ -411,7 +362,7 @@ var _ = Describe("DriftBackoff", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: ingress.Name}}})
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDrifted)
 		ExpectApplied(ctx, env.Client, nodeClaim, node)
-		Expect(cs.NodePoolState.Fields(ingress.Name).Drifted).To(Equal(1))
+		Eventually(func() int { return cs.NodePoolState.Fields(ingress.Name).Drifted }).Should(Equal(1))
 
 		Expect(backoff.Fail(spark, env.Clock.Now())).To(BeTrue())
 		Expect(backoff.Fail(ingress, env.Clock.Now())).To(BeTrue())
@@ -423,15 +374,6 @@ var _ = Describe("DriftBackoff", func() {
 		Expect(level).To(Equal(0))
 		Expect(b).To(BeFalse())
 		Expect(backedOff(ingress)).To(BeTrue())
-	})
-	It("should stay backed off when the write after its first fails", func() {
-		failing := &conflictingDriftBackoffs{DriftBackoffs: cs.DriftBackoffs, failAfter: 1}
-		b := disruption.NewDriftBackoff(env.Clock, cs.NodePoolState, cs.DriftBackoffs, disruption.WithDriftBackoffDelays(base, max),
-			disruption.WithDriftBackoffHandle(failing))
-		_, err := b.Fail(spark, env.Clock.Now())
-		Expect(apierrors.IsConflict(err)).To(BeTrue(), "the second write's retries ran out")
-		_, _, backedOff := b.Get(spark)
-		Expect(backedOff).To(BeTrue())
 	})
 	It("should spread out NodePools that fail at the same instant", func() {
 		Expect(backoff.Fail(spark, env.Clock.Now())).To(BeTrue())

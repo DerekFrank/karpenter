@@ -120,8 +120,9 @@ func WithRepairPolicyMatcher(matcher *repair.PolicyMatcher) option.Function[Opti
 // doesn't follow.
 type Sources func(obj client.Object) state.Newest
 
-// WithSources reads each kind's newest versions from sources rather than the overlay client, for a unit test that
-// builds cluster state without an API server and fills statetest.Objects in place of the overlay.
+// WithSources reads each kind's newest versions from sources rather than the overlay client's Sources: a unit test's
+// statetest.Objects, filled in place of the overlay, or a suite's env.Sources, the overlay's Sources as its client
+// observes them.
 func WithSources(sources Sources) option.Function[Options] {
 	return func(o *Options) { o.sources = sources }
 }

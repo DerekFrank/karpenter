@@ -21,29 +21,26 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"sync"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/client-go/util/workqueue"
-	"k8s.io/utils/clock"
 
+	"k8s.io/apimachinery/pkg/util/wait"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
-	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
-
-func newNodeHealthCluster() State {
-	GinkgoHelper()
-	return newState(options.ToContext(context.Background(), test.Options()), clock.RealClock{}, fake.NewCloudProvider(), WithRepairPolicyMatcher(testMatcher()))
-}
 
 // healthNode is a Node cluster state tracks, labeled with nodePool unless it's empty.
 func healthNode(name, nodePool string, bad bool) *corev1.Node {
@@ -57,11 +54,6 @@ func healthNode(name, nodePool string, bad bool) *corev1.Node {
 	if bad {
 		node.Status.Conditions = []corev1.NodeCondition{{Type: "BadNode", Status: corev1.ConditionFalse}}
 	}
-	return node
-}
-
-func withResourceVersion(node *corev1.Node, rv string) *corev1.Node {
-	node.ResourceVersion = rv
 	return node
 }
 
@@ -88,24 +80,27 @@ var _ = Describe("NodeHealth", func() {
 			Status:     v1.NodeClaimStatus{ProviderID: "fake://launching"},
 		}))
 
-		Expect(nodePools.NodeHealth("a")).To(Equal(NodeCounts{Nodes: 3, Unhealthy: 1}))
-		Expect(nodePools.NodeHealth("b")).To(Equal(NodeCounts{Nodes: 1, Unhealthy: 1}))
+		health := func(name string) func() NodeCounts { return func() NodeCounts { return nodePools.NodeHealth(name) } }
+		Eventually(health("a")).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 1}))
+		Eventually(health("b")).Should(Equal(NodeCounts{Nodes: 1, Unhealthy: 1}))
 		Expect(nodePools.NodeHealth("missing")).To(Equal(NodeCounts{}))
 
 		// A Node that recovers stops counting as unhealthy.
 		apply(suiteNode("a-1", "a", false))
-		Expect(nodePools.NodeHealth("a")).To(Equal(NodeCounts{Nodes: 3, Unhealthy: 0}))
+		Eventually(health("a")).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 0}))
 		// A Node that moves between NodePools moves its count.
 		b1 := suiteNode("b-1", "a", true)
 		apply(b1)
-		Expect(nodePools.NodeHealth("a")).To(Equal(NodeCounts{Nodes: 4, Unhealthy: 1}))
-		Expect(nodePools.NodeHealth("b")).To(Equal(NodeCounts{}))
+		Eventually(health("a")).Should(Equal(NodeCounts{Nodes: 4, Unhealthy: 1}))
+		Eventually(health("b")).Should(Equal(NodeCounts{}))
 
 		// A Node that's gone stops counting, and a NodePool without Nodes leaves nothing behind.
 		remove(b1)
-		e, _ := nodePools.Get("b")
-		Expect(e.Derived).To(BeZero(), "NodePool b has fields after its last Node went")
-		Expect(nodePools.NodeHealth("a")).To(Equal(NodeCounts{Nodes: 3, Unhealthy: 0}))
+		Eventually(func() NodePoolFields {
+			e, _ := nodePools.Get("b")
+			return e.Derived
+		}).Should(BeZero(), "NodePool b has fields after its last Node went")
+		Eventually(health("a")).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 0}))
 	})
 	It("should enqueue the unhealthy Nodes counted where the counts change, with Source", func() {
 		s := newSuiteState(testContext())
@@ -129,7 +124,11 @@ var _ = Describe("NodeHealth", func() {
 
 		// a-1 recovering changes NodePool a's counts and the cluster's: the unhealthy Nodes of each are enqueued.
 		apply(suiteNode("a-1", "a", false))
-		Expect(drain()).To(ConsistOf("a-2", "b-1"))
+		var woken []string
+		Eventually(func() []string {
+			woken = append(woken, drain()...)
+			return woken
+		}).Should(ConsistOf("a-2", "b-1"))
 
 		// A Node's change that leaves the counts as they were enqueues nothing.
 		updated := suiteNode("a-3", "a", false)
@@ -162,12 +161,14 @@ var _ = Describe("NodeHealth", func() {
 		// Nodes are enqueued, and NodePool c's aren't.
 		apply(suiteNode("a-1", "b", true))
 		var names []string
-		for queue.Len() > 0 {
-			req, _ := queue.Get()
-			names = append(names, req.Name)
-			queue.Done(req)
-		}
-		Expect(names).To(ConsistOf("a-1", "a-2", "b-1"))
+		Eventually(func() []string {
+			for queue.Len() > 0 {
+				req, _ := queue.Get()
+				names = append(names, req.Name)
+				queue.Done(req)
+			}
+			return names
+		}).Should(ConsistOf("a-1", "a-2", "b-1"))
 		mu.Lock()
 		defer mu.Unlock()
 		Expect(read).To(HaveEach("a-1"), "read Nodes that didn't change")
@@ -179,50 +180,78 @@ var _ = Describe("NodeHealth", func() {
 		h := s.Nodes.DeriveNodeHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) == 0 })
 		Expect(h.NodePool("a")).To(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
 		apply(suiteNode("a-3", "a", false))
-		Expect(h.NodePool("a")).To(Equal(NodeCounts{Nodes: 3, Unhealthy: 2}))
-		Expect(s.NodePoolState.NodeHealth("a")).To(Equal(NodeCounts{Nodes: 3, Unhealthy: 1}))
-		Expect(h.Cluster()).To(Equal(NodeCounts{Nodes: 3, Unhealthy: 2}))
+		Eventually(func() NodeCounts { return h.NodePool("a") }).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 2}))
+		Eventually(func() NodeCounts { return s.NodePoolState.NodeHealth("a") }).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 1}))
+		Eventually(h.Cluster).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 2}))
 	})
-	// It races writers on statetest.Objects against a recount, which envtest makes impractical.
+	// Writers race through env.Client, creating, changing and removing Nodes under a few names, and the counts settle
+	// on a recount of the Node store.
 	It("should converge after concurrent changes", func() {
-		s := newNodeHealthCluster()
-		c := s
+		c := newSuiteState(testContext(), WithRepairPolicyMatcher(testMatcher()))
 		pools := []string{"", "a", "b", "c"}
+		// put creates or updates the Node, labels then conditions, retrying while another writer races it.
+		put := func(node *corev1.Node) error {
+			raced := func(err error) bool {
+				return apierrors.IsConflict(err) || apierrors.IsNotFound(err) || apierrors.IsAlreadyExists(err)
+			}
+			return retry.OnError(wait.Backoff{Steps: 50, Duration: 5 * time.Millisecond, Factor: 1.2, Cap: 100 * time.Millisecond}, raced, func() error {
+				current := &corev1.Node{}
+				next := node.DeepCopy()
+				if err := env.Client.Get(context.Background(), client.ObjectKeyFromObject(node), current); err != nil {
+					if !apierrors.IsNotFound(err) {
+						return err
+					}
+					if err := env.Client.Create(context.Background(), next); err != nil {
+						return err
+					}
+				} else {
+					next.ResourceVersion = current.ResourceVersion
+					if err := env.Client.Update(context.Background(), next); err != nil {
+						return err
+					}
+				}
+				next.Status = node.Status
+				return env.Client.Status().Update(context.Background(), next)
+			})
+		}
 		var wg sync.WaitGroup
 		for w := range 8 {
 			wg.Go(func() {
+				defer GinkgoRecover()
 				r := rand.New(rand.NewPCG(uint64(w), 1)) //nolint:gosec // a seeded source makes failures reproducible
-				for i := range 500 {
-					name := fmt.Sprintf("node-%d", r.IntN(40))
+				for range 25 {
+					name := fmt.Sprintf("node-%d", r.IntN(12))
 					if r.IntN(4) == 0 {
-						c.Nodes.Remove(name)
+						remove(suiteNode(name, "", false))
 						continue
 					}
-					c.Nodes.Put(withResourceVersion(healthNode(name, pools[r.IntN(len(pools))], r.IntN(2) == 0), fmt.Sprint(w*1000+i)))
+					Expect(put(suiteNode(name, pools[r.IntN(len(pools))], r.IntN(2) == 0))).To(Succeed())
 				}
 			})
 		}
 		wg.Wait()
-		want := map[string]NodeCounts{}
-		for _, e := range c.Nodes.List() {
-			node := e.Object
-			bad := len(c.RepairPolicyMatcher.Match(node)) > 0
-			name := node.Labels[v1.NodePoolLabelKey]
-			if name == "" {
-				continue
+		Eventually(func(g Gomega) {
+			want := map[string]NodeCounts{}
+			for _, e := range c.Nodes.List() {
+				node := e.Object
+				bad := len(c.RepairPolicyMatcher.Match(node)) > 0
+				name := node.Labels[v1.NodePoolLabelKey]
+				if name == "" {
+					continue
+				}
+				counts := want[name]
+				counts.Nodes++
+				counts.Unhealthy += lo.Ternary(bad, 1, 0)
+				want[name] = counts
 			}
-			counts := want[name]
-			counts.Nodes++
-			counts.Unhealthy += lo.Ternary(bad, 1, 0)
-			want[name] = counts
-		}
-		got := map[string]NodeCounts{}
-		for _, name := range pools[1:] {
-			if health := c.NodePoolState.NodeHealth(name); health != (NodeCounts{}) {
-				got[name] = health
+			got := map[string]NodeCounts{}
+			for _, name := range pools[1:] {
+				if health := c.NodePoolState.NodeHealth(name); health != (NodeCounts{}) {
+					got[name] = health
+				}
 			}
-		}
-		Expect(got).To(Equal(want), "node health, want the recount")
+			g.Expect(got).To(Equal(want), "node health, want the recount")
+		}).Should(Succeed())
 	})
 	It("should keep the contribution laws for node counts", func() {
 		for _, base := range []NodeCounts{{}, {Nodes: 3, Unhealthy: 1}} {

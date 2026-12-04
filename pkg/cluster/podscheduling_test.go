@@ -83,10 +83,12 @@ var _ = Describe("Pod Ack", func() {
 
 		// The fields are intent on the pod's entry, so they drop with it.
 		ExpectDeleted(ctx, env.Client, pod)
-		Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
-		Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt.IsZero()).To(BeTrue())
-		Expect(PodSchedulingOf(cs.Pods, nn).NodeClaim).To(BeEquivalentTo(""))
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(BeEmpty())
+		Eventually(func(g Gomega) {
+			g.Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
+			g.Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt.IsZero()).To(BeTrue())
+			g.Expect(PodSchedulingOf(cs.Pods, nn).NodeClaim).To(BeEquivalentTo(""))
+			g.Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(BeEmpty())
+		}).Should(Succeed())
 	})
 	It("should notify the pod's entry of each write", func() {
 		pod := test.Pod()
@@ -188,16 +190,20 @@ var _ = Describe("Pods Mapped To NodeClaim", func() {
 		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(HaveLen(2))
 
 		ExpectDeleted(ctx, env.Client, pod)
-		Expect(PodSchedulingOf(cs.Pods, nn).AckedAt.IsZero()).To(BeTrue())
-		Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt.IsZero()).To(BeTrue())
-		Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
-		Expect(PodSchedulingOf(cs.Pods, nn).NodeClaim).To(BeEmpty())
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(ConsistOf(client.ObjectKeyFromObject(other)))
+		Eventually(func(g Gomega) {
+			g.Expect(PodSchedulingOf(cs.Pods, nn).AckedAt.IsZero()).To(BeTrue())
+			g.Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt.IsZero()).To(BeTrue())
+			g.Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
+			g.Expect(PodSchedulingOf(cs.Pods, nn).NodeClaim).To(BeEmpty())
+			g.Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(ConsistOf(client.ObjectKeyFromObject(other)))
+		}).Should(Succeed())
 		Expect(PodSchedulingOf(cs.Pods, client.ObjectKeyFromObject(other)).AckedAt.IsZero()).To(BeFalse())
 
 		ExpectDeleted(ctx, env.Client, other)
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(BeEmpty())
-		Expect(PodSchedulingOf(cs.Pods, client.ObjectKeyFromObject(other)).AckedAt.IsZero()).To(BeTrue())
+		Eventually(func(g Gomega) {
+			g.Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(BeEmpty())
+			g.Expect(PodSchedulingOf(cs.Pods, client.ObjectKeyFromObject(other)).AckedAt.IsZero()).To(BeTrue())
+		}).Should(Succeed())
 	})
 })
 
@@ -222,7 +228,7 @@ var _ = Describe("Buffer Pod Counts", func() {
 		nodeClaim := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "provider-a"}}
 		ExpectFinalizersRemoved(ctx, env.Client, nodeClaim)
 		ExpectDeleted(ctx, env.Client, nodeClaim)
-		Expect(bufferPodCount("provider-a")).To(Equal(0))
+		Eventually(func() int { return bufferPodCount("provider-a") }).Should(Equal(0))
 	})
 
 	It("should track buffer pods after UpdateBufferPodCounts", func() {
