@@ -679,7 +679,7 @@ var _ = ginkgo.Describe("Derive", func() {
 		cpu = 6
 		put(nodeClaims, nodeClaim("a", "x", 1, "0"))
 		Expect(fields(s, "x").CPU).To(Equal(int64(2)), "x's cpu after observing the version it holds")
-		nodeClaims.s.touch(types.NamespacedName{Name: "a"})
+		nodeClaims.s.touch(types.NamespacedName{Name: "a"}, nil)
 		Expect(fields(s, "x")).To(cpuAndCount(6, 1), "x after a touch, want the recomputed cpu")
 	})
 	ginkgo.It("should dispatch Update, removing with the zero contribution", func() {

@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,12 +38,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	fakecp "sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
+	"sigs.k8s.io/karpenter/pkg/scheduling"
 	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
+	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 )
 
@@ -62,6 +66,11 @@ func (f *storeFixture) version(obj client.Object) {
 // newStoreFixture builds numNodes NodeClaims and Nodes with podsPerNode pods each. Each Node carries its NodeClaim's
 // owner reference, as registered Nodes do.
 func newStoreFixture(numNodes, podsPerNode int) *storeFixture {
+	return newStoreFixtureWith(&options.Options{BatchMaxDuration: 10 * time.Second}, numNodes, podsPerNode)
+}
+
+// newStoreFixtureWith builds the fixture newStoreFixture does, with cluster state built under opts.
+func newStoreFixtureWith(opts *options.Options, numNodes, podsPerNode int) *storeFixture {
 	f := &storeFixture{}
 	for i := range numNodes {
 		providerID := fmt.Sprintf("fake://%d", i)
@@ -106,7 +115,7 @@ func newStoreFixture(numNodes, podsPerNode int) *storeFixture {
 		}
 		f.pods = append(f.pods, pods)
 	}
-	ctx := options.ToContext(context.Background(), &options.Options{BatchMaxDuration: 10 * time.Second})
+	ctx := options.ToContext(context.Background(), opts)
 	f.srcs = statetest.NewSources()
 	f.cs = karpentercluster.New(ctx, clock.NewFakeClock(time.Now()), nil, fakecp.NewCloudProvider(),
 		karpentercluster.WithSources(func(obj client.Object) karpenterstate.Newest { return f.srcs.For(obj) }))
@@ -166,6 +175,65 @@ func BenchmarkClusterPodChurn(b *testing.B) {
 		next := pod.DeepCopy()
 		f.version(next)
 		f.srcs.Put(next)
+	}
+}
+
+// BenchmarkClusterPodChurnPriced replaces a pod, as BenchmarkClusterPodChurn does, with the NodeClaims' instance types
+// published, so that each NodeClaim is priced: at its offering, and with overlay, at a NodeOverlay's price adjustment
+// of the offering, conditioned on the NodePool, so that each NodeClaim's cost also reads its NodePool.
+func BenchmarkClusterPodChurnPriced(b *testing.B) {
+	for _, overlay := range []bool{false, true} {
+		b.Run(fmt.Sprintf("overlays=%d", lo.Ternary(overlay, 1, 0)), func(b *testing.B) {
+			opts := &options.Options{BatchMaxDuration: 10 * time.Second, FeatureGates: options.FeatureGates{NodeOverlay: overlay}}
+			f := newStoreFixtureWith(opts, 1000, 30)
+			f.price(b, overlay)
+			f.ingest()
+			e, _ := f.cs.NodeClaims.Get(f.nodeClaims[0].Name, client.UnsafeDisableDeepCopy)
+			if want := lo.Ternary(overlay, 2.0, 1.0); e.Derived.Cost != want {
+				b.Fatalf("NodeClaim cost = %v, want %v", e.Derived.Cost, want)
+			}
+			b.ResetTimer()
+			for i := range b.N {
+				pod := f.pods[i%len(f.pods)][i%30]
+				f.srcs.Remove(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: pod.Namespace, Name: pod.Name}})
+				next := pod.DeepCopy()
+				f.version(next)
+				f.srcs.Put(next)
+			}
+		})
+	}
+}
+
+// price publishes, as the instance type feed does, the fixture's NodeClaims' instance type for their NodeClass, with
+// an on-demand offering in their zone at 1, and the NodePools, each labeled team=a. With overlay, it publishes a
+// NodeOverlay's +1 price adjustment of that offering for a NodePool labeled team=a, evaluated at the published
+// generation, as the nodeoverlay controller does.
+func (f *storeFixture) price(b *testing.B, overlay bool) {
+	ref := *test.NodeClaim().Spec.NodeClassRef
+	f.srcs.Put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
+	for i := range 10 {
+		np := test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pool-%d", i)}})
+		np.Spec.Template.Labels = map[string]string{"team": "a"}
+		f.version(np)
+		f.srcs.Put(np)
+	}
+	offering := cloudprovider.Offering{
+		Requirements: scheduling.NewLabelRequirements(map[string]string{corev1.LabelTopologyZone: "test-zone-1", v1.CapacityTypeLabelKey: v1.CapacityTypeOnDemand}),
+		Price:        1, Available: true, Compatible: true,
+	}
+	it := fakecp.NewInstanceType("m5.large", fakecp.WithOfferings(offering))
+	e, _ := f.cs.NodeClasses.Get(ref)
+	if err := f.cs.InstanceTypePublisher.Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: cloudprovider.InstanceTypes{it}, ObservedGeneration: 1}); err != nil {
+		b.Fatal(err)
+	}
+	if !overlay {
+		return
+	}
+	key := karpentercluster.OfferingKeyOf(karpentercluster.InstanceTypeKey{NodeClass: ref, Name: it.Name}, it.Offerings[0])
+	if err := f.cs.Adjustments.Publish(nil, map[karpentercluster.OfferingKey]karpentercluster.PriceOverlays{key: {{
+		Overlay: "bench", Weight: 10, Condition: scheduling.NewLabelRequirements(map[string]string{"team": "a"}), Price: "+1",
+	}}}, map[v1.NodeClassReference]int64{ref: 1}); err != nil {
+		b.Fatal(err)
 	}
 }
 

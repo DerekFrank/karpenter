@@ -238,7 +238,6 @@ var _ = Describe("Repair/TerminateFirst", func() {
 				cloudprovider.ReservationIDLabel: reservationID,
 			}),
 		})
-		expectPriced()
 		nodePool := test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{
 			Requirements: []v1.NodeSelectorRequirementWithMinValues{
 				{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{mostExpensiveInstance.Name}},
@@ -257,6 +256,7 @@ var _ = Describe("Repair/TerminateFirst", func() {
 		}})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+		expectPriced()
 		rs := test.ReplicaSet()
 		ExpectApplied(ctx, env.Client, rs)
 		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(rs), rs)).To(Succeed())
@@ -350,7 +350,6 @@ var _ = Describe("Repair/TerminateFirst", func() {
 				cloudprovider.ReservationIDLabel: reservationID,
 			}),
 		})
-		expectPriced()
 
 		nodePool := test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{
 			Requirements: []v1.NodeSelectorRequirementWithMinValues{
@@ -370,6 +369,7 @@ var _ = Describe("Repair/TerminateFirst", func() {
 		}})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+		expectPriced()
 		// A reschedulable pod so the pre-spin simulation has a workload it can only place by freeing the reservation.
 		rs := test.ReplicaSet()
 		ExpectApplied(ctx, env.Client, rs)
@@ -416,7 +416,6 @@ var _ = Describe("Repair/TerminateFirst", func() {
 					cloudprovider.ReservationIDLabel: reservationID,
 				}),
 			})
-			expectPriced()
 			nodePool := test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{
 				Requirements: []v1.NodeSelectorRequirementWithMinValues{
 					{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{mostExpensiveInstance.Name}},
@@ -435,6 +434,7 @@ var _ = Describe("Repair/TerminateFirst", func() {
 			}})
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			expectPriced()
 			rs := test.ReplicaSet()
 			ExpectApplied(ctx, env.Client, rs)
 			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(rs), rs)).To(Succeed())
@@ -490,7 +490,6 @@ var _ = Describe("Repair/TerminateFirst", func() {
 				cloudprovider.ReservationIDLabel: reservationID,
 			}),
 		})
-		expectPriced()
 
 		nodePool := test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{
 			Requirements: []v1.NodeSelectorRequirementWithMinValues{
@@ -510,6 +509,7 @@ var _ = Describe("Repair/TerminateFirst", func() {
 		}})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+		expectPriced()
 		// A pod that blocks eviction: repair's bounded drain removes it, so the credit-back plan must still place it.
 		pod := test.Pod(test.PodOptions{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{v1.DoNotDisruptAnnotationKey: "true"}}})
 		ExpectApplied(ctx, env.Client, pod)

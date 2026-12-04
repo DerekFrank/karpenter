@@ -46,8 +46,9 @@ type NodeClaimDerived struct {
 	Linked LinkedNode
 	// Cost is what the NodeClaim costs per hour: the price the NodeClaimPriceProvider gives for the NodeClaim alone, or
 	// its offering's price, from the instance type and offering stores, with the NodeOverlays its NodePool meets
-	// applied. It's 0 for a NodeClaim without every costLabel, or one nothing prices. Derived from the NodeClaim's own
-	// entry (deriveCost).
+	// applied. It's 0 for a NodeClaim without every costLabel, one whose NodeClass's instance types aren't published,
+	// with its NodeOverlays evaluated, for its current generation, or one nothing prices. Derived from the NodeClaim's
+	// own entry (deriveCost).
 	Cost float64
 }
 

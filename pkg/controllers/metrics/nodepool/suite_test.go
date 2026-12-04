@@ -147,7 +147,14 @@ var _ = Describe("Metrics", func() {
 		Eventually(func(g Gomega) {
 			m, found := FindMetricWithLabelValues("karpenter_nodepools_cost_total", map[string]string{metrics.NodePoolLabel: nodePool.Name})
 			g.Expect(found).To(BeTrue())
-			g.Expect(m.GetGauge().GetValue()).To(BeNumerically("~", 2*offering.Price, 1e-9))
+			// The NodePool sums its NodeClaims' prices in millionths, each rounded.
+			g.Expect(m.GetGauge().GetValue()).To(BeNumerically("~", 2*offering.Price, 1e-6))
+		}).Should(Succeed())
+		// The NodeClaims still count toward the deleted NodePool's name, and its cost goes with it.
+		ExpectDeleted(ctx, env.Client, nodePool)
+		Eventually(func(g Gomega) {
+			_, found := FindMetricWithLabelValues("karpenter_nodepools_cost_total", map[string]string{metrics.NodePoolLabel: nodePool.Name})
+			g.Expect(found).To(BeFalse())
 		}).Should(Succeed())
 	})
 	It("should update the nodepool usage metrics", func() {

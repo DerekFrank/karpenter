@@ -2437,12 +2437,15 @@ func (h *hangCreateClient) Create(_ context.Context, _ client.Object, _ ...clien
 	return nil
 }
 
-// expectPriced publishes the instance types and waits for each NodeClaim's cost to be its offering's price in its
-// NodePool's instance types, and each NodePool's cost to be the sum of its NodeClaims'.
+// expectPriced waits for at least one NodeClaim to be priced, each NodeClaim of a NodePool the store holds to cost its
+// offering's price in its NodePool's instance types, of its reservation for a reserved one, and each NodePool's cost to
+// be the sum of its NodeClaims'. A NodeClaim whose instance type or offering its NodePool's instance types lack fails
+// it.
 func expectPriced() {
 	GinkgoHelper()
 	Eventually(func(g Gomega) {
 		costs := map[string]float64{}
+		counts := map[string]int{}
 		for _, e := range cs.NodeClaims.List(client.UnsafeDisableDeepCopy) {
 			name := e.Object.Labels[v1.NodePoolLabelKey]
 			np, ok := cs.NodePoolState.Get(name, client.UnsafeDisableDeepCopy)
@@ -2450,22 +2453,24 @@ func expectPriced() {
 				continue
 			}
 			its, ok := cs.InstanceTypes.NodePool(np.Object)
-			g.Expect(ok).To(BeTrue())
+			g.Expect(ok).To(BeTrue(), "the instance types of %s", name)
 			it, ok := lo.Find(its, func(it *cloudprovider.InstanceType) bool {
 				return it.Name == e.Object.Labels[corev1.LabelInstanceTypeStable]
 			})
-			if !ok {
-				continue
-			}
-			price, ok := it.OfferingPrice(e.Object.Labels[corev1.LabelTopologyZone], e.Object.Labels[v1.CapacityTypeLabelKey])
-			if !ok {
-				continue
-			}
-			g.Expect(e.Derived.Cost).To(BeNumerically("~", price, 1e-9), e.Object.Name)
-			costs[name] += price
+			g.Expect(ok).To(BeTrue(), "the instance type of %s in %s's", e.Object.Name, name)
+			offering, ok := lo.Find(it.Offerings, func(o *cloudprovider.Offering) bool {
+				return o.Zone() == e.Object.Labels[corev1.LabelTopologyZone] && o.CapacityType() == e.Object.Labels[v1.CapacityTypeLabelKey] &&
+					(o.CapacityType() != v1.CapacityTypeReserved || o.ReservationID() == e.Object.Labels[cloudprovider.ReservationIDLabel])
+			})
+			g.Expect(ok).To(BeTrue(), "the offering of %s in %s's instance types", e.Object.Name, name)
+			g.Expect(e.Derived.Cost).To(BeNumerically("~", offering.Price, 1e-9), e.Object.Name)
+			costs[name] += offering.Price
+			counts[name]++
 		}
+		g.Expect(costs).ToNot(BeEmpty(), "the priced NodeClaims")
 		for name, cost := range costs {
-			g.Expect(cs.NodePoolState.Fields(name).Cost).To(BeNumerically("~", cost, 1e-9), name)
+			// The NodePool sums its NodeClaims' prices in millionths, each rounded.
+			g.Expect(cs.NodePoolState.Fields(name).Cost.PerHour()).To(BeNumerically("~", cost, float64(counts[name])*1e-6), name)
 		}
 	}).Should(Succeed())
 }

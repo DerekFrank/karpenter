@@ -502,7 +502,6 @@ var _ = Describe("TerminateFirstDrift", func() {
 					cloudprovider.ReservationIDLabel: reservationID,
 				}),
 			})
-			expectPriced()
 
 			nodePool = test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{
 				Disruption: v1.Disruption{ConsolidateAfter: v1.MustParseNillableDuration("1h"), Budgets: []v1.Budget{{Nodes: "100%"}}},

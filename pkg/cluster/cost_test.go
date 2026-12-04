@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -66,7 +68,7 @@ var _ = Describe("Cost", func() {
 		}
 	}
 	nodePoolCost := func(s karpentercluster.State, np *v1.NodePool) func() float64 {
-		return func() float64 { return s.NodePoolState.Fields(np.Name).Cost }
+		return func() float64 { return s.NodePoolState.Fields(np.Name).Cost.PerHour() }
 	}
 
 	It("should price a NodeClaim at its offering, and sum its NodePool's NodeClaims", func() {
@@ -140,19 +142,54 @@ var _ = Describe("Cost", func() {
 		Eventually(nodeClaimCost(cs, nc)).Should(BeNumerically("~", 0.50, 1e-9))
 		Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 0.50, 1e-9))
 	})
-	It("should drop a deleted NodePool's cost with its entry", func() {
+	It("should return a NodePool's cost to exactly zero once the NodeClaims it summed are gone", func() {
+		// 0.1 + 0.2 - 0.1 - 0.2 isn't 0 in float64.
+		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{{Name: instanceType.Name, Requirements: instanceType.Requirements, Offerings: []*cloudprovider.Offering{
+			{Requirements: spot.Requirements, Price: 0.1, Available: true, Compatible: true},
+			{Requirements: onDemand.Requirements, Price: 0.2, Available: true, Compatible: true},
+		}}})
+		cheap := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeSpot)
+		dear := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeOnDemand)
+		ExpectApplied(ctx, env.Client, cheap, dear)
+		Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 0.3, 1e-9))
+		ExpectDeleted(ctx, env.Client, cheap)
+		Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 0.2, 1e-9))
+		ExpectDeleted(ctx, env.Client, dear)
+		Eventually(nodePoolCost(cs, pool)).Should(Equal(0.0))
+	})
+	It("should price a reserved NodeClaim at its own reservation's offering", func() {
+		reserved := func(id string, price float64) *cloudprovider.Offering {
+			return &cloudprovider.Offering{Requirements: scheduling.NewLabelRequirements(map[string]string{
+				v1.CapacityTypeLabelKey: v1.CapacityTypeReserved, corev1.LabelTopologyZone: "test-zone-1", cloudprovider.ReservationIDLabel: id,
+			}), Price: price, Available: true, Compatible: true, ReservationCapacity: 1}
+		}
+		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{{Name: instanceType.Name, Requirements: instanceType.Requirements,
+			Offerings: []*cloudprovider.Offering{reserved("r-cheap", 0.25), reserved("r-dear", 0.75)}}})
+		cheap := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeReserved)
+		cheap.Labels[cloudprovider.ReservationIDLabel] = "r-cheap"
+		dear := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeReserved)
+		dear.Labels[cloudprovider.ReservationIDLabel] = "r-dear"
+		ExpectApplied(ctx, env.Client, cheap, dear)
+		Eventually(nodeClaimCost(cs, cheap)).Should(BeNumerically("~", 0.25, 1e-9))
+		Eventually(nodeClaimCost(cs, dear)).Should(BeNumerically("~", 0.75, 1e-9))
+		Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 1.00, 1e-9))
+	})
+	It("should cost nothing while its NodeClass's current generation isn't published", func() {
 		nc := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeSpot)
 		ExpectApplied(ctx, env.Client, nc)
+		Eventually(nodeClaimCost(cs, nc)).Should(BeNumerically("~", 1.50, 1e-9))
+		nodeClass := test.DefaultNodeClass()
+		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(nodeClass), nodeClass)).To(Succeed())
+		// The provider stays at the published generation, so the instance types it published stay while the NodeClass's
+		// new generation isn't published.
+		cloudProvider.SetObservedGeneration(nodeClass.Name, nodeClass.Generation)
+		nodeClass.Spec.Tags = map[string]string{"republish": test.RandomName()}
+		ExpectApplied(ctx, env.Client, nodeClass)
+		Eventually(nodeClaimCost(cs, nc)).Should(BeZero())
+		Eventually(nodePoolCost(cs, pool)).Should(BeZero())
+		cloudProvider.ClearObservedGeneration(nodeClass.Name)
+		Eventually(nodeClaimCost(cs, nc)).Should(BeNumerically("~", 1.50, 1e-9))
 		Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 1.50, 1e-9))
-		ExpectDeleted(ctx, env.Client, pool)
-		Eventually(func() bool {
-			for name := range cs.NodePoolState.List(client.UnsafeDisableDeepCopy) {
-				if name == pool.Name {
-					return true
-				}
-			}
-			return false
-		}).Should(BeFalse())
 	})
 	Context("NodeOverlays", func() {
 		var gated karpentercluster.State
@@ -201,6 +238,75 @@ var _ = Describe("Cost", func() {
 			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
 			Eventually(nodePoolCost(gated, pool)).Should(BeNumerically("~", 0.25, 1e-9))
 			Eventually(nodePoolCost(gated, pool2)).Should(BeNumerically("~", 0.25, 1e-9))
+		})
+		It("should cost nothing while its NodeClass's NodeOverlays aren't evaluated at its published generation", func() {
+			nc := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeSpot)
+			ExpectApplied(ctx, env.Client, nc)
+			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 1.50, 1e-9))
+			nodeClass := test.DefaultNodeClass()
+			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(nodeClass), nodeClass)).To(Succeed())
+			nodeClass.Spec.Tags = map[string]string{"republish": test.RandomName()}
+			ExpectApplied(ctx, env.Client, nodeClass)
+			Eventually(nodeClaimCost(gated, nc)).Should(BeZero())
+			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
+			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 1.50, 1e-9))
+		})
+		It("should price a NodeClaim applied before its NodePool by the overlay whose condition the NodePool decides", func() {
+			late := test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "late-nodepool"}})
+			late.Spec.Template.Labels = map[string]string{"team": "a"}
+			ExpectApplied(ctx, env.Client, test.NodeOverlay(v1alpha1.NodeOverlay{Spec: v1alpha1.NodeOverlaySpec{
+				Requirements:    []v1alpha1.NodeSelectorRequirement{{Key: "team", Operator: corev1.NodeSelectorOpIn, Values: []string{"a"}}},
+				PriceAdjustment: new("+2.5"),
+				Weight:          new(int32(10000)),
+			}}))
+			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
+			nc := costNodeClaim(late, instanceType.Name, v1.CapacityTypeSpot)
+			ExpectApplied(ctx, env.Client, nc)
+			// Until the NodePool is in its store, the overlay whose condition it decides doesn't apply.
+			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 1.50, 1e-9))
+			ExpectApplied(ctx, env.Client, late)
+			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 4.00, 1e-9))
+			Eventually(nodePoolCost(gated, late)).Should(BeNumerically("~", 4.00, 1e-9))
+		})
+		It("should cost nothing under a fixed price overlay for a NodeClaim without a label that prices it", func() {
+			nc := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeSpot)
+			delete(nc.Labels, corev1.LabelTopologyZone)
+			ExpectApplied(ctx, env.Client, nc, test.NodeOverlay(v1alpha1.NodeOverlay{Spec: v1alpha1.NodeOverlaySpec{
+				Requirements: []v1alpha1.NodeSelectorRequirement{{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{instanceType.Name}}},
+				Price:        new("0.25"),
+				Weight:       new(int32(10)),
+			}}))
+			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
+			Eventually(func(g Gomega) {
+				_, ok := gated.NodeClaims.Get(nc.Name)
+				g.Expect(ok).To(BeTrue())
+			}).Should(Succeed())
+			Consistently(nodeClaimCost(gated, nc)).Should(BeZero())
+			Consistently(nodePoolCost(gated, pool)).Should(BeZero())
+		})
+		It("should return to the base price once the overlay is gone, and stop following the NodePool", func() {
+			// A recompute after the price is set prices the NodeClaim at it.
+			var price atomic.Pointer[float64]
+			cloudprovider.SetNodeClaimPriceProvider(settablePricer{price: &price})
+			DeferCleanup(test.ResetNodeClaimPriceProvider)
+			nc := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeSpot)
+			overlay := test.NodeOverlay(v1alpha1.NodeOverlay{Spec: v1alpha1.NodeOverlaySpec{
+				Requirements:    []v1alpha1.NodeSelectorRequirement{{Key: "team", Operator: corev1.NodeSelectorOpIn, Values: []string{"a"}}},
+				PriceAdjustment: new("+2.5"),
+				Weight:          new(int32(10000)),
+			}})
+			ExpectApplied(ctx, env.Client, nc, overlay)
+			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
+			pool.Spec.Template.Labels = map[string]string{"team": "a"}
+			ExpectApplied(ctx, env.Client, pool)
+			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 4.00, 1e-9))
+			ExpectDeleted(ctx, env.Client, overlay)
+			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
+			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 1.50, 1e-9))
+			price.Store(new(9.0))
+			pool.Spec.Template.Labels = map[string]string{"team": "b"}
+			ExpectApplied(ctx, env.Client, pool)
+			Consistently(nodeClaimCost(gated, nc), time.Second).Should(BeNumerically("~", 1.50, 1e-9), "a NodePool change, want no recompute")
 		})
 	})
 	Context("NodeClaimPriceProvider", func() {
@@ -280,6 +386,19 @@ type annotationPricer struct {
 func (p annotationPricer) NodeClaimPrice(ctx context.Context, nodeClaim *v1.NodeClaim, instanceType *cloudprovider.InstanceType) (float64, bool) {
 	if price, err := strconv.ParseFloat(nodeClaim.Annotations[p.key], 64); err == nil {
 		return price, true
+	}
+	return p.DefaultNodeClaimPriceProvider.NodeClaimPrice(ctx, nodeClaim, instanceType)
+}
+
+// settablePricer prices every NodeClaim at the price it holds, once one is set, and otherwise leaves it to its offering.
+type settablePricer struct {
+	cloudprovider.DefaultNodeClaimPriceProvider
+	price *atomic.Pointer[float64]
+}
+
+func (p settablePricer) NodeClaimPrice(ctx context.Context, nodeClaim *v1.NodeClaim, instanceType *cloudprovider.InstanceType) (float64, bool) {
+	if price := p.price.Load(); price != nil {
+		return *price, true
 	}
 	return p.DefaultNodeClaimPriceProvider.NodeClaimPrice(ctx, nodeClaim, instanceType)
 }

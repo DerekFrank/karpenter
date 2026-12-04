@@ -19,6 +19,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 
 	"github.com/go-logr/logr"
@@ -36,11 +37,30 @@ import (
 // them.
 var costLabels = []string{corev1.LabelInstanceTypeStable, v1.CapacityTypeLabelKey, corev1.LabelTopologyZone, v1.NodePoolLabelKey}
 
+// Cost is a price per hour in millionths, rounded, which a NodePool's NodeClaims' prices sum in, so that the sum
+// returns exactly to what it was once the NodeClaims it added are gone, which a sum of float64s doesn't.
+type Cost int64
+
+// CostOf returns price, per hour, in millionths, rounded.
+func CostOf(price float64) Cost { return Cost(math.Round(price * 1e6)) }
+
+// PerHour returns the cost per hour.
+func (c Cost) PerHour() float64 { return float64(c) / 1e6 }
+
+// costSum is a contribution of a Cost to a field that sums every source's. The zero costSum contributes nothing.
+type costSum Cost
+
+// Update returns f with x in place of prev.
+func (x costSum) Update(f Cost, prev costSum) Cost { return f + Cost(x) - Cost(prev) }
+
 // pricedOffering is what a NodeClaim is priced by: its NodeClass's instance type's offering in its zone and capacity
-// type, as cloudprovider.InstanceType.OfferingPrice finds it.
+// type and, for a NodeClaim of a reservation, of its reservation.
 type pricedOffering struct {
 	instanceType       InstanceTypeKey
 	zone, capacityType string
+	// reservationID is the reservation of a reserved NodeClaim, by its cloudprovider.ReservationIDLabel, and empty for
+	// any other, or one without the label.
+	reservationID string
 }
 
 // nodeClaimCost prices each NodeClaim onto its own entry's Derived.Cost.
@@ -50,28 +70,31 @@ type nodeClaimCost struct {
 	log           logr.Logger
 	instanceTypes *InstanceTypes
 	nodePools     state.Reader[string, *v1.NodePool, NodePoolFields, NodePoolIntent]
-	// unpriced are the offerings a NodeClaim was priced at nothing for, each logged once.
-	unpriced sync.Map // bounded: offerings of the NodeClasses' instance types
+	// unpriced are the offerings a NodeClaim was priced at nothing for, each logged once. Nothing drops one, so it
+	// holds every offering ever priced at nothing over the process's life: one a provider reports no offering for.
+	unpriced sync.Map
 }
 
-// deriveCost prices each NodeClaim with every costLabel onto its entry's Derived.Cost: the price the
+// deriveCost prices each NodeClaim with every costLabel onto its entry's Derived.Cost, once its NodeClass's instance
+// types are published, with its NodeOverlays evaluated, for its current generation, and 0 until then: the price the
 // NodeClaimPriceProvider gives for the NodeClaim alone, or its offering's price with the NodeOverlays its NodePool
-// meets applied. It Reads the NodeClaim's instance type, so that a price the provider publishes reprices it; its
-// offering, while an overlay prices one of the instance type's offerings; and its NodePool, while an overlay whose
-// condition the NodePool decides prices the offering.
+// meets applied. It Reads the NodeClaim's NodeClass, so that a publish or an evaluation prices it; its instance type,
+// so that a price the provider publishes reprices it; its offering, while an overlay prices one of the instance type's
+// offerings; and its NodePool, while an overlay whose condition the NodePool decides prices the offering.
 func (n *NodeClaims) deriveCost(ctx context.Context, instanceTypes *InstanceTypes, nodePools *NodePoolState) {
 	c := &nodeClaimCost{ctx: ctx, log: log.FromContext(ctx), instanceTypes: instanceTypes, nodePools: nodePools.Reader}
-	state.Derive(n.Reader, n.store,
-		func(name string, e NodeClaimEntry) string {
-			if _, ok := pricedOfferingOf(e.Object); !ok {
-				return ""
+	opts := make([]state.DeriveOption, 0, len(instanceTypes.nodeClasses.kinds)+3)
+	for _, k := range instanceTypes.nodeClasses.kinds {
+		// The NodeClaim's own NodeClassRef is the NodeClass it was launched from, which keys its instance type's entry
+		// (pricedOfferingOf), rather than its NodePool's nodeClassRef, which may since name another.
+		opts = append(opts, state.Reads(k.store.Reader, func(_ string, e NodeClaimEntry) []string {
+			if ref := e.Object.Spec.NodeClassRef; ref != nil && ref.GroupKind() == k.gk {
+				return []string{ref.Name}
 			}
-			return name
-		},
-		func(_ string, e NodeClaimEntry) state.Value[float64] {
-			return state.Value[float64]{V: c.price(e.Object)}
-		},
-		func(d *NodeClaimDerived) *float64 { return &d.Cost },
+			return nil
+		}))
+	}
+	opts = append(opts,
 		state.Reads(instanceTypes.Reader, func(_ string, e NodeClaimEntry) []InstanceTypeKey {
 			if o, ok := pricedOfferingOf(e.Object); ok {
 				return []InstanceTypeKey{o.instanceType}
@@ -91,6 +114,19 @@ func (n *NodeClaims) deriveCost(ctx context.Context, instanceTypes *InstanceType
 			return nil
 		}),
 	)
+	state.Derive(n.Reader, n.store,
+		func(name string, e NodeClaimEntry) string {
+			if _, ok := pricedOfferingOf(e.Object); !ok {
+				return ""
+			}
+			return name
+		},
+		func(_ string, e NodeClaimEntry) state.Value[float64] {
+			return state.Value[float64]{V: c.price(e.Object)}
+		},
+		func(d *NodeClaimDerived) *float64 { return &d.Cost },
+		opts...,
+	)
 }
 
 // pricedOfferingOf returns the offering a NodeClaim is priced by, and false for a NodeClaim without a NodeClass or
@@ -104,23 +140,32 @@ func pricedOfferingOf(nodeClaim *v1.NodeClaim) (pricedOffering, bool) {
 			return pricedOffering{}, false
 		}
 	}
-	return pricedOffering{
+	o := pricedOffering{
 		instanceType: InstanceTypeKey{NodeClass: *nodeClaim.Spec.NodeClassRef, Name: nodeClaim.Labels[corev1.LabelInstanceTypeStable]},
 		zone:         nodeClaim.Labels[corev1.LabelTopologyZone],
 		capacityType: nodeClaim.Labels[v1.CapacityTypeLabelKey],
-	}, true
+	}
+	if o.capacityType == v1.CapacityTypeReserved && cloudprovider.ReservationIDLabel != "" {
+		o.reservationID = nodeClaim.Labels[cloudprovider.ReservationIDLabel]
+	}
+	return o, true
 }
 
-// offering returns the offering of the instance type entry it of o's zone and capacity type, the first as
-// cloudprovider.InstanceType.OfferingPrice finds it.
+// offering returns the first offering of the instance type entry it of o's zone and capacity type, and of o's
+// reservation for a NodeClaim of one: two reservations of an instance type in a zone are two offerings, each priced
+// apart.
 func (o pricedOffering) offering(it InstanceTypeEntry) (*cloudprovider.Offering, bool) {
 	if it.Object.InstanceType == nil {
 		return nil, false
 	}
 	for _, offering := range it.Object.Offerings {
-		if offering.Zone() == o.zone && offering.CapacityType() == o.capacityType {
-			return offering, true
+		if offering.Zone() != o.zone || offering.CapacityType() != o.capacityType {
+			continue
 		}
+		if o.reservationID != "" && offering.ReservationID() != o.reservationID {
+			continue
+		}
+		return offering, true
 	}
 	return nil, false
 }
@@ -152,9 +197,13 @@ func (p PriceOverlays) dependOnNodePool() bool {
 	return len(p) > 0 && len(p[0].Condition) > 0
 }
 
-// price returns what a NodeClaim with every costLabel costs per hour, or 0, logged once per offering, when nothing
+// price returns what a NodeClaim with every costLabel costs per hour: 0 until its NodeClass's instance types are
+// published, with its NodeOverlays evaluated, for its current generation, and 0, logged once per offering, when nothing
 // prices it.
 func (c *nodeClaimCost) price(nodeClaim *v1.NodeClaim) float64 {
+	if !c.instanceTypes.evaluated(c.instanceTypes.nodeClasses.Get(*nodeClaim.Spec.NodeClassRef, client.UnsafeDisableDeepCopy)) {
+		return 0
+	}
 	if price, ok := cloudprovider.PriceNodeClaim(c.ctx, nodeClaim, nil); ok {
 		return price
 	}
@@ -189,11 +238,8 @@ func (c *nodeClaimCost) price(nodeClaim *v1.NodeClaim) float64 {
 }
 
 // logUnpriced logs, once per offering, a NodeClaim that nothing prices: its NodeClass's instance types are published,
-// and have no offering of its instance type, zone and capacity type. While they aren't published, it isn't logged.
+// and have no offering of its instance type, zone and capacity type, and reservation for a NodeClaim of one.
 func (c *nodeClaimCost) logUnpriced(nodeClaim *v1.NodeClaim, o pricedOffering) {
-	if !c.instanceTypes.Synced(o.instanceType.NodeClass) {
-		return
-	}
 	if _, logged := c.unpriced.LoadOrStore(o, struct{}{}); logged {
 		return
 	}

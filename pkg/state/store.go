@@ -300,10 +300,11 @@ func (r Reader[K, O, D, I]) Synced() bool {
 // touch stores key's entry again in a new slot and notifies its subscribers, so that the Derives from the store
 // recompute key's contribution, for a contribution that reads another store's entry that changed, such as a pod's,
 // which reads the drivers of the PVCs it mounts. The new slot refuses the commit of a recompute that read the other
-// store before it changed, as a changed entry would. It indexes the entry again, so that a Reads' of that reads the
-// stores the Derive follows, such as a NodeClaim's offering, found through its instance type, re-runs with them. A
+// store before it changed, as a changed entry would. It indexes the entry again in reindex, the indexes of the
+// Derive's Reads, so that a Reads' of that reads the stores the Derive follows, such as a NodeClaim's offering, found
+// through its instance type, re-runs with them; the store's other indexes read the entry alone, which is as it was. A
 // Derive's Reads is its caller.
-func (c *core[K, O, D, I]) touch(key K) {
+func (c *core[K, O, D, I]) touch(key K, reindex []indexer[K, O, D, I]) {
 	c.mu.Lock()
 	cur, ok := c.load(key)
 	if !ok || !cur.exists {
@@ -311,7 +312,9 @@ func (c *core[K, O, D, I]) touch(key K) {
 		return
 	}
 	next := *cur
-	c.indexLocked(key, &next)
+	for _, x := range reindex {
+		x.updateLocked(key, &next)
+	}
 	c.slots.Store(key, &next)
 	c.pending = append(c.pending, Change[K, O, D, I]{Key: key, Old: cur.entry, New: next.entry, Existed: true, Exists: true})
 	c.unlock()

@@ -121,7 +121,7 @@ func (c *Controller) collect(emit metrics.Emit) {
 		if !nodepoolutils.IsManaged(nodePool, c.cloudProvider) {
 			continue
 		}
-		emit.Gauge(ClusterCost, e.Derived.Cost, nodePool.Name)
+		emit.Gauge(ClusterCost, e.Derived.Cost.PerHour(), nodePool.Name)
 		if _, until, backedOff := karpentercluster.DriftBackoffAt(e, now); backedOff {
 			emit.Gauge(DriftBackoffSeconds, until.Sub(now).Seconds(), nodePool.Name)
 		}

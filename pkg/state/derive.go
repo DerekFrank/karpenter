@@ -134,9 +134,10 @@ func FromObject() DeriveOption { return fromObject{} }
 // follower is a Reads of a source store keyed by K1.
 type follower[K1 comparable, O1, D1, I1 any] interface {
 	DeriveOption
-	// follow keeps the Derive's contributions from src current with the store it reads, and returns a func that stops
-	// it.
-	follow(src *core[K1, O1, D1, I1]) (stop func())
+	// index indexes src by the Reads' of, and returns it with follow, which keeps the Derive's contributions from src
+	// current with the store it reads, touching each key the index holds under a changed key with reindex, the indexes
+	// of every Reads of the Derive, and returns a func that stops it and drops the index.
+	index(src *core[K1, O1, D1, I1]) (idx indexer[K1, O1, D1, I1], follow func(reindex []indexer[K1, O1, D1, I1]) (stop func()))
 }
 
 type reads[K1 comparable, O1, D1, I1 any, K3 comparable, O3, D3, I3 any] struct {
@@ -152,22 +153,26 @@ func (reads[K1, O1, D1, I1, K3, O3, D3, I3]) deriveOption() {}
 // the contribution of each source entry that of returns the key for. It indexes the source store by of, so of runs
 // under the source store's lock on every change of an entry, and is pure, cheap and never blocks, like a contribution.
 // of may read the entries of the stores the Derive Reads, such as a NodeClaim's offering, found through the instance
-// type it Reads: each recompute a dep's change triggers indexes the source entry again. A recompute that read dep before it changed is refused at commit, and the one the change triggers holds; every Derive from the source store recomputes the entry, and a
-// Derive that reads no dep compares its unchanged contribution away.
+// type it Reads: each recompute a dep's change triggers re-runs the of of each of the Derive's Reads on the source
+// entry, and no other index of the source store, which reads the entry alone, as it was. A recompute that read dep
+// before it changed is refused at commit, and the one the change triggers holds; every Derive from the source store
+// recomputes the entry, and a Derive that reads no dep compares its unchanged contribution away.
 func Reads[K1 comparable, O1, D1, I1 any, K3 comparable, O3, D3, I3 any](dep Reader[K3, O3, D3, I3], of func(K1, Entry[O1, D1, I1]) []K3) DeriveOption {
 	return reads[K1, O1, D1, I1, K3, O3, D3, I3]{dep: dep, of: of}
 }
 
-func (r reads[K1, O1, D1, I1, K3, O3, D3, I3]) follow(src *core[K1, O1, D1, I1]) func() {
+func (r reads[K1, O1, D1, I1, K3, O3, D3, I3]) index(src *core[K1, O1, D1, I1]) (indexer[K1, O1, D1, I1], func([]indexer[K1, O1, D1, I1]) func()) {
 	idx := newIndex(src, r.of)
-	unsubscribe := r.dep.Subscribe(func(c Change[K3, O3, D3, I3]) {
-		for _, key := range idx.lookup(c.Key) {
-			src.touch(key)
+	return idx, func(reindex []indexer[K1, O1, D1, I1]) func() {
+		unsubscribe := r.dep.Subscribe(func(c Change[K3, O3, D3, I3]) {
+			for _, key := range idx.lookup(c.Key) {
+				src.touch(key, reindex)
+			}
+		})
+		return func() {
+			unsubscribe()
+			src.removeIndex(idx)
 		}
-	})
-	return func() {
-		unsubscribe()
-		src.removeIndex(idx)
 	}
 }
 
@@ -246,8 +251,17 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 	to.s.lock()
 	to.s.addSourceLocked(d, d.synced, d.stop)
 	to.s.unlock()
+	// Every Reads' index is built before any follows, so that each touch re-runs the of of each: of may read the stores
+	// the Derive Reads.
+	reindex := make([]indexer[K1, O1, D1, I1], 0, len(follows))
+	starts := make([]func([]indexer[K1, O1, D1, I1]) func(), 0, len(follows))
 	for _, f := range follows {
-		d.follows = append(d.follows, f.follow(src))
+		idx, follow := f.index(src)
+		reindex = append(reindex, idx)
+		starts = append(starts, follow)
+	}
+	for _, follow := range starts {
+		d.follows = append(d.follows, follow(reindex))
 	}
 	d.unsubscribe = from.Subscribe(func(c Change[K1, O1, D1, I1]) {
 		if unchanged == nil || !unchanged(c) {

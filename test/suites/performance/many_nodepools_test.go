@@ -37,9 +37,10 @@ import (
 // The "Many Diverse NodePools" scenario is the inverse of the other performance tests: instead of scaling
 // a large number of pods against a single NodePool, it registers a large number of *diverse* NodePools and
 // only a handful of pods/nodes. This isolates the cost that scales with NodePool cardinality rather than
-// with pod or node count, e.g. the per-NodePool bookkeeping done by cluster cost tracking, the NodePool
-// counter/metrics controllers, and cluster state. A memory regression in any of those paths shows up here
-// as elevated Karpenter controller memory even though the cluster itself is tiny.
+// with pod or node count, e.g. the per-NodePool derived fields in cluster state, such as each NodePool's
+// cost, summed from its NodeClaims' costs, and the NodePool counter/metrics controllers. A memory
+// regression in any of those paths shows up here as elevated Karpenter controller memory even though the
+// cluster itself is tiny.
 
 const (
 	manyNodePoolsCount           = 500
@@ -48,8 +49,8 @@ const (
 
 	// The "targeted" test pins one small deployment to each of a subset of NodePools via a nodeSelector on the
 	// built-in karpenter.sh/nodepool label (i.e. node affinity to a specific NodePool). That lands pods on that
-	// many distinct NodePools, driving real per-NodePool provisioning and populating cluster cost tracking
-	// across many NodePools at once rather than just scanning them. Node count is high here by design.
+	// many distinct NodePools, driving real per-NodePool provisioning and summing NodeClaim costs onto the
+	// cost of many NodePools at once rather than just scanning them. Node count is high here by design.
 	// manyNodePoolsTargetPools is how many of the NodePools receive a workload; scale-in zeroes out half of
 	// those deployments so their nodes consolidate away.
 	manyNodePoolsTargetPools = 150
@@ -169,9 +170,9 @@ var _ = Describe("Performance", Label(debug.NoWatch), func() {
 			}
 			env.ExpectCreated(objs...)
 
-			// A deliberately small, resource-light deployment: enough pods to spin up a few NodeClaims (so the
-			// cost-tracking path is actually exercised) while keeping the node count small. The pressure in this
-			// scenario comes from NodePool cardinality, not from the pod/node count. A zone topology-spread
+			// A deliberately small, resource-light deployment: enough pods to spin up a few NodeClaims (so their
+			// costs are actually summed onto their NodePools') while keeping the node count small. The pressure
+			// in this scenario comes from NodePool cardinality, not from the pod/node count. A zone topology-spread
 			// constraint plus a toleration for the tainted NodePools make the scheduler exercise its
 			// topology/taint bookkeeping across the whole NodePool set.
 			By(fmt.Sprintf("Creating a small deployment of %d pods", manyNodePoolsPodCount))
@@ -195,13 +196,14 @@ var _ = Describe("Performance", Label(debug.NoWatch), func() {
 			Expect(scaleOutReport.TotalPods).To(Equal(manyNodePoolsPodCount), "Should have all pods scheduled")
 
 			// The core guard: controller memory must stay bounded even with a high cardinality of NodePools.
-			// This is the regression class that motivated the memory optimizations in cluster cost tracking.
+			// This is the regression class that motivated deriving a NodePool's cost in cluster state, summed from its
+			// NodeClaims' costs, rather than tracking it in a pricing controller of its own.
 			ExpectGates(scaleOutReport, "manyNodePools/scaleOut")
 
 			// ========== PHASE 2: SCALE-IN / CONSOLIDATION ==========
-			// Scaling the deployment down exercises the disruption/consolidation controllers, which recompute
-			// cluster cost across every NodePool. With this many NodePools that is the memory-sensitive path we
-			// want to guard. The absolute node count is small, so consolidation may not remove nodes; the value
+			// Scaling the deployment down exercises the disruption/consolidation controllers, which read
+			// the cost cluster state derives for every NodePool. With this many NodePools that is the
+			// memory-sensitive path we want to guard. The absolute node count is small, so consolidation may not remove nodes; the value
 			// here is the controller's memory/CPU behavior while evaluating disruption at high NodePool cardinality.
 			By("Scaling the deployment down to trigger consolidation")
 			initialNodes := scaleOutReport.TotalNodes
@@ -224,8 +226,8 @@ var _ = Describe("Performance", Label(debug.NoWatch), func() {
 			// This variant complements the "few nodes" case above: instead of letting pods collapse onto the
 			// single cheapest NodePool, each deployment is pinned to a specific NodePool via a nodeSelector on
 			// the built-in karpenter.sh/nodepool label (node affinity to that NodePool). Pods therefore land on
-			// many distinct NodePools, driving real per-NodePool provisioning and populating cluster cost
-			// tracking across many NodePools at once. Node count is high here by design.
+			// many distinct NodePools, driving real per-NodePool provisioning and summing NodeClaim costs
+			// onto the cost of many NodePools at once. Node count is high here by design.
 			scaleInPools := manyNodePoolsTargetPools / 2
 
 			// ========== PHASE 1: SCALE-OUT (one pinned deployment per targeted NodePool) ==========

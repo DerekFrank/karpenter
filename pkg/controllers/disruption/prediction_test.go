@@ -80,7 +80,6 @@ var _ = Describe("Prediction", func() {
 				}),
 			),
 		})
-		expectPriced()
 
 		nodePool = test.NodePool(v1.NodePool{
 			Spec: v1.NodePoolSpec{

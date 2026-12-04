@@ -43,35 +43,34 @@ in `Derived`. See [Claims](#claims).
   (`NodeClaims`, the managed nodes, with `NodeClaimsByProviderID` and an
   unexported index by NodePool, the `Deletion`, `Nomination` and `BufferPods`
   handles, and `Registered`, `InFlight`, `Deleting`, `Nominated` and
-  `HasBufferPods`), `nodeclaimcost.go` (each NodeClaim's cost, priced onto
-  its own entry), `node.go` (`Nodes` with `Unmanaged`, `CSINodes`),
-  `nodeview.go` (`NodeKey` and `NodeView`), `nodeusage.go` (the pod usage on a
-  Node's entry), `pod.go` (`Pods`, `PodsByNode`, `PodsByDaemonSet` and
-  `PodsBySimulatedNodeClaim`, `DaemonSetPod`, `PodsOn`, and the
-  `PodScheduling` handle), `pvc.go` (PVCs and their drivers), `cluster.go`
-  (the synthetic `Cluster{}` and its cluster-wide values), `nodepool.go` (`NodePoolState`
-  and its fields), split by concern into `nodepooldisruption.go` (the
-  disruption budget counts), `nodepooldriftbackoff.go` (the `DriftBackoffs`
-  handle), `nodepoolmembers.go` (`LaunchedNodes` and
-  `UnlaunchedNodeClaims`), `nodepoolregistration.go` (the `Registrations`
-  handle and `RegistrationHealth`) and `nodepoolreservation.go` (the node
-  count, replica, replacement and resource reservations), `nodehealth.go`
-  (`NodeCounts`, `NodePoolState.NodeHealth`, and the builders
-  `Clusters.DeriveNodeHealth` and `NodePoolState.DeriveLegacyNodeHealth`,
-  which count by a controller's own policy and return its `UnhealthyNodes`),
-  `disruptioninputs.go`
+  `HasBufferPods`), `nodeclaimcost.go` (each NodeClaim's cost, priced onto its
+  own entry), `node.go` (`Nodes` with `Unmanaged`, `CSINodes`), `nodeview.go`
+  (`NodeKey` and `NodeView`), `nodeusage.go` (the pod usage on a Node's entry),
+  `pod.go` (`Pods`, `PodsByNode`, `PodsByDaemonSet` and
+  `PodsBySimulatedNodeClaim`, `DaemonSetPod`, `PodsOn`, and the `PodScheduling`
+  handle), `pvc.go` (PVCs and their drivers), `cluster.go` (the synthetic
+  `Cluster{}` and its cluster-wide values), `nodepool.go` (`NodePoolState` and
+  its fields), split by concern into `nodepooldisruption.go` (the disruption
+  budget counts), `nodepooldriftbackoff.go` (the `DriftBackoffs` handle),
+  `nodepoolmembers.go` (`LaunchedNodes` and `UnlaunchedNodeClaims`),
+  `nodepoolregistration.go` (the `Registrations` handle and
+  `RegistrationHealth`) and `nodepoolreservation.go` (the node count, replica,
+  replacement and resource reservations), `nodehealth.go` (`NodeCounts`,
+  `NodePoolState.NodeHealth`, and the builders `Clusters.DeriveNodeHealth` and
+  `NodePoolState.DeriveLegacyNodeHealth`, which count by a controller's own
+  policy and return its `UnhealthyNodes`), `disruptioninputs.go`
   (`DisruptionSource` and `RepairSource`), `capacityquota.go`
-  (`CapacityQuotaState`, and the quota controller, `NewQuotaController`,
-  which builds each enforced quota's Derives and claims), `nodeclass.go` (`NodeClasses`, an object store per kind
-  of NodeClass the provider supports, `Published` and `FeedStatusOf`), `instancetype.go`
-  (`InstanceTypes`, the instance type and offering stores and their reads),
-  `instancetypepublisher.go` (the `InstanceTypePublisher` handle of those
-  stores and of each NodeClass's published generation),
-  `nodeoverlay.go` (`NodeOverlays`, and the `Adjustments` handle of their
-  adjustments), `intent.go` (`newIntent`, which counts every handle's
-  conflicts, and `RetryOnConflict`) and `metrics.go` (the intent conflict,
-  intent retry and claim expiry counters). `state.go` composes them. See
-  [The instance type layout](#the-instance-type-layout).
+  (`CapacityQuotaState`, and the quota controller, `NewQuotaController`, which
+  builds each enforced quota's Derives and claims), `nodeclass.go`
+  (`NodeClasses`, an object store per kind of NodeClass the provider supports,
+  `Published` and `FeedStatusOf`), `instancetype.go` (`InstanceTypes`, the
+  instance type and offering stores and their reads), `instancetypepublisher.go`
+  (the `InstanceTypePublisher` handle of those stores and of each NodeClass's
+  published generation), `nodeoverlay.go` (`NodeOverlays`, and the `Adjustments`
+  handle of their adjustments), `intent.go` (`newIntent`, which counts every
+  handle's conflicts, and `RetryOnConflict`) and `metrics.go` (the intent
+  conflict, intent retry and claim expiry counters). `state.go` composes them.
+  See [The instance type layout](#the-instance-type-layout).
   `pkg/cluster/prediction` and `pkg/cluster/virtualpods` hold the prediction
   store and the CapacityBuffer virtual pods.
 - **`cluster.State`** holds every store's Reader, the indexes on them and the
@@ -396,18 +395,21 @@ request behind them.
   `dep` a source entry reads, such as
   `Derive(pods, nodes, podNodeKey, podContributionOf(ctx, pvcs), usageField, state.Reads(pvcs, mountsPVCs))`.
   The `Derive` indexes its source store by `of`, and on each change of `dep`'s
-  entry under a key, including one that appears or drops, the `Derive`s from
-  the source recompute each source key indexed under it; one
+  entry under a key, including one that appears or drops, touches each source
+  key indexed under it: the `Derive`s from the source recompute it, and one
   that reads no `dep` compares its unchanged contribution away. A recompute
   that read `dep` before it changed is refused at commit, and the one `dep`'s
-  change triggers holds. It stops
-  with its `Derivation`, and `Remove` drops its index.
-- **`of` may read the stores the `Derive` `Reads`**, as each recompute a
-  `dep`'s change triggers indexes the source entry again: a NodeClaim's cost
-  `Reads` its instance type by its labels, its offering, found through that
-  instance type, while an overlay prices one of the instance type's offerings,
-  and its NodePool while an overlay whose condition the NodePool decides
-  prices it, so a NodeClaim no overlay prices follows no NodePool.
+  change triggers holds. It stops with its `Derivation`, and `Remove` drops
+  its index.
+- **`of` may read the stores the `Derive` `Reads`**, as a touch re-runs the
+  `of` of each of the `Derive`'s `Reads` on the source entry, so the entry
+  moves to the keys it reads now. It re-runs no other index of the source
+  store: those read the entry alone, which a touch leaves as it was. A
+  NodeClaim's cost `Reads` its NodeClass, by its own `NodeClassRef`; its
+  instance type, by its labels; its offering, found through that instance
+  type, while an overlay prices one of the instance type's offerings; and its
+  NodePool, while an overlay whose condition the NodePool decides prices it,
+  so a NodeClaim no overlay prices follows no NodePool.
 
 ## Intent
 
@@ -834,17 +836,22 @@ type NodeDerived struct {
 - **A NodeClaim's cost is on its own entry.** `NodeClaimDerived.Cost` is the
   price the `NodeClaimPriceProvider` gives for the NodeClaim alone, or its
   offering's price, the first offering of its NodeClass's instance type in its
-  zone and capacity type, with the NodeOverlays its NodePool meets applied:
-  a `Derive` from the NodeClaim store onto itself, keyed by the NodeClaim's
-  name while it has every label that prices it. An offering the instance type
-  stores don't have prices it at 0, logged once per offering once its
-  NodeClass's instance types are published.
+  zone and capacity type, and of its reservation for a reserved NodeClaim,
+  with the NodeOverlays its NodePool meets applied: a `Derive` from the
+  NodeClaim store onto itself, keyed by the NodeClaim's name while it has
+  every label that prices it. It's 0 until the NodeClaim's NodeClass, by its
+  own `NodeClassRef`, has its instance types published, and with the
+  NodeOverlay feature gate its NodeOverlays evaluated, for its current
+  generation. An offering the instance type stores don't have then prices it
+  at 0, logged once per offering.
 - **A NodePool's entry sums its NodeClaims**, one `Derive` per field of
   `NodePoolFields`, each keyed by the NodeClaim's NodePool label: `Usage` and
   the `NodeClaims` counts (`FromObject`), `Drifted` (`FromObject`, a
   `state.Count`), `Disruption`, which reads the NodeClaim's linked Node and
-  deletion mark, and `Cost`, a `state.Sum` of each NodeClaim's
-  `Derived.Cost`, which the NodePool metrics and balanced consolidation read.
+  deletion mark, and `Cost`, a `cluster.Cost` summing each NodeClaim's
+  `Derived.Cost` in millionths, so that the sum returns exactly to zero once
+  its NodeClaims are gone, which the NodePool metrics and balanced
+  consolidation read through `Cost.PerHour`.
   A NodePool's `Cost` goes with its entry.
 
 ## The instance type layout

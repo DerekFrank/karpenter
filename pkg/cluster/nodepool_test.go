@@ -38,10 +38,13 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
+	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
+	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
@@ -70,16 +73,20 @@ var _ = Describe("NodePool", func() {
 				statetest.ExpectContribution(GinkgoT(), b, pair[0], pair[1])
 			}
 		}
+		for _, b := range []Cost{0, base.Cost} {
+			statetest.ExpectContribution(GinkgoT(), b, costSum(CostOf(0.1)), costSum(CostOf(0.2)))
+		}
 		// A NodeClaim's whole usage leaving drops the resources it zeroes, and an empty NodePool's usage is nil.
 		f := nodeClaimUsage{}.Update(launched.Update(nil, nodeClaimUsage{}), launched)
 		Expect(f).To(BeNil(), "usage = %+v once its only NodeClaim left, want nil", f)
 	})
 	// Changes NodeClaims and Nodes at random, concurrently, through the stores' own sources, and checks each NodePool's
 	// fields against a recount of the stores by each field's definition: the usage, the NodeClaim counts, the
-	// disruption counts and the node health.
+	// disruption counts, the drifted count, the cost and the node health.
 	DescribeTable("should keep fields that match a recount of their definitions",
 		func(seed uint64) {
 			s := newState(options.ToContext(context.Background(), test.Options()), clock.RealClock{}, fake.NewCloudProvider(), WithRepairPolicyMatcher(testMatcher()))
+			publishCostInstanceTypes(s)
 			var wg sync.WaitGroup
 			for w := range 8 {
 				wg.Go(func() {
@@ -117,7 +124,7 @@ func nodeResources(q string) corev1.ResourceList {
 func contributionBase() NodePoolFields {
 	return NodePoolFields{
 		Usage: nodeResources("8"), NodeClaims: NodeClaimCounts{Active: 3, Deleting: 1},
-		Disruption: NodePoolDisruption{Nodes: 4, Disrupting: 1, NotReady: 2},
+		Disruption: NodePoolDisruption{Nodes: 4, Disrupting: 1, NotReady: 2}, Drifted: 1, Cost: CostOf(1.5),
 		NodeHealth: NodeCounts{Nodes: 3, Unhealthy: 1}, Reserved: 2, ReservedResources: nodeResources("4"),
 	}
 }
@@ -140,8 +147,9 @@ func changeAtRandom(r *rand.Rand, s State, rv string) {
 		Expect(s.Deletion.Unmark(name)).To(Succeed())
 	case 4, 5, 6:
 		nc := &v1.NodeClaim{
-			ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), ResourceVersion: rv, Labels: map[string]string{v1.NodePoolLabelKey: pool}},
-			Spec:       v1.NodeClaimSpec{NodeClassRef: test.NodeClaim().Spec.NodeClassRef},
+			ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), ResourceVersion: rv, Labels: map[string]string{v1.NodePoolLabelKey: pool, corev1.LabelInstanceTypeStable: "small",
+				v1.CapacityTypeLabelKey: lo.Ternary(r.IntN(2) == 0, v1.CapacityTypeSpot, v1.CapacityTypeOnDemand), corev1.LabelTopologyZone: "zone"}},
+			Spec: v1.NodeClaimSpec{NodeClassRef: test.NodeClaim().Spec.NodeClassRef},
 			Status: v1.NodeClaimStatus{Capacity: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse(fmt.Sprint(1 + r.IntN(4))), corev1.ResourceMemory: resource.MustParse("0"),
 			}},
@@ -149,10 +157,13 @@ func changeAtRandom(r *rand.Rand, s State, rv string) {
 		if r.IntN(4) != 0 {
 			nc.Status.ProviderID = "fake://" + name
 		}
+		if r.IntN(6) == 0 {
+			delete(nc.Labels, corev1.LabelTopologyZone)
+		}
 		if r.IntN(5) == 0 {
 			nc.DeletionTimestamp, nc.Finalizers = &metav1.Time{Time: time.Unix(1, 0)}, []string{"test"}
 		}
-		for _, condition := range []string{v1.ConditionTypeInitialized, v1.ConditionTypeDisruptionReason, v1.ConditionTypeRebooting, v1.ConditionTypeInstanceTerminating} {
+		for _, condition := range []string{v1.ConditionTypeInitialized, v1.ConditionTypeDisruptionReason, v1.ConditionTypeRebooting, v1.ConditionTypeInstanceTerminating, v1.ConditionTypeDrifted} {
 			if r.IntN(3) == 0 {
 				nc.Status.Conditions = append(nc.Status.Conditions, status.Condition{
 					Type: condition, Status: lo.Ternary(r.IntN(4) == 0, metav1.ConditionFalse, metav1.ConditionTrue), Reason: condition,
@@ -216,6 +227,17 @@ func recountNodePools(s State) map[string]NodePoolFields {
 			}
 			return n
 		})
+		// Drifted: the NodeClaims whose Drifted condition is true, until they're deleting.
+		if !deleted(nc) && conditionTrue(nc, v1.ConditionTypeDrifted) {
+			update(pool, func(n NodePoolFields) NodePoolFields { n.Drifted++; return n })
+		}
+		// Cost: every NodeClaim with each label that prices it, at its offering's price, until it's gone.
+		if _, ok := nc.Labels[corev1.LabelTopologyZone]; ok {
+			update(pool, func(n NodePoolFields) NodePoolFields {
+				n.Cost += CostOf(costPrices[nc.Labels[v1.CapacityTypeLabelKey]])
+				return n
+			})
+		}
 		if nc.Status.ProviderID == "" {
 			continue
 		}
@@ -253,6 +275,30 @@ func recountNodePools(s State) map[string]NodePoolFields {
 func nonzeroFields(f NodePoolFields) NodePoolFields {
 	f.Usage = lo.OmitBy(f.Usage, func(_ corev1.ResourceName, q resource.Quantity) bool { return q.IsZero() })
 	return f
+}
+
+// costPrices are the prices of the offerings of the instance type publishCostInstanceTypes publishes, by capacity type.
+var costPrices = map[string]float64{v1.CapacityTypeSpot: 0.1, v1.CapacityTypeOnDemand: 0.2}
+
+// publishCostInstanceTypes publishes, for the NodeClass of test.NodeClaim, one instance type, small, with an offering
+// in zone of each capacity type costPrices prices, as the instance type feed does.
+func publishCostInstanceTypes(s State) {
+	GinkgoHelper()
+	ref := *test.NodeClaim().Spec.NodeClassRef
+	sources(s.NodeClaims).Put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
+	var offerings []cloudprovider.Offering
+	for capacityType, price := range costPrices {
+		offerings = append(offerings, cloudprovider.Offering{
+			Requirements: scheduling.NewLabelRequirements(map[string]string{corev1.LabelTopologyZone: "zone", v1.CapacityTypeLabelKey: capacityType}),
+			Price:        price, Available: true, Compatible: true,
+		})
+	}
+	e, ok := s.NodeClasses.Get(ref)
+	Expect(ok).To(BeTrue())
+	Expect(s.InstanceTypePublisher.Publish(ref, &e, cloudprovider.InstanceTypeSet{
+		Items: cloudprovider.InstanceTypes{fake.NewInstanceType("small", fake.WithOfferings(offerings...))}, ObservedGeneration: 1,
+	})).To(Succeed())
+	Expect(s.InstanceTypes.Synced(ref)).To(BeTrue())
 }
 
 var _ = Describe("NodePool Disruption Reboot", func() {

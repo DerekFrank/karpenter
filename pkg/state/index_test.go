@@ -290,6 +290,44 @@ var _ = ginkgo.Describe("Derive Reads", func() {
 		pvcs.Feed(pvc("y"), 1)
 		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 11, Count: 2}}, "m": {poolUsage: poolUsage{CPU: 1, Count: 2}}}), "once y is back")
 	})
+	ginkgo.It("should follow an of that reads a store the Derive Reads to the keys it moves to, re-running only the Derive's Reads", func() {
+		// Each pod mounts the PVC its claim in claims names, so the of of the Reads of pvcs reads claims.
+		pods := NewStore[types.NamespacedName, testPod, struct{}, struct{}]()
+		claims, pvcs, nodes := NewStore[types.NamespacedName, string, struct{}, struct{}](), NewStore[types.NamespacedName, int64, struct{}, struct{}](), newPools()
+		claimed := func(k types.NamespacedName) []types.NamespacedName {
+			e, ok := claims.Get(k)
+			if !ok {
+				return nil
+			}
+			return []types.NamespacedName{pvc(e.Object)}
+		}
+		var other atomic.Int64
+		NewIndex(pods, func(types.NamespacedName, testPodEntry) []string { other.Add(1); return nil })
+		Derive(pods.Reader, nodes, func(_ types.NamespacedName, e testPodEntry) string { return e.Object.Node },
+			func(k types.NamespacedName, _ testPodEntry) usage {
+				u := usage{Count: 1}
+				for _, key := range claimed(k) {
+					e, _ := pvcs.Get(key)
+					u.CPU = e.Object
+				}
+				return u
+			}, usageField,
+			Reads(pvcs.Reader, func(k types.NamespacedName, _ testPodEntry) []types.NamespacedName { return claimed(k) }),
+			Reads(claims.Reader, func(k types.NamespacedName, _ testPodEntry) []types.NamespacedName { return []types.NamespacedName{k} }))
+		pvcs.Feed(pvc("x"), 2)
+		pvcs.Feed(pvc("y"), 3)
+		claims.Feed(pod("a"), "x")
+		pods.Feed(pod("a"), testPod{Node: "n"})
+		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 2, Count: 1}}}), "a, mounting x")
+		indexed := other.Load()
+		claims.Feed(pod("a"), "y")
+		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 3, Count: 1}}}), "once a's claim moved to y")
+		pvcs.Feed(pvc("y"), 7)
+		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 7, Count: 1}}}), "once y, which a moved to, grew")
+		pvcs.Feed(pvc("x"), 11)
+		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 7, Count: 1}}}), "once x, which a left, grew")
+		Expect(other.Load()).To(Equal(indexed), "the runs of an index of the pods no Reads registered, want none on a touch")
+	})
 	ginkgo.It("should not commit a recompute that read the dependency from before it changed", func() {
 		pods, pvcs, nodes, d, _ := volumeStores()
 		pvcs.Feed(pvc("x"), 2)

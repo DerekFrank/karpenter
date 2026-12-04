@@ -1064,7 +1064,6 @@ var _ = Describe("Consolidation", func() {
 			currentInstance := fake.NewInstanceType("current", fake.WithOfferings(offerings(1.5)...))
 			replacementInstance := fake.NewInstanceType("replacement", fake.WithOfferings(offerings(1.0)...))
 			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{currentInstance, replacementInstance})
-			expectPriced()
 
 			nodeClaim, node = test.NodeClaimAndNode(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{
@@ -1101,6 +1100,7 @@ var _ = Describe("Consolidation", func() {
 			ExpectApplied(ctx, env.Client, rs, pod, node, nodeClaim, nodePool)
 			ExpectManualBinding(ctx, env.Client, pod, node)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			expectPriced()
 			ExpectSingletonReconciled(ctx, disruptionController)
 
 			cmds := queue.GetCommands()
@@ -1188,7 +1188,6 @@ var _ = Describe("Consolidation", func() {
 				corev1.LabelTopologyZone:       mostExpSpotOffering.Requirements.Get(corev1.LabelTopologyZone).Any(),
 			})
 
-			expectPriced()
 			rs := test.ReplicaSet()
 			ExpectApplied(ctx, env.Client, rs)
 			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(rs), rs)).To(Succeed())
@@ -1211,6 +1210,7 @@ var _ = Describe("Consolidation", func() {
 			ExpectManualBinding(ctx, env.Client, pod, spotNode)
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{spotNode}, []*v1.NodeClaim{spotNodeClaim})
+			expectPriced()
 
 			// consolidation won't delete the old nodeclaim until the new nodeclaim is ready
 			ExpectSingletonReconciled(ctx, disruptionController)
@@ -1302,7 +1302,6 @@ var _ = Describe("Consolidation", func() {
 				v1.CapacityTypeLabelKey:        spotOffering.Requirements.Get(v1.CapacityTypeLabelKey).Any(),
 				corev1.LabelTopologyZone:       spotOffering.Requirements.Get(corev1.LabelTopologyZone).Any(),
 			})
-			expectPriced()
 
 			rs := test.ReplicaSet()
 			ExpectApplied(ctx, env.Client, rs)
@@ -1326,6 +1325,7 @@ var _ = Describe("Consolidation", func() {
 			ExpectManualBinding(ctx, env.Client, pod, spotNode)
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{spotNode}, []*v1.NodeClaim{spotNodeClaim})
+			expectPriced()
 
 			// consolidation won't delete the old nodeclaim until the new nodeclaim is ready
 			ExpectSingletonReconciled(ctx, disruptionController)
@@ -1830,7 +1830,6 @@ var _ = Describe("Consolidation", func() {
 				node = lo.Ternary(spotToSpot, spotNode, node)
 				// Add these spot instance with this special condition to cloud provider instancetypes
 				cloudProvider.SetInstanceTypes(append(cloudProvider.InstanceTypeList(), lo.Ternary(spotToSpot, spotInstances, onDemandInstances)...))
-				expectPriced()
 
 				rs := test.ReplicaSet()
 				ExpectApplied(ctx, env.Client, rs)
@@ -1854,6 +1853,7 @@ var _ = Describe("Consolidation", func() {
 				ExpectManualBinding(ctx, env.Client, pod, spotNode)
 
 				ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{spotNode}, []*v1.NodeClaim{spotNodeClaim})
+				expectPriced()
 
 				// consolidation won't delete the old nodeclaim until the new nodeclaim is ready
 				ExpectSingletonReconciled(ctx, disruptionController)
@@ -2342,7 +2342,6 @@ var _ = Describe("Consolidation", func() {
 				currentInstance,
 				replacementInstance,
 			})
-			expectPriced()
 
 			// create our RS so we can link a pod to it
 			rs := test.ReplicaSet()
@@ -2381,6 +2380,7 @@ var _ = Describe("Consolidation", func() {
 			ExpectManualBinding(ctx, env.Client, pod, node)
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			expectPriced()
 			ExpectSingletonReconciled(ctx, disruptionController)
 
 			// Expect to not create or delete more nodeclaims
@@ -2431,7 +2431,6 @@ var _ = Describe("Consolidation", func() {
 				currentInstance,
 				replacementInstance,
 			})
-			expectPriced()
 
 			// create our RS so we can link a pod to it
 			rs := test.ReplicaSet()
@@ -2479,6 +2478,7 @@ var _ = Describe("Consolidation", func() {
 			ExpectManualBinding(ctx, env.Client, pod, node)
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			expectPriced()
 			ExpectSingletonReconciled(ctx, disruptionController)
 
 			// Expect to not create or delete more nodeclaims
@@ -3344,7 +3344,6 @@ var _ = Describe("Consolidation", func() {
 				defaultInstanceType,
 				smallInstanceType,
 			})
-			expectPriced()
 			// create our RS so we can link a pod to it
 			rs := test.ReplicaSet()
 			ExpectApplied(ctx, env.Client, rs)
@@ -3402,6 +3401,7 @@ var _ = Describe("Consolidation", func() {
 				}
 			}
 
+			expectPriced()
 			// Create a pod and nodeclaim/node that will eventually be scheduled onto the initialized node
 			consolidatableNodeClaim, consolidatableNode := test.NodeClaimAndNode(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{
@@ -4126,7 +4126,6 @@ var _ = Describe("Consolidation", func() {
 				fake.WithOfferings(offerings(1.0)...),
 			)
 			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{currentInstance, replacementInstance})
-			expectPriced()
 
 			nodeClaims, nodes = test.NodeClaimsAndNodes(3, v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{
@@ -4171,6 +4170,7 @@ var _ = Describe("Consolidation", func() {
 			ExpectManualBinding(ctx, env.Client, pods[2], nodes[2])
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{nodes[0], nodes[1], nodes[2]}, []*v1.NodeClaim{nodeClaims[0], nodeClaims[1], nodeClaims[2]})
+			expectPriced()
 			ExpectSingletonReconciled(ctx, disruptionController)
 
 			cmds := queue.GetCommands()
@@ -4950,7 +4950,6 @@ var _ = Describe("Consolidation", func() {
 					v1alpha1.LabelReservationID: mostExpensiveReservationID,
 				}),
 			})
-			expectPriced()
 			reservedNodeClaim, reservedNode = test.NodeClaimAndNode(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: map[string]string{
@@ -5009,6 +5008,7 @@ var _ = Describe("Consolidation", func() {
 			ExpectManualBinding(ctx, env.Client, pod, reservedNode)
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{reservedNode}, []*v1.NodeClaim{reservedNodeClaim})
+			expectPriced()
 			ExpectSingletonReconciled(ctx, disruptionController)
 
 			// Process the item so that the nodes can be deleted.

@@ -74,8 +74,8 @@ type NodePoolFields struct {
 	// deletionTimestamp or their instance is terminating.
 	Drifted int
 	// Cost is what the NodePool's NodeClaims cost per hour: the sum of their NodeClaimDerived.Cost, each until it's
-	// gone.
-	Cost float64
+	// gone, summed in millionths so that it returns exactly to what it was once the NodeClaims it added are gone.
+	Cost Cost
 	// NodeHealth counts the NodePool's tracked Nodes by their NodePool label, and those with a condition that matches
 	// a repair policy, fed by the Node store. A Node counts once cluster state tracks it, and until it's gone.
 	NodeHealth NodeCounts
@@ -131,8 +131,8 @@ func newNodePoolState(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims
 	state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimDisruptionOf,
 		func(f *NodePoolFields) *NodePoolDisruption { return &f.Disruption })
 	state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim,
-		func(_ string, e NodeClaimEntry) state.Sum { return state.Sum(e.Derived.Cost) },
-		func(f *NodePoolFields) *float64 { return &f.Cost })
+		func(_ string, e NodeClaimEntry) costSum { return costSum(CostOf(e.Derived.Cost)) },
+		func(f *NodePoolFields) *Cost { return &f.Cost })
 	state.Derive(nodes.Reader, store, func(name string, e NodeEntry) string { return nodePoolOfNode(name, e.Object) },
 		func(_ string, e NodeEntry) nodeCount {
 			return newNodeCount(matcher != nil && matcher.MatchesAny(e.Object))

@@ -90,7 +90,7 @@ func computeNodePoolTotals(_ context.Context, allCandidates []*Candidate, allNod
 	for name, a := range accum {
 		totalCost := a.totalCostFallback
 		if nodePools != nil {
-			if cc := nodePools.Fields(name).Cost; cc > 0 {
+			if cc := nodePools.Fields(name).Cost.PerHour(); cc > 0 {
 				totalCost = cc
 			}
 		}
