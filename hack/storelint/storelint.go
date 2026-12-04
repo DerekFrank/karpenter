@@ -49,6 +49,8 @@ limitations under the License.
 //     pkg/state and tests, no state.Claims.Reserve, nor a function that passes its parameter on as one's n (the
 //     reserveCount fact), such as cluster.NodePools.ReserveReplacements, is passed an n computed from a Get or a List
 //     of a store in the same function.
+//   - A test outside pkg/state and pkg/cluster builds cluster state over the env's Sources: its cluster.New passes
+//     cluster.WithSources, as expectations.NewClusterState, which a suite uses, does.
 package storelint
 
 import (
@@ -142,6 +144,7 @@ func run(pass *analysis.Pass) (any, error) {
 	checkIntents(pass, h)
 	checkDerivedWrites(pass, h, in)
 	checkClaims(pass)
+	checkTestClusterState(pass, in)
 	return nil, nil
 }
 

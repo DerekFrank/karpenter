@@ -76,7 +76,13 @@ type State struct {
 }
 
 // New builds the state every controller is given, where the operator is wired, so it carries no builds fact.
-func New() State {
+// Option configures New.
+type Option func()
+
+// WithSources reads each kind from sources rather than the overlay client's.
+func WithSources(sources any) Option { return func() {} }
+
+func New(opts ...Option) State {
 	nodeClaims := state.NewStore[string, string, Fields, struct{}]()
 	d := state.Derive(nodeClaims.Reader, state.NewStore[string, string, bool, struct{}]())
 	d.Remove()

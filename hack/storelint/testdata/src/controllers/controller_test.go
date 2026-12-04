@@ -42,3 +42,14 @@ func TestDerivesOneField(t *testing.T) {
 	s := state.NewStore[string, string, int, struct{}]()
 	state.Derive(s.Reader, state.NewStore[string, string, int, struct{}](), nil, nil, func(n *int) *int { return n }) // want `the field func of state.Derive returns its parameter, the whole Derived`
 }
+
+// A test builds cluster state over the env's sources: through expectations.NewClusterState, or with WithSources.
+func TestBuildsClusterState(t *testing.T) {
+	_ = cluster.New() // want `cluster.New in a test without WithSources builds cluster state over the overlay client`
+	_ = cluster.New(cluster.WithSources(nil))
+	_ = cluster.New(append([]cluster.Option{}, cluster.WithSources(nil))...)
+	_ = cluster.New(append([]cluster.Option{})...) // want `cluster.New in a test without WithSources`
+	// Options it can't see into may hold WithSources.
+	var opts []cluster.Option
+	_ = cluster.New(opts...)
+}

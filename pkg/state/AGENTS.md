@@ -1116,7 +1116,14 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   read that gates a `Reserve` whose `admit` doesn't check it again: that needs
   knowing what `admit` checks, and the static provisioning controller's gate
   on its read shortfall, which `ReserveReplicas`' `admit` re-checks, is the
-  correct form of it.
+  correct form of it;
+- in the tests of a package outside `pkg/state` and `pkg/cluster`, a
+  `cluster.New` with no `cluster.WithSources` among its options, which would
+  build cluster state over the overlay client rather than the env's Sources: a
+  suite builds it with `expectations.NewClusterState`, and a test over
+  `statetest.Objects` passes `WithSources`. A `New(opts...)` whose options it
+  can't see into isn't reported. `pkg/cluster`'s own specs, which build their
+  state in `export_test.go`, are outside it.
 
 depguard (`.golangci.yaml`, run by `make verify`'s golangci-lint) keeps
 `pkg/state` kind-free: outside its `_test` files, `pkg/state` and its
