@@ -123,6 +123,7 @@ var _ = BeforeEach(func() {
 	cloudProvider.Reset()
 	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
+	UseInstanceTypeFeed(cs, cloudProvider)
 	virtualPodCache := virtualpods.NewVirtualPodCache(env.Overlay)
 	prov = newProvisioner(env.Overlay, virtualPodCache)
 	controller = static.NewController(cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, prov)

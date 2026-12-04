@@ -31,6 +31,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -49,9 +54,17 @@ func init() {
 var _ cloudprovider.CloudProvider = (*CloudProvider)(nil)
 
 type CloudProvider struct {
-	InstanceTypes            []*cloudprovider.InstanceType
-	InstanceTypesForNodePool map[string][]*cloudprovider.InstanceType
-	ErrorsForNodePool        map[string]error
+	// InstanceTypeList are the instance types of every NodeClass, unless InstanceTypesForNodeClass sets a NodeClass's,
+	// or DefaultInstanceTypes while it's nil.
+	InstanceTypeList []*cloudprovider.InstanceType
+	// InstanceTypesForNodeClass and ErrorsForNodeClass are what InstanceTypes returns for a NodeClass, by name. A suite
+	// that gives a NodePool instance types of its own gives it a NodeClass of its own.
+	InstanceTypesForNodeClass map[string][]*cloudprovider.InstanceType
+	ErrorsForNodeClass        map[string]error
+	// ObservedGenerations are the NodeClass generations InstanceTypes reports, by NodeClass name, for a provider that
+	// hasn't observed a NodeClass's spec yet. A NodeClass without one reports its own generation.
+	ObservedGenerations map[string]int64
+	changes             *instanceTypeChanges
 
 	mu sync.RWMutex
 	// CreateCalls contains the arguments for every create call that was made since it was cleared
@@ -74,10 +87,12 @@ type CloudProvider struct {
 
 func NewCloudProvider() *CloudProvider {
 	return &CloudProvider{
-		AllowedCreateCalls:       math.MaxInt,
-		CreatedNodeClaims:        map[string]*v1.NodeClaim{},
-		InstanceTypesForNodePool: map[string][]*cloudprovider.InstanceType{},
-		ErrorsForNodePool:        map[string]error{},
+		AllowedCreateCalls:        math.MaxInt,
+		CreatedNodeClaims:         map[string]*v1.NodeClaim{},
+		InstanceTypesForNodeClass: map[string][]*cloudprovider.InstanceType{},
+		ErrorsForNodeClass:        map[string]error{},
+		ObservedGenerations:       map[string]int64{},
+		changes:                   &instanceTypeChanges{},
 	}
 }
 
@@ -87,9 +102,10 @@ func (c *CloudProvider) Reset() {
 	defer c.mu.Unlock()
 	c.CreateCalls = nil
 	c.CreatedNodeClaims = map[string]*v1.NodeClaim{}
-	c.InstanceTypes = nil
-	c.InstanceTypesForNodePool = map[string][]*cloudprovider.InstanceType{}
-	c.ErrorsForNodePool = map[string]error{}
+	c.InstanceTypeList = nil
+	c.InstanceTypesForNodeClass = map[string][]*cloudprovider.InstanceType{}
+	c.ErrorsForNodeClass = map[string]error{}
+	c.ObservedGenerations = map[string]int64{}
 	c.AllowedCreateCalls = math.MaxInt
 	c.NextCreateErr = nil
 	c.NextDeleteErr = nil
@@ -147,8 +163,8 @@ func (c *CloudProvider) Create(ctx context.Context, nodeClaim *v1.NodeClaim) (*v
 		return &v1.NodeClaim{}, fmt.Errorf("erroring as number of AllowedCreateCalls has been exceeded")
 	}
 	reqs := scheduling.NewNodeSelectorRequirementsWithMinValues(nodeClaim.Spec.Requirements...)
-	np := &v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: nodeClaim.Labels[v1.NodePoolLabelKey]}}
-	instanceTypes := lo.Filter(lo.Must(c.GetInstanceTypes(ctx, np)), func(i *cloudprovider.InstanceType, _ int) bool {
+	// A NodeClaim launches from its NodeClass's instance types.
+	instanceTypes := lo.Filter(c.instanceTypesOf(lo.FromPtr(nodeClaim.Spec.NodeClassRef).Name), func(i *cloudprovider.InstanceType, _ int) bool {
 		if !reqs.IsCompatible(i.Requirements, scheduling.AllowUndefinedWellKnownLabels) {
 			return false
 		}
@@ -248,19 +264,74 @@ func (c *CloudProvider) List(_ context.Context) ([]*v1.NodeClaim, error) {
 	}), nil
 }
 
-func (c *CloudProvider) GetInstanceTypes(_ context.Context, np *v1.NodePool) ([]*cloudprovider.InstanceType, error) {
-	if np != nil {
-		if err, ok := c.ErrorsForNodePool[np.Name]; ok {
-			return nil, err
-		}
+// InstanceTypes returns the NodeClass's instance types: those InstanceTypesForNodeClass sets for it by name, or else
+// InstanceTypeList, or else DefaultInstanceTypes. It reads only the NodeClass it's passed, as a provider does.
+func (c *CloudProvider) InstanceTypes(_ context.Context, nodeClass client.Object) (cloudprovider.InstanceTypeSet, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	name := nodeClass.GetName()
+	if err, ok := c.ErrorsForNodeClass[name]; ok {
+		return cloudprovider.InstanceTypeSet{}, err
+	}
+	generation := nodeClass.GetGeneration()
+	if g, ok := c.ObservedGenerations[name]; ok {
+		generation = g
+	}
+	return cloudprovider.InstanceTypeSet{Items: c.instanceTypesOf(name), ObservedGeneration: generation}, nil
+}
 
-		if v, ok := c.InstanceTypesForNodePool[np.Name]; ok {
-			return v, nil
-		}
+// GetInstanceTypes returns the instance types of every NodeClass the suite sets none for: InstanceTypeList, or else
+// DefaultInstanceTypes.
+func (c *CloudProvider) GetInstanceTypes(context.Context, *v1.NodePool) ([]*cloudprovider.InstanceType, error) {
+	return c.instanceTypesOf(""), nil
+}
+
+func (c *CloudProvider) instanceTypesOf(nodeClass string) []*cloudprovider.InstanceType {
+	if its, ok := c.InstanceTypesForNodeClass[nodeClass]; ok {
+		return its
 	}
-	if c.InstanceTypes != nil {
-		return c.InstanceTypes, nil
+	if c.InstanceTypeList != nil {
+		return c.InstanceTypeList
 	}
+	return DefaultInstanceTypes()
+}
+
+// InstanceTypeChanges emits the NodeClasses a suite names with EmitInstanceTypeChange, as a provider emits the
+// NodeClasses whose instance types change out of band.
+func (c *CloudProvider) InstanceTypeChanges() source.TypedSource[reconcile.Request] {
+	return source.Func(func(_ context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+		c.changes.add(queue)
+		return nil
+	})
+}
+
+// EmitInstanceTypeChange emits the NodeClass named name on InstanceTypeChanges, or every NodeClass for "".
+func (c *CloudProvider) EmitInstanceTypeChange(name string) {
+	c.changes.emit(reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+}
+
+// instanceTypeChanges are the queues InstanceTypeChanges started on.
+type instanceTypeChanges struct {
+	mu     sync.Mutex
+	queues []workqueue.TypedRateLimitingInterface[reconcile.Request]
+}
+
+func (i *instanceTypeChanges) add(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.queues = append(i.queues, q)
+}
+
+func (i *instanceTypeChanges) emit(r reconcile.Request) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for _, q := range i.queues {
+		q.Add(r)
+	}
+}
+
+// DefaultInstanceTypes are the instance types the fake reports when a suite sets none: new ones on each call.
+func DefaultInstanceTypes() []*cloudprovider.InstanceType {
 	return []*cloudprovider.InstanceType{
 		NewInstanceType("default-instance-type"),
 		NewInstanceType("small-instance-type",
@@ -292,7 +363,7 @@ func (c *CloudProvider) GetInstanceTypes(_ context.Context, np *v1.NodePool) ([]
 				corev1.ResourcePods: resource.MustParse("1"),
 			}),
 		),
-	}, nil
+	}
 }
 
 func (c *CloudProvider) Delete(_ context.Context, nc *v1.NodeClaim) error {

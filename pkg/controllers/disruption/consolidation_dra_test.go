@@ -63,7 +63,7 @@ var _ = Describe("Consolidation/DRA", func() {
 		ExpectDeviceAllocationReconciled(ctx, env.Client, draController)
 		pdbs, err := pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).To(Succeed())
-		nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, env.Overlay, cloudProvider)
+		nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, env.Overlay, cloudProvider, cs.InstanceTypes)
 		Expect(err).To(Succeed())
 		candidates := lo.Map(nodes, func(node *corev1.Node, _ int) *disruption.Candidate {
 			nodeEntry := entryOfNode(node)
@@ -127,7 +127,7 @@ var _ = Describe("Consolidation/DRA", func() {
 		// One GPU instance type with a single template GPU. The candidate node hosts a pod holding the node's published
 		// GPU. Consolidating the candidate must free that device and re-allocate the claim onto a replacement NodeClaim's
 		// template GPU — so the simulation produces a replacement and no pod errors.
-		cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{fake.GPUInstanceType("gpu-it", 1)}
+		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.GPUInstanceType("gpu-it", 1)}
 		ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", test.GPUDriver))
 		_, node := gpuNodeClaimAndNode("gpu-it")
 		ExpectApplied(ctx, env.Client, test.NodeLocalSlice(node, test.GPUDriver, "incluster-gpu-0"))
@@ -145,7 +145,7 @@ var _ = Describe("Consolidation/DRA", func() {
 		// Two GPU instance types' worth of nodes: a candidate node C (publishing a GPU) and a second node K with a free
 		// published GPU but no spare CPU room is not used — instead we assert the replacement is a NEW node, never C
 		// itself, proving C's slice was excluded from the scheduling universe.
-		cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{fake.GPUInstanceType("gpu-it", 1)}
+		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.GPUInstanceType("gpu-it", 1)}
 		ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", test.GPUDriver))
 		_, node := gpuNodeClaimAndNode("gpu-it")
 		ExpectApplied(ctx, env.Client, test.NodeLocalSlice(node, test.GPUDriver, "incluster-gpu-0"))
@@ -166,7 +166,7 @@ var _ = Describe("Consolidation/DRA", func() {
 		// candidate pod holds. Once freed it can only be re-acquired on a brand-new node of the same type — which is a
 		// valid replacement. To make it genuinely unsatisfiable, restrict the NodePool so no instance type provides a GPU
 		// template: the claim cannot be re-allocated anywhere, so the pod errors and consolidation cannot proceed.
-		cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{fake.NewInstanceType("no-gpu-it")}
+		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.NewInstanceType("no-gpu-it")}
 		ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", test.GPUDriver))
 		// The candidate node is a gpu-it that no longer exists in the offered instance types; its published slice is
 		// excluded as a candidate, and no other node/type can provide the device.
@@ -188,7 +188,7 @@ var _ = Describe("Consolidation/DRA", func() {
 		// A single cluster-wide GPU device is held by a LIVE pod on a non-candidate node. The candidate pod also needs a
 		// GPU. Because the live pod isn't deleting, its device is neither freed nor its claim reclassified, so there is no
 		// second GPU available and the candidate pod cannot reschedule.
-		cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{fake.NewInstanceType("no-gpu-it")}
+		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.NewInstanceType("no-gpu-it")}
 		ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", test.GPUDriver))
 		// One cluster-wide device total.
 		ExpectApplied(ctx, env.Client, test.ClusterWideSlice("shared-gpu-pool", test.GPUDriver, "shared-gpu-0"))
@@ -217,7 +217,7 @@ var _ = Describe("Consolidation/DRA", func() {
 		// Two candidate nodes, each hosting a GPU pod holding its node's published device. A single replacement instance
 		// type with two template GPUs can host both pods. Multi-node consolidation must free both candidates' devices
 		// (B1 over all candidates) and re-allocate both claims (B2) onto the one replacement.
-		cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{fake.GPUInstanceType("gpu-it", 2)}
+		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.GPUInstanceType("gpu-it", 2)}
 		ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", test.GPUDriver))
 		_, node1 := gpuNodeClaimAndNode("gpu-it")
 		_, node2 := gpuNodeClaimAndNode("gpu-it")
@@ -247,7 +247,7 @@ var _ = Describe("Consolidation/DRA", func() {
 		// A cluster-wide multi-allocatable device with 16Gi capacity, shared between a live pod (4Gi) on a surviving node
 		// and a candidate pod (10Gi). Consolidating the candidate must reclaim only its 10Gi share — the device stays
 		// pinned for the live pod — and re-allocate the candidate's claim back onto the same shared device.
-		cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{fake.NewInstanceType("no-gpu-it")}
+		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.NewInstanceType("no-gpu-it")}
 		ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", test.GPUDriver))
 		ExpectApplied(ctx, env.Client, test.SharedCapacitySlice("shared-gpu-pool", test.GPUDriver, "shared-gpu-0", "16Gi"))
 
@@ -314,7 +314,7 @@ var _ = Describe("Consolidation/DRA", func() {
 		BeforeEach(func() {
 			v1.WellKnownLabels.Insert(fake.DriverModeGPULabelKey, fake.DriverModeNICLabelKey)
 			DeferCleanup(func() { v1.WellKnownLabels.Delete(fake.DriverModeGPULabelKey, fake.DriverModeNICLabelKey) })
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{fake.DriverModeInstanceType("mode-it", 1, nil)}
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.DriverModeInstanceType("mode-it", 1, nil)}
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", test.GPUDriver))
 		})
 
@@ -342,7 +342,7 @@ var _ = Describe("Consolidation/DRA", func() {
 			Expect(replacementMode(results)).To(ConsistOf(fake.DriverModeDRA))
 		})
 		It("prices a candidate the same in every mode", func() {
-			price := cloudProvider.InstanceTypes[0].Offerings[0].Price
+			price := cloudProvider.InstanceTypeList[0].Offerings[0].Price
 			Expect(price).To(BeNumerically(">", 0))
 			for _, labels := range []map[string]string{
 				{fake.DriverModeGPULabelKey: fake.DriverModeDRA, fake.DriverModeNICLabelKey: fake.DriverModeDevicePlugin},
@@ -352,7 +352,7 @@ var _ = Describe("Consolidation/DRA", func() {
 				_, node := modeNodeClaimAndNode(labels)
 				pdbs, err := pdb.NewLimits(ctx, env.Overlay)
 				Expect(err).To(Succeed())
-				nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, env.Overlay, cloudProvider)
+				nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, env.Overlay, cloudProvider, cs.InstanceTypes)
 				Expect(err).To(Succeed())
 				candidate, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, entryOfNode(node), pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruption.GracefulDisruptionClass)
 				Expect(err).To(Succeed())

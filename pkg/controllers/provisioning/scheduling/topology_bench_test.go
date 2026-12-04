@@ -40,7 +40,7 @@ func BenchmarkNewTopology(b *testing.B) {
 
 			cp := fake.NewCloudProvider()
 			instanceTypes := fake.InstanceTypes(400)
-			cp.InstanceTypes = instanceTypes
+			cp.InstanceTypeList = instanceTypes
 
 			client := fakecr.NewFakeClient()
 			clk := &clock.RealClock{}

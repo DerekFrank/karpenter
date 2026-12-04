@@ -93,9 +93,7 @@ var _ = Describe("CloudProvider error metric labels", func() {
 		Expect(nodePoolNameForNodeClaim(&v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{
 			Labels: map[string]string{v1.NodePoolLabelKey: "nodeclaim-pool"},
 		}})).To(Equal("nodeclaim-pool"))
-		Expect(nodePoolNameForNodePool(&v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "nodepool-argument"}})).To(Equal("nodepool-argument"))
 		Expect(nodePoolNameForNodeClaim(nil)).To(BeEmpty())
-		Expect(nodePoolNameForNodePool(nil)).To(BeEmpty())
 	})
 })
 

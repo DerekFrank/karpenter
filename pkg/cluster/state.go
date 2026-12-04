@@ -37,6 +37,7 @@ import (
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -68,6 +69,14 @@ type State struct {
 	Cluster *Clusters
 	// Cost keeps the cost of each NodePool's NodeClaims, priced by the pricing controller.
 	Cost *ClusterCost
+	// NodeClasses are the provider's NodeClasses, by reference: each with the count of the NodePools that reference it
+	// and the generation whose instance types are published.
+	NodeClasses *NodeClasses
+	// InstanceTypes are the provider's instance types and offerings, by NodeClass and name, which the instance type
+	// feed publishes through InstanceTypePublisher. Its NodePool reads a NodePool's, with its NodeOverlays applied.
+	InstanceTypes *InstanceTypes
+	// NodeOverlays are the NodeOverlays, by name, which the store follows with the NodeOverlay feature gate.
+	NodeOverlays *NodeOverlays
 	// RepairPolicyMatcher is the matcher the Node store matches each Node's conditions with, or nil when node repair is
 	// disabled.
 	RepairPolicyMatcher *repair.PolicyMatcher
@@ -83,6 +92,10 @@ type State struct {
 	// PodsBySimulatedNodeClaim indexes the pods by the NodeClaim the provisioner's most recent scheduling simulation of
 	// each placed it on.
 	PodsBySimulatedNodeClaim *PodIndex[string]
+	// InstanceTypesByNodeClass indexes the instance types by their NodeClass.
+	InstanceTypesByNodeClass *InstanceTypeIndex[v1.NodeClassReference]
+	// OfferingsByInstanceType indexes the offerings by their instance type.
+	OfferingsByInstanceType *OfferingIndex[InstanceTypeKey]
 
 	// Deletion is the handle of the deletion marks on NodeClaims, for the disruption queue, their one writer.
 	Deletion *Deletion
@@ -99,6 +112,13 @@ type State struct {
 	Registrations *Registrations
 	// DriftBackoffs is the handle of the drift back-off on NodePools, for disruption, its one writer.
 	DriftBackoffs *DriftBackoffs
+	// Adjustments is the handle of the NodeOverlays' adjustments of the instance types and offerings, and of each
+	// NodeClass's overlay evaluation, for the nodeoverlay controller, their one writer.
+	Adjustments *Adjustments
+
+	// InstanceTypePublisher is the handle of the instance type and offering stores and of each NodeClass's published
+	// generation, for the instance type feed, their one writer.
+	InstanceTypePublisher *InstanceTypePublisher
 
 	// stores are every store New built, which Close closes.
 	stores []interface{ Close() }
@@ -128,12 +148,19 @@ func WithSources(sources Sources) option.Function[Options] {
 }
 
 // Kinds are the kinds cluster state follows, which the overlay client must overlay: each object store reads its kind's
-// newest version through the overlay. CapacityQuotas are overlaid, and so followed, only with the CapacityQuota feature
-// gate, since their CRD is installed only with it.
-func Kinds(ctx context.Context) []client.Object {
+// newest version through the overlay. nodeClasses are the kinds of NodeClass the cloud provider supports, its
+// GetSupportedNodeClasses. CapacityQuotas and NodeOverlays are overlaid, and so followed, only with their feature
+// gates, since their CRDs are installed only with them.
+func Kinds(ctx context.Context, nodeClasses ...status.Object) []client.Object {
 	kinds := []client.Object{&v1.NodeClaim{}, &v1.NodePool{}, &corev1.Node{}, &corev1.Pod{}, &storagev1.CSINode{}}
+	for _, nodeClass := range nodeClasses {
+		kinds = append(kinds, nodeClass)
+	}
 	if options.FromContext(ctx).FeatureGates.CapacityQuota {
 		kinds = append(kinds, &autoscalingv1beta1.CapacityQuota{})
+	}
+	if options.FromContext(ctx).FeatureGates.NodeOverlay {
+		kinds = append(kinds, &v1alpha1.NodeOverlay{})
 	}
 	return kinds
 }
@@ -161,6 +188,10 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	quotas := sources(&autoscalingv1beta1.CapacityQuota{})
 	if quotas == nil {
 		quotas = none{}
+	}
+	overlays := sources(&v1alpha1.NodeOverlay{})
+	if overlays == nil {
+		overlays = none{}
 	}
 	required := sources
 	sources = func(obj client.Object) state.Newest {
@@ -190,7 +221,17 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	clusters.derive(nodeClaims)
 	nodePools := NewNodePoolState(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher)
 	quotaState := NewCapacityQuotaState(ctx, clk, quotas, nodeClaims, nodes)
-	cost := newClusterCost(ctx, cloudProvider, nodeClaims)
+	nodeClasses := newNodeClasses(clk, sources, cloudProvider.GetSupportedNodeClasses(), nodePools)
+	instanceTypes := newInstanceTypes(ctx, nodeClasses)
+	nodeOverlays := newNodeOverlays(overlays)
+	adjustments := newAdjustments(instanceTypes, nodeClasses)
+	cost := newClusterCost(ctx, instanceTypes, nodeClaims)
+	stores := []interface{ Close() }{nodeClaims.store, nodes.store, pods.store, csiNodes.store, pvcs.store, clusters.store,
+		nodePools.store, quotaState.quotas, quotaState.pending, cost.offerings, cost.prices, instanceTypes.store, instanceTypes.offerings,
+		nodeOverlays.store, adjustments.capacity, adjustments.price}
+	for _, k := range nodeClasses.kinds {
+		stores = append(stores, k.store)
+	}
 	return State{
 		NodePoolState:            nodePools,
 		CapacityQuotaState:       quotaState,
@@ -201,19 +242,25 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		PVCs:                     pvcs,
 		Cluster:                  clusters,
 		Cost:                     cost,
+		NodeClasses:              nodeClasses,
+		InstanceTypes:            instanceTypes,
+		NodeOverlays:             nodeOverlays,
 		RepairPolicyMatcher:      o.repairPolicyMatcher,
 		NodeClaimsByProviderID:   nodeClaims.byProviderID,
 		PodsByNode:               pods.byNode,
 		PodsByDaemonSet:          pods.byDaemonSet,
 		PodsBySimulatedNodeClaim: pods.bySimulatedNodeClaim,
+		InstanceTypesByNodeClass: instanceTypes.byNodeClass,
+		OfferingsByInstanceType:  instanceTypes.offeringsOf,
 		Deletion:                 newDeletion(nodeClaims),
 		Nomination:               newNomination(clk, nodeClaims),
 		BufferPods:               newBufferPods(nodeClaims),
 		PodScheduling:            newPodScheduling(clk, pods),
 		Registrations:            newRegistrations(nodePools),
 		DriftBackoffs:            newDriftBackoffs(nodePools),
-		stores: []interface{ Close() }{nodeClaims.store, nodes.store, pods.store, csiNodes.store, pvcs.store, clusters.store,
-			nodePools.store, quotaState.quotas, quotaState.pending, cost.offerings, cost.prices},
+		Adjustments:              adjustments,
+		InstanceTypePublisher:    newInstanceTypePublisher(instanceTypes, nodeClasses),
+		stores:                   stores,
 	}
 }
 
@@ -241,9 +288,16 @@ func (none) Holds(types.NamespacedName, types.UID) bool     { return false }
 // its workers until they're synced. A controller adds only the stores it builds itself.
 func (s State) Register(m manager.Manager) error {
 	stores := []manager.Runnable{s.NodeClaims.store, s.Nodes.store, s.Pods.store, s.csiNodes.store, s.NodePoolState.store}
-	// The CapacityQuota store follows its source only with the CapacityQuota feature gate.
+	for _, k := range s.NodeClasses.kinds {
+		stores = append(stores, k.store)
+	}
+	// The CapacityQuota store follows its source only with the CapacityQuota feature gate, and the NodeOverlay store only
+	// with the NodeOverlay feature gate.
 	if s.CapacityQuotaState.follows() {
 		stores = append(stores, s.CapacityQuotaState.quotas)
+	}
+	if s.InstanceTypes.overlays {
+		stores = append(stores, s.NodeOverlays.store)
 	}
 	for _, store := range stores {
 		if err := m.Add(store); err != nil {

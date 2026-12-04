@@ -33,6 +33,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	nodeclaimdisruption "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/disruption"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -46,6 +47,7 @@ var ctx context.Context
 var nodeClaimDisruptionController *nodeclaimdisruption.Controller
 var env *test.Environment
 var cp *fake.CloudProvider
+var cs karpentercluster.State
 var it *cloudprovider.InstanceType
 
 func TestAPIs(t *testing.T) {
@@ -58,7 +60,6 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(v1alpha1.CRDs...), test.WithFieldIndexers(test.NodeProviderIDFieldIndexer(ctx)))
 	ctx = options.ToContext(ctx, test.Options())
 	cp = fake.NewCloudProvider()
-	nodeClaimDisruptionController = nodeclaimdisruption.NewController(env.Clock, env.Overlay, cp)
 })
 
 var _ = AfterSuite(func() {
@@ -95,14 +96,17 @@ var _ = BeforeEach(func() {
 			},
 		),
 	)
-	cp.InstanceTypes = append(cp.InstanceTypes, it)
+	cp.InstanceTypeList = append(cp.InstanceTypeList, it)
 	ctx = options.ToContext(ctx, test.Options())
 	env.Clock.SetTime(time.Now())
+	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cp, karpentercluster.WithSources(env.Sources))
+	DeferCleanup(cs.Close)
+	UseInstanceTypeFeed(cs, cp)
+	nodeClaimDisruptionController = nodeclaimdisruption.NewController(env.Clock, env.Overlay, cp, cs.InstanceTypes)
 })
 
 var _ = AfterEach(func() {
 	cp.Reset()
-	nodeClaimDisruptionController.Reset()
 	ExpectCleanedUp(ctx, env.Client)
 })
 

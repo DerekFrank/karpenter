@@ -18,9 +18,7 @@ package disruption
 
 import (
 	"context"
-	"time"
 
-	"github.com/patrickmn/go-cache"
 	"go.uber.org/multierr"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -39,6 +37,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
@@ -61,11 +60,11 @@ type Controller struct {
 
 // NewController constructs a nodeclaim disruption controller. Note that every sub-controller has a dependency on its nodepool.
 // Disruption mechanisms that don't depend on the nodepool (like expiration), should live elsewhere.
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider) *Controller {
+func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *cluster.InstanceTypes) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
-		drift:         &Drift{clock: clk, cloudProvider: cloudProvider, instanceTypeNotFoundCheckCache: cache.New(time.Minute*30, time.Minute)},
+		drift:         &Drift{clock: clk, cloudProvider: cloudProvider, instanceTypes: instanceTypes},
 		consolidation: &Consolidation{kubeClient: kubeClient, clock: clk},
 	}
 }
@@ -140,10 +139,6 @@ func NodePoolChangedPredicate() predicate.Predicate {
 				before[v1.NodePoolHashVersionAnnotationKey] != after[v1.NodePoolHashVersionAnnotationKey]
 		},
 	}
-}
-
-func (c *Controller) Reset() {
-	c.drift.instanceTypeNotFoundCheckCache.Flush()
 }
 
 func (c *Controller) runReconcilers(

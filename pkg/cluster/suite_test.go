@@ -30,7 +30,6 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/controllers/nodeoverlay"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodepool/pricing"
 	"sigs.k8s.io/karpenter/pkg/controllers/persistentvolumeclaim/driver"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -46,8 +45,6 @@ var cs karpentercluster.State
 var clusterCost *karpentercluster.ClusterCost
 var pvcDriverController *driver.Controller
 var pricingController *pricing.Controller
-var nodeOverlayStore *nodeoverlay.InstanceTypeStore
-var nodeOverlayController *nodeoverlay.Controller
 var cloudProvider *fake.CloudProvider
 var nodePool *v1.NodePool
 
@@ -68,8 +65,6 @@ var _ = BeforeSuite(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	cloudProvider = fake.NewCloudProvider()
 	karpentercluster.UseEnvironment(env)
-	nodeOverlayStore = nodeoverlay.NewInstanceTypeStore()
-	nodeOverlayController = nodeoverlay.NewController(env.Clock, env.Overlay, cloudProvider, nodeOverlayStore)
 })
 
 var _ = AfterSuite(func() {
@@ -78,9 +73,10 @@ var _ = AfterSuite(func() {
 
 var _ = BeforeEach(func() {
 	env.Clock.SetTime(time.Now())
-	cloudProvider.InstanceTypes = fake.InstanceTypesAssorted()
+	cloudProvider.InstanceTypeList = fake.InstanceTypesAssorted()
 	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
+	UseInstanceTypeFeed(cs, cloudProvider)
 	clusterCost = cs.Cost
 	pvcDriverController = driver.NewController(env.Overlay, cs.PVCs)
 	pricingController = pricing.NewController(env.Clock, cs.NodePoolState, clusterCost)

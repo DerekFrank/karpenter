@@ -206,7 +206,7 @@ func SimulateSchedulingWithReservedFallback(
 	if !terminateFirstEnabled || candidate.capacityType != v1.CapacityTypeReserved || reservationID == "" {
 		return results, false, nil
 	}
-	if awaitsTransientCapacity(ctx, provisioner.CloudProvider(), candidate) {
+	if awaitsTransientCapacity(ctx, provisioner.InstanceTypes(), candidate) {
 		return results, false, nil
 	}
 
@@ -248,7 +248,7 @@ func GetCandidates(ctx context.Context, cluster Stores, kubeClient client.Client
 func GetCandidatesWithTotals(ctx context.Context, cluster Stores, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, clusterCost *karpentercluster.ClusterCost,
 ) ([]*Candidate, map[string]NodePoolTotals, error) {
-	nodePoolMap, nodePoolToInstanceTypesMap, err := BuildNodePoolMap(ctx, kubeClient, cloudProvider)
+	nodePoolMap, nodePoolToInstanceTypesMap, err := BuildNodePoolMap(ctx, kubeClient, cloudProvider, cluster.InstanceTypes)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -285,8 +285,9 @@ type fixedNowClock struct {
 func (c fixedNowClock) Now() time.Time                  { return c.now }
 func (c fixedNowClock) Since(t time.Time) time.Duration { return c.now.Sub(t) }
 
-// BuildNodePoolMap builds a provName -> nodePool map and a provName -> instanceName -> instance type map
-func BuildNodePoolMap(ctx context.Context, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider) (map[string]*v1.NodePool, map[string]map[string]*cloudprovider.InstanceType, error) {
+// BuildNodePoolMap builds a provName -> nodePool map and a provName -> instanceName -> instance type map, each
+// NodePool's instance types read from instanceTypes with its NodeOverlays applied.
+func BuildNodePoolMap(ctx context.Context, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *karpentercluster.InstanceTypes) (map[string]*v1.NodePool, map[string]map[string]*cloudprovider.InstanceType, error) {
 	nodePoolMap := map[string]*v1.NodePool{}
 	nodePools, err := nodepoolutils.ListManaged(ctx, kubeClient, cloudProvider)
 	if err != nil {
@@ -297,15 +298,11 @@ func BuildNodePoolMap(ctx context.Context, kubeClient client.Client, cloudProvid
 	for _, np := range nodePools {
 		nodePoolMap[np.Name] = np
 
-		nodePoolInstanceTypes, err := cloudProvider.GetInstanceTypes(ctx, np)
-		if err != nil {
-			if cloudprovider.IsUnevaluatedNodePoolError(err) {
-				log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).Error(err, "skipping, node overlays are not applied")
-				continue
-			}
+		nodePoolInstanceTypes, ok := instanceTypes.NodePool(np)
+		if !ok {
 			// don't error out on building the node pool, we just won't be able to handle any nodes that
-			// were created by it
-			log.FromContext(ctx).Error(err, "failed listing instance types", "nodepool", np.Name)
+			// were created by it until its instance types sync
+			log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("skipping, awaiting its instance types")
 			continue
 		}
 		if len(nodePoolInstanceTypes) == 0 {
@@ -414,10 +411,10 @@ func templateCompatibleOffering(nct *scheduling.NodeClaimTemplate, it *cloudprov
 // replacement doesn't depend on a reservation slot, so the NodePool waits for that capacity rather than terminating
 // first. A non-reserved offering that isn't Compatible can never launch, so it doesn't count. A static
 // replacement is the bare NodePool template, so this is an offering lookup rather than a scheduling simulation.
-func staticReservations(ctx context.Context, cloudProvider cloudprovider.CloudProvider, np *v1.NodePool, nct *scheduling.NodeClaimTemplate) (bool, sets.Set[string], error) {
-	its, err := cloudProvider.GetInstanceTypes(ctx, np)
-	if err != nil {
-		return false, nil, serrors.Wrap(fmt.Errorf("getting instance types, %w", err), "NodePool", klog.KObj(np))
+func staticReservations(instanceTypes *karpentercluster.InstanceTypes, np *v1.NodePool, nct *scheduling.NodeClaimTemplate) (bool, sets.Set[string], error) {
+	its, ok := instanceTypes.NodePool(np)
+	if !ok {
+		return false, nil, serrors.Wrap(fmt.Errorf("instance types aren't synced"), "NodePool", klog.KObj(np))
 	}
 	offered := sets.New[string]()
 	for _, it := range its {
@@ -443,12 +440,12 @@ func staticReservations(ctx context.Context, cloudProvider cloudprovider.CloudPr
 
 // awaitsTransientCapacity reports whether the candidate's NodePool has a non-reserved offering that's only transiently
 // unavailable (Compatible but not Available) and that every reschedulable pod could use.
-func awaitsTransientCapacity(ctx context.Context, cloudProvider cloudprovider.CloudProvider, c *Candidate) bool {
+func awaitsTransientCapacity(ctx context.Context, instanceTypes *karpentercluster.InstanceTypes, c *Candidate) bool {
 	// The simulation drops instance types with no Available offering, so look them up.
-	its, err := cloudProvider.GetInstanceTypes(ctx, c.NodePool)
-	if err != nil {
+	its, ok := instanceTypes.NodePool(c.NodePool)
+	if !ok {
 		// We can't rule out a fallback that may come back, so wait.
-		log.FromContext(ctx).Error(serrors.Wrap(fmt.Errorf("getting instance types, %w", err), "NodePool", klog.KObj(c.NodePool)), "waiting instead of terminating first")
+		log.FromContext(ctx).WithValues("NodePool", klog.KObj(c.NodePool)).Info("waiting instead of terminating first, its instance types aren't synced")
 		return true
 	}
 	nct := scheduling.NewNodeClaimTemplate(c.NodePool)

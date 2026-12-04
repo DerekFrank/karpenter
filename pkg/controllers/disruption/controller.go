@@ -66,11 +66,14 @@ type Stores struct {
 	PodsByNode *karpentercluster.PodIndex[string]
 	// RepairPolicyMatcher is the matcher cluster state matches Nodes with, nil when node repair is disabled.
 	RepairPolicyMatcher *repair.PolicyMatcher
+	// InstanceTypes are read for each candidate's NodePool's instance types.
+	InstanceTypes *karpentercluster.InstanceTypes
 }
 
 // StoresOf returns the stores of cluster state disruption reads.
 func StoresOf(s karpentercluster.State) Stores {
-	return Stores{NodeClaims: s.NodeClaims, Nodes: s.Nodes, Cluster: s.Cluster, PodsByNode: s.PodsByNode, RepairPolicyMatcher: s.RepairPolicyMatcher}
+	return Stores{NodeClaims: s.NodeClaims, Nodes: s.Nodes, Cluster: s.Cluster, PodsByNode: s.PodsByNode, RepairPolicyMatcher: s.RepairPolicyMatcher,
+		InstanceTypes: s.InstanceTypes}
 }
 
 // launchedNodeClaims returns the entries of the launched NodeClaims, the nodes disruption considers, with the store's
@@ -159,7 +162,7 @@ func NewMethods(ctx context.Context, clk clock.Clock, cluster Stores, nodePools 
 		// Delete empty nodes across all consolidation policies (WhenEmpty, WhenEmptyOrUnderutilized, Balanced).
 		NewEmptiness(c),
 		// Terminate and create replacement for drifted NodeClaims in Static NodePool
-		NewStaticDrift(nodePools, provisioner, cp, recorder, queue.backoff),
+		NewStaticDrift(nodePools, provisioner, recorder, queue.backoff),
 		// Terminate any NodeClaims that have drifted from provisioning specifications, allowing the pods to reschedule.
 		NewDrift(kubeClient, provisioner, recorder, clk, queue.backoff),
 		// Attempt to identify multiple NodeClaims that we can consolidate simultaneously to reduce pod churn

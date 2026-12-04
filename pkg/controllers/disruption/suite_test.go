@@ -135,12 +135,13 @@ var _ = AfterSuite(func() {
 var _ = BeforeEach(func() {
 	validationClock = test.NewClockView(env.Clock)
 	cloudProvider.Reset()
-	cloudProvider.InstanceTypes = fake.InstanceTypesAssorted()
+	cloudProvider.InstanceTypeList = fake.InstanceTypesAssorted()
 
 	recorder.Reset() // Reset the events that we captured during the run
 	useRepairPolicies(cloudProvider.RepairPolicy)
 	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithRepairPolicyMatcher(repairPolicyMatcher), karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
+	UseInstanceTypeFeed(cs, cloudProvider)
 	stores = disruption.StoresOf(cs)
 	clusterCost = cs.Cost
 	pricingController = pricing.NewController(env.Clock, cs.NodePoolState, clusterCost)
@@ -165,7 +166,7 @@ var _ = BeforeEach(func() {
 	// Reset Feature Flags to test defaults
 	ctx = options.ToContext(ctx, test.Options())
 
-	onDemandInstances = lo.Filter(cloudProvider.InstanceTypes, func(i *cloudprovider.InstanceType, _ int) bool {
+	onDemandInstances = lo.Filter(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType, _ int) bool {
 		for _, o := range i.Offerings.Available() {
 			if o.Requirements.Get(v1.CapacityTypeLabelKey).Any() == v1.CapacityTypeOnDemand {
 				return true
@@ -179,7 +180,7 @@ var _ = BeforeEach(func() {
 	})
 	leastExpensiveInstance, mostExpensiveInstance = onDemandInstances[0], onDemandInstances[len(onDemandInstances)-1]
 	leastExpensiveOffering, mostExpensiveOffering = leastExpensiveInstance.Offerings[0], mostExpensiveInstance.Offerings[0]
-	spotInstances = lo.Filter(cloudProvider.InstanceTypes, func(i *cloudprovider.InstanceType, _ int) bool {
+	spotInstances = lo.Filter(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType, _ int) bool {
 		for _, o := range i.Offerings.Available() {
 			if o.Requirements.Get(v1.CapacityTypeLabelKey).Any() == v1.CapacityTypeSpot {
 				return true
@@ -260,7 +261,7 @@ var _ = Describe("Simulate Scheduling", func() {
 		ExpectApplied(ctx, env.Client, pod)
 		ExpectManualBinding(ctx, env.Client, pod, nodes[0])
 
-		nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, env.Overlay, cloudProvider)
+		nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, env.Overlay, cloudProvider, cs.InstanceTypes)
 		Expect(err).To(Succeed())
 
 		// Mark all nodeclaims as marked for deletion
@@ -610,7 +611,7 @@ var _ = Describe("Disruption Taints", func() {
 				},
 			},
 		})
-		cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 			currentInstance,
 			replacementInstance,
 		}
@@ -1078,7 +1079,7 @@ var _ = Describe("Candidate Filtering", func() {
 			nodePool.Name: nodePool,
 		}
 		nodePoolInstanceTypeMap = map[string]map[string]*cloudprovider.InstanceType{
-			nodePool.Name: lo.SliceToMap(cloudProvider.InstanceTypes, func(i *cloudprovider.InstanceType) (string, *cloudprovider.InstanceType) {
+			nodePool.Name: lo.SliceToMap(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType) (string, *cloudprovider.InstanceType) {
 				return i.Name, i
 			}),
 		}
@@ -2549,6 +2550,8 @@ func (h *hangCreateClient) Create(_ context.Context, _ client.Object, _ ...clien
 // it's woken for.
 func expectPriced() {
 	GinkgoHelper()
+	// The pricing controller prices from the published instance types.
+	ExpectInstanceTypesPublished(ctx, env.Client)
 	nodePools := &v1.NodePoolList{}
 	Expect(env.Client.List(ctx, nodePools)).To(Succeed())
 	for i := range nodePools.Items {

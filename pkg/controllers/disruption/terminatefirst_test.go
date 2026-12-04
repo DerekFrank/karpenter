@@ -17,7 +17,6 @@ limitations under the License.
 package disruption_test
 
 import (
-	"context"
 	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -40,18 +39,13 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
-// instanceTypesErrorCloudProvider fails GetInstanceTypes for the named NodePools, so a disruption method given it hits a
-// lookup error that candidate construction, which uses the unwrapped provider, doesn't.
-type instanceTypesErrorCloudProvider struct {
-	cloudprovider.CloudProvider
-	nodePools []string
-}
-
-func (c *instanceTypesErrorCloudProvider) GetInstanceTypes(ctx context.Context, np *v1.NodePool) ([]*cloudprovider.InstanceType, error) {
-	if np != nil && lo.Contains(c.nodePools, np.Name) {
-		return nil, fmt.Errorf("injected instance type error")
-	}
-	return c.CloudProvider.GetInstanceTypes(ctx, np)
+// withUnresolvableInstanceTypes gives the NodePool a NodeClass of its own whose instance types the provider fails to
+// report, so they're never published and the NodePool's instance types never sync.
+func withUnresolvableInstanceTypes(np *v1.NodePool) {
+	ref := *np.Spec.Template.Spec.NodeClassRef
+	ref.Name = "unresolvable"
+	np.Spec.Template.Spec.NodeClassRef = &ref
+	cloudProvider.ErrorsForNodeClass[ref.Name] = fmt.Errorf("injected instance type error")
 }
 
 // Terminate-First Disruption (RFC kubernetes-sigs/karpenter#3203) end-to-end. A voluntary disruption of a
@@ -122,7 +116,7 @@ var _ = Describe("TerminateFirstDrift", func() {
 			})
 			nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDrifted)
 			staticDriftController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, queue, clusterCost,
-				disruption.WithMethods(disruption.NewStaticDrift(cs.NodePoolState, prov, cloudProvider, recorder, driftBackoff)))
+				disruption.WithMethods(disruption.NewStaticDrift(cs.NodePoolState, prov, recorder, driftBackoff)))
 		})
 
 		It("issues a delete-only command for a static NodePool at its node limit when TerminateFirstDrift is enabled", func() {
@@ -254,13 +248,10 @@ var _ = Describe("TerminateFirstDrift", func() {
 					Status: v1.NodeClaimStatus{ProviderID: test.RandomProviderID()},
 				})
 				healthyNodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDrifted)
+				withUnresolvableInstanceTypes(nodePool)
 				ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node, healthyPool, healthyNodeClaim, healthyNode)
 				ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock,
 					[]*corev1.Node{node, healthyNode}, []*v1.NodeClaim{nodeClaim, healthyNodeClaim})
-				erroring := &instanceTypesErrorCloudProvider{CloudProvider: cloudProvider, nodePools: []string{nodePool.Name}}
-				staticDriftController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, queue, clusterCost,
-					disruption.WithMethods(disruption.NewStaticDrift(cs.NodePoolState, prov, erroring, recorder, driftBackoff)))
-
 				ExpectSingletonReconciled(ctx, staticDriftController)
 
 				cmds := queue.GetCommands()

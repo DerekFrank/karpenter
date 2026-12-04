@@ -18,10 +18,10 @@ package nodeoverlay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Pallinder/go-randomdata"
 	"github.com/imdario/mergo"
@@ -39,6 +39,8 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	"sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -53,8 +55,44 @@ var (
 	nodePool              *v1.NodePool
 	nodePoolTwo           *v1.NodePool
 	nodeOverlayController *Controller
-	store                 *InstanceTypeStore
+	cs                    cluster.State
 )
+
+// errUnevaluated is the error applied returns for a NodePool whose instance types aren't synced: its NodeClass's
+// aren't published, or the controller hasn't evaluated the NodeOverlays against them.
+var errUnevaluated = errors.New("nodepool's instance types aren't synced")
+
+// applied returns the NodePool's instance types with its NodeOverlays applied, as cluster state reads them.
+func applied(np *v1.NodePool) ([]*cloudprovider.InstanceType, error) {
+	GinkgoHelper()
+	its, ok := cs.InstanceTypes.NodePool(np)
+	if !ok {
+		return nil, errUnevaluated
+	}
+	return its, nil
+}
+
+// reconcileOverlays publishes the provider's current instance types, as the feed does once it's woken, then reconciles
+// the controller, which wakes on them.
+func reconcileOverlays() reconcile.Result {
+	GinkgoHelper()
+	ExpectInstanceTypesPublished(ctx, env.Client)
+	return ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+}
+
+// withNodeClass gives the NodePool a NodeClass of its own named name, so that the provider can report its instance types,
+// or fail to, apart from the other NodePools'.
+func withNodeClass(np *v1.NodePool, name string) *v1.NodePool {
+	np.Spec.Template.Spec.NodeClassRef = &v1.NodeClassReference{Group: np.Spec.Template.Spec.NodeClassRef.Group,
+		Kind: np.Spec.Template.Spec.NodeClassRef.Kind, Name: name}
+	return np
+}
+
+func reconcileOverlaysFailed() {
+	GinkgoHelper()
+	ExpectInstanceTypesPublished(ctx, env.Client)
+	ExpectReconciledFailed(ctx, nodeOverlayController, reconcile.Request{})
+}
 
 func TestNodeOverlay(t *testing.T) {
 	ctx = TestContextWithLogger(t)
@@ -65,17 +103,19 @@ func TestNodeOverlay(t *testing.T) {
 var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(testv1alpha1.CRDs...))
 	cloudProvider = fake.NewCloudProvider()
-	store = NewInstanceTypeStore()
-	nodeOverlayController = NewController(env.Clock, env.Overlay, cloudProvider, store)
 })
 
 var _ = BeforeEach(func() {
 	nodePool = test.NodePool()
 	nodePoolTwo = test.NodePool()
 	cloudProvider.Reset()
-	store.Reset()
+	ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodeOverlay: new(true)}}))
+	cs = cluster.New(ctx, env.Clock, env.Overlay, cloudProvider, cluster.WithSources(env.Sources))
+	DeferCleanup(cs.Close)
+	UseInstanceTypeFeed(cs, cloudProvider)
+	nodeOverlayController = NewController(env.Clock, env.Overlay, cs.NodeOverlays, cs.NodePoolState, cs.NodeClasses, cs.InstanceTypes, cs.Adjustments)
 
-	cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+	cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 		fake.NewInstanceType("default-instance-type",
 			fake.WithOfferings(cloudprovider.Offering{
 				Available:  true,
@@ -102,11 +142,9 @@ var _ = AfterSuite(func() {
 var _ = Describe("Validation", func() {
 	It("should return the same instance type when zero overlay are applied", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
-		ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+		reconcileOverlays()
 
-		instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-		Expect(err).To(BeNil())
-		instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+		instanceTypeList, err := applied(nodePool)
 		Expect(err).To(BeNil())
 
 		Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -127,7 +165,7 @@ var _ = Describe("Validation", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, overlay)
-		ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+		reconcileOverlays()
 
 		// Check that the condition was set correctly
 		updatedOverlay := ExpectExists(ctx, env.APIServer, overlay)
@@ -150,7 +188,7 @@ var _ = Describe("Validation", func() {
 			})
 
 			ExpectApplied(ctx, env.Client, overlay)
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
 			updatedOverlay := ExpectExists(ctx, env.APIServer, overlay)
 			Expect(updatedOverlay.StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeFalse())
@@ -175,7 +213,7 @@ var _ = Describe("Validation", func() {
 			})
 
 			ExpectApplied(ctx, env.Client, overlay)
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
 			updatedOverlay := ExpectExists(ctx, env.APIServer, overlay)
 			Expect(updatedOverlay.StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeFalse())
@@ -219,7 +257,7 @@ var _ = Describe("Validation", func() {
 				})
 				ExpectApplied(ctx, env.Client, overlayA, overlayB)
 				// Reconcile both overlays
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
 				// Check that the conditions were set correctly
 				updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -230,7 +268,7 @@ var _ = Describe("Validation", func() {
 				Expect(updatedOverlayB.StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
 			})
 			It("should succeed with requirements overlays don't overlap", func() {
-				cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 					fake.NewInstanceType("arm-instance-type",
 						fake.WithArchitecture("arm64"),
 						fake.WithOperatingSystems(string(corev1.Linux), string(corev1.Windows), "darwin"),
@@ -275,7 +313,7 @@ var _ = Describe("Validation", func() {
 				ExpectApplied(ctx, env.Client, overlayA, overlayB)
 
 				// Reconcile both overlays
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
 				// Check that the conditions were set correctly
 				updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -287,7 +325,7 @@ var _ = Describe("Validation", func() {
 		})
 		Describe("Offering Requirements", func() {
 			BeforeEach(func() {
-				cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 					fake.NewInstanceType("default-instance-type",
 						fake.WithOfferings(
 							cloudprovider.Offering{
@@ -365,7 +403,7 @@ var _ = Describe("Validation", func() {
 				ExpectApplied(ctx, env.Client, overlayA, overlayB)
 
 				// Reconcile both overlays
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
 				// Check that the conditions were set correctly
 				updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -410,7 +448,7 @@ var _ = Describe("Validation", func() {
 				ExpectApplied(ctx, env.Client, overlayA, overlayB)
 
 				// Reconcile both overlays
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
 				// Check that the conditions were set correctly
 				updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -456,7 +494,7 @@ var _ = Describe("Validation", func() {
 				ExpectApplied(ctx, env.Client, overlayA, overlayB)
 
 				// Reconcile both overlays
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
 				// Check that the conditions were set correctly
 				updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -501,7 +539,7 @@ var _ = Describe("Validation", func() {
 				ExpectApplied(ctx, env.Client, overlayA, overlayB)
 
 				// Reconcile both overlays
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
 				// Check that the conditions were set correctly
 				updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -551,7 +589,7 @@ var _ = Describe("Validation", func() {
 				ExpectApplied(ctx, env.Client, overlayA, overlayB)
 
 				// Reconcile both overlays
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
 				// Check that the conditions were set correctly
 				updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -601,7 +639,7 @@ var _ = Describe("Validation", func() {
 				ExpectApplied(ctx, env.Client, overlayA, overlayB)
 
 				// Reconcile both overlays
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
 				// Check that the conditions were set correctly
 				updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -651,7 +689,7 @@ var _ = Describe("Validation", func() {
 				ExpectApplied(ctx, env.Client, overlayA, overlayB)
 
 				// Reconcile both overlays
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
 				// Check that the conditions were set correctly
 				updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -700,7 +738,7 @@ var _ = Describe("Validation", func() {
 				ExpectApplied(ctx, env.Client, overlayA, overlayB)
 
 				// Reconcile both overlays
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
 				// Check that the conditions were set correctly
 				updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -754,7 +792,7 @@ var _ = Describe("Validation", func() {
 			ExpectApplied(ctx, env.Client, overlayA, overlayB)
 
 			// Reconcile both overlays
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
 			// Check that the conditions were set correctly
 			updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -822,7 +860,7 @@ var _ = Describe("Validation", func() {
 			ExpectApplied(ctx, env.Client, overlayA, overlayB, overlayC)
 
 			// Reconcile both overlays
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
 			// Check that the conditions were set correctly
 			updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -875,7 +913,7 @@ var _ = Describe("Validation", func() {
 			ExpectApplied(ctx, env.Client, overlayA, overlayB)
 
 			// Reconcile both overlays
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
 			// Check that the conditions were set correctly
 			updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -926,7 +964,7 @@ var _ = Describe("Validation", func() {
 			ExpectApplied(ctx, env.Client, overlayA, overlayB)
 
 			// Reconcile both overlays
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
 			// Check that the conditions were set correctly
 			updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -976,7 +1014,7 @@ var _ = Describe("Validation", func() {
 			ExpectApplied(ctx, env.Client, overlayA, overlayB)
 
 			// Reconcile both overlays
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
 			// Check that the conditions were set correctly
 			updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -1026,7 +1064,7 @@ var _ = Describe("Validation", func() {
 			ExpectApplied(ctx, env.Client, overlayA, overlayB)
 
 			// Reconcile both overlays
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
 			// Check that the conditions were set correctly
 			updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -1057,21 +1095,19 @@ var _ = Describe("Instance Type Controller", func() {
 					})
 					Expect(mergo.Merge(overlay, changesOverlay, mergo.WithOverride, mergo.WithSliceDeepCopy)).To(Succeed())
 					ExpectApplied(ctx, env.Client, nodePool, nodePoolTwo, overlay)
-					ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+					reconcileOverlays()
 
 					instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
 					Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
 					Expect(err).To(BeNil())
-					instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+					instanceTypeList, err = applied(nodePool)
 					Expect(err).To(BeNil())
 
 					Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
 					Expect(len(instanceTypeList[0].Offerings)).To(BeNumerically("==", 1))
 					Expect(instanceTypeList[0].Offerings[0].Price).To(BeNumerically("==", expectedValue))
 
-					instanceTypeList, err = cloudProvider.GetInstanceTypes(ctx, nodePoolTwo)
-					Expect(err).To(BeNil())
-					instanceTypeList, err = store.ApplyAll(nodePoolTwo.Name, instanceTypeList)
+					instanceTypeList, err = applied(nodePoolTwo)
 					Expect(err).To(BeNil())
 
 					Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1111,21 +1147,19 @@ var _ = Describe("Instance Type Controller", func() {
 
 					Expect(mergo.Merge(overlayB, changesOverlayB, mergo.WithOverride, mergo.WithSliceDeepCopy)).To(Succeed())
 					ExpectApplied(ctx, env.Client, nodePool, nodePoolTwo, overlayA, overlayB)
-					ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+					reconcileOverlays()
 
 					instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
 					Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
 					Expect(err).To(BeNil())
-					instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+					instanceTypeList, err = applied(nodePool)
 					Expect(err).To(BeNil())
 
 					Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
 					Expect(len(instanceTypeList[0].Offerings)).To(BeNumerically("==", 1))
 					Expect(instanceTypeList[0].Offerings[0].Price).To(BeNumerically("==", expectedValueOne))
 
-					instanceTypeList, err = cloudProvider.GetInstanceTypes(ctx, nodePoolTwo)
-					Expect(err).To(BeNil())
-					instanceTypeList, err = store.ApplyAll(nodePoolTwo.Name, instanceTypeList)
+					instanceTypeList, err = applied(nodePoolTwo)
 					Expect(err).To(BeNil())
 
 					Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1164,20 +1198,16 @@ var _ = Describe("Instance Type Controller", func() {
 					})
 					Expect(mergo.Merge(overlay, changesOverlay, mergo.WithOverride, mergo.WithSliceDeepCopy)).To(Succeed())
 					ExpectApplied(ctx, env.Client, nodePool, nodePoolTwo, overlay)
-					ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+					reconcileOverlays()
 
-					instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-					Expect(err).To(BeNil())
-					instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+					instanceTypeList, err := applied(nodePool)
 					Expect(err).To(BeNil())
 
 					Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
 					Expect(len(instanceTypeList[0].Offerings)).To(BeNumerically("==", 1))
 					Expect(instanceTypeList[0].Offerings[0].Price).To(BeNumerically("==", 1.020))
 
-					instanceTypeList, err = cloudProvider.GetInstanceTypes(ctx, nodePoolTwo)
-					Expect(err).To(BeNil())
-					instanceTypeList, err = store.ApplyAll(nodePoolTwo.Name, instanceTypeList)
+					instanceTypeList, err = applied(nodePoolTwo)
 					Expect(err).To(BeNil())
 
 					Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1205,15 +1235,13 @@ var _ = Describe("Instance Type Controller", func() {
 				})
 				Expect(mergo.Merge(overlay, changesOverlay, mergo.WithOverride, mergo.WithSliceDeepCopy)).To(Succeed())
 				ExpectApplied(ctx, env.Client, nodePool, overlay)
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
 				// Check that the conditions were set correctly
 				updatedOverlayA := ExpectExists(ctx, env.APIServer, overlay)
 				Expect(updatedOverlayA.StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeFalse())
 
-				instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+				instanceTypeList, err := applied(nodePool)
 				Expect(err).To(BeNil())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1239,11 +1267,9 @@ var _ = Describe("Instance Type Controller", func() {
 				})
 				Expect(mergo.Merge(overlay, changesOverlay, mergo.WithOverride, mergo.WithSliceDeepCopy)).To(Succeed())
 				ExpectApplied(ctx, env.Client, nodePool, overlay)
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
-				instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+				instanceTypeList, err := applied(nodePool)
 				Expect(err).To(BeNil())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1269,11 +1295,9 @@ var _ = Describe("Instance Type Controller", func() {
 				})
 				Expect(mergo.Merge(overlay, changesOverlay, mergo.WithOverride, mergo.WithSliceDeepCopy)).To(Succeed())
 				ExpectApplied(ctx, env.Client, nodePool, overlay)
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
-				instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+				instanceTypeList, err := applied(nodePool)
 				Expect(err).To(BeNil())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1285,7 +1309,7 @@ var _ = Describe("Instance Type Controller", func() {
 		)
 		DescribeTable("should apply pricing updates for instances types for capacity type",
 			func(changesOverlay v1alpha1.NodeOverlay, expectedValue float64) {
-				cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 					fake.NewInstanceType("default-instance-type",
 						fake.WithOfferings(
 							cloudprovider.Offering{
@@ -1323,11 +1347,9 @@ var _ = Describe("Instance Type Controller", func() {
 				})
 				Expect(mergo.Merge(overlay, changesOverlay, mergo.WithOverride, mergo.WithSliceDeepCopy)).To(Succeed())
 				ExpectApplied(ctx, env.Client, nodePool, overlay)
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
-				instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+				instanceTypeList, err := applied(nodePool)
 				Expect(err).To(BeNil())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1352,7 +1374,7 @@ var _ = Describe("Instance Type Controller", func() {
 		)
 		DescribeTable("should apply pricing updates for instances types for availability zone",
 			func(changesOverlay v1alpha1.NodeOverlay, expectedValue float64) {
-				cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 					fake.NewInstanceType("default-instance-type",
 						fake.WithOfferings(
 							cloudprovider.Offering{
@@ -1390,11 +1412,9 @@ var _ = Describe("Instance Type Controller", func() {
 				})
 				Expect(mergo.Merge(overlay, changesOverlay, mergo.WithOverride, mergo.WithSliceDeepCopy)).To(Succeed())
 				ExpectApplied(ctx, env.Client, nodePool, overlay)
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
-				instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+				instanceTypeList, err := applied(nodePool)
 				Expect(err).To(BeNil())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1419,7 +1439,7 @@ var _ = Describe("Instance Type Controller", func() {
 		)
 		DescribeTable("should update price updates offerings instance types from multiple overlays",
 			func(changesOverlayA v1alpha1.NodeOverlay, changesOverlayB v1alpha1.NodeOverlay, expectedValueOne float64, expectedValueTwo float64, expectedValueThree float64) {
-				cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 					fake.NewInstanceType("default-instance-type",
 						fake.WithOfferings(
 							cloudprovider.Offering{
@@ -1480,11 +1500,9 @@ var _ = Describe("Instance Type Controller", func() {
 				Expect(mergo.Merge(overlayB, changesOverlayB, mergo.WithOverride, mergo.WithSliceDeepCopy)).To(Succeed())
 				// should not be valid
 				ExpectApplied(ctx, env.Client, nodePool, overlayA, overlayB)
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
-				instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+				instanceTypeList, err := applied(nodePool)
 				Expect(err).To(BeNil())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1528,7 +1546,7 @@ var _ = Describe("Instance Type Controller", func() {
 		)
 		DescribeTable("should update price updates offerings instance types from multiple overlays with different weights",
 			func(changesOverlayA v1alpha1.NodeOverlay, changesOverlayB v1alpha1.NodeOverlay, expectedValueOne float64, expectedValueTwo float64) {
-				cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 					fake.NewInstanceType("default-instance-type",
 						fake.WithOfferings(
 							cloudprovider.Offering{
@@ -1596,11 +1614,9 @@ var _ = Describe("Instance Type Controller", func() {
 				Expect(mergo.Merge(overlayB, changesOverlayB, mergo.WithOverride, mergo.WithSliceDeepCopy)).To(Succeed())
 				// should not be valid
 				ExpectApplied(ctx, env.Client, nodePool, overlayA, overlayB)
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
-				instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+				instanceTypeList, err := applied(nodePool)
 				Expect(err).To(BeNil())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1635,7 +1651,7 @@ var _ = Describe("Instance Type Controller", func() {
 		)
 		DescribeTable("should not partial apply instance types in a nodepool",
 			func(changesOverlayA v1alpha1.NodeOverlay, changesOverlayB v1alpha1.NodeOverlay) {
-				cloudProvider.InstanceTypes = nil
+				cloudProvider.InstanceTypeList = nil
 				overlayA := test.NodeOverlay(v1alpha1.NodeOverlay{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "overlay-a",
@@ -1670,7 +1686,7 @@ var _ = Describe("Instance Type Controller", func() {
 				Expect(mergo.Merge(overlayB, changesOverlayB, mergo.WithOverride, mergo.WithSliceDeepCopy)).To(Succeed())
 				ExpectApplied(ctx, env.Client, nodePool, overlayA, overlayB)
 				// Reconcile both overlays
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
 				// Check that the conditions were set correctly
 				updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -1680,9 +1696,7 @@ var _ = Describe("Instance Type Controller", func() {
 				updatedOverlayB := ExpectExists(ctx, env.APIServer, overlayB)
 				Expect(updatedOverlayB.StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
 
-				instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+				instanceTypeList, err := applied(nodePool)
 				Expect(err).To(BeNil())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 6))
@@ -1710,7 +1724,7 @@ var _ = Describe("Instance Type Controller", func() {
 		)
 		DescribeTable("should not partial apply for a subset of nodepools",
 			func(changesOverlayA v1alpha1.NodeOverlay, changesOverlayB v1alpha1.NodeOverlay) {
-				cloudProvider.InstanceTypes = nil
+				cloudProvider.InstanceTypeList = nil
 				nodePool = test.ReplaceRequirements(nodePool, v1.NodeSelectorRequirementWithMinValues{
 					Key:      corev1.LabelInstanceTypeStable,
 					Operator: corev1.NodeSelectorOpIn,
@@ -1756,7 +1770,7 @@ var _ = Describe("Instance Type Controller", func() {
 				Expect(mergo.Merge(overlayB, changesOverlayB, mergo.WithOverride, mergo.WithSliceDeepCopy)).To(Succeed())
 				ExpectApplied(ctx, env.Client, nodePool, nodePoolTwo, overlayA, overlayB)
 				// Reconcile both overlays
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
 				// Check that the conditions were set correctly
 				updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -1766,9 +1780,7 @@ var _ = Describe("Instance Type Controller", func() {
 				updatedOverlayB := ExpectExists(ctx, env.APIServer, overlayB)
 				Expect(updatedOverlayB.StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
 
-				instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+				instanceTypeList, err := applied(nodePool)
 				Expect(err).To(BeNil())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 6))
@@ -1785,9 +1797,7 @@ var _ = Describe("Instance Type Controller", func() {
 					}
 				}
 
-				instanceTypeList, err = cloudProvider.GetInstanceTypes(ctx, nodePoolTwo)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePoolTwo.Name, instanceTypeList)
+				instanceTypeList, err = applied(nodePoolTwo)
 				Expect(err).To(BeNil())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 6))
@@ -1833,11 +1843,9 @@ var _ = Describe("Instance Type Controller", func() {
 					},
 				})
 				ExpectApplied(ctx, env.Client, nodePool, nodePoolTwo, overlay)
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
-				instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+				instanceTypeList, err := applied(nodePool)
 				Expect(err).To(BeNil())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1884,11 +1892,9 @@ var _ = Describe("Instance Type Controller", func() {
 					},
 				})
 				ExpectApplied(ctx, env.Client, nodePool, nodePoolTwo, overlayA, overlayB)
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
-				instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+				instanceTypeList, err := applied(nodePool)
 				Expect(err).To(BeNil())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1897,9 +1903,7 @@ var _ = Describe("Instance Type Controller", func() {
 				Expect(exist).To(BeTrue())
 				Expect(resourceValue).To(BeNumerically("==", 1))
 
-				instanceTypeList, err = cloudProvider.GetInstanceTypes(ctx, nodePoolTwo)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePoolTwo.Name, instanceTypeList)
+				instanceTypeList, err = applied(nodePoolTwo)
 				Expect(err).To(BeNil())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1928,20 +1932,16 @@ var _ = Describe("Instance Type Controller", func() {
 					},
 				})
 				ExpectApplied(ctx, env.Client, nodePool, nodePoolTwo, overlay)
-				ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+				reconcileOverlays()
 
-				instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+				instanceTypeList, err := applied(nodePool)
 				Expect(err).ToNot(HaveOccurred())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
 				Expect(len(instanceTypeList[0].Offerings)).To(BeNumerically("==", 1))
 				Expect(lo.Keys(instanceTypeList[0].Capacity)).ToNot(ContainElement("smarter-devices/fuse"))
 
-				instanceTypeList, err = cloudProvider.GetInstanceTypes(ctx, nodePoolTwo)
-				Expect(err).To(BeNil())
-				instanceTypeList, err = store.ApplyAll(nodePoolTwo.Name, instanceTypeList)
+				instanceTypeList, err = applied(nodePoolTwo)
 				Expect(err).ToNot(HaveOccurred())
 
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1969,11 +1969,9 @@ var _ = Describe("Instance Type Controller", func() {
 				},
 			})
 			ExpectApplied(ctx, env.Client, nodePool, overlay)
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
-			instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-			Expect(err).To(BeNil())
-			instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+			instanceTypeList, err := applied(nodePool)
 			Expect(err).ToNot(HaveOccurred())
 
 			Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -1997,11 +1995,9 @@ var _ = Describe("Instance Type Controller", func() {
 				},
 			})
 			ExpectApplied(ctx, env.Client, nodePool, overlay)
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
-			instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-			Expect(err).To(BeNil())
-			instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+			instanceTypeList, err := applied(nodePool)
 			Expect(err).ToNot(HaveOccurred())
 
 			Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -2025,11 +2021,9 @@ var _ = Describe("Instance Type Controller", func() {
 				},
 			})
 			ExpectApplied(ctx, env.Client, nodePool, overlay)
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
-			instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-			Expect(err).To(BeNil())
-			instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+			instanceTypeList, err := applied(nodePool)
 			Expect(err).ToNot(HaveOccurred())
 
 			Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -2039,7 +2033,7 @@ var _ = Describe("Instance Type Controller", func() {
 			Expect(resource).To(BeNumerically("==", 1))
 		})
 		It("should update capacity for instance types from multiple overlays", func() {
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 				fake.NewInstanceType("default-instance-type-zone-one",
 					fake.WithOfferings(cloudprovider.Offering{
 						Available:  true,
@@ -2105,11 +2099,9 @@ var _ = Describe("Instance Type Controller", func() {
 				},
 			})
 			ExpectApplied(ctx, env.Client, nodePool, overlayA, overlayB)
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
-			instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-			Expect(err).To(BeNil())
-			instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+			instanceTypeList, err := applied(nodePool)
 			Expect(err).To(BeNil())
 			Expect(len(instanceTypeList)).To(BeNumerically("==", 3))
 
@@ -2137,7 +2129,7 @@ var _ = Describe("Instance Type Controller", func() {
 			}
 		})
 		It("should update capacity for one instance types from multiple overlays", func() {
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 				fake.NewInstanceType("default-instance-type-zone-one",
 					fake.WithOfferings(cloudprovider.Offering{
 						Available:  true,
@@ -2181,11 +2173,9 @@ var _ = Describe("Instance Type Controller", func() {
 				},
 			})
 			ExpectApplied(ctx, env.Client, nodePool, overlayA, overlayB)
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
-			instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-			Expect(err).To(BeNil())
-			instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+			instanceTypeList, err := applied(nodePool)
 			Expect(err).To(BeNil())
 			Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
 
@@ -2202,7 +2192,7 @@ var _ = Describe("Instance Type Controller", func() {
 			}
 		})
 		It("should update price offerings instance types from multiple overlays with different weights", func() {
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 				fake.NewInstanceType("default-instance-type-zone-one",
 					fake.WithOfferings(cloudprovider.Offering{
 						Available:  true,
@@ -2269,11 +2259,9 @@ var _ = Describe("Instance Type Controller", func() {
 			})
 			// should not be valid
 			ExpectApplied(ctx, env.Client, nodePool, overlayA, overlayB)
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
-			instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-			Expect(err).To(BeNil())
-			instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+			instanceTypeList, err := applied(nodePool)
 			Expect(err).To(BeNil())
 			Expect(len(instanceTypeList)).To(BeNumerically("==", 3))
 
@@ -2332,7 +2320,7 @@ var _ = Describe("Instance Type Controller", func() {
 			})
 
 			ExpectApplied(ctx, env.Client, nodePool, overlayA, overlayB)
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
 			// Both overlays should pass validation since they have different weights
 			updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -2340,9 +2328,7 @@ var _ = Describe("Instance Type Controller", func() {
 			updatedOverlayB := ExpectExists(ctx, env.APIServer, overlayB)
 			Expect(updatedOverlayB.StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
 
-			instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-			Expect(err).To(BeNil())
-			instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+			instanceTypeList, err := applied(nodePool)
 			Expect(err).To(BeNil())
 
 			Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -2352,7 +2338,7 @@ var _ = Describe("Instance Type Controller", func() {
 			Expect(fuseResource).To(BeNumerically("==", 99))
 		})
 		It("should that there is not a partial application for instance types", func() {
-			cloudProvider.InstanceTypes = nil
+			cloudProvider.InstanceTypeList = nil
 			overlayA := test.NodeOverlay(v1alpha1.NodeOverlay{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "overlay-a",
@@ -2391,7 +2377,7 @@ var _ = Describe("Instance Type Controller", func() {
 			})
 			ExpectApplied(ctx, env.Client, nodePool, overlayA, overlayB)
 			// Reconcile both overlays
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
 			// Check that the conditions were set correctly
 			updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -2401,9 +2387,7 @@ var _ = Describe("Instance Type Controller", func() {
 			updatedOverlayB := ExpectExists(ctx, env.APIServer, overlayB)
 			Expect(updatedOverlayB.StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
 
-			instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-			Expect(err).To(BeNil())
-			instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+			instanceTypeList, err := applied(nodePool)
 			Expect(err).To(BeNil())
 
 			Expect(len(instanceTypeList)).To(BeNumerically("==", 6))
@@ -2421,7 +2405,7 @@ var _ = Describe("Instance Type Controller", func() {
 			}
 		})
 		It("should that there is not a partial application for nodepools", func() {
-			cloudProvider.InstanceTypes = nil
+			cloudProvider.InstanceTypeList = nil
 			nodePool = test.ReplaceRequirements(nodePool, v1.NodeSelectorRequirementWithMinValues{
 				Key:      corev1.LabelInstanceTypeStable,
 				Operator: corev1.NodeSelectorOpIn,
@@ -2471,7 +2455,7 @@ var _ = Describe("Instance Type Controller", func() {
 
 			ExpectApplied(ctx, env.Client, nodePool, nodePoolTwo, overlayA, overlayB)
 			// Reconcile both overlays
-			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+			reconcileOverlays()
 
 			// Check that the conditions were set correctly
 			updatedOverlayA := ExpectExists(ctx, env.APIServer, overlayA)
@@ -2481,9 +2465,7 @@ var _ = Describe("Instance Type Controller", func() {
 			updatedOverlayB := ExpectExists(ctx, env.APIServer, overlayB)
 			Expect(updatedOverlayB.StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
 
-			instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-			Expect(err).To(BeNil())
-			instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+			instanceTypeList, err := applied(nodePool)
 			Expect(err).To(BeNil())
 
 			Expect(len(instanceTypeList)).To(BeNumerically("==", 6))
@@ -2500,9 +2482,7 @@ var _ = Describe("Instance Type Controller", func() {
 				}
 			}
 
-			instanceTypeList, err = cloudProvider.GetInstanceTypes(ctx, nodePoolTwo)
-			Expect(err).To(BeNil())
-			instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+			instanceTypeList, err = applied(nodePool)
 			Expect(err).To(BeNil())
 
 			Expect(len(instanceTypeList)).To(BeNumerically("==", 6))
@@ -2550,11 +2530,9 @@ var _ = Describe("Instance Type Controller", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, nodePool, overlayPrice, overlayCapacity)
-		ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+		reconcileOverlays()
 
-		instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-		Expect(err).To(BeNil())
-		instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+		instanceTypeList, err := applied(nodePool)
 		Expect(err).To(BeNil())
 
 		Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
@@ -2565,7 +2543,7 @@ var _ = Describe("Instance Type Controller", func() {
 		Expect(resource).To(BeNumerically("==", 1))
 	})
 	It("should have an empty instance types set when cloudprovider does not return instance types", func() {
-		cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{}
+		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{}
 		overlayPrice := test.NodeOverlay(v1alpha1.NodeOverlay{
 			Spec: v1alpha1.NodeOverlaySpec{
 				Requirements: []v1alpha1.NodeSelectorRequirement{
@@ -2583,16 +2561,16 @@ var _ = Describe("Instance Type Controller", func() {
 		})
 
 		ExpectApplied(ctx, env.Client, nodePool, overlayPrice)
-		ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+		reconcileOverlays()
 
-		instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-		Expect(err).To(BeNil())
-		instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+		instanceTypeList, err := applied(nodePool)
 		Expect(err).To(BeNil())
 		Expect(len(instanceTypeList)).To(BeNumerically("==", 0))
 	})
 	It("should have an empty instance types set when cloudprovider return an error", func() {
-		cloudProvider.ErrorsForNodePool = map[string]error{nodePool.Name: fmt.Errorf("test error")}
+		// The provider fails for the NodePool's NodeClass from the start, so its instance types are never published.
+		nodePool = withNodeClass(test.NodePool(), "erroring")
+		cloudProvider.ErrorsForNodeClass["erroring"] = fmt.Errorf("test error")
 		overlayPrice := test.NodeOverlay(v1alpha1.NodeOverlay{
 			Spec: v1alpha1.NodeOverlaySpec{
 				Requirements: []v1alpha1.NodeSelectorRequirement{
@@ -2612,14 +2590,12 @@ var _ = Describe("Instance Type Controller", func() {
 		// Reconcile returns the per-NodePool errors as a multierr so they
 		// get surfaced by controller-runtime, but the healthy pools are
 		// still evaluated and the store is still updated.
-		ExpectReconciledFailed(ctx, nodeOverlayController, reconcile.Request{})
+		reconcileOverlaysFailed()
 
-		// The failing pool should not be in evaluatedNodePools
-		instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+		// The failing pool's instance types aren't synced
+		instanceTypeList, err := applied(nodePool)
 		Expect(err).ToNot(BeNil())
-		_, err = store.ApplyAll(nodePool.Name, []*cloudprovider.InstanceType{})
-		Expect(err).ToNot(BeNil())
-		Expect(cloudprovider.IsUnevaluatedNodePoolError(err)).To(BeTrue())
+		Expect(errors.Is(err, errUnevaluated)).To(BeTrue())
 		Expect(len(instanceTypeList)).To(BeNumerically("==", 0))
 	})
 	It("should not return instance type requirements with nodepool, nodeclass, and custom nodepool labels", func() {
@@ -2642,11 +2618,9 @@ var _ = Describe("Instance Type Controller", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, nodePool, overlayPrice)
-		ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+		reconcileOverlays()
 
-		instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-		Expect(err).To(BeNil())
-		instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+		instanceTypeList, err := applied(nodePool)
 		Expect(err).To(BeNil())
 		Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
 		Expect(instanceTypeList[0].Requirements.Keys()).NotTo(ContainElement(v1.NodePoolLabelKey))
@@ -2656,97 +2630,81 @@ var _ = Describe("Instance Type Controller", func() {
 })
 
 var _ = Describe("Failure Isolation", func() {
-	It("should evaluate healthy NodePools when one NodePool fails GetInstanceTypes", func() {
+	It("should evaluate healthy NodePools when one NodePool's NodeClass fails InstanceTypes", func() {
 		// Create a second NodePool that will fail
-		brokenNodePool := test.NodePool()
+		brokenNodePool := withNodeClass(test.NodePool(), "broken")
+		// Inject an error for only the broken NodePool's NodeClass
+		cloudProvider.ErrorsForNodeClass["broken"] = fmt.Errorf("resolving node class, AKSNodeClass not found")
 		ExpectApplied(ctx, env.Client, nodePool, brokenNodePool)
-
-		// Inject an error for only the broken NodePool
-		cloudProvider.ErrorsForNodePool[brokenNodePool.Name] = fmt.Errorf("resolving node class, AKSNodeClass not found")
 
 		// Reconcile returns the aggregated per-NodePool errors so they
 		// are logged by controller-runtime, which handles requeue via the
 		// rate limiter.
-		ExpectReconciledFailed(ctx, nodeOverlayController, reconcile.Request{})
+		reconcileOverlaysFailed()
 
 		// The healthy NodePool should be evaluated and usable
-		instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-		Expect(err).To(BeNil())
-		instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+		instanceTypeList, err := applied(nodePool)
 		Expect(err).To(BeNil())
 		Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
 
-		// The broken NodePool should NOT be in evaluatedNodePools, so ApplyAll returns UnevaluatedNodePoolError
-		brokenInstanceTypes, err := cloudProvider.GetInstanceTypes(ctx, brokenNodePool)
-		Expect(err).ToNot(BeNil()) // ErrorsForNodePool returns error
+		// The broken NodePool's instance types aren't synced, so it isn't evaluated
+		brokenInstanceTypes, err := applied(brokenNodePool)
 		Expect(brokenInstanceTypes).To(BeEmpty())
-		_, err = store.ApplyAll(brokenNodePool.Name, []*cloudprovider.InstanceType{})
 		Expect(err).ToNot(BeNil())
-		Expect(cloudprovider.IsUnevaluatedNodePoolError(err)).To(BeTrue())
+		Expect(errors.Is(err, errUnevaluated)).To(BeTrue())
 	})
 	It("should update the store even when one NodePool fails", func() {
-		brokenNodePool := test.NodePool()
+		brokenNodePool := withNodeClass(test.NodePool(), "broken")
+		cloudProvider.ErrorsForNodeClass["broken"] = fmt.Errorf("resolving node class, AKSNodeClass not found")
 		ExpectApplied(ctx, env.Client, nodePool, brokenNodePool)
 
-		cloudProvider.ErrorsForNodePool[brokenNodePool.Name] = fmt.Errorf("resolving node class, AKSNodeClass not found")
-
-		// Reset store to simulate fresh Karpenter startup (empty evaluatedNodePools)
-		store.Reset()
-
 		// Before reconcile, healthy pool should be unevaluated
-		_, err := store.ApplyAll(nodePool.Name, []*cloudprovider.InstanceType{})
+		_, err := applied(nodePool)
 		Expect(err).ToNot(BeNil())
-		Expect(cloudprovider.IsUnevaluatedNodePoolError(err)).To(BeTrue())
+		Expect(errors.Is(err, errUnevaluated)).To(BeTrue())
 
 		// After reconcile, healthy pool should be evaluated despite broken pool.
 		// The reconciler returns the per-NodePool error as a multierr.
-		ExpectReconciledFailed(ctx, nodeOverlayController, reconcile.Request{})
+		reconcileOverlaysFailed()
 
-		instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-		Expect(err).To(BeNil())
-		instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+		instanceTypeList, err := applied(nodePool)
 		Expect(err).To(BeNil())
 		Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
 	})
-	It("should use normal requeue interval when all NodePools succeed", func() {
+	It("should not requeue when all NodePools succeed", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
 
-		result := ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+		result := reconcileOverlays()
 
-		// No failures, standard 6h polling interval
-		Expect(result.RequeueAfter).To(Equal(6 * time.Hour))
+		// No failures: the controller wakes on its inputs rather than polling
+		Expect(result).To(Equal(reconcile.Result{}))
 	})
 	It("should recover when a previously failing NodePool becomes healthy", func() {
-		brokenNodePool := test.NodePool()
-		ExpectApplied(ctx, env.Client, nodePool, brokenNodePool)
-
+		brokenNodePool := withNodeClass(test.NodePool(), "broken")
 		// First reconcile: one pool fails, so the reconciler returns the
 		// multierr and controller-runtime handles requeue via rate limiter.
-		cloudProvider.ErrorsForNodePool[brokenNodePool.Name] = fmt.Errorf("resolving node class, AKSNodeClass not found")
-		ExpectReconciledFailed(ctx, nodeOverlayController, reconcile.Request{})
+		cloudProvider.ErrorsForNodeClass["broken"] = fmt.Errorf("resolving node class, AKSNodeClass not found")
+		ExpectApplied(ctx, env.Client, nodePool, brokenNodePool)
+		reconcileOverlaysFailed()
 
 		// Verify broken pool is unevaluated
-		_, err := store.ApplyAll(brokenNodePool.Name, []*cloudprovider.InstanceType{})
+		_, err := applied(brokenNodePool)
 		Expect(err).ToNot(BeNil())
-		Expect(cloudprovider.IsUnevaluatedNodePoolError(err)).To(BeTrue())
+		Expect(errors.Is(err, errUnevaluated)).To(BeTrue())
 
 		// Fix the broken pool (transient error resolved)
-		delete(cloudProvider.ErrorsForNodePool, brokenNodePool.Name)
+		delete(cloudProvider.ErrorsForNodeClass, "broken")
 
-		// Second reconcile: all pools succeed
-		result := ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
-		Expect(result.RequeueAfter).To(Equal(6 * time.Hour))
+		// Second reconcile, once the feed publishes the NodeClass's instance types: all pools succeed
+		result := reconcileOverlays()
+		Expect(result).To(Equal(reconcile.Result{}))
 
 		// Both pools should now be evaluated
-		instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-		Expect(err).To(BeNil())
-		instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+		instanceTypeList, err := applied(nodePool)
 		Expect(err).To(BeNil())
 		Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
 
-		brokenInstanceTypes, err := cloudProvider.GetInstanceTypes(ctx, brokenNodePool)
-		Expect(err).To(BeNil())
-		brokenInstanceTypes, err = store.ApplyAll(brokenNodePool.Name, brokenInstanceTypes)
+		brokenInstanceTypes, err := applied(brokenNodePool)
 		Expect(err).To(BeNil())
 		Expect(len(brokenInstanceTypes)).To(BeNumerically("==", 1))
 	})

@@ -34,6 +34,7 @@ import (
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/metrics/nodepool"
 	"sigs.k8s.io/karpenter/pkg/metrics"
+	coreoptions "sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -54,6 +55,7 @@ func TestAPIs(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
+	ctx = coreoptions.ToContext(ctx, test.Options())
 	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(v1alpha1.CRDs...))
 	cp = fake.NewCloudProvider()
 })
@@ -61,6 +63,7 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cp, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
+	UseInstanceTypeFeed(cs, cp)
 	nodePoolController = nodepool.NewController(env.Clock, cs.NodePoolState, cp, cs.Cost)
 	Expect(nodePoolController.Register(ctx, nil)).To(Succeed())
 	DeferCleanup(func() { crmetrics.Registry.Unregister(nodePoolController.Collector()) })

@@ -1063,7 +1063,7 @@ var _ = Describe("Consolidation", func() {
 			}
 			currentInstance := fake.NewInstanceType("current", fake.WithOfferings(offerings(1.5)...))
 			replacementInstance := fake.NewInstanceType("replacement", fake.WithOfferings(offerings(1.0)...))
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{currentInstance, replacementInstance}
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{currentInstance, replacementInstance}
 			expectPriced()
 
 			nodeClaim, node = test.NodeClaimAndNode(v1.NodeClaim{
@@ -1153,13 +1153,13 @@ var _ = Describe("Consolidation", func() {
 		})
 		It("cannot replace spot with spot if less than minimum InstanceTypes flexibility", func() {
 			// Forcefully shrink the possible instanceTypes to be lower than 15 to replace a nodeclaim
-			cloudProvider.InstanceTypes = lo.Slice(fake.InstanceTypesAssorted(), 0, 5)
+			cloudProvider.InstanceTypeList = lo.Slice(fake.InstanceTypesAssorted(), 0, 5)
 			// Forcefully assign lowest possible instancePrice to make sure we have atleast one instance
 			// that is lower than the current node.
-			cloudProvider.InstanceTypes[0].Offerings[0].Price = 0.001
-			cloudProvider.InstanceTypes[0].Offerings[0].Requirements[v1.CapacityTypeLabelKey] = scheduling.NewRequirement(
+			cloudProvider.InstanceTypeList[0].Offerings[0].Price = 0.001
+			cloudProvider.InstanceTypeList[0].Offerings[0].Requirements[v1.CapacityTypeLabelKey] = scheduling.NewRequirement(
 				v1.CapacityTypeLabelKey, corev1.NodeSelectorOpIn, v1.CapacityTypeSpot)
-			spotInstances = lo.Filter(cloudProvider.InstanceTypes, func(i *cloudprovider.InstanceType, _ int) bool {
+			spotInstances = lo.Filter(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType, _ int) bool {
 				for _, o := range i.Offerings {
 					if o.Requirements.Get(v1.CapacityTypeLabelKey).Any() == v1.CapacityTypeSpot {
 						return true
@@ -1266,17 +1266,17 @@ var _ = Describe("Consolidation", func() {
 			Expect(ok).To(BeTrue())
 		})
 		It("cannot replace spot with spot if it is part of the 15 cheapest instance types.", func() {
-			cloudProvider.InstanceTypes = lo.Slice(fake.InstanceTypesAssorted(), 0, 20)
+			cloudProvider.InstanceTypeList = lo.Slice(fake.InstanceTypesAssorted(), 0, 20)
 			// Forcefully assign lowest possible instancePrice to make sure we have atleast one instance
 			// that is lower than the current node.
-			cloudProvider.InstanceTypes[0].Offerings[0].Price = 0.001
-			cloudProvider.InstanceTypes[0].Offerings[0].Requirements[v1.CapacityTypeLabelKey] = scheduling.NewRequirement(
+			cloudProvider.InstanceTypeList[0].Offerings[0].Price = 0.001
+			cloudProvider.InstanceTypeList[0].Offerings[0].Requirements[v1.CapacityTypeLabelKey] = scheduling.NewRequirement(
 				v1.CapacityTypeLabelKey, corev1.NodeSelectorOpIn, v1.CapacityTypeSpot)
 			// Also sort the cloud provider instances by pricing from low to high
-			sort.Slice(cloudProvider.InstanceTypes, func(i, j int) bool {
-				return cloudProvider.InstanceTypes[i].Offerings.Cheapest().Price < cloudProvider.InstanceTypes[j].Offerings.Cheapest().Price
+			sort.Slice(cloudProvider.InstanceTypeList, func(i, j int) bool {
+				return cloudProvider.InstanceTypeList[i].Offerings.Cheapest().Price < cloudProvider.InstanceTypeList[j].Offerings.Cheapest().Price
 			})
-			spotInstances = lo.Filter(cloudProvider.InstanceTypes, func(i *cloudprovider.InstanceType, _ int) bool {
+			spotInstances = lo.Filter(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType, _ int) bool {
 				for _, o := range i.Offerings {
 					if o.Requirements.Get(v1.CapacityTypeLabelKey).Any() == v1.CapacityTypeSpot {
 						return true
@@ -1336,7 +1336,7 @@ var _ = Describe("Consolidation", func() {
 		})
 		It("spot to spot consolidation should order the instance types by price before enforcing minimum flexibility.", func() {
 			// Fetch 18 spot instances
-			spotInstances = lo.Slice(lo.Filter(cloudProvider.InstanceTypes, func(i *cloudprovider.InstanceType, _ int) bool {
+			spotInstances = lo.Slice(lo.Filter(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType, _ int) bool {
 				for _, o := range i.Offerings {
 					if o.Requirements.Get(v1.CapacityTypeLabelKey).Any() == v1.CapacityTypeSpot {
 						return true
@@ -1356,7 +1356,7 @@ var _ = Describe("Consolidation", func() {
 			mostExpensiveInstanceType := spotInstances[17]
 
 			// Add these spot instance with this special condition to cloud provider instancetypes
-			cloudProvider.InstanceTypes = spotInstances
+			cloudProvider.InstanceTypeList = spotInstances
 
 			expectedInstanceTypesForConsolidation := make([]*cloudprovider.InstanceType, len(spotInstances))
 			copy(expectedInstanceTypesForConsolidation, spotInstances)
@@ -1453,7 +1453,7 @@ var _ = Describe("Consolidation", func() {
 				},
 			}
 			// Fetch 18 spot instances
-			spotInstances = lo.Slice(lo.Filter(cloudProvider.InstanceTypes, func(i *cloudprovider.InstanceType, _ int) bool {
+			spotInstances = lo.Slice(lo.Filter(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType, _ int) bool {
 				for _, o := range i.Offerings {
 					if o.Requirements.Get(v1.CapacityTypeLabelKey).Any() == v1.CapacityTypeSpot {
 						return true
@@ -1473,7 +1473,7 @@ var _ = Describe("Consolidation", func() {
 			mostExpensiveInstanceType := spotInstances[17]
 
 			// Add these spot instance with this special condition to cloud provider instancetypes
-			cloudProvider.InstanceTypes = spotInstances
+			cloudProvider.InstanceTypeList = spotInstances
 
 			expectedInstanceTypesForConsolidation := make([]*cloudprovider.InstanceType, len(spotInstances))
 			copy(expectedInstanceTypesForConsolidation, spotInstances)
@@ -1598,7 +1598,7 @@ var _ = Describe("Consolidation", func() {
 					Price:        0.4,
 				}),
 			)
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 				currentInstanceType,
 				otherInstanceType,
 			}
@@ -1665,7 +1665,7 @@ var _ = Describe("Consolidation", func() {
 				},
 			}
 			// Fetch 18 spot instances
-			spotInstances = lo.Slice(lo.Filter(cloudProvider.InstanceTypes, func(i *cloudprovider.InstanceType, _ int) bool {
+			spotInstances = lo.Slice(lo.Filter(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType, _ int) bool {
 				for _, o := range i.Offerings {
 					if o.Requirements.Get(v1.CapacityTypeLabelKey).Any() == v1.CapacityTypeSpot {
 						return true
@@ -1685,7 +1685,7 @@ var _ = Describe("Consolidation", func() {
 			mostExpensiveInstanceType := spotInstances[17]
 
 			// Add these spot instance with this special condition to cloud provider instancetypes
-			cloudProvider.InstanceTypes = spotInstances
+			cloudProvider.InstanceTypeList = spotInstances
 
 			expectedInstanceTypesForConsolidation := make([]*cloudprovider.InstanceType, len(spotInstances))
 			copy(expectedInstanceTypesForConsolidation, spotInstances)
@@ -1827,7 +1827,7 @@ var _ = Describe("Consolidation", func() {
 				nodeClaim = lo.Ternary(spotToSpot, spotNodeClaim, nodeClaim)
 				node = lo.Ternary(spotToSpot, spotNode, node)
 				// Add these spot instance with this special condition to cloud provider instancetypes
-				cloudProvider.InstanceTypes = append(cloudProvider.InstanceTypes, lo.Ternary(spotToSpot, spotInstances, onDemandInstances)...)
+				cloudProvider.InstanceTypeList = append(cloudProvider.InstanceTypeList, lo.Ternary(spotToSpot, spotInstances, onDemandInstances)...)
 				expectPriced()
 
 				rs := test.ReplicaSet()
@@ -1887,8 +1887,11 @@ var _ = Describe("Consolidation", func() {
 							},
 						}}})
 
+				// The other NodePool's NodeClass has no instance types.
 				nodePool2 := test.NodePool()
-				cloudProvider.InstanceTypesForNodePool[nodePool2.Name] = nil
+				nodePool2.Spec.Template.Spec.NodeClassRef = &v1.NodeClassReference{Group: nodePool2.Spec.Template.Spec.NodeClassRef.Group,
+					Kind: nodePool2.Spec.Template.Spec.NodeClassRef.Kind, Name: "no-instance-types"}
+				cloudProvider.InstanceTypesForNodeClass["no-instance-types"] = nil
 				ExpectApplied(ctx, env.Client, rs, pod, node, nodeClaim, nodePool, nodePool2)
 
 				// bind pods to node
@@ -2332,7 +2335,7 @@ var _ = Describe("Consolidation", func() {
 					},
 				),
 			)
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 				currentInstance,
 				replacementInstance,
 			}
@@ -2421,7 +2424,7 @@ var _ = Describe("Consolidation", func() {
 				),
 			)
 
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 				currentInstance,
 				replacementInstance,
 			}
@@ -3334,7 +3337,7 @@ var _ = Describe("Consolidation", func() {
 					corev1.ResourcePods:   resource.MustParse("10"),
 				}),
 			)
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 				defaultInstanceType,
 				smallInstanceType,
 			}
@@ -3587,8 +3590,11 @@ var _ = Describe("Consolidation", func() {
 						},
 					}}})
 
+			// The bad NodePool's NodeClass's instance types fail to resolve.
+			badNodePool.Spec.Template.Spec.NodeClassRef = &v1.NodeClassReference{Group: nodePool.Spec.Template.Spec.NodeClassRef.Group,
+				Kind: nodePool.Spec.Template.Spec.NodeClassRef.Kind, Name: "unresolvable"}
+			cloudProvider.ErrorsForNodeClass["unresolvable"] = fmt.Errorf("unable to fetch instance types")
 			ExpectApplied(ctx, env.Client, badNodePool, rs, pods[0], pods[1], pods[2], nodeClaims[0], nodes[0], nodeClaims[1], nodes[1], nodePool)
-			cloudProvider.ErrorsForNodePool[badNodePool.Name] = fmt.Errorf("unable to fetch instance types")
 
 			// bind pods to node
 			ExpectManualBinding(ctx, env.Client, pods[0], nodes[0])
@@ -4116,7 +4122,7 @@ var _ = Describe("Consolidation", func() {
 			replacementInstance := fake.NewInstanceType("replacement-on-demand-only",
 				fake.WithOfferings(offerings(1.0)...),
 			)
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{currentInstance, replacementInstance}
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{currentInstance, replacementInstance}
 			expectPriced()
 
 			nodeClaims, nodes = test.NodeClaimsAndNodes(3, v1.NodeClaim{
@@ -5215,7 +5221,7 @@ var _ = Describe("Consolidation", func() {
 								{
 									Key:      corev1.LabelInstanceTypeStable,
 									Operator: corev1.NodeSelectorOpIn,
-									Values: lo.Map(cloudProvider.InstanceTypes, func(it *cloudprovider.InstanceType, _ int) string {
+									Values: lo.Map(cloudProvider.InstanceTypeList, func(it *cloudprovider.InstanceType, _ int) string {
 										return it.Name
 									}),
 									MinValues: new(3),
@@ -5234,7 +5240,7 @@ var _ = Describe("Consolidation", func() {
 			})
 
 			// Update instance types to ensure that min values won't be satisfied.
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{leastExpensiveInstance, mostExpensiveInstance}
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{leastExpensiveInstance, mostExpensiveInstance}
 		})
 
 		It("should not consolidate a node by relaxing min values when policy is set to BestEffort", func() {

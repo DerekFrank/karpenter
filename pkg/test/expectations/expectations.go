@@ -189,6 +189,9 @@ func ExpectApplied(ctx context.Context, c client.Client, objects ...client.Objec
 			ExpectDeletionTimestampSet(ctx, c, object)
 		}
 	}
+	if publishesInstanceTypes(objects) {
+		ExpectInstanceTypesPublished(ctx, c)
+	}
 }
 
 func ExpectDeleted(ctx context.Context, c client.Client, objects ...client.Object) {
@@ -403,6 +406,7 @@ func ExpectProvisionedNoNode(ctx context.Context, c client.Client, cloudProvider
 	for _, pod := range pods {
 		ExpectApplied(ctx, c, pod)
 	}
+	ExpectInstanceTypesPublished(ctx, c)
 	results, err := provisioner.Schedule(ctx)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -432,6 +436,7 @@ func ExpectProvisionedNoBinding(ctx context.Context, c client.Client, cloudProvi
 	for _, pod := range pods {
 		ExpectResourceClaimsProcessed(ctx, c, pod)
 	}
+	ExpectInstanceTypesPublished(ctx, c)
 	// TODO: Check the error on the provisioner scheduling round
 	results, err := provisioner.Schedule(ctx)
 	result := ProvisioningResult{Bindings: map[*corev1.Pod]*Binding{}}
@@ -480,6 +485,7 @@ func ExpectProvisionedResults(ctx context.Context, c client.Client, provisioner 
 	for _, pod := range pods {
 		ExpectApplied(ctx, c, pod)
 	}
+	ExpectInstanceTypesPublished(ctx, c)
 	results, err := provisioner.Schedule(ctx)
 	Expect(err).ToNot(HaveOccurred())
 	return results
@@ -530,11 +536,10 @@ func expectResourceSlicesCreated(ctx context.Context, c client.Client, cp cloudp
 	if instanceTypeName == "" {
 		return
 	}
-	np := &v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: nc.Labels[v1.NodePoolLabelKey]}}
-	np.Spec.Template.Spec.NodeClassRef = nc.Spec.NodeClassRef
-	instanceTypes, err := cp.GetInstanceTypes(ctx, np)
+	// The provider reads only the NodeClass's name and generation.
+	set, err := cp.InstanceTypes(ctx, &testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: lo.FromPtr(nc.Spec.NodeClassRef).Name}})
 	Expect(err).ToNot(HaveOccurred())
-	it, found := lo.Find(instanceTypes, func(it *cloudprovider.InstanceType) bool {
+	it, found := lo.Find(set.Items, func(it *cloudprovider.InstanceType) bool {
 		return it.Name == instanceTypeName
 	})
 	Expect(found).To(BeTrue(), "instance type %q not found in cloud provider", instanceTypeName)

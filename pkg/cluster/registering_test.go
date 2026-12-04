@@ -46,7 +46,7 @@ var _ = Describe("Registering window", func() {
 		nodeClaim, node = test.NodeClaimAndNode(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				v1.NodePoolLabelKey:            nodePool.Name,
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Status: v1.NodeClaimStatus{
 				Capacity:    corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourcePods: resource.MustParse("110")},

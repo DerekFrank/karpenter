@@ -90,7 +90,7 @@ var _ = BeforeSuite(func() {
 	cloudProvider = fake.NewCloudProvider()
 	instanceTypes, _ := cloudProvider.GetInstanceTypes(ctx, nil)
 	// set these on the cloud provider, so we can manipulate them if needed
-	cloudProvider.InstanceTypes = instanceTypes
+	cloudProvider.InstanceTypeList = instanceTypes
 	predictionStore = prediction.NewStore(env.Overlay)
 })
 
@@ -99,6 +99,7 @@ var _ = BeforeSuite(func() {
 func newState() {
 	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
+	UseInstanceTypeFeed(cs, cloudProvider)
 	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, cs.CapacityQuotaState, env.Clock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 	podController = provisioning.NewPodController(env.Overlay, prov, cs.PodScheduling)
 }
@@ -111,7 +112,7 @@ var _ = BeforeEach(func() {
 	// reset instance types
 	newCP := fake.CloudProvider{}
 	*predictionStore = *prediction.NewStore(env.Overlay)
-	cloudProvider.InstanceTypes, _ = newCP.GetInstanceTypes(ctx, nil)
+	cloudProvider.InstanceTypeList, _ = newCP.GetInstanceTypes(ctx, nil)
 	cloudProvider.CreateCalls = nil
 	scheduling.MaxInstanceTypes = 60
 	karpentercluster.PodSchedulingDecisionSeconds.Reset()
@@ -1414,11 +1415,11 @@ var _ = Context("Scheduling", func() {
 			Expect(nodeNames.Len()).To(Equal(2))
 		})
 		It("should launch pods with resources that aren't on any single instance type on different instances", func() {
-			cloudProvider.InstanceTypes = fake.InstanceTypes(5)
+			cloudProvider.InstanceTypeList = fake.InstanceTypes(5)
 			const fakeGPU1 = "karpenter.sh/super-great-gpu"
 			const fakeGPU2 = "karpenter.sh/even-better-gpu"
-			cloudProvider.InstanceTypes[0].Capacity[fakeGPU1] = resource.MustParse("25")
-			cloudProvider.InstanceTypes[1].Capacity[fakeGPU2] = resource.MustParse("25")
+			cloudProvider.InstanceTypeList[0].Capacity[fakeGPU1] = resource.MustParse("25")
+			cloudProvider.InstanceTypeList[1].Capacity[fakeGPU2] = resource.MustParse("25")
 
 			nodeNames := sets.New[string]()
 			ExpectApplied(ctx, env.Client, nodePool)
@@ -1443,11 +1444,11 @@ var _ = Context("Scheduling", func() {
 			Expect(nodeNames.Len()).To(Equal(2))
 		})
 		It("should fail to schedule a pod with resources requests that aren't on a single instance type", func() {
-			cloudProvider.InstanceTypes = fake.InstanceTypes(5)
+			cloudProvider.InstanceTypeList = fake.InstanceTypes(5)
 			const fakeGPU1 = "karpenter.sh/super-great-gpu"
 			const fakeGPU2 = "karpenter.sh/even-better-gpu"
-			cloudProvider.InstanceTypes[0].Capacity[fakeGPU1] = resource.MustParse("25")
-			cloudProvider.InstanceTypes[1].Capacity[fakeGPU2] = resource.MustParse("25")
+			cloudProvider.InstanceTypeList[0].Capacity[fakeGPU1] = resource.MustParse("25")
+			cloudProvider.InstanceTypeList[1].Capacity[fakeGPU2] = resource.MustParse("25")
 
 			ExpectApplied(ctx, env.Client, nodePool)
 			pod := test.UnschedulablePod(test.PodOptions{
@@ -1462,7 +1463,7 @@ var _ = Context("Scheduling", func() {
 		})
 		Context("Provider Specific Labels", func() {
 			It("should filter instance types that match labels", func() {
-				cloudProvider.InstanceTypes = fake.InstanceTypes(5)
+				cloudProvider.InstanceTypeList = fake.InstanceTypes(5)
 				ExpectApplied(ctx, env.Client, nodePool)
 				pods := []*corev1.Pod{
 					test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{fake.LabelInstanceSize: "large"}}),
@@ -1475,16 +1476,16 @@ var _ = Context("Scheduling", func() {
 				Expect(node.Labels).To(HaveKeyWithValue(corev1.LabelInstanceTypeStable, "fake-it-0"))
 			})
 			It("should not schedule with incompatible labels", func() {
-				cloudProvider.InstanceTypes = fake.InstanceTypes(5)
+				cloudProvider.InstanceTypeList = fake.InstanceTypes(5)
 				ExpectApplied(ctx, env.Client, nodePool)
 				pods := []*corev1.Pod{
 					test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{
 						fake.LabelInstanceSize:         "large",
-						corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+						corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 					}}),
 					test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{
 						fake.LabelInstanceSize:         "small",
-						corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[4].Name,
+						corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[4].Name,
 					}}),
 				}
 				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pods...)
@@ -1492,7 +1493,7 @@ var _ = Context("Scheduling", func() {
 				ExpectNotScheduled(ctx, env.Client, pods[1])
 			})
 			It("should schedule optional labels", func() {
-				cloudProvider.InstanceTypes = fake.InstanceTypes(5)
+				cloudProvider.InstanceTypeList = fake.InstanceTypes(5)
 				ExpectApplied(ctx, env.Client, nodePool)
 				pod := test.UnschedulablePod(test.PodOptions{NodeRequirements: []corev1.NodeSelectorRequirement{
 					// Only some instance types have this key
@@ -1501,10 +1502,10 @@ var _ = Context("Scheduling", func() {
 				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 				node := ExpectScheduled(ctx, env.Client, pod)
 				Expect(node.Labels).To(HaveKey(fake.ExoticInstanceLabelKey))
-				Expect(node.Labels).To(HaveKeyWithValue(corev1.LabelInstanceTypeStable, cloudProvider.InstanceTypes[4].Name))
+				Expect(node.Labels).To(HaveKeyWithValue(corev1.LabelInstanceTypeStable, cloudProvider.InstanceTypeList[4].Name))
 			})
 			It("should schedule without optional labels if disallowed", func() {
-				cloudProvider.InstanceTypes = fake.InstanceTypes(5)
+				cloudProvider.InstanceTypeList = fake.InstanceTypes(5)
 				ExpectApplied(ctx, env.Client, test.NodePool())
 				pod := test.UnschedulablePod(test.PodOptions{NodeRequirements: []corev1.NodeSelectorRequirement{
 					// Only some instance types have this key
@@ -1642,7 +1643,7 @@ var _ = Context("Scheduling", func() {
 			Expect(nodeNames).To(HaveLen(20))
 		})
 		It("should pack nodes tightly", func() {
-			cloudProvider.InstanceTypes = fake.InstanceTypes(5)
+			cloudProvider.InstanceTypeList = fake.InstanceTypes(5)
 			var nodes []*corev1.Node
 			ExpectApplied(ctx, env.Client, nodePool)
 			pods := []*corev1.Pod{
@@ -1762,7 +1763,7 @@ var _ = Context("Scheduling", func() {
 		It("should select for valid instance types, regardless of price", func() {
 			// capacity sizes and prices don't correlate here, regardless we should filter and see that all three instance types
 			// are valid before preferring the cheapest one 'large'
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 				fake.NewInstanceType("medium",
 					fake.WithResources(corev1.ResourceList{
 						corev1.ResourceCPU:    resource.MustParse("2"),
@@ -2460,7 +2461,7 @@ var _ = Context("Scheduling", func() {
 		})
 		// nolint:gosec
 		It("should pack in-flight nodes before launching new nodes", func() {
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 				fake.NewInstanceType("medium",
 					fake.WithResources(corev1.ResourceList{
 						// enough CPU for four pods + a bit of overhead
@@ -2840,7 +2841,7 @@ var _ = Context("Scheduling", func() {
 
 	Describe("VolumeUsage", func() {
 		BeforeEach(func() {
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 				fake.NewInstanceType("instance-type",
 					fake.WithResources(map[corev1.ResourceName]resource.Quantity{
 						corev1.ResourceCPU:  resource.MustParse("1024"),
@@ -2994,7 +2995,7 @@ var _ = Context("Scheduling", func() {
 		Context("InstanceType VolumeAttachmentLimits", func() {
 			var storageClass *storagev1.StorageClass
 			BeforeEach(func() {
-				cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 					fake.NewInstanceType("limited-instance-type",
 						fake.WithResources(map[corev1.ResourceName]resource.Quantity{
 							corev1.ResourceCPU:  resource.MustParse("1024"),
@@ -3107,7 +3108,7 @@ var _ = Context("Scheduling", func() {
 				Expect(nodeList.Items).To(HaveLen(1))
 			})
 			It("should not limit volumes for drivers without a declared limit", func() {
-				cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 					fake.NewInstanceType("instance-type",
 						fake.WithResources(map[corev1.ResourceName]resource.Quantity{
 							corev1.ResourceCPU:  resource.MustParse("1024"),
@@ -3152,7 +3153,7 @@ var _ = Context("Scheduling", func() {
 				ExpectNotScheduled(ctx, env.Client, pod)
 			})
 			It("should filter out instance types which cannot support the pod's volumes", func() {
-				cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 					// cheaper, but can't support the pod's volumes
 					fake.NewInstanceType("small-limit",
 						fake.WithResources(map[corev1.ResourceName]resource.Quantity{
@@ -3188,7 +3189,7 @@ var _ = Context("Scheduling", func() {
 			})
 			It("should filter out instance types which cannot support all of the pod's volumes across multiple CSI drivers", func() {
 				const localCSIProvider = "local.csi.provider"
-				cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 					fake.NewInstanceType("partial-support",
 						fake.WithResources(map[corev1.ResourceName]resource.Quantity{
 							corev1.ResourceCPU:  resource.MustParse("16"),
@@ -3351,7 +3352,7 @@ var _ = Context("Scheduling", func() {
 			Expect(node0.Labels[corev1.LabelTopologyZone]).ToNot(Equal(node1.Labels[corev1.LabelTopologyZone]))
 		})
 		It("should schedule pods when a valid multi-volume topology alternative remains after pruning disjoint branches", func() {
-			cloudProvider.InstanceTypes = fake.InstanceTypes(5)
+			cloudProvider.InstanceTypeList = fake.InstanceTypes(5)
 
 			scA := test.StorageClass(test.StorageClassOptions{
 				ObjectMeta:        metav1.ObjectMeta{Name: "pruned-overlap-a"},
@@ -4887,7 +4888,7 @@ var _ = Context("Scheduling", func() {
 	Describe("Reserved Instance Types", func() {
 		BeforeEach(func() {
 			cloudProvider.Reset()
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 				fake.NewInstanceType("large-instance-type",
 					fake.WithResources(map[corev1.ResourceName]resource.Quantity{
 						corev1.ResourceCPU:    resource.MustParse("6"),
@@ -4907,7 +4908,7 @@ var _ = Context("Scheduling", func() {
 					}),
 				),
 			}
-			reservedInstanceTypes := []*cloudprovider.InstanceType{cloudProvider.InstanceTypes[1], cloudProvider.InstanceTypes[2]}
+			reservedInstanceTypes := []*cloudprovider.InstanceType{cloudProvider.InstanceTypeList[1], cloudProvider.InstanceTypeList[2]}
 			for _, it := range reservedInstanceTypes {
 				it.Requirements.Get(v1.CapacityTypeLabelKey).Insert(v1.CapacityTypeReserved)
 				it.Offerings = append(it.Offerings, &cloudprovider.Offering{
@@ -5036,12 +5037,14 @@ var _ = Context("Scheduling", func() {
 		It("should correctly track reservations for multiple nodepools with distinct reservations for the same instance pool", func() {
 			nodePool.Name = "np-1"
 			nodePool2 := test.NodePool(*nodePool, v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "np-2"}})
+			// The provider reports instance types by NodeClass, so the second NodePool gets a NodeClass of its own.
+			nodePool2.Spec.Template.Spec.NodeClassRef = &v1.NodeClassReference{Group: nodePool.Spec.Template.Spec.NodeClassRef.Group,
+				Kind: nodePool.Spec.Template.Spec.NodeClassRef.Kind, Name: "np-2"}
 			ExpectApplied(ctx, env.Client, nodePool, nodePool2)
 
 			// Give the second NodePool the same instance types as the first, except overwrite the reservation ID for the target
 			// instance type. This test should verify that the scheduler treats these offerings as though they are drawing from
 			// two separate pools.
-			//cloudProvider.InstanceTypesForNodePool[nodePool.Name] = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
 			distinctInstanceType := fake.NewInstanceType("small-instance-type",
 				fake.WithResources(map[corev1.ResourceName]resource.Quantity{
 					corev1.ResourceCPU:    resource.MustParse("2"),
@@ -5060,7 +5063,7 @@ var _ = Context("Scheduling", func() {
 				Price: fake.PriceFromResources(distinctInstanceType.Capacity) / 100_000.0,
 			})
 			distinctInstanceType.Requirements.Get(v1.CapacityTypeLabelKey).Insert(v1.CapacityTypeReserved)
-			cloudProvider.InstanceTypesForNodePool[nodePool2.Name] = []*cloudprovider.InstanceType{distinctInstanceType}
+			cloudProvider.InstanceTypesForNodeClass[nodePool2.Spec.Template.Spec.NodeClassRef.Name] = []*cloudprovider.InstanceType{distinctInstanceType}
 
 			pods := lo.Times(2, func(i int) *corev1.Pod {
 				return test.UnschedulablePod(test.PodOptions{
@@ -5105,7 +5108,7 @@ var _ = Context("Scheduling", func() {
 			Expect(bindings[0].Node.Labels[cloudprovider.ReservationIDLabel]).ToNot(Equal(bindings[1].Node.Labels[cloudprovider.ReservationIDLabel]))
 		})
 		It("should correctly track multiple reservations for the same instance pool", func() {
-			targetInstanceType := lo.Must(lo.Find(cloudProvider.InstanceTypes, func(it *cloudprovider.InstanceType) bool {
+			targetInstanceType := lo.Must(lo.Find(cloudProvider.InstanceTypeList, func(it *cloudprovider.InstanceType) bool {
 				return it.Name == "small-instance-type"
 			}))
 			targetInstanceType.Offerings = append(targetInstanceType.Offerings, &cloudprovider.Offering{
@@ -5196,12 +5199,14 @@ var _ = Context("Scheduling", func() {
 					Weight: lo.ToPtr[int32](50),
 				},
 			})
+			// The provider reports instance types by NodeClass, so the fallback NodePool gets a NodeClass of its own.
+			nodePoolFallback.Spec.Template.Spec.NodeClassRef = &v1.NodeClassReference{Group: nodePool.Spec.Template.Spec.NodeClassRef.Group,
+				Kind: nodePool.Spec.Template.Spec.NodeClassRef.Kind, Name: "np-fallback"}
 			ExpectApplied(ctx, env.Client, nodePool, nodePoolFallback)
 
 			// Give the second NodePool the same instance types as the first, except overwrite the reservation ID for the target
 			// instance type. This test should verify that the scheduler treats these offerings as though they are drawing from
 			// two separate pools.
-			//cloudProvider.InstanceTypesForNodePool[nodePool.Name] = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
 			targetInstanceType := fake.NewInstanceType("small-instance-type",
 				fake.WithResources(map[corev1.ResourceName]resource.Quantity{
 					corev1.ResourceCPU:    resource.MustParse("2"),
@@ -5219,7 +5224,7 @@ var _ = Context("Scheduling", func() {
 				}),
 				Price: fake.PriceFromResources(targetInstanceType.Capacity) / 100_000.0,
 			})
-			cloudProvider.InstanceTypesForNodePool[nodePoolFallback.Name] = []*cloudprovider.InstanceType{targetInstanceType}
+			cloudProvider.InstanceTypesForNodeClass[nodePoolFallback.Spec.Template.Spec.NodeClassRef.Name] = []*cloudprovider.InstanceType{targetInstanceType}
 
 			pods := lo.Times(2, func(_ int) *corev1.Pod {
 				return test.UnschedulablePod(test.PodOptions{
@@ -5709,10 +5714,10 @@ var _ = Context("Scheduling", func() {
 			// When IgnoreDRARequests = true (default): only appPod counts (1 CPU total)
 			ctx1 := options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(true)}))
 			topology1, err := scheduling.NewTopology(ctx1, env.Overlay, cs.Nodes, nil, []*v1.NodePool{nodePool},
-				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypes}, []*corev1.Pod{appPod})
+				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList}, []*corev1.Pod{appPod})
 			Expect(err).ToNot(HaveOccurred())
 			scheduler1 := scheduling.NewScheduler(ctx1, env.Overlay, []*v1.NodePool{nodePool}, nil, cs.NodePoolState, cs.CapacityQuotaState, nil, topology1,
-				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypes},
+				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList},
 				[]*corev1.Pod{draDaemonPod}, events.NewRecorder(&record.FakeRecorder{}), env.Clock, nil, nil, nil, nil)
 			results1, err := scheduler1.Solve(ctx1, []*corev1.Pod{appPod})
 			Expect(err).ToNot(HaveOccurred())
@@ -5722,10 +5727,10 @@ var _ = Context("Scheduling", func() {
 			// When IgnoreDRARequests = false: both draDaemonPod + appPod count (3+1=4 CPU total)
 			ctx2 := options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(false)}))
 			topology2, err := scheduling.NewTopology(ctx2, env.Overlay, cs.Nodes, nil, []*v1.NodePool{nodePool},
-				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypes}, []*corev1.Pod{appPod})
+				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList}, []*corev1.Pod{appPod})
 			Expect(err).ToNot(HaveOccurred())
 			scheduler2 := scheduling.NewScheduler(ctx2, env.Overlay, []*v1.NodePool{nodePool}, nil, cs.NodePoolState, cs.CapacityQuotaState, nil, topology2,
-				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypes},
+				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList},
 				[]*corev1.Pod{draDaemonPod}, events.NewRecorder(&record.FakeRecorder{}), env.Clock, nil, nil, nil, nil)
 			results2, err := scheduler2.Solve(ctx2, []*corev1.Pod{appPod})
 			Expect(err).ToNot(HaveOccurred())
@@ -5764,7 +5769,7 @@ var _ = Context("Scheduling", func() {
 				corev1.ResourceCPU:    resource.MustParse("4"),
 				corev1.ResourceMemory: resource.MustParse("8Gi"),
 			}))
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{overrideInstanceType, normalInstanceType}
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{overrideInstanceType, normalInstanceType}
 			ExpectApplied(ctx, env.Client, nodePool)
 			pod := test.UnschedulablePod(test.PodOptions{
 				ResourceRequirements: corev1.ResourceRequirements{
@@ -5804,7 +5809,7 @@ var _ = Context("Scheduling", func() {
 					},
 				})
 			}
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{overrideInstanceType}
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{overrideInstanceType}
 			ExpectApplied(ctx, env.Client, nodePool)
 			pod := test.UnschedulablePod(test.PodOptions{
 				ResourceRequirements: corev1.ResourceRequirements{
@@ -5883,7 +5888,7 @@ func ExpectDeleteAllUnscheduledPods(ctx2 context.Context, c client.Client) {
 // -----------
 func supportedInstanceTypes(nodeClaim *v1.NodeClaim) (res []*cloudprovider.InstanceType) {
 	reqs := pscheduling.NewNodeSelectorRequirementsWithMinValues(nodeClaim.Spec.Requirements...)
-	return lo.Filter(cloudProvider.InstanceTypes, func(i *cloudprovider.InstanceType, _ int) bool {
+	return lo.Filter(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType, _ int) bool {
 		return reqs.Get(corev1.LabelInstanceTypeStable).Has(i.Name)
 	})
 }

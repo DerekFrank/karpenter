@@ -32,7 +32,8 @@ import (
 // revalidationPeriod is the longest the controller goes without running, and the longest a consolidation method skips
 // its work while nothing it watches changes. Some inputs show only with time, or aren't in a store the controller
 // watches: disruption budget schedules, repair policy tolerations, nominations lapsing, do-not-disrupt durations,
-// PodDisruptionBudgets, instance type availability and prices, NodeOverlays and VPA predictions.
+// PodDisruptionBudgets, NodeOverlay capacity and VPA predictions. Offering availability, prices, reservation capacity
+// and NodeOverlay prices wake it through the Offerings store.
 const revalidationPeriod = 5 * time.Minute
 
 // changes counts the changes to the stores the disruption controller wakes on, so that a consolidation method that
@@ -46,11 +47,11 @@ func (c *changes) count() uint64 { return c.n.Load() }
 // changeTracker is a method that skips its work while nothing changes, as consolidation does.
 type changeTracker interface{ trackChanges(*changes) }
 
-// wakes are the sources the controller wakes on. Each change of the NodeClaim and Node stores' inputs counts, as the
-// sources enqueue it, so the run it wakes sees it, and so does a managed NodePool's spec changing, through its
-// generation. The cluster's counts changing NodeClaimsLaunched, which ends the wait on it once the counts hold the
-// change, doesn't count, since a launch also changes the NodeClaim's inputs, and neither does a NodePool's drift
-// back-off window arming or lapsing, which only drift reads.
+// wakes are the sources the controller wakes on. Each change of the NodeClaim and Node stores' inputs, and of an
+// offering's terms (karpentercluster.TermsOf), counts, as the sources enqueue it, so the run it wakes sees it, and so
+// does a managed NodePool's spec changing, through its generation. The cluster's counts changing NodeClaimsLaunched,
+// which ends the wait on it once the counts hold the change, doesn't count, since a launch also changes the NodeClaim's
+// inputs, and neither does a NodePool's drift back-off window arming or lapsing, which only drift reads.
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
 		c.cluster.Cluster.LaunchedSource(),
@@ -59,7 +60,8 @@ func (c *Controller) wakes() source.SyncingSource {
 			w := e.Intent.DriftWindow
 			return [2]int64{int64(w.Value), lo.Ternary(w.Until.IsZero(), 0, w.Until.UnixNano())}
 		}),
-		karpenterstate.Wake(c.changes.add, c.cluster.NodeClaims.DisruptionSource(), c.cluster.Nodes.RepairSource(), NodePoolSpecSource(c.nodePools, c.cloudProvider)),
+		karpenterstate.Wake(c.changes.add, c.cluster.NodeClaims.DisruptionSource(), c.cluster.Nodes.RepairSource(), NodePoolSpecSource(c.nodePools, c.cloudProvider),
+			c.cluster.InstanceTypes.Offerings.Source(karpentercluster.TermsOf)),
 	)
 }
 

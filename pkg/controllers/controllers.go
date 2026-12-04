@@ -55,6 +55,7 @@ import (
 	nodeclaimlifecycle "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/podevents"
 	nodeclaimreboot "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/reboot"
+	"sigs.k8s.io/karpenter/pkg/controllers/nodeclass/instancetypes"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeoverlay"
 	nodepoolcounter "sigs.k8s.io/karpenter/pkg/controllers/nodepool/counter"
 	nodepoolhash "sigs.k8s.io/karpenter/pkg/controllers/nodepool/hash"
@@ -111,9 +112,7 @@ func NewControllers(
 	kubeClient client.Client,
 	recorder events.Recorder,
 	cloudProvider cloudprovider.CloudProvider,
-	overlayUndecoratedCloudProvider cloudprovider.CloudProvider,
 	s cluster.State,
-	instanceTypeStore *nodeoverlay.InstanceTypeStore,
 	predictionStore *prediction.Store,
 	opts ...option.Function[ControllerOptions],
 ) []controller.Controller {
@@ -143,7 +142,8 @@ func NewControllers(
 		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder, s.NodeClaimsByProviderID),
 		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.PodsBySimulatedNodeClaim, s.NodeClaimsByProviderID, s.Registrations, o.registrationHooks),
 		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider),
-		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider),
+		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider, s.InstanceTypes),
+		instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePoolState, s.InstanceTypePublisher),
 		nodeclaimhydration.NewController(kubeClient, cloudProvider),
 		nodehydration.NewController(kubeClient, cloudProvider, s.NodeClaims),
 	}
@@ -190,7 +190,7 @@ func NewControllers(
 	}
 
 	if options.FromContext(ctx).FeatureGates.NodeOverlay {
-		controllers = append(controllers, nodeoverlay.NewController(clock, kubeClient, overlayUndecoratedCloudProvider, instanceTypeStore))
+		controllers = append(controllers, nodeoverlay.NewController(clock, kubeClient, s.NodeOverlays, s.NodePoolState, s.NodeClasses, s.InstanceTypes, s.Adjustments))
 	}
 
 	if options.FromContext(ctx).FeatureGates.CapacityBuffer {
@@ -214,7 +214,7 @@ func NewControllers(
 		deletionCostQueue := deletioncost.NewQueue(kubeClient)
 		controllers = append(controllers,
 			deletionCostQueue,
-			deletioncost.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.PodsByNode, s.NodePoolState, deletionCostQueue),
+			deletioncost.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.PodsByNode, s.NodePoolState, s.InstanceTypes, deletionCostQueue),
 		)
 	}
 	if o.enableVPAPrediction && options.FromContext(ctx).FeatureGates.PredictionEnabled {

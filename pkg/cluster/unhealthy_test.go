@@ -42,7 +42,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 	managedNode := func(conditions ...corev1.NodeCondition) (*v1.NodeClaim, *corev1.Node) {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 			v1.NodePoolLabelKey:            nodePool.Name,
-			corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+			corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 		}}})
 		node.Status.Conditions = append(node.Status.Conditions, conditions...)
 		node = ExpectLinked(ctx, env.Client, nodeClaim, node)

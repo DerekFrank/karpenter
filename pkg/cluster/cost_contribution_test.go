@@ -24,8 +24,8 @@ import (
 )
 
 var _ = Describe("nodeClaimOffering", func() {
-	spot := nodeClaimOffering{offering: OfferingKey{Zone: "z", CapacityType: "spot", InstanceName: "a"}, n: 1}
-	onDemand := nodeClaimOffering{offering: OfferingKey{Zone: "z", CapacityType: "on-demand", InstanceName: "a"}, n: 1}
+	spot := nodeClaimOffering{offering: PricedOffering{Zone: "z", CapacityType: "spot", InstanceName: "a"}, n: 1}
+	onDemand := nodeClaimOffering{offering: PricedOffering{Zone: "z", CapacityType: "on-demand", InstanceName: "a"}, n: 1}
 	fixed := nodeClaimOffering{fixed: true, price: 0.75, n: 1}
 	otherFixed := nodeClaimOffering{fixed: true, price: 1.25, n: 1}
 	// A NodeClaim with every label, each empty.
@@ -35,7 +35,7 @@ var _ = Describe("nodeClaimOffering", func() {
 		func(prev, next nodeClaimOffering) {
 			for _, base := range []NodePoolOfferings{
 				{},
-				{Offerings: map[OfferingKey]int{spot.offering: 2, onDemand.offering: 1}, Fixed: map[float64]int{0.75: 1}},
+				{Offerings: map[PricedOffering]int{spot.offering: 2, onDemand.offering: 1}, Fixed: map[float64]int{0.75: 1}},
 			} {
 				statetest.ExpectContribution(GinkgoT(), base, prev, next)
 			}
@@ -49,7 +49,7 @@ var _ = Describe("nodeClaimOffering", func() {
 		Entry("spot to empty", spot, empty),
 	)
 	It("should leave the fields it gets intact", func() {
-		f := NodePoolOfferings{Offerings: map[OfferingKey]int{spot.offering: 1}}
+		f := NodePoolOfferings{Offerings: map[PricedOffering]int{spot.offering: 1}}
 		spot.Update(f, nodeClaimOffering{})
 		nodeClaimOffering{}.Update(f, spot)
 		Expect(f.Offerings).To(HaveKeyWithValue(spot.offering, 1), "fields changed to %+v", f)

@@ -25,7 +25,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
@@ -38,20 +37,18 @@ import (
 
 // StaticDrift is a subreconciler that deletes drifted static candidates.
 type StaticDrift struct {
-	nodePools     *karpentercluster.NodePoolState
-	provisioner   *provisioning.Provisioner
-	cloudprovider cloudprovider.CloudProvider
-	recorder      events.Recorder
-	backoff       *DriftBackoff
+	nodePools   *karpentercluster.NodePoolState
+	provisioner *provisioning.Provisioner
+	recorder    events.Recorder
+	backoff     *DriftBackoff
 }
 
-func NewStaticDrift(nodePools *karpentercluster.NodePoolState, provisioner *provisioning.Provisioner, cloudprovider cloudprovider.CloudProvider, recorder events.Recorder, backoff *DriftBackoff) *StaticDrift {
+func NewStaticDrift(nodePools *karpentercluster.NodePoolState, provisioner *provisioning.Provisioner, recorder events.Recorder, backoff *DriftBackoff) *StaticDrift {
 	return &StaticDrift{
-		nodePools:     nodePools,
-		provisioner:   provisioner,
-		cloudprovider: cloudprovider,
-		recorder:      recorder,
-		backoff:       backoff,
+		nodePools:   nodePools,
+		provisioner: provisioner,
+		recorder:    recorder,
+		backoff:     backoff,
 	}
 }
 
@@ -96,7 +93,7 @@ func (d *StaticDrift) ComputeCommands(ctx context.Context, disruptionBudgetMappi
 		// only with terminate-first enabled, since without it there's nothing to do but replace first.
 		nct := scheduling.NewNodeClaimTemplate(np)
 		if options.FromContext(ctx).FeatureGates.TerminateFirstDrift {
-			reservationsFull, offered, err := staticReservations(ctx, d.cloudprovider, np, nct)
+			reservationsFull, offered, err := staticReservations(d.provisioner.InstanceTypes(), np, nct)
 			// Other NodePools don't depend on this one, and returning here would discard their commands while keeping the
 			// limits.nodes slots they reserved.
 			if err != nil {

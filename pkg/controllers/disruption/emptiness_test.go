@@ -483,7 +483,7 @@ var _ = Describe("Emptiness", func() {
 		ExpectNotFound(ctx, env.Client, nodeClaim2)
 	})
 	It("considers pending pods when consolidating", func() {
-		largeTypes := lo.Filter(cloudProvider.InstanceTypes, func(item *cloudprovider.InstanceType, index int) bool {
+		largeTypes := lo.Filter(cloudProvider.InstanceTypeList, func(item *cloudprovider.InstanceType, index int) bool {
 			return item.Capacity.Cpu().Cmp(resource.MustParse("64")) >= 0
 		})
 		sort.Slice(largeTypes, func(i, j int) bool {

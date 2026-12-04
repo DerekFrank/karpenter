@@ -226,7 +226,7 @@ func setupScheduler(ctx context.Context, b *testing.B, pods []*corev1.Pod, opts 
 	// Apply limits to both of the NodePools
 	cloudProvider = fake.NewCloudProvider()
 	instanceTypes := fake.InstanceTypes(400)
-	cloudProvider.InstanceTypes = instanceTypes
+	cloudProvider.InstanceTypeList = instanceTypes
 
 	client := fakecr.NewFakeClient()
 	clock := &clock.RealClock{}

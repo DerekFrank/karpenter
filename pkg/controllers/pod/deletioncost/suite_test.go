@@ -104,10 +104,11 @@ var _ = AfterSuite(func() {
 
 var _ = BeforeEach(func() {
 	cloudProvider.Reset()
-	cloudProvider.InstanceTypes = fake.InstanceTypesAssorted()
+	cloudProvider.InstanceTypeList = fake.InstanceTypesAssorted()
 	queue = deletioncost.NewQueue(env.Overlay)
 	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
+	UseInstanceTypeFeed(cs, cloudProvider)
 })
 
 var _ = AfterEach(func() {

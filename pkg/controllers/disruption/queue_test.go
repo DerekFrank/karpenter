@@ -64,9 +64,9 @@ var _ = Describe("Queue", func() {
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: map[string]string{
 						v1.NodePoolLabelKey:            nodePool.Name,
-						corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
-						v1.CapacityTypeLabelKey:        cloudProvider.InstanceTypes[0].Offerings.Cheapest().Requirements.Get(v1.CapacityTypeLabelKey).Any(),
-						corev1.LabelTopologyZone:       cloudProvider.InstanceTypes[0].Offerings.Cheapest().Requirements.Get(corev1.LabelTopologyZone).Any(),
+						corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
+						v1.CapacityTypeLabelKey:        cloudProvider.InstanceTypeList[0].Offerings.Cheapest().Requirements.Get(v1.CapacityTypeLabelKey).Any(),
+						corev1.LabelTopologyZone:       cloudProvider.InstanceTypeList[0].Offerings.Cheapest().Requirements.Get(corev1.LabelTopologyZone).Any(),
 					},
 				},
 				Status: v1.NodeClaimStatus{
@@ -80,9 +80,9 @@ var _ = Describe("Queue", func() {
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: map[string]string{
 						v1.NodePoolLabelKey:            nodePool.Name,
-						corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
-						v1.CapacityTypeLabelKey:        cloudProvider.InstanceTypes[0].Offerings.Cheapest().Requirements.Get(v1.CapacityTypeLabelKey).Any(),
-						corev1.LabelTopologyZone:       cloudProvider.InstanceTypes[0].Offerings.Cheapest().Requirements.Get(corev1.LabelTopologyZone).Any(),
+						corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
+						v1.CapacityTypeLabelKey:        cloudProvider.InstanceTypeList[0].Offerings.Cheapest().Requirements.Get(v1.CapacityTypeLabelKey).Any(),
+						corev1.LabelTopologyZone:       cloudProvider.InstanceTypeList[0].Offerings.Cheapest().Requirements.Get(corev1.LabelTopologyZone).Any(),
 					},
 				},
 				Status: v1.NodeClaimStatus{
@@ -102,7 +102,7 @@ var _ = Describe("Queue", func() {
 			nodeClaim1.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("32")}
 			command = func() *disruption.Command {
 				nct := scheduling.NewNodeClaimTemplate(nodePool)
-				nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
+				nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypeList...)
 				return &disruption.Command{
 					Method:            disruption.NewDrift(env.Overlay, prov, recorder, env.Clock, driftBackoff),
 					CreationTimestamp: env.Clock.Now(),
@@ -121,7 +121,7 @@ var _ = Describe("Queue", func() {
 		// fitsInPlace is a CPU limit the candidate and the largest replacement don't fit together, but the replacement
 		// fits in the candidate's place.
 		fitsInPlace := func() resource.Quantity {
-			largest := provisioning.MaxCapacity(cloudProvider.InstanceTypes)[corev1.ResourceCPU]
+			largest := provisioning.MaxCapacity(cloudProvider.InstanceTypeList)[corev1.ResourceCPU]
 			return lo.Ternary(largest.Cmp(resource.MustParse("32")) > 0, largest, resource.MustParse("32"))
 		}
 		It("should start a command whose replacement fits once its candidate stops counting", func() {
@@ -130,7 +130,7 @@ var _ = Describe("Queue", func() {
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
 		})
 		It("should refuse a command whose replacement doesn't fit before marking its candidate", func() {
-			largest := provisioning.MaxCapacity(cloudProvider.InstanceTypes)[corev1.ResourceCPU]
+			largest := provisioning.MaxCapacity(cloudProvider.InstanceTypeList)[corev1.ResourceCPU]
 			largest.Sub(resource.MustParse("1"))
 			setup(largest)
 			Expect(queue.StartCommand(ctx, command())).ToNot(Succeed())
@@ -191,7 +191,7 @@ var _ = Describe("Queue", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node1}, []*v1.NodeClaim{nodeClaim1})
 
 			nct := scheduling.NewNodeClaimTemplate(nodePool)
-			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
+			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypeList...)
 			replacements := []*disruption.Replacement{
 				{
 					NodeClaim: &scheduling.NodeClaim{NodeClaimTemplate: *nct},
@@ -225,7 +225,7 @@ var _ = Describe("Queue", func() {
 			nodeEntry := nodeClaimEntryOf(nodeClaim1)
 
 			nct := scheduling.NewNodeClaimTemplate(nodePool)
-			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
+			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypeList...)
 			replacements := []*disruption.Replacement{
 				{
 					NodeClaim: &scheduling.NodeClaim{NodeClaimTemplate: *nct},
@@ -250,7 +250,7 @@ var _ = Describe("Queue", func() {
 			nodeEntry := nodeClaimEntryOf(nodeClaim1)
 
 			nct := scheduling.NewNodeClaimTemplate(nodePool)
-			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
+			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypeList...)
 			replacements := []*disruption.Replacement{
 				{
 					NodeClaim: &scheduling.NodeClaim{NodeClaimTemplate: *nct},
@@ -279,7 +279,7 @@ var _ = Describe("Queue", func() {
 			nodeEntry := nodeClaimEntryOf(nodeClaim1)
 
 			nct := scheduling.NewNodeClaimTemplate(nodePool)
-			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
+			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypeList...)
 			replacements := []*disruption.Replacement{
 				{
 					NodeClaim: &scheduling.NodeClaim{NodeClaimTemplate: *nct},
@@ -309,7 +309,7 @@ var _ = Describe("Queue", func() {
 			nodeEntry := nodeClaimEntryOf(nodeClaim1)
 
 			nct := scheduling.NewNodeClaimTemplate(nodePool)
-			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
+			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypeList...)
 			replacements := []*disruption.Replacement{
 				{
 					NodeClaim: &scheduling.NodeClaim{NodeClaimTemplate: *nct},
@@ -349,7 +349,7 @@ var _ = Describe("Queue", func() {
 			nodeEntry := nodeClaimEntryOf(nodeClaim1)
 
 			nct := scheduling.NewNodeClaimTemplate(nodePool)
-			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
+			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypeList...)
 			replacements := []*disruption.Replacement{
 				{
 					NodeClaim: &scheduling.NodeClaim{NodeClaimTemplate: *nct},
@@ -397,9 +397,9 @@ var _ = Describe("Queue", func() {
 			nodeEntry := nodeClaimEntryOf(nodeClaim1)
 
 			nct := scheduling.NewNodeClaimTemplate(nodePool)
-			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
+			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypeList...)
 			nct2 := scheduling.NewNodeClaimTemplate(nodePool)
-			nct2.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
+			nct2.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypeList...)
 			replacements := []*disruption.Replacement{
 				{
 					NodeClaim: &scheduling.NodeClaim{NodeClaimTemplate: *nct},
@@ -506,12 +506,12 @@ var _ = Describe("Queue", func() {
 			nodeEntry2 := nodeClaimEntryOf(nodeClaim2)
 
 			nct := scheduling.NewNodeClaimTemplate(nodePool)
-			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
+			nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypeList...)
 			replacements := []*disruption.Replacement{{
 				NodeClaim: &scheduling.NodeClaim{NodeClaimTemplate: *nct},
 			}}
 			nct2 := scheduling.NewNodeClaimTemplate(nodePool)
-			nct2.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
+			nct2.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypeList...)
 			replacements2 := []*disruption.Replacement{{
 				NodeClaim: &scheduling.NodeClaim{NodeClaimTemplate: *nct2},
 			}}
@@ -595,7 +595,7 @@ var _ = Describe("Queue", func() {
 			}
 			withReplacement := func(nodePool *v1.NodePool) []*disruption.Replacement {
 				nct := scheduling.NewNodeClaimTemplate(nodePool)
-				nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
+				nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypeList...)
 				return []*disruption.Replacement{{NodeClaim: &scheduling.NodeClaim{NodeClaimTemplate: *nct}}}
 			}
 

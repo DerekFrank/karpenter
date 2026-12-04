@@ -58,18 +58,27 @@ in `Derived`. See [Claims](#claims).
   (`NodeHealth`, the unhealthy Node counts per NodePool and cluster),
   `disruptioninputs.go`
   (`DisruptionSource` and `RepairSource`), `capacityquota.go`, `cost.go`
-  (`ClusterCost`), `intent.go` (`newIntent`, which counts every handle's
+  (`ClusterCost`), `nodeclass.go` (`NodeClasses`, an object store per kind
+  of NodeClass the provider supports, and `Published`), `instancetype.go`
+  (`InstanceTypes`, the instance type and offering stores and their reads),
+  `instancetypepublisher.go` (the `InstanceTypePublisher` handle of those
+  stores and of each NodeClass's published generation),
+  `nodeoverlay.go` (`NodeOverlays`, and the `Adjustments` handle of their
+  adjustments), `intent.go` (`newIntent`, which counts every handle's
   conflicts, and `RetryOnConflict`) and `metrics.go` (the intent conflict,
-  intent retry and claim expiry counters). `state.go` composes them.
+  intent retry and claim expiry counters). `state.go` composes them. See
+  [The instance type layout](#the-instance-type-layout).
   `pkg/cluster/prediction` and `pkg/cluster/virtualpods` hold the prediction
   store and the CapacityBuffer virtual pods.
 - **`cluster.State`** holds every store's Reader, the indexes on them and the
   intent handles. `cluster.New` builds it once, where the operator is wired
   (`kwok/main.go`), and passes it to `controllers.NewControllers`, which gives
   each controller the Readers it reads and the handles it writes: the
-  disruption queue gets `Deletion`, and the provisioner gets `Nomination`,
-  `BufferPods` and `PodScheduling`. `State.Close` stops it once the manager
-  stops. See [Startup](#startup).
+  disruption queue gets `Deletion`, the provisioner gets `Nomination`,
+  `BufferPods` and `PodScheduling`, the nodeoverlay controller gets
+  `Adjustments`, and the instance type feed
+  (`pkg/controllers/nodeclass/instancetypes`) gets `InstanceTypePublisher`.
+  `State.Close` stops it once the manager stops. See [Startup](#startup).
 - **Imports point one way:** controllers import `pkg/cluster`, which imports
   `pkg/state`. depguard (`.golangci.yaml`) enforces it. `hack/storelint`, run
   by `make verify`, enforces the rules in [Lint](#lint).
@@ -186,7 +195,8 @@ There are two kinds of store. They differ only in where the object comes from:
   indexes on `cluster.State` as `<Store>By<Thing>`:
   `NodeClaimsByProviderID` (the providerID is never a key), `PodsByNode` (`cluster.PodsOn`), `PodsByDaemonSet`
   (`cluster.DaemonSetPod` picks a DaemonSet's newest pod from it) and
-  `PodsBySimulatedNodeClaim`. An index only `pkg/cluster` reads stays
+  `PodsBySimulatedNodeClaim`, `InstanceTypesByNodeClass` and
+  `OfferingsByInstanceType`. An index only `pkg/cluster` reads stays
   unexported: `NodePoolState.LaunchedNodes` and `UnlaunchedNodeClaims` read the
   NodeClaim store's index by NodePool, `Nodes.Unmanaged` the Node store's
   index of unmanaged Nodes, and `NodeHealth.Source` the Node store's index of
@@ -417,9 +427,13 @@ err = s.DriftBackoffs.Update(name, &e)          // from the entry the last write
   entries) for the provisioner and the pod controller that acks the pods it
   triggers it for, `Registrations` (`Record`) for the NodeClaim lifecycle
   controller, whose recorded launch outcomes the registration health
-  controller reads to set `NodeRegistrationHealthy`, and `DriftBackoffs`
-  (`Update`, `UpdateWindow`, `Reset`) for disruption. A controller without the
-  handle can't write the intent.
+  controller reads to set `NodeRegistrationHealthy`, `DriftBackoffs`
+  (`Update`, `UpdateWindow`, `Reset`) for disruption, and `Adjustments`
+  (`Publish`) for the nodeoverlay controller, which records on each
+  NodeClass's entry whether it matched the overlays against its instance
+  types, and `InstanceTypePublisher` (`Publish`, `Drop`) for the instance type
+  feed, which writes a NodeClass's published generation after its instance
+  types. A controller without the handle can't write the intent.
 - **An `Update` of an entry that doesn't exist writes nothing**, since intent
   about an object the store doesn't hold would outlive it.
 - **A value lapses at its `Until`**, or never for a zero `Until`. The store
@@ -642,7 +656,8 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
   `RequeueAfter`, and the provisioner's woken pass schedules the batch the
   wait consumed.
 - **Every kind cluster state follows reads through the overlay.** The
-  operator overlays `cluster.Kinds`, and `cluster.New` reads each kind's
+  operator overlays `cluster.Kinds`, with the provider's NodeClass kinds
+  from `operator.WithNodeClasses`, and `cluster.New` reads each kind's
   newest versions through the overlay client it's given.
 - **A suite's cluster state follows the envtest cache and the overlay**, as
   under the manager. See [Testing](#testing).
@@ -757,6 +772,79 @@ type NodeDerived struct {
 - **The cluster-wide counts are the synthetic `Cluster{}` entry**, derived
   from the NodeClaim store.
 
+## The instance type layout
+
+```go
+type InstanceTypeKey struct { NodeClass v1.NodeClassReference; Name string }
+type OfferingKey struct { NodeClass v1.NodeClassReference; InstanceType, Offering string } // Offering: its requirements' string
+type InstanceType struct { *cloudprovider.InstanceType; Generation int64 }                // the provider's, shared and immutable
+type Offering struct { *cloudprovider.Offering; Generation int64 }
+type NodeClassEntry = state.Entry[status.Object, NodeClassFields, NodeClassIntent]
+type InstanceTypeEntry = state.Entry[InstanceType, InstanceTypeDerived, struct{}]
+type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
+```
+
+- **The stores are flat, NodePool → NodeClass → instance type → offering**,
+  each under its own key. `NodeClasses` is an object store per kind
+  `GetSupportedNodeClasses` returns, keyed by name, read by the
+  `NodeClassReference` a NodePool holds. Its `Derived.NodePools` counts the
+  NodePools that reference it, a `state.Count` from the NodePool store; its
+  `Intent.Published` is the generation whose instance types are published.
+  The instance types and offerings are `NewStore` stores, and a layer finds
+  its children through an index: `InstanceTypesByNodeClass`, and
+  `OfferingsByInstanceType`, by the instance type rather than the NodeClass,
+  since an index holds few keys per value.
+- **The provider computes, cluster state keeps.** The provider's
+  `InstanceTypes(ctx, nodeClass)` returns a NodeClass's set and the NodeClass
+  generation it reflects (`cloudprovider.InstanceTypeSet`), and
+  `InstanceTypeChanges()` emits the NodeClasses whose sets changed out of
+  band, an empty name meaning every NodeClass. It keeps no instance type
+  cache for core, and core never calls it but from the feed.
+- **The instance type feed is the stores' one writer**, the controller in
+  `pkg/controllers/nodeclass/instancetypes`, keyed by NodeClass name, which
+  writes through the `InstanceTypePublisher` handle (`Publish`, `Drop`). It
+  wakes on each NodeClass's object and on whether a NodePool references it,
+  on `InstanceTypeChanges()`, and on a one-hour floor resync, a
+  `//storelint:poll` of the provider's instance types, which no store holds
+  until the feed asks. Its reconcile reads the NodeClass's entry, asks the provider
+  outside every lock, and publishes only a set the provider reports for the
+  NodeClass's current generation; a behind provider or an error keeps the
+  set the stores hold and requeues. A NodeClass no NodePool references, or
+  one that's gone, drops its entries and its published generation.
+- **A publish is entry by entry, like an informer's relist:** it `Feed`s each
+  instance type and offering the set adds or changes, each at the set's
+  generation, then drops what the set no longer has, offerings before their
+  instance types, by feeding the zero entry, then writes the published
+  generation with the handle's `Update`, conditioned on the NodeClass entry
+  read before the provider was asked; a conflict requeues. The keys hold no
+  generation, so a republish updates entries in place. An entry equal to the
+  stored one, by what the provider reports rather than what an instance
+  type caches, is left as it is and notifies no one. There's no atomicity
+  across entries: a reader may see some entries at the new generation and
+  some at the old, each current on its own.
+- **A NodeClass is synced while its published generation is its
+  generation** (`Published`, `InstanceTypes.Synced`), an empty set
+  included. A read checks it each time, since each spec change unsyncs the
+  NodeClass until the feed publishes again.
+- **NodeOverlays adjust at read time.** The nodeoverlay controller reads the
+  `NodeOverlays` object store, matches each valid overlay against every
+  NodeClass's instance types, and `Publish`es its adjustments, keyed as the
+  instance types and offerings are, to synthetic stores that one-key
+  `Derive`s of a `state.Value` carry onto `InstanceTypeDerived.CapacityOverlays`
+  and `OfferingDerived.PriceOverlays`. Each adjustment keeps its weight and
+  the condition on the NodePool's name and template labels that the
+  instance type couldn't decide. `InstanceTypes.NodePool(np)` reads the
+  NodePool's NodeClass's instance types through the index and resolves the
+  adjustments the NodePool meets, highest weight first: an instance type no
+  overlay adjusts is the provider's own, and an adjusted one a copy for the
+  read. With the NodeOverlay feature gate, read once in `cluster.New`, it
+  waits for the NodeClass's `OverlaysEvaluated` intent.
+- **Consumers read the stores:** the provisioner, disruption's candidates,
+  static reservations and transient capacity, deletion cost and cost's
+  pricing read `InstanceTypes.NodePool`; drift reads the NodeClaim's
+  instance type by key (`InstanceTypes.InstanceType`); consolidation wakes
+  on the offerings' `TermsOf`.
+
 ## Lint
 
 `hack/storelint` reports:
@@ -846,6 +934,12 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   method exists only so a spec can swap or fail a dependency.
 - **`env.APIServer`** reads back a controller's write to a kind the overlay
   doesn't record.
+- **A suite that reads instance types publishes them as the feed would**:
+  `UseInstanceTypeFeed(cs, cloudProvider)` after building its State makes
+  `ExpectApplied` of a NodePool or a NodeClass and `ExpectProvisioned`
+  reconcile an instance type feed of `cs` for each NodeClass, creating a NodePool's missing
+  TestNodeClass; a spec that changes the fake's instance types afterwards
+  calls `ExpectInstanceTypesPublished`.
 - **`pkg/state`'s primitive specs and benchmarks drive stores through
   `statetest.Objects`**, filled with `Put` and `Remove`: `cluster.WithSources`
   for cluster state. `pkg/cluster` and controller specs write through

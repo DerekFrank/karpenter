@@ -1017,7 +1017,7 @@ var _ = Describe("Drift", func() {
 				}),
 				fake.WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3")}),
 			)
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 				currentInstance,
 				replacementInstance,
 			}

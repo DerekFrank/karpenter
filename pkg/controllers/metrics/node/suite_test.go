@@ -63,7 +63,7 @@ var _ = BeforeSuite(func() {
 
 	ctx = options.ToContext(ctx, test.Options())
 	cloudProvider = fake.NewCloudProvider()
-	cloudProvider.InstanceTypes = fake.InstanceTypesAssorted()
+	cloudProvider.InstanceTypeList = fake.InstanceTypesAssorted()
 })
 
 var _ = BeforeEach(func() {

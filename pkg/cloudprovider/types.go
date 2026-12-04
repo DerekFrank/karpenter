@@ -35,6 +35,9 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -127,11 +130,17 @@ type CloudProvider interface {
 	Get(context.Context, string) (*v1.NodeClaim, error)
 	// List retrieves all NodeClaims from the cloudprovider
 	List(context.Context) ([]*v1.NodeClaim, error)
-	// GetInstanceTypes returns instance types supported by the cloudprovider.
-	// Availability of types or zone may vary by nodepool or over time.  Regardless of
-	// availability, the GetInstanceTypes method should always return all instance types,
-	// even those with no offerings available.
-	GetInstanceTypes(context.Context, *v1.NodePool) ([]*InstanceType, error)
+	// InstanceTypes returns the instance types of nodeClass, one of the kinds GetSupportedNodeClasses returns: every
+	// instance type, even those with no offering available. It's a function of the object it's passed, its spec and
+	// status, and the provider's own state, and it never reads the NodeClass back through a client. Core calls it, from
+	// the instance type feed, and keeps what it returns as cluster state, shared and immutable: the provider never
+	// changes an instance type or an offering once it returned it, and returns a new one instead. No other caller reads
+	// it; a NodePool's instance types are read from cluster state.
+	InstanceTypes(ctx context.Context, nodeClass client.Object) (InstanceTypeSet, error)
+	// InstanceTypeChanges emits the NodeClasses, by name, whose instance types may have changed out of band, such as on
+	// a capacity error or a price refresh. A request with an empty name means every NodeClass. Core recomputes a
+	// NodeClass's instance types on its own spec and status changes, so the provider needn't emit those.
+	InstanceTypeChanges() source.TypedSource[reconcile.Request]
 	// IsDrifted returns whether a NodeClaim has drifted from the provisioning requirements
 	// it is tied to.
 	IsDrifted(context.Context, *v1.NodeClaim) (DriftReason, error)
@@ -206,6 +215,15 @@ type InstanceType struct {
 }
 
 type InstanceTypes []*InstanceType
+
+// InstanceTypeSet is a NodeClass's instance types, as the provider reports them for one generation of the NodeClass.
+type InstanceTypeSet struct {
+	// Items are the NodeClass's instance types.
+	Items InstanceTypes
+	// ObservedGeneration is the NodeClass generation the provider's state reflects. Core publishes Items only once it's
+	// the NodeClass's current generation, so that a set computed from a stale spec never counts.
+	ObservedGeneration int64
+}
 
 // Since we have a no copy the sync.Once field, we need to maintain a custom
 // DeepCopyInto function.

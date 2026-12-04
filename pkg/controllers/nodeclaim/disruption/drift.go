@@ -23,7 +23,6 @@ import (
 
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/awslabs/operatorpkg/status"
-	"github.com/patrickmn/go-cache"
 	"github.com/samber/lo"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
@@ -34,6 +33,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 )
 
@@ -45,9 +45,9 @@ const (
 
 // Drift is a nodeclaim sub-controller that adds or removes status conditions on drifted nodeclaims
 type Drift struct {
-	clock                          clock.Clock
-	cloudProvider                  cloudprovider.CloudProvider
-	instanceTypeNotFoundCheckCache *cache.Cache
+	clock         clock.Clock
+	cloudProvider cloudprovider.CloudProvider
+	instanceTypes *cluster.InstanceTypes
 }
 
 func (d *Drift) Reconcile(ctx context.Context, nodePool *v1.NodePool, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {
@@ -73,15 +73,15 @@ func (d *Drift) Reconcile(ctx context.Context, nodePool *v1.NodePool, nodeClaim 
 			_ = nodeClaim.StatusConditions(clockOpt).Clear(v1.ConditionTypeDrifted)
 			log.FromContext(ctx).V(1).Info("removing drifted status condition, not drifted")
 		}
-		return reconcile.Result{RequeueAfter: 5 * time.Minute}, nil
+		return reconcile.Result{RequeueAfter: 5 * time.Minute}, nil //storelint:poll the cloud provider's drift
 	}
 	// 3. Finally, if the NodeClaim is drifted, but doesn't have status condition, add it.
 	nodeClaim.StatusConditions(clockOpt).SetTrueWithReason(v1.ConditionTypeDrifted, string(driftedReason), string(driftedReason))
 	if !hasDriftedCondition {
 		log.FromContext(ctx).V(1).WithValues("reason", string(driftedReason)).Info("marking drifted")
 	}
-	// Requeue after 5 minutes for the cache TTL
-	return reconcile.Result{RequeueAfter: 5 * time.Minute}, nil
+	// Recheck the cloud provider's drift, which no store holds, every 5 minutes
+	return reconcile.Result{RequeueAfter: 5 * time.Minute}, nil //storelint:poll the cloud provider's drift
 }
 
 // isDrifted will check if a NodeClaim is drifted from the fields in the NodePool Spec and the CloudProvider
@@ -92,20 +92,16 @@ func (d *Drift) isDrifted(ctx context.Context, nodePool *v1.NodePool, nodeClaim 
 	}); reason != "" {
 		return reason, nil
 	}
-	// To reduce the amount of GetInstanceTypes() calls that we make per-NodeClaim, only check this for a NodeClaim once every 30m and don't start checking it until 1h after creation
-	// It's alright to be more delayed with instance type drift since this is a cloudprovider-generated set of options rather than a user-defined field
-	if _, ok := d.instanceTypeNotFoundCheckCache.Get(string(nodeClaim.UID)); !ok && d.clock.Since(nodeClaim.CreationTimestamp.Time) > time.Hour {
-		// Include instance type checking separate from the other two to reduce the amount of times we grab the instance types.
-		its, err := d.cloudProvider.GetInstanceTypes(ctx, nodePool)
-		if err != nil {
-			return "", serrors.Wrap(fmt.Errorf("checking instance type drift, %w", err), "NodeClaim", klog.KObj(nodeClaim))
-		}
-		if reason := instanceTypeNotFound(its, nodeClaim); reason != "" {
+	// Don't check the instance type until 1h after creation. It's alright to be more delayed with instance type drift
+	// since this is a cloudprovider-generated set of options rather than a user-defined field. The NodeClaim's NodeClass's
+	// instance types are read from the InstanceTypes store, by the NodeClaim's NodeClass and instance type, and only once
+	// they're published for the NodeClass's current generation, so that a NodeClass the provider hasn't caught up with
+	// drifts nothing.
+	if ref := nodeClaim.Spec.NodeClassRef; ref != nil && d.clock.Since(nodeClaim.CreationTimestamp.Time) > time.Hour && d.instanceTypes.Synced(*ref) {
+		it, _ := d.instanceTypes.InstanceType(*ref, nodeClaim.Labels[corev1.LabelInstanceTypeStable])
+		if reason := instanceTypeNotFound(it, nodeClaim); reason != "" {
 			return reason, nil
 		}
-		// Only add a cache entry once we've validated that an instance type exists. We only cache a successful check rather
-		// that the result to ensure we respond quickly to transient abnormalities in the GetInstanceTypes response.
-		d.instanceTypeNotFoundCheckCache.SetDefault(string(nodeClaim.UID), nil)
 	}
 	// Then check if it's drifted from the cloud provider side.
 	driftedReason, err := d.cloudProvider.IsDrifted(ctx, nodeClaim)
@@ -126,11 +122,8 @@ func (d *Drift) isDrifted(ctx context.Context, nodePool *v1.NodePool, nodeClaim 
 // 1. The NodeClaim doesn't have the instance type label
 // 2. The NodeClaim has an instance type that doesn't exist in the cloudprovider instance types
 // 3. There are no offerings that match the requirements
-func instanceTypeNotFound(its []*cloudprovider.InstanceType, nodeClaim *v1.NodeClaim) cloudprovider.DriftReason {
-	it, ok := lo.Find(its, func(it *cloudprovider.InstanceType) bool {
-		return it.Name == nodeClaim.Labels[corev1.LabelInstanceTypeStable]
-	})
-	if !ok {
+func instanceTypeNotFound(it *cloudprovider.InstanceType, nodeClaim *v1.NodeClaim) cloudprovider.DriftReason {
+	if _, ok := nodeClaim.Labels[corev1.LabelInstanceTypeStable]; !ok || it == nil {
 		return InstanceTypeNotFound
 	}
 	reqs := scheduling.NewLabelRequirements(nodeClaim.Labels)

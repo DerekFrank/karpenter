@@ -23,6 +23,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -33,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -126,6 +128,26 @@ var _ = Describe("Wakes", func() {
 
 		env.Clock.Step(disruption.RevalidationPeriod)
 		Expect(emptiness.IsConsolidated()).To(BeFalse(), "want consolidation revalidated after the period")
+	})
+	It("should wake on an offering's price change, count it for consolidation, and not on an unchanged publish", func() {
+		nothingToDo()
+		Expect(emptiness.IsConsolidated()).To(BeTrue())
+		drain()
+
+		// The provider rebuilds its instance types unchanged: the publish leaves every offering as it was.
+		cloudProvider.InstanceTypeList = lo.Map(cloudProvider.InstanceTypeList, func(it *cloudprovider.InstanceType, _ int) *cloudprovider.InstanceType {
+			return it.DeepCopy()
+		})
+		ExpectInstanceTypesPublished(ctx, env.Client)
+		Expect(drain()).To(BeFalse(), "want nothing for a publish that changes no offering")
+		Expect(emptiness.IsConsolidated()).To(BeTrue())
+
+		repriced := cloudProvider.InstanceTypeList[0].DeepCopy()
+		repriced.Offerings[0].Price /= 2
+		cloudProvider.InstanceTypeList = append([]*cloudprovider.InstanceType{repriced}, cloudProvider.InstanceTypeList[1:]...)
+		ExpectInstanceTypesPublished(ctx, env.Client)
+		Expect(drain()).To(BeTrue(), "want a wake for the offering's price")
+		Expect(emptiness.IsConsolidated()).To(BeFalse(), "want consolidation revalidated after the price change")
 	})
 	It("should not skip consolidation on a method the controller didn't register", func() {
 		unregistered := disruption.NewEmptiness(disruption.MakeConsolidation(env.Clock, stores, cs.NodePoolState, env.Overlay, prov, cloudProvider, recorder, queue), disruption.WithValidator(NopValidator{}))

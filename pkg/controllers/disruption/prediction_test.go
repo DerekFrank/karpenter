@@ -52,7 +52,7 @@ var _ = Describe("Prediction", func() {
 		ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{PredictionEnabled: new(true)}}))
 		store.MarkHydrated()
 
-		cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
 			fake.NewInstanceType("expensive",
 				fake.WithResources(corev1.ResourceList{
 					corev1.ResourceCPU:    resource.MustParse("4"),

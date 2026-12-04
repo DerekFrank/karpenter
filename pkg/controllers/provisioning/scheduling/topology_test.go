@@ -1345,7 +1345,7 @@ var _ = Describe("Topology", func() {
 				}},
 			})
 			topology, err := scheduling.NewTopology(ctx, env.Overlay, cs.Nodes, nil, []*v1.NodePool{nodePool},
-				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypes}, []*corev1.Pod{pod})
+				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList}, []*corev1.Pod{pod})
 			Expect(err).ToNot(HaveOccurred())
 			Expect(pod.Spec.TopologySpreadConstraints[0].LabelSelector.MatchExpressions).To(BeEmpty())
 
@@ -1374,7 +1374,7 @@ var _ = Describe("Topology", func() {
 				}},
 			}, 3)
 			_, err := scheduling.NewTopology(ctx, env.Overlay, cs.Nodes, nil, []*v1.NodePool{nodePool},
-				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypes}, pods)
+				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList}, pods)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(selector.MatchExpressions).To(BeEmpty())
 		})
@@ -1883,7 +1883,7 @@ var _ = Describe("Topology", func() {
 	Context("Combined Hostname, Zonal, and Capacity Type Topology", func() {
 		It("should spread pods while respecting all constraints", func() {
 			// ensure we've got an instance type for every zone/capacity-type pair
-			cloudProvider.InstanceTypes = fake.InstanceTypesAssorted()
+			cloudProvider.InstanceTypeList = fake.InstanceTypesAssorted()
 			topology := []corev1.TopologySpreadConstraint{{
 				TopologyKey:       v1.CapacityTypeLabelKey,
 				WhenUnsatisfiable: corev1.DoNotSchedule,

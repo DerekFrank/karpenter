@@ -89,6 +89,7 @@ var _ = BeforeEach(func() {
 	cloudProvider.Reset()
 	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
 	DeferCleanup(cs.Close)
+	UseInstanceTypeFeed(cs, cloudProvider)
 	controller = static.NewController(env.Overlay, cs.NodePoolState, cs.PodsByNode, cloudProvider, env.Clock, recorder)
 
 	// ensure any waiters on our clock are allowed to proceed before resetting our clock time

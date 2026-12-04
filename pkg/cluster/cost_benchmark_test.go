@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
@@ -33,17 +34,8 @@ import (
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
+	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 )
-
-// freshCloudProvider returns a new instance type list on every call, like a provider that resolves offerings per
-// NodePool, so a list the cost tracker keeps can't be shared with the provider's cache.
-type freshCloudProvider struct {
-	*fake.CloudProvider
-}
-
-func (freshCloudProvider) GetInstanceTypes(context.Context, *v1.NodePool) ([]*cloudprovider.InstanceType, error) {
-	return fake.InstanceTypesAssorted(), nil
-}
 
 type costBenchmark struct {
 	nodePools  []*v1.NodePool
@@ -51,6 +43,8 @@ type costBenchmark struct {
 	// store holds every NodeClaim, as cluster state's does in production, so that a cost tracker derived from it
 	// counts them all as it's constructed, without the objects counting toward the heap it retains.
 	store *NodeClaims
+	// instanceTypes hold the NodePools' NodeClass's instance types, published as the feed publishes them.
+	instanceTypes *InstanceTypes
 }
 
 // newCostBenchmark creates wide-open NodePools with nodeClaimsPerNodePool NodeClaims each, spread over
@@ -60,6 +54,7 @@ func newCostBenchmark(nodePools, nodeClaimsPerNodePool, instanceTypesPerNodePool
 	bm := &costBenchmark{}
 	for i := range nodePools {
 		np := &v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("nodepool-%d", i)}}
+		np.Spec.Template.Spec.NodeClassRef = test.NodePool().Spec.Template.Spec.NodeClassRef
 		bm.nodePools = append(bm.nodePools, np)
 		for j := range nodeClaimsPerNodePool {
 			it := instanceTypes[(i*instanceTypesPerNodePool+j%instanceTypesPerNodePool)%len(instanceTypes)]
@@ -75,17 +70,28 @@ func newCostBenchmark(nodePools, nodeClaimsPerNodePool, instanceTypesPerNodePool
 		}
 	}
 	srcs := statetest.NewSources()
-	s := New(context.Background(), clock.RealClock{}, nil, fake.NewCloudProvider(), WithSources(func(obj client.Object) state.Newest { return srcs.For(obj) }))
+	provider := fake.NewCloudProvider()
+	provider.InstanceTypeList = instanceTypes
+	s := New(context.Background(), clock.RealClock{}, nil, provider, WithSources(func(obj client.Object) state.Newest { return srcs.For(obj) }))
 	for _, nodeClaim := range bm.nodeClaims {
 		srcs.Put(nodeClaim)
 	}
+	for _, np := range bm.nodePools {
+		srcs.Put(np)
+	}
+	ref := bm.nodePools[0].Spec.Template.Spec.NodeClassRef
+	srcs.Put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
+	// Publish the NodeClass's instance types, as the feed does.
+	nc, _ := s.NodeClasses.Get(*ref)
+	lo.Must0(s.InstanceTypePublisher.Publish(*ref, &nc, cloudprovider.InstanceTypeSet{Items: instanceTypes, ObservedGeneration: 1}))
 	bm.store = s.NodeClaims
+	bm.instanceTypes = s.InstanceTypes
 	return bm
 }
 
 // newClusterCost returns a cost tracker counting every one of the benchmark's NodeClaims.
-func (bm *costBenchmark) newClusterCost(ctx context.Context, cloudProvider cloudprovider.CloudProvider) *ClusterCost {
-	return newClusterCost(ctx, cloudProvider, bm.store)
+func (bm *costBenchmark) newClusterCost(ctx context.Context) *ClusterCost {
+	return newClusterCost(ctx, bm.instanceTypes, bm.store)
 }
 
 // price reads each NodePool's instance types and prices the offerings it counts with them.
@@ -104,12 +110,11 @@ func BenchmarkClusterCostRetained(b *testing.B) {
 		b.Run(fmt.Sprintf("nodepools=25/nodeclaims=%d/instancetypes=%d", tc.nodeClaims, tc.instanceTypes), func(b *testing.B) {
 			ctx := context.Background()
 			bm := newCostBenchmark(25, tc.nodeClaims, tc.instanceTypes)
-			provider := freshCloudProvider{fake.NewCloudProvider()}
 			var retained float64
 			b.ReportAllocs()
 			for b.Loop() {
 				before := heapInUse()
-				clusterCost := bm.newClusterCost(ctx, provider)
+				clusterCost := bm.newClusterCost(ctx)
 				bm.price(ctx, b, clusterCost)
 				retained += heapInUse() - before
 				runtime.KeepAlive(clusterCost)
@@ -123,13 +128,12 @@ func BenchmarkClusterCostRetained(b *testing.B) {
 func BenchmarkClusterCostUpdateOfferings(b *testing.B) {
 	ctx := context.Background()
 	bm := newCostBenchmark(25, 40, 40)
-	provider := fake.NewCloudProvider()
-	provider.InstanceTypes = fake.InstanceTypesAssorted()
-	clusterCost := bm.newClusterCost(ctx, provider)
+	clusterCost := bm.newClusterCost(ctx)
+	instanceTypes := fake.InstanceTypesAssorted()
 	b.ReportAllocs()
 	for b.Loop() {
 		for _, np := range bm.nodePools {
-			clusterCost.UpdateOfferings(ctx, np, provider.InstanceTypes)
+			clusterCost.UpdateOfferings(ctx, np, instanceTypes)
 		}
 	}
 }

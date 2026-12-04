@@ -63,6 +63,7 @@ type Controller struct {
 	nodeClaims    *karpentercluster.NodeClaims
 	podsByNode    *karpentercluster.PodIndex[string]
 	nodePools     *karpentercluster.NodePoolState
+	instanceTypes *karpentercluster.InstanceTypes
 	queue         *Queue
 
 	// changes counts the changes of what the controller wakes on. ranked is whether a run has ranked the nodes, and
@@ -80,9 +81,11 @@ func NewController(
 	nodeClaims *karpentercluster.NodeClaims,
 	podsByNode *karpentercluster.PodIndex[string],
 	nodePools *karpentercluster.NodePoolState,
+	instanceTypes *karpentercluster.InstanceTypes,
 	queue *Queue,
 ) *Controller {
 	return &Controller{
+		instanceTypes: instanceTypes,
 		clock:         clk,
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
@@ -137,7 +140,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	}
 
 	// Shared with consolidation so both resolve instance types identically.
-	nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, c.kubeClient, c.cloudProvider)
+	nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, c.kubeClient, c.cloudProvider, c.instanceTypes)
 	if err != nil {
 		return reconciler.Result{}, fmt.Errorf("building node pool map, %w", err)
 	}

@@ -746,6 +746,7 @@ var _ = Describe("Repair/TerminateFirst", func() {
 				corev1.LabelTopologyZone:         mostExpensiveOffering.Requirements.Get(corev1.LabelTopologyZone).Any(),
 				cloudprovider.ReservationIDLabel: reservationID,
 			}}})
+			withUnresolvableInstanceTypes(staticPool)
 			dynamicPool := test.NodePool()
 			dynamicNodeClaim, dynamicNode := test.NodeClaimAndNode(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				v1.NodePoolLabelKey:            dynamicPool.Name,
@@ -761,10 +762,6 @@ var _ = Describe("Repair/TerminateFirst", func() {
 			env.Clock.Step(10 * time.Minute)
 			markUnhealthy(dynamicNode)
 			env.Clock.Step(31 * time.Minute)
-			erroring := &instanceTypesErrorCloudProvider{CloudProvider: cloudProvider, nodePools: []string{staticPool.Name}}
-			repairController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, stores, cs.NodePoolState, queue, clusterCost,
-				disruption.WithMethods(disruption.NewRepair(disruption.MakeConsolidation(env.Clock, stores, cs.NodePoolState, env.Overlay, prov, erroring, recorder, queue))))
-
 			ExpectSingletonReconciled(ctx, repairController)
 
 			cmds := queue.GetCommands()
@@ -832,7 +829,7 @@ var _ = Describe("Repair/TerminateFirst", func() {
 			Expect(cmds[0].Replacements).To(HaveLen(1))
 		})
 
-		// GetInstanceTypes is NodeClass-scoped, so the full reservation only blocks a replacement when the template's
+		// Instance types are NodeClass-scoped, so the full reservation only blocks a replacement when the template's
 		// requirements exclude every other offering. Allowing on-demand leaves a launchable fallback.
 		It("should replace-first when the template allows a non-reserved fallback", func() {
 			withReservation(0)

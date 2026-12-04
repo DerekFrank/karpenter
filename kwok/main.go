@@ -20,9 +20,9 @@ import (
 	"github.com/samber/lo"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"sigs.k8s.io/karpenter/kwok/apis/v1alpha1"
 	kwok "sigs.k8s.io/karpenter/kwok/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/cloudprovider/overlay"
 	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/controllers"
@@ -32,14 +32,13 @@ import (
 func main() {
 	lo.Must0(cloudprovider.SetCapacityTypeClassResolver(kwok.CapacityTypes))
 	cloudprovider.SetNodeClaimPriceProvider(kwok.NodeClaimPriceProvider{})
-	ctx, op := operator.NewOperator()
+	ctx, op := operator.NewOperator(operator.WithNodeClasses(&v1alpha1.KWOKNodeClass{}))
 	instanceTypes, err := kwok.ConstructInstanceTypes(ctx)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "failed constructing instance types")
 	}
 
-	overlayUndecoratedCloudProvider := kwok.NewCloudProvider(ctx, op.GetClient(), instanceTypes)
-	cloudProvider := overlay.Decorate(overlayUndecoratedCloudProvider, op.GetClient(), op.InstanceTypeStore)
+	cloudProvider := kwok.NewCloudProvider(ctx, op.GetClient(), instanceTypes)
 	repairPolicyMatcher := lo.Must(repair.NewPolicyMatcher(ctx, cloudProvider))
 	s := cluster.New(ctx, op.Clock, op.GetClient(), cloudProvider, cluster.WithRepairPolicyMatcher(repairPolicyMatcher))
 	defer s.Close()
@@ -52,9 +51,7 @@ func main() {
 			op.GetClient(),
 			op.EventRecorder,
 			cloudProvider,
-			overlayUndecoratedCloudProvider,
 			s,
-			op.InstanceTypeStore,
 			op.PredictionStore,
 			controllers.WithVPAPrediction(),
 		)...).Start(ctx)

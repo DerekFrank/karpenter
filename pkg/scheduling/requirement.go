@@ -362,6 +362,23 @@ func (r *Requirement) String() string {
 	return s
 }
 
+// Equal returns whether r and o require the same: the same key, operator, values, bounds and minValues. Unlike
+// String, it compares every value.
+func (r *Requirement) Equal(o *Requirement) bool {
+	if r == o {
+		return true
+	}
+	if r == nil || o == nil {
+		return false
+	}
+	return r.Key == o.Key && r.complement == o.complement && r.values.Equal(o.values) &&
+		equalBound(r.gte, o.gte) && equalBound(r.lte, o.lte) && equalBound(r.minValues, o.minValues)
+}
+
+func equalBound(a, b *int) bool {
+	return a == b || (a != nil && b != nil && *a == *b)
+}
+
 // DeepCopyInto is a deep-copy function, copying the receiver, writing into out. r must be non-nil.
 // This is hand written because of the presence of the sync.Mutex, which cannot be copied.
 func (r *Requirement) DeepCopyInto(out *Requirement) {

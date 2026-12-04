@@ -51,7 +51,7 @@ var _ = Describe("Volume Usage/Limits", func() {
 	var csiNode *storagev1.CSINode
 	var sc *storagev1.StorageClass
 	BeforeEach(func() {
-		instanceType := cloudProvider.InstanceTypes[0]
+		instanceType := cloudProvider.InstanceTypeList[0]
 		nodeClaim, node = test.NodeClaimAndNode(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				v1.NodePoolLabelKey:            nodePool.Name,
@@ -177,7 +177,7 @@ var _ = Describe("HostPort Usage", func() {
 	var nodeClaim *v1.NodeClaim
 	var node *corev1.Node
 	BeforeEach(func() {
-		instanceType := cloudProvider.InstanceTypes[0]
+		instanceType := cloudProvider.InstanceTypeList[0]
 		nodeClaim, node = test.NodeClaimAndNode(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				v1.NodePoolLabelKey:            nodePool.Name,
@@ -261,7 +261,7 @@ var _ = Describe("Node Deletion", func() {
 			ObjectMeta: metav1.ObjectMeta{
 				Labels: map[string]string{
 					v1.NodePoolLabelKey:            nodePool.Name,
-					corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+					corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 				},
 			},
 		})
@@ -296,7 +296,7 @@ var _ = Describe("Node Resource Level", func() {
 		})
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Allocatable: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU: resource.MustParse("4"),
@@ -324,7 +324,7 @@ var _ = Describe("Node Resource Level", func() {
 		})
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Allocatable: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU: resource.MustParse("4"),
@@ -356,7 +356,7 @@ var _ = Describe("Node Resource Level", func() {
 		})
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Allocatable: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU: resource.MustParse("4"),
@@ -388,7 +388,7 @@ var _ = Describe("Node Resource Level", func() {
 		})
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Allocatable: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU: resource.MustParse("4"),
@@ -427,7 +427,7 @@ var _ = Describe("Node Resource Level", func() {
 		})
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Allocatable: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU: resource.MustParse("4"),
@@ -451,7 +451,7 @@ var _ = Describe("Node Resource Level", func() {
 		})
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Allocatable: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU: resource.MustParse("4"),
@@ -485,7 +485,7 @@ var _ = Describe("Node Resource Level", func() {
 
 		node1 := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Allocatable: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU: resource.MustParse("4"),
@@ -508,7 +508,7 @@ var _ = Describe("Node Resource Level", func() {
 		// second node has more capacity
 		node2 := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Allocatable: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU: resource.MustParse("8"),
@@ -557,7 +557,7 @@ var _ = Describe("Node Resource Level", func() {
 		}
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Allocatable: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU:  resource.MustParse("200"),
@@ -635,7 +635,7 @@ var _ = Describe("Node Resource Level", func() {
 
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Allocatable: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU:    resource.MustParse("4"),
@@ -674,7 +674,7 @@ var _ = Describe("Node Resource Level", func() {
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{
 				Labels: map[string]string{
-					corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+					corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 				},
 				Finalizers: []string{v1.TerminationFinalizer},
 			},
@@ -701,7 +701,7 @@ var _ = Describe("Node Resource Level", func() {
 				Finalizers: []string{v1.TerminationFinalizer},
 				Labels: map[string]string{
 					v1.NodePoolLabelKey:            nodePool.Name,
-					corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+					corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 				},
 			},
 			Spec: v1.NodeClaimSpec{
@@ -709,7 +709,7 @@ var _ = Describe("Node Resource Level", func() {
 					{
 						Key:      corev1.LabelInstanceTypeStable,
 						Operator: corev1.NodeSelectorOpIn,
-						Values:   []string{cloudProvider.InstanceTypes[0].Name},
+						Values:   []string{cloudProvider.InstanceTypeList[0].Name},
 					},
 					{
 						Key:      corev1.LabelTopologyZone,
@@ -752,7 +752,7 @@ var _ = Describe("Node Resource Level", func() {
 			ObjectMeta: metav1.ObjectMeta{
 				Labels: map[string]string{
 					v1.NodePoolLabelKey:            nodePool.Name,
-					corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+					corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 				},
 				Finalizers: []string{v1.TerminationFinalizer},
 			},
@@ -809,7 +809,7 @@ var _ = Describe("Pod Anti-Affinity", func() {
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				v1.NodePoolLabelKey:            nodePool.Name,
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Allocatable: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU: resource.MustParse("4"),
@@ -845,7 +845,7 @@ var _ = Describe("Pod Anti-Affinity", func() {
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				v1.NodePoolLabelKey:            nodePool.Name,
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Allocatable: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU: resource.MustParse("4"),
@@ -878,7 +878,7 @@ var _ = Describe("Pod Anti-Affinity", func() {
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				v1.NodePoolLabelKey:            nodePool.Name,
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Allocatable: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU: resource.MustParse("4"),
@@ -914,7 +914,7 @@ var _ = Describe("Pod Anti-Affinity", func() {
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				v1.NodePoolLabelKey:            nodePool.Name,
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Allocatable: map[corev1.ResourceName]resource.Quantity{
 				corev1.ResourceCPU: resource.MustParse("4"),
@@ -1279,7 +1279,7 @@ var _ = Describe("Taints", func() {
 	var nodeClaim *v1.NodeClaim
 	var node *corev1.Node
 	BeforeEach(func() {
-		instanceType := cloudProvider.InstanceTypes[0]
+		instanceType := cloudProvider.InstanceTypeList[0]
 		nodeClaim, node = test.NodeClaimAndNode(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				corev1.LabelInstanceTypeStable: instanceType.Name,
@@ -1427,7 +1427,7 @@ var _ = Describe("NodeView Capacity", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				v1.NodePoolLabelKey:            nodePool.Name,
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Status: v1.NodeClaimStatus{
 				ProviderID: test.RandomProviderID(),
@@ -1450,7 +1450,7 @@ var _ = Describe("NodeView Capacity", func() {
 		nodeClaim := test.NodeClaim(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				v1.NodePoolLabelKey:            nodePool.Name,
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Status: v1.NodeClaimStatus{
 				ProviderID: test.RandomProviderID(),
@@ -1470,7 +1470,7 @@ var _ = Describe("NodeView Capacity", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				v1.NodePoolLabelKey:            nodePool.Name,
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
 			}},
 			Status: v1.NodeClaimStatus{
 				ProviderID: test.RandomProviderID(),

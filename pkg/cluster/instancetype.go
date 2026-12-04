@@ -1,0 +1,306 @@
+/*
+Copyright The Kubernetes Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package cluster
+
+import (
+	"context"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/operator/options"
+	"sigs.k8s.io/karpenter/pkg/scheduling"
+	"sigs.k8s.io/karpenter/pkg/state"
+)
+
+// InstanceTypeKey identifies one of a NodeClass's instance types.
+type InstanceTypeKey struct {
+	NodeClass v1.NodeClassReference
+	Name      string
+}
+
+// OfferingKey identifies one offering of a NodeClass's instance type: its requirements, such as its zone, capacity type
+// and reservation, as their string.
+type OfferingKey struct {
+	NodeClass    v1.NodeClassReference
+	InstanceType string
+	Offering     string
+}
+
+// InstanceTypeKey is the key of the instance type the offering is of.
+func (k OfferingKey) InstanceTypeKey() InstanceTypeKey {
+	return InstanceTypeKey{NodeClass: k.NodeClass, Name: k.InstanceType}
+}
+
+// OfferingKeyOf is the key of the offering o of the instance type key names.
+func OfferingKeyOf(key InstanceTypeKey, o *cloudprovider.Offering) OfferingKey {
+	return OfferingKey{NodeClass: key.NodeClass, InstanceType: key.Name, Offering: o.Requirements.String()}
+}
+
+// InstanceType is one of a NodeClass's instance types as the provider reported it, with its offerings, and the
+// generation of the NodeClass it was published from, as a Kubernetes object carries its metadata.generation. The
+// instance type is the provider's, shared and immutable: never change it.
+type InstanceType struct {
+	*cloudprovider.InstanceType
+	Generation int64
+}
+
+// Offering is one offering of a NodeClass's instance type as the provider reported it, and the generation of the
+// NodeClass it was published from. The offering is the provider's, shared and immutable: never change it.
+type Offering struct {
+	*cloudprovider.Offering
+	Generation int64
+}
+
+// InstanceTypeDerived are the fields derived about an instance type.
+type InstanceTypeDerived struct {
+	// CapacityOverlays are the capacity adjustments of the NodeOverlays matching the instance type, highest weight
+	// first, from the nodeoverlay controller's adjustments. A NodePool's read resolves them against the NodePool.
+	CapacityOverlays CapacityOverlays // bounded: NodeOverlays matching the instance type
+	// OverlaidOfferings counts the instance type's offerings that have price adjustments, from the Offerings store, so
+	// that a read of an instance type no offering of which an overlay prices reads none of its offerings.
+	OverlaidOfferings int
+}
+
+// OfferingDerived are the fields derived about an offering.
+type OfferingDerived struct {
+	// PriceOverlays are the price adjustments of the NodeOverlays matching the offering, highest weight first, from the
+	// nodeoverlay controller's adjustments. A NodePool's read resolves them against the NodePool (PriceFor).
+	PriceOverlays PriceOverlays // bounded: NodeOverlays matching the offering
+}
+
+// InstanceTypeEntry is an instance type's entry.
+type InstanceTypeEntry = state.Entry[InstanceType, InstanceTypeDerived, struct{}]
+
+// OfferingEntry is an offering's entry.
+type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
+
+// InstanceTypeIndex is an index of the instance types.
+type InstanceTypeIndex[V comparable] = state.Index[InstanceTypeKey, InstanceType, InstanceTypeDerived, struct{}, V]
+
+// OfferingIndex is an index of the offerings.
+type OfferingIndex[V comparable] = state.Index[OfferingKey, Offering, OfferingDerived, struct{}, V]
+
+type instanceTypeStore = state.Store[InstanceTypeKey, InstanceType, InstanceTypeDerived, struct{}]
+
+type offeringStore = state.Store[OfferingKey, Offering, OfferingDerived, struct{}]
+
+// InstanceTypes are the provider's instance types, by NodeClass and name, and their offerings, by NodeClass, instance
+// type and offering: flat synthetic stores, which the instance type feed publishes entry by entry and is the only
+// writer of. A NodeClass's entries drop when the provider stops reporting them, the NodeClass goes, or no NodePool
+// references it. Its Reader reads the instance types; Offerings reads the offerings. A NodePool's instance types, with
+// its NodeOverlays applied, are NodePool's.
+type InstanceTypes struct {
+	state.Reader[InstanceTypeKey, InstanceType, InstanceTypeDerived, struct{}]
+	// Offerings reads the offerings.
+	Offerings state.Reader[OfferingKey, Offering, OfferingDerived, struct{}]
+
+	store     *instanceTypeStore
+	offerings *offeringStore
+	// byNodeClass indexes the instance types by their NodeClass, and offeringsOf the offerings by their instance type.
+	byNodeClass *InstanceTypeIndex[v1.NodeClassReference]
+	offeringsOf *OfferingIndex[InstanceTypeKey]
+	nodeClasses *NodeClasses
+	// overlays is the NodeOverlay feature gate, read once in cluster.New, which makes a NodePool's instance types wait
+	// for its NodeClass's NodeOverlays to be evaluated.
+	overlays bool
+}
+
+func newInstanceTypes(ctx context.Context, nodeClasses *NodeClasses) *InstanceTypes {
+	store := state.NewStore[InstanceTypeKey, InstanceType, InstanceTypeDerived, struct{}]()
+	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived, struct{}]()
+	i := &InstanceTypes{
+		Reader:    store.Reader,
+		Offerings: offerings.Reader,
+		store:     store,
+		offerings: offerings,
+		// An entry the adjustments' Derives keep without an object, for an instance type the provider no longer reports,
+		// isn't indexed.
+		byNodeClass: state.NewIndex(store, func(k InstanceTypeKey, e InstanceTypeEntry) []v1.NodeClassReference {
+			if e.Object.InstanceType == nil {
+				return nil
+			}
+			return []v1.NodeClassReference{k.NodeClass}
+		}),
+		offeringsOf: state.NewIndex(offerings, func(k OfferingKey, e OfferingEntry) []InstanceTypeKey {
+			if e.Object.Offering == nil {
+				return nil
+			}
+			return []InstanceTypeKey{k.InstanceTypeKey()}
+		}),
+		nodeClasses: nodeClasses,
+		overlays:    options.FromContext(ctx).FeatureGates.NodeOverlay,
+	}
+	// An offering with price adjustments counts on its instance type, so that a read knows to read its offerings.
+	state.Derive(offerings.Reader, store,
+		func(k OfferingKey, e OfferingEntry) InstanceTypeKey {
+			if e.Object.Offering == nil || len(e.Derived.PriceOverlays) == 0 {
+				return InstanceTypeKey{}
+			}
+			return k.InstanceTypeKey()
+		},
+		func(OfferingKey, OfferingEntry) state.Count { return 1 },
+		func(f *InstanceTypeDerived) *int { return &f.OverlaidOfferings })
+	return i
+}
+
+// Synced returns whether the NodeClass's instance types are published for its current generation, so that a read of
+// them reflects its spec. It's checked on every read: a NodeClass falls out of sync each time its spec changes, until
+// the feed publishes its new generation.
+func (i *InstanceTypes) Synced(ref v1.NodeClassReference) bool {
+	e, ok := i.nodeClasses.Get(ref, client.UnsafeDisableDeepCopy)
+	return ok && Published(e)
+}
+
+// NodeClass returns the NodeClass's instance types, as the provider reported them, without NodeOverlays, ordered by
+// name, and whether they're synced. They're shared and immutable: never change one.
+func (i *InstanceTypes) NodeClass(ref v1.NodeClassReference) (cloudprovider.InstanceTypes, bool) {
+	if !i.Synced(ref) {
+		return nil, false
+	}
+	return i.read(ref, nil), true
+}
+
+// NodePool returns the NodePool's instance types: its NodeClass's, ordered by name, each with the NodeOverlays matching
+// the NodePool applied, resolved against the NodePool's name and template labels by weight. ok is false while the
+// NodePool isn't synced: its NodeClass's instance types aren't published for its current generation, or, with the
+// NodeOverlay feature gate, its NodeClass's NodeOverlays aren't evaluated yet. An instance type no overlay adjusts is
+// the provider's own; one an overlay adjusts is a copy for the read. Either is shared and immutable: never change one.
+func (i *InstanceTypes) NodePool(nodePool *v1.NodePool) (cloudprovider.InstanceTypes, bool) {
+	ref := nodePool.Spec.Template.Spec.NodeClassRef
+	if ref == nil {
+		return nil, false
+	}
+	e, ok := i.nodeClasses.Get(*ref, client.UnsafeDisableDeepCopy)
+	if !ok || !Published(e) || (i.overlays && !e.Intent.OverlaysEvaluated.Value) {
+		return nil, false
+	}
+	return i.read(*ref, NodePoolRequirements(nodePool)), true
+}
+
+// InstanceType returns the NodeClass's instance type named name, as the provider reported it, and whether the
+// NodeClass's instance types have it. It reads the one entry, for a reader that looks up a node's instance type.
+func (i *InstanceTypes) InstanceType(ref v1.NodeClassReference, name string) (*cloudprovider.InstanceType, bool) {
+	e, ok := i.Get(InstanceTypeKey{NodeClass: ref, Name: name}, client.UnsafeDisableDeepCopy)
+	if !ok || e.Object.InstanceType == nil {
+		return nil, false
+	}
+	return e.Object.InstanceType, true
+}
+
+// read returns the NodeClass's instance types, ordered by name, with the overlays nodePool meets applied, or none for a
+// nil nodePool.
+func (i *InstanceTypes) read(ref v1.NodeClassReference, nodePool scheduling.Requirements) cloudprovider.InstanceTypes {
+	var its cloudprovider.InstanceTypes
+	for key, e := range i.byNodeClass.List(ref, client.UnsafeDisableDeepCopy) {
+		its = append(its, i.overlaid(key, e, nodePool))
+	}
+	// The index is unordered; order by name so that readers see a stable order.
+	slices.SortFunc(its, func(a, b *cloudprovider.InstanceType) int { return strings.Compare(a.Name, b.Name) })
+	return its
+}
+
+// overlaid returns the instance type of e with the overlays nodePool meets applied: the provider's own when none
+// applies, and otherwise a copy that shares what the overlays leave as they were.
+func (i *InstanceTypes) overlaid(key InstanceTypeKey, e InstanceTypeEntry, nodePool scheduling.Requirements) *cloudprovider.InstanceType {
+	it := e.Object.InstanceType
+	if nodePool == nil || (len(e.Derived.CapacityOverlays) == 0 && e.Derived.OverlaidOfferings == 0) {
+		return it
+	}
+	capacity := e.Derived.CapacityOverlays.For(nodePool)
+	offerings := it.Offerings
+	priced := false
+	if e.Derived.OverlaidOfferings > 0 {
+		offerings = make(cloudprovider.Offerings, len(it.Offerings))
+		for n, o := range it.Offerings {
+			oe, _ := i.offerings.Get(OfferingKeyOf(key, o), client.UnsafeDisableDeepCopy)
+			if price, ok := oe.Derived.PriceOverlays.For(nodePool); ok {
+				copied := *o
+				copied.ApplyPriceOverlay(price)
+				o, priced = &copied, true
+			}
+			offerings[n] = o
+		}
+	}
+	if !priced {
+		offerings = it.Offerings
+	}
+	if len(capacity) == 0 && !priced {
+		return it
+	}
+	overlaid := &cloudprovider.InstanceType{
+		Name:                   it.Name,
+		Requirements:           it.Requirements,
+		Offerings:              offerings,
+		Capacity:               it.Capacity,
+		VolumeAttachmentLimits: it.VolumeAttachmentLimits,
+		DynamicResources:       it.DynamicResources,
+		AttributeBindings:      it.AttributeBindings,
+		Overhead:               it.Overhead,
+	}
+	if len(capacity) > 0 {
+		overlaid.ApplyCapacityOverlay(capacity)
+	}
+	return overlaid
+}
+
+// equalInstanceTypes returns whether a and b are the same instance type: by what the provider reports, and not by
+// what they cache about themselves, so that a publish of an instance type the provider rebuilt unchanged changes
+// nothing.
+func equalInstanceTypes(a, b *cloudprovider.InstanceType) bool {
+	if a == b {
+		return true
+	}
+	return a != nil && b != nil && a.Name == b.Name && a.Requirements.Equal(b.Requirements) &&
+		equality.Semantic.DeepEqual(a.Capacity, b.Capacity) && equality.Semantic.DeepEqual(a.Overhead, b.Overhead) &&
+		maps.Equal(a.VolumeAttachmentLimits, b.VolumeAttachmentLimits) && reflect.DeepEqual(a.DynamicResources, b.DynamicResources) &&
+		reflect.DeepEqual(a.AttributeBindings, b.AttributeBindings) && slices.EqualFunc(a.Offerings, b.Offerings, equalOfferings)
+}
+
+// equalOfferings returns whether a and b are the same offering, by what the provider reports.
+func equalOfferings(a, b *cloudprovider.Offering) bool {
+	if a == b {
+		return true
+	}
+	return a != nil && b != nil && a.Price == b.Price && a.Available == b.Available && a.Compatible == b.Compatible &&
+		a.ReservationCapacity == b.ReservationCapacity && a.Requirements.Equal(b.Requirements) &&
+		equality.Semantic.DeepEqual(a.CapacityOverride, b.CapacityOverride) && equality.Semantic.DeepEqual(a.OverheadOverride, b.OverheadOverride)
+}
+
+// OfferingTerms are what consolidation decides on about an offering: its price, with the NodeOverlays adjusting it,
+// its availability and its reservation capacity.
+type OfferingTerms struct {
+	Price               float64
+	Available           bool
+	ReservationCapacity int
+	PriceOverlays       PriceOverlays
+}
+
+// TermsOf narrows an offering's entry to its OfferingTerms, for a source that wakes on them, such as consolidation's.
+func TermsOf(_ OfferingKey, e OfferingEntry) any {
+	if e.Object.Offering == nil {
+		return nil
+	}
+	return OfferingTerms{Price: e.Object.Price, Available: e.Object.Available, ReservationCapacity: e.Object.ReservationCapacity,
+		PriceOverlays: e.Derived.PriceOverlays}
+}

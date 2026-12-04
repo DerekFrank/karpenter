@@ -175,7 +175,7 @@ func buildScenario(tb testing.TB, s Scenario) *ScenarioFixture {
 
 	cp := fake.NewCloudProvider()
 	instanceTypes := fake.InstanceTypes(400)
-	cp.InstanceTypes = instanceTypes
+	cp.InstanceTypeList = instanceTypes
 	c := fakecr.NewFakeClient()
 	clk := &clock.RealClock{}
 	cs := emptyState(ctx, clk, cp)

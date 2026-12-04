@@ -186,7 +186,7 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 			// Checked only with terminate-first enabled, since without it there's nothing to do but replace first.
 			var reservationsFull bool
 			if terminateFirstEnabled {
-				full, offered, err := staticReservations(ctx, r.cloudProvider, np, nct)
+				full, offered, err := staticReservations(r.provisioner.InstanceTypes(), np, nct)
 				// Other candidates don't depend on this one, so one NodePool's failure doesn't stop repair for the rest.
 				if err != nil {
 					log.FromContext(ctx).Error(err, "skipping repair candidate, failed checking capacity reservations")

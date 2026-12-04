@@ -40,8 +40,10 @@ import (
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	apisv1alpha1 "sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/overlay"
+	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/utils/env"
 )
 
@@ -220,7 +222,8 @@ func NewEnvironment(options ...option.Function[EnvironmentOptions]) *Environment
 // server serves.
 func overlaidKinds(config *rest.Config) []client.Object {
 	mapper := lo.Must(apiutil.NewDynamicRESTMapper(config, lo.Must(rest.HTTPClientFor(config))))
-	return lo.Filter([]client.Object{&v1.NodeClaim{}, &v1.NodePool{}, &corev1.Node{}, &corev1.Pod{}, &storagev1.CSINode{}, &autoscalingv1beta1.CapacityQuota{}},
+	return lo.Filter([]client.Object{&v1.NodeClaim{}, &v1.NodePool{}, &corev1.Node{}, &corev1.Pod{}, &storagev1.CSINode{}, &autoscalingv1beta1.CapacityQuota{},
+		&testv1alpha1.TestNodeClass{}, &apisv1alpha1.NodeOverlay{}},
 		func(obj client.Object, _ int) bool {
 			gvk := lo.Must(apiutil.GVKForObject(obj, scheme.Scheme))
 			_, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)

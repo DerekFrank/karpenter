@@ -120,11 +120,14 @@ type Stores struct {
 	Cluster         *karpentercluster.Clusters
 	PodsByNode      *karpentercluster.PodIndex[string]
 	PodsByDaemonSet *karpentercluster.PodIndex[types.NamespacedName]
+	// InstanceTypes are read for each NodePool's instance types, with its NodeOverlays applied.
+	InstanceTypes *karpentercluster.InstanceTypes
 }
 
 // StoresOf returns the stores of cluster state the provisioner reads.
 func StoresOf(s karpentercluster.State) Stores {
-	return Stores{NodeClaims: s.NodeClaims, Nodes: s.Nodes, Pods: s.Pods, Cluster: s.Cluster, PodsByNode: s.PodsByNode, PodsByDaemonSet: s.PodsByDaemonSet}
+	return Stores{NodeClaims: s.NodeClaims, Nodes: s.Nodes, Pods: s.Pods, Cluster: s.Cluster, PodsByNode: s.PodsByNode, PodsByDaemonSet: s.PodsByDaemonSet,
+		InstanceTypes: s.InstanceTypes}
 }
 
 func NewProvisioner(kubeClient client.Client, recorder events.Recorder,
@@ -168,9 +171,9 @@ func (p *Provisioner) TriggerReconcile() {
 	p.batcher.TriggerNow()
 }
 
-// CloudProvider is the cloud provider the provisioner resolves instance types from.
-func (p *Provisioner) CloudProvider() cloudprovider.CloudProvider {
-	return p.cloudProvider
+// InstanceTypes are what the provisioner reads each NodePool's instance types from.
+func (p *Provisioner) InstanceTypes() *karpentercluster.InstanceTypes {
+	return p.stores.InstanceTypes
 }
 
 func (p *Provisioner) Name() string {
@@ -396,16 +399,9 @@ func (p *Provisioner) NewScheduler(
 
 	instanceTypes := map[string][]*cloudprovider.InstanceType{}
 	for _, np := range nodePools {
-		its, err := p.cloudProvider.GetInstanceTypes(ctx, np)
-		if err != nil {
-			if cloudprovider.IsUnevaluatedNodePoolError(err) {
-				log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("skipping, awaiting nodeoverlay evaluation")
-				continue
-			}
-			if errors.Is(err, context.DeadlineExceeded) {
-				return nil, fmt.Errorf("getting instance types, %w", err)
-			}
-			log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).Error(err, "skipping, unable to resolve instance types")
+		its, ok := p.stores.InstanceTypes.NodePool(np)
+		if !ok {
+			log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("skipping, awaiting its instance types")
 			continue
 		}
 		if len(its) == 0 {

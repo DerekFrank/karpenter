@@ -47,13 +47,12 @@ type ClusterCost struct {
 	offerings *state.Store[string, struct{}, NodePoolOfferings, struct{}]
 	prices    *state.Store[string, NodePoolPrices, struct{}, struct{}]
 
-	cloudProvider cloudprovider.CloudProvider
+	instanceTypes *InstanceTypes
 }
 
-// OfferingKey uniquely identifies a specific compute offering by its zone,
-// capacity type (e.g., spot/on-demand), and instance type name.
-// This is not a hard invariant
-type OfferingKey struct {
+// PricedOffering identifies the offering cost tracking prices a NodeClaim at by its zone, capacity type (e.g.,
+// spot/on-demand), and instance type name. This is not a hard invariant
+type PricedOffering struct {
 	Zone, CapacityType, InstanceName string
 }
 
@@ -61,14 +60,14 @@ type OfferingKey struct {
 // stops counting once it's gone, or once it loses one of the labels.
 type NodePoolOfferings struct {
 	// Offerings counts the NodeClaims priced by their offering, by offering.
-	Offerings map[OfferingKey]int // bounded: offerings of the NodePool's instance types
+	Offerings map[PricedOffering]int // bounded: offerings of the NodePool's instance types
 	// Fixed counts the NodeClaims the NodeClaimPriceProvider priced from the NodeClaim alone, by that price. Price
 	// refreshes don't change them.
 	Fixed map[float64]int // bounded: prices the NodePool's NodeClaims carry
 }
 
 // NodePoolPrices are a NodePool's prices of the offerings its NodeClaims count, set by the pricing refresh.
-type NodePoolPrices map[OfferingKey]OfferingPrice
+type NodePoolPrices map[PricedOffering]OfferingPrice
 
 // OfferingPrice is an offering's price, and whether the NodePool's instance types had it when they were last read.
 type OfferingPrice struct {
@@ -80,7 +79,7 @@ type OfferingPrice struct {
 // price it carries itself. It folds itself into the counts by its offering or its price, a count per map key that no
 // shared contribution keeps.
 type nodeClaimOffering struct {
-	offering OfferingKey
+	offering PricedOffering
 	fixed    bool
 	price    float64
 	// n is 1, so that the zero contribution adds nothing: as prev, a source new to the NodePool, and as the receiver,
@@ -127,13 +126,13 @@ func (f NodePoolOfferings) orNothing() NodePoolOfferings {
 	return f
 }
 
-// newClusterCost returns the cost of the NodeClaims the NodeClaim store holds, priced through cloudProvider. ctx is the
-// context NodeClaims are priced with by the NodeClaimPriceProvider.
-func newClusterCost(ctx context.Context, cloudProvider cloudprovider.CloudProvider, nodeClaims *NodeClaims) *ClusterCost {
+// newClusterCost returns the cost of the NodeClaims the NodeClaim store holds, priced from the NodePools' instance
+// types. ctx is the context NodeClaims are priced with by the NodeClaimPriceProvider.
+func newClusterCost(ctx context.Context, instanceTypes *InstanceTypes, nodeClaims *NodeClaims) *ClusterCost {
 	cc := &ClusterCost{
 		offerings:     state.NewStore[string, struct{}, NodePoolOfferings, struct{}](),
 		prices:        state.NewStore[string, NodePoolPrices, struct{}, struct{}](),
-		cloudProvider: cloudProvider,
+		instanceTypes: instanceTypes,
 	}
 	// A NodeClaim without every NecessaryLabel counts toward nothing until it has them.
 	state.Derive(nodeClaims.Reader, cc.offerings,
@@ -172,12 +171,13 @@ func (cc *ClusterCost) DropPrices(nodePoolName string) {
 	cc.prices.Feed(nodePoolName, nil)
 }
 
-// RefreshPrices reads a NodePool's instance types and prices the offerings it counts with them. It's the only reader
-// of instance types, and runs from the pricing controller.
+// RefreshPrices reads a NodePool's instance types, with its NodeOverlays applied, from the InstanceTypes store, and
+// prices the offerings it counts with them. It runs from the pricing controller, and fails while the NodePool's
+// instance types aren't synced.
 func (cc *ClusterCost) RefreshPrices(ctx context.Context, np *v1.NodePool) error {
-	instanceTypes, err := cc.cloudProvider.GetInstanceTypes(ctx, np)
-	if err != nil {
-		return serrors.Wrap(fmt.Errorf("getting instance types, %w", err), "NodePool", klog.KObj(np))
+	instanceTypes, ok := cc.instanceTypes.NodePool(np)
+	if !ok {
+		return serrors.Wrap(fmt.Errorf("instance types aren't synced"), "NodePool", klog.KObj(np))
 	}
 	cc.updateOfferings(ctx, np, instanceTypes)
 	return nil
@@ -191,7 +191,7 @@ func (cc *ClusterCost) updateOfferings(ctx context.Context, np *v1.NodePool, ins
 			byName[it.Name] = it
 		}
 	}
-	var missing []OfferingKey
+	var missing []PricedOffering
 	e, _ := cc.offerings.Get(np.Name)
 	var prices NodePoolPrices
 	if counted := e.Derived; len(counted.Offerings) > 0 {
@@ -242,8 +242,8 @@ func nodePoolCost(offerings NodePoolOfferings, prices NodePoolPrices) float64 {
 	return cost
 }
 
-func offeringOf(nodeClaim *v1.NodeClaim) OfferingKey {
-	return OfferingKey{
+func offeringOf(nodeClaim *v1.NodeClaim) PricedOffering {
+	return PricedOffering{
 		CapacityType: nodeClaim.Labels[v1.CapacityTypeLabelKey],
 		Zone:         nodeClaim.Labels[corev1.LabelTopologyZone],
 		InstanceName: nodeClaim.Labels[corev1.LabelInstanceTypeStable],

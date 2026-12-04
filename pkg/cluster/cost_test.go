@@ -35,6 +35,9 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/controllers/nodeoverlay"
+	"sigs.k8s.io/karpenter/pkg/controllers/nodepool/pricing"
+	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -81,7 +84,7 @@ var _ = Describe("ClusterCost", func() {
 				onDemandOffering,
 			},
 		}
-		cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{testInstanceType}
+		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{testInstanceType}
 
 		ExpectApplied(ctx, env.Client, testNodePool, testNodePool2)
 	})
@@ -247,12 +250,24 @@ var _ = Describe("ClusterCost", func() {
 	Context("UpdateOfferings", func() {
 		It("should recalculate cluster cost appropriately when nodeoverlays change", func() {
 			GinkgoHelper()
+			// Cluster state with the NodeOverlay feature gate, whose NodePools' instance types carry their overlays.
+			ctx := options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodeOverlay: new(true)}}))
+			gated := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
+			DeferCleanup(gated.Close)
+			UseInstanceTypeFeed(gated, cloudProvider)
+			gatedCost := gated.Cost
+			pricingController := pricing.NewController(env.Clock, gated.NodePoolState, gatedCost)
+			nodeOverlayController := nodeoverlay.NewController(env.Clock, env.Overlay, gated.NodeOverlays, gated.NodePoolState, gated.NodeClasses, gated.InstanceTypes, gated.Adjustments)
+			ExpectInstanceTypesPublished(ctx, env.Client)
+			ExpectReconcileSucceeded(ctx, nodeOverlayController, client.ObjectKey{})
+
 			// Setup: Add initial offering to establish baseline cost
 			nodeClaim := createTestNodeClaim(testNodePool, testInstanceType.Name, spotOffering.CapacityType(), spotOffering.Zone())
-			trackNodeClaim(nodeClaim)
+			ExpectApplied(ctx, env.Client, nodeClaim)
+			ExpectReconcileSucceeded(ctx, pricingController, client.ObjectKeyFromObject(testNodePool))
 
 			// Verify initial cost
-			initialCost := clusterCost.GetNodepoolCost(testNodePool)
+			initialCost := gatedCost.GetNodepoolCost(testNodePool)
 			Expect(initialCost).To(BeNumerically("~", 1.50, 0.001))
 			overlay := test.NodeOverlay(v1alpha1.NodeOverlay{
 				Spec: v1alpha1.NodeOverlaySpec{
@@ -269,20 +284,27 @@ var _ = Describe("ClusterCost", func() {
 			})
 
 			ExpectApplied(ctx, env.Client, overlay)
-			ExpectReconcileSucceeded(ctx, nodeOverlayController, client.ObjectKeyFromObject(overlay))
-			var err error
-			cloudProvider.InstanceTypes, err = nodeOverlayStore.ApplyAll(testNodePool.Name, cloudProvider.InstanceTypes)
-			Expect(err).To(Succeed())
-			clusterCost.UpdateOfferings(ctx, testNodePool, cloudProvider.InstanceTypes)
+			ExpectReconcileSucceeded(ctx, nodeOverlayController, client.ObjectKey{})
+			// The overlay's price reaches the offering's entry through a Derive of its adjustment.
+			var its cloudprovider.InstanceTypes
+			Eventually(func(g Gomega) {
+				var ok bool
+				its, ok = gated.InstanceTypes.NodePool(testNodePool)
+				g.Expect(ok).To(BeTrue())
+				g.Expect(its).To(HaveLen(1))
+				g.Expect(its[0].Offerings[0].Price).To(BeNumerically("~", 4.0, 0.001))
+			}).Should(Succeed())
+			// The pricing controller reprices on its refresh period; price the NodePool with what it reads now.
+			gatedCost.UpdateOfferings(ctx, testNodePool, its)
 
 			// Verify cost has been updated to reflect new price
-			updatedCost := clusterCost.GetNodepoolCost(testNodePool)
+			updatedCost := gatedCost.GetNodepoolCost(testNodePool)
 			Expect(updatedCost).To(BeNumerically("~", 4.0, 0.001),
 				"NodePool cost should be updated to reflect new offering price from nodeoverlay")
 
 			// Verify cluster cost is also updated
-			clusterCost := clusterCost.GetClusterCost()
-			Expect(clusterCost).To(BeNumerically("~", 4.0, 0.001),
+			total := gatedCost.GetClusterCost()
+			Expect(total).To(BeNumerically("~", 4.0, 0.001),
 				"Cluster cost should be updated to reflect new offering price")
 		})
 
@@ -324,11 +346,11 @@ var _ = Describe("ClusterCost", func() {
 			}
 
 			// Update cloudProvider with new prices
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{updatedInstanceType}
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{updatedInstanceType}
 
 			// Call UpdateOfferings to trigger cost recalculation
-			clusterCost.UpdateOfferings(ctx, testNodePool, cloudProvider.InstanceTypes)
-			clusterCost.UpdateOfferings(ctx, testNodePool2, cloudProvider.InstanceTypes)
+			clusterCost.UpdateOfferings(ctx, testNodePool, cloudProvider.InstanceTypeList)
+			clusterCost.UpdateOfferings(ctx, testNodePool2, cloudProvider.InstanceTypeList)
 
 			// Verify costs have been updated across all nodepools
 			finalNodePool1Cost := clusterCost.GetNodepoolCost(testNodePool)
@@ -360,7 +382,7 @@ var _ = Describe("ClusterCost", func() {
 				Name:      "od-only",
 				Offerings: []*cloudprovider.Offering{onDemandOffering},
 			}
-			cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{spotInstance, odInstance}
+			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{spotInstance, odInstance}
 
 			// Add anchor with on-demand instance
 			anchor := createTestNodeClaim(testNodePool, odInstance.Name, onDemandOffering.CapacityType(), onDemandOffering.Zone())
@@ -386,7 +408,7 @@ var _ = Describe("ClusterCost", func() {
 
 			// Reprice the NodePool, which costs every offering it counts. A spot offering counted zero
 			// times would cost 0*1.50 + 1*3.00 = 3.00 instead of 4.50.
-			clusterCost.UpdateOfferings(ctx, testNodePool, cloudProvider.InstanceTypes)
+			clusterCost.UpdateOfferings(ctx, testNodePool, cloudProvider.InstanceTypeList)
 			costAfterRefresh := clusterCost.GetClusterCost()
 			Expect(costAfterRefresh).To(BeNumerically("~", 4.50, 0.001),
 				fmt.Sprintf("cost should still be 4.50 after a refresh reprices what the NodePool counts, got %v — indicates the re-added offering wasn't counted", costAfterRefresh))
@@ -491,10 +513,11 @@ var _ = Describe("ClusterCost", func() {
 			trackNodeClaim(nodeClaim)
 			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("==", 0))
 
-			cloudProvider.InstanceTypes = append(cloudProvider.InstanceTypes, &cloudprovider.InstanceType{
+			cloudProvider.InstanceTypeList = append(cloudProvider.InstanceTypeList, &cloudprovider.InstanceType{
 				Name:      "unknown-instance",
 				Offerings: []*cloudprovider.Offering{spotOffering},
 			})
+			ExpectInstanceTypesPublished(ctx, env.Client)
 			// An offering priced as not found holds until the refresh period passes.
 			ExpectReconcileSucceeded(ctx, pricingController, client.ObjectKeyFromObject(testNodePool))
 			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("==", 0))
@@ -529,7 +552,7 @@ var _ = Describe("ClusterCost", func() {
 			trackNodeClaim(unannotated)
 
 			onDemandOffering.Price = 4.00
-			clusterCost.UpdateOfferings(ctx, testNodePool, cloudProvider.InstanceTypes)
+			clusterCost.UpdateOfferings(ctx, testNodePool, cloudProvider.InstanceTypeList)
 			Eventually(func() float64 { return clusterCost.GetNodepoolCost(testNodePool) }).Should(BeNumerically("~", 4.75, 0.001)) // 0.75 + 4.00
 		})
 		It("should remove a NodeClaim's pricer price when it's deleted", func() {
@@ -691,9 +714,11 @@ func createTestNodeClaim(np *v1.NodePool, instanceName, capacityType, zone strin
 
 // trackNodeClaim creates nodeClaim, or updates it, as the third party does, and reconciles the pricing controller for
 // its NodePool, which the NodePool's new offering wakes. The cost tracker counts the NodeClaim as soon as the create
-// returns, and prices its offering once the pricing controller has read the NodePool's instance types.
+// returns, and prices its offering once the pricing controller has read the NodePool's instance types, which it
+// first publishes, as the feed does once the provider's change wakes it.
 func trackNodeClaim(nodeClaims ...*v1.NodeClaim) {
 	GinkgoHelper()
+	ExpectInstanceTypesPublished(ctx, env.Client)
 	ExpectApplied(ctx, env.Client, lo.Map(nodeClaims, func(nc *v1.NodeClaim, _ int) client.Object { return nc })...)
 	for _, nodeClaim := range nodeClaims {
 		ExpectReconcileSucceeded(ctx, pricingController, client.ObjectKey{Name: nodeClaim.Labels[v1.NodePoolLabelKey]})
