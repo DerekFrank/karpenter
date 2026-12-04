@@ -21,7 +21,9 @@ The package fact is reported at the start of the package's first file. // want p
 package cluster
 
 import (
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/karpenter/pkg/apis"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
@@ -194,4 +196,32 @@ func deriveFields(nodeClaims *state.Store[string, string, Fields, struct{}]) { /
 		field = func(c *Counts) *int { return &c.Active }
 	}
 	_ = state.NewClaims[int](d, field)
+}
+
+// FleetIntent is the intent on a Fleet's entry, whose maps are the store's own in an entry read without a copy.
+type FleetIntent struct {
+	Pods state.Intended[map[string]bool]
+	Size state.Intended[int]
+}
+
+type FleetEntry = state.Entry[*apis.Fleet, struct{}, FleetIntent]
+
+// Fleets are the fleet store's Reader.
+type Fleets struct {
+	state.Reader[string, *apis.Fleet, struct{}, FleetIntent]
+}
+
+// FleetOptions is a value pkg/cluster declares, which its callers build and no store holds.
+type FleetOptions struct {
+	Name  string
+	Fleet *apis.Fleet
+	Limit map[string]int
+}
+
+// own writes its own values' fields, which in pkg/cluster are no store's, and an object a read returned uncopied.
+func own(o *FleetOptions, pools *Fleets) {
+	o.Limit["a"] = 1
+	o.Fleet.Labels["a"] = "b"
+	e, _ := pools.Get("a", client.UnsafeDisableDeepCopy)
+	e.Object.Labels["a"] = "b" // want `e.Object.Labels\["a"\] writes through an object a store holds`
 }

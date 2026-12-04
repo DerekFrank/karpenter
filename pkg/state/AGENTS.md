@@ -628,8 +628,8 @@ for _, nc := range s.NodeClaims.List(client.UnsafeDisableDeepCopy) { // the stor
   `NodeClaim()` and `Node()`. Writing one, even through the client, writes the
   cache: `Create`, `Update`, `Patch`, `Status().Patch` and a `Delete` that
   leaves the object in storage decode the server's response into the object
-  they're passed. storelint reports a client write of one. Write a
-  `DeepCopy`, and read conditions with
+  they're passed. storelint reports a client write of one, and any other
+  write through one. Write a `DeepCopy`, and read conditions with
   `StatusConditions(status.WithObservedOnly())`.
 - **Read an object that has a store through its `Reader`, and write it
   through the client.** A controller that reads through Readers takes a
@@ -1046,6 +1046,29 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   the `Object` of an entry a read returned with `client.UnsafeDisableDeepCopy`,
   a `pkg/cluster` function returned, or a function was passed; a `NodeView`'s
   `NodeClaim()` or `Node()`; or a variable holding one;
+- outside `pkg/state`, tests included, a write through an object a store
+  holds, which changes it for every reader, and for every other spec: an
+  assignment or `++`/`--` to a part of it (`e.Object.Spec.X = v`), a map
+  element store, `delete` or `clear` of a map it holds
+  (`e.Object.Labels[k] = v`), a slice element store
+  (`e.Object.Spec.Taints[i] = t`), an `append` assigned back into it, a
+  pointer-receiver `Set*` method of it (`SetConditions`, `SetLabels`), a
+  `Set*` on its `StatusConditions(...)`, or controllerutil's `AddFinalizer`
+  or `RemoveFinalizer` of it. The object is one the client-write rule above
+  names, or the `Intent` of an entry read without a copy, whose maps, slices
+  and pointers are the store's own (its own fields are the caller's copy). The
+  write may be through a local, which is what its last assignment before the
+  write, by position, holds, or through a pointer to a part of it
+  (`p := &e.Object.Spec`); a local copy of a struct shares its maps, slices
+  and pointers but not its own fields. A write of a `DeepCopy` isn't one. In
+  `pkg/cluster`, the fields of its own types aren't a store's objects, but what
+  its reads without a copy return is. A write of an entry's `Derived` is the
+  `Derived` rule's, below. It misses a write through a struct field a store's
+  object was stored on (a disruption `Candidate`'s `NodeClaim`), a slice or
+  map element a held object was put in, a func it was passed to (any function
+  but controllerutil's two, and any method but `Set*`), an `append` whose
+  result isn't assigned back, which can still write the store's backing array,
+  and an object a local was reassigned on another branch than the write's;
 - an entry read without a copy passed to an intent handle's `Update`
   (`Update(key, &e)`), whose `Intent` is the store's own;
 - a `client.MatchingFields` passed to a store's or an index's `List`, which

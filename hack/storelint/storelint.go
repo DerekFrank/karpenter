@@ -38,6 +38,9 @@ limitations under the License.
 //     parameter, the whole Derived, in tests too: one Derive writes one field.
 //   - Each intent field of a store type has one handle, built in one place outside tests: one state.NewIntent, or one
 //     call of a function that passes its own store and field func on to one, such as pkg/cluster/internal/intent's New.
+//   - An object a store holds is written by nobody but its informer: outside pkg/state, tests included, nothing assigns,
+//     increments, stores an element of, deletes from or calls a Set* method of a part of one, nor of the Intent of an
+//     entry read without a copy; checkHeldWrites says what it follows.
 //   - Only Derives and Claims write Derived: outside pkg/state, tests included, nothing assigns an entry's Derived or a
 //     part of it.
 //   - Only an intent's handle writes it: outside tests, an assignment to an entry's intent field is in a package that
@@ -148,6 +151,7 @@ func run(pass *analysis.Pass) (any, error) {
 	checkFieldFuncs(pass, in)
 	checkIntents(pass, h)
 	checkDerivedWrites(pass, h, in)
+	checkHeldWrites(pass, h, in)
 	checkClaims(pass)
 	checkTestClusterState(pass, in)
 	return nil, nil

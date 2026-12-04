@@ -156,9 +156,17 @@ func definitions(pass *analysis.Pass) map[*types.Var]definition {
 type held struct {
 	pass *analysis.Pass
 	defs map[*types.Var]definition
+	// ownFields is whether a field of a value of a type pkg/cluster declares is a store's: it is, but in pkg/cluster
+	// itself, whose own values its fields are, for checkHeldWrites.
+	ownFields bool
+	// assigns, if set, is every assignment of each local, for checkHeldWrites to read a local as its last assignment
+	// before its use.
+	assigns map[*types.Var][]assignment
 }
 
-func newHeld(pass *analysis.Pass) *held { return &held{pass: pass, defs: definitions(pass)} }
+func newHeld(pass *analysis.Pass) *held {
+	return &held{pass: pass, defs: definitions(pass), ownFields: true}
+}
 
 // object returns whether e is an object a store holds: a field of a value of a type pkg/cluster declares, such as a
 // NodeClaim entry's Derived.Linked.Node; the Object of an entry a read returned without a copy; a NodeView's
@@ -177,7 +185,7 @@ func (h *held) objectDepth(e ast.Expr, depth int) bool {
 		}
 		switch path := s.Obj().Pkg().Path(); {
 		case inCluster(path):
-			return true
+			return h.ownFields
 		case path == statePkg:
 			return s.Obj().Name() == "Object" && h.sharedEntry(e.X, depth+1)
 		}
