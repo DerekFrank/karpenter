@@ -49,14 +49,13 @@ import (
 	operatorlogging "sigs.k8s.io/karpenter/pkg/operator/logging"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/state/nodepoolbackoff"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
@@ -89,7 +88,7 @@ func IsUnrecoverableError(err error) bool {
 
 func (q *Queue) GetMaxRetryDuration() time.Duration {
 	q.RLock()
-	numCommands := len(q.ProviderIDToCommand)
+	numCommands := len(q.NodeClaimToCommand)
 	q.RUnlock()
 	retryDuration := retryDurationScale * time.Duration(numCommands)
 	return lo.Clamp(retryDuration, minRetryDuration, maxRetryDuration)
@@ -97,31 +96,36 @@ func (q *Queue) GetMaxRetryDuration() time.Duration {
 
 type Queue struct {
 	sync.RWMutex
-	ProviderIDToCommand map[string]*Command // providerID -> command, maps a candidate to its command
-	source              chan event.TypedGenericEvent[*v1.NodeClaim]
-	kubeClient          client.Client
-	recorder            events.Recorder
-	cluster             *state.Cluster
-	clock               clock.Clock
-	provisioner         *provisioning.Provisioner
-	backoff             *nodepoolbackoff.State
+	NodeClaimToCommand map[string]*Command // NodeClaim name -> command, maps a candidate to its command
+	source             chan event.TypedGenericEvent[*v1.NodeClaim]
+	kubeClient         client.Client
+	recorder           events.Recorder
+	nodeClaims         *karpentercluster.NodeClaims
+	clock              clock.Clock
+	provisioner        *provisioning.Provisioner
+	// deletion is the handle of the deletion marks, which the queue holds while a command disrupts its candidates.
+	deletion *karpentercluster.Deletion
+	// backoff is the NodePools' drift back-off, which the queue records each drift command's outcome in.
+	backoff *DriftBackoff
 }
 
-// NewQueue creates a queue that will asynchronously orchestrate disruption commands
-func NewQueue(kubeClient client.Client, recorder events.Recorder, cluster *state.Cluster, clock clock.Clock,
-	provisioner *provisioning.Provisioner, backoff *nodepoolbackoff.State,
+// NewQueue creates a queue that will asynchronously orchestrate disruption commands, marking their candidates for
+// deletion with deletion, and recording drift outcomes in backoff.
+func NewQueue(kubeClient client.Client, recorder events.Recorder, nodeClaims *karpentercluster.NodeClaims, clock clock.Clock,
+	provisioner *provisioning.Provisioner, deletion *karpentercluster.Deletion, backoff *DriftBackoff,
 ) *Queue {
 	queue := &Queue{
 		// nolint:staticcheck
 		// We need to implement a deprecated interface since Command currently doesn't implement "comparable"
-		source:              make(chan event.TypedGenericEvent[*v1.NodeClaim], 10000),
-		ProviderIDToCommand: map[string]*Command{},
-		kubeClient:          kubeClient,
-		recorder:            recorder,
-		cluster:             cluster,
-		clock:               clock,
-		provisioner:         provisioner,
-		backoff:             backoff,
+		source:             make(chan event.TypedGenericEvent[*v1.NodeClaim], 10000),
+		NodeClaimToCommand: map[string]*Command{},
+		kubeClient:         kubeClient,
+		recorder:           recorder,
+		nodeClaims:         nodeClaims,
+		clock:              clock,
+		provisioner:        provisioner,
+		deletion:           deletion,
+		backoff:            backoff,
 	}
 	return queue
 }
@@ -147,7 +151,7 @@ func (q *Queue) Register(ctx context.Context, m manager.Manager) error {
 func (q *Queue) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, q.Name())
 	q.RLock()
-	cmd, exists := q.ProviderIDToCommand[nodeClaim.Status.ProviderID]
+	cmd, exists := q.NodeClaimToCommand[nodeClaim.Name]
 	q.RUnlock()
 	if !exists {
 		log.FromContext(ctx).Error(fmt.Errorf("no command found"), "")
@@ -158,7 +162,7 @@ func (q *Queue) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconci
 	if err := q.waitOrTerminate(ctx, cmd); err != nil {
 		// If recoverable, re-queue and try again.
 		if !IsUnrecoverableError(err) {
-			return reconcile.Result{RequeueAfter: queueBaseDelay}, nil
+			return reconcile.Result{RequeueAfter: queueBaseDelay}, nil //storelint:deadline retry backoff for a failed command
 		}
 		// If the command failed, bail on the action.
 		// 1. Emit metrics for launch failures
@@ -172,9 +176,9 @@ func (q *Queue) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconci
 			metrics.ReasonLabel:    strings.ToLower(string(cmd.Reason())),
 			ConsolidationTypeLabel: cmd.ConsolidationType(),
 		})
-		stateNodes := lo.Map(cmd.Candidates, func(c *Candidate, _ int) *state.StateNode { return c.StateNode })
-		multiErr := multierr.Combine(err, state.RequireNoScheduleTaint(ctx, q.kubeClient, false, stateNodes...))
-		multiErr = multierr.Combine(multiErr, state.ClearNodeClaimsCondition(ctx, q.kubeClient, q.clock, v1.ConditionTypeDisruptionReason, stateNodes...))
+		entries := lo.Map(cmd.Candidates, func(c *Candidate, _ int) karpentercluster.NodeClaimEntry { return c.Entry })
+		multiErr := multierr.Combine(err, RequireNoScheduleTaint(ctx, q.kubeClient, false, entries...))
+		multiErr = multierr.Combine(multiErr, ClearNodeClaimsCondition(ctx, q.kubeClient, q.clock, v1.ConditionTypeDisruptionReason, entries...))
 		// Log the error
 		log.FromContext(ctx).Error(multiErr, "failed terminating nodes while executing a disruption command")
 	} else {
@@ -205,15 +209,21 @@ func (q *Queue) observeDriftOutcome(ctx context.Context, cmd *Command, succeeded
 		// A delete-only drift command can succeed by placing pods on existing capacity, which
 		// doesn't demonstrate that replacement capacity has recovered.
 		if len(cmd.Replacements) > 0 {
-			q.backoff.Reset(nodePool.Name)
+			if err := q.backoff.Reset(nodePool.Name); err != nil {
+				log.FromContext(ctx).Error(err, "failed resetting drift back-off for nodepool", "NodePool", klog.KObj(nodePool))
+			}
 		}
 		return
 	}
-	if !q.backoff.Fail(nodePool, cmd.CreationTimestamp) {
+	backedOff, err := q.backoff.Fail(nodePool, cmd.CreationTimestamp)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "failed backing off drift disruption for nodepool", "NodePool", klog.KObj(nodePool))
+	}
+	if !backedOff {
 		return
 	}
 	DriftBackoffsTotal.Inc(map[string]string{metrics.NodePoolLabel: nodePool.Name})
-	level, until, _ := q.backoff.GetBackoff(nodePool)
+	level, until, _ := q.backoff.Get(nodePool)
 	log.FromContext(ctx).V(1).Info("backing off drift disruption for nodepool", "NodePool", klog.KObj(nodePool), "level", level, "until", until)
 }
 
@@ -241,7 +251,7 @@ func (q *Queue) waitOrTerminate(ctx context.Context, cmd *Command) (err error) {
 			// The NodeClaim got deleted after an initial eventual consistency delay
 			// This means that there was an ICE error or the Node initializationTTL expired
 			// In this case, the error is unrecoverable, so don't requeue.
-			if errors.IsNotFound(err) && !q.cluster.NodeClaimExists(cmd.Replacements[i].Name) {
+			if _, held := q.nodeClaims.Get(cmd.Replacements[i].Name, client.UnsafeDisableDeepCopy); errors.IsNotFound(err) && !held {
 				return NewUnrecoverableError(fmt.Errorf("replacement was deleted, %w", err))
 			}
 			waitErrs[i] = fmt.Errorf("getting node claim, %w", err)
@@ -289,7 +299,9 @@ func (q *Queue) waitOrTerminate(ctx context.Context, cmd *Command) (err error) {
 			}
 		}
 		if err := retry.OnError(retry.DefaultBackoff, func(err error) bool { return client.IgnoreNotFound(err) != nil }, func() error {
-			return q.kubeClient.Delete(ctx, cmd.Candidates[i].NodeClaim)
+			// The client writes the response into the NodeClaim it deletes, and the candidate's NodeClaim is the store's
+			// own object, which it shares with the cache.
+			return q.kubeClient.Delete(ctx, cmd.Candidates[i].NodeClaim.DeepCopy())
 		}); err != nil {
 			errs[i] = client.IgnoreNotFound(err)
 			return
@@ -340,11 +352,10 @@ func recordCandidateDisrupted(cmd *Command, candidate *Candidate) {
 }
 
 // markDisrupted taints the node and adds the Disrupted condition to the NodeClaim for a candidate that is about to be disrupted
-// For static NodeClaims, we mark NodeClaims as pendingdisruption in statenodepool
 func (q *Queue) markDisrupted(ctx context.Context, cmd *Command) ([]*Candidate, error) {
 	errs := make([]error, len(cmd.Candidates))
 	workqueue.ParallelizeUntil(ctx, len(cmd.Candidates), len(cmd.Candidates), func(i int) {
-		if err := state.RequireNoScheduleTaint(ctx, q.kubeClient, true, cmd.Candidates[i].StateNode); err != nil {
+		if err := RequireNoScheduleTaint(ctx, q.kubeClient, true, cmd.Candidates[i].Entry); err != nil {
 			errs[i] = serrors.Wrap(fmt.Errorf("tainting nodes, %w", err), "taint", pretty.Taint(v1.DisruptedNoScheduleTaint))
 			return
 		}
@@ -356,7 +367,9 @@ func (q *Queue) markDisrupted(ctx context.Context, cmd *Command) ([]*Candidate, 
 			}
 			stored := nodeClaim.DeepCopy()
 			nodeClaim.StatusConditions(status.WithClock(q.clock)).SetTrueWithReason(v1.ConditionTypeDisruptionReason, string(cmd.Reason()), string(cmd.Reason()))
-			return q.kubeClient.Status().Patch(ctx, nodeClaim, client.MergeFrom(stored))
+			// The merge patch replaces the whole conditions list, so it's locked to the version it read: a condition
+			// written meanwhile conflicts, and the retry reads it and writes both.
+			return q.kubeClient.Status().Patch(ctx, nodeClaim, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{}))
 		}); err != nil {
 			errs[i] = client.IgnoreNotFound(err)
 			return
@@ -368,11 +381,6 @@ func (q *Queue) markDisrupted(ctx context.Context, cmd *Command) ([]*Candidate, 
 			continue
 		}
 		markedCandidates = append(markedCandidates, cmd.Candidates[i])
-
-		// Mark all StaticNodeClaims as pendingdisruption in nodepoolstate
-		if cmd.Candidates[i].OwnedByStaticNodePool() {
-			q.cluster.NodePoolState.MarkNodeClaimPendingDisruption(cmd.Candidates[i].NodePool.Name, cmd.Candidates[i].NodeClaim.Name)
-		}
 	}
 	return markedCandidates, multierr.Combine(errs...)
 }
@@ -397,28 +405,15 @@ func (q *Queue) createReplacementNodeClaims(ctx context.Context, cmd *Command) e
 // 1. Taint candidate nodes
 // 2. Spin up replacement nodes
 // 3. Add Command to the queue to wait to delete the candidates.
-//
-//nolint:gocyclo
 func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
-	queueOwnsStaticReservation := true
+	queueOwnsReservations := true
 	defer func() {
-		if !queueOwnsStaticReservation {
-			return
-		}
-		staticReplacements := lo.Filter(cmd.Replacements, func(replacement *Replacement, _ int) bool {
-			return replacement.IsStaticNodeClaim
-		})
-		for nodePoolName, replacements := range lo.GroupBy(staticReplacements, func(replacement *Replacement) string {
-			return replacement.NodePoolName
-		}) {
-			q.cluster.NodePoolState.ReleaseNodeCount(nodePoolName, int64(len(replacements)))
+		if queueOwnsReservations {
+			releaseReservations(cmd)
 		}
 	}()
 	// First check if we can add the command.
-	providerIDs := lo.Map(cmd.Candidates, func(c *Candidate, _ int) string {
-		return c.ProviderID()
-	})
-	if q.HasAny(providerIDs...) {
+	if q.HasAny(candidateNodeClaims(cmd)...) {
 		return fmt.Errorf("candidate is being disrupted")
 	}
 
@@ -435,6 +430,19 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 		return nil
 	}
 
+	// Reserve the replacements' place against their NodePools' limits before marking the candidates, so a replacement
+	// that doesn't fit leaves nothing to unwind. The candidates count until they're marked, and stop counting before
+	// the replacements launch, so they're credited.
+	if err := q.provisioner.ReserveLimits(ctx, lo.Map(cmd.Replacements, func(r *Replacement, _ int) *pscheduling.NodeClaim { return r.NodeClaim }),
+		candidateNodeClaims(cmd)); err != nil {
+		// A replacement that doesn't fit its NodePool's limits can't launch, so drift backs off as it does for a failed
+		// launch. CapacityQuotas that haven't synced yet are no limit, and the next pass retries.
+		if cmd.Reason() == v1.DisruptionReasonDrifted && !stderrors.Is(err, provisioning.ErrCapacityQuotasNotSynced) {
+			q.observeDriftOutcome(ctx, cmd, false)
+		}
+		return serrors.Wrap(fmt.Errorf("reserving replacements against limits, %w", err), "command-id", cmd.ID)
+	}
+
 	// Cordon the old nodes before we launch the replacements to prevent new pods from scheduling to the old nodes
 	markedCandidates, markDisruptedErr := q.markDisrupted(ctx, cmd)
 	// If we get a failure marking some nodes as disrupted, if we are launching replacements, we shouldn't continue
@@ -446,8 +454,8 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 	// Update the command to only consider the successfully MarkDisrupted candidates
 	cmd.Candidates = markedCandidates
 
-	// From this point onward the provisioner releases static reservations whether creation succeeds or fails.
-	queueOwnsStaticReservation = false
+	// From this point onward the provisioner binds or releases the replacements' reservations.
+	queueOwnsReservations = false
 	if err := q.createReplacementNodeClaims(ctx, cmd); err != nil {
 		// If we failed to launch the replacement, don't disrupt.  If this is some permanent failure,
 		// we don't want to disrupt workloads with no way to provision new nodes for them.
@@ -464,7 +472,16 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 	// If we MarkForDeletion before we create replacements, it's possible for the provisioner
 	// to recognize that it needs to launch capacity for terminating pods, causing us to launch
 	// capacity for these pods twice instead of just once
-	q.cluster.MarkForDeletion(lo.Map(cmd.Candidates, func(c *Candidate, _ int) string { return c.ProviderID() })...)
+	if err := q.deletion.Mark(candidateNodeClaims(cmd)...); err != nil {
+		// A candidate left unmarked would count as active against its NodePool's budget while the command disrupts it, so
+		// the command fails. Mark retries conflicts, and fails only once its retries run out, which IntentConflictsTotal
+		// counts. The replacements are launched and stay; the candidates' marks, taints and conditions are cleared here
+		// or, failing that, by the disruption controller's next pass, since no command in the queue holds them. No command
+		// tracks the replacements, so they're logged for an operator to find.
+		log.FromContext(ctx).Error(err, "launched replacements for a command that failed to mark its candidates for deletion", "command-id", cmd.ID,
+			"NodeClaims", lo.Map(cmd.Replacements, func(r *Replacement, _ int) klog.ObjectRef { return klog.KRef("", r.Name) }))
+		return serrors.Wrap(fmt.Errorf("marking candidates for deletion, %w", multierr.Combine(err, q.deletion.Unmark(candidateNodeClaims(cmd)...))), "command-id", cmd.ID)
+	}
 
 	// Nominate each node for scheduling and emit pod nomination events
 	// We emit all nominations before we exit the disruption loop as
@@ -475,11 +492,11 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 	// tainted with the Karpenter taint, the provisioning controller will continue
 	// to do scheduling simulations and nominate the pods on the candidate nodes until
 	// the node is cleaned up.
-	cmd.Results.Record(log.IntoContext(ctx, operatorlogging.NopLogger), q.recorder, q.cluster)
+	q.provisioner.RecordResults(log.IntoContext(ctx, operatorlogging.NopLogger), q.recorder, cmd.Results)
 
 	q.Lock()
 	for _, c := range cmd.Candidates {
-		q.ProviderIDToCommand[c.ProviderID()] = cmd
+		q.NodeClaimToCommand[c.NodeClaim.Name] = cmd
 	}
 	// IMPORTANT
 	// We are adding the first nodeclaim in the list of candidates into the reconciliation queue
@@ -518,45 +535,71 @@ func (q *Queue) recordDecisionPerformed(cmd *Command) {
 	})
 }
 
-// HasAny checks to see if the candidate is part of an currently executing command.
-func (q *Queue) HasAny(ids ...string) bool {
+// releaseReservations releases the reservations of a command's replacements, for a command that won't create them.
+func releaseReservations(cmd *Command) {
+	for _, replacement := range cmd.Replacements {
+		if replacement.Reservation != nil {
+			replacement.Reservation.Release()
+		}
+	}
+}
+
+// candidateNodeClaims returns the names of the command's candidates' NodeClaims, which key the intent kept about them.
+func candidateNodeClaims(cmd *Command) []string {
+	return lo.Map(cmd.Candidates, func(c *Candidate, _ int) string { return c.NodeClaim.Name })
+}
+
+// HasAny checks to see if the candidate, by its NodeClaim's name, is part of an currently executing command.
+// HasNode returns whether a command in the queue is disrupting the node. Commands are keyed by NodeClaim name, so a node
+// without a NodeClaim is in none.
+func (q *Queue) HasNode(node karpentercluster.NodeClaimEntry) bool {
+	return q.HasAny(node.Object.Name)
+}
+
+func (q *Queue) HasAny(nodeClaimNames ...string) bool {
 	q.RLock()
 	defer q.RUnlock()
 
-	// If the mapping has at least one of the candidates' providerIDs, return true.
-	for _, id := range ids {
-		if _, exists := q.ProviderIDToCommand[id]; exists {
+	// If the mapping has at least one of the candidates' NodeClaims, return true.
+	for _, name := range nodeClaimNames {
+		if _, exists := q.NodeClaimToCommand[name]; exists {
 			return true
 		}
 	}
 	return false
 }
 
-// For TESTING ONLY
-// This function is not thread safe as it returns pointers to commands.
-// If you edit these commands returned, you can create race conditions.
-func (q *Queue) GetCommands() []*Command {
-	q.RLock()
-	defer q.RUnlock()
-
-	return lo.UniqValues(q.ProviderIDToCommand)
-}
-
 // CompleteCommand fully clears the queue of all references of a hash/command
 func (q *Queue) CompleteCommand(cmd *Command) {
 	if !cmd.Succeeded {
-		q.cluster.UnmarkForDeletion(lo.Map(cmd.Candidates, func(c *Candidate, _ int) string { return c.ProviderID() })...)
+		// Unmark retries conflicts, and fails only once its retries run out, which IntentConflictsTotal counts; the
+		// disruption controller's next pass unmarks a NodeClaim no command in the queue holds (unmarkUnqueued).
+		_ = q.deletion.Unmark(candidateNodeClaims(cmd)...)
 	}
 	// Remove all candidates linked to the command
 	q.Lock()
 	defer q.Unlock()
 	for _, c := range cmd.Candidates {
-		delete(q.ProviderIDToCommand, c.ProviderID())
+		delete(q.NodeClaimToCommand, c.NodeClaim.Name)
 	}
+}
+
+// unmarkUnqueued clears the deletion mark of each of the NodeClaims that's marked, not being deleted, and held by no
+// command in the queue, such as one whose command failed and whose Unmark's retries ran out, or one a command marked
+// before it failed to start. The disruption controller calls it from its pass, which starts every command, so no command
+// is between marking its candidates and entering the queue meanwhile.
+func (q *Queue) unmarkUnqueued(nodeClaims []karpentercluster.NodeClaimEntry) error {
+	var names []string
+	for _, e := range nodeClaims {
+		if e.Intent.Deletion.Value && e.Object.DeletionTimestamp.IsZero() && !q.HasNode(e) {
+			names = append(names, e.Object.Name)
+		}
+	}
+	return q.deletion.Unmark(names...)
 }
 
 func (q *Queue) IsEmpty() bool {
 	q.RLock()
 	defer q.RUnlock()
-	return len(q.ProviderIDToCommand) == 0
+	return len(q.NodeClaimToCommand) == 0
 }
