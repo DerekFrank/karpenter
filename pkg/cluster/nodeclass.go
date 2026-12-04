@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
@@ -103,11 +104,11 @@ func newNodeClasses(clk clock.Clock, sources Sources, kinds []status.Object, nod
 		n.kinds = append(n.kinds, &nodeClassKind{
 			gk:    gk,
 			store: store,
-			published: newIntent(store, nodeClassResource(gk), metrics.NodeClassIntentStore, metrics.PublishedIntentField,
+			published: intent.New(store, nodeClassResource(gk), metrics.NodeClassIntentStore, metrics.PublishedIntentField,
 				func(i *NodeClassIntent) *state.Intended[int64] { return &i.Published }),
-			attempted: newIntent(store, nodeClassResource(gk), metrics.NodeClassIntentStore, metrics.AttemptedIntentField,
+			attempted: intent.New(store, nodeClassResource(gk), metrics.NodeClassIntentStore, metrics.AttemptedIntentField,
 				func(i *NodeClassIntent) *state.Intended[int64] { return &i.Attempted }),
-			evaluated: newIntent(store, nodeClassResource(gk), metrics.NodeClassIntentStore, metrics.OverlaysEvaluatedIntentField,
+			evaluated: intent.New(store, nodeClassResource(gk), metrics.NodeClassIntentStore, metrics.OverlaysEvaluatedIntentField,
 				func(i *NodeClassIntent) *state.Intended[int64] { return &i.OverlaysEvaluated }),
 		})
 	}

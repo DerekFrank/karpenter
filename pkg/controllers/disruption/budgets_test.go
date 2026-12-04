@@ -31,6 +31,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -68,7 +69,7 @@ func recountNodePoolStats(nodeClaims *karpentercluster.NodeClaims, nodeObjects m
 			continue
 		}
 		owned, ok := lo.Find(lo.Values(nodeObjects), func(n *corev1.Node) bool {
-			return karpentercluster.Tracked(n) && lo.ContainsBy(n.OwnerReferences, func(o metav1.OwnerReference) bool {
+			return clusternode.Tracked(n) && lo.ContainsBy(n.OwnerReferences, func(o metav1.OwnerReference) bool {
 				return o.Kind == "NodeClaim" && o.Name == nodeClaim.Name && o.UID == nodeClaim.UID
 			})
 		})

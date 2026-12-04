@@ -40,6 +40,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
@@ -140,7 +141,7 @@ func changeAtRandom(r *rand.Rand, s State, rv string) {
 	case 0:
 		s.NodeClaims.Remove(name)
 	case 1:
-		s.Nodes.Remove("node-" + name)
+		removeNode(s.Nodes, "node-"+name)
 	case 2:
 		Expect(s.Deletion.Mark(name)).To(Succeed())
 	case 3:
@@ -192,7 +193,7 @@ func changeAtRandom(r *rand.Rand, s State, rv string) {
 		if r.IntN(5) != 0 {
 			node.OwnerReferences = []metav1.OwnerReference{{APIVersion: apis.Group + "/v1", Kind: "NodeClaim", Name: name, UID: types.UID(name)}}
 		}
-		s.Nodes.Put(node)
+		putNode(s.Nodes, node)
 	}
 }
 
@@ -258,13 +259,13 @@ func recountNodePools(s State) map[string]NodePoolFields {
 	}
 	// The NodePool's node health, from the Node store.
 	for _, e := range s.Nodes.List() {
-		node := e.Object
-		if !Tracked(node) {
+		obj := e.Object
+		if !node.Tracked(obj) {
 			continue
 		}
-		update(node.Labels[v1.NodePoolLabelKey], func(n NodePoolFields) NodePoolFields {
+		update(obj.Labels[v1.NodePoolLabelKey], func(n NodePoolFields) NodePoolFields {
 			n.NodeHealth.Nodes++
-			n.NodeHealth.Unhealthy += lo.Ternary(len(s.RepairPolicyMatcher.Match(node)) > 0, 1, 0)
+			n.NodeHealth.Unhealthy += lo.Ternary(len(s.RepairPolicyMatcher.Match(obj)) > 0, 1, 0)
 			return n
 		})
 	}

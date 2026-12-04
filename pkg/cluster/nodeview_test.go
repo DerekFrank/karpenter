@@ -32,6 +32,8 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -148,7 +150,7 @@ var _ = Describe("Node model", func() {
 		Eventually(func(g Gomega) {
 			e := entryOf(g, "nc")
 			g.Expect(e.Derived.Linked.Node).To(BeNil(), "the Node is gone")
-			g.Expect(e.Derived.Linked.Usage).To(Equal(NodeUsage{}))
+			g.Expect(e.Derived.Linked.Usage).To(Equal(clusternode.Usage{}))
 		}).Should(Succeed())
 	})
 	It("should wake LaunchedSource once the cluster's counts hold a change of NodeClaimsLaunched, and not otherwise", func() {
@@ -245,7 +247,7 @@ var _ = Describe("Node model", func() {
 		Expect(ViewOfNodeClaim(NodeClaimEntry{Object: nc, Derived: NodeClaimDerived{Linked: LinkedNode{Node: registered}}}).Labels()).To(HaveKey("node"), "registered, the Node's labels")
 		plain := plainNode()
 		plain.Labels = map[string]string{"unmanaged": "label"}
-		Expect(ViewOfNode(NodeEntry{Object: plain}).Labels()).To(Equal(nodeLabels(nil, plain)), "an unmanaged Node")
+		Expect(ViewOfNode(clusternode.Entry{Object: plain}).Labels()).To(Equal(nodeLabels(nil, plain)), "an unmanaged Node")
 	})
 	It("should index the NodeClaims by providerID and the pods by their Node", func() {
 		a := nodeClaim("a", "fake://p1")
@@ -268,13 +270,13 @@ var _ = Describe("Node model", func() {
 			return out
 		}
 		on := func(nodeName string) func() []string {
-			return func() []string { return names(PodsOn(s.PodsByNode, nodeName)) }
+			return func() []string { return names(clusterpod.BoundTo(s.PodsByNode, nodeName)) }
 		}
 		Eventually(on("n1")).Should(ConsistOf("x", "y"))
-		Expect(PodsOn(s.PodsByNode, "")).To(BeEmpty(), "a node in flight has no pods")
+		Expect(clusterpod.BoundTo(s.PodsByNode, "")).To(BeEmpty(), "a node in flight has no pods")
 		held, _ := s.Pods.Get(types.NamespacedName{Namespace: "default", Name: "x"}, client.UnsafeDisableDeepCopy)
-		for _, p := range PodsOn(s.PodsByNode, "n1") {
-			Expect(p).ToNot(BeIdenticalTo(held.Object), "PodsOn copies")
+		for _, p := range clusterpod.BoundTo(s.PodsByNode, "n1") {
+			Expect(p).ToNot(BeIdenticalTo(held.Object), "BoundTo copies")
 		}
 		// A pod's spec.nodeName is set once, so a pod moves to another Node as a new pod under its name.
 		y := pod("y", "n1", "1")
@@ -291,7 +293,7 @@ var _ = Describe("Node model", func() {
 		apply(p)
 		pvc := types.NamespacedName{Namespace: "default", Name: "claim"}
 		Eventually(func(g Gomega) {
-			g.Expect(entryOf(g, "nc").Derived.Linked.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc}: 1}), "the PVC before its driver resolves")
+			g.Expect(entryOf(g, "nc").Derived.Linked.Usage.Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc}: 1}), "the PVC before its driver resolves")
 		}).Should(Succeed())
 		// The PVC driver controller resolves the PVC's driver from its StorageClass, as here.
 		sc := test.StorageClass(test.StorageClassOptions{Provisioner: new("csi")})
@@ -303,11 +305,11 @@ var _ = Describe("Node model", func() {
 		driver, err := scheduling.ResolveDriver(testContext(), env.Client, nil, "", claim, sc.Name)
 		Expect(err).ToNot(HaveOccurred())
 		s.PVCs.Feed(pvc, driver)
-		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the NodeClaim once the driver resolves")
+		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the NodeClaim once the driver resolves")
 		n, _ := s.Nodes.Get("n1")
-		Expect(n.Derived.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the Node")
+		Expect(n.Derived.Usage.Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the Node")
 		s.PVCs.Drop(pvc)
-		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc}: 1}), "once the driver is dropped")
+		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc}: 1}), "once the driver is dropped")
 	})
 	// viewCount counts the nodes as the scheduler reads them: each launched NodeClaim's node, and each unmanaged Node.
 	viewCount := func() int {
@@ -437,9 +439,9 @@ var _ = Describe("NodeView Managed and Deleting", func() {
 		func(owners []metav1.OwnerReference, labels map[string]string) {
 			for _, deletion := range []*metav1.Time{nil, deleting} {
 				node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n", Labels: labels, OwnerReferences: owners, DeletionTimestamp: deletion}}
-				v := ViewOfNode(NodeEntry{Object: node})
-				Expect(v.Managed()).To(Equal(!Unmanaged(node)))
-				Expect(v.Deleting()).To(Equal(Unmanaged(node) && deletion != nil), "a managed node's deletion follows its NodeClaim")
+				v := ViewOfNode(clusternode.Entry{Object: node})
+				Expect(v.Managed()).To(Equal(!clusternode.Unmanaged(node)))
+				Expect(v.Deleting()).To(Equal(clusternode.Unmanaged(node) && deletion != nil), "a managed node's deletion follows its NodeClaim")
 			}
 		},
 		Entry("with neither an owner reference nor a NodePool label", nil, nil),

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
@@ -63,7 +64,7 @@ type DriftBackoffs struct {
 func newDriftBackoffs(n *NodePools) *DriftBackoffs {
 	return &DriftBackoffs{
 		nodePoolReader: n.Reader,
-		intent:         newIntent(n.store, nodePoolResource, metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField, driftBackoffOf),
+		intent:         intent.New(n.store, intent.NodePoolResource, metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField, driftBackoffOf),
 	}
 }
 
@@ -80,7 +81,7 @@ func (h *DriftBackoffs) Update(nodePoolName string, e *NodePoolEntry) error {
 // conflict, since the disruption queue resets it as it completes a command. It returns a Conflict error once its
 // retries run out.
 func (h *DriftBackoffs) Reset(nodePoolName string) error {
-	return writeIntent(h.nodePoolReader, h.intent, driftBackoffOf, metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField,
+	return intent.Write(h.nodePoolReader, h.intent, driftBackoffOf, metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField,
 		nodePoolName, state.Intended[DriftBackoff]{})
 }
 
@@ -95,7 +96,7 @@ type DriftWindows struct {
 func newDriftWindows(n *NodePools) *DriftWindows {
 	return &DriftWindows{
 		nodePoolReader: n.Reader,
-		intent:         newIntent(n.store, nodePoolResource, metrics.NodePoolIntentStore, metrics.DriftWindowIntentField, driftWindowOf),
+		intent:         intent.New(n.store, intent.NodePoolResource, metrics.NodePoolIntentStore, metrics.DriftWindowIntentField, driftWindowOf),
 	}
 }
 
@@ -108,5 +109,5 @@ func (h *DriftWindows) Update(nodePoolName string, e *NodePoolEntry) error {
 
 // Reset clears the NodePool's window, whatever it is, as DriftBackoffs.Reset clears its back-off.
 func (h *DriftWindows) Reset(nodePoolName string) error {
-	return writeIntent(h.nodePoolReader, h.intent, driftWindowOf, metrics.NodePoolIntentStore, metrics.DriftWindowIntentField, nodePoolName, state.Intended[int]{})
+	return intent.Write(h.nodePoolReader, h.intent, driftWindowOf, metrics.NodePoolIntentStore, metrics.DriftWindowIntentField, nodePoolName, state.Intended[int]{})
 }

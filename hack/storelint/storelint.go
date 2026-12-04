@@ -56,6 +56,7 @@ import (
 const (
 	statePkg   = "sigs.k8s.io/karpenter/pkg/state"
 	clusterPkg = "sigs.k8s.io/karpenter/pkg/cluster"
+	nodePkg    = clusterPkg + "/node"
 	managerPkg = "sigs.k8s.io/controller-runtime/pkg/manager"
 	clientPkg  = "sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -161,7 +162,7 @@ func checkCall(pass *analysis.Pass, h *held, call *ast.CallExpr, stack []ast.Nod
 // its Intent before the Update changes the store's.
 func updatedSharedEntry(pass *analysis.Pass, h *held, call *ast.CallExpr) (ast.Expr, bool) {
 	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
-	if !ok || !strings.HasPrefix(fn.Name(), "Update") || fn.Pkg() == nil || (fn.Pkg().Path() != statePkg && fn.Pkg().Path() != clusterPkg) {
+	if !ok || !strings.HasPrefix(fn.Name(), "Update") || fn.Pkg() == nil || (fn.Pkg().Path() != statePkg && !inCluster(fn.Pkg().Path())) {
 		return nil, false
 	}
 	if sig := fn.Type().(*types.Signature); sig.Recv() == nil {
@@ -203,7 +204,12 @@ func subscribes(pass *analysis.Pass, call *ast.CallExpr) bool {
 
 // holdsState returns whether path is pkg/state itself or pkg/cluster, which build the shared state.
 func holdsState(path string) bool {
-	return path == statePkg || path == clusterPkg || strings.HasPrefix(path, clusterPkg+"/")
+	return path == statePkg || inCluster(path)
+}
+
+// inCluster returns whether path is pkg/cluster or one of its subpackages, which hold a kind's store each.
+func inCluster(path string) bool {
+	return path == clusterPkg || strings.HasPrefix(path, clusterPkg+"/")
 }
 
 // clusterBuilder returns the name of the pkg/cluster function or method call calls, if it carries the builds fact.
@@ -311,18 +317,26 @@ func stateRegister(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 	return named(pass.TypesInfo.TypeOf(fn.Recv.List[0].Type), clusterPkg, "State")
 }
 
-// addedSharedStore returns the store a manager.Manager's Add call adds in pkg/cluster, whose every store is shared.
-// Outside pkg/cluster a shared store can't be reached: pkg/cluster exports only its Readers, which checkExports enforces.
+// addedSharedStore returns the shared store a manager.Manager's Add call adds: a raw store pkg/cluster builds, which
+// only pkg/cluster can reach, since it exports only Readers, which checkExports enforces; or a kind's Store, such as
+// *node.Store, which a pkg/cluster subpackage declares and which runs as a manager runnable.
 func addedSharedStore(pass *analysis.Pass, call *ast.CallExpr) (ast.Expr, bool) {
-	if pass.Pkg.Path() != clusterPkg {
-		return nil, false
-	}
 	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
 	if !ok || fn.Name() != "Add" || fn.Pkg() == nil || fn.Pkg().Path() != managerPkg || len(call.Args) != 1 {
 		return nil, false
 	}
 	arg := ast.Unparen(call.Args[0])
-	return arg, named(pass.TypesInfo.TypeOf(arg), statePkg, "Store")
+	t := pass.TypesInfo.TypeOf(arg)
+	return arg, (inCluster(pass.Pkg.Path()) && named(t, statePkg, "Store")) || kindStore(t)
+}
+
+// kindStore returns whether t is a kind's Store, which a pkg/cluster subpackage declares, such as *node.Store.
+func kindStore(t types.Type) bool {
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := types.Unalias(t).(*types.Named)
+	return ok && n.Obj().Pkg() != nil && strings.HasPrefix(n.Obj().Pkg().Path(), clusterPkg+"/") && n.Obj().Name() == "Store"
 }
 
 // writtenHeldObject returns the object a client write is passed, if it's an object a store holds.
@@ -561,10 +575,10 @@ func bounded(field *ast.Field) bool {
 	return false
 }
 
-// checkExports reports an exported field, function result or method result of pkg/cluster whose type is a raw
+// checkExports reports an exported field, function result or method result of pkg/cluster or a subpackage whose type is a raw
 // *state.Store, which would let any holder write it.
 func checkExports(pass *analysis.Pass) {
-	if pass.Pkg.Path() != clusterPkg {
+	if !inCluster(pass.Pkg.Path()) {
 		return
 	}
 	for _, name := range pass.Pkg.Scope().Names() {

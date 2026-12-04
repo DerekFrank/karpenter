@@ -34,6 +34,8 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/state"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -220,19 +222,19 @@ func labelNames() []opmetrics.Label {
 
 // progress is what the pod metrics have seen of a pod that was pending. A duration is observed only for a pod seen
 // pending, so that a restart doesn't observe the pods already running.
-type progress = karpentercluster.PodProgress
+type progress = clusterpod.Progress
 
 type Controller struct {
-	pods  *karpentercluster.Pods
-	nodes *karpentercluster.Nodes
+	pods  *clusterpod.Store
+	nodes *node.Store
 	// progress is fed by the subscriber, by pod: a synthetic store this controller alone reads, whose entry drops once
 	// the pod has started and bound, or is gone.
-	progress *karpentercluster.PodProgresses
+	progress *clusterpod.Progresses
 }
 
 // NewController returns the pod metrics: gauges built at scrape time from the pod store, with what the provisioner
 // decided about each pod on its entry, and the Node store, and durations observed by a subscriber to the pod store.
-func NewController(pods *karpentercluster.Pods, nodes *karpentercluster.Nodes) *Controller {
+func NewController(pods *clusterpod.Store, nodes *node.Store) *Controller {
 	return &Controller{pods: pods, nodes: nodes}
 }
 
@@ -242,7 +244,7 @@ func (c *Controller) Name() string {
 
 // Register subscribes to the pod store and registers the Collector. Nothing reconciles.
 func (c *Controller) Register(_ context.Context, _ manager.Manager) error {
-	c.progress = c.pods.NewPodProgress()
+	c.progress = c.pods.NewProgress()
 	c.pods.Subscribe(c.observe)
 	return crmetrics.Registry.Register(c.collector())
 }
@@ -259,7 +261,7 @@ func (c *Controller) collector() *metrics.Collector {
 // observe follows each pod that was pending until it starts and binds, and observes each duration once, on the change
 // that ends it. It's a subscriber: it reads stores, updates histograms and feeds its own store, and never blocks. The
 // pod store notifies on writes of the pod's scheduling intent too, which observe reads from the same entry.
-func (c *Controller) observe(change state.Change[types.NamespacedName, *corev1.Pod, struct{}, karpentercluster.PodIntent]) {
+func (c *Controller) observe(change state.Change[types.NamespacedName, *corev1.Pod, struct{}, clusterpod.Intent]) {
 	if !change.Exists {
 		c.feed(change.Key, progress{})
 		return
@@ -329,7 +331,7 @@ func (c *Controller) collect(emit metrics.Emit) {
 
 // collectPod emits a pod's gauges from its entry: the pod, and what the provisioner decided about it. values is room
 // for its pod_state label values.
-func (c *Controller) collectPod(emit metrics.Emit, now time.Time, key types.NamespacedName, e karpentercluster.PodEntry, values []string) {
+func (c *Controller) collectPod(emit metrics.Emit, now time.Time, key types.NamespacedName, e clusterpod.Entry, values []string) {
 	pod := e.Object
 	emit.Gauge(PodState, 1, c.podLabelValues(values, pod)...)
 

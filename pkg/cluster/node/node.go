@@ -14,9 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package cluster
+// Package node holds the Node store: each Node with the usage of the pods bound to it and its CSINode's drivers, and
+// the repair policies its conditions match. See pkg/state/AGENTS.md.
+package node
 
 import (
+	"context"
 	"iter"
 	"strings"
 
@@ -25,48 +28,56 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
+	"sigs.k8s.io/karpenter/pkg/cluster/pod"
+	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
-// NodeDerived are the fields derived about a Node from other stores, and from its own conditions. It has no NodeClaim:
+// Derived are the fields derived about a Node from other stores, and from its own conditions. It has no NodeClaim:
 // from a Node to its NodeClaim, follow the Node's owner reference (OwnerNodeClaim) and Get the NodeClaim.
-type NodeDerived struct {
+type Derived struct {
 	// Usage is what the pods bound to the Node use of it, contributed by the pod store keyed by spec.nodeName, and its
 	// CSINode's drivers, contributed by the CSINode store. Pods bound before cluster state sees the Node wait on its
 	// key, so they count once it does.
-	Usage NodeUsage
+	Usage Usage
 	// RepairPolicyMatches are the repair policies the Node's conditions match, regardless of toleration, while cluster
 	// state tracks it, contributed by the Node store itself when node repair is enabled.
 	RepairPolicyMatches []repair.Match // bounded: repair policies
 }
 
-// NodeEntry is a Node's entry: the Node, and what its pods, its CSINode and its conditions contribute.
-type NodeEntry = state.Entry[*corev1.Node, NodeDerived, struct{}]
+// Entry is a Node's entry: the Node, and what its pods, its CSINode and its conditions contribute.
+type Entry = state.Entry[*corev1.Node, Derived, struct{}]
 
-type nodeStore = state.Store[string, *corev1.Node, NodeDerived, struct{}]
+// Index is an Index of the Nodes by values of type V.
+type Index[V comparable] = state.Index[string, *corev1.Node, Derived, struct{}, V]
 
-// Nodes are the Nodes, by name: an object store of every Node. It's the source of each NodeClaim entry's Derived, and
+type nodeStore = state.Store[string, *corev1.Node, Derived, struct{}]
+
+// Store is the Nodes, by name: an object store of every Node. It's the source of each NodeClaim entry's Derived, and
 // only the scheduler, the metrics and the controllers keyed by Node read it. A managed Node is read through its
 // NodeClaim's entry, which carries it; an unmanaged Node has no owning NodeClaim and no karpenter.sh/nodepool label, and
 // is read from this store, through Unmanaged.
-type Nodes struct {
-	state.Reader[string, *corev1.Node, NodeDerived, struct{}]
+type Store struct {
+	state.Reader[string, *corev1.Node, Derived, struct{}]
 	store *nodeStore
 	// unmanaged indexes the unmanaged Nodes under true.
-	unmanaged *state.Index[string, *corev1.Node, NodeDerived, struct{}, bool]
+	unmanaged *Index[bool]
 }
 
-// newNodes returns the Node store. A Node is cluster-scoped, so its name is its key.
-func newNodes(from state.Newest) *Nodes {
-	store := state.NewObjectStore[string, *corev1.Node, NodeDerived, struct{}](from)
-	return &Nodes{
+// New returns the Node store, which follows from, the newest version of each Node. A Node is cluster-scoped, so its
+// name is its key.
+func New(from state.Newest) *Store {
+	store := state.NewObjectStore[string, *corev1.Node, Derived, struct{}](from)
+	return &Store{
 		Reader: store.Reader,
 		store:  store,
-		unmanaged: state.NewIndex(store, func(_ string, e NodeEntry) []bool {
+		unmanaged: state.NewIndex(store, func(_ string, e Entry) []bool {
 			return lo.Ternary(Unmanaged(e.Object), []bool{true}, nil)
 		}),
 	}
@@ -75,8 +86,8 @@ func newNodes(from state.Newest) *Nodes {
 // Unmanaged returns the entries of the unmanaged Nodes, those with neither a NodeClaim owner reference nor the
 // karpenter.sh/nodepool label, that opts select, as List does. A registering Node, labeled and without its owner
 // reference yet, isn't one: its NodeClaim's entry, in flight, already counts it, so the node counts once.
-func (n *Nodes) Unmanaged(opts ...client.ListOption) iter.Seq2[string, NodeEntry] {
-	return func(yield func(string, NodeEntry) bool) {
+func (n *Store) Unmanaged(opts ...client.ListOption) iter.Seq2[string, Entry] {
+	return func(yield func(string, Entry) bool) {
 		for name, e := range n.unmanaged.List(true, opts...) {
 			// An entry that changed since the index read its keys may have become managed.
 			if Unmanaged(e.Object) && !yield(name, e) {
@@ -100,12 +111,12 @@ func Tracked(node *corev1.Node) bool {
 // (nodeclaimutils.UpdateNodeOwnerReferences), or "" for none. It's the one way from a Node to its NodeClaim: Get the
 // Node, then the NodeClaim this names.
 func OwnerNodeClaim(node *corev1.Node) string {
-	owner, _ := ownerNodeClaim(node)
+	owner, _ := OwnerReference(node)
 	return owner.Name
 }
 
-// ownerNodeClaim returns the NodeClaim owner reference in the Node's owner references, and whether it has one.
-func ownerNodeClaim(node *corev1.Node) (metav1.OwnerReference, bool) {
+// OwnerReference returns the NodeClaim owner reference in the Node's owner references, and whether it has one.
+func OwnerReference(node *corev1.Node) (metav1.OwnerReference, bool) {
 	for _, o := range node.OwnerReferences {
 		if o.Kind == "NodeClaim" && strings.HasPrefix(o.APIVersion, apis.Group+"/") {
 			return o, true
@@ -120,50 +131,66 @@ func Unmanaged(node *corev1.Node) bool {
 	return OwnerNodeClaim(node) == "" && node.Labels[v1.NodePoolLabelKey] == ""
 }
 
-// deriveRepairMatches matches each tracked Node against the repair policies as it changes, onto its own entry's
+// DeriveRepairMatches matches each tracked Node against the repair policies as it changes, onto its own entry's
 // RepairPolicyMatches: one contributor per key, the Node itself. Matching only runs for a Node with a condition a
 // policy covers.
-func (n *Nodes) deriveRepairMatches(matcher *repair.PolicyMatcher) {
+func (n *Store) DeriveRepairMatches(matcher *repair.PolicyMatcher) {
 	state.Derive(n.Reader, n.store,
-		func(name string, e NodeEntry) string {
+		func(name string, e Entry) string {
 			if !Tracked(e.Object) || !matcher.MatchesAny(e.Object) {
 				return ""
 			}
 			return name
 		},
-		func(_ string, e NodeEntry) state.Value[[]repair.Match] {
+		func(_ string, e Entry) state.Value[[]repair.Match] {
 			return state.Value[[]repair.Match]{V: matcher.Match(e.Object)}
 		},
-		func(f *NodeDerived) *[]repair.Match { return &f.RepairPolicyMatches }, state.FromObject())
+		func(f *Derived) *[]repair.Match { return &f.RepairPolicyMatches }, state.FromObject())
 }
 
-// CSINodes are the CSINodes, by name, which is their Node's: an object store. Each one's drivers count the volumes its
-// Node can attach, on its Node's entry.
-type CSINodes struct {
-	state.Reader[string, *storagev1.CSINode, struct{}, struct{}]
-	store *state.Store[string, *storagev1.CSINode, struct{}, struct{}]
-}
-
-func newCSINodes(from state.Newest) *CSINodes {
-	store := state.NewObjectStore[string, *storagev1.CSINode, struct{}, struct{}](from)
-	return &CSINodes{Reader: store.Reader, store: store}
-}
-
-// deriveDrivers carries each CSINode's drivers to its Node's entry: one contributor per key, the CSINode of the Node's
-// name.
-func (c *CSINodes) deriveDrivers(nodes *Nodes) {
-	state.Derive(c.Reader, nodes.store,
-		func(name string, _ state.Entry[*storagev1.CSINode, struct{}, struct{}]) string { return name },
-		func(_ string, e state.Entry[*storagev1.CSINode, struct{}, struct{}]) state.Value[[]storagev1.CSINodeDriver] {
+// DeriveCSIDrivers carries each CSINode's drivers to its Node's entry: one contributor per key, the CSINode of the
+// Node's name.
+func (n *Store) DeriveCSIDrivers(csiNodes *csinode.Store) {
+	state.Derive(csiNodes.Reader, n.store,
+		func(name string, _ csinode.Entry) string { return name },
+		func(_ string, e csinode.Entry) state.Value[[]storagev1.CSINodeDriver] {
 			return state.Value[[]storagev1.CSINodeDriver]{V: e.Object.Spec.Drivers}
 		},
-		func(f *NodeDerived) *[]storagev1.CSINodeDriver { return &f.Usage.CSIDrivers }, state.FromObject())
+		func(f *Derived) *[]storagev1.CSINodeDriver { return &f.Usage.CSIDrivers }, state.FromObject())
+}
+
+// DerivePodUsage carries the usage of the pods bound to each Node to its entry, reading the drivers of the PVCs they
+// mount, so that a PVC's change recomputes the pods that mount it. ctx carries the options that decide a pod's
+// disruption cost.
+func (n *Store) DerivePodUsage(ctx context.Context, pods *pod.Store, pvcs *pvc.Store) {
+	state.Derive(pods.Reader, n.store, podNodeKey, podContributionOf(ctx, pvcs), usageField, state.Reads(pvcs.Reader, mountsPVCs))
+}
+
+// NewIndex indexes the Node store by values, for a builder in pkg/cluster whose index is on the Nodes, such as the
+// unhealthy Nodes of a controller's node health counts.
+func NewIndex[V comparable](n *Store, values func(string, Entry) []V) *Index[V] {
+	return state.NewIndex(n.store, values)
+}
+
+// Start follows the store's source once the manager's caches sync, as a manager runnable that State.Register adds.
+func (n *Store) Start(ctx context.Context) error { return n.store.Start(ctx) }
+
+// Close stops the store, and each Derive into it.
+func (n *Store) Close() { n.store.Close() }
+
+// RepairSource is the Node store narrowed to how many repair policies each managed Node's conditions match, which
+// disruption's repair reads from the Node's entry by following its NodeClaim's link. It enqueues every Node it holds,
+// by name, then each managed one whose count of matches changes.
+func (n *Store) RepairSource() source.SyncingSource {
+	return n.Source(func(_ string, e Entry) any {
+		return lo.Ternary(OwnerNodeClaim(e.Object) == "", 0, len(e.Derived.RepairPolicyMatches))
+	})
 }
 
 // ForPodsWithAntiAffinity calls fn with each pod with required anti-affinity terms bound to a tracked Node, and the
 // Node, until fn returns false. A pod may not be up to date with respect to its status, but its anti-affinity terms
 // can't change. The pods and Nodes are the stores': fn reads them.
-func (n *Nodes) ForPodsWithAntiAffinity(fn func(p *corev1.Pod, n *corev1.Node) bool) {
+func (n *Store) ForPodsWithAntiAffinity(fn func(p *corev1.Pod, n *corev1.Node) bool) {
 	for _, e := range n.List(client.UnsafeDisableDeepCopy) {
 		if len(e.Derived.Usage.AntiAffinityPods) == 0 || !Tracked(e.Object) {
 			continue

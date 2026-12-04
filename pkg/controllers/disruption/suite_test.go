@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
 
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -2545,7 +2546,7 @@ func settledEntry(nodeClaim *v1.NodeClaim, node *corev1.Node) karpentercluster.N
 		g.Expect(linked.UID).To(Equal(currentNode.UID))
 		g.Expect(rv(linked)).To(BeNumerically(">=", rv(currentNode)), "linked Node version")
 		indexed := map[types.UID]uint64{}
-		for _, p := range karpentercluster.PodsOn(cs.PodsByNode, node.Name) {
+		for _, p := range clusterpod.BoundTo(cs.PodsByNode, node.Name) {
 			indexed[p.UID] = rv(p)
 		}
 		g.Expect(lo.Keys(indexed)).To(ConsistOf(lo.Keys(pods)), "pods on the Node")

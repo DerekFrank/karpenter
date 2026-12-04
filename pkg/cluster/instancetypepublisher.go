@@ -22,6 +22,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
@@ -68,7 +69,7 @@ func (p *InstanceTypePublisher) Attempt(ref v1.NodeClassReference, generation in
 	if k == nil {
 		return nil
 	}
-	return writeIntent(k.store.Reader, k.attempted, func(i *NodeClassIntent) *state.Intended[int64] { return &i.Attempted },
+	return intent.Write(k.store.Reader, k.attempted, func(i *NodeClassIntent) *state.Intended[int64] { return &i.Attempted },
 		metrics.NodeClassIntentStore, metrics.AttemptedIntentField, ref.Name, state.Intended[int64]{Value: generation})
 }
 
@@ -78,11 +79,11 @@ func (p *InstanceTypePublisher) Attempt(ref v1.NodeClassReference, generation in
 // its retries run out returns the conflict before the entries drop, for the caller to requeue.
 func (p *InstanceTypePublisher) Drop(ref v1.NodeClassReference) error {
 	if k := p.nodeClasses.kind(ref); k != nil {
-		if err := writeIntent(k.store.Reader, k.published, func(i *NodeClassIntent) *state.Intended[int64] { return &i.Published },
+		if err := intent.Write(k.store.Reader, k.published, func(i *NodeClassIntent) *state.Intended[int64] { return &i.Published },
 			metrics.NodeClassIntentStore, metrics.PublishedIntentField, ref.Name, state.Intended[int64]{}); err != nil {
 			return err
 		}
-		if err := writeIntent(k.store.Reader, k.attempted, func(i *NodeClassIntent) *state.Intended[int64] { return &i.Attempted },
+		if err := intent.Write(k.store.Reader, k.attempted, func(i *NodeClassIntent) *state.Intended[int64] { return &i.Attempted },
 			metrics.NodeClassIntentStore, metrics.AttemptedIntentField, ref.Name, state.Intended[int64]{}); err != nil {
 			return err
 		}

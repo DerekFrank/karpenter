@@ -43,6 +43,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -64,7 +65,7 @@ type Controller struct {
 	recorder      events.Recorder
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
-	nodes         *karpentercluster.Nodes
+	nodes         *clusternode.Store
 	// nodeClaims and nodeClaimsByProviderID find an unhealthy Node's NodeClaim by its providerID.
 	nodeClaims             *karpentercluster.NodeClaims
 	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
@@ -95,7 +96,7 @@ type replacePolicy struct {
 }
 
 // NewController constructs a controller instance
-func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodes *karpentercluster.Nodes,
+func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodes *clusternode.Store,
 	nodeClaims *karpentercluster.NodeClaims, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string],
 	nodePools *karpentercluster.NodePools, clusters *karpentercluster.Clusters, clock clock.Clock, recorder events.Recorder) *Controller {
 	var policies []replacePolicy
@@ -150,7 +151,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	// managed: the status and transition time, and the reason for a policy with a ReasonRegex. So a Node becoming
 	// managed, one of those conditions transitioning, or a reason a policy matches on changing wakes the controller, and
 	// a heartbeat doesn't.
-	c.conditions = c.nodes.Source(func(_ string, e karpentercluster.NodeEntry) any {
+	c.conditions = c.nodes.Source(func(_ string, e clusternode.Entry) any {
 		if !nodeutils.IsManaged(e.Object, c.cloudProvider) {
 			return nil
 		}

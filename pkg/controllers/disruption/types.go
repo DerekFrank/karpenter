@@ -36,6 +36,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
@@ -154,7 +155,7 @@ func (c *Candidate) IsEmpty() bool {
 	return c.RescheduleDisruptionCost <= disruptionutils.PerNodeBaseDisruptionCost
 }
 
-func NewCandidate(ctx context.Context, podsByNode *karpentercluster.PodIndex[string], recorder events.Recorder, clk clock.Clock, entry karpentercluster.NodeClaimEntry, pdbs pdb.Limits,
+func NewCandidate(ctx context.Context, podsByNode *clusterpod.Index[string], recorder events.Recorder, clk clock.Clock, entry karpentercluster.NodeClaimEntry, pdbs pdb.Limits,
 	nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType, queue *Queue, disruptionClass string,
 ) (*Candidate, error) {
 	node := newCandidateNode(entry)

@@ -41,6 +41,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
@@ -62,9 +63,9 @@ type Controller struct {
 	// nodeClaims and pods are the stores the NodePool's members and the pods bound to a candidate's Node are read from,
 	// which the controller requires.
 	nodeClaims *karpentercluster.NodeClaims
-	pods       *karpentercluster.Pods
+	pods       *clusterpod.Store
 	// podsByNode reads the pods bound to a candidate's Node.
-	podsByNode *karpentercluster.PodIndex[string]
+	podsByNode *clusterpod.Index[string]
 	clock      clock.Clock
 	recorder   events.Recorder
 	// active wakes the controller on each static NodePool's activeNodeClaims, built in Register.
@@ -87,8 +88,8 @@ func (c *Controller) activeNodeClaimsOf(_ string, e karpentercluster.NodePoolEnt
 	return activeNodeClaims{Active: e.Derived.NodeClaims.Active, Replicas: lo.FromPtr(np.Spec.Replicas)}
 }
 
-func NewController(kubeClient client.Client, nodePools *karpentercluster.NodePools, nodeClaims *karpentercluster.NodeClaims, pods *karpentercluster.Pods,
-	podsByNode *karpentercluster.PodIndex[string], cloudProvider cloudprovider.CloudProvider, clock clock.Clock, recorder events.Recorder) *Controller {
+func NewController(kubeClient client.Client, nodePools *karpentercluster.NodePools, nodeClaims *karpentercluster.NodeClaims, pods *clusterpod.Store,
+	podsByNode *clusterpod.Index[string], cloudProvider cloudprovider.CloudProvider, clock clock.Clock, recorder events.Recorder) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
@@ -210,7 +211,7 @@ func (c *Controller) isEmpty(node karpentercluster.NodeClaimEntry) bool {
 	if daemonSet < bound {
 		return false
 	}
-	pods := karpentercluster.PodsOn(c.podsByNode, karpentercluster.ViewOfNodeClaim(node).NodeName())
+	pods := clusterpod.BoundTo(c.podsByNode, karpentercluster.ViewOfNodeClaim(node).NodeName())
 	return len(pods) == 0 || lo.EveryBy(pods, pod.IsOwnedByDaemonSet) && lo.NoneBy(pods, func(p *corev1.Pod) bool { return pod.IsDoNotDisruptActive(p, c.clock, c.recorder) })
 }
 
@@ -260,7 +261,7 @@ func (c *Controller) resolvedDeprovisioningCandidates(ctx context.Context, nodes
 
 		// Ranking needs the pods themselves: their do-not-disrupt annotations against the clock, and their eviction costs,
 		// which DaemonSet pods count toward here, unlike the node's derived DisruptionCost.
-		pods := karpentercluster.PodsOn(c.podsByNode, karpentercluster.ViewOfNodeClaim(node).NodeName())
+		pods := clusterpod.BoundTo(c.podsByNode, karpentercluster.ViewOfNodeClaim(node).NodeName())
 
 		return NonEmptyNode{
 			node:            node,

@@ -17,7 +17,6 @@ limitations under the License.
 package cluster
 
 import (
-	"github.com/samber/lo"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -27,18 +26,9 @@ import (
 // it: disruption, and the pod deletion cost, which ranks the nodes as disruption would disrupt them. It enqueues every
 // NodeClaim it holds, then each one whose inputs change. A managed node's Node and the pods bound to it are on its
 // NodeClaim's entry, so the one store covers them; the repair policies its Node matches are on the Node's entry, which
-// Nodes.RepairSource wakes on.
+// node.Store.RepairSource wakes on.
 func (n *NodeClaims) DisruptionSource() source.SyncingSource {
 	return n.Source(disruptionInputsOf)
-}
-
-// RepairSource is the Node store narrowed to how many repair policies each managed Node's conditions match, which
-// disruption's repair reads from the Node's entry by following its NodeClaim's link. It enqueues every Node it holds,
-// by name, then each managed one whose count of matches changes.
-func (n *Nodes) RepairSource() source.SyncingSource {
-	return n.Source(func(_ string, e NodeEntry) any {
-		return lo.Ternary(OwnerNodeClaim(e.Object) == "", 0, len(e.Derived.RepairPolicyMatches))
-	})
 }
 
 // disruptionInputs are what disruption decides on about each NodeClaim's entry: whether it's a node yet and linked to

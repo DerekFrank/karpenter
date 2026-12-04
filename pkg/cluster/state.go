@@ -15,7 +15,8 @@ limitations under the License.
 */
 
 // Package cluster holds the cluster's state: a store for each kind Karpenter reads, whose Reader returns the objects
-// with the fields Karpenter derives about them, built from the primitives in pkg/state. One file per kind. See
+// with the fields Karpenter derives about them, built from the primitives in pkg/state. It wires the kinds' subpackages
+// (pvc, pod, csinode, node) into State, and holds the kinds not yet in one, one file per kind. See
 // pkg/state/AGENTS.md.
 package cluster
 
@@ -39,6 +40,10 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
+	"sigs.k8s.io/karpenter/pkg/cluster/pod"
+	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/state"
@@ -58,13 +63,13 @@ type State struct {
 	// intent kept about the node.
 	NodeClaims *NodeClaims
 	// Nodes are the Nodes, by name, with the usage of the pods bound to each. Unmanaged reads the unmanaged ones.
-	Nodes *Nodes
+	Nodes *node.Store
 	// Pods are the pods, by namespaced name, with what the provisioner decided about each.
-	Pods *Pods
+	Pods *pod.Store
 	// csiNodes are the CSINodes, by name, whose drivers count on their Nodes' usage.
-	csiNodes *CSINodes
+	csiNodes *csinode.Store
 	// PVCs are the PVCs' resolved CSI drivers, which the PVC driver controller feeds.
-	PVCs *PVCs
+	PVCs *pvc.Store
 	// Cluster is the cluster-wide values, the fields of its one entry.
 	Cluster *Clusters
 	// NodeClasses are the provider's NodeClasses, by reference: each with the count of the NodePools that reference it
@@ -84,12 +89,12 @@ type State struct {
 	// ResourceSlice event mapping of the NodeClaim lifecycle and consistency controllers.
 	NodeClaimsByProviderID *NodeClaimIndex[string]
 	// PodsByNode indexes the pods by spec.nodeName.
-	PodsByNode *PodIndex[string]
+	PodsByNode *pod.Index[string]
 	// PodsByDaemonSet indexes the pods by the DaemonSet that controls them, whose newest pod DaemonSetPod samples.
-	PodsByDaemonSet *PodIndex[types.NamespacedName]
+	PodsByDaemonSet *pod.Index[types.NamespacedName]
 	// PodsBySimulatedNodeClaim indexes the pods by the NodeClaim the provisioner's most recent scheduling simulation of
 	// each placed it on.
-	PodsBySimulatedNodeClaim *PodIndex[string]
+	PodsBySimulatedNodeClaim *pod.Index[string]
 
 	// Deletion is the handle of the deletion marks on NodeClaims, for the disruption queue, their one writer.
 	Deletion *Deletion
@@ -100,7 +105,7 @@ type State struct {
 	BufferPods *BufferPods
 	// PodScheduling is the handle of what the provisioner decides about each pod as it schedules it, for the
 	// provisioner and the provisioning pod controller, which acks the pods it triggers the provisioner for.
-	PodScheduling *PodScheduling
+	PodScheduling *pod.Scheduling
 	// Registrations is the handle of the launch outcomes recorded on NodePools, for the NodeClaim lifecycle controller,
 	// their one writer.
 	Registrations *Registrations
@@ -203,19 +208,19 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	managed := lo.Map(cloudProvider.GetSupportedNodeClasses(), func(nodeClass status.Object, _ int) schema.GroupKind {
 		return object.GVK(nodeClass).GroupKind()
 	})
-	pods := newPods(clk, sources(&corev1.Pod{}))
+	pods := pod.New(clk, sources(&corev1.Pod{}))
 	nodeClaims := newNodeClaims(clk, sources(&v1.NodeClaim{}), managed)
-	nodes := newNodes(sources(&corev1.Node{}))
-	csiNodes := newCSINodes(sources(&storagev1.CSINode{}))
-	pvcs := newPVCs()
+	nodes := node.New(sources(&corev1.Node{}))
+	csiNodes := csinode.New(sources(&storagev1.CSINode{}))
+	pvcs := pvc.New()
 	clusters := newClusters()
 	if o.repairPolicyMatcher != nil {
-		nodes.deriveRepairMatches(o.repairPolicyMatcher)
+		nodes.DeriveRepairMatches(o.repairPolicyMatcher)
 	}
-	csiNodes.deriveDrivers(nodes)
+	nodes.DeriveCSIDrivers(csiNodes)
 	// The pods' usage on the Node they're bound to, reading the drivers of the PVCs they mount, then each tracked Node's
 	// entry on its NodeClaim's.
-	state.Derive(pods.Reader, nodes.store, podNodeKey, podContributionOf(ctx, pvcs), usageField, state.Reads(pvcs.Reader, mountsPVCs))
+	nodes.DerivePodUsage(ctx, pods, pvcs)
 	nodeClaims.deriveNodes(nodes)
 	clusters.deriveNodeClaims(nodeClaims)
 	clusters.deriveUnmanagedNodes(nodes)
@@ -229,7 +234,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	nodeOverlays := newNodeOverlays(overlays)
 	adjustments := newAdjustments(instanceTypes, nodeClasses)
 	nodeClaims.deriveCost(ctx, instanceTypes, nodePools)
-	stores := []interface{ Close() }{nodeClaims.store, nodes.store, pods.store, csiNodes.store, pvcs.store, clusters.store,
+	stores := []interface{ Close() }{nodeClaims.store, nodes, pods, csiNodes, pvcs, clusters.store,
 		nodePools.store, quotaState.quotas, instanceTypes.store, instanceTypes.offerings,
 		nodeOverlays.store, adjustments.capacity, adjustments.price}
 	for _, k := range nodeClasses.kinds {
@@ -249,13 +254,13 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		NodeOverlays:             nodeOverlays,
 		RepairPolicyMatcher:      o.repairPolicyMatcher,
 		NodeClaimsByProviderID:   nodeClaims.byProviderID,
-		PodsByNode:               pods.byNode,
-		PodsByDaemonSet:          pods.byDaemonSet,
-		PodsBySimulatedNodeClaim: pods.bySimulatedNodeClaim,
+		PodsByNode:               pods.ByNode(),
+		PodsByDaemonSet:          pods.ByDaemonSet(),
+		PodsBySimulatedNodeClaim: pods.BySimulatedNodeClaim(),
 		Deletion:                 newDeletion(nodeClaims),
 		Nomination:               newNomination(clk, nodeClaims),
 		BufferPods:               newBufferPods(nodeClaims),
-		PodScheduling:            newPodScheduling(clk, pods),
+		PodScheduling:            pod.NewScheduling(clk, pods),
 		Registrations:            newRegistrations(nodePools),
 		DriftBackoffs:            newDriftBackoffs(nodePools),
 		DriftWindows:             newDriftWindows(nodePools),
@@ -289,7 +294,7 @@ func (none) Holds(types.NamespacedName, types.UID) bool     { return false }
 // its workers until they're synced. It registers no controller: controllers.NewControllers builds every controller,
 // the quota controller (NewQuotaController) included.
 func (s State) Register(m manager.Manager) error {
-	stores := []manager.Runnable{s.NodeClaims.store, s.Nodes.store, s.Pods.store, s.csiNodes.store, s.NodePools.store}
+	stores := []manager.Runnable{s.NodeClaims.store, s.Nodes, s.Pods, s.csiNodes, s.NodePools.store}
 	for _, k := range s.NodeClasses.kinds {
 		stores = append(stores, k.store)
 	}

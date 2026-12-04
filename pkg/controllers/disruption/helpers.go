@@ -37,6 +37,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
@@ -235,7 +236,7 @@ func instanceTypesAreSubset(lhs []*cloudprovider.InstanceType, rhs []*cloudprovi
 
 // GetCandidates returns nodes that appear to be currently deprovisionable based off of their nodePool.
 // The candidates are the launched NodeClaims, with the pods bound to their Nodes, and their NodePools' instance types.
-func GetCandidates(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *karpentercluster.PodIndex[string],
+func GetCandidates(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *pod.Index[string],
 	instanceTypes *karpentercluster.InstanceTypes, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
@@ -247,7 +248,7 @@ func GetCandidates(ctx context.Context, nodeClaims *karpentercluster.NodeClaims,
 // candidates before filtering, so balanced scoring normalizes against the full pool.
 // When nodePools is non-nil, TotalCost is each NodePool's derived Cost rather
 // than re-summed from candidates.
-func GetCandidatesWithTotals(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *karpentercluster.PodIndex[string],
+func GetCandidatesWithTotals(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *pod.Index[string],
 	instanceTypes *karpentercluster.InstanceTypes, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, nodePools *karpentercluster.NodePools,
 ) ([]*Candidate, map[string]NodePoolTotals, error) {

@@ -27,7 +27,7 @@ import (
 
 // checkNodeEntryFields reports, outside pkg/cluster and pkg/state, a read of a node fact NodeView owns straight from a
 // node entry: any field of the Node a NodeClaim entry's Derived.Linked.Node holds, and the Labels, Spec.Taints,
-// Status.Capacity or Status.Allocatable of a NodeClaimEntry's or NodeEntry's Object. Which object each fact comes from
+// Status.Capacity or Status.Allocatable of a NodeClaimEntry's or node.Entry's Object. Which object each fact comes from
 // depends on the node's registration and initialization, so a reader reads it through cluster.ViewOfNodeClaim or
 // cluster.ViewOfNode. A NodeClaim's own spec and status, such as its NodeClassRef or conditions, are read from the
 // entry's Object.
@@ -74,15 +74,15 @@ func fieldOf(pass *analysis.Pass, e ast.Expr) (*types.Selection, bool) {
 	return s, ok && s.Kind() == types.FieldVal && s.Obj().Pkg() != nil
 }
 
-// nodeEntry returns whether t is a cluster.NodeClaimEntry or cluster.NodeEntry: a state.Entry whose Derived is
-// cluster.NodeClaimDerived or cluster.NodeDerived.
+// nodeEntry returns whether t is a cluster.NodeClaimEntry or node.Entry: a state.Entry whose Derived is
+// cluster.NodeClaimDerived or node.Derived.
 func nodeEntry(t types.Type) bool {
 	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != statePkg || n.Obj().Name() != "Entry" || n.TypeArgs().Len() != 3 {
 		return false
 	}
 	d := n.TypeArgs().At(1)
-	return named(d, clusterPkg, "NodeClaimDerived") || named(d, clusterPkg, "NodeDerived")
+	return named(d, clusterPkg, "NodeClaimDerived") || named(d, nodePkg, "Derived")
 }
 
 // definition is where a local variable gets its value: the expression of an assignment or a declaration, the i-th of
@@ -175,10 +175,10 @@ func (h *held) objectDepth(e ast.Expr, depth int) bool {
 		if !ok || s.Kind() != types.FieldVal || s.Obj().Pkg() == nil {
 			return false
 		}
-		switch s.Obj().Pkg().Path() {
-		case clusterPkg:
+		switch path := s.Obj().Pkg().Path(); {
+		case inCluster(path):
 			return true
-		case statePkg:
+		case path == statePkg:
 			return s.Obj().Name() == "Object" && h.sharedEntry(e.X, depth+1)
 		}
 	case *ast.CallExpr:
@@ -245,19 +245,19 @@ func (h *held) sharedEntry(e ast.Expr, depth int) bool {
 }
 
 // sharedRead returns whether a call returns entries whose objects are a store's own: a Get or List of pkg/state, or a
-// method of pkg/cluster that reads like one, such as Nodes.Unmanaged, passed client.UnsafeDisableDeepCopy, and any other
+// method of pkg/cluster that reads like one, such as node.Store.Unmanaged, passed client.UnsafeDisableDeepCopy, and any other
 // function or method of pkg/cluster.
 func (h *held) sharedRead(call *ast.CallExpr) bool {
 	fn, ok := typeutil.Callee(h.pass.TypesInfo, call).(*types.Func)
 	if !ok || fn.Pkg() == nil {
 		return false
 	}
-	switch fn.Pkg().Path() {
-	case statePkg:
+	switch path := fn.Pkg().Path(); {
+	case path == statePkg:
 		if fn.Name() == "Get" || fn.Name() == "List" {
 			return h.disablesDeepCopy(call)
 		}
-	case clusterPkg:
+	case inCluster(path):
 		if fn.Name() == "Unmanaged" {
 			return h.disablesDeepCopy(call)
 		}

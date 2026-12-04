@@ -26,6 +26,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -60,7 +61,7 @@ var _ = Describe("NodeView Reboot", func() {
 			Expect(managedView("").RebootInProgress()).To(BeFalse())
 		})
 		It("is false when the node has no NodeClaim", func() {
-			Expect(karpentercluster.ViewOfNode(karpentercluster.NodeEntry{Object: test.Node()}).RebootInProgress()).To(BeFalse())
+			Expect(karpentercluster.ViewOfNode(node.Entry{Object: test.Node()}).RebootInProgress()).To(BeFalse())
 		})
 	})
 

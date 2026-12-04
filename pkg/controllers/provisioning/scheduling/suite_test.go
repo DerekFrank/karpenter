@@ -51,6 +51,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
@@ -114,7 +115,7 @@ var _ = BeforeEach(func() {
 	cloudProvider.SetInstanceTypes(fake.DefaultInstanceTypes())
 	cloudProvider.CreateCalls = nil
 	scheduling.MaxInstanceTypes = 60
-	karpentercluster.PodSchedulingDecisionSeconds.Reset()
+	clusterpod.SchedulingDecisionSeconds.Reset()
 	scheduling.UnsupportedProvisioners = sets.New[string]()
 	scheduling.UnsupportedTopologyKeys = sets.New[string]()
 	newState()

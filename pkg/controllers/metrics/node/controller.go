@@ -34,6 +34,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
@@ -208,7 +209,7 @@ func nodeLabelNames() []opmetrics.Label {
 
 type Controller struct {
 	nodeClaims *karpentercluster.NodeClaims
-	nodes      *karpentercluster.Nodes
+	nodes      *clusternode.Store
 	// clusters holds the node count ClusterStateNodesCount publishes, the cluster entry's LaunchedNodeClaims and
 	// UnmanagedNodes.
 	clusters *karpentercluster.Clusters
@@ -225,7 +226,7 @@ func (c *Controller) nodeCount() int {
 
 // NewController returns the node metrics, which read the managed nodes from the NodeClaim store, the unmanaged Nodes
 // from the Node store and the node count from the cluster entry at scrape time.
-func NewController(nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes, clusters *karpentercluster.Clusters) *Controller {
+func NewController(nodeClaims *karpentercluster.NodeClaims, nodes *clusternode.Store, clusters *karpentercluster.Clusters) *Controller {
 	initializeMetrics()
 	return &Controller{nodeClaims: nodeClaims, nodes: nodes, clusters: clusters, created: time.Now()}
 }

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package cluster
+package node
 
 import (
 	"context"
@@ -29,6 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/pod"
+	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
 	disruptionutils "sigs.k8s.io/karpenter/pkg/utils/disruption"
@@ -37,9 +39,9 @@ import (
 	volumeutil "sigs.k8s.io/karpenter/pkg/utils/volume"
 )
 
-// NodeUsage is what the pods bound to a Node use of it, and the volumes its CSINode can attach, on the Node's entry and
+// Usage is what the pods bound to a Node use of it, and the volumes its CSINode can attach, on the Node's entry and
 // on its NodeClaim's. A pod counts until it's terminal or gone.
-type NodeUsage struct {
+type Usage struct {
 	Pods int
 	// Terminating counts the pods being deleted, which no longer reschedule, and DoNotDisrupt the pods with the
 	// do-not-disrupt annotation, which block the node's disruption.
@@ -55,7 +57,7 @@ type NodeUsage struct {
 	HostPorts      *scheduling.HostPortUsage
 	// Volumes counts the pods that mount each PersistentVolumeClaim, by the PVC and its CSI driver, which limits the
 	// volumes a node attaches. A PVC whose driver isn't resolved yet has no driver until the PVC store resolves it.
-	Volumes map[volume]int // bounded: PVCs the pods per node mount
+	Volumes map[Volume]int // bounded: PVCs the pods per node mount
 	// AntiAffinityPods are the pods with required anti-affinity.
 	AntiAffinityPods map[types.NamespacedName]*corev1.Pod // bounded: pods per node
 	// CSIDrivers are the drivers of the Node's CSINode, contributed by the CSINode store, which limit the volumes the
@@ -63,8 +65,8 @@ type NodeUsage struct {
 	CSIDrivers []storagev1.CSINodeDriver // bounded: CSI drivers per node
 }
 
-// volume is a PersistentVolumeClaim a pod mounts, and its CSI driver.
-type volume struct {
+// Volume is a PersistentVolumeClaim a pod mounts, and its CSI driver.
+type Volume struct {
 	PVC    types.NamespacedName
 	Driver string
 }
@@ -81,7 +83,7 @@ type podContribution struct {
 	limits         resources.Resources
 	disruptionCost state.Sum
 	hostPorts      []scheduling.HostPort
-	volumes        []volume
+	volumes        []Volume
 	daemonSet      bool
 	terminating    bool
 	doNotDisrupt   bool
@@ -90,40 +92,40 @@ type podContribution struct {
 
 // podContributionOf returns a pod's contribution to its Node. It reads the drivers of the pod's PVCs from pvcs, and its
 // Derive's Reads recomputes the pod when one resolves. ctx carries the options that decide a pod's disruption cost.
-func podContributionOf(ctx context.Context, pvcs *PVCs) func(types.NamespacedName, PodEntry) podContribution {
-	return func(_ types.NamespacedName, e PodEntry) podContribution {
-		pod := e.Object
+func podContributionOf(ctx context.Context, pvcs *pvc.Store) func(types.NamespacedName, pod.Entry) podContribution {
+	return func(_ types.NamespacedName, e pod.Entry) podContribution {
+		obj := e.Object
 		// The same as RequestsForPods and LimitsForPods, from one Ceiling.
-		ceiling := resources.Ceiling(pod)
+		ceiling := resources.Ceiling(obj)
 		requests, limits := resources.Merge(ceiling.Requests), resources.Merge(ceiling.Limits)
 		requests[corev1.ResourcePods] = *resource.NewQuantity(1, resource.DecimalExponent)
 		limits[corev1.ResourcePods] = *resource.NewQuantity(1, resource.DecimalExponent)
-		_, doNotDisrupt := pod.Annotations[v1.DoNotDisruptAnnotationKey]
+		_, doNotDisrupt := obj.Annotations[v1.DoNotDisruptAnnotationKey]
 		p := podContribution{
-			pod:          pod,
+			pod:          obj,
 			requests:     resources.Resources(requests),
 			limits:       resources.Resources(limits),
-			daemonSet:    podutils.IsOwnedByDaemonSet(pod),
-			terminating:  podutils.IsTerminating(pod),
+			daemonSet:    podutils.IsOwnedByDaemonSet(obj),
+			terminating:  podutils.IsTerminating(obj),
 			doNotDisrupt: doNotDisrupt,
-			hostPorts:    scheduling.GetHostPorts(pod),
-			antiAffinity: podutils.HasRequiredPodAntiAffinity(pod),
+			hostPorts:    scheduling.GetHostPorts(obj),
+			antiAffinity: podutils.HasRequiredPodAntiAffinity(obj),
 		}
-		for _, v := range pod.Spec.Volumes {
-			if name := volumeutil.PersistentVolumeClaimName(pod, v); name != "" {
-				pvc := types.NamespacedName{Namespace: pod.Namespace, Name: name}
-				p.volumes = append(p.volumes, volume{PVC: pvc, Driver: pvcs.driver(pvc)})
+		for _, v := range obj.Spec.Volumes {
+			if name := volumeutil.PersistentVolumeClaimName(obj, v); name != "" {
+				pvc := types.NamespacedName{Namespace: obj.Namespace, Name: name}
+				p.volumes = append(p.volumes, Volume{PVC: pvc, Driver: pvcs.Driver(pvc)})
 			}
 		}
 		if !p.daemonSet {
-			p.disruptionCost = state.Sum(max(0, disruptionutils.EvictionCost(ctx, pod)))
+			p.disruptionCost = state.Sum(max(0, disruptionutils.EvictionCost(ctx, obj)))
 		}
 		return p
 	}
 }
 
 // usageField is the field of a Node's entry a pod contributes to.
-func usageField(d *NodeDerived) *NodeUsage { return &d.Usage }
+func usageField(d *Derived) *Usage { return &d.Usage }
 
 // count is one for a flag that's set.
 func count(set bool) state.Count { return lo.Ternary[state.Count](set, 1, 0) }
@@ -140,7 +142,7 @@ func (p podContribution) daemonSetLimits() resources.Resources {
 
 // Update replaces prev's contribution with p's, copying each map at most once. It takes prev's host ports and
 // anti-affinity out by prev's pod, and puts p's in by p's, so the zero p removes prev.
-func (p podContribution) Update(f NodeUsage, prev podContribution) NodeUsage {
+func (p podContribution) Update(f Usage, prev podContribution) Usage {
 	f.Pods = count(p.pod != nil).Update(f.Pods, count(prev.pod != nil))
 	f.Requests = p.requests.Update(f.Requests, prev.requests)
 	f.Limits = p.limits.Update(f.Limits, prev.limits)
@@ -176,10 +178,10 @@ func (p podContribution) Update(f NodeUsage, prev podContribution) NodeUsage {
 
 // countVolumes adds by to the count of each of volumes in counts, which it modifies, and drops the volumes it counts to
 // zero.
-func countVolumes(counts map[volume]int, volumes []volume, by int) map[volume]int {
+func countVolumes(counts map[Volume]int, volumes []Volume, by int) map[Volume]int {
 	for _, v := range volumes {
 		if counts == nil {
-			counts = map[volume]int{}
+			counts = map[Volume]int{}
 		}
 		if counts[v] += by; counts[v] == 0 {
 			delete(counts, v)
@@ -207,12 +209,12 @@ func (p podContribution) Equal(o podContribution) bool {
 }
 
 // podNodeKey is the Node a pod's usage counts on: the Node it's bound to, until it's terminal.
-func podNodeKey(_ types.NamespacedName, e PodEntry) string {
+func podNodeKey(_ types.NamespacedName, e pod.Entry) string {
 	return lo.Ternary(podutils.IsTerminal(e.Object), "", e.Object.Spec.NodeName)
 }
 
-// volumeUsage returns a new volume usage of the node: its pods' volumes by driver, against its CSINode's limits.
-func (u NodeUsage) volumeUsage() *scheduling.VolumeUsage {
+// VolumeUsage returns a new Volume usage of the node: its pods' volumes by driver, against its CSINode's limits.
+func (u Usage) VolumeUsage() *scheduling.VolumeUsage {
 	usage := scheduling.NewVolumeUsage()
 	if len(u.Volumes) > 0 {
 		volumes := scheduling.Volumes{}
@@ -231,4 +233,15 @@ func (u NodeUsage) volumeUsage() *scheduling.VolumeUsage {
 		usage.AddLimit(driver.Name, int(*driver.Allocatable.Count))
 	}
 	return usage
+}
+
+// mountsPVCs returns the PVCs a pod mounts, whose drivers its contribution to its Node's usage reads.
+func mountsPVCs(_ types.NamespacedName, e pod.Entry) []types.NamespacedName {
+	var pvcs []types.NamespacedName
+	for _, v := range e.Object.Spec.Volumes {
+		if name := volumeutil.PersistentVolumeClaimName(e.Object, v); name != "" {
+			pvcs = append(pvcs, types.NamespacedName{Namespace: e.Object.Namespace, Name: name})
+		}
+	}
+	return pvcs
 }

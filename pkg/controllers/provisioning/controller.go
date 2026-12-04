@@ -29,7 +29,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	"sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -44,12 +46,12 @@ const (
 type PodController struct {
 	kubeClient    client.Client
 	provisioner   *Provisioner
-	podScheduling *karpentercluster.PodScheduling
+	podScheduling *clusterpod.Scheduling
 }
 
 // NewPodController constructs a controller instance. It acks each provisionable pod through podScheduling, the
 // provisioner's handle of what it decides about each pod.
-func NewPodController(kubeClient client.Client, provisioner *Provisioner, podScheduling *karpentercluster.PodScheduling) *PodController {
+func NewPodController(kubeClient client.Client, provisioner *Provisioner, podScheduling *clusterpod.Scheduling) *PodController {
 	return &PodController{
 		kubeClient:    kubeClient,
 		provisioner:   provisioner,
@@ -91,11 +93,11 @@ type NodeController struct {
 	kubeClient  client.Client
 	provisioner *Provisioner
 	// nodes are the Nodes, whose disrupted taint wakes the controller.
-	nodes *karpentercluster.Nodes
+	nodes *node.Store
 }
 
 // NewNodeController constructs a controller instance, which wakes on the Node store.
-func NewNodeController(kubeClient client.Client, provisioner *Provisioner, nodes *karpentercluster.Nodes) *NodeController {
+func NewNodeController(kubeClient client.Client, provisioner *Provisioner, nodes *node.Store) *NodeController {
 	return &NodeController{
 		kubeClient:  kubeClient,
 		provisioner: provisioner,
@@ -131,7 +133,7 @@ func (c *NodeController) Register(ctx context.Context, m manager.Manager) error 
 		Named(c.Name()).
 		// A Node gaining or losing the disrupted taint, which is all Reconcile reads of it.
 		WatchesRawSource(c.nodes.Source(
-			func(_ string, e karpentercluster.NodeEntry) any { return disrupted(e.Object) })).
+			func(_ string, e node.Entry) any { return disrupted(e.Object) })).
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), minReconciles, maxReconciles)}).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
 }

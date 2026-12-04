@@ -30,6 +30,7 @@ import (
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 )
@@ -71,9 +72,11 @@ func (n *NodeClaims) Remove(name string) {
 	sources(n).Remove(&v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}})
 }
 
-func (n *Nodes) Put(node *corev1.Node) { sources(n).Put(node) }
+// putNode shows the Node store a version of the Node, as its source would.
+func putNode(n *node.Store, obj *corev1.Node) { sources(n).Put(obj) }
 
-func (n *Nodes) Remove(name string) {
+// removeNode shows the Node store that the Node named name is gone, as its source would.
+func removeNode(n *node.Store, name string) {
 	sources(n).Remove(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
 }
 

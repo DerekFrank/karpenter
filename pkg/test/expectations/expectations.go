@@ -65,6 +65,9 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
+	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
@@ -389,7 +392,7 @@ func ExpectProvisioned(ctx context.Context, c client.Client, cloudProvider cloud
 
 // ExpectPVCDriversResolved resolves the drivers of the PVCs the pods mount, as the PVC driver controller does once it
 // sees them.
-func ExpectPVCDriversResolved(ctx context.Context, c client.Client, pvcs *karpentercluster.PVCs, pods ...*corev1.Pod) {
+func ExpectPVCDriversResolved(ctx context.Context, c client.Client, pvcs *clusterpvc.Store, pods ...*corev1.Pod) {
 	GinkgoHelper()
 	for _, pod := range pods {
 		for _, volume := range pod.Spec.Volumes {
@@ -835,7 +838,7 @@ func ExpectNodeClaimsCascadeDeletion(ctx context.Context, c client.Client, nodeC
 			continue
 		}
 		for _, node := range nodes {
-			if karpentercluster.OwnerNodeClaim(node) == nodeClaim.Name {
+			if clusternode.OwnerNodeClaim(node) == nodeClaim.Name {
 				Expect(c.Delete(ctx, node)).To(Succeed())
 				ExpectFinalizersRemoved(ctx, c, node)
 				ExpectNotFound(ctx, c, node)
@@ -1090,7 +1093,7 @@ func ExpectNodeClaims(ctx context.Context, c client.Client) []*v1.NodeClaim {
 }
 
 // PodSchedulingOf returns what the provisioner decided about the pod, from the Scheduling intent on its entry.
-func PodSchedulingOf(pods *karpentercluster.Pods, pod types.NamespacedName) karpentercluster.PodSchedulingFields {
+func PodSchedulingOf(pods *clusterpod.Store, pod types.NamespacedName) clusterpod.SchedulingFields {
 	e, _ := pods.Get(pod)
 	return e.Intent.Scheduling.Value
 }

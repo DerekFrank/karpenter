@@ -20,6 +20,7 @@ import (
 	"github.com/samber/lo"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
@@ -82,10 +83,12 @@ func (c *Clusters) deriveNodeClaims(nodeClaims *NodeClaims) {
 }
 
 // deriveUnmanagedNodes keeps UnmanagedNodes from the Node store: each unmanaged Node counts one.
-func (c *Clusters) deriveUnmanagedNodes(nodes *Nodes) {
+func (c *Clusters) deriveUnmanagedNodes(nodes *node.Store) {
 	state.Derive(nodes.Reader, c.store,
-		func(_ string, e NodeEntry) Cluster { return lo.Ternary(Unmanaged(e.Object), TheCluster, Cluster{}) },
-		func(string, NodeEntry) state.Count { return 1 },
+		func(_ string, e node.Entry) Cluster {
+			return lo.Ternary(node.Unmanaged(e.Object), TheCluster, Cluster{})
+		},
+		func(string, node.Entry) state.Count { return 1 },
 		func(d *ClusterDerived) *int { return &d.UnmanagedNodes }, state.FromObject())
 }
 

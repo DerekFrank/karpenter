@@ -26,11 +26,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/pool"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 type Controller struct {
 	usage *cluster.NodePoolUsage
+	// pools is a kind's store, which a pkg/cluster subpackage builds.
+	pools *pool.Store
 	local *state.Store[string, string, int, struct{}]
 	// wakes is a Derive target read only as a source.
 	wakes *state.Store[string, string, int, struct{}]
@@ -44,7 +47,10 @@ func newLocal() *state.Store[string, string, int, struct{}] {
 	return state.NewStore[string, string, int, struct{}]() // want `state.NewStore builds a store`
 }
 
-func NewController(usage *cluster.NodePoolUsage) *Controller {
+func NewController(usage *cluster.NodePoolUsage, pools *pool.Store) *Controller {
+	pools.DeriveHealth(func(string) bool { return true }) // want `pools.DeriveHealth builds a store: call it from a controller's Register`
+	_ = pool.New()                                        // want `pool.New builds a store: call it from a controller's Register`
+	_ = pools.Healthy()
 	usage.NodeClaims.Subscribe(func() {})                 // want `Subscribe in a constructor`
 	usage.DeriveHealth(func(string) bool { return true }) // want `usage.DeriveHealth builds a store: call it from a controller's Register`
 	_ = usage.Healthy()
@@ -60,6 +66,8 @@ func NewController(usage *cluster.NodePoolUsage) *Controller {
 // stores, which it may not.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	c.usage.DeriveHealth(func(string) bool { return true })
+	c.pools.DeriveHealth(func(string) bool { return true })
+	_ = m.Add(c.pools) // want `c.pools is a shared store: only cluster.State.Register adds it to the manager`
 	c.usage.NodeClaims.Subscribe(func() {})
 	c.wakes = state.NewStore[string, string, int, struct{}]() // want `state.NewStore builds a store`
 	c.read = state.NewStore[string, string, int, struct{}]()  // want `state.NewStore builds a store`

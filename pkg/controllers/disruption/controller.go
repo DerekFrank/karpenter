@@ -45,6 +45,8 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
+	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -87,9 +89,9 @@ type Controller struct {
 	kubeClient client.Client
 	// nodeClaims are the managed nodes, and nodes the Nodes, whose repair policy matches wake the controller.
 	nodeClaims *karpentercluster.NodeClaims
-	nodes      *karpentercluster.Nodes
+	nodes      *node.Store
 	clusters   *karpentercluster.Clusters
-	podsByNode *karpentercluster.PodIndex[string]
+	podsByNode *pod.Index[string]
 	// instanceTypes are read for each candidate's NodePool's instance types, and nodeClasses wake a pass that waits for
 	// a NodePool's pending instance types.
 	instanceTypes *karpentercluster.InstanceTypes
@@ -118,8 +120,8 @@ func WithMethods(methods ...Method) option.Function[ControllerOptions] {
 }
 
 func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Client, provisioner *provisioning.Provisioner,
-	cp cloudprovider.CloudProvider, recorder events.Recorder, nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes,
-	clusters *karpentercluster.Clusters, podsByNode *karpentercluster.PodIndex[string], instanceTypes *karpentercluster.InstanceTypes,
+	cp cloudprovider.CloudProvider, recorder events.Recorder, nodeClaims *karpentercluster.NodeClaims, nodes *node.Store,
+	clusters *karpentercluster.Clusters, podsByNode *pod.Index[string], instanceTypes *karpentercluster.InstanceTypes,
 	nodeClasses *karpentercluster.NodeClasses, repairPolicyMatcher *repair.PolicyMatcher, nodePools *karpentercluster.NodePools, queue *Queue,
 	opts ...option.Function[ControllerOptions]) *Controller {
 
@@ -147,8 +149,8 @@ func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Clien
 
 // NewMethods returns the disruption methods, in the order they run. repairPolicyMatcher is the matcher cluster state
 // matches Nodes with, nil when node repair is disabled.
-func NewMethods(ctx context.Context, clk clock.Clock, nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes,
-	podsByNode *karpentercluster.PodIndex[string], instanceTypes *karpentercluster.InstanceTypes, repairPolicyMatcher *repair.PolicyMatcher,
+func NewMethods(ctx context.Context, clk clock.Clock, nodeClaims *karpentercluster.NodeClaims, nodes *node.Store,
+	podsByNode *pod.Index[string], instanceTypes *karpentercluster.InstanceTypes, repairPolicyMatcher *repair.PolicyMatcher,
 	nodePools *karpentercluster.NodePools, kubeClient client.Client, provisioner *provisioning.Provisioner, cp cloudprovider.CloudProvider,
 	recorder events.Recorder, queue *Queue) []Method {
 	c := MakeConsolidation(clk, nodeClaims, nodes, podsByNode, instanceTypes, nodePools, kubeClient, provisioner, cp, recorder, queue)

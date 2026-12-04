@@ -32,6 +32,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/state"
@@ -54,14 +56,14 @@ type NodeClaimDerived struct {
 }
 
 // LinkedNode is the tracked Node whose owner reference names a NodeClaim, and the usage on that Node's entry. The
-// repair policies the Node's conditions match stay on the Node's entry (NodeDerived.RepairPolicyMatches): a reader of
+// repair policies the Node's conditions match stay on the Node's entry (node.Derived.RepairPolicyMatches): a reader of
 // them Gets the Node this names from the Node store.
 type LinkedNode struct {
 	// Node is the Node, or nil for none. It's the Node store's object, read-only.
 	Node *corev1.Node
 	// Usage is the usage on Node's entry: the pods bound to it (requests, limits, host ports, volumes, DaemonSet usage,
 	// pod counts) and its CSINode's drivers. It's empty while Node is nil.
-	Usage NodeUsage
+	Usage node.Usage
 }
 
 // NodeClaimIntent is what Karpenter decided about a NodeClaim's node. It drops with the NodeClaim.
@@ -122,10 +124,10 @@ func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKin
 // owner reference names, by name and UID. It reads the Node's whole entry, so a pod bound to the Node changes the
 // NodeClaim's entry too, and Reads the NodeClaim it names, so a NodeClaim that appears, or is recreated under the
 // name, is joined again.
-func (n *NodeClaims) deriveNodes(nodes *Nodes) {
+func (n *NodeClaims) deriveNodes(nodes *node.Store) {
 	state.Derive(nodes.Reader, n.store, n.linkedNodeKey, linkedNodeOf, linkedField,
-		state.Reads(n.Reader, func(_ string, e NodeEntry) []string {
-			return lo.Ternary(OwnerNodeClaim(e.Object) != "", []string{OwnerNodeClaim(e.Object)}, nil)
+		state.Reads(n.Reader, func(_ string, e node.Entry) []string {
+			return lo.Ternary(node.OwnerNodeClaim(e.Object) != "", []string{node.OwnerNodeClaim(e.Object)}, nil)
 		}))
 }
 
@@ -150,11 +152,11 @@ func HasBufferPods(e NodeClaimEntry) bool { return e.Intent.BufferPods.Value > 0
 // linkedNodeKey is the NodeClaim a tracked Node links to: the one its owner reference names, by name and UID. A Node
 // whose owner reference names another UID, such as one left from an earlier NodeClaim of the same name, links to
 // nothing.
-func (n *NodeClaims) linkedNodeKey(_ string, e NodeEntry) string {
-	if !Tracked(e.Object) {
+func (n *NodeClaims) linkedNodeKey(_ string, e node.Entry) string {
+	if !node.Tracked(e.Object) {
 		return ""
 	}
-	owner, ok := ownerNodeClaim(e.Object)
+	owner, ok := node.OwnerReference(e.Object)
 	if !ok {
 		return ""
 	}
@@ -168,7 +170,7 @@ func (n *NodeClaims) linkedNodeKey(_ string, e NodeEntry) string {
 // linkedNodeOf is a tracked Node's contribution to the NodeClaim its owner reference names: the Node and its usage. A
 // NodeClaim has one such Node, as a Value needs; were two to name it, the last to change would be its Node, and the
 // first to leave would zero it.
-func linkedNodeOf(_ string, e NodeEntry) state.Value[LinkedNode] {
+func linkedNodeOf(_ string, e node.Entry) state.Value[LinkedNode] {
 	return state.Value[LinkedNode]{V: LinkedNode{Node: e.Object, Usage: e.Derived.Usage}}
 }
 
@@ -180,7 +182,7 @@ func linkedField(f *NodeClaimDerived) *LinkedNode { return &f.Linked }
 func (n LinkedNode) Equal(o LinkedNode) bool { return n.Node == o.Node && sameUsage(n.Usage, o.Usage) }
 
 // sameUsage returns whether a and b are the same usage: equal counts, and the same maps and slices.
-func sameUsage(a, b NodeUsage) bool {
+func sameUsage(a, b node.Usage) bool {
 	return a.Pods == b.Pods && a.Terminating == b.Terminating && a.DoNotDisrupt == b.DoNotDisrupt &&
 		a.DisruptionCost == b.DisruptionCost && a.HostPorts == b.HostPorts &&
 		same(a.Requests, b.Requests) && same(a.Limits, b.Limits) && same(a.DaemonSetRequests, b.DaemonSetRequests) &&
@@ -224,7 +226,7 @@ type Deletion struct {
 }
 
 func newDeletion(n *NodeClaims) *Deletion {
-	return &Deletion{nodeClaims: n, intent: newIntent(n.store, nodeClaimResource, metrics.NodeClaimIntentStore, metrics.DeletionIntentField, deletionOf)}
+	return &Deletion{nodeClaims: n, intent: intent.New(n.store, intent.NodeClaimResource, metrics.NodeClaimIntentStore, metrics.DeletionIntentField, deletionOf)}
 }
 
 func deletionOf(i *NodeClaimIntent) *state.Intended[bool] { return &i.Deletion }
@@ -243,7 +245,7 @@ func (d *Deletion) Unmark(nodeClaimNames ...string) error {
 func (d *Deletion) write(marked bool, nodeClaimNames []string) error {
 	var errs error
 	for _, name := range nodeClaimNames {
-		errs = multierr.Append(errs, writeIntent(d.nodeClaims.Reader, d.intent, deletionOf, metrics.NodeClaimIntentStore, metrics.DeletionIntentField, name, state.Intended[bool]{Value: marked}))
+		errs = multierr.Append(errs, intent.Write(d.nodeClaims.Reader, d.intent, deletionOf, metrics.NodeClaimIntentStore, metrics.DeletionIntentField, name, state.Intended[bool]{Value: marked}))
 	}
 	return errs
 }
@@ -268,7 +270,7 @@ func NominationWindow(ctx context.Context) time.Duration {
 func newNomination(clk clock.Clock, n *NodeClaims) *Nomination {
 	return &Nomination{
 		nodeClaims: n,
-		intent:     newIntent(n.store, nodeClaimResource, metrics.NodeClaimIntentStore, metrics.NominationIntentField, nominationOf),
+		intent:     intent.New(n.store, intent.NodeClaimResource, metrics.NodeClaimIntentStore, metrics.NominationIntentField, nominationOf),
 		clock:      clk,
 	}
 }
@@ -280,7 +282,7 @@ func nominationOf(i *NodeClaimIntent) *state.Intended[bool] { return &i.Nominati
 // Get and an Update, again on a conflict, since the scheduler can't requeue. A NodeClaim cluster state doesn't hold is
 // skipped. It returns a Conflict error once its retries run out.
 func (n *Nomination) Nominate(ctx context.Context, nodeClaimName string) error {
-	return writeIntent(n.nodeClaims.Reader, n.intent, nominationOf, metrics.NodeClaimIntentStore, metrics.NominationIntentField,
+	return intent.Write(n.nodeClaims.Reader, n.intent, nominationOf, metrics.NodeClaimIntentStore, metrics.NominationIntentField,
 		nodeClaimName, state.Intended[bool]{Value: true, Until: n.clock.Now().Add(NominationWindow(ctx))})
 }
 
@@ -292,7 +294,7 @@ type BufferPods struct {
 
 func newBufferPods(n *NodeClaims) *BufferPods {
 	return &BufferPods{
-		intent:     newIntent(n.store, nodeClaimResource, metrics.NodeClaimIntentStore, metrics.BufferPodsIntentField, bufferPodsOf),
+		intent:     intent.New(n.store, intent.NodeClaimResource, metrics.NodeClaimIntentStore, metrics.BufferPodsIntentField, bufferPodsOf),
 		nodeClaims: n,
 	}
 }
@@ -307,7 +309,7 @@ func bufferPodsOf(i *NodeClaimIntent) *state.Intended[int] { return &i.BufferPod
 func (b *BufferPods) Replace(counts map[string]int) error {
 	var errs error
 	write := func(name string, count int) {
-		errs = multierr.Append(errs, writeIntent(b.nodeClaims.Reader, b.intent, bufferPodsOf, metrics.NodeClaimIntentStore, metrics.BufferPodsIntentField, name, state.Intended[int]{Value: count}))
+		errs = multierr.Append(errs, intent.Write(b.nodeClaims.Reader, b.intent, bufferPodsOf, metrics.NodeClaimIntentStore, metrics.BufferPodsIntentField, name, state.Intended[int]{Value: count}))
 	}
 	for name, e := range b.nodeClaims.List(client.UnsafeDisableDeepCopy) {
 		if _, ok := counts[name]; !ok && e.Intent.BufferPods.Value != 0 {

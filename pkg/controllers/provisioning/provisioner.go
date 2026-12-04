@@ -55,6 +55,8 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
 	scheduler "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -95,11 +97,11 @@ type Provisioner struct {
 	// nodeClaims are the managed nodes, nodes the Nodes, of which the unmanaged ones are capacity too, pods the pods,
 	// clusters the cluster-wide counts, and podsByNode and podsByDaemonSet the pods by Node and by DaemonSet.
 	nodeClaims      *karpentercluster.NodeClaims
-	nodes           *karpentercluster.Nodes
-	pods            *karpentercluster.Pods
+	nodes           *node.Store
+	pods            *clusterpod.Store
 	clusters        *karpentercluster.Clusters
-	podsByNode      *karpentercluster.PodIndex[string]
-	podsByDaemonSet *karpentercluster.PodIndex[types.NamespacedName]
+	podsByNode      *clusterpod.Index[string]
+	podsByDaemonSet *clusterpod.Index[types.NamespacedName]
 	// instanceTypes are read for each NodePool's instance types, with its NodeOverlays applied, and nodeClasses wake a
 	// pass that waits for a NodePool's pending instance types.
 	instanceTypes              *karpentercluster.InstanceTypes
@@ -116,7 +118,7 @@ type Provisioner struct {
 	// podScheduling the handle of what it decides about each pod.
 	nomination    *karpentercluster.Nomination
 	bufferPods    *karpentercluster.BufferPods
-	podScheduling *karpentercluster.PodScheduling
+	podScheduling *clusterpod.Scheduling
 	// awaiting is whether the last pass consumed a batch, then waited for the NodeClaims launching to launch, or for a
 	// NodePool's pending instance types: the pass the wait's end wakes schedules that batch without waiting on the
 	// batcher for a trigger it already consumed.
@@ -126,12 +128,12 @@ type Provisioner struct {
 }
 
 func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
-	nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes, pods *karpentercluster.Pods, clusters *karpentercluster.Clusters,
-	podsByNode *karpentercluster.PodIndex[string], podsByDaemonSet *karpentercluster.PodIndex[types.NamespacedName],
+	nodeClaims *karpentercluster.NodeClaims, nodes *node.Store, pods *clusterpod.Store, clusters *karpentercluster.Clusters,
+	podsByNode *clusterpod.Index[string], podsByDaemonSet *clusterpod.Index[types.NamespacedName],
 	instanceTypes *karpentercluster.InstanceTypes, nodeClasses *karpentercluster.NodeClasses, nodePools *karpentercluster.NodePools,
 	capacityQuotas *karpentercluster.CapacityQuotas, clock clock.Clock, deviceAllocationController *deviceallocation.Controller,
 	virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, nomination *karpentercluster.Nomination,
-	bufferPods *karpentercluster.BufferPods, podScheduling *karpentercluster.PodScheduling,
+	bufferPods *karpentercluster.BufferPods, podScheduling *clusterpod.Scheduling,
 ) *Provisioner {
 	p := &Provisioner{
 		batcher:         NewBatcher[types.UID](clock),
@@ -562,7 +564,7 @@ func (p *Provisioner) ExistingNodes() (active, deleting []karpentercluster.NodeV
 func (p *Provisioner) CurrentlyReschedulablePods(ctx context.Context, nodes ...karpentercluster.NodeView) ([]*corev1.Pod, error) {
 	var pods []*corev1.Pod
 	for _, n := range nodes {
-		pods = append(pods, karpentercluster.PodsOn(p.podsByNode, n.NodeName())...)
+		pods = append(pods, clusterpod.BoundTo(p.podsByNode, n.NodeName())...)
 	}
 	if len(pods) == 0 {
 		return nil, nil
@@ -768,7 +770,7 @@ func (p *Provisioner) getDaemonSetPods(ctx context.Context) ([]*corev1.Pod, erro
 	}
 
 	return lo.Map(daemonSetList.Items, func(d appsv1.DaemonSet, _ int) *corev1.Pod {
-		pod := karpentercluster.DaemonSetPod(p.podsByDaemonSet, &d)
+		pod := clusterpod.DaemonSetPod(p.podsByDaemonSet, &d)
 		if pod == nil {
 			pod = daemonset.PodForDaemonSet(&d)
 		}

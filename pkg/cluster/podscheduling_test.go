@@ -29,7 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -95,8 +96,8 @@ var _ = Describe("Pod Ack", func() {
 		ExpectApplied(ctx, env.Client, pod)
 		nn := client.ObjectKeyFromObject(pod)
 		var mu sync.Mutex
-		var seen []karpentercluster.PodSchedulingFields
-		DeferCleanup(cs.Pods.Subscribe(func(c state.Change[types.NamespacedName, *corev1.Pod, struct{}, karpentercluster.PodIntent]) {
+		var seen []clusterpod.SchedulingFields
+		DeferCleanup(cs.Pods.Subscribe(func(c state.Change[types.NamespacedName, *corev1.Pod, struct{}, clusterpod.Intent]) {
 			if c.Key == nn {
 				mu.Lock()
 				defer mu.Unlock()

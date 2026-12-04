@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package cluster
+package intent
 
 import (
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
@@ -24,11 +24,11 @@ import (
 	"sigs.k8s.io/karpenter/pkg/metrics"
 )
 
-// IntentConflictsTotal counts the conflicts an intent handle's Update returned: the entry's object, or the intent field
+// ConflictsTotal counts the conflicts an intent handle's Update returned: the entry's object, or the intent field
 // the Update writes, changed between the read the write was computed from and the write. A conflict at a call site
-// that retries is retried, which IntentRetriesTotal counts too, unless it's the last of an exhausted RetryOnConflict;
+// that retries is retried, which RetriesTotal counts too, unless it's the last of an exhausted RetryOnConflict;
 // one at a call site that requeues is returned to its controller.
-var IntentConflictsTotal = opmetrics.NewPrometheusCounter(
+var ConflictsTotal = opmetrics.NewPrometheusCounter(
 	crmetrics.Registry,
 	prometheus.CounterOpts{
 		Namespace: metrics.Namespace,
@@ -40,8 +40,8 @@ var IntentConflictsTotal = opmetrics.NewPrometheusCounter(
 	opmetrics.Alpha,
 )
 
-// IntentRetriesTotal counts the conditional intent writes RetryOnConflict read and wrote again after a conflict.
-var IntentRetriesTotal = opmetrics.NewPrometheusCounter(
+// RetriesTotal counts the conditional intent writes RetryOnConflict read and wrote again after a conflict.
+var RetriesTotal = opmetrics.NewPrometheusCounter(
 	crmetrics.Registry,
 	prometheus.CounterOpts{
 		Namespace: metrics.Namespace,
@@ -68,22 +68,7 @@ var ClaimsExpiredTotal = opmetrics.NewPrometheusCounter(
 	opmetrics.Alpha,
 )
 
-// countExpiry returns an OnExpire func that counts each expiry against store.
-func countExpiry[K, H any](store opmetrics.Value) func(K, H) {
+// CountExpiry returns an OnExpire func that counts each expiry against store.
+func CountExpiry[K, H any](store opmetrics.Value) func(K, H) {
 	return func(K, H) { ClaimsExpiredTotal.Inc(map[string]string{metrics.ClaimStoreLabel: store.Name}) }
 }
-
-var (
-	PodSchedulingDecisionSeconds = opmetrics.NewPrometheusHistogram(
-		crmetrics.Registry,
-		prometheus.HistogramOpts{
-			Namespace: metrics.Namespace,
-			Subsystem: metrics.PodSubsystem,
-			Name:      "scheduling_decision_duration_seconds",
-			Help:      "The time it takes for Karpenter to first try to schedule a pod after it's been seen.",
-			Buckets:   metrics.DurationBuckets(),
-		},
-		[]opmetrics.Label{},
-		opmetrics.Alpha,
-	)
-)

@@ -18,66 +18,24 @@ package cluster
 
 import (
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/util/retry"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"sigs.k8s.io/karpenter/pkg/apis"
-	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
-	"sigs.k8s.io/karpenter/pkg/metrics"
-	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
 )
 
-// The resources the errors of an Update of an intent name, by the store the intent's entry is in.
+// The intent and claim counters every kind's handles and claims count against, from pkg/cluster/internal/intent.
 var (
-	nodeClaimResource     = schema.GroupResource{Group: apis.Group, Resource: "nodeclaims"}
-	nodePoolResource      = schema.GroupResource{Group: apis.Group, Resource: "nodepools"}
-	podResource           = schema.GroupResource{Resource: "pods"}
-	capacityQuotaResource = schema.GroupResource{Group: autoscalingv1beta1.Group, Resource: "capacityquotas"}
+	// IntentConflictsTotal counts the conflicts an intent handle's Update returned.
+	IntentConflictsTotal = intent.ConflictsTotal
+	// IntentRetriesTotal counts the conditional intent writes RetryOnConflict read and wrote again after a conflict.
+	IntentRetriesTotal = intent.RetriesTotal
+	// ClaimsExpiredTotal counts claims that expired before the caller that reserved them bound or released them.
+	ClaimsExpiredTotal = intent.ClaimsExpiredTotal
 )
 
-func intentLabels(store, field opmetrics.Value) map[string]string {
-	return map[string]string{metrics.StoreLabel: store.Name, metrics.IntentFieldLabel: field.Name}
-}
-
-// newIntent returns the handle of an intent of store, named for the errors its Update returns, whose conflicts
-// IntentConflictsTotal counts against storeValue and fieldValue.
-func newIntent[K comparable, O, D, I, V any](store *state.Store[K, O, D, I], resource schema.GroupResource, storeValue, fieldValue opmetrics.Value,
-	field func(*I) *state.Intended[V]) *state.Intent[K, O, D, I, V] {
-	labels := intentLabels(storeValue, fieldValue)
-	return state.NewIntent(store, field, resource, fieldValue.Name, func() { IntentConflictsTotal.Inc(labels) })
-}
-
-// RetryOnConflict runs write, which reads an entry, changes an intent field of it and Updates it, as
-// retry.RetryOnConflict does with retry.DefaultRetry: again after each conflict, up to its steps. It counts each retry
-// against the store and the field in IntentRetriesTotal. It's for a writer that can't requeue, such as one inside a
-// scheduling pass; a controller that can requeue returns the conflict instead.
+// RetryOnConflict runs write, which reads an entry, changes an intent field of it and Updates it, again after each
+// conflict, up to retry.DefaultRetry's steps, counting each retry against the store and the field in
+// IntentRetriesTotal. It's for a writer that can't requeue, such as one inside a scheduling pass; a controller that can
+// requeue returns the conflict instead.
 func RetryOnConflict(store, field opmetrics.Value, write func() error) error {
-	labels := intentLabels(store, field)
-	var attempts int
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		if attempts++; attempts > 1 {
-			IntentRetriesTotal.Inc(labels)
-		}
-		return write()
-	})
-}
-
-// writeIntent writes value, with its Until, to key's field through h, as a Get, a change and an Update, again on a
-// conflict, for a write whose value doesn't depend on the one it replaces, such as a deletion mark. It writes nothing
-// to an entry that holds value already, nor to one that doesn't exist, and returns a Conflict error once its retries
-// run out.
-func writeIntent[K comparable, O, D, I any, V comparable](r state.Reader[K, O, D, I], h *state.Intent[K, O, D, I, V], field func(*I) *state.Intended[V],
-	store, fieldValue opmetrics.Value, key K, value state.Intended[V]) error {
-	if e, ok := r.Get(key, client.UnsafeDisableDeepCopy); !ok || *field(&e.Intent) == value {
-		return nil
-	}
-	return client.IgnoreNotFound(RetryOnConflict(store, fieldValue, func() error {
-		e, _ := r.Get(key)
-		if f := field(&e.Intent); *f != value {
-			*f = value
-			return h.Update(key, &e)
-		}
-		return nil
-	}))
+	return intent.RetryOnConflict(store, field, write)
 }

@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 )
@@ -231,7 +232,7 @@ var _ = Describe("DRA Scheduling Internals", func() {
 			nodeClaim := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "same"}}
 			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "same"}}
 			managed := &draExistingNode{en: &ExistingNode{NodeView: karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nodeClaim})}}
-			unmanaged := &draExistingNode{en: &ExistingNode{NodeView: karpentercluster.ViewOfNode(karpentercluster.NodeEntry{Object: node})}}
+			unmanaged := &draExistingNode{en: &ExistingNode{NodeView: karpentercluster.ViewOfNode(clusternode.Entry{Object: node})}}
 			Expect(managed.ID()).ToNot(Equal(unmanaged.ID()))
 		})
 	})

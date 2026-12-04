@@ -39,6 +39,8 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -1082,7 +1084,7 @@ var _ = Describe("DaemonSet Pods", func() {
 			}},
 		)
 		ExpectApplied(ctx, env.Client, daemonset)
-		Consistently(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
+		Consistently(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
 	})
 	It("should return a DaemonSet's pod once it's created", func() {
 		daemonset := test.DaemonSet(
@@ -1180,7 +1182,7 @@ var _ = Describe("DaemonSet Pods", func() {
 
 		// The DaemonSet goes with its last pod, though the DaemonSet itself remains.
 		ExpectDeleted(ctx, env.Client, older)
-		Eventually(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
+		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
 	})
 	It("should drop the DaemonSet's pod once the pod is orphaned", func() {
 		daemonset := test.DaemonSet()
@@ -1189,13 +1191,13 @@ var _ = Describe("DaemonSet Pods", func() {
 			APIVersion: "apps/v1", Kind: "DaemonSet", Name: daemonset.Name, UID: daemonset.UID, Controller: new(true),
 		}}}})
 		ExpectApplied(ctx, env.Client, pod)
-		Eventually(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).ShouldNot(BeNil())
+		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).ShouldNot(BeNil())
 
 		// The garbage collector orphans a deleted DaemonSet's pods by dropping their owner reference.
 		ExpectDeleted(ctx, env.Client, daemonset)
 		pod.OwnerReferences = nil
 		ExpectApplied(ctx, env.Client, pod)
-		Eventually(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
+		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
 	})
 	It("should have no pod for a DaemonSet once it and its pod are deleted", func() {
 		daemonset := test.DaemonSet(
@@ -1226,7 +1228,7 @@ var _ = Describe("DaemonSet Pods", func() {
 
 		ExpectDeleted(ctx, env.Client, daemonset, daemonsetPod)
 
-		Eventually(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
+		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
 	})
 	It("should return only pods the DaemonSet owns", func() {
 		daemonset := test.DaemonSet(
@@ -1241,7 +1243,7 @@ var _ = Describe("DaemonSet Pods", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, lo.Map(otherPods, func(p *corev1.Pod, _ int) client.Object { return p })...)
-		Consistently(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
+		Consistently(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
 	})
 })
 
@@ -1549,7 +1551,7 @@ func expectViewResources(node *corev1.Node, want corev1.ResourceList, read func(
 func expectDaemonSetPod(daemonset *appsv1.DaemonSet, pod *corev1.Pod) {
 	GinkgoHelper()
 	Eventually(func(g Gomega) {
-		got := karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset)
+		got := clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset)
 		g.Expect(got).ToNot(BeNil())
 		g.Expect(got.ObjectMeta).To(Equal(pod.ObjectMeta))
 		g.Expect(got.Spec).To(Equal(pod.Spec))
@@ -1558,7 +1560,7 @@ func expectDaemonSetPod(daemonset *appsv1.DaemonSet, pod *corev1.Pod) {
 
 // daemonSetPodName is the name of cluster state's newest pod of the DaemonSet, or "" for none.
 func daemonSetPodName(daemonset *appsv1.DaemonSet) string {
-	if pod := karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset); pod != nil {
+	if pod := clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset); pod != nil {
 		return pod.Name
 	}
 	return ""
@@ -1596,7 +1598,7 @@ func nodeClaimEntryOf(node *corev1.Node) karpentercluster.NodeClaimEntry {
 	GinkgoHelper()
 	n, ok := cs.Nodes.Get(node.Name)
 	Expect(ok).To(BeTrue(), "cluster state holds no Node %s", node.Name)
-	e, ok := cs.NodeClaims.Get(karpentercluster.OwnerNodeClaim(n.Object))
+	e, ok := cs.NodeClaims.Get(clusternode.OwnerNodeClaim(n.Object))
 	Expect(ok).To(BeTrue(), "cluster state holds no NodeClaim for Node %s", node.Name)
 	return e
 }

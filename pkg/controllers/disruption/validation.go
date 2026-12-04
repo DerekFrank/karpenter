@@ -29,6 +29,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -99,7 +100,7 @@ type Validator interface {
 type validation struct {
 	clock         clock.Clock
 	nodeClaims    *karpentercluster.NodeClaims
-	podsByNode    *karpentercluster.PodIndex[string]
+	podsByNode    *pod.Index[string]
 	instanceTypes *karpentercluster.InstanceTypes
 	nodePools     *karpentercluster.NodePools
 	kubeClient    client.Client

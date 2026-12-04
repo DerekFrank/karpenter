@@ -42,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	terminatorevents "sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator/events"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -79,7 +80,7 @@ type Controller struct {
 	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
 }
 
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, podsBySimulatedNodeClaim *karpentercluster.PodIndex[string],
+func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, podsBySimulatedNodeClaim *pod.Index[string],
 	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string], registrations *karpentercluster.Registrations, registrationHooks []cloudprovider.NodeLifecycleHook) *Controller {
 	return &Controller{
 		nodeClaimsByProviderID: nodeClaimsByProviderID,

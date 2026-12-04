@@ -39,6 +39,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
@@ -61,7 +62,7 @@ type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
 	nodeClaims    *karpentercluster.NodeClaims
-	podsByNode    *karpentercluster.PodIndex[string]
+	podsByNode    *clusterpod.Index[string]
 	nodePools     *karpentercluster.NodePools
 	instanceTypes *karpentercluster.InstanceTypes
 	queue         *Queue
@@ -79,7 +80,7 @@ func NewController(
 	kubeClient client.Client,
 	cloudProvider cloudprovider.CloudProvider,
 	nodeClaims *karpentercluster.NodeClaims,
-	podsByNode *karpentercluster.PodIndex[string],
+	podsByNode *clusterpod.Index[string],
 	nodePools *karpentercluster.NodePools,
 	instanceTypes *karpentercluster.InstanceTypes,
 	queue *Queue,
@@ -187,7 +188,7 @@ func (c *Controller) enqueueAnnotationWrites(ctx context.Context, groupA, groupB
 }
 
 func (c *Controller) tryEnqueueNode(_ context.Context, node karpentercluster.NodeClaimEntry, rank int, cleanup bool, perNodePool map[string]int) bool {
-	pods := karpentercluster.PodsOn(c.podsByNode, karpentercluster.ViewOfNodeClaim(node).NodeName())
+	pods := clusterpod.BoundTo(c.podsByNode, karpentercluster.ViewOfNodeClaim(node).NodeName())
 	// kube-controller-manager's ReplicaSet controller is the only in-tree consumer
 	// of corev1.PodDeletionCost, so writing it on a pod controlled by any other
 	// kind has no effect. Filter before the no-op guard so the guard, the enqueue

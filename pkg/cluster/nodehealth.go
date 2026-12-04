@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
@@ -62,7 +63,7 @@ func (n nodeCount) Update(f NodeCounts, prev nodeCount) NodeCounts {
 // hold back from repair, or release.
 type UnhealthyNodes[K comparable] struct {
 	// byKey indexes each unhealthy Node under the key whose counts count it.
-	byKey *state.Index[string, *corev1.Node, NodeDerived, struct{}, K]
+	byKey *node.Index[K]
 	// subscribe calls its func with the key of each change of the counts, until the func it returns is called.
 	subscribe func(func(K)) func()
 	// counts is the store the counts are on.
@@ -90,15 +91,15 @@ func (b *builtOnce) build(field string) {
 // accepts, for a controller whose idea of unhealthy is its own policy, such as legacy repair's replace policies. It
 // builds a Derive and an index, so a controller calls it from its Register, once per State: a second call panics.
 // unhealthy must be pure: it runs on every change of a Node.
-func (c *Clusters) DeriveNodeHealth(nodes *Nodes, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[Cluster] {
+func (c *Clusters) DeriveNodeHealth(nodes *node.Store, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[Cluster] {
 	c.nodeHealth.build("ClusterDerived.NodeHealth")
 	state.Derive(nodes.Reader, c.store,
-		func(_ string, e NodeEntry) Cluster { return lo.Ternary(Tracked(e.Object), TheCluster, Cluster{}) },
-		func(_ string, e NodeEntry) nodeCount { return newNodeCount(unhealthy(e.Object)) },
+		func(_ string, e node.Entry) Cluster { return lo.Ternary(node.Tracked(e.Object), TheCluster, Cluster{}) },
+		func(_ string, e node.Entry) nodeCount { return newNodeCount(unhealthy(e.Object)) },
 		func(d *ClusterDerived) *NodeCounts { return &d.NodeHealth }, state.FromObject())
 	return &UnhealthyNodes[Cluster]{
-		byKey: state.NewIndex(nodes.store, func(_ string, e NodeEntry) []Cluster {
-			if !Tracked(e.Object) || !unhealthy(e.Object) {
+		byKey: node.NewIndex(nodes, func(_ string, e node.Entry) []Cluster {
+			if !node.Tracked(e.Object) || !unhealthy(e.Object) {
 				return nil
 			}
 			return []Cluster{TheCluster}
@@ -118,14 +119,14 @@ func (c *Clusters) DeriveNodeHealth(nodes *Nodes, unhealthy func(*corev1.Node) b
 // by their NodePool label, and of those unhealthy accepts, for a controller whose idea of unhealthy is its own policy,
 // as DeriveNodeHealth keeps the cluster's. It builds a Derive and an index, so a controller calls it from its Register,
 // once per State: a second call panics. unhealthy must be pure: it runs on every change of a Node.
-func (n *NodePools) DeriveLegacyNodeHealth(nodes *Nodes, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[string] {
+func (n *NodePools) DeriveLegacyNodeHealth(nodes *node.Store, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[string] {
 	n.legacyNodeHealth.build("NodePoolFields.LegacyNodeHealth")
 	state.Derive(nodes.Reader, n.store,
-		func(name string, e NodeEntry) string { return nodePoolOfNode(name, e.Object) },
-		func(_ string, e NodeEntry) nodeCount { return newNodeCount(unhealthy(e.Object)) },
+		func(name string, e node.Entry) string { return nodePoolOfNode(name, e.Object) },
+		func(_ string, e node.Entry) nodeCount { return newNodeCount(unhealthy(e.Object)) },
 		func(f *NodePoolFields) *NodeCounts { return &f.LegacyNodeHealth }, state.FromObject())
 	return &UnhealthyNodes[string]{
-		byKey: state.NewIndex(nodes.store, func(name string, e NodeEntry) []string {
+		byKey: node.NewIndex(nodes, func(name string, e node.Entry) []string {
 			np := nodePoolOfNode(name, e.Object)
 			if np == "" || !unhealthy(e.Object) {
 				return nil

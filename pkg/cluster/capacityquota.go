@@ -41,6 +41,8 @@ import (
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -188,9 +190,8 @@ func (q *Quota) nodeClaimKey() func(string, NodeClaimEntry) string {
 
 // nodeKey is the quota a Node Karpenter doesn't manage counts against: the quota's name if it selects the Node. A Node
 // with a NodeClaim owner reference or a NodePool label counts through its NodeClaim (Unmanaged).
-func (q *Quota) nodeKey(_ string, e NodeEntry) string {
-	node := e.Object
-	if !Unmanaged(node) || !q.Matches(node.Labels) {
+func (q *Quota) nodeKey(_ string, e node.Entry) string {
+	if !node.Unmanaged(e.Object) || !q.Matches(e.Object.Labels) {
 		return ""
 	}
 	return q.Name
@@ -202,7 +203,7 @@ func nodeClaimQuotaUsage(_ string, e NodeClaimEntry) resources.Resources {
 }
 
 // nodeQuotaUsage is a Node's contribution to a quota's Used: its capacity and one resources.Node.
-func nodeQuotaUsage(_ string, e NodeEntry) resources.Resources {
+func nodeQuotaUsage(_ string, e node.Entry) resources.Resources {
 	return quotaUsage(e.Object.Status.Capacity)
 }
 
@@ -239,7 +240,7 @@ type CapacityQuotas struct {
 	// clusters holds ClusterDerived.PendingQuotas, the quotas whose spec isn't enforced yet, derived from quotas.
 	clusters   *Clusters
 	nodeClaims *NodeClaims
-	nodes      *Nodes
+	nodes      *node.Store
 	clock      clock.Clock
 	log        logr.Logger
 
@@ -254,12 +255,12 @@ type CapacityQuotas struct {
 // of the quotas not enforced yet is clusters' PendingQuotas. Its CapacityQuota store follows from, the newest version
 // of each CapacityQuota, and the quota controller (NewQuotaController) enforces each quota it holds, both only with the
 // CapacityQuota feature gate.
-func newCapacityQuotas(ctx context.Context, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes, clusters *Clusters) *CapacityQuotas {
+func newCapacityQuotas(ctx context.Context, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *node.Store, clusters *Clusters) *CapacityQuotas {
 	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent](from, state.WithClock(clk))
 	return &CapacityQuotas{
 		Reader: quotas.Reader,
 		quotas: quotas,
-		enforced: newIntent(quotas, capacityQuotaResource, metrics.CapacityQuotaIntentStore, metrics.EnforcedIntentField,
+		enforced: intent.New(quotas, intent.CapacityQuotaResource, metrics.CapacityQuotaIntentStore, metrics.EnforcedIntentField,
 			func(i *CapacityQuotaIntent) *state.Intended[enforcement] { return &i.Enforced }),
 		follows:    options.FromContext(ctx).FeatureGates.CapacityQuota,
 		clusters:   clusters,
@@ -333,7 +334,7 @@ func (s *CapacityQuotas) rebuild(name string) error {
 			// A NodeClaim's Used counts what a reservation held for it once it counts the NodeClaim's launched capacity;
 			// one that stops counting first releases it. Until then the reservation's resources.Node counts twice.
 			q.claims = state.NewClaims(q.nodeClaims, reservedField, capacityCounted, ReservationTTL,
-				countExpiry[string, resources.Resources](metrics.CapacityQuotaClaimStore))
+				intent.CountExpiry[string, resources.Resources](metrics.CapacityQuotaClaimStore))
 		}
 		e.Intent.Enforced.Value = enforcement{applied: specOf(e.Object), quota: q}
 		if err := s.enforced.Update(name, &e); err != nil {

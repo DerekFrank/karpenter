@@ -39,6 +39,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
@@ -264,8 +265,8 @@ func ValidateNodeDisruptable(e karpentercluster.NodeClaimEntry, clk clock.Clock)
 // error if one of them cannot be disrupted.
 // This checks associated PDBs and do-not-disrupt annotations for each pod on the node.
 // ValidatePodsDisruptable takes in a recorder to emit events on the nodeclaims when the node is not a candidate
-func ValidatePodsDisruptable(podsByNode *karpentercluster.PodIndex[string], e karpentercluster.NodeClaimEntry, pdbs pdb.Limits, clk clock.Clock, recorder events.Recorder) ([]*corev1.Pod, error) {
-	pods := karpentercluster.PodsOn(podsByNode, karpentercluster.ViewOfNodeClaim(e).NodeName())
+func ValidatePodsDisruptable(podsByNode *clusterpod.Index[string], e karpentercluster.NodeClaimEntry, pdbs pdb.Limits, clk clock.Clock, recorder events.Recorder) ([]*corev1.Pod, error) {
+	pods := clusterpod.BoundTo(podsByNode, karpentercluster.ViewOfNodeClaim(e).NodeName())
 	for _, po := range pods {
 		// We only consider pods that are actively running for "karpenter.sh/do-not-disrupt"
 		// This means that we will allow Mirror Pods and DaemonSets to block disruption using this annotation

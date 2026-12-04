@@ -24,6 +24,7 @@ import (
 	"time"
 
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -103,7 +104,7 @@ var _ = BeforeEach(func() {
 		env.Clock.Step(1 * time.Minute)
 	}
 	env.Clock.SetTime(time.Now())
-	karpentercluster.PodSchedulingDecisionSeconds.Reset()
+	clusterpod.SchedulingDecisionSeconds.Reset()
 	pscheduling.DefaultTerminationGracePeriod = nil
 	cs = NewClusterState(ctx, env, cloudProvider)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.

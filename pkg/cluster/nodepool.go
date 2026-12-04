@@ -23,6 +23,8 @@ import (
 	"k8s.io/utils/clock"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/state"
@@ -117,7 +119,7 @@ type NodePools struct {
 
 // newNodePools returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store
 // follows from, the newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy.
-func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes, matcher *repair.PolicyMatcher) *NodePools {
+func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *node.Store, matcher *repair.PolicyMatcher) *NodePools {
 	store := state.NewObjectStore[string, *v1.NodePool, NodePoolFields, NodePoolIntent](from, state.WithClock(clk))
 	usage := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimUsageOf,
 		func(f *NodePoolFields) *corev1.ResourceList { return &f.Usage }, state.FromObject())
@@ -132,8 +134,8 @@ func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, no
 	state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim,
 		func(_ string, e NodeClaimEntry) costSum { return costSum(CostOf(e.Derived.Cost)) },
 		func(f *NodePoolFields) *Cost { return &f.Cost })
-	state.Derive(nodes.Reader, store, func(name string, e NodeEntry) string { return nodePoolOfNode(name, e.Object) },
-		func(_ string, e NodeEntry) nodeCount {
+	state.Derive(nodes.Reader, store, func(name string, e node.Entry) string { return nodePoolOfNode(name, e.Object) },
+		func(_ string, e node.Entry) nodeCount {
 			return newNodeCount(matcher != nil && matcher.MatchesAny(e.Object))
 		},
 		func(f *NodePoolFields) *NodeCounts { return &f.NodeHealth }, state.FromObject())
@@ -144,14 +146,14 @@ func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, no
 		// its reservation.
 		reservations: state.NewClaims(counts, func(f *NodePoolFields) *int { return &f.Reserved },
 			func(nodeClaimCount) bool { return true },
-			ReservationTTL, countExpiry[string, state.Count](metrics.NodePoolClaimStore),
+			ReservationTTL, intent.CountExpiry[string, state.Count](metrics.NodePoolClaimStore),
 		),
 		// A NodeClaim's Usage counts what a resource reservation held for it once it counts the NodeClaim's launched
 		// capacity, or never will once the NodeClaim is deleting. Until then the reservation's resources.Node counts
 		// twice, held and counted, which only refuses a later admission.
 		resourceReservations: state.NewClaims(usage, func(f *NodePoolFields) *corev1.ResourceList { return &f.ReservedResources },
 			func(c nodeClaimUsage) bool { return c.capacityCounted || c.deleting },
-			ReservationTTL, countExpiry[string, resources.Resources](metrics.NodePoolClaimStore),
+			ReservationTTL, intent.CountExpiry[string, resources.Resources](metrics.NodePoolClaimStore),
 		),
 		nodeClaims: nodeClaims,
 	}
@@ -164,11 +166,11 @@ func nodePoolOfNodeClaim(_ string, e NodeClaimEntry) string {
 }
 
 // nodePoolOfNode is the NodePool a tracked Node with a NodePool label counts toward.
-func nodePoolOfNode(_ string, node *corev1.Node) string {
-	if !Tracked(node) {
+func nodePoolOfNode(_ string, n *corev1.Node) string {
+	if !node.Tracked(n) {
 		return ""
 	}
-	return node.Labels[v1.NodePoolLabelKey]
+	return n.Labels[v1.NodePoolLabelKey]
 }
 
 // nodeClaimDeleting returns whether a NodeClaim counts as deleting toward its NodePool's Usage and NodeClaims: it has a

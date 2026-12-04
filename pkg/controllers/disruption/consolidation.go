@@ -34,6 +34,8 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
+	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
@@ -57,8 +59,8 @@ type consolidation struct {
 	// repair policy matches on a managed node's Node's entry; podsByNode for the pods bound to a candidate's Node; and
 	// instanceTypes for each candidate's NodePool's instance types.
 	nodeClaims    *karpentercluster.NodeClaims
-	nodes         *karpentercluster.Nodes
-	podsByNode    *karpentercluster.PodIndex[string]
+	nodes         *node.Store
+	podsByNode    *pod.Index[string]
 	instanceTypes *karpentercluster.InstanceTypes
 	nodePools     *karpentercluster.NodePools
 	kubeClient    client.Client
@@ -86,7 +88,7 @@ func (c *consolidation) SetNodePoolTotals(totals map[string]NodePoolTotals) {
 	c.evaluator = NewBalancedEvaluator(totals, c.recorder)
 }
 
-func MakeConsolidation(clock clock.Clock, nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes, podsByNode *karpentercluster.PodIndex[string],
+func MakeConsolidation(clock clock.Clock, nodeClaims *karpentercluster.NodeClaims, nodes *node.Store, podsByNode *pod.Index[string],
 	instanceTypes *karpentercluster.InstanceTypes, nodePools *karpentercluster.NodePools, kubeClient client.Client, provisioner *provisioning.Provisioner,
 	cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, queue *Queue) consolidation {
 	return consolidation{

@@ -33,7 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"sigs.k8s.io/karpenter/pkg/cluster"
+	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 
@@ -51,10 +51,10 @@ const (
 // hold yet, for a PVC cluster state sees through a pod before its own event.
 type Controller struct {
 	kubeClient client.Client
-	pvcs       *cluster.PVCs
+	pvcs       *clusterpvc.Store
 }
 
-func NewController(kubeClient client.Client, pvcs *cluster.PVCs) *Controller {
+func NewController(kubeClient client.Client, pvcs *clusterpvc.Store) *Controller {
 	return &Controller{kubeClient: kubeClient, pvcs: pvcs}
 }
 

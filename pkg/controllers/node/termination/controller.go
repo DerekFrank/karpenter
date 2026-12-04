@@ -50,6 +50,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	terminatorevents "sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator/events"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -80,7 +81,7 @@ type Controller struct {
 	cloudProvider cloudprovider.CloudProvider
 	terminator    *terminator.Terminator
 	recorder      events.Recorder
-	nodes         *karpentercluster.Nodes
+	nodes         *clusternode.Store
 	// nodeClaims and nodeClaimsByProviderID find a deleting Node's NodeClaim by its providerID.
 	nodeClaims             *karpentercluster.NodeClaims
 	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
@@ -90,7 +91,7 @@ type Controller struct {
 
 // NewController constructs a controller instance. It reconciles a deleting Node when it changes, when a pod binds to it
 // or leaves it, as the node state's pod store sees them, and when a VolumeAttachment of it changes.
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, terminator *terminator.Terminator, recorder events.Recorder, nodes *karpentercluster.Nodes,
+func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, terminator *terminator.Terminator, recorder events.Recorder, nodes *clusternode.Store,
 	nodeClaims *karpentercluster.NodeClaims, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]) *Controller {
 	return &Controller{
 		clock:                  clk,
@@ -456,7 +457,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	// binding to or leaving any other Node, or a pod's status changing, doesn't wake the controller. A Node starting to
 	// delete or becoming managed wakes it, as does its Ready status changing, which decides whether finalize asks the
 	// cloud provider if the instance is gone.
-	c.draining = c.nodes.Source(func(_ string, e karpentercluster.NodeEntry) any {
+	c.draining = c.nodes.Source(func(_ string, e clusternode.Entry) any {
 		// The Node's own deletion timestamp is what termination finalizes; IsManaged is the provider's check of which
 		// Nodes are its own, which needs no NodeClaim entry.
 		if e.Object.DeletionTimestamp.IsZero() || !nodeutils.IsManaged(e.Object, c.cloudProvider) {

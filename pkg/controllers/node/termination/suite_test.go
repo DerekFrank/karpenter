@@ -44,6 +44,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -66,7 +67,7 @@ var defaultOwnerRefs = []metav1.OwnerReference{{Kind: "ReplicaSet", APIVersion: 
 var cloudProvider *fake.CloudProvider
 var recorder *test.EventRecorder
 var queue *terminator.Queue
-var nodeState *karpentercluster.Nodes
+var nodeState *clusternode.Store
 var clusterState karpentercluster.State
 
 func TestAPIs(t *testing.T) {
@@ -1106,7 +1107,7 @@ func ExpectRequeued(result reconcile.Result) {
 }
 
 var _ = Describe("Termination Wakes", func() {
-	var nodes *karpentercluster.Nodes
+	var nodes *clusternode.Store
 	var wakes workqueue.TypedRateLimitingInterface[reconcile.Request]
 	var node *corev1.Node
 	BeforeEach(func() {

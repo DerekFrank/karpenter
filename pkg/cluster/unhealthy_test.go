@@ -29,6 +29,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -66,7 +67,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 		Eventually(func(g Gomega) {
 			n, ok := cs.Nodes.Get(node.Name)
 			g.Expect(ok).To(BeTrue(), "cluster state holds no Node %s", node.Name)
-			e, ok := cs.NodeClaims.Get(karpentercluster.OwnerNodeClaim(n.Object))
+			e, ok := cs.NodeClaims.Get(clusternode.OwnerNodeClaim(n.Object))
 			g.Expect(ok).To(BeTrue(), "cluster state holds no NodeClaim for Node %s", node.Name)
 			check(g, repairResult(cs.Nodes, e, now))
 		}).Should(Succeed())
@@ -211,7 +212,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 // repairResult is the repair decision for a managed node at now, as disruption's repair resolves it: from the policy
 // matches on the entry of the Node its NodeClaim's entry links, with tolerations measured from no earlier than the end
 // of the last reboot.
-func repairResult(nodes *karpentercluster.Nodes, e karpentercluster.NodeClaimEntry, now time.Time) repair.Result {
+func repairResult(nodes *clusternode.Store, e karpentercluster.NodeClaimEntry, now time.Time) repair.Result {
 	if e.Derived.Linked.Node == nil {
 		return repair.Result{}
 	}

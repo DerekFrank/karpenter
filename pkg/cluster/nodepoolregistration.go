@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
@@ -118,7 +119,7 @@ type Registrations struct {
 }
 
 func newRegistrations(n *NodePools) *Registrations {
-	return &Registrations{nodePools: n.store, intent: newIntent(n.store, nodePoolResource, metrics.NodePoolIntentStore, metrics.RegistrationIntentField,
+	return &Registrations{nodePools: n.store, intent: intent.New(n.store, intent.NodePoolResource, metrics.NodePoolIntentStore, metrics.RegistrationIntentField,
 		func(i *NodePoolIntent) *state.Intended[Registration] { return &i.Registration })}
 }
 
@@ -129,7 +130,7 @@ func newRegistrations(n *NodePools) *Registrations {
 // records nothing, and a Conflict error once its retries run out.
 func (h *Registrations) Record(nodePool *v1.NodePool, nodeClassGeneration int64, outcome RegistrationOutcome) error {
 	key := RegistrationKeyOf(nodePool, nodeClassGeneration)
-	return RetryOnConflict(metrics.NodePoolIntentStore, metrics.RegistrationIntentField, func() error {
+	return intent.RetryOnConflict(metrics.NodePoolIntentStore, metrics.RegistrationIntentField, func() error {
 		e, _ := h.nodePools.Get(nodePool.Name)
 		r := e.Intent.Registration.Value
 		next := Registration{RegistrationKey: key, Outcomes: record(r.outcomes(key), outcome.Registered)}

@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	disruptionutils "sigs.k8s.io/karpenter/pkg/utils/disruption"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
@@ -49,7 +50,7 @@ func (k NodeKey) String() string { return lo.Ternary(k.NodeClaim != "", k.NodeCl
 type NodeView struct {
 	nodeClaim *v1.NodeClaim
 	node      *corev1.Node
-	usage     *NodeUsage
+	usage     *node.Usage
 	// marked is whether the disruption queue marked the managed node for deletion, the NodeClaim entry's intent.
 	marked bool
 }
@@ -65,7 +66,7 @@ func ViewOfNodeClaim(e NodeClaimEntry) NodeView {
 // one read by a controller keyed by Node, such as termination, without its NodeClaim. A managed Node's view has no
 // NodeClaim and no deletion mark, so its facts are the Node's own; read the managed node's NodeClaim-backed facts, and
 // address it, through its NodeClaim's entry (ViewOfNodeClaim).
-func ViewOfNode(e NodeEntry) NodeView {
+func ViewOfNode(e node.Entry) NodeView {
 	return NodeView{node: e.Object, usage: &e.Derived.Usage}
 }
 
@@ -80,7 +81,7 @@ func (v NodeView) Key() NodeKey {
 
 // Managed returns whether Karpenter manages the node: it has a NodeClaim, or its Node isn't Unmanaged, since its owner
 // reference names a NodeClaim, or it's registering, with its NodePool label and before the owner reference lands.
-func (v NodeView) Managed() bool { return v.nodeClaim != nil || !Unmanaged(v.node) }
+func (v NodeView) Managed() bool { return v.nodeClaim != nil || !node.Unmanaged(v.node) }
 
 // Deleting returns whether the node is going away, and its pods are reschedulable. It's the one definition of a
 // node's deletion. A managed node's follows its NodeClaim: the disruption queue marked it for deletion, or its
@@ -91,7 +92,7 @@ func (v NodeView) Deleting() bool {
 	if v.nodeClaim != nil {
 		return v.marked || deleted(v.nodeClaim)
 	}
-	return v.node != nil && Unmanaged(v.node) && !v.node.DeletionTimestamp.IsZero()
+	return v.node != nil && node.Unmanaged(v.node) && !v.node.DeletionTimestamp.IsZero()
 }
 
 // Pods is the number of pods bound to the Node that count on it: until each is terminal or gone.
@@ -299,4 +300,4 @@ func (v NodeView) HostPortUsage() *scheduling.HostPortUsage {
 
 // VolumeUsage returns the volumes the pods bound to the Node mount, by driver, against its CSINode's limits, built for
 // the caller, who may add to it.
-func (v NodeView) VolumeUsage() *scheduling.VolumeUsage { return v.usage.volumeUsage() }
+func (v NodeView) VolumeUsage() *scheduling.VolumeUsage { return v.usage.VolumeUsage() }

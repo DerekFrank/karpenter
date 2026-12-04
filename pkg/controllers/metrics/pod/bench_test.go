@@ -99,7 +99,7 @@ func BenchmarkScrape(b *testing.B) {
 		b.Run(fmt.Sprintf("pods=%d", size.nodes*size.pods), func(b *testing.B) {
 			f := newBenchFixture(size.nodes, size.pods)
 			c := NewController(f.cs.Pods, f.cs.Nodes)
-			c.progress = f.cs.Pods.NewPodProgress()
+			c.progress = f.cs.Pods.NewProgress()
 			registry := prometheus.NewRegistry()
 			registry.MustRegister(c.collector())
 			series := lo.SumBy(lo.Must(registry.Gather()), func(f *dto.MetricFamily) int { return len(f.Metric) })
