@@ -26,6 +26,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -200,9 +201,9 @@ var _ = Describe("Cost", func() {
 			overlays = nodeoverlay.NewController(env.Clock, env.Overlay, gated.NodeOverlays, gated.NodePools, gated.NodeClasses, gated.InstanceTypes, gated.Adjustments)
 			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
 		})
-		It("should apply an overlay's price adjustment, and follow the NodePool its condition selects on", func() {
-			nc := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeSpot)
-			ExpectApplied(ctx, env.Client, nc)
+		It("should apply an overlay's price adjustment by the NodeClaim's own labels, which carry its NodePool's", func() {
+			plain := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeSpot)
+			ExpectApplied(ctx, env.Client, plain)
 			Eventually(nodePoolCost(gated, pool)).Should(BeNumerically("~", 1.50, 1e-9))
 			overlay := test.NodeOverlay(v1alpha1.NodeOverlay{Spec: v1alpha1.NodeOverlaySpec{
 				Requirements:    []v1alpha1.NodeSelectorRequirement{{Key: "team", Operator: corev1.NodeSelectorOpIn, Values: []string{"a"}}},
@@ -211,20 +212,21 @@ var _ = Describe("Cost", func() {
 			}})
 			ExpectApplied(ctx, env.Client, overlay)
 			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
-			// The NodePool doesn't carry the label the overlay selects on.
-			Consistently(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 1.50, 1e-9))
+			// A NodeClaim launched before the NodePool carried the label stays at its base price.
+			Consistently(nodeClaimCost(gated, plain)).Should(BeNumerically("~", 1.50, 1e-9))
 			pool.Spec.Template.Labels = map[string]string{"team": "a"}
 			ExpectApplied(ctx, env.Client, pool)
-			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 4.00, 1e-9))
-			Eventually(nodePoolCost(gated, pool)).Should(BeNumerically("~", 4.00, 1e-9))
+			Consistently(nodeClaimCost(gated, plain)).Should(BeNumerically("~", 1.50, 1e-9), "a NodePool's later labels don't reprice its NodeClaims")
+			// One launched from the NodePool since carries the label.
+			labeled := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeSpot)
+			ExpectApplied(ctx, env.Client, labeled)
+			Eventually(nodeClaimCost(gated, labeled)).Should(BeNumerically("~", 4.00, 1e-9))
+			Eventually(nodePoolCost(gated, pool)).Should(BeNumerically("~", 5.50, 1e-9))
 			// A change of the overlay's price reprices the NodeClaims of the offering it adjusts.
 			overlay.Spec.PriceAdjustment = new("+1")
 			ExpectApplied(ctx, env.Client, overlay)
 			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
-			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 2.50, 1e-9))
-			pool.Spec.Template.Labels = map[string]string{"team": "b"}
-			ExpectApplied(ctx, env.Client, pool)
-			Eventually(nodePoolCost(gated, pool)).Should(BeNumerically("~", 1.50, 1e-9))
+			Eventually(nodeClaimCost(gated, labeled)).Should(BeNumerically("~", 2.50, 1e-9))
 		})
 		It("should apply an overlay that selects on no NodePool to every NodePool's NodeClaims", func() {
 			nc := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeSpot)
@@ -251,7 +253,7 @@ var _ = Describe("Cost", func() {
 			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
 			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 1.50, 1e-9))
 		})
-		It("should price a NodeClaim applied before its NodePool by the overlay whose condition the NodePool decides", func() {
+		It("should price a NodeClaim by the overlay its own labels meet, whether or not its NodePool exists", func() {
 			late := test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "late-nodepool"}})
 			late.Spec.Template.Labels = map[string]string{"team": "a"}
 			ExpectApplied(ctx, env.Client, test.NodeOverlay(v1alpha1.NodeOverlay{Spec: v1alpha1.NodeOverlaySpec{
@@ -262,8 +264,7 @@ var _ = Describe("Cost", func() {
 			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
 			nc := costNodeClaim(late, instanceType.Name, v1.CapacityTypeSpot)
 			ExpectApplied(ctx, env.Client, nc)
-			// Until the NodePool is in its store, the overlay whose condition it decides doesn't apply.
-			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 1.50, 1e-9))
+			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 4.00, 1e-9), "priced before its NodePool exists")
 			ExpectApplied(ctx, env.Client, late)
 			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 4.00, 1e-9))
 			Eventually(nodePoolCost(gated, late)).Should(BeNumerically("~", 4.00, 1e-9))
@@ -284,11 +285,13 @@ var _ = Describe("Cost", func() {
 			Consistently(nodeClaimCost(gated, nc)).Should(BeZero())
 			Consistently(nodePoolCost(gated, pool)).Should(BeZero())
 		})
-		It("should return to the base price once the overlay is gone, and stop following the NodePool", func() {
+		It("should return to the base price once the overlay is gone, and read no NodePool", func() {
 			// A recompute after the price is set prices the NodeClaim at it.
 			var price atomic.Pointer[float64]
 			cloudprovider.SetNodeClaimPriceProvider(settablePricer{price: &price})
 			DeferCleanup(test.ResetNodeClaimPriceProvider)
+			pool.Spec.Template.Labels = map[string]string{"team": "a"}
+			ExpectApplied(ctx, env.Client, pool)
 			nc := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeSpot)
 			overlay := test.NodeOverlay(v1alpha1.NodeOverlay{Spec: v1alpha1.NodeOverlaySpec{
 				Requirements:    []v1alpha1.NodeSelectorRequirement{{Key: "team", Operator: corev1.NodeSelectorOpIn, Values: []string{"a"}}},
@@ -297,8 +300,6 @@ var _ = Describe("Cost", func() {
 			}})
 			ExpectApplied(ctx, env.Client, nc, overlay)
 			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
-			pool.Spec.Template.Labels = map[string]string{"team": "a"}
-			ExpectApplied(ctx, env.Client, pool)
 			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 4.00, 1e-9))
 			ExpectDeleted(ctx, env.Client, overlay)
 			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
@@ -382,15 +383,15 @@ var _ = Describe("Cost", func() {
 	})
 })
 
-// costNodeClaim returns a NodeClaim of the NodePool, priced by the instance type's offering of the capacity type in
-// test-zone-1.
+// costNodeClaim returns a NodeClaim launched from np, priced by the instance type's offering of the capacity type in
+// test-zone-1. It carries np's template labels, as a NodeClaim created from its NodePool's template does.
 func costNodeClaim(np *v1.NodePool, instanceType, capacityType string) *v1.NodeClaim {
-	return test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
+	return test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: lo.Assign(np.Spec.Template.Labels, map[string]string{
 		v1.NodePoolLabelKey:            np.Name,
 		corev1.LabelInstanceTypeStable: instanceType,
 		v1.CapacityTypeLabelKey:        capacityType,
 		corev1.LabelTopologyZone:       "test-zone-1",
-	}}})
+	})}})
 }
 
 // annotationPricer prices a NodeClaim by a price annotation, and otherwise by its offering.

@@ -30,6 +30,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
@@ -71,7 +72,6 @@ type nodeClaimCost struct {
 	ctx           context.Context
 	log           logr.Logger
 	instanceTypes *InstanceTypes
-	nodePools     state.Reader[string, *v1.NodePool, NodePoolFields, NodePoolIntent]
 	// unpriced are the offerings a NodeClaim was priced at nothing for, each logged once. Nothing drops one, so it
 	// holds every offering ever priced at nothing over the process's life: one a provider reports no offering for.
 	unpriced sync.Map
@@ -80,12 +80,14 @@ type nodeClaimCost struct {
 // deriveCost prices each NodeClaim with every costLabel onto its entry's Derived.Cost: the price the
 // NodeClaimPriceProvider gives for the NodeClaim alone, or else, once its NodeClass's instance types are published,
 // with its NodeOverlays evaluated, for its current generation, and 0 until then, its offering's price with the
-// NodeOverlays its NodePool meets applied. It Reads the NodeClaim's NodeClass, so that a publish or an evaluation prices it; its instance type,
-// so that a price the provider publishes reprices it; its offering, while an overlay prices one of the instance type's
-// offerings; and its NodePool, while an overlay whose condition the NodePool decides prices the offering.
-func (n *NodeClaims) deriveCost(ctx context.Context, instanceTypes *InstanceTypes, nodePools *NodePools) {
-	c := &nodeClaimCost{ctx: ctx, log: log.FromContext(ctx), instanceTypes: instanceTypes, nodePools: nodePools.Reader}
-	opts := make([]state.DeriveOption, 0, len(instanceTypes.nodeClasses.kinds)+3)
+// NodeOverlays its own labels meet applied. A NodeClaim carries its NodePool's name and template labels as labels from
+// its creation, so an overlay whose condition is on the NodePool is decided by the NodeClaim alone, and the cost reads
+// no NodePool. It Reads the NodeClaim's NodeClass, so that a publish or an evaluation prices it; its instance type, so
+// that a price the provider publishes reprices it; and its offering, while an overlay prices one of the instance
+// type's offerings.
+func (n *NodeClaims) deriveCost(ctx context.Context, instanceTypes *InstanceTypes) {
+	c := &nodeClaimCost{ctx: ctx, log: log.FromContext(ctx), instanceTypes: instanceTypes}
+	opts := make([]state.DeriveOption, 0, len(instanceTypes.nodeClasses.kinds)+2)
 	for _, k := range instanceTypes.nodeClasses.kinds {
 		// The NodeClaim's own NodeClassRef is the NodeClass it was launched from, which keys its instance type's entry
 		// (pricedOfferingOf), rather than its NodePool's nodeClassRef, which may since name another.
@@ -106,12 +108,6 @@ func (n *NodeClaims) deriveCost(ctx context.Context, instanceTypes *InstanceType
 		state.Reads(instanceTypes.Offerings, func(_ string, e NodeClaimEntry) []OfferingKey {
 			if key, _, ok := c.overlaidOffering(e.Object); ok {
 				return []OfferingKey{key}
-			}
-			return nil
-		}),
-		state.Reads(nodePools.Reader, func(_ string, e NodeClaimEntry) []string {
-			if _, overlays, ok := c.overlaidOffering(e.Object); ok && overlays.dependOnNodePool() {
-				return []string{e.Object.Labels[v1.NodePoolLabelKey]}
 			}
 			return nil
 		}),
@@ -193,8 +189,9 @@ func (c *nodeClaimCost) overlaidOffering(nodeClaim *v1.NodeClaim) (OfferingKey, 
 	return key, e.Derived.PriceOverlays, true
 }
 
-// dependOnNodePool returns whether the adjustments a NodePool meets depend on the NodePool: the first whose
-// condition every NodePool meets, the one with none, decides for every NodePool.
+// dependOnNodePool returns whether the adjustments a NodeClaim meets depend on its NodePool's name and template labels,
+// which its own labels carry: the first whose condition every NodeClaim meets, the one with none, decides for every
+// NodeClaim.
 func (p PriceOverlays) dependOnNodePool() bool {
 	return len(p) > 0 && len(p[0].Condition) > 0
 }
@@ -230,12 +227,8 @@ func (c *nodeClaimCost) price(nodeClaim *v1.NodeClaim) float64 {
 	if !overlays.dependOnNodePool() {
 		return cloudprovider.AdjustedPrice(price, overlays[0].Price)
 	}
-	// Until the NodePool is in its store, the overlays whose condition it decides don't apply.
-	np, ok := c.nodePools.Get(nodeClaim.Labels[v1.NodePoolLabelKey], client.UnsafeDisableDeepCopy)
-	if !ok {
-		return price
-	}
-	if adjustment, ok := overlays.For(nodePoolRequirements(np.Object)); ok {
+	// The NodeClaim's labels hold its NodePool's name and template labels, which the overlays' conditions are on.
+	if adjustment, ok := overlays.For(scheduling.NewLabelRequirements(nodeClaim.Labels)); ok {
 		return cloudprovider.AdjustedPrice(price, adjustment)
 	}
 	return price

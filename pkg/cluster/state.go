@@ -233,7 +233,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	instanceTypes := newInstanceTypes(ctx, nodeClasses)
 	nodeOverlays := newNodeOverlays(overlays)
 	adjustments := newAdjustments(instanceTypes, nodeClasses)
-	nodeClaims.deriveCost(ctx, instanceTypes, nodePools)
+	nodeClaims.deriveCost(ctx, instanceTypes)
 	stores := []interface{ Close() }{nodeClaims.store, nodes, pods, csiNodes, pvcs, clusters.store,
 		nodePools.store, quotaState.quotas, instanceTypes.store, instanceTypes.offerings,
 		nodeOverlays.store, adjustments.capacity, adjustments.price}

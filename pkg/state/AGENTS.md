@@ -429,9 +429,9 @@ request behind them.
   store: those read the entry alone, which a touch leaves as it was. A
   NodeClaim's cost `Reads` its NodeClass, by its own `NodeClassRef`; its
   instance type, by its labels; its offering, found through that instance
-  type, while an overlay prices one of the instance type's offerings; and its
-  NodePool, while an overlay whose condition the NodePool decides prices it,
-  so a NodeClaim no overlay prices follows no NodePool.
+  type, while an overlay prices one of the instance type's offerings. It
+  Reads no NodePool: an overlay's condition is on the NodePool's name and
+  template labels, which the NodeClaim carries as labels from its creation.
 
 ## Intent
 
@@ -763,7 +763,7 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
 type NodeClaimEntry = state.Entry[*v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]
 type NodeClaimDerived struct {
     Linked LinkedNode // a state.Value from the Node store; zero while in flight
-    Cost   float64    // a state.Value from its own entry, reading its instance type, offering and NodePool
+    Cost   float64    // a state.Value from its own entry, reading its NodeClass, instance type and offering
 }
 type LinkedNode struct {
     Node  *corev1.Node // the Node whose owner reference names this NodeClaim
@@ -879,7 +879,9 @@ type Derived struct {
   price the `NodeClaimPriceProvider` gives for the NodeClaim alone, or its
   offering's price, the first offering of its NodeClass's instance type in its
   zone and capacity type, and of its reservation for a reserved NodeClaim,
-  with the NodeOverlays its NodePool meets applied: a `Derive` from the
+  with the NodeOverlays its own labels meet applied, which carry its
+  NodePool's name and template labels from its creation, so a NodePool's
+  labels changed after launch don't reprice its NodeClaims: a `Derive` from the
   NodeClaim store onto itself, keyed by the NodeClaim's name while it has
   every label that prices it. The provider's price for the NodeClaim alone
   comes from neither the published set nor the overlays, so it waits on

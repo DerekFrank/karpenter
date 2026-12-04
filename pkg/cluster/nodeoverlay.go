@@ -89,8 +89,8 @@ func (c CapacityOverlays) For(nodePool scheduling.Requirements) corev1.ResourceL
 	return capacity
 }
 
-// For resolves the price adjustments for a NodePool, by its nodePoolRequirements: the highest weight adjustment whose
-// condition the NodePool meets.
+// For resolves the price adjustments for a NodePool, by its nodePoolRequirements, or for a NodeClaim, by its labels:
+// the highest weight adjustment whose condition they meet.
 func (p PriceOverlays) For(nodePool scheduling.Requirements) (string, bool) {
 	for _, a := range p {
 		if nodePool.IsCompatible(a.Condition) {
