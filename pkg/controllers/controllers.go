@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"sigs.k8s.io/karpenter/pkg/controllers/capacityquota"
 
 	"github.com/awslabs/operatorpkg/controller"
 	"github.com/awslabs/operatorpkg/object"
@@ -185,7 +186,7 @@ func NewControllers(
 	// The quota controller enforces each CapacityQuota the CapacityQuota store holds, which follows them only with the
 	// CapacityQuota feature gate.
 	if options.FromContext(ctx).FeatureGates.CapacityQuota {
-		controllers = append(controllers, cluster.NewQuotaController(s.CapacityQuotas))
+		controllers = append(controllers, capacityquota.NewController(s.QuotaEnforcement))
 	}
 	if options.FromContext(ctx).FeatureGates.StaticCapacity {
 		controllers = append(controllers, staticprovisioning.NewController(cloudProvider, s.NodeClaims, s.NodePools, p))

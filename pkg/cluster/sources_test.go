@@ -86,5 +86,5 @@ func (n *NodePools) Put(nodePool *v1.NodePool) { sources(n).Put(nodePool) }
 // quota controller would on the store's change.
 func (s *CapacityQuotas) Put(capacityQuota *autoscalingv1beta1.CapacityQuota) {
 	sources(s).Put(capacityQuota)
-	lo.Must0(s.rebuild(capacityQuota.Name))
+	lo.Must0(s.enforcement.Enforce(capacityQuota.Name))
 }

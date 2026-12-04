@@ -44,9 +44,6 @@ type ClusterDerived struct {
 	// UnmanagedNodes counts the Nodes with neither a NodeClaim owner reference nor the NodePool label (Unmanaged), fed
 	// by the Node store.
 	UnmanagedNodes int
-	// PendingQuotas counts the CapacityQuotas whose spec the quota controller hasn't enforced yet, fed by the
-	// CapacityQuota store with the CapacityQuota feature gate, and zero without it.
-	PendingQuotas int
 	// NodeHealth counts the tracked Nodes, and those the unhealthy func given to DeriveNodeHealth accepts, fed by the
 	// Node store once a controller calls DeriveNodeHealth from its Register, and zero otherwise.
 	NodeHealth NodeCounts
@@ -90,18 +87,6 @@ func (c *Clusters) deriveUnmanagedNodes(nodes *node.Store) {
 		},
 		func(string, node.Entry) state.Count { return 1 },
 		func(d *ClusterDerived) *int { return &d.UnmanagedNodes }, state.FromObject())
-}
-
-// derivePendingQuotas keeps PendingQuotas from the CapacityQuota store: each CapacityQuota whose spec isn't the one
-// its enforced quota was built from counts one. New builds it only with the CapacityQuota feature gate, since only
-// then does State.Register start the CapacityQuota store, whose sync the Derive's waits on.
-func (c *Clusters) derivePendingQuotas(quotas *CapacityQuotas) {
-	state.Derive(quotas.quotas.Reader, c.store,
-		func(_ string, e CapacityQuotaEntry) Cluster {
-			return lo.Ternary(specOf(e.Object).Equal(e.Intent.Enforced.Value.applied), Cluster{}, TheCluster)
-		},
-		func(string, CapacityQuotaEntry) state.Count { return 1 },
-		func(d *ClusterDerived) *int { return &d.PendingQuotas })
 }
 
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,

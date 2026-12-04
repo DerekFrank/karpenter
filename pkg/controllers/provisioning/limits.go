@@ -36,8 +36,9 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
-// ErrCapacityQuotasNotSynced is the refusal of a reservation made before the CapacityQuota store has synced, which a
-// caller retries rather than treating as a limit the NodeClaim doesn't fit.
+// ErrCapacityQuotasNotSynced is the refusal of a reservation made before the CapacityQuota store has synced, or
+// against a quota whose enforced selector isn't swept yet, which a caller retries rather than treating as a limit the
+// NodeClaim doesn't fit.
 var ErrCapacityQuotasNotSynced = errors.New("waiting for capacityquotas to sync")
 
 // ReserveLimits holds each NodeClaim's place against its NodePool's resource limits and, with the CapacityQuota
@@ -101,11 +102,16 @@ func (p *Provisioner) reserveLimits(ctx context.Context, nodePool *v1.NodePool, 
 		return nil, ErrCapacityQuotasNotSynced
 	}
 	quotaReservations, refused := p.capacityQuotas.Reserve(karpentercluster.LaunchRequirements(n.Requirements, n.InstanceTypeOptions), value, replacing)
-	if refused != "" {
+	if refused != nil {
 		// A refused Reserve holds nothing; releasing what it returned keeps that true if it ever returns some.
 		quotaReservations.Release()
 		reservations.Release()
-		return nil, serrors.Wrap(fmt.Errorf("all available instance types exceed limits for capacityquota"), "NodePool", klog.KObj(nodePool), "CapacityQuota", klog.KRef("", refused))
+		// A quota whose new selector isn't swept yet is no limit yet, and the next round retries, as before the
+		// CapacityQuota store syncs.
+		if refused.NotSynced {
+			return nil, serrors.Wrap(ErrCapacityQuotasNotSynced, "NodePool", klog.KObj(nodePool), "CapacityQuota", klog.KRef("", refused.Quota))
+		}
+		return nil, serrors.Wrap(fmt.Errorf("all available instance types exceed limits for capacityquota"), "NodePool", klog.KObj(nodePool), "CapacityQuota", klog.KRef("", refused.Quota))
 	}
 	for _, r := range quotaReservations {
 		reservations = append(reservations, r)

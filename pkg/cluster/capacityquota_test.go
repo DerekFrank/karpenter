@@ -19,17 +19,19 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"sync"
 
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -51,12 +53,11 @@ var _ = Describe("CapacityQuota", func() {
 		s = newSuiteState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}))
 	})
 	quotas := func() *CapacityQuotas { return s.CapacityQuotas }
-	// enforce reconciles the quota controller for the CapacityQuota named name, as its source enqueues it on the
+	// enforce enforces the CapacityQuota named name, as the quota controller does once its source enqueues it on the
 	// CapacityQuota store's change.
 	enforce := func(name string) {
 		GinkgoHelper()
-		_, err := NewQuotaController(quotas()).Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
-		Expect(err).ToNot(HaveOccurred())
+		Expect(s.QuotaEnforcement.Enforce(name)).To(Succeed())
 	}
 	// putQuota applies the CapacityQuota and enforces it.
 	putQuota := func(q *autoscalingv1beta1.CapacityQuota) {
@@ -73,6 +74,18 @@ var _ = Describe("CapacityQuota", func() {
 	reserved := func(name string) corev1.ResourceList { return derivedOf(quotas().Reader, name).Reserved }
 	// teamA is a NodeClaim of team a that hasn't launched.
 	teamA := []scheduling.Requirements{scheduling.NewLabelRequirements(map[string]string{"team": "a"})}
+	teamB := []scheduling.Requirements{scheduling.NewLabelRequirements(map[string]string{"team": "b"})}
+	// registeredNode is the registered Node of the launched NodeClaim nc, with nc's labels and labels.
+	registeredNode := func(nc *v1.NodeClaim, labels map[string]string) *corev1.Node {
+		GinkgoHelper()
+		stored := &v1.NodeClaim{}
+		Expect(env.Client.Get(context.Background(), client.ObjectKeyFromObject(nc), stored)).To(Succeed())
+		return test.Node(test.NodeOptions{ObjectMeta: metav1.ObjectMeta{
+			Name:            nc.Name,
+			Labels:          lo.Assign(nc.Labels, map[string]string{v1.NodeRegisteredLabelKey: "true", corev1.LabelInstanceTypeStable: "x"}, labels),
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "karpenter.sh/v1", Kind: "NodeClaim", Name: nc.Name, UID: stored.UID}},
+		}, ProviderID: nc.Status.ProviderID, Capacity: nc.Status.Capacity})
+	}
 
 	It("should count launched NodeClaims against the quotas that select them", func() {
 		putQuota(capacityQuota("a", team("a"), "8"))
@@ -138,10 +151,11 @@ var _ = Describe("CapacityQuota", func() {
 	})
 	It("should enforce a quota from its controller, not on the CapacityQuota store's notification, and be synced once it has", func() {
 		apply(quotaNodeClaim("nc", "a", "4"))
-		// The informer feeds the CapacityQuota store; nothing rebuilds on the goroutine that changes it.
+		// The informer feeds the CapacityQuota store; nothing enforces on the goroutine that changes it.
 		apply(capacityQuota("q", team("a"), "8"))
 		Expect(quotas().Quotas()).To(BeEmpty(), "enforced on the store's notification")
-		Expect(quotas().Synced()).To(BeFalse(), "synced before the quota is enforced")
+		Expect(quotas().Synced()).To(BeTrue(), "a CapacityQuota the controller hasn't enforced isn't a quota yet")
+		Expect(used("q")).To(BeEmpty(), "counted against a quota that isn't enforced")
 
 		enforce("q")
 		Expect(quotas().Quotas()).To(HaveLen(1))
@@ -150,9 +164,8 @@ var _ = Describe("CapacityQuota", func() {
 		Eventually(func() string { return cpuOf(used("q")).String() }).Should(Equal("4"))
 		Expect(quotas().Synced()).To(BeTrue())
 
+		// The enforced quota is the CapacityQuota's intent, so it goes with its entry.
 		remove(&autoscalingv1beta1.CapacityQuota{ObjectMeta: metav1.ObjectMeta{Name: "q"}})
-		Expect(quotas().Synced()).To(BeFalse(), "synced while a deleted quota is enforced")
-		enforce("q")
 		Expect(quotas().Quotas()).To(BeEmpty())
 		Eventually(func() corev1.ResourceList { return used("q") }).Should(BeEmpty())
 		Expect(quotas().Synced()).To(BeTrue())
@@ -163,7 +176,7 @@ var _ = Describe("CapacityQuota", func() {
 		Expect(quotas().Quotas()).To(BeEmpty())
 		Expect(quotas().Synced()).To(BeTrue())
 		reservations, refused := quotas().Reserve(teamA, nodeResources("1"), nil)
-		Expect(refused).To(BeEmpty())
+		Expect(refused).To(BeNil())
 		Expect(reservations).To(BeEmpty())
 	})
 	It("should reserve against every quota a NodeClaim may match, in name order, and hold none when one refuses", func() {
@@ -174,12 +187,12 @@ var _ = Describe("CapacityQuota", func() {
 
 		// Fits team a's quota, but not the cluster-wide one, so it holds against neither.
 		reservations, refused := quotas().Reserve(teamA, nodeResources("6"), nil)
-		Expect(refused).To(Equal("all"))
+		Expect(refused).To(Equal(&QuotaRefusal{Quota: "all"}))
 		Expect(reservations).To(BeEmpty())
 		Expect(reserved("a")).To(BeEmpty())
 
 		reservations, refused = quotas().Reserve(teamA, nodeResources("4"), nil)
-		Expect(refused).To(BeEmpty())
+		Expect(refused).To(BeNil())
 		Expect(reservations).To(HaveLen(2))
 		Eventually(func() string { return cpuOf(reserved("a")).String() }).Should(Equal("4"))
 		Eventually(func() string { return cpuOf(reserved("all")).String() }).Should(Equal("4"))
@@ -199,7 +212,7 @@ var _ = Describe("CapacityQuota", func() {
 		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("2"))
 		Eventually(func() corev1.ResourceList { return reserved("a") }).Should(BeEmpty())
 	})
-	It("should release a bound reservation once its NodeClaim launches where the quota doesn't select it", func() {
+	It("should release a bound reservation once its NodeClaim launches, and stop counting it once its Node registers where the quota doesn't select it", func() {
 		putQuota(capacityQuota("zone-1", &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelTopologyZone: "test-zone-1"}}, "8"))
 		reservations, _ := quotas().Reserve([]scheduling.Requirements{scheduling.NewRequirements()}, nodeResources("8"), nil)
 		Expect(reservations).To(HaveLen(1))
@@ -208,28 +221,95 @@ var _ = Describe("CapacityQuota", func() {
 		launched := quotaNodeClaim("nc", "", "2")
 		launched.Labels[corev1.LabelTopologyZone] = "test-zone-2"
 		apply(launched)
-		Eventually(func() corev1.ResourceList { return used("zone-1") }).Should(BeEmpty())
+		// Until its Node registers, the NodeClaim is counted by its requirements, which leave its zone open.
+		Eventually(func() string { return cpuOf(used("zone-1")).String() }).Should(Equal("2"))
 		Eventually(func() corev1.ResourceList { return reserved("zone-1") }).Should(BeEmpty())
+
+		apply(registeredNode(launched, map[string]string{corev1.LabelTopologyZone: "test-zone-2"}))
+		Eventually(func() corev1.ResourceList { return used("zone-1") }).Should(BeEmpty())
 	})
 	It("should credit the NodeClaims a replacement replaces", func() {
 		putQuota(capacityQuota("a", team("a"), "8"))
 		apply(quotaNodeClaim("candidate", "a", "8"))
 		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("8"))
 		_, refused := quotas().Reserve(teamA, nodeResources("8"), nil)
-		Expect(refused).To(Equal("a"))
+		Expect(refused).To(Equal(&QuotaRefusal{Quota: "a"}))
 		reservations, refused := quotas().Reserve(teamA, nodeResources("8"), []string{"candidate"})
-		Expect(refused).To(BeEmpty())
+		Expect(refused).To(BeNil())
 		Expect(reservations).To(HaveLen(1))
 	})
-	It("should release the reservations against a quota whose spec changes, and admit against the new spec", func() {
+	It("should keep the reservations against a quota whose limits change, and admit against the new limits", func() {
 		putQuota(capacityQuota("a", team("a"), "8"))
 		reservations, _ := quotas().Reserve(teamA, nodeResources("8"), nil)
 		Expect(reservations).To(HaveLen(1))
 		putQuota(capacityQuota("a", team("a"), "16"))
-		Eventually(func() corev1.ResourceList { return reserved("a") }).Should(BeEmpty())
-		reservations, refused := quotas().Reserve(teamA, nodeResources("16"), nil)
-		Expect(refused).To(BeEmpty())
+		Expect(cpuOf(reserved("a")).String()).To(Equal("8"), "the reservation, held across the quota's change")
+		_, refused := quotas().Reserve(teamA, nodeResources("16"), nil)
+		Expect(refused).To(Equal(&QuotaRefusal{Quota: "a"}))
+		reservations, refused = quotas().Reserve(teamA, nodeResources("8"), nil)
+		Expect(refused).To(BeNil())
 		Expect(reservations).To(HaveLen(1))
+	})
+	It("should refuse a reservation against a quota whose new selector isn't swept yet, and admit once it is", func() {
+		putQuota(capacityQuota("q", team("a"), "8"))
+		apply(quotaNodeClaim("nc-a", "a", "4"))
+		apply(quotaNodeClaim("nc-b", "b", "2"))
+		Eventually(func() string { return cpuOf(used("q")).String() }).Should(Equal("4"))
+		// The sweep touches each NodeClaim the new selector moves; a reservation made from inside it is refused.
+		var during []*QuotaRefusal
+		stop := s.NodeClaims.Subscribe(func(state.Change[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]) {
+			if _, refused := quotas().Reserve(teamB, nodeResources("1"), nil); refused != nil {
+				during = append(during, refused)
+			}
+		})
+		putQuota(capacityQuota("q", team("b"), "8"))
+		stop()
+		Expect(during).ToNot(BeEmpty(), "no reservation was made during the sweep")
+		Expect(during).To(HaveEach(Equal(&QuotaRefusal{Quota: "q", NotSynced: true})))
+		Expect(quotas().Synced()).To(BeTrue())
+		Expect(cpuOf(used("q")).String()).To(Equal("2"))
+		reservations, refused := quotas().Reserve(teamB, nodeResources("1"), nil)
+		Expect(refused).To(BeNil())
+		Expect(reservations).To(HaveLen(1))
+	})
+	It("should move a relabeled Node's usage between quotas without admission, over a limit if it must", func() {
+		putQuota(capacityQuota("a", team("a"), "8"))
+		putQuota(capacityQuota("b", team("b"), "1"))
+		node := test.Node(test.NodeOptions{ObjectMeta: metav1.ObjectMeta{Name: "relabeled", Labels: map[string]string{"team": "a"}}, Capacity: cpu("6")})
+		apply(node)
+		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("6"))
+		node.Labels["team"] = "b"
+		apply(node)
+		Eventually(func() string { return cpuOf(used("b")).String() }).Should(Equal("6"), "b counts what was relabeled into it, over its limit")
+		Expect(used("a")).To(BeEmpty())
+	})
+	It("should count a node against every quota that selects it", func() {
+		putQuota(capacityQuota("a", team("a"), "8"))
+		putQuota(capacityQuota("all", nil, "8"))
+		putQuota(capacityQuota("b", team("b"), "8"))
+		apply(quotaNodeClaim("nc", "a", "4"))
+		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("4"))
+		Eventually(func() string { return cpuOf(used("all")).String() }).Should(Equal("4"))
+		Expect(used("b")).To(BeEmpty())
+	})
+	It("should count an in-flight NodeClaim by its requirements, then by its Node's labels once it registers", func() {
+		zone := func(z string) *metav1.LabelSelector {
+			return &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelTopologyZone: z}}
+		}
+		putQuota(capacityQuota("zone-1", zone("test-zone-1"), "8"))
+		putQuota(capacityQuota("zone-2", zone("test-zone-2"), "8"))
+		putQuota(capacityQuota("zone-3", zone("test-zone-3"), "8"))
+		nc := quotaNodeClaim("nc", "a", "2")
+		nc.Spec.Requirements = append(nc.Spec.Requirements, v1.NodeSelectorRequirementWithMinValues{
+			Key: corev1.LabelTopologyZone, Operator: corev1.NodeSelectorOpIn, Values: []string{"test-zone-1", "test-zone-2"}})
+		apply(nc)
+		Eventually(func() string { return cpuOf(used("zone-1")).String() }).Should(Equal("2"))
+		Eventually(func() string { return cpuOf(used("zone-2")).String() }).Should(Equal("2"))
+		Expect(used("zone-3")).To(BeEmpty(), "counted where its requirements rule it out")
+
+		apply(registeredNode(nc, map[string]string{corev1.LabelTopologyZone: "test-zone-2", "team": "a"}))
+		Eventually(func() corev1.ResourceList { return used("zone-1") }).Should(BeEmpty())
+		Expect(cpuOf(used("zone-2")).String()).To(Equal("2"))
 	})
 	// The reservers race through env.Client.
 	Context("Concurrent reservers", func() {
@@ -397,12 +477,19 @@ func capacityQuota(name string, selector *metav1.LabelSelector, cpuLimit string)
 	}
 }
 
-// quotaNodeClaim is a NodeClaim of team t, or of no team for "", launched with c CPU unless c is "".
+// quotaNodeClaim is a NodeClaim of team t, or of no team for "", launched with c CPU unless c is "", with its labels in
+// its requirements, as the provisioner makes them.
 func quotaNodeClaim(name, t, c string) *v1.NodeClaim {
 	nc := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{v1.NodePoolLabelKey: "np"}}})
 	nc.Status.ProviderID = ""
 	if t != "" {
 		nc.Labels["team"] = t
+	}
+	// The provisioner folds a NodeClaim's labels into its requirements, which carry them until its Node registers.
+	nc.Spec.Requirements = nil
+	for _, key := range slices.Sorted(maps.Keys(nc.Labels)) {
+		value := nc.Labels[key]
+		nc.Spec.Requirements = append(nc.Spec.Requirements, v1.NodeSelectorRequirementWithMinValues{Key: key, Operator: corev1.NodeSelectorOpIn, Values: []string{value}})
 	}
 	if c != "" {
 		nc.Status.ProviderID = "fake://" + name

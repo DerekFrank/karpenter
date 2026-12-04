@@ -29,6 +29,7 @@ import (
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/controllers/capacityquota"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -36,12 +37,12 @@ import (
 
 var _ = Describe("CapacityQuota", func() {
 	var quotas []*autoscalingv1beta1.CapacityQuota
-	var quotaController *karpentercluster.QuotaController
+	var quotaController *capacityquota.Controller
 	BeforeEach(func() {
 		ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}))
 		quotas = nil
 		// quotaController stands in for the running quota controller, reconciled as setup after each CapacityQuota change.
-		quotaController = karpentercluster.NewQuotaController(cs.CapacityQuotas)
+		quotaController = capacityquota.NewController(cs.QuotaEnforcement)
 	})
 	AfterEach(func() {
 		for _, q := range quotas {

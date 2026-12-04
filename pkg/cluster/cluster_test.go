@@ -17,14 +17,10 @@ limitations under the License.
 package cluster
 
 import (
-	"context"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -55,20 +51,19 @@ var _ = Describe("Cluster", func() {
 		remove(unlaunched, launched, deleting)
 		Eventually(func() ClusterDerived { return derivedOf(s.Cluster.Reader, TheCluster) }).Should(BeZero())
 	})
-	It("should count the CapacityQuotas not enforced yet with the CapacityQuota feature gate, and none without it", func() {
+	It("should enforce CapacityQuotas with the CapacityQuota feature gate, and be synced without it", func() {
 		gated := newSuiteState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}))
 		ungated := newSuiteState(testContext())
 		q := capacityQuota("q", team("a"), "8")
 		apply(q)
 		DeferCleanup(func() { remove(q) })
-		Eventually(func() int { return derivedOf(gated.Cluster.Reader, TheCluster).PendingQuotas }).Should(Equal(1))
-		Expect(gated.CapacityQuotas.Synced()).To(BeFalse())
-		Expect(derivedOf(ungated.Cluster.Reader, TheCluster).PendingQuotas).To(BeZero())
+		Eventually(func() bool { _, ok := gated.CapacityQuotas.Get("q"); return ok }).Should(BeTrue())
+		Expect(gated.CapacityQuotas.Quotas()).To(BeEmpty(), "enforced before the quota controller ran")
 		Expect(ungated.Cluster.Synced()).To(BeTrue())
+		Expect(ungated.CapacityQuotas.Synced()).To(BeTrue())
 
-		_, err := NewQuotaController(gated.CapacityQuotas).Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "q"}})
-		Expect(err).ToNot(HaveOccurred())
-		Eventually(func() int { return derivedOf(gated.Cluster.Reader, TheCluster).PendingQuotas }).Should(BeZero())
+		Expect(gated.QuotaEnforcement.Enforce("q")).To(Succeed())
+		Expect(gated.CapacityQuotas.Quotas()).To(HaveLen(1))
 		Expect(gated.CapacityQuotas.Synced()).To(BeTrue())
 	})
 	It("should count node health by the policy DeriveNodeHealth and DeriveLegacyNodeHealth are built with, and panic on a second build", func() {
