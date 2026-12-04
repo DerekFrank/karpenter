@@ -110,13 +110,11 @@ var _ = state.NewObjectStore[string, string, struct{}, struct{}]() // want `stat
 type tested int
 
 func (t tested) Update(f int, prev tested) int { return f + int(t-prev) }
-func (t tested) Delete(f int) int              { return f - int(t) }
 
 // untested is a Contribution without one.
 type untested int // want `untested is a Contribution without a statetest.ExpectContribution test`
 
 func (u untested) Update(f int, prev untested) int { return f + int(u-prev) }
-func (u untested) Delete(f int) int                { return f - int(u) }
 
 // disrupt writes a copy of the NodeClaim a store holds, never the NodeClaim itself.
 func disrupt(ctx context.Context, kubeClient client.Writer, node cluster.NodeView) {

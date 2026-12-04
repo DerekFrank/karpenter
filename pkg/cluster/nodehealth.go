@@ -67,7 +67,7 @@ func (h *NodeHealth) Cluster() NodeCounts {
 }
 
 // nodeCount is a Node's contribution to its counts: one node, and one unhealthy node if it's unhealthy. The zero
-// nodeCount contributes nothing.
+// nodeCount contributes nothing, so its Update takes prev out.
 type nodeCount struct {
 	nodes     state.Count
 	unhealthy state.Count
@@ -80,12 +80,6 @@ func newNodeCount(unhealthy bool) nodeCount {
 func (n nodeCount) Update(f NodeCounts, prev nodeCount) NodeCounts {
 	f.Nodes = n.nodes.Update(f.Nodes, prev.nodes)
 	f.Unhealthy = n.unhealthy.Update(f.Unhealthy, prev.unhealthy)
-	return f
-}
-
-func (n nodeCount) Delete(f NodeCounts) NodeCounts {
-	f.Nodes = n.nodes.Delete(f.Nodes)
-	f.Unhealthy = n.unhealthy.Delete(f.Unhealthy)
 	return f
 }
 

@@ -71,8 +71,10 @@ type volume struct {
 
 // podContribution is a pod's contribution to the usage of the Node it's bound to. Each field of the usage is written
 // through a shared contribution, but for the host ports, the volumes and the anti-affinity pods, which fold the pod in
-// by its key or its PVCs, a shape no shared contribution has. Its counts are flags it turns into a state.Count as it
-// writes them, which keeps it small: Derive keeps one per pod, and a map holds a record over 128 bytes apart.
+// by its key or its PVCs, a shape no shared contribution has. The pod it holds is the key it folds in by, so the zero
+// podContribution, which holds none, takes out what prev folded in by prev's pod. Its counts are flags it turns into a
+// state.Count as it writes them, which keeps it small: Derive keeps one per pod, and a map holds a record over 128
+// bytes apart.
 type podContribution struct {
 	pod            *corev1.Pod
 	requests       resources.Resources
@@ -136,7 +138,8 @@ func (p podContribution) daemonSetLimits() resources.Resources {
 	return lo.Ternary(p.daemonSet, p.limits, nil)
 }
 
-// Update replaces prev's contribution with p's, copying each map at most once.
+// Update replaces prev's contribution with p's, copying each map at most once. It takes prev's host ports and
+// anti-affinity out by prev's pod, and puts p's in by p's, so the zero p removes prev.
 func (p podContribution) Update(f NodeUsage, prev podContribution) NodeUsage {
 	f.Pods = count(p.pod != nil).Update(f.Pods, count(prev.pod != nil))
 	f.Requests = p.requests.Update(f.Requests, prev.requests)
@@ -146,10 +149,11 @@ func (p podContribution) Update(f NodeUsage, prev podContribution) NodeUsage {
 	f.Terminating = count(p.terminating).Update(f.Terminating, count(prev.terminating))
 	f.DoNotDisrupt = count(p.doNotDisrupt).Update(f.DoNotDisrupt, count(prev.doNotDisrupt))
 	f.DisruptionCost = p.disruptionCost.Update(f.DisruptionCost, prev.disruptionCost)
-	key := client.ObjectKeyFromObject(p.pod)
 	if len(prev.hostPorts) > 0 || len(p.hostPorts) > 0 {
 		f.HostPorts = lo.TernaryF(f.HostPorts == nil, scheduling.NewHostPortUsage, f.HostPorts.DeepCopy)
-		f.HostPorts.DeletePod(key)
+		if len(prev.hostPorts) > 0 {
+			f.HostPorts.DeletePod(client.ObjectKeyFromObject(prev.pod))
+		}
 		if len(p.hostPorts) > 0 {
 			f.HostPorts.Add(p.pod, p.hostPorts)
 		}
@@ -159,35 +163,12 @@ func (p podContribution) Update(f NodeUsage, prev podContribution) NodeUsage {
 	}
 	if prev.antiAffinity || p.antiAffinity {
 		f.AntiAffinityPods = maps.Clone(f.AntiAffinityPods)
-		delete(f.AntiAffinityPods, key)
-		if p.antiAffinity {
-			f.AntiAffinityPods = lo.Assign(f.AntiAffinityPods, map[types.NamespacedName]*corev1.Pod{key: p.pod})
+		if prev.antiAffinity {
+			delete(f.AntiAffinityPods, client.ObjectKeyFromObject(prev.pod))
 		}
-		f.AntiAffinityPods = lo.Ternary(len(f.AntiAffinityPods) == 0, nil, f.AntiAffinityPods)
-	}
-	return f
-}
-
-func (p podContribution) Delete(f NodeUsage) NodeUsage {
-	f.Pods = count(p.pod != nil).Delete(f.Pods)
-	f.Requests = p.requests.Delete(f.Requests)
-	f.Limits = p.limits.Delete(f.Limits)
-	f.DaemonSetRequests = p.daemonSetRequests().Delete(f.DaemonSetRequests)
-	f.DaemonSetLimits = p.daemonSetLimits().Delete(f.DaemonSetLimits)
-	f.Terminating = count(p.terminating).Delete(f.Terminating)
-	f.DoNotDisrupt = count(p.doNotDisrupt).Delete(f.DoNotDisrupt)
-	f.DisruptionCost = p.disruptionCost.Delete(f.DisruptionCost)
-	key := client.ObjectKeyFromObject(p.pod)
-	if len(p.hostPorts) > 0 {
-		f.HostPorts = f.HostPorts.DeepCopy()
-		f.HostPorts.DeletePod(key)
-	}
-	if len(p.volumes) > 0 {
-		f.Volumes = countVolumes(maps.Clone(f.Volumes), p.volumes, -1)
-	}
-	if p.antiAffinity {
-		f.AntiAffinityPods = maps.Clone(f.AntiAffinityPods)
-		delete(f.AntiAffinityPods, key)
+		if p.antiAffinity {
+			f.AntiAffinityPods = lo.Assign(f.AntiAffinityPods, map[types.NamespacedName]*corev1.Pod{client.ObjectKeyFromObject(p.pod): p.pod})
+		}
 		f.AntiAffinityPods = lo.Ternary(len(f.AntiAffinityPods) == 0, nil, f.AntiAffinityPods)
 	}
 	return f

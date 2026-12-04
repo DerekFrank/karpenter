@@ -49,7 +49,6 @@ func newCPUClaims(clk *clocktesting.FakeClock, onExpire func(string, heldCPU)) (
 type heldCPU int
 
 func (h heldCPU) Update(f int, prev heldCPU) int { return f + int(h-prev) }
-func (h heldCPU) Delete(f int) int               { return f - int(h) }
 
 // reserved is the field claims hold in.
 func reserved(f *poolFields) *int { return &f.Reserved }

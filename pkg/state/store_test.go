@@ -58,12 +58,6 @@ func (u usage) Update(f poolFields, prev usage) poolFields {
 	return f
 }
 
-func (u usage) Delete(f poolFields) poolFields {
-	f.CPU -= u.CPU
-	f.Count -= u.Count
-	return f
-}
-
 // whole is the field of a Derive that writes the whole of its target's fields.
 func whole[D any](d *D) *D { return d }
 
@@ -152,25 +146,23 @@ func (c poolCPU) Update(f clusterFields, prev poolCPU) clusterFields {
 	f.CPU += int64(c - prev)
 	return f
 }
-func (c poolCPU) Delete(f clusterFields) clusterFields { f.CPU -= int64(c); return f }
 
-// counted counts its Update and Delete calls, to check how Derive dispatches.
+// counted counts its Update calls, those on the zero counted that remove a source apart, to check how Derive
+// dispatches.
 type counted struct {
 	Name string
 	CPU  int64
 }
 
-type dispatches struct{ Updates, Deletes, CPU int64 }
+type dispatches struct{ Updates, Removes, CPU int64 }
 
 func (c counted) Update(f dispatches, prev counted) dispatches {
-	f.Updates++
+	if c.Name == "" {
+		f.Removes++
+	} else {
+		f.Updates++
+	}
 	f.CPU += c.CPU - prev.CPU
-	return f
-}
-
-func (c counted) Delete(f dispatches) dispatches {
-	f.Deletes++
-	f.CPU -= c.CPU
 	return f
 }
 
@@ -679,7 +671,7 @@ var _ = ginkgo.Describe("Derive", func() {
 		nodeClaims.s.touch(types.NamespacedName{Name: "a"})
 		Expect(fields(s, "x")).To(cpuAndCount(6, 1), "x after a touch, want the recomputed cpu")
 	})
-	ginkgo.It("should dispatch Update and Delete", func() {
+	ginkgo.It("should dispatch Update, removing with the zero contribution", func() {
 		nodeClaims := newNodeClaims()
 		s := NewStore[string, string, dispatches, struct{}]()
 		Derive(nodeClaims.Reader, s, poolOf, func(_ types.NamespacedName, e nodeClaimEntry) counted {
@@ -698,10 +690,10 @@ var _ = ginkgo.Describe("Derive", func() {
 		put(nodeClaims, nodeClaim("a", "y", 4, "4"))
 		Expect(fields(s, "y")).To(Equal(dispatches{Updates: 1, CPU: 4}), "y after a moved, want an Update")
 		put(nodeClaims, nodeClaim("b", "x", 5, "1"))
-		Expect(fields(s, "x")).To(Equal(dispatches{Updates: 1, CPU: 1}), "x once a left and b arrived: a's Delete dropped the entry, b's Update rebuilt it")
+		Expect(fields(s, "x")).To(Equal(dispatches{Updates: 1, CPU: 1}), "x once a left and b arrived: a's removal dropped the entry, b's Update rebuilt it")
 		put(nodeClaims, nodeClaim("a", "", 6, "4"))
 		_, ok := s.Get("y")
-		Expect(ok).To(BeFalse(), "y once a's key became zero, want its Delete to drop it")
+		Expect(ok).To(BeFalse(), "y once a's key became zero, want its removal to drop it")
 		remove(nodeClaims, types.NamespacedName{Name: "b"})
 		remove(nodeClaims, types.NamespacedName{Name: "b"})
 		_, ok = s.Get("x")
@@ -775,6 +767,27 @@ var _ = ginkgo.Describe("Close", func() {
 		nodes.Close()
 		pvcs.Feed(pvc("x"), 5)
 		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {CPU: 2, Count: 1}}), "once closed, want no recompute")
+	})
+	ginkgo.It("should drop every subscriber, so a Derive from it into another store stops updating", func() {
+		cpus, s := NewStore[string, int64, struct{}, struct{}](), newPools()
+		Derive(cpus.Reader, s, func(string, Entry[int64, struct{}, struct{}]) string { return "x" },
+			func(_ string, e Entry[int64, struct{}, struct{}]) Count { return Count(e.Object) },
+			func(f *poolFields) *int { return &f.Count })
+		var notes int
+		note := func(Change[string, int64, struct{}, struct{}]) { notes++ }
+		cpus.Subscribe(note)
+		cpus.Feed("a", 2)
+		Expect(fields(s, "x").Count).To(Equal(2))
+		Expect(notes).To(Equal(1))
+
+		cpus.Close()
+		cpus.Subscribe(note)
+		cpus.s.mu.Lock()
+		Expect(cpus.s.subscribers).To(BeEmpty(), "subscribers of the closed store, once subscribed to")
+		cpus.s.mu.Unlock()
+		cpus.Feed("a", 5)
+		Expect(fields(s, "x").Count).To(Equal(2), "x once its source closed, want what it held")
+		Expect(notes).To(Equal(1), "notes once the store closed, want none")
 	})
 })
 

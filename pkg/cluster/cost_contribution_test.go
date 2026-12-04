@@ -51,10 +51,10 @@ var _ = Describe("nodeClaimOffering", func() {
 	It("should leave the fields it gets intact", func() {
 		f := NodePoolOfferings{Offerings: map[OfferingKey]int{spot.offering: 1}}
 		spot.Update(f, nodeClaimOffering{})
-		spot.Delete(f)
+		nodeClaimOffering{}.Update(f, spot)
 		Expect(f.Offerings).To(HaveKeyWithValue(spot.offering, 1), "fields changed to %+v", f)
-		got := spot.Delete(f)
-		Expect(got.Offerings).To(BeNil(), "Delete of the last contribution should give the zero fields")
-		Expect(got.Fixed).To(BeNil(), "Delete of the last contribution should give the zero fields")
+		got := nodeClaimOffering{}.Update(f, spot)
+		Expect(got.Offerings).To(BeNil(), "removing the last contribution should give the zero fields")
+		Expect(got.Fixed).To(BeNil(), "removing the last contribution should give the zero fields")
 	})
 })

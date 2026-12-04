@@ -781,8 +781,8 @@ var _ = Describe("Resources contribution", func() {
 	})
 	It("should drop the resources it sums to zero, and leave the field it gets intact", func() {
 		f := list("2", "1Gi")
-		Expect(resources.Resources(list("2", "1Gi")).Delete(f)).To(BeNil(), "the last contribution leaving")
-		Expect(f).To(Equal(list("2", "1Gi")), "the field Delete got")
+		Expect(resources.Resources(nil).Update(f, resources.Resources(list("2", "1Gi")))).To(BeNil(), "the last contribution leaving")
+		Expect(f).To(Equal(list("2", "1Gi")), "the field the removal got")
 		got := resources.Resources{v1.ResourceCPU: resource.MustParse("1")}.Update(f, resources.Resources{v1.ResourceCPU: resource.MustParse("2")})
 		ExpectResources(got, v1.ResourceList{v1.ResourceCPU: resource.MustParse("1"), v1.ResourceMemory: resource.MustParse("1Gi")})
 		Expect(f).To(Equal(list("2", "1Gi")), "the field Update got")

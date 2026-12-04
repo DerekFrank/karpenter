@@ -19,7 +19,6 @@ package statetest
 
 type Contribution[F, C any] interface {
 	Update(fields F, prev C) F
-	Delete(fields F) F
 }
 
 func ExpectContribution[F any, C Contribution[F, C]](_ any, _ F, _, _ C) {}

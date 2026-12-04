@@ -91,13 +91,20 @@ var _ = Describe("Contributions", func() {
 			p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "DaemonSet", Name: "ds", UID: "ds", Controller: new(true)}}
 		}
 		terminating := func(p *corev1.Pod) { p.DeletionTimestamp = &metav1.Time{Time: time.Unix(10, 0)} }
+		antiAffinity := func(p *corev1.Pod) {
+			p.Spec.Affinity = &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+				TopologyKey: corev1.LabelHostname, LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "a"}},
+			}}}}
+		}
 		of := podContributionOf(options.ToContext(context.Background(), test.Options()), newPVCs())
 		contribution := func(p *corev1.Pod) podContribution { return of(client.ObjectKeyFromObject(p), PodEntry{Object: p}) }
-		other := contribution(pod("other", "1", withPVC, withHostPort)).Update(NodeUsage{CSIDrivers: []storagev1.CSINodeDriver{{Name: "a"}}}, podContribution{})
+		other := contribution(pod("other", "1", withPVC, withHostPort, antiAffinity)).Update(NodeUsage{CSIDrivers: []storagev1.CSINodeDriver{{Name: "a"}}}, podContribution{})
 		for _, base := range []NodeUsage{{}, other} {
 			statetest.ExpectContributionWith(GinkgoT(), nodeUsageEqual, base, contribution(pod("a", "1")), contribution(pod("a", "2", withPVC)))
 			statetest.ExpectContributionWith(GinkgoT(), nodeUsageEqual, base, contribution(pod("a", "2", withPVC, withHostPort)), contribution(pod("a", "1", terminating)))
 			statetest.ExpectContributionWith(GinkgoT(), nodeUsageEqual, base, contribution(pod("a", "1")), contribution(pod("a", "1", daemonSet)))
+			statetest.ExpectContributionWith(GinkgoT(), nodeUsageEqual, base, contribution(pod("a", "1", antiAffinity, withHostPort)), contribution(pod("a", "2", antiAffinity)))
+			statetest.ExpectContributionWith(GinkgoT(), nodeUsageEqual, base, contribution(pod("a", "1", antiAffinity)), contribution(pod("a", "1")))
 		}
 	})
 })

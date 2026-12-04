@@ -25,9 +25,6 @@ type Count int
 // Update returns f with n in place of prev.
 func (n Count) Update(f int, prev Count) int { return f + int(n) - int(prev) }
 
-// Delete returns f without n.
-func (n Count) Delete(f int) int { return f - int(n) }
-
 // Sum is a contribution of x to a float64 field that sums every source's, such as a pod's eviction cost to its Node's
 // disruption cost. The zero Sum contributes nothing.
 type Sum float64
@@ -35,23 +32,15 @@ type Sum float64
 // Update returns f with x in place of prev.
 func (x Sum) Update(f float64, prev Sum) float64 { return f + (float64(x) - float64(prev)) }
 
-// Delete returns f without x.
-func (x Sum) Delete(f float64) float64 { return f - float64(x) }
-
 // Value is a contribution that sets a field to V, for a join such as a Node onto its NodeClaim's entry: Update sets the
-// field to V, and Delete zeroes it. It keeps the contribution laws only while each key has at most one contributor: a
-// second source contributing to the same key overwrites the first, and the first one's Delete zeroes the field the
-// second still contributes to. A field many sources fold into is a Count, a Sum or a contribution of its own.
+// field to V, so the zero Value, which removes a source, zeroes it. It keeps the contribution laws only while each key
+// has at most one contributor: a second source contributing to the same key overwrites the first, and the first one's
+// removal zeroes the field the second still contributes to. A field many sources fold into is a Count, a Sum or a
+// contribution of its own.
 type Value[V any] struct{ V V }
 
 // Update returns the value.
 func (v Value[V]) Update(V, Value[V]) V { return v.V }
-
-// Delete returns the zero V.
-func (v Value[V]) Delete(V) V {
-	var zero V
-	return zero
-}
 
 // Equal compares the values with V's own Equal when V is an Equaler[V], such as a value that's the same when it holds
 // the same maps, which reflection would walk, and with reflect.DeepEqual otherwise. A V that compares unequal though

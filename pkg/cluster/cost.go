@@ -83,17 +83,14 @@ type nodeClaimOffering struct {
 	offering OfferingKey
 	fixed    bool
 	price    float64
-	// n is 1, so that the zero contribution, a source new to the NodePool, adds nothing.
+	// n is 1, so that the zero contribution adds nothing: as prev, a source new to the NodePool, and as the receiver,
+	// one leaving it, which takes out prev's one.
 	n int
 }
 
 func (o nodeClaimOffering) Update(f NodePoolOfferings, prev nodeClaimOffering) NodePoolOfferings {
 	next := NodePoolOfferings{Offerings: maps.Clone(f.Offerings), Fixed: maps.Clone(f.Fixed)}
 	return prev.add(o.add(next, o.n), -prev.n).orNothing()
-}
-
-func (o nodeClaimOffering) Delete(f NodePoolOfferings) NodePoolOfferings {
-	return o.add(NodePoolOfferings{Offerings: maps.Clone(f.Offerings), Fixed: maps.Clone(f.Fixed)}, -o.n).orNothing()
 }
 
 // add adds n of o to f's maps, which it owns.

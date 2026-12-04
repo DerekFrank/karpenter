@@ -66,7 +66,7 @@ var _ = ginkgo.Describe("Contributions", func() {
 		remove(nodeClaims, types.NamespacedName{Name: "b"})
 		e, ok := s.Get("x")
 		Expect(ok).To(BeTrue(), "a still contributes to x")
-		Expect(e.Derived.Node).To(BeEmpty(), "b's Delete zeroed the field a still contributes \"a\" to")
+		Expect(e.Derived.Node).To(BeEmpty(), "b's removal zeroed the field a still contributes \"a\" to")
 	})
 	ginkgo.It("should keep the laws for the specs' contributions", func() {
 		statetest.ExpectContribution(ginkgo.GinkgoT(), poolFields{CPU: 3, Count: 1}, usage{CPU: 2, Count: 1}, usage{CPU: 8, Count: 1})

@@ -257,11 +257,14 @@ func deepCopy[O any](obj O) O {
 
 // Subscribe calls fn with each change of an entry that exists before or after it, and returns a func that stops it. fn
 // runs on the goroutine that made the change, after the store's lock is released, so it must be cheap and never block:
-// it updates a counter or enqueues.
+// it updates a counter or enqueues. A closed store keeps no subscribers, so Subscribe to one calls fn with nothing.
 func (r Reader[K, O, D, I]) Subscribe(fn func(Change[K, O, D, I])) func() {
 	s := r.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return func() {}
+	}
 	sub := &fn
 	s.subscribers = append(slices.Clip(s.subscribers), sub)
 	return func() {
@@ -312,10 +315,12 @@ func (c *core[K, O, D, I]) touch(key K) {
 	c.unlock()
 }
 
-// Close stops everything that keeps the store current or holds a timer on it: an object store stops following its
-// source, each Derive into it stops following its source and the stores it Reads, after which the Claims against it
-// no longer expire, and its expiry timer stops, after which no value lapses and no claim expires. The entries stay as
-// they were. It's idempotent.
+// Close stops everything that keeps the store current or holds a timer on it, and everything that follows it: an
+// object store stops following its source, each Derive into it stops following its source and the stores it Reads,
+// after which the Claims against it no longer expire, and its expiry timer stops, after which no value lapses and no
+// claim expires. It drops every subscriber, so each Derive from it, each Reads of it and each other Subscribe, such as
+// a controller's source, sees no change from it again, and Subscribe to it adds none. The entries stay as they were.
+// It's idempotent.
 func (s *Store[K, O, D, I]) Close() {
 	c := s.s
 	c.mu.Lock()
@@ -329,6 +334,7 @@ func (s *Store[K, O, D, I]) Close() {
 		stops = append(stops, stop)
 	}
 	c.stops = map[any]func(){}
+	c.subscribers = nil
 	if c.stopFeed != nil {
 		stops = append(stops, c.stopFeed)
 	}

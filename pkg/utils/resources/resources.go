@@ -210,7 +210,7 @@ func String(list v1.ResourceList) string {
 
 // Resources is a contribution of a resource list to a ResourceList field that sums every source's, such as a
 // NodeClaim's capacity to its NodePool's usage. The field drops the resources it sums to zero, and is nil once they
-// all are. The zero Resources contributes nothing.
+// all are. The zero Resources contributes nothing, so its Update takes prev out.
 type Resources v1.ResourceList
 
 // Update returns a new f with r in place of prev, or f itself if r and prev are equal.
@@ -221,11 +221,6 @@ func (r Resources) Update(f v1.ResourceList, prev Resources) v1.ResourceList {
 	sum := Merge(f, v1.ResourceList(r))
 	SubtractFrom(sum, v1.ResourceList(prev))
 	return nonzero(sum)
-}
-
-// Delete returns a new f without r, or f itself if r is empty.
-func (r Resources) Delete(f v1.ResourceList) v1.ResourceList {
-	return Resources(nil).Update(f, r)
 }
 
 // Equal returns whether r and o hold equal quantities of the same resources, an empty list being equal to nil.

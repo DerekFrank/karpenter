@@ -165,7 +165,8 @@ func (n *NodePoolState) Fields(nodePoolName string) NodePoolFields {
 }
 
 // nodeClaimContribution is a NodeClaim's contribution to its NodePool's NodePoolNodeClaims, each field written through
-// a shared contribution. Each part is zero where the NodeClaim doesn't count toward the field it feeds.
+// a shared contribution, so the zero nodeClaimContribution removes prev part by part. Each part is zero where the
+// NodeClaim doesn't count toward the field it feeds.
 type nodeClaimContribution struct {
 	usage resources.Resources
 	// capacityCounted is whether usage counts the NodeClaim's launched capacity.
@@ -211,17 +212,6 @@ func (c nodeClaimContribution) Update(f NodePoolNodeClaims, prev nodeClaimContri
 	f.Disruption.Disrupting = c.disrupting.Update(f.Disruption.Disrupting, prev.disrupting)
 	f.Disruption.NotReady = c.notReady.Update(f.Disruption.NotReady, prev.notReady)
 	f.Drifted = c.drifted.Update(f.Drifted, prev.drifted)
-	return f
-}
-
-func (c nodeClaimContribution) Delete(f NodePoolNodeClaims) NodePoolNodeClaims {
-	f.Usage = c.usage.Delete(f.Usage)
-	f.NodeClaims.Active = c.active.Delete(f.NodeClaims.Active)
-	f.NodeClaims.Deleting = c.deleting.Delete(f.NodeClaims.Deleting)
-	f.Disruption.Nodes = c.nodes.Delete(f.Disruption.Nodes)
-	f.Disruption.Disrupting = c.disrupting.Delete(f.Disruption.Disrupting)
-	f.Disruption.NotReady = c.notReady.Delete(f.Disruption.NotReady)
-	f.Drifted = c.drifted.Delete(f.Drifted)
 	return f
 }
 

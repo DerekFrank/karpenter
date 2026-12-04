@@ -30,12 +30,13 @@ type TB interface {
 // Contribution is state.Contribution, restated so that pkg/state's own tests can use ExpectContribution.
 type Contribution[F, C any] interface {
 	Update(fields F, prev C) F
-	Delete(fields F) F
 }
 
 // ExpectContribution checks that prev and next keep the laws state.Contribution states, on fields that start as base:
-// Delete undoes Update from the zero contribution, and Update(fields, prev) equals prev.Delete followed by
-// Update(fields, zero). Fields compare semantically, so a nil and an empty map are equal, as are equal quantities.
+// the zero contribution adds nothing, the zero contribution's Update takes out what Update from zero added for each of
+// prev and next, and next.Update in place of prev equals the zero contribution's Update taking prev out, then
+// next.Update from zero. Running the zero contribution's Update on each of them catches one that reads its own fields
+// as the receiver. Fields compare semantically, so a nil and an empty map are equal, as are equal quantities.
 func ExpectContribution[F any, C Contribution[F, C]](t TB, base F, prev, next C) {
 	t.Helper()
 	ExpectContributionWith(t, func(a, b F) bool { return equality.Semantic.DeepEqual(a, b) }, base, prev, next)
@@ -46,13 +47,16 @@ func ExpectContribution[F any, C Contribution[F, C]](t TB, base F, prev, next C)
 func ExpectContributionWith[F any, C Contribution[F, C]](t TB, equal func(a, b F) bool, base F, prev, next C) {
 	t.Helper()
 	var zero C
+	if got := zero.Update(base, zero); !equal(got, base) {
+		t.Errorf("zero Update from zero = %+v, want the fields it started from, %+v", got, base)
+	}
 	for _, c := range []C{prev, next} {
-		if got := c.Delete(c.Update(base, zero)); !equal(got, base) {
-			t.Errorf("%+v: Delete after Update from zero = %+v, want the fields it started from, %+v", c, got, base)
+		if got := zero.Update(c.Update(base, zero), c); !equal(got, base) {
+			t.Errorf("%+v: zero Update after Update from zero = %+v, want the fields it started from, %+v", c, got, base)
 		}
 	}
 	withPrev := prev.Update(base, zero)
-	if got, want := next.Update(withPrev, prev), next.Update(prev.Delete(withPrev), zero); !equal(got, want) {
-		t.Errorf("%+v replacing %+v: Update = %+v, want what Delete then Update from zero gives, %+v", next, prev, got, want)
+	if got, want := next.Update(withPrev, prev), next.Update(zero.Update(withPrev, prev), zero); !equal(got, want) {
+		t.Errorf("%+v replacing %+v: Update = %+v, want what the zero Update then Update from zero gives, %+v", next, prev, got, want)
 	}
 }

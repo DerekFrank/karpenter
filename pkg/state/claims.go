@@ -34,8 +34,8 @@ import (
 // when its TTL passes on the store's clock, through the store's expiry heap, and notifies the key.
 //
 // A held value H is a Contribution to the field of the Derived fields that NewClaims names: Update from the zero H
-// holds it, and Delete releases it. counts returns whether a source's contribution counts what a claim held for it,
-// such as a NodeClaim's launched capacity for a claim of its largest instance type.
+// holds it, and the zero H's Update in place of it releases it. counts returns whether a source's contribution counts
+// what a claim held for it, such as a NodeClaim's launched capacity for a claim of its largest instance type.
 type Claims[K1, K comparable, D, C, H any] struct {
 	derivation *Derivation[K1, K, D, C]
 	// hold writes h to the field, and unhold takes it out.
@@ -82,8 +82,9 @@ func NewClaims[H Contribution[F, H], K1, K comparable, D, F, C any](derivation *
 			*f = h.Update(*f, zero)
 		},
 		unhold: func(fields *D, h H) {
+			var zero H
 			f := field(fields)
-			*f = h.Delete(*f)
+			*f = zero.Update(*f, h)
 		},
 		counts:   counts,
 		ttl:      ttl,
@@ -127,7 +128,7 @@ func (c *Claims[K1, K, D, C, H]) Reserve(key K, n int, value H, replacing []K1, 
 		}
 		seen[source] = struct{}{}
 		if r, ok := c.derivation.records[source]; ok && r.key == key {
-			c.derivation.del(&view, r.value)
+			c.derivation.remove(&view, r.value)
 		}
 	}
 	for range n {

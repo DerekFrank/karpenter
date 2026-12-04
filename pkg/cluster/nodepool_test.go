@@ -61,7 +61,7 @@ var _ = Describe("NodePool", func() {
 			}
 		}
 		// A NodeClaim's whole usage leaving drops the resources it zeroes, and an empty NodePool's fields are zero.
-		f := active.Delete(active.Update(NodePoolNodeClaims{}, nodeClaimContribution{}))
+		f := nodeClaimContribution{}.Update(active.Update(NodePoolNodeClaims{}, nodeClaimContribution{}), active)
 		Expect(equality.Semantic.DeepEqual(f, NodePoolNodeClaims{})).To(BeTrue(), "fields = %+v once its only NodeClaim left, want zero", f)
 		Expect(f.Usage).To(BeNil(), "fields = %+v once its only NodeClaim left, want zero", f)
 	})

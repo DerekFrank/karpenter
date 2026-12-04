@@ -25,23 +25,23 @@ import (
 
 // Contribution is what one entry of a store contributes to one field of the Derived fields of an entry of another: the
 // field its Derive names. F is that field's type, or the Derived type itself for a Derive that names the whole struct.
-// Derive dispatches each change:
+// Derive dispatches each change to Update, and removes a contribution with the zero C as the receiver:
 //   - new to a key: next.Update(field, zero);
 //   - same key, contribution changed: next.Update(field, prev);
 //   - same key, contribution equal: nothing;
-//   - key changed: prev.Delete(field) at the old key, then next.Update(field, zero) at the new key;
-//   - key became zero, or the source entry gone: prev.Delete(field) at the old key.
+//   - key changed: zero.Update(field, prev) at the old key, then next.Update(field, zero) at the new key;
+//   - key became zero, or the source entry gone: zero.Update(field, prev) at the old key.
 //
-// Delete undoes Update from the zero contribution, and Update(field, prev) equals prev.Delete followed by
-// Update(field, zero). Both return a new field and leave the one they get intact. Count, Sum and Value are shared
-// contributions, as is resources.Resources outside this package; a contribution of its own writes each of its fields
-// through one of them where one fits.
+// The zero C contributes nothing: zero.Update(field, zero) is field, zero.Update(c.Update(field, zero), c) is field
+// again, and next.Update(field, prev) equals next.Update(zero.Update(field, prev), zero). So Update is correct on a zero
+// receiver: what it needs to take prev's part out, such as the key of the pod prev holds, it reads from prev, never from
+// the receiver or the Derive's source key. Update returns a new field and leaves the one it gets intact. Count, Sum and
+// Value are shared contributions, as is resources.Resources outside this package; a contribution of its own writes each
+// of its fields through one of them where one fits.
 type Contribution[F, C any] interface {
 	// Update returns field with the receiver contributing to it in place of prev, the zero C if the source is new to
-	// the key.
+	// the key. The zero receiver takes prev out.
 	Update(field F, prev C) F
-	// Delete returns field without the receiver, which is leaving the key. It runs once per stay.
-	Delete(field F) F
 }
 
 // Equaler is a Contribution that compares itself to another, for one that's costly to compare by reflection. Equal
@@ -54,9 +54,8 @@ type Equaler[C any] interface {
 // Derivation keeps the Derived fields of a store's entries up to date from the entries of another store. Make one with
 // Derive.
 type Derivation[K1, K2 comparable, D2, C any] struct {
-	// update writes next in place of prev to the field the Derive names, and del takes c out of it.
+	// update writes next in place of prev to the field the Derive names.
 	update func(fields *D2, next, prev C)
-	del    func(fields *D2, c C)
 	// read computes a source key's contribution, and returns the slot it computed it from.
 	read       func(K1) (slot any, next record[K2, C], contributes bool)
 	current    func(K1) any
@@ -174,7 +173,7 @@ func (r reads[K1, O1, D1, I1, K3, O3, D3, I3]) follow(src *core[K1, O1, D1, I1])
 // Derive keeps one field of the Derived fields of to's entries up to date from from's entries, such as each NodeClaim's
 // capacity summed onto its NodePool's Usage. Each entry of from contributes value(key, entry) to the field that field
 // points to in the Derived fields under the key that key(key, entry) returns in to, dispatched to the contribution's
-// Update and Delete as Contribution describes. field returns a pointer into the fields it's given, as NewIntent's does,
+// Update as Contribution describes. field returns a pointer into the fields it's given, as NewIntent's does,
 // such as func(f *NodePoolFields) *int { return &f.Drifted }, or the fields themselves, func(f *D) *D { return f }, for
 // a contribution to the whole struct. A zero key means an entry contributes to nothing. A join is a Derive onto an
 // entry, such as a Node onto its NodeClaim's entry.
@@ -213,10 +212,6 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 		update: func(fields *D2, next, prev C) {
 			f := field(fields)
 			*f = next.Update(*f, prev)
-		},
-		del: func(fields *D2, c C) {
-			f := field(fields)
-			*f = c.Delete(*f)
 		},
 		read: func(k K1) (any, record[K2, C], bool) {
 			v, ok := src.slots.Load(k)
@@ -300,7 +295,7 @@ func (d *Derivation[K1, K2, D2, C]) Remove() {
 		stop()
 	}
 	for _, r := range d.records {
-		d.to.derivedLocked(r.key, func(f *D2) { d.del(f, r.value) }, -1)
+		d.to.derivedLocked(r.key, func(f *D2) { d.remove(f, r.value) }, -1)
 	}
 	d.records = map[K1]record[K2, C]{}
 	d.to.removeSourceLocked(d)
@@ -346,8 +341,13 @@ func (d *Derivation[K1, K2, D2, C]) commitLocked(k K1, next record[K2, C], contr
 	}
 }
 
-// moveLocked moves a source's contribution from prev to next, dispatching to Update and Delete as Contribution
-// describes.
+// remove takes c out of fields, with the zero C's Update.
+func (d *Derivation[K1, K2, D2, C]) remove(fields *D2, c C) {
+	var zero C
+	d.update(fields, zero, c)
+}
+
+// moveLocked moves a source's contribution from prev to next, dispatching to Update as Contribution describes.
 func (d *Derivation[K1, K2, D2, C]) moveLocked(prev record[K2, C], had bool, next record[K2, C], contributes bool) {
 	if had && contributes && prev.key == next.key {
 		if equal(prev.value, next.value) {
@@ -357,7 +357,7 @@ func (d *Derivation[K1, K2, D2, C]) moveLocked(prev record[K2, C], had bool, nex
 		return
 	}
 	if had {
-		d.to.derivedLocked(prev.key, func(f *D2) { d.del(f, prev.value) }, -1)
+		d.to.derivedLocked(prev.key, func(f *D2) { d.remove(f, prev.value) }, -1)
 	}
 	if contributes {
 		var zero C

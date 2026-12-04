@@ -378,7 +378,7 @@ func testedNames(pass *analysis.Pass) map[string]bool {
 	return names
 }
 
-// contribution returns whether the named type implements state.Contribution: Update(D, Self) D and Delete(D) D.
+// contribution returns whether the named type implements state.Contribution: Update(D, Self) D.
 func contribution(tn *types.TypeName) bool {
 	n, ok := tn.Type().(*types.Named)
 	if !ok {
@@ -387,22 +387,17 @@ func contribution(tn *types.TypeName) bool {
 	if _, ok := n.Underlying().(*types.Interface); ok {
 		return false
 	}
-	var update, del *types.Signature
+	var update *types.Signature
 	for i := range n.NumMethods() {
-		switch m := n.Method(i); m.Name() {
-		case "Update":
+		if m := n.Method(i); m.Name() == "Update" {
 			update = m.Type().(*types.Signature)
-		case "Delete":
-			del = m.Type().(*types.Signature)
 		}
 	}
-	if update == nil || del == nil || update.Params().Len() != 2 || update.Results().Len() != 1 || del.Params().Len() != 1 || del.Results().Len() != 1 {
+	if update == nil || update.Params().Len() != 2 || update.Results().Len() != 1 {
 		return false
 	}
-	d := update.Params().At(0).Type()
 	self, ok := types.Unalias(update.Params().At(1).Type()).(*types.Named)
-	return ok && self.Origin() == n.Origin() && types.Identical(update.Results().At(0).Type(), d) &&
-		types.Identical(del.Params().At(0).Type(), d) && types.Identical(del.Results().At(0).Type(), d)
+	return ok && self.Origin() == n.Origin() && types.Identical(update.Results().At(0).Type(), update.Params().At(0).Type())
 }
 
 // checkBounded reports a map or slice field, declared in the package, of a type the package uses as a store's Derived

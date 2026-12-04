@@ -147,12 +147,16 @@ There are two kinds of store. They differ only in where the object comes from:
   start.
 - **`Subscribe(fn)`** calls `fn` with each `Change{Key, Old, New, Existed,
   Exists}` after the lock is released, and returns a func that stops it.
-- **`Close`** stops what keeps a store current or holds a timer on it: an
-  object store stops following its source, each `Derive` into the store stops
-  following its source and the stores it `Reads`, after which the `Claims`
-  against it no longer expire, and the store's expiry timer stops. The entries
-  stay as they were. It's idempotent. `cluster.State.Close` closes every store
-  `cluster.New` built.
+- **`Close`** stops what keeps a store current or holds a timer on it, and
+  everything that follows it: an object store stops following its source, each
+  `Derive` into the store stops following its source and the stores it
+  `Reads`, after which the `Claims` against it no longer expire, and the
+  store's expiry timer stops. It drops every subscriber, so each `Derive` from
+  the store, each `Reads` of it and each other `Subscribe`, such as a
+  controller's `Source`, sees no change from it again, wherever it was built,
+  and a `Subscribe` to a closed store adds none. The entries stay as they were.
+  It's idempotent. `cluster.State.Close` closes every store `cluster.New`
+  built.
 - **A `Derive`'s `Reads` is the only way to make the `Derive`s from a store
   recompute a key**; the recompute is internal to `pkg/state`. See
   [Keeping values pure](#keeping-values-pure).
@@ -220,22 +224,22 @@ fields of the key `key(k, entry)` returns in `to`. `field` is a
 `func(d *D) *D { return d }`. The contribution is a type `C` that implements
 `state.Contribution[F, C]`, over the field's type `F`, not the whole `Derived`:
 
-- `Update(field, prev)` returns the field with the receiver contributing in
-  place of `prev`, the zero `C` when the source is new to the key.
-- `Delete(field)` returns the field without the receiver, which is leaving
-  the key. It runs once per stay.
+- `Update(field, prev)` is its one method. It returns the field with the
+  receiver contributing in place of `prev`, the zero `C` when the source is
+  new to the key. The zero receiver takes `prev` out: the library removes a
+  contribution `c` with `zero.Update(field, c)`.
 
-**Derive dispatches every change:**
+**Derive dispatches every change to `Update`:**
 
 - a source new to a key gets `next.Update(field, zero)`;
 - a changed contribution to the same key gets `next.Update(field, prev)`;
 - an equal contribution gets nothing: no write and no notification.
   Contributions compare with `Equal` when `C` implements `state.Equaler[C]`, and
   with `reflect.DeepEqual` otherwise;
-- a source that moves gets `prev.Delete(field)` at the old key, then
+- a source that moves gets `zero.Update(field, prev)` at the old key, then
   `next.Update(field, zero)` at the new one;
-- a source that is gone, or whose key is zero, gets `prev.Delete(field)` at its
-  old key.
+- a source that is gone, or whose key is zero, gets `zero.Update(field, prev)`
+  at its old key.
 
 **The zero key contributes to nothing**, such as a NodeClaim being deleted,
 which stops counting against its NodePool. A singleton entry keys by a
@@ -257,12 +261,12 @@ pointer to an API object is, and `FromObject` with `Reads` panics.
 A field is written through a shared contribution wherever one fits, so a
 contribution's arithmetic is written and tested once:
 
-| Contribution | Field | `Update(f, prev)` | `Delete(f)` |
+| Contribution | Field | `Update(f, prev)` | The zero receiver, removing `prev` |
 |---|---|---|---|
-| `state.Count` | `int`, a sum of counts | `f + n - prev` | `f - n` |
-| `state.Sum` | `float64`, a sum | `f + (x - prev)` | `f - x` |
+| `state.Count` | `int`, a sum of counts | `f + n - prev` | `f - prev` |
+| `state.Sum` | `float64`, a sum | `f + (x - prev)` | `f - prev` |
 | `state.Value[V]` | `V`, a join's value | `V` | the zero `V` |
-| `resources.Resources` | `corev1.ResourceList`, a sum | `f` plus the receiver less `prev`, in a new list, without the resources it zeroes and nil once all are; `f` itself when the two are equal | the same with no receiver |
+| `resources.Resources` | `corev1.ResourceList`, a sum | `f` plus the receiver less `prev`, in a new list, without the resources it zeroes and nil once all are; `f` itself when the two are equal | `f` less `prev`, the same way |
 
 - **A `Count` or a `Sum` counts into one field from many sources**, such as
   `cluster.go`'s unlaunched NodeClaims, each a `state.Count(1)` into
@@ -290,9 +294,10 @@ contribution's arithmetic is written and tested once:
 - **A contribution to several fields is a named type over a sub-struct**, such
   as `podContribution` over `NodeUsage`, `nodeClaimContribution` over
   `NodePoolNodeClaims` or `nodeCount` over `NodeCounts`, which its `Derive`'s
-  `field` names. Its `Update` and `Delete` write each field of the sub-struct
-  through a shared contribution: `f.Requests = p.requests.Update(f.Requests,
-  prev.requests)`. It stays small, since `Derive` keeps one per source in a
+  `field` names. Its `Update` writes each field of the sub-struct through a
+  shared contribution: `f.Requests = p.requests.Update(f.Requests,
+  prev.requests)`, so its zero value removes `prev` part by part. It stays
+  small, since `Derive` keeps one per source in a
   map, which holds a record over 128 bytes in an allocation of its own:
   `podContribution` keeps flags it turns into a `state.Count` as it writes
   them.
@@ -300,10 +305,21 @@ contribution's arithmetic is written and tested once:
   reason in its comment: a pod's host ports, volumes and anti-affinity pods,
   folded in by the pod's key or its PVCs, and a NodeClaim's offering counts,
   a count per map key (`nodeClaimOffering`).
-- **Every contribution satisfies the laws:** `Delete` undoes `Update` from
-  zero, and `Update(field, prev)` equals `prev.Delete` followed by
-  `Update(field, zero)`. `statetest.ExpectContribution` checks both, or
-  `ExpectContributionWith` for fields that `equality.Semantic` can't compare.
+- **`Update` is correct on a zero receiver.** A contribution carries only its
+  value; the `Derive`'s `key` supplies the key it counts at. Whatever `Update`
+  needs to take `prev`'s part out stays in the contribution's value and is
+  read from `prev`, never from the receiver or the `Derive`'s source key:
+  `podContribution` holds its pod, and takes `prev`'s host ports and
+  anti-affinity pod out by `prev`'s pod's key and puts the receiver's in by
+  its own, and `nodeClaimOffering` holds `n`, 1, so the zero one adds nothing
+  and takes out `prev`'s one.
+- **Every contribution satisfies the laws:** `zero.Update(field, zero)` is
+  `field`; `zero.Update(c.Update(field, zero), c)` is `field` again; and
+  `c.Update(field, prev)` equals `c.Update(zero.Update(field, prev), zero)`.
+  `statetest.ExpectContribution` checks all three, running the zero `Update`
+  on every contribution it's given, which catches one that reads its own
+  fields as the receiver, or `ExpectContributionWith` for fields that
+  `equality.Semantic` can't compare.
   The shared contributions are checked once, in `pkg/state` and
   `pkg/utils/resources`; a named contribution is checked in its package over
   its field's type.
@@ -312,8 +328,8 @@ contribution's arithmetic is written and tested once:
   in a field, which would have to choose it again whenever it leaves.
 - **A contribution returns a new field and leaves the one it gets intact.** It
   copies a map or slice before changing it, as `resources.Resources` copies
-  its list once. `Update` and `Delete` run under the target's lock, so they
-  never block and never do I/O.
+  its list once. `Update` runs under the target's lock, so it never blocks and
+  never does I/O.
 - **A named contribution holding maps or quantities implements `Equal`**,
   comparing its fields with theirs (`resources.Resources.Equal`), so an
   unchanged contribution costs a comparison and nothing else.
@@ -445,7 +461,7 @@ nodeClaim.Reservation = reservations[0]                                         
   claims against the keys a `Derivation` feeds, which expire on the clock of
   the `Derivation`'s target. A held value `H` is a `state.Contribution[F, H]`
   to the field `field` points to, as a `Derive`'s does: `Update` from zero
-  holds it, and `Delete` releases it. A NodePool's node reservations hold a
+  holds it, and the zero `H`'s `Update` in place of it releases it. A NodePool's node reservations hold a
   `state.Count` in `Reserved`, and its resource reservations a
   `resources.Resources` in `ReservedResources`. `H` is named when `onExpire`
   is nil, since nothing else infers it. `counts` returns whether a source's
@@ -790,9 +806,9 @@ type NodeDerived struct {
    with what it holds, which store feeds it, and when a source stops counting.
 3. Pick the shared contribution for each field (`state.Count`, `state.Sum`,
    `state.Value` for a join, `resources.Resources`). For several fields at
-   once, write a contribution type over their sub-struct whose `Update` and
-   `Delete` write each field through a shared one, and, for maps, `Equal`; a
-   custom fold only where none fits, saying why.
+   once, write a contribution type over their sub-struct whose `Update` writes
+   each field through a shared one, correct on a zero receiver, and, for maps,
+   `Equal`; a custom fold only where none fits, saying why.
 4. `Derive` it, naming the field it writes, and check a contribution type's laws
    with `statetest`.
 5. Read it through its store's `Reader`, or a node's through its `NodeView`.
@@ -866,7 +882,7 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
 - Cover moving between keys ("Derive should move contributions between keys"),
   an older version arriving after a newer one ("ObjectStore should keep the
   newer version when an older read commits late"), the dispatch ("Derive
-  should dispatch Update and Delete"), `Derived` waiting for its object
+  should dispatch Update, removing with the zero contribution"), `Derived` waiting for its object
   ("ObjectStore should hold Derived for a key until its object arrives"), and
   a join ("Join should put a Node's name on its NodeClaim's entry").
 - Check a field against a recount of its sources after many concurrent changes,
@@ -876,7 +892,9 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
 - Check a removed `Derive` leaves nothing behind ("Derive should leave nothing
   behind in its target once removed"), and a closed store follows nothing and
   waits on no clock ("Close should stop following the source, the Derives into
-  the store and its timers, and leave its entries"; "Close should leave no
+  the store and its timers, and leave its entries"; "Close should drop every
+  subscriber, so a Derive from it into another store stops updating"; "Close
+  should leave no
   subscribers on the overlay and no timers on the clock" in `pkg/cluster`).
 - Test intent as "Intent should write with Update, clear with the zero value,
   and drop with its entry", the "Intent Update" specs and "Intent should lapse
