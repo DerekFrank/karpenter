@@ -123,7 +123,9 @@ func GetPods(ctx context.Context, kubeClient client.Client, nodeNames ...string)
 	return pods, nil
 }
 
-// GetNodeClaims grabs all NodeClaims with a providerID that matches the provided Node
+// GetNodeClaims grabs all NodeClaims with a providerID that matches the provided Node, through the NodeClaim
+// status.providerID field index the operator registers. Core reads NodeClaims by providerID through cluster state's
+// NodeClaimsByProviderID; the AWS provider calls this through NodeClaimForNode.
 func GetNodeClaims(ctx context.Context, kubeClient client.Client, node *corev1.Node) ([]*v1.NodeClaim, error) {
 	// Nodes without providerID should not match any NodeClaims to prevent false positives
 	// with NodeClaims that also have empty providerIDs (e.g., during NodeClaim creation)
@@ -131,13 +133,14 @@ func GetNodeClaims(ctx context.Context, kubeClient client.Client, node *corev1.N
 		return nil, nil
 	}
 	ncs := &v1.NodeClaimList{}
-	if err := kubeClient.List(ctx, ncs, nodeclaimutils.ForProviderID(node.Spec.ProviderID)); err != nil {
+	if err := kubeClient.List(ctx, ncs, client.MatchingFields{"status.providerID": node.Spec.ProviderID}); err != nil {
 		return nil, fmt.Errorf("listing nodeclaims, %w", err)
 	}
 	return lo.ToSlicePtr(ncs.Items), nil
 }
 
-// NodeClaimForNode is a helper function that takes a corev1.Node and attempts to find the matching v1.NodeClaim by its providerID
+// NodeClaimForNode is a helper function that takes a corev1.Node and attempts to find the matching v1.NodeClaim by its providerID.
+// Core reads through NodeClaimForNodeFrom; the AWS provider calls this.
 // This function will return errors if:
 //  1. No v1.NodeClaims match the corev1.Node's providerID
 //  2. Multiple v1.NodeClaims match the corev1.Node's providerID
@@ -146,6 +149,21 @@ func NodeClaimForNode(ctx context.Context, c client.Client, node *corev1.Node) (
 	if err != nil {
 		return nil, err
 	}
+	if len(nodeClaims) > 1 {
+		return nil, NewDuplicateNodeClaimError(node.Spec.ProviderID, nodeClaims...)
+	}
+	if len(nodeClaims) == 0 {
+		return nil, NewNodeClaimNotFoundError(node.Spec.ProviderID)
+	}
+	return nodeClaims[0], nil
+}
+
+// NodeClaimForNodeFrom returns a copy of the NodeClaim with the Node's providerID, read through byProviderID, such as
+// cluster.State's NodeClaimsByProviderID, which holds the managed NodeClaims. It returns the errors NodeClaimForNode
+// does: a NodeClaimNotFoundError when no NodeClaim has the providerID, or the Node has none, and a
+// DuplicateNodeClaimError when more than one does.
+func NodeClaimForNodeFrom[D, I any](byProviderID *nodeclaimutils.ProviderIDIndex[D, I], node *corev1.Node) (*v1.NodeClaim, error) {
+	nodeClaims := nodeclaimutils.WithProviderID(byProviderID, node.Spec.ProviderID)
 	if len(nodeClaims) > 1 {
 		return nil, NewDuplicateNodeClaimError(node.Spec.ProviderID, nodeClaims...)
 	}
@@ -186,17 +204,6 @@ func GetCurrentlyReschedulablePods(ctx context.Context, kubeClient client.Client
 	}), nil
 }
 
-// GetProvisionablePods grabs all the pods from the passed nodes that satisfy the IsProvisionable criteria
-func GetProvisionablePods(ctx context.Context, kubeClient client.Client) ([]*corev1.Pod, error) {
-	var podList corev1.PodList
-	if err := kubeClient.List(ctx, &podList, client.MatchingFields{"spec.nodeName": ""}); err != nil {
-		return nil, fmt.Errorf("listing pods, %w", err)
-	}
-	return lo.FilterMap(podList.Items, func(p corev1.Pod, _ int) (*corev1.Pod, bool) {
-		return &p, pod.IsProvisionable(&p)
-	}), nil
-}
-
 // GetVolumeAttachments grabs all volumeAttachments associated with the passed node
 func GetVolumeAttachments(ctx context.Context, kubeClient client.Client, node *corev1.Node) ([]*storagev1.VolumeAttachment, error) {
 	var volumeAttachmentList storagev1.VolumeAttachmentList
@@ -229,6 +236,9 @@ func IsManagedPredicateFuncs(cp cloudprovider.CloudProvider) predicate.Funcs {
 	})
 }
 
+// NodeClaimEventHandler is a watcher on NodeClaims that enqueues the Nodes with each NodeClaim's providerID.
+//
+// Deprecated: unused by Karpenter and will be removed in v1.18.
 func NodeClaimEventHandler(c client.Client) handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []reconcile.Request {
 		providerID := o.(*v1.NodeClaim).Status.ProviderID

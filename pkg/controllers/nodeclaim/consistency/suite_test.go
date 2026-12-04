@@ -54,12 +54,11 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(
 		test.WithCRDs(apis.CRDs...),
 		test.WithCRDs(v1alpha1.CRDs...),
-		test.WithFieldIndexers(test.NodeClaimProviderIDFieldIndexer(ctx), test.NodeProviderIDFieldIndexer(ctx)),
+		test.WithFieldIndexers(test.NodeProviderIDFieldIndexer(ctx)),
 	)
 	ctx = options.ToContext(ctx, test.Options())
 	cp = &fake.CloudProvider{}
 	recorder = test.NewEventRecorder()
-	nodeClaimConsistencyController = consistency.NewController(env.Clock, env.Client, cp, recorder)
 })
 
 var _ = AfterSuite(func() {
@@ -67,8 +66,9 @@ var _ = AfterSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-
 	recorder.Reset()
+	cs := NewClusterState(ctx, env, cp)
+	nodeClaimConsistencyController = consistency.NewController(env.Clock, env.Overlay, cp, recorder, cs.NodeClaimsByProviderID)
 })
 
 var _ = AfterEach(func() {
