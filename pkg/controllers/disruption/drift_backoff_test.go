@@ -17,7 +17,6 @@ limitations under the License.
 package disruption_test
 
 import (
-	"math/rand"
 	"time"
 
 	"github.com/awslabs/operatorpkg/status"
@@ -260,10 +259,8 @@ var _ = Describe("DriftBackoff", func() {
 	BeforeEach(func() {
 		spark, ingress = test.NodePool(), test.NodePool()
 		ExpectApplied(ctx, env.Client, spark, ingress)
-		backoff = disruption.NewDriftBackoff(env.Clock, cs.NodePoolState, cs.DriftBackoffs,
-			disruption.WithDriftBackoffDelays(base, max),
-			disruption.WithDriftBackoffRand(rand.New(rand.NewSource(1))), //nolint:gosec // deterministic test source
-		)
+		// The real delays, base and max, with the real jitter: each window is asserted within its bounds.
+		backoff = disruption.NewDriftBackoff(env.Clock, cs.NodePoolState, cs.DriftBackoffs)
 	})
 	backedOff := func(nodePool *v1.NodePool) bool {
 		_, _, b := backoff.Get(nodePool)
@@ -373,7 +370,9 @@ var _ = Describe("DriftBackoff", func() {
 		level, _, b := backoff.Get(spark)
 		Expect(level).To(Equal(0))
 		Expect(b).To(BeFalse())
-		Expect(backedOff(ingress)).To(BeTrue())
+		// The NodePool with a drifted NodeClaim keeps its level; its window may have lapsed with spark's, as the jitter draws.
+		ingressLevel, _, _ := backoff.Get(ingress)
+		Expect(ingressLevel).To(Equal(1))
 	})
 	It("should spread out NodePools that fail at the same instant", func() {
 		Expect(backoff.Fail(spark, env.Clock.Now())).To(BeTrue())

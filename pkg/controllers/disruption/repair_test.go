@@ -24,7 +24,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/awslabs/operatorpkg/singleton"
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -230,9 +229,9 @@ var _ = Describe("Repair", func() {
 		markUnhealthyWithReason(node, "BadNode", "RebootMe")
 		env.Clock.Step(11 * time.Minute)
 
-		// A committed reboot stops the pass and requeues immediately.
+		// A committed reboot stops the pass, and its Rebooting condition wakes the next one.
 		result := ExpectSingletonReconciled(ctx, repairController)
-		Expect(result.RequeueAfter).To(Equal(singleton.RequeueImmediately))
+		Expect(result.RequeueAfter).To(BeZero())
 
 		// Reboot is in-place, so nothing is queued.
 		Expect(queue.GetCommands()).To(BeEmpty())
@@ -261,7 +260,7 @@ var _ = Describe("Repair", func() {
 
 		// The next pass must not recommit the reboot or clear its DisruptionReason.
 		result = ExpectSingletonReconciled(ctx, repairController)
-		Expect(result.RequeueAfter).ToNot(Equal(singleton.RequeueImmediately))
+		Expect(result.RequeueAfter).To(Equal(disruption.RevalidationPeriod))
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDisruptionReason).IsTrue()).To(BeTrue())
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting).Reason).To(Equal(v1.RebootReasonRequested))
@@ -341,7 +340,7 @@ var _ = Describe("Repair", func() {
 			// Commits on the first pass, even right after a previous reboot finished: the commit re-reads the
 			// NodeClaim, so the sweep clearing the finished reboot's DisruptionReason in the same pass can't conflict.
 			result := ExpectSingletonReconciled(ctx, repairController)
-			Expect(result.RequeueAfter).To(Equal(singleton.RequeueImmediately))
+			Expect(result.RequeueAfter).To(BeZero())
 			Expect(queue.GetCommands()).To(BeEmpty())
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting).Reason).To(Equal(v1.RebootReasonRequested))
@@ -1118,7 +1117,8 @@ var _ = Describe("Repair", func() {
 		markUnhealthy(nodes[0], "BadNode")
 		env.Clock.Step(31 * time.Minute)
 		// Another reserver holds a node against the NodePool before the repair pass starts.
-		held := cs.NodePoolState.ReserveNodeCount(nodePool.Name, math.MaxInt64, 1)
+		ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 5, 0, 0)
+		held := cs.NodePoolState.ReserveReplicas(nodePool.Name, 6, math.MaxInt64)
 		Expect(held).To(HaveLen(1))
 		DeferCleanup(held.Release)
 
@@ -1182,7 +1182,7 @@ var _ = Describe("Repair", func() {
 		delete(queue.NodeClaimToCommand, candidates[0].NodeClaim.Name)
 		queue.Unlock()
 
-		reservations := cs.NodePoolState.ReserveNodeCount(nodePool.Name, 6, 1)
+		reservations := cs.NodePoolState.ReserveReplicas(nodePool.Name, 10, 6)
 		Expect(reservations).To(HaveLen(1))
 		reservations.Release()
 	})

@@ -18,6 +18,7 @@ package disruption_test
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -132,7 +133,49 @@ var _ = Describe("Wakes", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(unregistered.IsConsolidated()).To(BeFalse())
 	})
+	It("should wake once the cluster's counts read a launching NodeClaim as launched", func() {
+		launching := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}}})
+		launching.Status.ProviderID = ""
+		ExpectApplied(ctx, env.Client, launching)
+		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeFalse())
+
+		// Each wake records what NodeClaimsLaunched reads as it's enqueued: the pass it wakes reads no older counts.
+		var wokeLaunched atomic.Bool
+		observed := &observingQueue{TypedRateLimitingInterface: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]()),
+			observe: func() { wokeLaunched.Store(wokeLaunched.Load() || cs.Cluster.NodeClaimsLaunched()) }}
+		DeferCleanup(observed.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(controller.Wakes().Start(started, observed)).To(Succeed())
+		Eventually(observed.Len).Should(BeNumerically(">", 0), "want the wakes the sources start with")
+		Expect(wokeLaunched.Load()).To(BeFalse())
+
+		launching.Status.ProviderID = test.RandomProviderID()
+		ExpectApplied(ctx, env.Client, launching)
+		Eventually(wokeLaunched.Load).Should(BeTrue(), "want a wake that reads the NodeClaims as launched, which ends the wait on NodeClaimsLaunched")
+	})
+	It("should wake on a managed NodePool's spec changing, and count it", func() {
+		drain()
+		nothingToDo()
+		Expect(emptiness.IsConsolidated()).To(BeTrue())
+
+		nodePool.Spec.Template.Labels = map[string]string{"spec": "changed"}
+		ExpectApplied(ctx, env.Client, nodePool)
+		Eventually(drain).Should(BeTrue(), "want a wake for the NodePool's generation")
+		Expect(emptiness.IsConsolidated()).To(BeFalse(), "want the spec change counted for consolidation")
+	})
 	It("should run at least every revalidation period", func() {
 		Expect(ExpectSingletonReconciled(ctx, controller).RequeueAfter).To(Equal(disruption.RevalidationPeriod))
 	})
 })
+
+// observingQueue calls observe on each Add, before it enqueues.
+type observingQueue struct {
+	workqueue.TypedRateLimitingInterface[reconcile.Request]
+	observe func()
+}
+
+func (q *observingQueue) Add(r reconcile.Request) {
+	q.observe()
+	q.TypedRateLimitingInterface.Add(r)
+}

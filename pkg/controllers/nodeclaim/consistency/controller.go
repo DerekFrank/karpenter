@@ -106,10 +106,10 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 	if lastTime, ok := c.lastScanned.Get(string(nodeClaim.UID)); ok {
 		if lastTime, ok := lastTime.(time.Time); ok {
 			remaining := scanPeriod - c.clock.Since(lastTime)
-			return reconcile.Result{RequeueAfter: remaining}, nil //storelint:deadline the next consistency scan
+			return reconcile.Result{RequeueAfter: remaining}, nil //storelint:poll the Node's consistency with its NodeClaim, re-checked and re-reported each scan period
 		}
 		// the above should always succeed
-		return reconcile.Result{RequeueAfter: scanPeriod}, nil //storelint:deadline the next consistency scan
+		return reconcile.Result{RequeueAfter: scanPeriod}, nil //storelint:poll the Node's consistency with its NodeClaim, re-checked and re-reported each scan period
 	}
 	c.lastScanned.SetDefault(string(nodeClaim.UID), c.clock.Now())
 
@@ -133,7 +133,7 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 			return reconcile.Result{}, err
 		}
 	}
-	return reconcile.Result{RequeueAfter: scanPeriod}, nil //storelint:deadline the next consistency scan
+	return reconcile.Result{RequeueAfter: scanPeriod}, nil //storelint:poll the Node's consistency with its NodeClaim, re-checked and re-reported each scan period
 }
 
 func (c *Controller) checkConsistency(ctx context.Context, nodeClaim *v1.NodeClaim, node *corev1.Node) error {

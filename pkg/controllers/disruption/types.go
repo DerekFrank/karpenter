@@ -339,21 +339,9 @@ func (c Command) Decision() Decision {
 	}
 }
 
-// PoolDisruptionCost returns the disruption cost for a given pool. If the
-// pre-computed map is populated, it reads from there; otherwise it falls back
-// to computing from candidates (for backwards compat in tests).
+// PoolDisruptionCost returns the disruption cost for a given pool, from the costs computed when the command was built.
 func (c Command) PoolDisruptionCost(poolName string) float64 {
-	if c.PoolDisruptionCosts != nil {
-		return c.PoolDisruptionCosts[poolName]
-	}
-	// Fallback: compute from candidates directly.
-	var cost float64
-	for _, cand := range c.Candidates {
-		if cand.NodePool.Name == poolName {
-			cost += cand.RescheduleDisruptionCost
-		}
-	}
-	return cost
+	return c.PoolDisruptionCosts[poolName]
 }
 
 // computePoolDisruptionCosts groups candidates by NodePool name and sums

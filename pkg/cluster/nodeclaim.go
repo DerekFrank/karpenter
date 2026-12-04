@@ -30,7 +30,6 @@ import (
 	"k8s.io/utils/clock"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -121,12 +120,6 @@ func (n *NodeClaims) deriveNodes(nodes *Nodes) {
 		state.Reads(n.Reader, func(_ string, e NodeEntry) []string {
 			return lo.Ternary(OwnerNodeClaim(e.Object) != "", []string{OwnerNodeClaim(e.Object)}, nil)
 		}))
-}
-
-// UnlaunchedSource is the NodeClaims as a source that wakes on a NodeClaim appearing, going, or launching, for a
-// decision that waits until none is launching.
-func (n *NodeClaims) UnlaunchedSource() source.SyncingSource {
-	return n.Source(func(_ string, e NodeClaimEntry) any { return Launched(e) })
 }
 
 // Launched returns whether the NodeClaim has a providerID: its instance exists.

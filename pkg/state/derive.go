@@ -99,9 +99,9 @@ type target[K comparable, D any] interface {
 
 func (c *core[K, O, D, I]) lock() { c.mu.Lock() }
 
-func (c *core[K, O, D, I]) now() time.Time { return c.clock.Now() } //nolint:unused // called through an interface, which unused misses for a generic type's methods
+func (c *core[K, O, D, I]) now() time.Time { return c.clock.Now() }
 
-func (c *core[K, O, D, I]) derivedOfLocked(key K) D { //nolint:unused // called through an interface, which unused misses for a generic type's methods
+func (c *core[K, O, D, I]) derivedOfLocked(key K) D {
 	sl, _ := c.load(key)
 	return sl.entry.Derived
 }
@@ -112,7 +112,7 @@ func (c *core[K, O, D, I]) addSourceLocked(id any, synced func() bool, stop func
 	c.stops[id] = stop
 }
 
-func (c *core[K, O, D, I]) removeSourceLocked(id any) { //nolint:unused // called through an interface, which unused misses for a generic type's methods
+func (c *core[K, O, D, I]) removeSourceLocked(id any) {
 	delete(c.sources, id)
 	delete(c.stops, id)
 }
@@ -157,7 +157,7 @@ func Reads[K1 comparable, O1, D1, I1 any, K3 comparable, O3, D3, I3 any](dep Rea
 	return reads[K1, O1, D1, I1, K3, O3, D3, I3]{dep: dep, of: of}
 }
 
-func (r reads[K1, O1, D1, I1, K3, O3, D3, I3]) follow(src *core[K1, O1, D1, I1]) func() { //nolint:unused // called through an interface, which unused misses for a generic type's methods
+func (r reads[K1, O1, D1, I1, K3, O3, D3, I3]) follow(src *core[K1, O1, D1, I1]) func() {
 	idx := newIndex(src, r.of)
 	unsubscribe := r.dep.Subscribe(func(c Change[K3, O3, D3, I3]) {
 		for _, key := range idx.lookup(c.Key) {

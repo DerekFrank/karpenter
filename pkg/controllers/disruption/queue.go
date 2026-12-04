@@ -476,7 +476,10 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 		// A candidate left unmarked would count as active against its NodePool's budget while the command disrupts it, so
 		// the command fails. Mark retries conflicts, and fails only once its retries run out, which IntentConflictsTotal
 		// counts. The replacements are launched and stay; the candidates' marks, taints and conditions are cleared here
-		// or, failing that, by the disruption controller's next pass, since no command in the queue holds them.
+		// or, failing that, by the disruption controller's next pass, since no command in the queue holds them. No command
+		// tracks the replacements, so they're logged for an operator to find.
+		log.FromContext(ctx).Error(err, "launched replacements for a command that failed to mark its candidates for deletion", "command-id", cmd.ID,
+			"NodeClaims", lo.Map(cmd.Replacements, func(r *Replacement, _ int) klog.ObjectRef { return klog.KRef("", r.Name) }))
 		return serrors.Wrap(fmt.Errorf("marking candidates for deletion, %w", multierr.Combine(err, q.deletion.Unmark(candidateNodeClaims(cmd)...))), "command-id", cmd.ID)
 	}
 
@@ -564,16 +567,6 @@ func (q *Queue) HasAny(nodeClaimNames ...string) bool {
 		}
 	}
 	return false
-}
-
-// For TESTING ONLY
-// This function is not thread safe as it returns pointers to commands.
-// If you edit these commands returned, you can create race conditions.
-func (q *Queue) GetCommands() []*Command {
-	q.RLock()
-	defer q.RUnlock()
-
-	return lo.UniqValues(q.NodeClaimToCommand)
 }
 
 // CompleteCommand fully clears the queue of all references of a hash/command

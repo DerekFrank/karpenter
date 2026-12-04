@@ -121,6 +121,11 @@ linters:
       - path-except: pkg/apis/
         linters:
           - kubeapilinter
+      # unused misses a generic type's methods called only through an interface, as pkg/state's stores call each other's.
+      - path: pkg/state/
+        linters:
+          - unused
+        text: '^func \(?\*?\w+\[[^]]+\]\)?\.\w+ is unused$'
     paths:
       - tools
       - website

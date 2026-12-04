@@ -165,6 +165,23 @@ var _ = Describe("Termination", func() {
 			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
 			ExpectExists(ctx, env.Client, node)
 		})
+		It("should not delete another provider's NodeClaim that shares a managed Node's providerID", func() {
+			// The NodeClaim of a node class this cloud provider doesn't support isn't the managed Node's, even with its
+			// providerID: termination finds the Node's NodeClaim among the managed NodeClaims only.
+			foreign := nodeClaim.DeepCopy()
+			foreign.Name = fmt.Sprintf("%s-foreign", nodeClaim.Name)
+			foreign.Spec.NodeClassRef = &v1.NodeClassReference{Group: "karpenter.test.sh", Kind: "UnmanagedNodeClass", Name: "default"}
+			ExpectApplied(ctx, env.Client, node, foreign)
+			Expect(env.Client.Delete(ctx, node)).To(Succeed())
+			node = ExpectNodeExists(ctx, env.Client, node.Name)
+
+			// No managed NodeClaim has the providerID, so the Node terminates as one without a NodeClaim.
+			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
+			ExpectNotFound(ctx, env.Client, node)
+			foreign = ExpectExists(ctx, env.Client, foreign)
+			Expect(foreign.DeletionTimestamp.IsZero()).To(BeTrue())
+			Expect(cloudProvider.DeleteCalls).To(BeEmpty())
+		})
 		It("should delete nodeclaims associated with nodes", func() {
 			ExpectApplied(ctx, env.Client, node, nodeClaim, nodeClaim)
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())

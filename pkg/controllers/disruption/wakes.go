@@ -23,8 +23,10 @@ import (
 	"github.com/samber/lo"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
+	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 )
 
 // revalidationPeriod is the longest the controller goes without running, and the longest a consolidation method skips
@@ -45,17 +47,29 @@ func (c *changes) count() uint64 { return c.n.Load() }
 type changeTracker interface{ trackChanges(*changes) }
 
 // wakes are the sources the controller wakes on. Each change of the NodeClaim and Node stores' inputs counts, as the
-// sources enqueue it, so the run it wakes sees it; a NodeClaim launching, which can end the wait on NodeClaimsLaunched,
-// doesn't count, since a launch also changes the NodeClaim's inputs, and neither does a NodePool's drift back-off
-// window arming or lapsing, which only drift reads.
+// sources enqueue it, so the run it wakes sees it, and so does a managed NodePool's spec changing, through its
+// generation. The cluster's counts changing NodeClaimsLaunched, which ends the wait on it once the counts hold the
+// change, doesn't count, since a launch also changes the NodeClaim's inputs, and neither does a NodePool's drift
+// back-off window arming or lapsing, which only drift reads.
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
-		c.cluster.NodeClaims.UnlaunchedSource(),
+		c.cluster.Cluster.LaunchedSource(),
 		c.nodePools.Source(func(_ string, e karpentercluster.NodePoolEntry) any {
 			// The window's level and end, as values the semantic comparison can compare.
 			w := e.Intent.DriftWindow
 			return [2]int64{int64(w.Value), lo.Ternary(w.Until.IsZero(), 0, w.Until.UnixNano())}
 		}),
-		karpenterstate.Wake(c.changes.add, c.cluster.NodeClaims.DisruptionSource(), c.cluster.Nodes.RepairSource()),
+		karpenterstate.Wake(c.changes.add, c.cluster.NodeClaims.DisruptionSource(), c.cluster.Nodes.RepairSource(), NodePoolSpecSource(c.nodePools, c.cloudProvider)),
 	)
+}
+
+// NodePoolSpecSource is the NodePool store narrowed to each managed NodePool's generation, which changes with its spec,
+// for the controllers that decide on the NodePools' specs as disruption does.
+func NodePoolSpecSource(nodePools *karpentercluster.NodePoolState, cp cloudprovider.CloudProvider) source.SyncingSource {
+	return nodePools.Source(func(_ string, e karpentercluster.NodePoolEntry) any {
+		if !nodepoolutils.IsManaged(e.Object, cp) {
+			return nil
+		}
+		return e.Object.Generation
+	})
 }

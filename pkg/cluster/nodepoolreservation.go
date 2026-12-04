@@ -33,7 +33,7 @@ const ReservationTTL = 2 * time.Minute
 // NodePool's counts include that NodeClaim. Bind it to the NodeClaim once created, or Release it if it won't be.
 type Reservation = *state.Claim[string, string, state.Count]
 
-// Reservations are the Reservations one ReserveNodeCount granted.
+// Reservations are the Reservations one ReserveReplicas or ReserveReplacements granted.
 type Reservations []Reservation
 
 // Release releases every reservation.
@@ -48,15 +48,6 @@ func (r Reservations) Release() {
 func (n *NodePoolState) GetNodeCount(nodePoolName string) (active, deleting, reserved int) {
 	f := n.Fields(nodePoolName)
 	return f.NodeClaims.Active, f.NodeClaims.Deleting, f.Reserved
-}
-
-// ReserveNodeCount reserves up to wanted nodes for NodeClaims a caller is about to create, without the NodePool's
-// active, deleting and reserved nodes exceeding limit, and returns a Reservation for each. A caller reserving against
-// several NodePools reserves them in sorted name order and, on a refusal, releases every reservation it holds.
-func (n *NodePoolState) ReserveNodeCount(nodePoolName string, limit int64, wanted int64) Reservations {
-	return n.reservations.Reserve(nodePoolName, int(max(0, wanted)), 1, nil, func(f NodePoolFields) bool {
-		return int64(f.NodeClaims.Active+f.NodeClaims.Deleting+f.Reserved) <= limit
-	})
 }
 
 // ReserveReplicas reserves nodes for a static NodePool's NodeClaims a caller is about to create, up to replicas less the

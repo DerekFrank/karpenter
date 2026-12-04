@@ -37,13 +37,9 @@ import (
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -180,8 +176,8 @@ func (c *Controller) Name() string {
 // Register wakes the controller on the changes that can open a disruption decision, and has the consolidation methods
 // skip their work until one comes:
 //   - the NodeClaim store, narrowed to disruption's inputs (NodeClaims.DisruptionSource): a NodeClaim coming,
-//     launching, linking its Node, starting to delete or going; being marked for deletion; its Drifted or
-//     Consolidatable condition or its do-not-disrupt annotation changing; or its buffer pods coming or going. Its
+//     launching, linking its Node, starting to delete or going; being marked for deletion; its Drifted,
+//     Consolidatable or Rebooting condition or its do-not-disrupt annotation changing; or its buffer pods coming or going. Its
 //     nomination, status heartbeats and other conditions don't wake it. The same source carries its Node's inputs, on
 //     the NodeClaim's entry: the Node initializing or its do-not-disrupt annotation changing; and its pods' usage, as
 //     a pod binds to it or leaves it, starts to terminate, or gains or loses the do-not-disrupt annotation. A pod's
@@ -189,9 +185,10 @@ func (c *Controller) Name() string {
 //     it.
 //   - the Node store, narrowed to each managed Node's repair policy matches (Nodes.RepairSource): their number
 //     changing, on the Node's entry, which repair reads by following its NodeClaim's link.
-//   - a managed NodePool's spec changing, through its generation.
-//   - the NodeClaim store's UnlaunchedSource: a NodeClaim launching, which can end the wait on NodeClaimsLaunched. It
-//     doesn't count as a change for consolidation, since a launch also changes the NodeClaim's inputs.
+//   - a managed NodePool's spec changing, through its generation (NodePoolSpecSource).
+//   - the cluster's LaunchedSource: the counts NodeClaimsLaunched reads changing it, which ends the wait on it once
+//     they hold the change. It doesn't count as a change for consolidation, since a launch also changes the
+//     NodeClaim's inputs.
 //   - the NodePool store, narrowed to each NodePool's drift back-off window: a window arming, or lapsing, which makes
 //     the NodePool's drifted nodes candidates again. It doesn't count as a change for consolidation.
 //
@@ -208,10 +205,6 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 		WatchesRawSource(karpenterstate.Requires(c.cluster.NodeClaims, c.cluster.Nodes, c.cluster.Cluster, c.nodePools)).
 		// Every source enqueues the same empty request, so the controller runs once for each burst of changes.
 		WatchesRawSource(c.wakes()).
-		Watches(&v1.NodePool{}, handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
-			c.changes.add()
-			return []reconcile.Request{{}}
-		}), builder.WithPredicates(predicate.GenerationChangedPredicate{}, nodepoolutils.IsManagedPredicateFuncs(c.cloudProvider))).
 		Complete(singleton.AsReconciler(c))
 }
 
@@ -228,7 +221,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	c.logInvalidBudgets(ctx)
 
 	// A NodeClaim that's launching isn't a node in cluster state yet, so a decision made now would be made off a
-	// smaller subset of nodes than actually exist. The unlaunched NodeClaims wake the controller once they launch.
+	// smaller subset of nodes than actually exist. The cluster's counts wake the controller once they launch.
 	if !c.cluster.Cluster.NodeClaimsLaunched() {
 		return reconciler.Result{}, nil
 	}
@@ -282,8 +275,10 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 			}
 			return reconciler.Result{}, serrors.Wrap(fmt.Errorf("disrupting, %w", err), "reason", strings.ToLower(string(m.Reason())))
 		}
+		// A command marks its candidates for deletion, or hands a reboot off with the Rebooting condition, which wakes the
+		// next pass.
 		if success {
-			return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil //storelint:deadline the singleton runs again at once after a command
+			return reconciler.Result{}, nil
 		}
 	}
 

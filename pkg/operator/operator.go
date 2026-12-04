@@ -379,6 +379,8 @@ func setupIndexers(ctx context.Context, fieldIndexer client.FieldIndexer) {
 			panic(fmt.Sprintf("%s, %s", err, msg))
 		}
 	}
+	// The NodeClaim providerID index serves nodeutils.NodeClaimForNode, which the AWS provider calls; core reads
+	// NodeClaims by providerID through cluster state's NodeClaimsByProviderID.
 	handleCRDIndexerError(fieldIndexer.IndexField(ctx, &v1.NodeClaim{}, "status.providerID", func(o client.Object) []string {
 		return []string{o.(*v1.NodeClaim).Status.ProviderID}
 	}), "failed to setup nodeclaim provider id indexer")

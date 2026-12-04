@@ -244,7 +244,8 @@ var _ = Describe("Balanced Scoring", func() {
 			}
 			nodePoolTotals := computeNodePoolTotals(context.Background(), allCandidates, candidateNodes(allCandidates), nil)
 			cmd := Command{
-				Candidates: []*Candidate{allCandidates[0], allCandidates[1]},
+				Candidates:          []*Candidate{allCandidates[0], allCandidates[1]},
+				PoolDisruptionCosts: computePoolDisruptionCosts([]*Candidate{allCandidates[0], allCandidates[1]}),
 			}
 			allApproved, perPool := EvaluateBalancedMove(ctx, cmd, nodePoolTotals)
 			// Non-Balanced pools are not subject to scoring; they must not appear
@@ -263,7 +264,8 @@ var _ = Describe("Balanced Scoring", func() {
 			}
 			emptyTotals := map[string]NodePoolTotals{}
 			cmd := Command{
-				Candidates: candidates,
+				Candidates:          candidates,
+				PoolDisruptionCosts: computePoolDisruptionCosts(candidates),
 			}
 			allApproved, perPool := EvaluateBalancedMove(ctx, cmd, emptyTotals)
 			poolResult := perPool["pool-missing"]
@@ -287,7 +289,8 @@ var _ = Describe("Balanced Scoring", func() {
 
 			// Command deletes 1 node (index 0)
 			cmd := Command{
-				Candidates: []*Candidate{allCandidates[0]},
+				Candidates:          []*Candidate{allCandidates[0]},
+				PoolDisruptionCosts: computePoolDisruptionCosts([]*Candidate{allCandidates[0]}),
 			}
 
 			allApproved, perPool := EvaluateBalancedMove(ctx, cmd, nodePoolTotals)
@@ -320,7 +323,8 @@ var _ = Describe("Balanced Scoring", func() {
 
 			// Command deletes 1 node from each pool
 			cmd := Command{
-				Candidates: []*Candidate{balancedCandidates[0], emptyCandidates[0]},
+				Candidates:          []*Candidate{balancedCandidates[0], emptyCandidates[0]},
+				PoolDisruptionCosts: computePoolDisruptionCosts([]*Candidate{balancedCandidates[0], emptyCandidates[0]}),
 			}
 
 			allApproved, perPool := EvaluateBalancedMove(ctx, cmd, nodePoolTotals)
@@ -364,7 +368,8 @@ var _ = Describe("Balanced Scoring", func() {
 
 				// Delete the heavy node from pool B + 1 from pool A
 				cmd := Command{
-					Candidates: []*Candidate{poolACandidates[0], poolBCandidates[0]},
+					Candidates:          []*Candidate{poolACandidates[0], poolBCandidates[0]},
+					PoolDisruptionCosts: computePoolDisruptionCosts([]*Candidate{poolACandidates[0], poolBCandidates[0]}),
 				}
 				_, perPool := EvaluateBalancedMove(ctx, cmd, nodePoolTotals)
 
@@ -386,7 +391,8 @@ var _ = Describe("Balanced Scoring", func() {
 				nodePoolTotals2 := computeNodePoolTotals(context.Background(), allCandidates2, candidateNodes(allCandidates2), nil)
 
 				cmd2 := Command{
-					Candidates: []*Candidate{poolACandidates[0], poolBCandidates2[0]},
+					Candidates:          []*Candidate{poolACandidates[0], poolBCandidates2[0]},
+					PoolDisruptionCosts: computePoolDisruptionCosts([]*Candidate{poolACandidates[0], poolBCandidates2[0]}),
 				}
 				_, perPool2 := EvaluateBalancedMove(ctx, cmd2, nodePoolTotals2)
 				resultB := perPool2["pool-b"]
@@ -503,8 +509,9 @@ var _ = Describe("Balanced Scoring", func() {
 				),
 			)
 			cmd := Command{
-				Candidates:   []*Candidate{candidate},
-				Replacements: []*Replacement{{}},
+				Candidates:          []*Candidate{candidate},
+				PoolDisruptionCosts: computePoolDisruptionCosts([]*Candidate{candidate}),
+				Replacements:        []*Replacement{{}},
 				Results: pscheduling.Results{
 					NewNodeClaims: []*pscheduling.NodeClaim{
 						{
@@ -644,7 +651,7 @@ var _ = Describe("Balanced Scoring", func() {
 				makeCandidate("emit-node-0", np, it, []*corev1.Pod{pod}),
 				makeCandidate("emit-node-1", np, it, []*corev1.Pod{pod}),
 			}
-			cmd := Command{Candidates: candidates}
+			cmd := Command{Candidates: candidates, PoolDisruptionCosts: computePoolDisruptionCosts(candidates)}
 			perPool := map[string]ScoreResult{
 				"pool-emit-a": {SavingsFraction: 0.15, DisruptionFraction: 0.10, K: 2},
 			}
@@ -662,7 +669,7 @@ var _ = Describe("Balanced Scoring", func() {
 			candidates := []*Candidate{
 				makeCandidate("emit-node-0", np, it, []*corev1.Pod{pod}),
 			}
-			cmd := Command{Candidates: candidates}
+			cmd := Command{Candidates: candidates, PoolDisruptionCosts: computePoolDisruptionCosts(candidates)}
 			perPool := map[string]ScoreResult{
 				"pool-emit-b": {SavingsFraction: 0.03, DisruptionFraction: 0.10, K: 1},
 			}
@@ -680,7 +687,7 @@ var _ = Describe("Balanced Scoring", func() {
 				makeCandidate("emit-node-0", poolA, it, nil),
 				makeCandidate("emit-node-1", poolB, it, nil),
 			}
-			cmd := Command{Candidates: candidates}
+			cmd := Command{Candidates: candidates, PoolDisruptionCosts: computePoolDisruptionCosts(candidates)}
 			// Only pool-a has a result; pool-b is missing and does not produce a score event.
 			perPool := map[string]ScoreResult{
 				"pool-a-emit": {SavingsFraction: 0.10, DisruptionFraction: 0.05, K: v1.BalancedK},

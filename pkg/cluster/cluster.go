@@ -71,7 +71,7 @@ func (c *Clusters) derive(nodeClaims *NodeClaims) {
 
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,
 // which waits until none is launching since an unlaunched NodeClaim has no capacity yet. A controller calling it
-// declares the NodeClaim store with state.Requires and wakes on NodeClaims.UnlaunchedSource, or on LaunchedSource.
+// declares the NodeClaim store with state.Requires and wakes on LaunchedSource.
 func (c *Clusters) NodeClaimsLaunched() bool { return c.Counts().UnlaunchedNodeClaims == 0 }
 
 // LaunchedSource is the cluster's counts as a source that wakes, under state.Wake, when NodeClaimsLaunched changes. It

@@ -18,5 +18,5 @@ package deletioncost
 
 import "sigs.k8s.io/controller-runtime/pkg/source"
 
-// Wakes is the source of the changes Register counts, without the NodePool watch, for tests to start on a queue.
+// Wakes is the source of the changes Register counts, for tests to start on a queue.
 func (c *Controller) Wakes() source.SyncingSource { return c.wakes() }

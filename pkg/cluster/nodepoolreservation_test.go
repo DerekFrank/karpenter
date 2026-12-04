@@ -42,7 +42,7 @@ var _ = Describe("NodePool Reservations", func() {
 			s := newSuiteState(testContext())
 			apply(limitNodeClaim("a", "2", true))
 			Eventually(func() int { active, _, _ := s.NodePoolState.GetNodeCount("np"); return active }).Should(Equal(1))
-			replacement := s.NodePoolState.ReserveNodeCount("np", math.MaxInt64, 1)
+			replacement := s.NodePoolState.ReserveReplicas("np", 2, math.MaxInt64)
 			Expect(s.NodePoolState.ReserveReplicas("np", 4, math.MaxInt64)).To(HaveLen(2), "reserved past 1 active and 1 reserved of 4 replicas")
 			Expect(s.NodePoolState.ReserveReplicas("np", 4, math.MaxInt64)).To(BeEmpty())
 			replacement.Release()

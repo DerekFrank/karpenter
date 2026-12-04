@@ -100,7 +100,8 @@ var _ = Describe("Adversarial", func() {
 
 		// Command deletes the heavy node from pool A and one node from pool B.
 		cmd := Command{
-			Candidates: []*Candidate{poolACandidates[0], poolBCandidates[0]},
+			Candidates:          []*Candidate{poolACandidates[0], poolBCandidates[0]},
+			PoolDisruptionCosts: computePoolDisruptionCosts([]*Candidate{poolACandidates[0], poolBCandidates[0]}),
 		}
 
 		_, perPool := EvaluateBalancedMove(ctx, cmd, nodePoolTotals)
@@ -186,7 +187,8 @@ var _ = Describe("Adversarial", func() {
 
 		// DELETE the only node
 		cmd := Command{
-			Candidates: []*Candidate{candidate},
+			Candidates:          []*Candidate{candidate},
+			PoolDisruptionCosts: computePoolDisruptionCosts([]*Candidate{candidate}),
 		}
 
 		allApproved, perPool := EvaluateBalancedMove(ctx, cmd, nodePoolTotals)

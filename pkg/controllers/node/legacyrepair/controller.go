@@ -176,7 +176,11 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 func (c *Controller) Reconcile(ctx context.Context, node *corev1.Node) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
 
-	// Validate that the node is owned by us
+	// Only this cloud provider's Nodes are repaired. The health counts' source enqueues unhealthy Nodes of every
+	// provider, and another provider's Node can carry a providerID that a managed NodeClaim also has.
+	if !nodeutils.IsManaged(node, c.cloudProvider) {
+		return reconcile.Result{}, nil
+	}
 	nodeClaim, err := nodeutils.NodeClaimForNodeFrom(c.nodeClaimsByProviderID, node)
 	if err != nil {
 		return reconcile.Result{}, nodeutils.IgnoreDuplicateNodeClaimError(nodeutils.IgnoreNodeClaimNotFoundError(err))

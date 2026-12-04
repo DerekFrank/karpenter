@@ -232,7 +232,8 @@ var _ = Describe("Static Provisioning Controller", func() {
 						case <-done:
 							return
 						default:
-							cs.NodePoolState.ReserveNodeCount(nodePool.Name, math.MaxInt64, 1).Release()
+							replacements, _ := cs.NodePoolState.ReserveReplacements(nodePool.Name, replicas, math.MaxInt64, 1)
+							replacements.Release()
 						}
 						if i == 0 {
 							close(started)
@@ -517,7 +518,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 3, 0, 0)
 
 			// Should be able to reserve remaining 7 NodeCounts
-			reservations := cs.NodePoolState.ReserveNodeCount(nodePool.Name, 10, 10)
+			reservations := cs.NodePoolState.ReserveReplicas(nodePool.Name, 10, 10)
 			Expect(reservations).To(HaveLen(7))
 			// Release the 7 NodeCount we held
 			reservations.Release()
@@ -540,11 +541,11 @@ var _ = Describe("Static Provisioning Controller", func() {
 			Expect(nodeClaims.Items).To(HaveLen(10))
 
 			// Should not be able to Reserve more, before or after cluster state counts the NodeClaims it created
-			Expect(cs.NodePoolState.ReserveNodeCount(nodePool.Name, 10, 100)).To(BeEmpty())
+			Expect(cs.NodePoolState.ReserveReplicas(nodePool.Name, 100, 10)).To(BeEmpty())
 			for _, nodeClaim := range nodeClaims.Items {
 				ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, &nodeClaim)
 			}
-			Expect(cs.NodePoolState.ReserveNodeCount(nodePool.Name, 10, 100)).To(BeEmpty())
+			Expect(cs.NodePoolState.ReserveReplicas(nodePool.Name, 100, 10)).To(BeEmpty())
 
 			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 10, 0, 0)
 		})
@@ -786,7 +787,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its NodeClaim going away")
 	})
 	It("should wake for a NodePool whose reservations change", func() {
-		reservations := cs.NodePoolState.ReserveNodeCount(nodePool.Name, 10, 1)
+		reservations := cs.NodePoolState.ReserveReplicas(nodePool.Name, 1, 10)
 		Expect(reservations).To(HaveLen(1))
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its reservation")
 		reservations.Release()
@@ -809,7 +810,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		Expect(drain(queue)).To(BeEmpty(), "want nothing for the NodePool's usage and node health")
 	})
 	It("should wake once reservations that make up the shortfall expire, without a requeue, and provision in their place", func() {
-		reservations := cs.NodePoolState.ReserveNodeCount(nodePool.Name, 10, 2)
+		reservations := cs.NodePoolState.ReserveReplicas(nodePool.Name, 2, 10)
 		Expect(reservations).To(HaveLen(2))
 		result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
 		Expect(result.RequeueAfter).To(BeZero())

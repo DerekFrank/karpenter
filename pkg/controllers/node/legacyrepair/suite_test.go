@@ -18,6 +18,7 @@ package legacyrepair_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -169,6 +170,29 @@ var _ = Describe("Node Health", func() {
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.DeletionTimestamp).ToNot(BeNil())
+		})
+		It("should not delete a NodeClaim for another provider's unhealthy Node", func() {
+			// The Node is another provider's: its node class isn't one this cloud provider supports. Its own NodeClaim is
+			// that provider's, and a managed NodeClaim carries the same providerID.
+			delete(node.Labels, v1.NodeClassLabelKey(nodeClaim.Spec.NodeClassRef.GroupKind()))
+			node.Labels["karpenter.test.sh/unmanagednodeclass"] = "default"
+			node.OwnerReferences = nil
+			foreign := nodeClaim.DeepCopy()
+			foreign.Name = fmt.Sprintf("%s-foreign", nodeClaim.Name)
+			foreign.Spec.NodeClassRef = &v1.NodeClassReference{Group: "karpenter.test.sh", Kind: "UnmanagedNodeClass", Name: "default"}
+			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
+				Type:               "BadNode",
+				Status:             corev1.ConditionFalse,
+				LastTransitionTime: metav1.Time{Time: env.Clock.Now()},
+			})
+			env.Clock.Step(60 * time.Minute)
+			expectApplied(nodePool, nodeClaim, foreign, node)
+			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+
+			for _, claim := range []*v1.NodeClaim{nodeClaim, foreign} {
+				claim = ExpectExists(ctx, env.Client, claim)
+				Expect(claim.DeletionTimestamp).To(BeNil())
+			}
 		})
 		It("should not delete node when unhealthy type does not match cloud provider passed in value", func() {
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{

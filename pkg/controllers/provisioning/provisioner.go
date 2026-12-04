@@ -181,38 +181,41 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(p.Name()).
 		WatchesRawSource(singleton.Source()).
+		// A trigger, from a pod or a CapacityBuffer, wakes the provisioner to batch it.
+		WatchesRawSource(p.batcher.Source()).
 		WatchesRawSource(p.wakes()).
 		WatchesRawSource(karpenterstate.Requires(p.stores.NodeClaims, p.stores.Nodes, p.stores.Pods, p.stores.Cluster, p.nodePools)).
 		Complete(singleton.AsReconciler(p))
 }
 
-// wakes are the sources the provisioner wakes on, besides its batcher's loop: the NodeClaim store's UnlaunchedSource,
-// a NodeClaim appearing, going or launching, and the cluster's LaunchedSource, once the counts NodeClaimsLaunched reads
-// hold that change, which ends the wait on NodeClaimsLaunched however the two stores' notifications interleave. They
-// fold into the singleton's one request.
+// wakes are the sources the provisioner wakes on, besides its batcher's Source: the cluster's LaunchedSource, once the
+// counts NodeClaimsLaunched reads hold a change of it, which ends the wait on NodeClaimsLaunched. It folds into the
+// singleton's one request.
 func (p *Provisioner) wakes() source.SyncingSource {
-	return karpenterstate.Wake(nil, p.stores.NodeClaims.UnlaunchedSource(), p.stores.Cluster.LaunchedSource())
+	return karpenterstate.Wake(nil, p.stores.Cluster.LaunchedSource())
 }
 
 func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, err error) {
 	ctx = injection.WithControllerName(ctx, p.Name())
 
-	// Batch pods, unless the last pass batched them and waited for a launch.
+	// Batch pods, unless the last pass batched them and waited for a launch. A pass with no trigger pending, woken by a
+	// source with nothing to batch, returns: the next trigger wakes the provisioner through the batcher's Source.
 	if !p.awaitingLaunch.Load() {
 		if triggered := p.batcher.Wait(ctx); !triggered {
-			return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil //storelint:deadline the batcher's loop runs again at once
+			return reconciler.Result{}, nil
 		}
 	}
 	// A NodeClaim that's launching isn't a node in cluster state yet, so scheduling now would schedule pods off a smaller
-	// subset of nodes than actually exist, and provision for them again. The unlaunched NodeClaims wake the provisioner
-	// once they launch, and that pass schedules the batch this one consumed.
+	// subset of nodes than actually exist, and provision for them again. The cluster's counts wake the provisioner once
+	// they launch, and that pass schedules the batch this one consumed.
 	if !p.stores.Cluster.NodeClaimsLaunched() {
 		p.awaitingLaunch.Store(true)
 		return reconciler.Result{}, nil
 	}
 	p.awaitingLaunch.Store(false)
+	// Hydrated waits for the prediction store to hydrate, and returns false only once ctx is done.
 	if options.FromContext(ctx).FeatureGates.PredictionEnabled && !p.predictionStore.Hydrated(ctx) {
-		return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil //storelint:deadline the batcher's loop runs again at once
+		return reconciler.Result{}, nil
 	}
 
 	// Schedule pods to potential nodes, exit if nothing to do
@@ -234,13 +237,14 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 			log.FromContext(ctx).Error(err, "recording CapacityBuffer pod counts")
 		}
 	}
+	// The next trigger wakes the next pass.
 	if len(results.NewNodeClaims) == 0 {
-		return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil //storelint:deadline the batcher's loop runs again at once
+		return reconciler.Result{}, nil
 	}
 	if _, err = p.CreateNodeClaims(ctx, results.NewNodeClaims, WithReason(metrics.ProvisionedReason), RecordPodNomination); err != nil {
 		return reconciler.Result{}, err
 	}
-	return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil //storelint:deadline the batcher's loop runs again at once
+	return reconciler.Result{}, nil
 }
 
 // CreateNodeClaims launches nodes passed into the function in parallel. It returns a slice of the successfully created node

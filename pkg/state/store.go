@@ -381,7 +381,7 @@ func (c *core[K, O, D, I]) load(key K) (*slot[O, D, I], bool) {
 // update replaces the fields it changes and shares the rest, changing no map or slice they hold. An entry of a store
 // from NewStore exists while it's fed or has a contribution: one that appears takes a new object version, and one that
 // goes drops its intent.
-func (c *core[K, O, D, I]) derivedLocked(key K, update func(*D), refs int) { //nolint:unused // called through an interface, which unused misses for a generic type's methods
+func (c *core[K, O, D, I]) derivedLocked(key K, update func(*D), refs int) {
 	cur, _ := c.load(key)
 	next := *cur
 	update(&next.entry.Derived)

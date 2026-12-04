@@ -85,10 +85,6 @@ func IsManagedPredicateFuncs(cp cloudprovider.CloudProvider) predicate.Funcs {
 	})
 }
 
-func ForProviderID(providerID string) client.ListOption {
-	return client.MatchingFields{"status.providerID": providerID}
-}
-
 func ForNodePool(nodePoolName string) client.ListOption {
 	return client.MatchingLabels(map[string]string{v1.NodePoolLabelKey: nodePoolName})
 }

@@ -102,6 +102,8 @@ func NodeProviderIDFieldIndexer(ctx context.Context) func(cache.Cache) error {
 	}
 }
 
+// NodeClaimProviderIDFieldIndexer indexes NodeClaims by their providerID, for nodeutils.NodeClaimForNode. The AWS
+// provider's suites call it.
 func NodeClaimProviderIDFieldIndexer(ctx context.Context) func(cache.Cache) error {
 	return func(c cache.Cache) error {
 		return c.IndexField(ctx, &v1.NodeClaim{}, "status.providerID", func(obj client.Object) []string {

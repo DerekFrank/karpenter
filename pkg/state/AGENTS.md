@@ -636,9 +636,9 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
   gating the start is enough.
 - **An unbounded condition is waited on in `Reconcile`, and woken on.** "No
   NodeClaim is launching" may never hold, so the provisioner and disruption
-  check `NodeClaimsLaunched` and wake on `NodeClaims.UnlaunchedSource`, and
-  the provisioner on `Cluster.LaunchedSource` too, which wakes once the counts
-  `NodeClaimsLaunched` reads hold the change. A wait returns without a
+  check `NodeClaimsLaunched` and wake on `Cluster.LaunchedSource`, which wakes
+  once the counts `NodeClaimsLaunched` reads hold the change; a wake on the
+  NodeClaim store can come before they do. A wait returns without a
   `RequeueAfter`, and the provisioner's woken pass schedules the batch the
   wait consumed.
 - **Every kind cluster state follows reads through the overlay.** The

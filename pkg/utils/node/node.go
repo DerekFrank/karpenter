@@ -123,7 +123,9 @@ func GetPods(ctx context.Context, kubeClient client.Client, nodeNames ...string)
 	return pods, nil
 }
 
-// GetNodeClaims grabs all NodeClaims with a providerID that matches the provided Node
+// GetNodeClaims grabs all NodeClaims with a providerID that matches the provided Node, through the NodeClaim
+// status.providerID field index the operator registers. Core reads NodeClaims by providerID through cluster state's
+// NodeClaimsByProviderID; the AWS provider calls this through NodeClaimForNode.
 func GetNodeClaims(ctx context.Context, kubeClient client.Client, node *corev1.Node) ([]*v1.NodeClaim, error) {
 	// Nodes without providerID should not match any NodeClaims to prevent false positives
 	// with NodeClaims that also have empty providerIDs (e.g., during NodeClaim creation)
@@ -131,13 +133,14 @@ func GetNodeClaims(ctx context.Context, kubeClient client.Client, node *corev1.N
 		return nil, nil
 	}
 	ncs := &v1.NodeClaimList{}
-	if err := kubeClient.List(ctx, ncs, nodeclaimutils.ForProviderID(node.Spec.ProviderID)); err != nil {
+	if err := kubeClient.List(ctx, ncs, client.MatchingFields{"status.providerID": node.Spec.ProviderID}); err != nil {
 		return nil, fmt.Errorf("listing nodeclaims, %w", err)
 	}
 	return lo.ToSlicePtr(ncs.Items), nil
 }
 
-// NodeClaimForNode is a helper function that takes a corev1.Node and attempts to find the matching v1.NodeClaim by its providerID
+// NodeClaimForNode is a helper function that takes a corev1.Node and attempts to find the matching v1.NodeClaim by its providerID.
+// Core reads through NodeClaimForNodeFrom; the AWS provider calls this.
 // This function will return errors if:
 //  1. No v1.NodeClaims match the corev1.Node's providerID
 //  2. Multiple v1.NodeClaims match the corev1.Node's providerID

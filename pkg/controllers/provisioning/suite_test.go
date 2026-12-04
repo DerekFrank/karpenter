@@ -150,17 +150,12 @@ var _ = Describe("Provisioning", func() {
 			wg := sync.WaitGroup{}
 			wg.Add(1)
 			Expect(provClock.HasWaiters()).To(BeFalse())
+			// The trigger that wakes the provisioner starts the batching window.
+			prov.Trigger(pod.UID)
 			go func() {
 				defer GinkgoRecover()
 				defer wg.Done()
 
-				// Have a waiter on the first trigger and trigger the batcher
-				Eventually(func() bool { return provClock.HasWaiters() }, time.Second).Should(BeTrue())
-				prov.Trigger(pod.UID)
-
-				time.Sleep(time.Second) // give the process time to make it to the next batching section
-
-				// Fall-through to the second batching section
 				Eventually(func() bool { return provClock.HasWaiters() }, time.Second).Should(BeTrue())
 
 				// Step the clock by 3 seconds which is within the batch idle duration of 5s and then add the same pod again.
@@ -193,17 +188,12 @@ var _ = Describe("Provisioning", func() {
 			wg := sync.WaitGroup{}
 			wg.Add(1)
 			Expect(provClock.HasWaiters()).To(BeFalse())
+			// The trigger that wakes the provisioner starts the batching window.
+			prov.Trigger(pod.UID)
 			go func() {
 				defer GinkgoRecover()
 				defer wg.Done()
 
-				// Have a waiter on the first trigger and trigger the batcher
-				Eventually(func() bool { return provClock.HasWaiters() }, time.Second).Should(BeTrue())
-				prov.Trigger(pod.UID)
-
-				time.Sleep(time.Second) // give the process time to make it to the next batching section
-
-				// Fall-through to the second batching section
 				Eventually(func() bool { return provClock.HasWaiters() }, time.Second).Should(BeTrue())
 
 				// Step the clock by 3 seconds which is within the batch idle duration of 5s and then add a new pod

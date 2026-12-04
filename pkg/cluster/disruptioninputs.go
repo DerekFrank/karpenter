@@ -55,6 +55,7 @@ type disruptionInputs struct {
 	MarkedForDeletion bool
 	Drifted           bool
 	Consolidatable    bool
+	Rebooting         bool
 	DoNotDisrupt      bool
 	BufferPods        bool
 
@@ -74,6 +75,7 @@ func disruptionInputsOf(_ string, e NodeClaimEntry) any {
 		MarkedForDeletion: e.Intent.Deletion.Value,
 		Drifted:           conditionTrue(nc, v1.ConditionTypeDrifted),
 		Consolidatable:    conditionTrue(nc, v1.ConditionTypeConsolidatable),
+		Rebooting:         conditionTrue(nc, v1.ConditionTypeRebooting),
 		DoNotDisrupt:      nc.Annotations[v1.DoNotDisruptAnnotationKey] == "true",
 		BufferPods:        e.Intent.BufferPods.Value > 0,
 	}

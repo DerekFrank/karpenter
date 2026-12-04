@@ -42,7 +42,7 @@ var _ = Describe("Claim expiry", func() {
 		return reserved
 	}
 	It("should expire a node reservation that's never bound at its TTL, and count it", func() {
-		Expect(cs.NodePoolState.ReserveNodeCount(nodePool.Name, 2, 1)).To(HaveLen(1))
+		Expect(cs.NodePoolState.ReserveReplicas(nodePool.Name, 1, 2)).To(HaveLen(1))
 		Expect(reservedNodes()).To(Equal(1))
 
 		env.Clock.Step(karpentercluster.ReservationTTL)

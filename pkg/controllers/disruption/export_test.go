@@ -17,6 +17,7 @@ limitations under the License.
 package disruption
 
 import (
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -38,8 +39,16 @@ func testCandidate(nodeClaim *v1.NodeClaim, node *corev1.Node) *Candidate {
 	return newCandidateNode(karpentercluster.NodeClaimEntry{Object: nodeClaim, Derived: karpentercluster.NodeClaimDerived{Linked: karpentercluster.LinkedNode{Node: node}}})
 }
 
-// Wakes is the sources Register wakes the controller on, without the NodePool watch, for tests to start on a queue.
+// Wakes is the sources Register wakes the controller on, for tests to start on a queue.
 func (c *Controller) Wakes() source.SyncingSource { return c.wakes() }
 
 // RevalidationPeriod is revalidationPeriod, for tests.
 const RevalidationPeriod = revalidationPeriod
+
+// GetCommands returns the commands in the queue. It returns the queue's own commands, so a spec that edits one races
+// the queue.
+func (q *Queue) GetCommands() []*Command {
+	q.RLock()
+	defer q.RUnlock()
+	return lo.UniqValues(q.NodeClaimToCommand)
+}

@@ -930,7 +930,7 @@ var _ = Describe("Static Deprovisioning Wakes", func() {
 		ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 0, 0)
 		Expect(drain(queue)).To(BeEmpty(), "want nothing for the NodePool's deleting NodeClaim going away")
 
-		reservations := cs.NodePoolState.ReserveNodeCount(nodePool.Name, 10, 1)
+		reservations := cs.NodePoolState.ReserveReplicas(nodePool.Name, 1, 10)
 		Expect(reservations).To(HaveLen(1))
 		ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 0, 1)
 		reservations.Release()
