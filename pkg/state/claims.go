@@ -17,6 +17,7 @@ limitations under the License.
 package state
 
 import (
+	"slices"
 	"time"
 )
 
@@ -46,8 +47,9 @@ type Claims[K1, K comparable, D, C, H any] struct {
 	// onExpire, if set, is called under the store's lock for each claim that expires.
 	onExpire func(key K, held H)
 
-	live  map[*Claim[K1, K, H]]struct{}
-	bound map[K1]*Claim[K1, K, H]
+	live map[*Claim[K1, K, H]]struct{}
+	// bound are the claims bound to each source, at most one per key.
+	bound map[K1][]*Claim[K1, K, H]
 	// stopped is whether the Derivation stopped, after which the claims never expire. It's guarded by the store's lock.
 	stopped bool
 }
@@ -63,7 +65,9 @@ type Claim[K1, K comparable, H any] struct {
 	// sees contributing, or the Derivation stopped.
 	expiry *deadline
 	source K1
-	done   bool
+	// seen is whether the Derivation has seen the claim's source contributing to the claim's key.
+	seen bool
+	done bool
 }
 
 // NewClaims returns Claims against the keys derivation feeds, which hold their values in the field that field points
@@ -90,7 +94,7 @@ func NewClaims[H Contribution[F, H], K1, K comparable, D, F, C any](derivation *
 		ttl:      ttl,
 		onExpire: onExpire,
 		live:     map[*Claim[K1, K, H]]struct{}{},
-		bound:    map[K1]*Claim[K1, K, H]{},
+		bound:    map[K1][]*Claim[K1, K, H]{},
 	}
 	to := derivation.to
 	to.lock()
@@ -127,7 +131,7 @@ func (c *Claims[K1, K, D, C, H]) Reserve(key K, n int, value H, replacing []K1, 
 			continue
 		}
 		seen[source] = struct{}{}
-		if r, ok := c.derivation.records[source]; ok && r.key == key {
+		if r, ok := c.derivation.records[source]; ok && r.has(key) {
 			c.derivation.remove(&view, r.value)
 		}
 	}
@@ -155,7 +159,8 @@ func (c *Claims[K1, K, D, C, H]) Reserve(key K, n int, value H, replacing []K1, 
 
 // Bind ties the claim to the source it was reserved for, once created. The claim is released when the Derivation
 // counts that source at the claim's key, at once if it already has, or when the source stops contributing or goes away
-// first. Once the Derivation sees the source contributing to the claim's key, the claim doesn't expire.
+// first, or stops contributing to the claim's key after the Derivation saw it there. Once the Derivation sees the
+// source contributing to the claim's key, the claim doesn't expire.
 func (cl *Claim[K1, K, H]) Bind(source K1) { cl.bind(cl, source) }
 
 // Release releases the claim, for a source the caller won't create. It does nothing to a claim that has ended.
@@ -169,17 +174,21 @@ func (c *Claims[K1, K, D, C, H]) bind(claim *Claim[K1, K, H], source K1) {
 		return
 	}
 	r, seen := c.derivation.records[source]
-	seen = seen && r.key == claim.key
+	seen = seen && r.has(claim.key)
 	if seen && c.counts(r.value) {
 		c.releaseLocked(claim)
 		return
 	}
-	if other, ok := c.bound[source]; ok && other != claim {
-		c.releaseLocked(other)
+	for _, other := range c.bound[source] {
+		if other != claim && other.key == claim.key {
+			c.releaseLocked(other)
+		}
 	}
+	c.unbindLocked(claim)
 	claim.source = source
-	c.bound[source] = claim
+	c.bound[source] = append(c.bound[source], claim)
 	if seen {
+		claim.seen = true
 		c.keepLocked(claim)
 	}
 }
@@ -191,22 +200,40 @@ func (c *Claims[K1, K, D, C, H]) release(claim *Claim[K1, K, H]) {
 	c.releaseLocked(claim)
 }
 
-// settleLocked releases the claim bound to source once the Derivation counts it at the claim's key, or once it stops
-// contributing or is gone. A claim whose source contributes to its key without counting it doesn't expire, and a
-// source contributing to another key leaves its claim as it was: it counts nothing the claim holds.
-func (c *Claims[K1, K, D, C, H]) settleLocked(source K1, key K, value C, contributes bool) {
-	claim, ok := c.bound[source]
-	if !ok {
+// settleLocked releases each claim bound to source once the Derivation counts it at the claim's key, one of the keys it
+// contributes to, or once it stops contributing or is gone. A claim whose source contributes to its key without
+// counting it doesn't expire. A source contributing to other keys alone leaves a claim it was never seen contributing
+// to the key of as it was, since it counts nothing the claim holds, and releases one it left the key of, which it no
+// longer counts toward.
+func (c *Claims[K1, K, D, C, H]) settleLocked(source K1, next record[K, C], contributes bool) {
+	claims := c.bound[source]
+	if len(claims) == 0 {
 		return
 	}
-	if contributes && key != claim.key {
+	for _, claim := range slices.Clone(claims) {
+		switch {
+		case contributes && !next.has(claim.key) && !claim.seen:
+		case contributes && next.has(claim.key) && !c.counts(next.value):
+			claim.seen = true
+			c.keepLocked(claim)
+		default:
+			c.releaseLocked(claim)
+		}
+	}
+}
+
+// unbindLocked drops the claim from the claims bound to its source, if it's among them.
+func (c *Claims[K1, K, D, C, H]) unbindLocked(claim *Claim[K1, K, H]) {
+	bound := c.bound[claim.source]
+	i := slices.Index(bound, claim)
+	if i < 0 {
 		return
 	}
-	if contributes && !c.counts(value) {
-		c.keepLocked(claim)
+	if len(bound) == 1 {
+		delete(c.bound, claim.source)
 		return
 	}
-	c.releaseLocked(claim)
+	c.bound[claim.source] = slices.Delete(slices.Clone(bound), i, i+1)
 }
 
 // keepLocked makes the claim never expire.
@@ -221,9 +248,7 @@ func (c *Claims[K1, K, D, C, H]) releaseLocked(claim *Claim[K1, K, H]) {
 	}
 	claim.done = true
 	delete(c.live, claim)
-	if c.bound[claim.source] == claim {
-		delete(c.bound, claim.source)
-	}
+	c.unbindLocked(claim)
 	c.keepLocked(claim)
 	c.derivation.to.derivedLocked(claim.key, func(f *D) { c.unhold(f, claim.held) }, -1)
 }
