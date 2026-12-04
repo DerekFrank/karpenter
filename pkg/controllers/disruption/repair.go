@@ -213,6 +213,8 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 				var overReplicas bool
 				reservations, overReplicas = r.nodePools.ReserveReplacements(np.Name, lo.FromPtr(np.Spec.Replicas), nodeLimit, 1)
 				if overReplicas {
+					// A refusal grants nothing here, since repair wants one; release whatever was granted all the same.
+					reservations.Release()
 					continue
 				}
 			}

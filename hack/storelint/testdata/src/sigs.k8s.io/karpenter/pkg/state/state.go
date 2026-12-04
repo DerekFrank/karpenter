@@ -80,3 +80,14 @@ func NewIndex[K comparable, O, D, I any, V comparable](*Store[K, O, D, I], func(
 type Claims[H any] struct{}
 
 func NewClaims[H any](*Derivation, ...any) *Claims[H] { return &Claims[H]{} }
+
+// Reserve grants up to n claims while admit accepts.
+func (*Claims[H]) Reserve(key string, n int, value H, replacing []string, admit func(any) bool) []*Claim[H] {
+	return nil
+}
+
+// Claim is a claim Reserve granted.
+type Claim[H any] struct{}
+
+func (*Claim[H]) Bind(string) {}
+func (*Claim[H]) Release()    {}

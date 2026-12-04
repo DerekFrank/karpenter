@@ -42,6 +42,13 @@ limitations under the License.
 //     part of it.
 //   - Only an intent's handle writes it: outside tests, an assignment to an entry's intent field is in a package that
 //     holds the field's handle, and is followed, in the innermost function it's in, by an Update of that handle.
+//   - Every claim ends exactly once: outside pkg/state and tests, every path from a Reserve* that returns claims
+//     releases or binds them, returns them, stores them on a field or passes them on, before it returns or loops back
+//     to the Reserve*. The check is approximate; checkReservation says how.
+//   - A Reserve's n is the most the caller wants, never a count computed from a store read outside Reserve: outside
+//     pkg/state and tests, no state.Claims.Reserve, nor a function that passes its parameter on as one's n (the
+//     reserveCount fact), such as cluster.NodePools.ReserveReplacements, is passed an n computed from a Get or a List
+//     of a store in the same function.
 package storelint
 
 import (
@@ -54,6 +61,7 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
 	"golang.org/x/tools/go/types/typeutil"
@@ -85,9 +93,9 @@ var readOnlyUses = map[string]bool{"Source": true, "Subscribe": true, "Synced": 
 var Analyzer = &analysis.Analyzer{
 	Name:      "storelint",
 	Doc:       "checks where state stores are built and started, that the objects they hold aren't written, and the rules of pkg/state/AGENTS.md",
-	Requires:  []*analysis.Analyzer{inspect.Analyzer},
+	Requires:  []*analysis.Analyzer{inspect.Analyzer, buildssa.Analyzer},
 	Run:       run,
-	FactTypes: []analysis.Fact{new(builds), new(intentConstructor), new(handles), new(intentHandles)},
+	FactTypes: []analysis.Fact{new(builds), new(intentConstructor), new(handles), new(intentHandles), new(reserveCount)},
 }
 
 // builds is the fact of a pkg/cluster function or method that builds a store, a Derive, an index, an intent handle or
@@ -133,6 +141,7 @@ func run(pass *analysis.Pass) (any, error) {
 	checkFieldFuncs(pass, in)
 	checkIntents(pass, h)
 	checkDerivedWrites(pass, h, in)
+	checkClaims(pass)
 	return nil, nil
 }
 

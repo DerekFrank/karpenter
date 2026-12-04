@@ -102,6 +102,8 @@ func (p *Provisioner) reserveLimits(ctx context.Context, nodePool *v1.NodePool, 
 	}
 	quotaReservations, refused := p.capacityQuotas.Reserve(karpentercluster.LaunchRequirements(n.Requirements, n.InstanceTypeOptions), value, replacing)
 	if refused != "" {
+		// A refused Reserve holds nothing; releasing what it returned keeps that true if it ever returns some.
+		quotaReservations.Release()
 		reservations.Release()
 		return nil, serrors.Wrap(fmt.Errorf("all available instance types exceed limits for capacityquota"), "NodePool", klog.KObj(nodePool), "CapacityQuota", klog.KRef("", refused))
 	}

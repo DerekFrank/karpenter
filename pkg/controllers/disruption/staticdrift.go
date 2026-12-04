@@ -119,6 +119,9 @@ func (d *StaticDrift) ComputeCommands(ctx context.Context, disruptionBudgetMappi
 		// The reservation checks replicas again, atomically, against the nodes other reservers hold too.
 		reservations, overReplicas := d.nodePools.ReserveReplacements(npName, lo.FromPtr(np.Spec.Replicas), nodeLimit, maxDrifts)
 		if overReplicas {
+			// Each admit compares the same counts, under the store's lock, so a refusal over replicas comes before any
+			// grant; release whatever was granted all the same.
+			reservations.Release()
 			continue
 		}
 		maxAllowedDrifts := len(reservations)

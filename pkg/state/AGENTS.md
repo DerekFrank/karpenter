@@ -1088,7 +1088,35 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   field, as `intent.Write` does with its field func, or through a pointer to it
   passed to a func, as `pod.Scheduling`'s `change` does; an `Update` reached
   only in a loop's next iteration; and an `Update` of an entry other than the
-  one written.
+  one written;
+- outside `pkg/state` and tests, a `Reserve*` call returning claims (a
+  `*state.Claim`, or a slice of them, such as `cluster.Reservations`) from
+  which a path reaches a return, or the call again around a loop, without the
+  claims being released or bound, returned, stored on a field or passed on.
+  It's a flow check on the function's SSA, and approximate: the claims are
+  followed through locals, conversions, slicing and indexing; any call they're
+  passed to, `append` among them, takes them over, and isn't followed further;
+  a branch on whether there are none (`c == nil`, `len(c) == 0`, `n <= 0` for
+  an `n := len(c)`) holds none on its empty side; a branch on how many there
+  are, such as a loop over them or over a slice cut to their length, counts as
+  handling them; a path that panics drops nothing. So it misses claims dropped
+  inside a loop that handles only some of them, or by whatever they're passed
+  to, and it can't see that a refusal (`overReplicas`, a quota's name) means
+  nothing was granted: such a path releases what it was given all the same.
+  It checks only functions named `Reserve*`;
+- outside `pkg/state` and tests, a `state.Claims.Reserve`, or a call of a
+  function that passes one of its parameters on as a `Reserve`'s `n` (the
+  `reserveCount` fact, such as `ReserveReplicas`' `replicas` or
+  `ReserveReplacements`' `wanted`), whose `n` is computed from a `Get` or a
+  `List` of a store's `Reader` or `Index`, or of a `pkg/cluster` type, in the
+  same function: `n` is the most the caller wants, never a shortfall computed
+  from a read outside `Reserve`. It follows `n` back through arithmetic,
+  conversions, loads, fields, elements, phis, a range over a `List`, and the
+  arguments of any call. It doesn't check the wider check-then-act, a store
+  read that gates a `Reserve` whose `admit` doesn't check it again: that needs
+  knowing what `admit` checks, and the static provisioning controller's gate
+  on its read shortfall, which `ReserveReplicas`' `admit` re-checks, is the
+  correct form of it.
 
 depguard (`.golangci.yaml`, run by `make verify`'s golangci-lint) keeps
 `pkg/state` kind-free: outside its `_test` files, `pkg/state` and its
