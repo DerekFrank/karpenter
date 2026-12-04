@@ -89,11 +89,13 @@ var _ = Describe("Wakes", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 		Eventually(drain).Should(BeTrue(), "want a wake for the new node")
+		ExpectQuiet(wakes)
 	})
 	It("should wake on the pods and node changes consolidation decides on, and not on pod status or nominations", func() {
 		pod := test.Pod(test.PodOptions{NodeName: node.Name})
 		ExpectApplied(ctx, env.Client, pod)
 		Eventually(drain).Should(BeTrue(), "want a wake for the pod binding")
+		ExpectQuiet(wakes)
 
 		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 		Expect(env.Client.Status().Update(ctx, pod)).To(Succeed())
@@ -103,6 +105,7 @@ var _ = Describe("Wakes", func() {
 		pod.Annotations = map[string]string{v1.DoNotDisruptAnnotationKey: "true"}
 		ExpectApplied(ctx, env.Client, pod)
 		Eventually(drain).Should(BeTrue(), "want a wake for the pod's do-not-disrupt annotation")
+		ExpectQuiet(wakes)
 
 		Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
 		Expect(drain()).To(BeTrue(), "want a wake for the node's deletion mark")
@@ -110,6 +113,7 @@ var _ = Describe("Wakes", func() {
 	It("should wake when a NodePool's drift back-off window arms, read it as ended at its end, and wake when the store lapses it", func() {
 		Expect(driftBackoff.Fail(nodePool, env.Clock.Now())).To(BeTrue())
 		Expect(drain()).To(BeTrue(), "want a wake for the window arming")
+		ExpectQuiet(wakes)
 
 		_, until, _ := driftBackoff.Get(nodePool)
 		env.Clock.Step(until.Sub(env.Clock.Now()))
@@ -177,10 +181,10 @@ var _ = Describe("Wakes", func() {
 		Eventually(wokeLaunched.Load).Should(BeTrue(), "want a wake that reads the NodeClaims as launched, which ends the wait on NodeClaimsLaunched")
 	})
 	It("should wake on a managed NodePool's spec changing, and count it", func() {
-		drain()
 		nothingToDo()
 		Expect(emptiness.IsConsolidated()).To(BeTrue())
 
+		ExpectQuiet(wakes)
 		nodePool.Spec.Template.Labels = map[string]string{"spec": "changed"}
 		ExpectApplied(ctx, env.Client, nodePool)
 		Eventually(drain).Should(BeTrue(), "want a wake for the NodePool's generation")

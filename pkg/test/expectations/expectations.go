@@ -30,6 +30,7 @@ import (
 	"unique"
 
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
+	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/singleton"
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2" //nolint:revive
@@ -51,6 +52,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -1192,13 +1194,53 @@ func ExpectParallelized(fs ...func()) {
 	wg.Wait()
 }
 
-// ExpectNodePoolCounts expects the NodePool's running, deleting and reserved node counts, once they settle.
+// ExpectNodePoolCounts expects the NodePool's running, deleting and reserved node counts, once they settle. It passes as
+// soon as the counts match, so a caller that expects what it did to leave the counts unchanged uses
+// ConsistentlyExpectNodePoolCounts instead.
 func ExpectNodePoolCounts(nodePools *karpentercluster.NodePoolState, npName string, r, d, reservedNodes int) {
 	GinkgoHelper()
-	Eventually(func(g Gomega) {
+	Eventually(nodePoolCounts(nodePools, npName, r, d, reservedNodes)).Should(Succeed())
+}
+
+// ConsistentlyExpectNodePoolCounts expects the NodePool's running, deleting and reserved node counts to hold, for a
+// caller that expects what it did to leave them unchanged, such as a reconcile that shouldn't launch or delete a node.
+func ConsistentlyExpectNodePoolCounts(nodePools *karpentercluster.NodePoolState, npName string, r, d, reservedNodes int) {
+	GinkgoHelper()
+	Consistently(nodePoolCounts(nodePools, npName, r, d, reservedNodes)).Should(Succeed())
+}
+
+func nodePoolCounts(nodePools *karpentercluster.NodePoolState, npName string, r, d, reservedNodes int) func(Gomega) {
+	return func(g Gomega) {
 		running, deleting, reserved := nodePools.GetNodeCount(npName)
 		g.Expect(running).To(Equal(r), "running")
 		g.Expect(deleting).To(Equal(d), "deleting")
 		g.Expect(reserved).To(Equal(reservedNodes), "reserved")
+	}
+}
+
+// ExpectQuiet drains queue until nothing arrives on it for Gomega's Consistently duration, and returns what it drained.
+// A spec that asserts on the wakes a write enqueues calls it before the write, so a late wake of an earlier write can't
+// stand in for the write's own, or for its absence.
+func ExpectQuiet[T comparable](queue workqueue.TypedInterface[T]) []T {
+	GinkgoHelper()
+	var drained []T
+	Eventually(func(g Gomega) {
+		for queue.Len() > 0 {
+			item, _ := queue.Get()
+			drained = append(drained, item)
+			queue.Done(item)
+		}
+		g.Consistently(queue.Len).Should(BeZero())
 	}).Should(Succeed())
+	return drained
+}
+
+// NewClusterState builds a spec's cluster state over the suite's environment, as each spec does in its BeforeEach: it
+// follows env.Sources, so each write through env.Client returns once every store of the state holds it, and it closes
+// when the spec ends. ctx carries the options its derived fields read.
+func NewClusterState(ctx context.Context, env *test.Environment, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[karpentercluster.Options]) karpentercluster.State {
+	GinkgoHelper()
+	s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, append(opts, karpentercluster.WithSources(env.Sources))...)
+	DeferCleanup(s.Close)
+	return s
 }

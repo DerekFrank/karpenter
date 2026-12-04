@@ -857,7 +857,13 @@ var _ = Describe("Pod Anti-Affinity", func() {
 		ExpectApplied(ctx, env.Client, node)
 		ExpectManualBinding(ctx, env.Client, pod, node)
 
-		Eventually(antiAffinityPods).Should(BeEmpty())
+		// The Node's usage counts the bound pod, so its anti-affinity has been read.
+		Eventually(func(g Gomega) {
+			n, ok := cs.Nodes.Get(node.Name)
+			g.Expect(ok).To(BeTrue())
+			g.Expect(n.Derived.Usage.Pods).To(Equal(1))
+		}).Should(Succeed())
+		Consistently(antiAffinityPods).Should(BeEmpty())
 	})
 	It("should stop tracking pods with required anti-affinity if the pod is deleted", func() {
 		pod := test.UnschedulablePod(test.PodOptions{
@@ -925,6 +931,7 @@ var _ = Describe("Pod Anti-Affinity", func() {
 		ExpectApplied(ctx, env.Client, pod)
 		ExpectApplied(ctx, env.Client, node)
 		ExpectManualBinding(ctx, env.Client, pod, node)
+		Eventually(antiAffinityPods).Should(ConsistOf(pod.Name))
 
 		// simulate receiving the node deletion before the pod deletion
 		ExpectDeleted(ctx, env.Client, node)
@@ -1075,7 +1082,7 @@ var _ = Describe("DaemonSet Pods", func() {
 			}},
 		)
 		ExpectApplied(ctx, env.Client, daemonset)
-		Eventually(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
+		Consistently(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
 	})
 	It("should return a DaemonSet's pod once it's created", func() {
 		daemonset := test.DaemonSet(
@@ -1234,7 +1241,7 @@ var _ = Describe("DaemonSet Pods", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, lo.Map(otherPods, func(p *corev1.Pod, _ int) client.Object { return p })...)
-		Eventually(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
+		Consistently(func() *corev1.Pod { return karpentercluster.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
 	})
 })
 

@@ -61,8 +61,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cp, karpentercluster.WithSources(env.Sources))
-	DeferCleanup(cs.Close)
+	cs = NewClusterState(ctx, env, cp)
 	UseInstanceTypeFeed(cs, cp)
 	nodePoolController = nodepool.NewController(env.Clock, cs.NodePoolState, cp, cs.Cost)
 	Expect(nodePoolController.Register(ctx, nil)).To(Succeed())

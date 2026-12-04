@@ -36,10 +36,11 @@ import (
 // subscriptions counts the subscriptions held on env.Overlay's Sources through it.
 type subscriptions struct{ n atomic.Int64 }
 
-// sources are env.Overlay's Sources, each counting the subscriptions made through it.
+// sources are env.Sources, the overlay's Sources as env.Client observes them, so that its writes wait for the State,
+// each counting the subscriptions made through it.
 func (s *subscriptions) sources(obj client.Object) state.Newest {
-	src, err := env.Overlay.Source(obj)
-	if err != nil {
+	src := env.Sources(obj)
+	if src == nil {
 		return nil
 	}
 	return countingSource{Newest: src, n: &s.n}

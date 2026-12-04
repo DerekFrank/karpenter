@@ -35,7 +35,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -77,8 +76,7 @@ var _ = AfterSuite(func() {
 
 var _ = BeforeEach(func() {
 	recorder.Reset() // Reset the events that we captured during the run
-	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, fake.NewCloudProvider(), karpentercluster.WithSources(env.Sources))
-	DeferCleanup(cs.Close)
+	cs := NewClusterState(ctx, env, fake.NewCloudProvider())
 	// Shut down the queue and restart it to ensure no races
 	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, cs.NodeClaimsByProviderID))
 })

@@ -67,8 +67,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	cs := cluster.New(ctx, env.Clock, env.Overlay, cloudProvider, cluster.WithSources(env.Sources))
-	DeferCleanup(cs.Close)
+	cs := NewClusterState(ctx, env, cloudProvider)
 	npState, registrations = cs.NodePoolState, cs.Registrations
 	nodePools = npState
 	controller = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, npState)
@@ -286,24 +285,30 @@ var _ = Describe("RegistrationHealth Wakes", func() {
 		ExpectApplied(ctx, env.Client, np)
 		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once it's seen")
 
+		// Each step drains the queue until it's quiet first, so a late wake of the step before can't stand in for its own.
+		ExpectQuiet(queue)
 		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Registered: true})).To(Succeed())
 		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once an outcome makes it healthy")
+		ExpectQuiet(queue)
 		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Registered: true})).To(Succeed())
 		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
-		Expect(drain()).To(BeEmpty(), "want nothing for outcomes that leave its health")
+		Consistently(drain).Should(BeEmpty(), "want nothing for outcomes that leave its health")
 		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
 		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once an outcome makes it unhealthy")
+		ExpectQuiet(queue)
 		Expect(registrations.Record(np, 2, cluster.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
 		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once outcomes are recorded for a new spec")
 
+		ExpectQuiet(queue)
 		np.StatusConditions().SetTrue(v1.ConditionTypeNodeRegistrationHealthy)
 		ExpectApplied(ctx, env.Client, np)
-		Expect(drain()).To(BeEmpty(), "want nothing for the NodePool's status")
+		Consistently(drain).Should(BeEmpty(), "want nothing for the NodePool's status")
 
 		np.Spec.Limits = map[corev1.ResourceName]resource.Quantity{corev1.ResourceCPU: resource.MustParse("14")}
 		ExpectApplied(ctx, env.Client, np)
 		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once its spec changes")
 
+		ExpectQuiet(queue)
 		ExpectDeleted(ctx, env.Client, np)
 		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once it's gone")
 	})

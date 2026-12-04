@@ -67,8 +67,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
-	DeferCleanup(cs.Close)
+	cs := NewClusterState(ctx, env, cloudProvider)
 	c := node.NewController(cs.NodeClaims, cs.Nodes)
 	// Register derives the node count and registers the collectors, as the operator does.
 	Expect(c.Register(ctx, nil)).To(Succeed())

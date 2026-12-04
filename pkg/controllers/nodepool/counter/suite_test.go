@@ -60,8 +60,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	s := cluster.New(ctx, env.Clock, env.Overlay, cloudProvider, cluster.WithSources(env.Sources))
-	DeferCleanup(s.Close)
+	s := NewClusterState(ctx, env, cloudProvider)
 	nodePools = s.NodePoolState
 	nodePoolController = counter.NewController(env.Overlay, cloudProvider, nodePools)
 })
@@ -131,6 +130,7 @@ var _ = Describe("Counter", func() {
 		ExpectCleanedUp(ctx, env.Client)
 	})
 	It("should ignore NodePools which aren't managed by this instance of Karpenter", func() {
+		managed := nodePool
 		nodePool = test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{
 			NodeClassRef: &v1.NodeClassReference{
 				Group: "karpenter.test.sh",
@@ -155,9 +155,19 @@ var _ = Describe("Counter", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-		nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
-			g.Expect(nodePool.Status.Resources).To(BeNil())
+		// A managed NodeClaim written after the unmanaged one: once its NodePool counts it, cluster state has seen the
+		// unmanaged one too, so the unmanaged NodePool's empty count is settled rather than not yet counted.
+		ExpectApplied(ctx, env.Client, nodeClaim2)
+		expected = resources.MergeInto(expected, nodeClaim2.Status.Capacity)
+		expected[resources.Node] = resource.MustParse("1")
+		expectReconciled(managed, func(g Gomega, np *v1.NodePool) {
+			g.Expect(np.Status.Resources).To(BeComparableTo(expected))
 		})
+		Consistently(func(g Gomega) {
+			ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
+			got := ExpectExists(ctx, env.Client, nodePool)
+			g.Expect(got.Status.Resources).To(BeNil())
+		}).Should(Succeed())
 	})
 	It("should set well-known resource to zero when no nodes exist in the cluster", func() {
 		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))

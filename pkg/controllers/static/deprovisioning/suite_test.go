@@ -87,8 +87,7 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	cloudProvider.Reset()
-	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
-	DeferCleanup(cs.Close)
+	cs = NewClusterState(ctx, env, cloudProvider)
 	UseInstanceTypeFeed(cs, cloudProvider)
 	controller = static.NewController(env.Overlay, cs.NodePoolState, cs.PodsByNode, cloudProvider, env.Clock, recorder)
 
@@ -189,6 +188,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			existingNodeClaims := &v1.NodeClaimList{}
 			Expect(env.Client.List(ctx, existingNodeClaims)).To(Succeed())
 			Expect(existingNodeClaims.Items).To(HaveLen(2))
+			ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 2, 0, 0)
 		})
 		It("should return early if current node count is less than or equal to desired replicas", func() {
 			nodePool := test.StaticNodePool()
@@ -226,6 +226,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			existingNodeClaims := &v1.NodeClaimList{}
 			Expect(env.Client.List(ctx, existingNodeClaims)).To(Succeed())
 			Expect(existingNodeClaims.Items).To(HaveLen(2))
+			ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 2, 0, 0)
 		})
 		It("should only consider running nodeclaims and not deleting nodeclaims", func() {
 			nodePool := test.StaticNodePool()
@@ -274,7 +275,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			Expect(env.Client.List(ctx, remainingNodeClaims)).To(Succeed())
 			Expect(remainingNodeClaims.Items).To(HaveLen(4))
 			// Verify the NodePool's counts
-			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 3, 0)
+			ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 3, 0)
 		})
 		It("should terminate excess nodeclaims when current count exceeds desired replicas", func() {
 			nodePool := test.StaticNodePool()
@@ -415,7 +416,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 				})
 				Expect(len(activeNodeClaims)).To(BeNumerically(">", 1)) // More than desired replicas (1)
 				// Verify the NodePool's counts
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 3, 0, 0)
+				ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 3, 0, 0)
 			})
 		})
 		Context("Deprovision Candidate Selection", func() {
@@ -911,10 +912,12 @@ var _ = Describe("Static Deprovisioning Wakes", func() {
 		DeferCleanup(stop)
 		Expect(c.Active().Start(started, queue)).To(Succeed())
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want each NodePool cluster state holds on Start")
+		ExpectQuiet(queue)
 	})
 	It("should wake for a NodePool whose active NodeClaims change", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its new NodeClaim")
+		ExpectQuiet(queue)
 
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
 		ExpectApplied(ctx, env.Client, nodeClaim)
@@ -926,15 +929,17 @@ var _ = Describe("Static Deprovisioning Wakes", func() {
 		ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 1, 0)
 		// The NodeClaim's create lands before its status, so it was active for that write, which wakes the NodePool.
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for the NodeClaim its create made active")
+		ExpectQuiet(queue)
 
 		ExpectDeleted(ctx, env.Client, nodeClaim)
 		ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 0, 0)
-		Expect(drain(queue)).To(BeEmpty(), "want nothing for the NodePool's deleting NodeClaim going away")
+		Consistently(func() []string { return drain(queue) }).Should(BeEmpty(), "want nothing for the NodePool's deleting NodeClaim going away")
 
 		reservations := cs.NodePoolState.ReserveReplicas(nodePool.Name, 1, 10)
 		Expect(reservations).To(HaveLen(1))
 		ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 0, 1)
 		reservations.Release()
-		Expect(drain(queue)).To(BeEmpty(), "want nothing for the NodePool's reservation")
+		ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 0, 0)
+		Consistently(func() []string { return drain(queue) }).Should(BeEmpty(), "want nothing for the NodePool's reservation")
 	})
 })

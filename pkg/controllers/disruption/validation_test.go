@@ -50,8 +50,7 @@ var _ = Describe("Repair Method Registration", func() {
 	})
 
 	It("panics when repair is enabled on cluster state built without a matcher", func() {
-		unmatched := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
-		DeferCleanup(unmatched.Close)
+		unmatched := NewClusterState(ctx, env, cloudProvider)
 		withoutMatcher := disruption.StoresOf(unmatched)
 		Expect(func() {
 			disruption.NewMethods(enabledCtx, env.Clock, withoutMatcher, unmatched.NodePoolState, env.Overlay, prov, cloudProvider, recorder, queue)

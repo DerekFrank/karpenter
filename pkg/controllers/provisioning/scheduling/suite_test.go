@@ -97,8 +97,7 @@ var _ = BeforeSuite(func() {
 // newState builds a fresh cluster state over env.Overlay, closed once the spec ends, and the provisioner and pod
 // controller that read it.
 func newState() {
-	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
-	DeferCleanup(cs.Close)
+	cs = NewClusterState(ctx, env, cloudProvider)
 	UseInstanceTypeFeed(cs, cloudProvider)
 	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, cs.CapacityQuotaState, env.Clock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 	podController = provisioning.NewPodController(env.Overlay, prov, cs.PodScheduling)

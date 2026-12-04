@@ -93,8 +93,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
-	DeferCleanup(cs.Close)
+	cs = NewClusterState(ctx, env, cloudProvider)
 	npState = cs.NodePoolState
 	registrations = cs.Registrations
 	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cs.PodsBySimulatedNodeClaim, cs.NodeClaimsByProviderID, registrations, nil)

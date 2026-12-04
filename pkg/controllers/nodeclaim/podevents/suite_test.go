@@ -29,7 +29,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/podevents"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -66,8 +65,7 @@ var _ = AfterSuite(func() {
 var _ = BeforeEach(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	env.Clock.SetTime(time.Now())
-	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cp, karpentercluster.WithSources(env.Sources))
-	DeferCleanup(cs.Close)
+	cs := NewClusterState(ctx, env, cp)
 	podEventsController = podevents.NewController(env.Clock, env.Overlay, cp, cs.NodeClaims, cs.NodeClaimsByProviderID)
 })
 

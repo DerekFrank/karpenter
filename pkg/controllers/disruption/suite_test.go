@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -139,8 +140,7 @@ var _ = BeforeEach(func() {
 
 	recorder.Reset() // Reset the events that we captured during the run
 	useRepairPolicies(cloudProvider.RepairPolicy)
-	cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithRepairPolicyMatcher(repairPolicyMatcher), karpentercluster.WithSources(env.Sources))
-	DeferCleanup(cs.Close)
+	cs = NewClusterState(ctx, env, cloudProvider, karpentercluster.WithRepairPolicyMatcher(repairPolicyMatcher))
 	UseInstanceTypeFeed(cs, cloudProvider)
 	stores = disruption.StoresOf(cs)
 	clusterCost = cs.Cost
@@ -1109,13 +1109,10 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectManualBinding(ctx, env.Client, pod, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s) (Node=%s)`, client.ObjectKeyFromObject(pod), node.Name)))
-			g.Expect(disruption.IsPodBlockEvictionError(err)).To(BeTrue())
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s) (Node=%s)`, client.ObjectKeyFromObject(pod), node.Name)))
+		Expect(disruption.IsPodBlockEvictionError(err)).To(BeTrue())
 		Expect(recorder.DetectedEvent(fmt.Sprintf(`Pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s)`, client.ObjectKeyFromObject(pod)))).To(BeTrue())
 	})
 	It("should not consider candidates that have do-not-disrupt mirror pods scheduled", func() {
@@ -1150,12 +1147,9 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectManualBinding(ctx, env.Client, pod, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s) (Node=%s)`, client.ObjectKeyFromObject(pod), node.Name)))
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s) (Node=%s)`, client.ObjectKeyFromObject(pod), node.Name)))
 		Expect(recorder.DetectedEvent(fmt.Sprintf(`Pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s)`, client.ObjectKeyFromObject(pod)))).To(BeTrue())
 	})
 	It("should not consider candidates that have do-not-disrupt daemonset pods scheduled", func() {
@@ -1191,12 +1185,9 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectManualBinding(ctx, env.Client, pod, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s) (Node=%s)`, client.ObjectKeyFromObject(pod), node.Name)))
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s) (Node=%s)`, client.ObjectKeyFromObject(pod), node.Name)))
 		Expect(recorder.DetectedEvent(fmt.Sprintf(`Pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s)`, client.ObjectKeyFromObject(pod)))).To(BeTrue())
 	})
 	It("should consider candidates that have do-not-disrupt pods scheduled with a terminationGracePeriod set for eventual disruption", func() {
@@ -1222,13 +1213,8 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectManualBinding(ctx, env.Client, pod, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		var c *disruption.Candidate
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			var err error
-			c, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.EventualDisruptionClass)
-			g.Expect(err).ToNot(HaveOccurred())
-		}).Should(Succeed())
+		c, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.EventualDisruptionClass)
+		Expect(err).ToNot(HaveOccurred())
 		Expect(c.NodeClaim).ToNot(BeNil())
 		Expect(c.Node).ToNot(BeNil())
 	})
@@ -1258,13 +1244,10 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectManualBinding(ctx, env.Client, pod, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		var c *disruption.Candidate
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			var err error
-			c, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.EventualDisruptionClass)
-			g.Expect(err).ToNot(HaveOccurred())
-		}).Should(Succeed())
+		// The PDB blocks the pod, which eventual disruption ignores within the terminationGracePeriod.
+		pdbLimits = lo.Must(pdb.NewLimits(ctx, env.Overlay))
+		c, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.EventualDisruptionClass)
+		Expect(err).ToNot(HaveOccurred())
 		Expect(c.NodeClaim).ToNot(BeNil())
 		Expect(c.Node).ToNot(BeNil())
 	})
@@ -1291,12 +1274,9 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectManualBinding(ctx, env.Client, pod, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s) (Node=%s)`, client.ObjectKeyFromObject(pod), node.Name)))
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s) (Node=%s)`, client.ObjectKeyFromObject(pod), node.Name)))
 		Expect(recorder.DetectedEvent(fmt.Sprintf(`Pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s)`, client.ObjectKeyFromObject(pod)))).To(BeTrue())
 	})
 	It("should not consider candidates that have PDB-blocked pods scheduled with a terminationGracePeriod set for graceful disruption", func() {
@@ -1329,12 +1309,9 @@ var _ = Describe("Candidate Filtering", func() {
 		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).ToNot(HaveOccurred())
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pdb prevents pod evictions (PodDisruptionBudget=[%s]) (Node=%s)`, client.ObjectKeyFromObject(budget), node.Name)))
-		}).Should(Succeed())
+		_, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pdb prevents pod evictions (PodDisruptionBudget=[%s]) (Node=%s)`, client.ObjectKeyFromObject(budget), node.Name)))
 		Expect(recorder.DetectedEvent(fmt.Sprintf(`Pdb prevents pod evictions (PodDisruptionBudget=[%s])`, client.ObjectKeyFromObject(budget)))).To(BeTrue())
 	})
 	It("should not consider candidates that have do-not-disrupt pods scheduled without a terminationGracePeriod set for eventual disruption", func() {
@@ -1359,12 +1336,9 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectManualBinding(ctx, env.Client, pod, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.EventualDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s) (Node=%s)`, client.ObjectKeyFromObject(pod), node.Name)))
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.EventualDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s) (Node=%s)`, client.ObjectKeyFromObject(pod), node.Name)))
 		Expect(recorder.DetectedEvent(fmt.Sprintf(`Pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s)`, client.ObjectKeyFromObject(pod)))).To(BeTrue())
 	})
 	It("should not consider candidates that have PDB-blocked pods scheduled without a terminationGracePeriod set for eventual disruption", func() {
@@ -1396,12 +1370,9 @@ var _ = Describe("Candidate Filtering", func() {
 		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).ToNot(HaveOccurred())
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.EventualDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pdb prevents pod evictions (PodDisruptionBudget=[%s]) (Node=%s)`, client.ObjectKeyFromObject(budget), node.Name)))
-		}).Should(Succeed())
+		_, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.EventualDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pdb prevents pod evictions (PodDisruptionBudget=[%s]) (Node=%s)`, client.ObjectKeyFromObject(budget), node.Name)))
 		Expect(recorder.DetectedEvent(fmt.Sprintf(`Pdb prevents pod evictions (PodDisruptionBudget=[%s])`, client.ObjectKeyFromObject(budget)))).To(BeTrue())
 	})
 	It("should consider candidates that have do-not-disrupt terminating pods", func() {
@@ -1428,13 +1399,8 @@ var _ = Describe("Candidate Filtering", func() {
 
 		ExpectDeletionTimestampSet(ctx, env.Client, pod)
 
-		var c *disruption.Candidate
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			var err error
-			c, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).ToNot(HaveOccurred())
-		}).Should(Succeed())
+		c, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).ToNot(HaveOccurred())
 		Expect(c.NodeClaim).ToNot(BeNil())
 		Expect(c.Node).ToNot(BeNil())
 	})
@@ -1470,13 +1436,8 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectManualBinding(ctx, env.Client, podFailed, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		var c *disruption.Candidate
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			var err error
-			c, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).ToNot(HaveOccurred())
-		}).Should(Succeed())
+		c, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).ToNot(HaveOccurred())
 		Expect(c.NodeClaim).ToNot(BeNil())
 		Expect(c.Node).ToNot(BeNil())
 	})
@@ -1497,12 +1458,9 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, disruption is blocked through the "karpenter.sh/do-not-disrupt" annotation (Node=%s)`, node.Name)))
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, disruption is blocked through the "karpenter.sh/do-not-disrupt" annotation (Node=%s)`, node.Name)))
 		Expect(recorder.DetectedEvent(`Disruption is blocked through the "karpenter.sh/do-not-disrupt" annotation`)).To(BeTrue())
 	})
 	It("should not consider candidates that have multiple PDBs on the same pod", func() {
@@ -1541,15 +1499,12 @@ var _ = Describe("Candidate Filtering", func() {
 		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).ToNot(HaveOccurred())
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			// Since we don't want to assume the ordering of the PDBs in the message, we validate the primary error message as well as check that both the budgets are in the message.
-			g.Expect(err.Error()).To(ContainSubstring("eviction does not support multiple PDBs"))
-			g.Expect(err.Error()).To(ContainSubstring(client.ObjectKeyFromObject(budget1).String()))
-			g.Expect(err.Error()).To(ContainSubstring(client.ObjectKeyFromObject(budget2).String()))
-		}).Should(Succeed())
+		_, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		// Since we don't want to assume the ordering of the PDBs in the message, we validate the primary error message as well as check that both the budgets are in the message.
+		Expect(err.Error()).To(ContainSubstring("eviction does not support multiple PDBs"))
+		Expect(err.Error()).To(ContainSubstring(client.ObjectKeyFromObject(budget1).String()))
+		Expect(err.Error()).To(ContainSubstring(client.ObjectKeyFromObject(budget2).String()))
 		e := recorder.Events()
 		// Same event is published on both the node and nodeclaim.
 		Expect(e).To(HaveLen(2))
@@ -1587,12 +1542,9 @@ var _ = Describe("Candidate Filtering", func() {
 		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).ToNot(HaveOccurred())
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pdb prevents pod evictions (PodDisruptionBudget=[%s]) (Node=%s)`, client.ObjectKeyFromObject(budget), node.Name)))
-		}).Should(Succeed())
+		_, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pdb prevents pod evictions (PodDisruptionBudget=[%s]) (Node=%s)`, client.ObjectKeyFromObject(budget), node.Name)))
 		Expect(recorder.DetectedEvent(fmt.Sprintf(`Pdb prevents pod evictions (PodDisruptionBudget=[%s])`, client.ObjectKeyFromObject(budget)))).To(BeTrue())
 	})
 	It("should not consider candidates that have fully blocking PDBs on daemonset pods", func() {
@@ -1636,12 +1588,9 @@ var _ = Describe("Candidate Filtering", func() {
 		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).ToNot(HaveOccurred())
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pdb prevents pod evictions (PodDisruptionBudget=[%s]) (Node=%s)`, client.ObjectKeyFromObject(budget), node.Name)))
-		}).Should(Succeed())
+		_, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pdb prevents pod evictions (PodDisruptionBudget=[%s]) (Node=%s)`, client.ObjectKeyFromObject(budget), node.Name)))
 		Expect(recorder.DetectedEvent(fmt.Sprintf(`Pdb prevents pod evictions (PodDisruptionBudget=[%s])`, client.ObjectKeyFromObject(budget)))).To(BeTrue())
 	})
 	It("should consider candidates that have fully blocking PDBs on mirror pods", func() {
@@ -1685,12 +1634,8 @@ var _ = Describe("Candidate Filtering", func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		var c *disruption.Candidate
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			var err error
-			c, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).ToNot(HaveOccurred())
-		}).Should(Succeed())
+		c, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).ToNot(HaveOccurred())
 		Expect(c.NodeClaim).ToNot(BeNil())
 		Expect(c.Node).ToNot(BeNil())
 	})
@@ -1719,12 +1664,9 @@ var _ = Describe("Candidate Filtering", func() {
 		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).ToNot(HaveOccurred())
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s) (Node=%s)`, client.ObjectKeyFromObject(pod), node.Name)))
-		}).Should(Succeed())
+		_, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s) (Node=%s)`, client.ObjectKeyFromObject(pod), node.Name)))
 		Expect(recorder.DetectedEvent(fmt.Sprintf(`Pod has "karpenter.sh/do-not-disrupt" annotation (Pod=%s)`, client.ObjectKeyFromObject(pod)))).To(BeTrue())
 	})
 	It("should not consider candidates that have fully blocking PDBs without a terminationGracePeriod set for graceful disruption", func() {
@@ -1755,12 +1697,9 @@ var _ = Describe("Candidate Filtering", func() {
 		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).ToNot(HaveOccurred())
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pdb prevents pod evictions (PodDisruptionBudget=[%s]) (Node=%s)`, client.ObjectKeyFromObject(budget), node.Name)))
-		}).Should(Succeed())
+		_, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating pod disruption, pdb prevents pod evictions (PodDisruptionBudget=[%s]) (Node=%s)`, client.ObjectKeyFromObject(budget), node.Name)))
 		Expect(recorder.DetectedEvent(fmt.Sprintf(`Pdb prevents pod evictions (PodDisruptionBudget=[%s])`, client.ObjectKeyFromObject(budget)))).To(BeTrue())
 	})
 	It("should consider candidates that have fully blocking PDBs on terminal pods", func() {
@@ -1802,12 +1741,8 @@ var _ = Describe("Candidate Filtering", func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		var c *disruption.Candidate
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			var err error
-			c, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).ToNot(HaveOccurred())
-		}).Should(Succeed())
+		c, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).ToNot(HaveOccurred())
 		Expect(c.NodeClaim).ToNot(BeNil())
 		Expect(c.Node).ToNot(BeNil())
 	})
@@ -1844,12 +1779,8 @@ var _ = Describe("Candidate Filtering", func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		var c *disruption.Candidate
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			var err error
-			c, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).ToNot(HaveOccurred())
-		}).Should(Succeed())
+		c, err = disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).ToNot(HaveOccurred())
 		Expect(c.NodeClaim).ToNot(BeNil())
 		Expect(c.Node).ToNot(BeNil())
 	})
@@ -1899,12 +1830,9 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nil, []*v1.NodeClaim{nodeClaim})
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, nodeclaim does not have an associated node (NodeClaim=%s)`, nodeClaim.Name)))
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, nil), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, nodeclaim does not have an associated node (NodeClaim=%s)`, nodeClaim.Name)))
 	})
 	It("should not consider candidates that are nominated", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
@@ -1921,12 +1849,9 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 		Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name)).To(Succeed())
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, node is nominated for a pending pod (Node=%s)`, node.Name)))
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, node is nominated for a pending pod (Node=%s)`, node.Name)))
 		Expect(recorder.DetectedEvent("Node is nominated for a pending pod")).To(BeTrue())
 	})
 	It("should not consider candidates that are deleting", func() {
@@ -1945,12 +1870,9 @@ var _ = Describe("Candidate Filtering", func() {
 
 		ExpectDeletionTimestampSet(ctx, env.Client, nodeClaim)
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, node is deleting or marked for deletion (Node=%s)`, node.Name)))
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, node is deleting or marked for deletion (Node=%s)`, node.Name)))
 	})
 	It("should not consider candidates that are MarkedForDeletion", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
@@ -1968,12 +1890,9 @@ var _ = Describe("Candidate Filtering", func() {
 
 		Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, node is deleting or marked for deletion (Node=%s)`, node.Name)))
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, node is deleting or marked for deletion (Node=%s)`, node.Name)))
 	})
 	It("should not consider candidates that aren't yet initialized", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
@@ -1989,12 +1908,9 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
 		ExpectLinked(ctx, env.Client, nodeClaim, node)
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, node isn't initialized nor registered (NodeClaim=%s)`, nodeClaim.Name)))
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, node isn't initialized nor registered (NodeClaim=%s)`, nodeClaim.Name)))
 	})
 	It("should not consider candidates that registered but aren't yet initialized", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
@@ -2011,12 +1927,9 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
 		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, node isn't initialized (Node=%s)`, node.Name)))
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, node isn't initialized (Node=%s)`, node.Name)))
 	})
 	It("should not consider candidates that are not owned by a NodePool (no karpenter.sh/nodepool label)", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
@@ -2031,12 +1944,9 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, node doesn't have required label (label=karpenter.sh/nodepool) (Node=%s)`, node.Name)))
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf(`validating node for disruption, node doesn't have required label (label=karpenter.sh/nodepool) (Node=%s)`, node.Name)))
 		Expect(recorder.DetectedEvent(`Node doesn't have required label (label=karpenter.sh/nodepool)`)).To(BeTrue())
 	})
 	It("should not consider candidates that are have a non-existent NodePool", func() {
@@ -2057,12 +1967,9 @@ var _ = Describe("Candidate Filtering", func() {
 		delete(nodePoolMap, nodePool.Name)
 		delete(nodePoolInstanceTypeMap, nodePool.Name)
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(err.Error()).To(Equal(fmt.Sprintf("nodepool not found (NodePool=%s)", nodePool.Name)))
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(Equal(fmt.Sprintf("nodepool not found (NodePool=%s)", nodePool.Name)))
 		Expect(recorder.DetectedEvent(fmt.Sprintf("NodePool not found (NodePool=%s)", nodePool.Name))).To(BeTrue())
 	})
 	It("should consider candidates that do not have the karpenter.sh/capacity-type label", func() {
@@ -2078,11 +1985,8 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).ToNot(HaveOccurred())
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).ToNot(HaveOccurred())
 	})
 	It("should consider candidates that do not have the topology.kubernetes.io/zone label", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
@@ -2097,11 +2001,8 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).ToNot(HaveOccurred())
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).ToNot(HaveOccurred())
 	})
 	It("should consider candidates that do not have the node.kubernetes.io/instance-type label", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
@@ -2116,11 +2017,8 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).ToNot(HaveOccurred())
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).ToNot(HaveOccurred())
 	})
 	It("should consider candidates that have an instance type that cannot be resolved", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
@@ -2139,11 +2037,8 @@ var _ = Describe("Candidate Filtering", func() {
 		// Mock the InstanceType not existing by removing it from the nodePoolInstanceTypes map
 		delete(nodePoolInstanceTypeMap[nodePool.Name], mostExpensiveInstance.Name)
 
-		Eventually(func(g Gomega) {
-			g.Expect(launchedNodeClaims()).To(HaveLen(1))
-			_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
-			g.Expect(err).ToNot(HaveOccurred())
-		}).Should(Succeed())
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		Expect(err).ToNot(HaveOccurred())
 	})
 	It("should not consider candidates that are actively being processed in the queue", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
@@ -2159,11 +2054,11 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		Expect(launchedNodeClaims()).To(HaveLen(1))
-		cmd := &disruption.Command{Method: disruption.NewDrift(env.Overlay, prov, recorder, env.Clock, driftBackoff), Results: pscheduling.Results{}, Candidates: []*disruption.Candidate{disruption.NewTestCandidate(launchedNodeClaims()[0], nodePool)}, Replacements: nil}
+		entry := settledEntry(nodeClaim, node)
+		cmd := &disruption.Command{Method: disruption.NewDrift(env.Overlay, prov, recorder, env.Clock, driftBackoff), Results: pscheduling.Results{}, Candidates: []*disruption.Candidate{disruption.NewTestCandidate(entry, nodePool)}, Replacements: nil}
 		Expect(queue.StartCommand(ctx, cmd))
 
-		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, launchedNodeClaims()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
+		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, entry, pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(Equal("candidate is already being disrupted"))
 	})
@@ -2590,6 +2485,56 @@ func entryOfNode(node *corev1.Node) karpentercluster.NodeClaimEntry {
 			}
 		}
 		g.Expect(false).To(BeTrue(), "expected a NodeClaim linking Node %s in cluster state", node.Name)
+	}).Should(Succeed())
+	return entry
+}
+
+// settledEntry returns nodeClaim's launched entry once cluster state holds what the API server holds now: the
+// NodeClaim's version, linked to node's version, and, under node's name in PodsByNode, the version of every pod bound
+// to node, and no other pod. A spec calls NewCandidate once on it, so the candidate reads every write the spec made,
+// and its events are published once. node is nil for a NodeClaim without a Node.
+func settledEntry(nodeClaim *v1.NodeClaim, node *corev1.Node) karpentercluster.NodeClaimEntry {
+	GinkgoHelper()
+	rv := func(obj client.Object) uint64 { return lo.Must(strconv.ParseUint(obj.GetResourceVersion(), 10, 64)) }
+	current := nodeClaim.DeepCopy()
+	Expect(env.APIServer.Get(ctx, client.ObjectKeyFromObject(nodeClaim), current)).To(Succeed())
+	var currentNode *corev1.Node
+	pods := map[types.UID]uint64{}
+	if node != nil {
+		currentNode = node.DeepCopy()
+		Expect(env.APIServer.Get(ctx, client.ObjectKeyFromObject(node), currentNode)).To(Succeed())
+		podList := &corev1.PodList{}
+		Expect(env.APIServer.List(ctx, podList)).To(Succeed())
+		for i := range podList.Items {
+			if podList.Items[i].Spec.NodeName == node.Name {
+				pods[podList.Items[i].UID] = rv(&podList.Items[i])
+			}
+		}
+	}
+	var entry karpentercluster.NodeClaimEntry
+	Eventually(func(g Gomega) {
+		e, ok := cs.NodeClaims.Get(nodeClaim.Name, client.UnsafeDisableDeepCopy)
+		g.Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaim.Name)
+		g.Expect(karpentercluster.Launched(e)).To(BeTrue(), "launched")
+		g.Expect(e.Object.GetUID()).To(Equal(current.UID))
+		g.Expect(rv(e.Object)).To(BeNumerically(">=", rv(current)), "NodeClaim version")
+		if currentNode == nil {
+			entry = e
+			return
+		}
+		linked := e.Derived.Linked.Node
+		g.Expect(linked).ToNot(BeNil(), "linked Node")
+		g.Expect(linked.UID).To(Equal(currentNode.UID))
+		g.Expect(rv(linked)).To(BeNumerically(">=", rv(currentNode)), "linked Node version")
+		indexed := map[types.UID]uint64{}
+		for _, p := range karpentercluster.PodsOn(cs.PodsByNode, node.Name) {
+			indexed[p.UID] = rv(p)
+		}
+		g.Expect(lo.Keys(indexed)).To(ConsistOf(lo.Keys(pods)), "pods on the Node")
+		for uid, v := range pods {
+			g.Expect(indexed[uid]).To(BeNumerically(">=", v), "pod version")
+		}
+		entry = e
 	}).Should(Succeed())
 	return entry
 }

@@ -19,8 +19,10 @@ package test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
@@ -71,8 +74,8 @@ func NewSyncingClient(overlaid *overlay.Client, writer client.Client, direct cli
 }
 
 // Sources returns the overlay's Source of obj's kind, observed, or nil for a kind the overlay doesn't overlay. A suite
-// builds cluster state over it, with cluster.WithSources(env.Client.Sources), so that each write through the client
-// returns once every store following obj's kind holds it.
+// builds cluster state over it, as env.Sources, with expectations.NewClusterState, so that each write through the
+// client returns once every store following obj's kind holds it.
 func (c *SyncingClient) Sources(obj client.Object) state.Newest {
 	src, err := c.Source(obj)
 	if err != nil {
@@ -117,8 +120,14 @@ func (s *observedSource) read(key types.NamespacedName) served {
 }
 
 // Subscribe subscribes fn, the store's apply, and records what the Source served before each notification once fn
-// returns, since fn reads the Source again and holds what it reads.
+// returns, since fn reads the Source again and holds what it reads. A store subscribes as it's built, then sweeps the
+// Source's keys before it returns if the Source has synced, or later, once it does: Keys records each key as the sweep
+// reads it, which holds only for a sweep that runs before cluster state is built, so Subscribe fails a Source that
+// hasn't synced.
 func (s *observedSource) Subscribe(fn func(types.NamespacedName)) func() {
+	if !s.HasSynced() {
+		panic(fmt.Sprintf("a store subscribed to the %s Source before it synced, so it would sweep the Source's keys after it's built, and Keys would record keys the store doesn't hold yet", s.kind))
+	}
 	stop := s.Source.Subscribe(func(key types.NamespacedName) {
 		before := s.read(key)
 		fn(key)
@@ -132,7 +141,8 @@ func (s *observedSource) Subscribe(fn func(types.NamespacedName)) func() {
 }
 
 // Keys returns the Source's keys, which a store reads to sweep them as it's built, and records what the Source serves
-// under each: the sweep, which runs before cluster.New returns, reads each again and holds that version or a newer one.
+// under each: the sweep reads each again and holds that version or a newer one before the store's constructor, and so
+// cluster.New, returns, since Subscribe admits only a synced Source, which a store sweeps as it's built.
 func (s *observedSource) Keys() []types.NamespacedName {
 	keys := s.Source.Keys()
 	for _, key := range keys {
@@ -184,8 +194,35 @@ func (c *SyncingClient) stores(obj client.Object) []*observedSource {
 	return sources
 }
 
-// await polls done until it returns true, backing off from 1ms to 20ms, or fails once ctx is done.
-func await(ctx context.Context, what string, obj client.Object, done func(context.Context) (bool, error)) error {
+// servedBy describes what each store recorded under key: the UID and resourceVersion the Source served before the
+// latest notification the store finished applying, or that it recorded nothing.
+func servedBy(stores []*observedSource, key types.NamespacedName) func() string {
+	return func() string {
+		described := make([]string, 0, len(stores))
+		for i, s := range stores {
+			switch v, ok := s.get(key); {
+			case !ok:
+				described = append(described, fmt.Sprintf("store %d recorded nothing", i))
+			case !v.exists:
+				described = append(described, fmt.Sprintf("store %d last served nothing", i))
+			default:
+				described = append(described, fmt.Sprintf("store %d last served uid %q, resourceVersion %d", i, v.uid, v.rv))
+			}
+		}
+		return strings.Join(described, "; ")
+	}
+}
+
+// uncached returns whether err is a read of a kind the client can't serve, rather than of an object: a kind the RESTMapper
+// or the scheme doesn't know, one the cache doesn't cache, or one the API server can't get.
+func uncached(err error) bool {
+	return meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err) || errors.As(err, new(cache.ErrResourceNotCached)) ||
+		apierrors.IsMethodNotSupported(err)
+}
+
+// await polls done until it returns true, backing off from 1ms to 20ms, or fails once ctx is done, with what detail,
+// if it's set, describes then.
+func await(ctx context.Context, what string, obj client.Object, detail func() string, done func(context.Context) (bool, error)) error {
 	for interval := time.Millisecond; ; interval = min(interval*3/2, 20*time.Millisecond) {
 		ok, err := done(ctx)
 		if err != nil || ok {
@@ -193,6 +230,10 @@ func await(ctx context.Context, what string, obj client.Object, done func(contex
 		}
 		select {
 		case <-ctx.Done():
+			if detail != nil {
+				return fmt.Errorf("waiting for %s of %T %s (uid %q, resourceVersion %q), %s, %w",
+					what, obj, client.ObjectKeyFromObject(obj), obj.GetUID(), obj.GetResourceVersion(), detail(), ctx.Err())
+			}
 			return fmt.Errorf("waiting for %s of %T %s, %w", what, obj, client.ObjectKeyFromObject(obj), ctx.Err())
 		case <-time.After(interval):
 		}
@@ -205,7 +246,7 @@ func (c *SyncingClient) synced(ctx context.Context, obj client.Object) error {
 	defer cancel()
 	if stores := c.stores(obj); len(stores) > 0 {
 		key, rv := client.ObjectKeyFromObject(obj), resourceVersion(obj)
-		return await(ctx, "cluster state", obj, func(ctx context.Context) (bool, error) {
+		return await(ctx, "cluster state", obj, servedBy(stores, key), func(ctx context.Context) (bool, error) {
 			for _, s := range stores {
 				v, ok := s.get(key)
 				switch {
@@ -216,7 +257,7 @@ func (c *SyncingClient) synced(ctx context.Context, obj client.Object) error {
 				case v.exists:
 					return false, nil
 				default:
-					// The store holds nothing under the key: it saw obj's removal if the API server no longer has obj.
+					// The store holds nothing under the key: it saw obj's removal if the API server doesn't have obj.
 					if gone, err := c.gone(ctx, obj); err != nil || !gone {
 						return false, err
 					}
@@ -225,16 +266,20 @@ func (c *SyncingClient) synced(ctx context.Context, obj client.Object) error {
 			return true, nil
 		})
 	}
-	return await(ctx, "the cache", obj, func(ctx context.Context) (bool, error) {
+	return await(ctx, "the cache", obj, nil, func(ctx context.Context) (bool, error) {
 		cached := obj.DeepCopyObject().(client.Object)
 		if err := c.Get(ctx, client.ObjectKeyFromObject(obj), cached); err != nil {
+			if uncached(err) {
+				// A kind the cache can't serve has no cached copy to wait for.
+				return true, nil
+			}
 			return false, client.IgnoreNotFound(err)
 		}
 		return cached.GetUID() != obj.GetUID() || resourceVersion(cached) >= resourceVersion(obj), nil
 	})
 }
 
-// gone returns whether the API server no longer holds obj, by its UID.
+// gone returns whether the API server doesn't hold obj, by its UID.
 func (c *SyncingClient) gone(ctx context.Context, obj client.Object) (bool, error) {
 	current := obj.DeepCopyObject().(client.Object)
 	if err := c.direct.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
@@ -249,7 +294,7 @@ func (c *SyncingClient) removed(ctx context.Context, obj client.Object) error {
 	defer cancel()
 	if stores := c.stores(obj); len(stores) > 0 {
 		key := client.ObjectKeyFromObject(obj)
-		return await(ctx, "cluster state to drop", obj, func(context.Context) (bool, error) {
+		return await(ctx, "cluster state to drop", obj, servedBy(stores, key), func(context.Context) (bool, error) {
 			for _, s := range stores {
 				if v, ok := s.get(key); !ok || (v.exists && (obj.GetUID() == "" || v.uid == obj.GetUID())) {
 					return false, nil
@@ -258,10 +303,10 @@ func (c *SyncingClient) removed(ctx context.Context, obj client.Object) error {
 			return true, nil
 		})
 	}
-	return await(ctx, "the cache to drop", obj, func(ctx context.Context) (bool, error) {
+	return await(ctx, "the cache to drop", obj, nil, func(ctx context.Context) (bool, error) {
 		cached := obj.DeepCopyObject().(client.Object)
 		err := c.Get(ctx, client.ObjectKeyFromObject(obj), cached)
-		if apierrors.IsNotFound(err) {
+		if apierrors.IsNotFound(err) || uncached(err) {
 			return true, nil
 		}
 		return err == nil && obj.GetUID() != "" && cached.GetUID() != obj.GetUID(), err
@@ -275,6 +320,11 @@ func (c *SyncingClient) refreshed(ctx context.Context, obj client.Object) error 
 	if err := c.direct.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
 		if apierrors.IsNotFound(err) {
 			return c.removed(ctx, obj)
+		}
+		if uncached(err) {
+			// A kind the client can't read back, such as an applied object of a kind outside the scheme, has nothing to
+			// wait for.
+			return nil
 		}
 		return err
 	}

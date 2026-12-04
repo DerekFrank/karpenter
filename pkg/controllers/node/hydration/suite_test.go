@@ -64,8 +64,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
-	DeferCleanup(cs.Close)
+	cs := NewClusterState(ctx, env, cloudProvider)
 	nodeState = cs.NodeClaims
 	hydrationController = hydration.NewController(env.Overlay, cloudProvider, nodeState)
 })
@@ -149,7 +148,7 @@ var _ = Describe("Hydration Wakes", func() {
 		// Apply the Node first without linking it to the NodeClaim, so neither the Node's change nor the Derive it
 		// feeds reaches a NodeClaim entry, and the wake queue stays empty.
 		ExpectApplied(ctx, env.Client, node)
-		Expect(drain()).To(BeEmpty(), "want nothing before the NodeClaim is seen")
+		Consistently(drain).Should(BeEmpty(), "want nothing before the NodeClaim is seen")
 
 		// The NodeClaim appears, and its entry transitions from absent to present, firing the wake.
 		ExpectApplied(ctx, env.Client, nodeClaim)
@@ -161,9 +160,11 @@ var _ = Describe("Hydration Wakes", func() {
 		ExpectApplied(ctx, env.Client, node)
 		Eventually(drain).Should(Equal([]string{nodeClaim.Name}), "want the NodeClaim once it's seen with its Node")
 
+		// Each step drains the queue until it's quiet first, so a late wake of the step before can't stand in for its own.
+		ExpectQuiet(queue)
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeConsolidatable)
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		Expect(drain()).To(BeEmpty(), "want nothing for the NodeClaim's status")
+		Consistently(drain).Should(BeEmpty(), "want nothing for the NodeClaim's status")
 
 		ExpectDeleted(ctx, env.Client, nodeClaim)
 		Eventually(drain).Should(Equal([]string{nodeClaim.Name}), "want the NodeClaim once it's gone")

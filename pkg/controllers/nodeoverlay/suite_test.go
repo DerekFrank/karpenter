@@ -110,8 +110,7 @@ var _ = BeforeEach(func() {
 	nodePoolTwo = test.NodePool()
 	cloudProvider.Reset()
 	ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodeOverlay: new(true)}}))
-	cs = cluster.New(ctx, env.Clock, env.Overlay, cloudProvider, cluster.WithSources(env.Sources))
-	DeferCleanup(cs.Close)
+	cs = NewClusterState(ctx, env, cloudProvider)
 	UseInstanceTypeFeed(cs, cloudProvider)
 	nodeOverlayController = NewController(env.Clock, env.Overlay, cs.NodeOverlays, cs.NodePoolState, cs.NodeClasses, cs.InstanceTypes, cs.Adjustments)
 

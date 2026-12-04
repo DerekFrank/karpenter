@@ -247,8 +247,8 @@ func (e *Environment) Stop() error {
 	return e.Environment.Stop()
 }
 
-// Sources is env.Client's Sources, for a suite that builds cluster state with cluster.WithSources(env.Sources), so that
-// each write through env.Client returns once every store of that state following the written kind holds it.
+// Sources is env.Client's Sources, which expectations.NewClusterState builds cluster state over, so that each write
+// through env.Client returns once every store of that state following the written kind holds it.
 func (e *Environment) Sources(obj client.Object) state.Newest {
 	return e.Client.(*SyncingClient).Sources(obj)
 }

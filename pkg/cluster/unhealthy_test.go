@@ -82,11 +82,21 @@ var _ = Describe("Unhealthy Nodes", func() {
 		return names
 	}
 
+	// linkedNames lists the Nodes the NodeClaims' entries link.
+	linkedNames := func() []string {
+		var names []string
+		for _, e := range cs.NodeClaims.List() {
+			if e.Derived.Linked.Node != nil {
+				names = append(names, e.Derived.Linked.Node.Name)
+			}
+		}
+		return names
+	}
+
 	var matcher *repair.PolicyMatcher
 	// useMatcher builds cluster state around a matcher, as the operator does once at startup.
 	useMatcher := func(m *repair.PolicyMatcher) {
-		cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithRepairPolicyMatcher(m), karpentercluster.WithSources(env.Sources))
-		DeferCleanup(cs.Close)
+		cs = NewClusterState(ctx, env, cloudProvider, karpentercluster.WithRepairPolicyMatcher(m))
 	}
 
 	BeforeEach(func() {
@@ -102,9 +112,11 @@ var _ = Describe("Unhealthy Nodes", func() {
 
 	It("should mark a node unhealthy as soon as a condition matches a policy, before its toleration elapses", func() {
 		_, unhealthy := managedNode(badNode())
-		managedNode()
+		_, healthy := managedNode()
 
 		Eventually(unhealthyNames).Should(ConsistOf(unhealthy.Name))
+		Eventually(linkedNames).Should(ConsistOf(unhealthy.Name, healthy.Name))
+		Consistently(unhealthyNames).Should(ConsistOf(unhealthy.Name))
 		expectRepair(unhealthy, env.Clock.Now(), func(g Gomega, result repair.Result) { g.Expect(result.Action).To(BeEmpty()) })
 	})
 	It("should match on condition type and status", func() {
@@ -113,6 +125,8 @@ var _ = Describe("Unhealthy Nodes", func() {
 		managedNode(corev1.NodeCondition{Type: "BadNode", Status: corev1.ConditionTrue})
 
 		Eventually(unhealthyNames).Should(ConsistOf(unknown.Name))
+		Eventually(linkedNames).Should(HaveLen(3))
+		Consistently(unhealthyNames).Should(ConsistOf(unknown.Name))
 	})
 	It("should match a condition that is not the last one", func() {
 		_, node := managedNode(badNode(), corev1.NodeCondition{Type: "Other", Status: corev1.ConditionTrue})
@@ -130,6 +144,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 	})
 	It("should re-match the policies when a condition's reason changes", func() {
 		_, node := managedNode(badNode())
+		Eventually(unhealthyNames).Should(ConsistOf(node.Name))
 		env.Clock.Step(2 * time.Minute)
 		expectRepair(node, env.Clock.Now(), func(g Gomega, result repair.Result) { g.Expect(result.Action).To(BeEmpty()) })
 
@@ -142,27 +157,31 @@ var _ = Describe("Unhealthy Nodes", func() {
 	})
 	It("should mark a node healthy when its condition recovers", func() {
 		_, node := managedNode(badNode())
+		Eventually(unhealthyNames).Should(ConsistOf(node.Name))
 
 		updateNode(node, func(n *corev1.Node) { n.Status.Conditions = nil })
 		Eventually(unhealthyNames).Should(BeEmpty())
 	})
 	It("should keep a node unhealthy across heartbeats", func() {
 		_, node := managedNode(badNode())
+		Eventually(unhealthyNames).Should(ConsistOf(node.Name))
 
 		heartbeat(node)
-		Eventually(unhealthyNames).Should(ConsistOf(node.Name))
+		Consistently(unhealthyNames).Should(ConsistOf(node.Name))
 	})
 	It("should keep a node unhealthy across a NodeClaim update followed by a heartbeat", func() {
 		nodeClaim, node := managedNode(badNode())
+		Eventually(unhealthyNames).Should(ConsistOf(node.Name))
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		nodeClaim.Labels["updated"] = "true"
 		ExpectApplied(ctx, env.Client, nodeClaim)
 
 		heartbeat(node)
-		Eventually(unhealthyNames).Should(ConsistOf(node.Name))
+		Consistently(unhealthyNames).Should(ConsistOf(node.Name))
 	})
 	It("should not report a node whose Node was deleted while its NodeClaim remains", func() {
 		_, node := managedNode(badNode())
+		Eventually(unhealthyNames).Should(ConsistOf(node.Name))
 		ExpectDeleted(ctx, env.Client, node)
 		ExpectNodeViewCount("==", 1)
 
@@ -173,8 +192,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 	})
 	It("should match nodes in a newly constructed cluster", func() {
 		managedNode(badNode())
-		cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithRepairPolicyMatcher(matcher), karpentercluster.WithSources(env.Sources))
-		DeferCleanup(cs.Close)
+		cs := NewClusterState(ctx, env, cloudProvider, karpentercluster.WithRepairPolicyMatcher(matcher))
 		var matched bool
 		for _, e := range cs.NodeClaims.List() {
 			matched = matched || repairResult(cs.Nodes, e, env.Clock.Now().Add(24*time.Hour)).Action != ""
@@ -183,9 +201,10 @@ var _ = Describe("Unhealthy Nodes", func() {
 	})
 	It("should not match nodes without a matcher, as when node repair is disabled", func() {
 		useMatcher(nil)
-		managedNode(badNode())
+		_, node := managedNode(badNode())
 
-		Eventually(unhealthyNames).Should(BeEmpty())
+		Eventually(linkedNames).Should(ConsistOf(node.Name))
+		Consistently(unhealthyNames).Should(BeEmpty())
 	})
 })
 

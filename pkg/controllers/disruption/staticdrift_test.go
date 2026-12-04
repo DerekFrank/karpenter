@@ -425,10 +425,12 @@ var _ = Describe("StaticDrift", func() {
 			}
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
+			// The counts settle before the reconcile, so the check after it sees what the reconcile left.
+			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 5, 0, 0)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
-			// Verify the NodePool's counts
-			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 5, 0, 0)
+			// The reconcile leaves the counts unchanged
+			ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 5, 0, 0)
 
 			// Since we cannot acquire limits, we should not have any drifts
 			cmds := queue.GetCommands()
@@ -664,10 +666,12 @@ var _ = Describe("StaticDrift", func() {
 
 			// 1st node is drifted
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
+			// The counts settle before the reconcile, so the check after it sees what the reconcile left.
+			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 2, 0, 0)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
-			// Verify the NodePool's counts
-			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 2, 0, 0)
+			// The reconcile leaves the counts unchanged
+			ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 2, 0, 0)
 
 			// Should not disrupt drifted nodes
 			cmds := queue.GetCommands()
@@ -844,6 +848,9 @@ var _ = Describe("StaticDrift", func() {
 			}
 			Expect(nodePoolNames[nodePool1.Name]).To(Equal(2))
 			Expect(nodePoolNames[nodePool3.Name]).To(Equal(2))
+			ExpectNodePoolCounts(cs.NodePoolState, nodePool1.Name, 2, 2, 0)
+			ExpectNodePoolCounts(cs.NodePoolState, nodePool2.Name, 2, 0, 0)
+			ExpectNodePoolCounts(cs.NodePoolState, nodePool3.Name, 2, 2, 0)
 
 			// Execute the commands
 			for _, cmd := range cmds {
@@ -855,7 +862,7 @@ var _ = Describe("StaticDrift", func() {
 
 			// Verify the NodePool's counts
 			ExpectNodePoolCounts(cs.NodePoolState, nodePool1.Name, 2, 0, 0)
-			ExpectNodePoolCounts(cs.NodePoolState, nodePool2.Name, 2, 0, 0)
+			ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool2.Name, 2, 0, 0)
 			ExpectNodePoolCounts(cs.NodePoolState, nodePool3.Name, 2, 0, 0)
 
 			Expect(len(ExpectNodeClaims(ctx, env.Client))).To(Equal(len(allNodes)))
@@ -922,10 +929,12 @@ var _ = Describe("StaticDrift", func() {
 			ExpectApplied(ctx, env.Client, nodeClaim, node, nodePool)
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			// The counts settle before the reconcile, so the check after it sees what the reconcile left.
+			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
-			// Verify the NodePool's counts
-			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+			// The reconcile leaves the counts unchanged
+			ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
 
 			// Should not drift any nodes
 			cmds := queue.GetCommands()
@@ -937,10 +946,12 @@ var _ = Describe("StaticDrift", func() {
 			ExpectApplied(ctx, env.Client, nodeClaim, node, nodePool)
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			// The counts settle before the reconcile, so the check after it sees what the reconcile left.
+			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
-			// Verify the NodePool's counts
-			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+			// The reconcile leaves the counts unchanged
+			ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
 
 			// Should not drift any nodes
 			cmds := queue.GetCommands()
@@ -953,10 +964,12 @@ var _ = Describe("StaticDrift", func() {
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
+			// The counts settle before the reconcile, so the check after it sees what the reconcile left.
+			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
 			ExpectSingletonReconciled(ctx, disruptionController)
 
-			// Verify the NodePool's counts
-			ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+			// The reconcile leaves the counts unchanged
+			ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
 
 			// Should not drift any nodes
 			cmds := queue.GetCommands()

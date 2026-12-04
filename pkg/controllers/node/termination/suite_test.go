@@ -87,8 +87,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	clusterState = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
-	DeferCleanup(clusterState.Close)
+	clusterState = NewClusterState(ctx, env, cloudProvider)
 	nodeState = clusterState.Nodes
 	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, clusterState.NodeClaimsByProviderID)
 	terminationController = termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder), recorder, nodeState,
@@ -1129,11 +1128,8 @@ var _ = Describe("Termination Wakes", func() {
 		_, node = test.NodeClaimAndNode()
 		node.Finalizers = []string{v1.TerminationFinalizer}
 		ExpectApplied(ctx, env.Client, node)
-		// A Node appearing is a change; drain the initial wake before the spec starts.
-		for wakes.Len() > 0 {
-			req, _ := wakes.Get()
-			wakes.Done(req)
-		}
+		// A Node appearing is a change; drain the initial wake, until the queue is quiet, before the spec starts.
+		ExpectQuiet(wakes)
 	})
 	AfterEach(func() { ExpectFinalizersRemoved(ctx, env.Client, node) })
 	drain := func() []string {
@@ -1153,7 +1149,7 @@ var _ = Describe("Termination Wakes", func() {
 	}
 	It("should not wake for pods on a Node that isn't deleting", func() {
 		bind()
-		Expect(drain()).To(BeEmpty())
+		Consistently(drain).Should(BeEmpty())
 	})
 	It("should wake for a deleting Node whose pods bind or leave, and not when their status changes", func() {
 		pod := bind()
@@ -1161,11 +1157,14 @@ var _ = Describe("Termination Wakes", func() {
 		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node once it's deleting")
 
 		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
+		// Each step drains the queue until it's quiet first, so a late wake of the step before can't stand in for its own.
+		ExpectQuiet(wakes)
 		Expect(env.Client.Status().Update(ctx, pod)).To(Succeed())
-		Expect(drain()).To(BeEmpty(), "want nothing for the pod's status")
+		Consistently(drain).Should(BeEmpty(), "want nothing for the pod's status")
 
 		bind()
 		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node for a pod binding to it")
+		ExpectQuiet(wakes)
 		ExpectDeleted(ctx, env.Client, pod)
 		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node for a pod leaving it")
 	})

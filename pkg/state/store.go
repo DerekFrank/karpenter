@@ -317,7 +317,7 @@ func (c *core[K, O, D, I]) touch(key K) {
 
 // Close stops everything that keeps the store current or holds a timer on it, and everything that follows it: an
 // object store stops following its source, each Derive into it stops following its source and the stores it Reads,
-// after which the Claims against it no longer expire, and its expiry timer stops, after which no value lapses and no
+// after which the Claims against it don't expire, and its expiry timer stops, after which no value lapses and no
 // claim expires. It drops every subscriber, so each Derive from it, each Reads of it and each other Subscribe, such as
 // a controller's source, sees no change from it again, and Subscribe to it adds none. The entries stay as they were.
 // It's idempotent.

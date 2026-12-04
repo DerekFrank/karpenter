@@ -119,7 +119,7 @@ var _ = Describe("NodePoolState", func() {
 			reservations[0].Bind(nodeClaim.Name)
 
 			// Bound, but cluster state hasn't seen the NodeClaim yet: the reservation still holds its node.
-			ExpectNodePoolCounts(cs.NodePoolState, np.Name, 0, 0, 1)
+			ConsistentlyExpectNodePoolCounts(cs.NodePoolState, np.Name, 0, 0, 1)
 			Expect(cs.NodePoolState.ReserveReplicas(np.Name, 1, 1)).To(BeEmpty())
 
 			ExpectApplied(ctx, env.Client, nodeClaim)
@@ -140,7 +140,7 @@ var _ = Describe("NodePoolState", func() {
 		It("should release a bound reservation whose NodeClaim is deleted before it counts", func() {
 			reservations := cs.NodePoolState.ReserveReplicas(np.Name, 1, 2)
 			reservations[0].Bind(nodeClaim.Name)
-			ExpectNodePoolCounts(cs.NodePoolState, np.Name, 0, 0, 1)
+			ConsistentlyExpectNodePoolCounts(cs.NodePoolState, np.Name, 0, 0, 1)
 
 			ExpectApplied(ctx, env.Client, nodeClaim)
 			ExpectDeleted(ctx, env.Client, nodeClaim)
@@ -240,7 +240,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 
 				ExpectApplied(ctx, env.Client, nodeClaimWithoutNodePool)
 
-				ExpectNodePoolCounts(cs.NodePoolState, "", 0, 0, 0)
+				ConsistentlyExpectNodePoolCounts(cs.NodePoolState, "", 0, 0, 0)
 
 				_, held := cs.NodeClaims.Get(nodeClaimWithoutNodePool.Name)
 				Expect(held).To(BeTrue())
@@ -286,7 +286,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 				ExpectApplied(ctx, env.Client, nodeClaim)
 
 				// State should remain the same
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
 			})
 
 			It("should handle NodeClaim ProviderID change", func() {
@@ -298,7 +298,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 				ExpectApplied(ctx, env.Client, nodeClaim)
 
 				// Should still track the NodeClaim correctly
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
 			})
 
 			It("should count a NodeClaim as deleting once it's disrupted, and as active once the disruption clears", func() {
@@ -310,7 +310,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 
 				nodeClaim.Annotations = map[string]string{"updated": "true"}
 				ExpectApplied(ctx, env.Client, nodeClaim)
-				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 1, 0)
+				ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 0, 1, 0)
 
 				Expect(nodeClaim.StatusConditions().Clear(v1.ConditionTypeDisruptionReason)).To(Succeed())
 				ExpectApplied(ctx, env.Client, nodeClaim)
@@ -325,8 +325,9 @@ var _ = Describe("NodePoolState Tracking", func() {
 			})
 
 			It("should not change the counts when a node is marked for deletion", func() {
-				Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
 				ExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
+				Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
+				ConsistentlyExpectNodePoolCounts(cs.NodePoolState, nodePool.Name, 1, 0, 0)
 			})
 
 			It("should handle NodeClaim cleanup correctly", func() {

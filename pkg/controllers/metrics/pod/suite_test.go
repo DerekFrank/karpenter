@@ -61,8 +61,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	cluster = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
-	DeferCleanup(cluster.Close)
+	cluster = NewClusterState(ctx, env, cloudProvider)
 	podController = pod.NewController(cluster.Pods, cluster.Nodes)
 	Expect(podController.Register(ctx, nil)).To(Succeed())
 	DeferCleanup(func() { crmetrics.Registry.Unregister(podController.Collector()) })

@@ -159,7 +159,7 @@ There are two kinds of store. They differ only in where the object comes from:
 - **`Close`** stops what keeps a store current or holds a timer on it, and
   everything that follows it: an object store stops following its source, each
   `Derive` into the store stops following its source and the stores it
-  `Reads`, after which the `Claims` against it no longer expire, and the
+  `Reads`, after which the `Claims` against it don't expire, and the
   store's expiry timer stops. It drops every subscriber, so each `Derive` from
   the store, each `Reads` of it and each other `Subscribe`, such as a
   controller's `Source`, sees no change from it again, wherever it was built,
@@ -908,11 +908,13 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
 - **A suite runs against the envtest API server, its cache and the overlay**,
   as the manager does: `test.NewEnvironment` builds them.
 - **Each spec builds its own cluster state**, in `BeforeEach`, with
-  `cluster.New(ctx, env.Clock, env.Overlay, cloudProvider, cluster.WithSources(env.Sources))`
-  and `DeferCleanup(s.Close)`, and builds there the controllers under test that
-  take it. A new State reads what the API server holds, so no spec sees
-  another's intent, claims or derived fields. `env.Sources` is the overlay's
-  Source of each kind, which `env.Client` observes.
+  `expectations.NewClusterState(ctx, env, cloudProvider, opts...)`, which
+  builds it over `env.Sources` and closes it when the spec ends, and builds
+  there the controllers under test that take it. A new State reads what the API
+  server holds, so no spec sees another's intent, claims or derived fields.
+  `env.Sources` is the overlay's Source of each kind, which `env.Client`
+  observes; `pkg/cluster`'s own package-internal specs, which can't import
+  `expectations`, pass `WithSources(env.Sources)` to `New` in `export_test.go`.
 - **The controller under test gets `env.Overlay`**, as it gets the manager's
   client in production: its writes reach the stores before they return.
 - **The suite writes through `env.Client`**, as a third party: it writes to the
