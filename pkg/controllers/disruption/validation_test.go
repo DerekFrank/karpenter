@@ -28,9 +28,9 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
-	"sigs.k8s.io/karpenter/pkg/controllers/node/health"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -45,34 +45,35 @@ var _ = Describe("Repair Method Registration", func() {
 	})
 
 	It("registers repair when the feature gate is enabled", func() {
-		methods := disruption.NewMethods(enabledCtx, env.Clock, cluster, env.Client, prov, cloudProvider, recorder, queue)
+		methods := disruption.NewMethods(enabledCtx, env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 		Expect(repairMethodCount(methods)).To(Equal(1))
 	})
 
 	It("panics when repair is enabled on cluster state built without a matcher", func() {
-		withoutMatcher := state.NewCluster(env.Clock, env.Client, cloudProvider)
+		unmatched := NewClusterState(ctx, env, cloudProvider)
 		Expect(func() {
-			disruption.NewMethods(enabledCtx, env.Clock, withoutMatcher, env.Client, prov, cloudProvider, recorder, queue)
+			disruption.NewMethods(enabledCtx, env.Clock, unmatched.NodeClaims, unmatched.Nodes, unmatched.PodsByNode, unmatched.InstanceTypes,
+				unmatched.RepairPolicyMatcher, unmatched.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 		}).To(PanicWith("node repair requires cluster state built with a repair policy matcher"))
 	})
 
 	It("does not register repair when the feature gate is disabled", func() {
-		methods := disruption.NewMethods(disabledCtx, env.Clock, cluster, env.Client, prov, cloudProvider, recorder, queue)
+		methods := disruption.NewMethods(disabledCtx, env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 		Expect(repairMethodCount(methods)).To(BeZero())
 	})
 
 	It("builds no matcher when the feature gate is disabled", func() {
 		cloudProvider.RepairPolicy = nil
-		Expect(health.NewRepairPolicyMatcher(disabledCtx, cloudProvider)).To(BeNil())
+		Expect(repair.NewPolicyMatcher(disabledCtx, cloudProvider)).To(BeNil())
 	})
 
 	It("builds a matcher when the feature gate is enabled and policies are valid", func() {
-		Expect(health.NewRepairPolicyMatcher(enabledCtx, cloudProvider)).NotTo(BeNil())
+		Expect(repair.NewPolicyMatcher(enabledCtx, cloudProvider)).NotTo(BeNil())
 	})
 
 	It("fails when repair is enabled without any policies", func() {
 		cloudProvider.RepairPolicy = nil
-		_, err := health.NewRepairPolicyMatcher(enabledCtx, cloudProvider)
+		_, err := repair.NewPolicyMatcher(enabledCtx, cloudProvider)
 		Expect(err).To(MatchError("node repair requires the cloud provider to define RepairPolicies, but it defines none"))
 	})
 
@@ -81,7 +82,7 @@ var _ = Describe("Repair Method Registration", func() {
 			{ConditionType: "BadNode", ConditionStatus: corev1.ConditionFalse, ReasonRegex: "[", Action: cloudprovider.ReplaceNode},
 			{ConditionType: "BadNode", ConditionStatus: corev1.ConditionFalse, Action: cloudprovider.ReplaceNode},
 		}
-		_, err := health.NewRepairPolicyMatcher(enabledCtx, cloudProvider)
+		_, err := repair.NewPolicyMatcher(enabledCtx, cloudProvider)
 		Expect(err).To(MatchError(ContainSubstring("node repair requires valid RepairPolicies")))
 	})
 })
@@ -97,7 +98,7 @@ func repairMethodCount(methods []disruption.Method) int {
 }
 
 func NewMethodsWithRealValidator() []disruption.Method {
-	return disruption.NewMethods(ctx, env.Clock, cluster, env.Client, prov, cloudProvider, recorder, queue)
+	return disruption.NewMethods(ctx, validationClock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 }
 
 type NopValidator struct{}
@@ -107,13 +108,13 @@ func (n NopValidator) Validate(_ context.Context, command disruption.Command, _ 
 }
 
 func NewMethodsWithNopValidator() []disruption.Method {
-	c := disruption.MakeConsolidation(env.Clock, cluster, env.Client, prov, cloudProvider, recorder, queue)
+	c := disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 	emptiness := disruption.NewEmptiness(c, disruption.WithValidator(NopValidator{}))
 	multiNodeConsolidation := disruption.NewMultiNodeConsolidation(c, disruption.WithValidator(NopValidator{}))
 	singleNodeConsolidation := disruption.NewSingleNodeConsolidation(c, disruption.WithValidator(NopValidator{}))
 	return []disruption.Method{
-		disruption.NewStaticDrift(cluster, prov, cloudProvider, recorder, nodePoolBackoff),
-		disruption.NewDrift(env.Client, cluster, prov, recorder, env.Clock, nodePoolBackoff),
+		disruption.NewStaticDrift(cs.NodePools, prov, recorder, driftBackoff),
+		disruption.NewDrift(env.Overlay, prov, recorder, env.Clock, driftBackoff),
 		emptiness,
 		multiNodeConsolidation,
 		singleNodeConsolidation,
@@ -155,7 +156,7 @@ func NewTestEmptinessValidator(nodes []*corev1.Node, nodeClaims []*v1.NodeClaim,
 		nodes:      nodes,
 		nodeClaims: nodeClaims,
 		nodePool:   nodePool,
-		emptiness:  disruption.NewEmptinessValidator(disruption.MakeConsolidation(env.Clock, cluster, env.Client, prov, cloudProvider, recorder, queue)),
+		emptiness:  disruption.NewEmptinessValidator(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)),
 	}
 	for _, opt := range opts {
 		opt(v)
@@ -180,7 +181,6 @@ type TestConsolidationValidator struct {
 	blocked       bool
 	churn         bool
 	nominated     bool
-	cluster       *state.Cluster
 	nodePool      *v1.NodePool
 	consolidation *disruption.ConsolidationValidator
 }
@@ -206,16 +206,15 @@ func WithUnderutilizedNodeNomination() TestConsolidationValidatorOption {
 }
 
 func NewTestSingleConsolidationValidator(nodePool *v1.NodePool, opts ...TestConsolidationValidatorOption) disruption.Validator {
-	return newTestConsolidationValidator(nodePool, disruption.NewSingleConsolidationValidator(disruption.MakeConsolidation(env.Clock, cluster, env.Client, prov, cloudProvider, recorder, queue)), opts...)
+	return newTestConsolidationValidator(nodePool, disruption.NewSingleConsolidationValidator(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)), opts...)
 }
 
 func NewTestMultiConsolidationValidator(nodePool *v1.NodePool, opts ...TestConsolidationValidatorOption) disruption.Validator {
-	return newTestConsolidationValidator(nodePool, disruption.NewMultiConsolidationValidator(disruption.MakeConsolidation(env.Clock, cluster, env.Client, prov, cloudProvider, recorder, queue)), opts...)
+	return newTestConsolidationValidator(nodePool, disruption.NewMultiConsolidationValidator(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)), opts...)
 }
 
 func newTestConsolidationValidator(nodePool *v1.NodePool, c *disruption.ConsolidationValidator, opts ...TestConsolidationValidatorOption) disruption.Validator {
 	v := &TestConsolidationValidator{
-		cluster:       cluster,
 		nodePool:      nodePool,
 		consolidation: c,
 	}
@@ -226,12 +225,13 @@ func newTestConsolidationValidator(nodePool *v1.NodePool, c *disruption.Consolid
 }
 
 func (t *TestConsolidationValidator) Validate(ctx context.Context, cmd disruption.Command, _ time.Duration) (disruption.Command, error) {
-	stateNodes := t.cluster.DeepCopyNodes()
-	nodes := make([]*corev1.Node, len(stateNodes))
-	nodeClaims := make([]*v1.NodeClaim, len(stateNodes))
-	for i, stateNode := range stateNodes {
-		nodes[i] = stateNode.Node
-		nodeClaims[i] = stateNode.NodeClaim
+	// The objects are copies, which the spec changes and applies.
+	entries := launchedNodeClaims()
+	nodes := make([]*corev1.Node, len(entries))
+	nodeClaims := make([]*v1.NodeClaim, len(entries))
+	for i, nodeEntry := range entries {
+		nodes[i] = karpentercluster.ViewOfNodeClaim(nodeEntry).Node().DeepCopy()
+		nodeClaims[i] = nodeEntry.Object.DeepCopy()
 	}
 	if t.blocked {
 		blockingBudget(nodes, nodeClaims, t.nodePool)
@@ -247,7 +247,7 @@ func (t *TestConsolidationValidator) Validate(ctx context.Context, cmd disruptio
 
 func churn(nodes []*corev1.Node, nodeClaims []*v1.NodeClaim) {
 	var pods []*corev1.Pod
-	ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+	ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 	rs := test.ReplicaSet()
 	ExpectApplied(ctx, env.Client, rs)
 	pods = test.Pods(1, test.PodOptions{
@@ -271,12 +271,16 @@ func churn(nodes []*corev1.Node, nodeClaims []*v1.NodeClaim) {
 			}}})
 	ExpectApplied(ctx, env.Client, pods[0])
 	ExpectManualBinding(ctx, env.Client, pods[0], nodes[0])
-	cluster.NominateNodeForPod(ctx, nodes[0].Spec.ProviderID)
-	Expect(cluster.UpdateNode(ctx, nodes[0])).To(Succeed())
+	// The callers may order nodes and nodeClaims differently, so find the NodeClaim of nodes[0] by its providerID.
+	for _, nodeClaim := range nodeClaims {
+		if nodeClaim.Status.ProviderID == nodes[0].Spec.ProviderID {
+			Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name)).To(Succeed())
+		}
+	}
 }
 
 func blockingBudget(nodes []*corev1.Node, nodeClaims []*v1.NodeClaim, nodePool *v1.NodePool) {
-	ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+	ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 	nodePool.Spec.Disruption.Budgets = []v1.Budget{{
 		Nodes: "0%",
 	}}
@@ -284,10 +288,9 @@ func blockingBudget(nodes []*corev1.Node, nodeClaims []*v1.NodeClaim, nodePool *
 }
 
 func nominated(nodes []*corev1.Node, nodeClaims []*v1.NodeClaim) {
-	ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+	ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 	for i := range nodes {
-		cluster.NominateNodeForPod(ctx, nodes[i].Spec.ProviderID)
-		cluster.NominateNodeForPod(ctx, nodes[i].Spec.ProviderID)
-		Expect(cluster.UpdateNode(ctx, nodes[i])).To(Succeed())
+		Expect(cs.Nomination.Nominate(ctx, nodeClaims[i].Name)).To(Succeed())
+		Expect(cs.Nomination.Nominate(ctx, nodeClaims[i].Name)).To(Succeed())
 	}
 }

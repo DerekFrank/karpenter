@@ -28,9 +28,10 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/events"
 )
 
@@ -98,7 +99,10 @@ type Validator interface {
 // skip the validation TTL for all but the first command.
 type validation struct {
 	clock         clock.Clock
-	cluster       *state.Cluster
+	nodeClaims    *karpentercluster.NodeClaims
+	podsByNode    *pod.Index[string]
+	instanceTypes *karpentercluster.InstanceTypes
+	nodePools     *karpentercluster.NodePools
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
 	provisioner   *provisioning.Provisioner
@@ -118,7 +122,10 @@ func NewEmptinessValidator(c consolidation) *EmptinessValidator {
 	return &EmptinessValidator{
 		validation: validation{
 			clock:         c.clock,
-			cluster:       c.cluster,
+			nodeClaims:    c.nodeClaims,
+			podsByNode:    c.podsByNode,
+			instanceTypes: c.instanceTypes,
+			nodePools:     c.nodePools,
 			kubeClient:    c.kubeClient,
 			provisioner:   c.provisioner,
 			cloudProvider: c.cloudProvider,
@@ -158,7 +165,10 @@ func NewSingleConsolidationValidator(c consolidation) *ConsolidationValidator {
 	return &ConsolidationValidator{
 		validation: validation{
 			clock:         c.clock,
-			cluster:       c.cluster,
+			nodeClaims:    c.nodeClaims,
+			podsByNode:    c.podsByNode,
+			instanceTypes: c.instanceTypes,
+			nodePools:     c.nodePools,
 			kubeClient:    c.kubeClient,
 			provisioner:   c.provisioner,
 			cloudProvider: c.cloudProvider,
@@ -176,7 +186,10 @@ func NewMultiConsolidationValidator(c consolidation) *ConsolidationValidator {
 	return &ConsolidationValidator{
 		validation: validation{
 			clock:         c.clock,
-			cluster:       c.cluster,
+			nodeClaims:    c.nodeClaims,
+			podsByNode:    c.podsByNode,
+			instanceTypes: c.instanceTypes,
+			nodePools:     c.nodePools,
 			kubeClient:    c.kubeClient,
 			provisioner:   c.provisioner,
 			cloudProvider: c.cloudProvider,
@@ -221,7 +234,7 @@ func (c *ConsolidationValidator) isValid(ctx context.Context, cmd Command, valid
 
 func (e *EmptinessValidator) validateCandidates(ctx context.Context, candidates ...*Candidate) ([]*Candidate, error) {
 	// This GetCandidates call filters out nodes that were nominated
-	validatedCandidates, err := GetCandidates(ctx, e.cluster, e.kubeClient, e.recorder, e.clock, e.cloudProvider, e.filter, GracefulDisruptionClass, e.queue)
+	validatedCandidates, err := GetCandidates(ctx, e.nodeClaims, e.podsByNode, e.instanceTypes, e.kubeClient, e.recorder, e.clock, e.cloudProvider, e.filter, GracefulDisruptionClass, e.queue)
 	if err != nil {
 		return nil, fmt.Errorf("constructing validation candidates, %w", err)
 	}
@@ -230,13 +243,13 @@ func (e *EmptinessValidator) validateCandidates(ctx context.Context, candidates 
 		FailedValidationsTotal.Add(float64(len(candidates)), map[string]string{ConsolidationTypeLabel: e.validationType})
 		return nil, NewChurnValidationError(fmt.Errorf("%d candidates are no longer valid", len(candidates)))
 	}
-	disruptionBudgetMapping, err := BuildDisruptionBudgetMapping(ctx, e.cluster, e.clock, e.kubeClient, e.cloudProvider, e.recorder, e.reason)
+	disruptionBudgetMapping, err := BuildDisruptionBudgetMapping(ctx, e.nodePools, e.clock, e.kubeClient, e.cloudProvider, e.recorder, e.reason)
 	if err != nil {
 		return nil, fmt.Errorf("building disruption budgets, %w", err)
 	}
 
 	if valid := lo.Filter(validatedCandidates, func(cn *Candidate, _ int) bool {
-		if e.cluster.IsNodeNominated(cn.ProviderID()) {
+		if nominated(e.nodeClaims, cn.NodeClaim.Name, e.clock.Now()) {
 			FailedValidationsTotal.Inc(map[string]string{ConsolidationTypeLabel: e.validationType})
 			return false
 		}
@@ -262,7 +275,7 @@ func (e *EmptinessValidator) validateCandidates(ctx context.Context, candidates 
 // If these conditions are met for all candidates, ValidateCandidates returns a slice with the updated representations.
 func (c *ConsolidationValidator) validateCandidates(ctx context.Context, candidates ...*Candidate) ([]*Candidate, error) {
 	// GracefulDisruptionClass is hardcoded here because ValidateCandidates is only used for consolidation disruption. All consolidation disruption is graceful disruption.
-	validatedCandidates, err := GetCandidates(ctx, c.cluster, c.kubeClient, c.recorder, c.clock, c.cloudProvider, c.filter, GracefulDisruptionClass, c.queue)
+	validatedCandidates, err := GetCandidates(ctx, c.nodeClaims, c.podsByNode, c.instanceTypes, c.kubeClient, c.recorder, c.clock, c.cloudProvider, c.filter, GracefulDisruptionClass, c.queue)
 	if err != nil {
 		return nil, fmt.Errorf("constructing validation candidates, %w", err)
 	}
@@ -272,7 +285,7 @@ func (c *ConsolidationValidator) validateCandidates(ctx context.Context, candida
 		FailedValidationsTotal.Add(float64(len(candidates)), map[string]string{ConsolidationTypeLabel: c.validationType})
 		return nil, NewChurnValidationError(fmt.Errorf("%d candidates are no longer valid", len(candidates)-len(validatedCandidates)))
 	}
-	disruptionBudgetMapping, err := BuildDisruptionBudgetMapping(ctx, c.cluster, c.clock, c.kubeClient, c.cloudProvider, c.recorder, c.reason)
+	disruptionBudgetMapping, err := BuildDisruptionBudgetMapping(ctx, c.nodePools, c.clock, c.kubeClient, c.cloudProvider, c.recorder, c.reason)
 	if err != nil {
 		return nil, fmt.Errorf("building disruption budgets, %w", err)
 	}
@@ -280,7 +293,7 @@ func (c *ConsolidationValidator) validateCandidates(ctx context.Context, candida
 	//  a. A pod was nominated to the candidate
 	//  b. Disrupting the candidate would violate node disruption budgets
 	for _, vc := range validatedCandidates {
-		if c.cluster.IsNodeNominated(vc.ProviderID()) {
+		if nominated(c.nodeClaims, vc.NodeClaim.Name, c.clock.Now()) {
 			FailedValidationsTotal.Add(float64(len(candidates)), map[string]string{ConsolidationTypeLabel: c.validationType})
 			return nil, NewBudgetValidationError(fmt.Errorf("a candidate was nominated during validation"))
 		}
@@ -299,7 +312,7 @@ func (v *validation) validateCommand(ctx context.Context, cmd Command, candidate
 	if len(candidates) == 0 {
 		return NewValidationError(fmt.Errorf("no candidates"))
 	}
-	results, err := SimulateScheduling(ctx, v.kubeClient, v.cluster, v.provisioner, v.clock, v.recorder, []scheduling.Options{scheduling.IsConsolidationSimulation}, SimulationOptions{}, candidates...)
+	results, err := SimulateScheduling(ctx, v.kubeClient, v.provisioner, v.clock, v.recorder, []scheduling.Options{scheduling.IsConsolidationSimulation}, SimulationOptions{}, candidates...)
 	if err != nil {
 		return fmt.Errorf("simluating scheduling, %w", err)
 	}
