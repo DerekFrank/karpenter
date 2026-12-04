@@ -48,8 +48,8 @@ import (
 
 const (
 	// revalidationPeriod is the longest the controller skips its work while nothing it wakes on changes. Some inputs of
-	// the ranking show only with time, or aren't in a store it wakes on: disruption budget schedules, instance type
-	// prices, NodeOverlays, PodDisruptionBudgets and VPA predictions.
+	// the ranking show only with time, or aren't in a store it wakes on: disruption budget schedules,
+	// PodDisruptionBudgets and VPA predictions.
 	revalidationPeriod = 5 * time.Minute
 	// At ~30 pods/node this keeps worst-case per-cycle pod writes near the
 	// RFC's 1,500 write target.
@@ -97,8 +97,8 @@ func NewController(
 }
 
 // Register wakes the controller on what disruption wakes on, which decides how disruption would rank the nodes: the
-// NodeClaim store narrowed to disruption's inputs, and a managed NodePool's spec changing, through its
-// generation. Each change counts, so that the controller skips its work until one comes, or for revalidationPeriod.
+// NodeClaim store narrowed to disruption's inputs, a managed NodePool's spec changing, through its generation, and the
+// instance types' shapes and offerings' terms, with their NodeOverlays. Each change counts, so that the controller skips its work until one comes, or for revalidationPeriod.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
@@ -108,10 +108,12 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 		Complete(singleton.AsReconciler(c))
 }
 
-// wakes is the NodeClaim store narrowed to disruption's inputs and the NodePool store narrowed to each managed
-// NodePool's generation, each change of which counts.
+// wakes is the NodeClaim store narrowed to disruption's inputs, the NodePool store narrowed to each managed NodePool's
+// generation, and the instance types' shapes and offerings' terms the ranking prices nodes by, with their NodeOverlays,
+// each change of which counts.
 func (c *Controller) wakes() source.SyncingSource {
-	return karpenterstate.Wake(c.countChange, c.nodeClaims.DisruptionSource(), disruption.NodePoolSpecSource(c.nodePools, c.cloudProvider))
+	return karpenterstate.Wake(c.countChange, c.nodeClaims.DisruptionSource(), disruption.NodePoolSpecSource(c.nodePools, c.cloudProvider),
+		c.instanceTypes.Source(karpentercluster.ShapeOf), c.instanceTypes.Offerings.Source(karpentercluster.TermsOf))
 }
 
 func (c *Controller) countChange() { c.changes.Add(1) }
@@ -130,7 +132,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	changes := c.changes.Load()
 	if c.ranked && changes == c.rankedChanges && c.clock.Since(c.rankedAt) < revalidationPeriod {
 		log.FromContext(ctx).V(1).Info("no changes detected, skipping pod deletion cost update")
-		return reconciler.Result{RequeueAfter: revalidationPeriod - c.clock.Since(c.rankedAt)}, nil //storelint:poll PodDisruptionBudgets, NodeOverlays, VPA predictions and prices, which no store holds, and budget schedules
+		return reconciler.Result{RequeueAfter: revalidationPeriod - c.clock.Since(c.rankedAt)}, nil //storelint:poll PodDisruptionBudgets and VPA predictions, which no store holds, and budget schedules
 	}
 
 	// RankNodes reads the nodes from cluster state; skip the NodePool lookups when there are none. A node appearing
@@ -164,7 +166,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	if total > 0 {
 		log.FromContext(ctx).V(1).WithValues("nodeCount", total).Info("enqueued pod deletion cost annotation writes")
 	}
-	return reconciler.Result{RequeueAfter: revalidationPeriod}, nil //storelint:poll PodDisruptionBudgets, NodeOverlays, VPA predictions and prices, which no store holds, and budget schedules
+	return reconciler.Result{RequeueAfter: revalidationPeriod}, nil //storelint:poll PodDisruptionBudgets and VPA predictions, which no store holds, and budget schedules
 }
 
 // Group A bypasses the per-cycle cap so nodes already being torn down always

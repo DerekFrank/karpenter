@@ -91,9 +91,12 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 	overlayWithRuntimeValidationFailure := map[string]error{}
 	overlaysWithConflict := []string{}
-	temporaryStore := newInternalInstanceTypeStore()
+	conflicts := newConflictTracker()
 	nodePoolToInstanceTypes := map[string][]*cloudprovider.InstanceType{}
 	nodeClassInstanceTypes := map[v1.NodeClassReference]cloudprovider.InstanceTypes{}
+	// evaluated is the published generation of each NodeClass whose instance types the overlays are matched against,
+	// read before its instance types, so that a republish meanwhile reads as unevaluated, and wakes the controller.
+	evaluated := map[v1.NodeClassReference]int64{}
 
 	var evaluatedNodePoolItems []v1.NodePool
 	var errs error
@@ -102,7 +105,10 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		// The NodePool's instance types without NodeOverlays: its NodeClass's.
 		var its cloudprovider.InstanceTypes
 		ok := ref != nil
+		var published int64
 		if ok {
+			nc, _ := c.nodeClasses.Get(*ref, client.UnsafeDisableDeepCopy)
+			published = nc.Intent.Published.Value
 			its, ok = c.instanceTypes.NodeClass(*ref)
 		}
 		if !ok {
@@ -113,6 +119,7 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			continue
 		}
 		nodeClassInstanceTypes[*ref] = its
+		evaluated[*ref] = published
 		nodePoolToInstanceTypes[name] = its
 		evaluatedNodePoolItems = append(evaluatedNodePoolItems, *e.Object)
 	}
@@ -127,7 +134,7 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			continue
 		}
 
-		if !c.validateAndUpdateInstanceTypeOverrides(temporaryStore, evaluatedNodePoolItems, nodePoolToInstanceTypes, overlayList.Items[i]) {
+		if !c.validateAndUpdateInstanceTypeOverrides(conflicts, evaluatedNodePoolItems, nodePoolToInstanceTypes, overlayList.Items[i]) {
 			overlaysWithConflict = append(overlaysWithConflict, overlayList.Items[i].Name)
 			continue
 		}
@@ -143,10 +150,6 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 
 	capacity, price := adjustmentsOf(valid, nodeClassInstanceTypes)
-	evaluated := make(map[v1.NodeClassReference]bool, len(nodeClassInstanceTypes))
-	for ref := range nodeClassInstanceTypes {
-		evaluated[ref] = true
-	}
 	if err := c.adjustments.Publish(capacity, price, evaluated); err != nil {
 		if errors.IsConflict(err) || errors.IsNotFound(err) {
 			return reconcile.Result{Requeue: true}, nil
@@ -216,8 +219,8 @@ func adjustmentsOf(overlays []v1alpha1.NodeOverlay, nodeClasses map[v1.NodeClass
 }
 
 // Register wakes the controller, which validates every overlay at once, on the NodeOverlays' specs, the NodePools'
-// names, template labels and NodeClasses, the NodeClasses' publication, and the instance types' and offerings' objects,
-// but not on the adjustments it writes onto their entries.
+// names, template labels and NodeClasses, the NodeClasses' generations and published generations, and the instance
+// types' and offerings' objects, but not on the adjustments it writes onto their entries.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
@@ -249,7 +252,9 @@ func (c *Controller) wakes() source.SyncingSource {
 		c.nodePools.Source(func(_ string, e cluster.NodePoolEntry) any {
 			return nodePoolInputs{Labels: e.Object.Spec.Template.Labels, NodeClass: e.Object.Spec.Template.Spec.NodeClassRef}
 		}),
-		c.nodeClasses.Source(func(_ v1.NodeClassReference, e cluster.NodeClassEntry) any { return cluster.Published(e) }),
+		c.nodeClasses.Source(func(_ v1.NodeClassReference, e cluster.NodeClassEntry) any {
+			return [2]int64{e.Object.GetGeneration(), e.Intent.Published.Value}
+		}),
 		c.instanceTypes.Source(func(_ cluster.InstanceTypeKey, e cluster.InstanceTypeEntry) any {
 			return published{Object: reflect.ValueOf(e.Object.InstanceType).Pointer(), Generation: e.Object.Generation}
 		}),
@@ -259,12 +264,12 @@ func (c *Controller) wakes() source.SyncingSource {
 	)
 }
 
-func (c *Controller) validateAndUpdateInstanceTypeOverrides(temporaryStore *internalInstanceTypeStore, nodePoolList []v1.NodePool, nodePoolToInstanceTypes map[string][]*cloudprovider.InstanceType, overlay v1alpha1.NodeOverlay) bool {
-	// Due to reserved capacity type offering being dynamically injected per NodePool by some providers
-	// We will need to make sure we are validating against each nodepool to make sure. This will ensure that
-	// overlays that are targeting reserved instance offerings will be able to apply the offering.
+func (c *Controller) validateAndUpdateInstanceTypeOverrides(conflicts *conflictTracker, nodePoolList []v1.NodePool, nodePoolToInstanceTypes map[string][]*cloudprovider.InstanceType, overlay v1alpha1.NodeOverlay) bool {
+	// An overlay is validated against each NodePool's instance types, which are its NodeClass's, with the NodePool's
+	// name and template labels as requirements: an overlay that selects on them conflicts only where both select the
+	// same NodePool.
 	for i := range nodePoolList {
-		if !c.validateInstanceTypesOverride(temporaryStore, nodePoolList[i], nodePoolToInstanceTypes[nodePoolList[i].Name], overlay) {
+		if !c.validateInstanceTypesOverride(conflicts, nodePoolList[i], nodePoolToInstanceTypes[nodePoolList[i].Name], overlay) {
 			return false
 		}
 	}
@@ -273,13 +278,13 @@ func (c *Controller) validateAndUpdateInstanceTypeOverrides(temporaryStore *inte
 	// This two-step process verifies that all instance types across all NodePools are valid before
 	// applying any updates, ensuring atomicity of the operation.
 	for i := range nodePoolList {
-		c.storeUpdatesForInstanceTypeOverride(temporaryStore, nodePoolList[i], nodePoolToInstanceTypes[nodePoolList[i].Name], overlay)
+		c.storeUpdatesForInstanceTypeOverride(conflicts, nodePoolList[i], nodePoolToInstanceTypes[nodePoolList[i].Name], overlay)
 	}
 
 	return true
 }
 
-func (c *Controller) validateInstanceTypesOverride(store *internalInstanceTypeStore, nodePool v1.NodePool, its []*cloudprovider.InstanceType, overlay v1alpha1.NodeOverlay) bool {
+func (c *Controller) validateInstanceTypesOverride(store *conflictTracker, nodePool v1.NodePool, its []*cloudprovider.InstanceType, overlay v1alpha1.NodeOverlay) bool {
 	overlayRequirements := scheduling.NewNodeSelectorRequirements(lo.Map(overlay.Spec.Requirements, func(r v1alpha1.NodeSelectorRequirement, _ int) corev1.NodeSelectorRequirement {
 		return r.AsNodeSelectorRequirement()
 	})...)
@@ -304,7 +309,7 @@ func (c *Controller) validateInstanceTypesOverride(store *internalInstanceTypeSt
 	return true
 }
 
-func (c *Controller) storeUpdatesForInstanceTypeOverride(store *internalInstanceTypeStore, nodePool v1.NodePool, its []*cloudprovider.InstanceType, overlay v1alpha1.NodeOverlay) {
+func (c *Controller) storeUpdatesForInstanceTypeOverride(store *conflictTracker, nodePool v1.NodePool, its []*cloudprovider.InstanceType, overlay v1alpha1.NodeOverlay) {
 	overlayRequirements := scheduling.NewNodeSelectorRequirements(lo.Map(overlay.Spec.Requirements, func(r v1alpha1.NodeSelectorRequirement, _ int) corev1.NodeSelectorRequirement {
 		return r.AsNodeSelectorRequirement()
 	})...)
@@ -343,7 +348,7 @@ func getOverlaidOfferings(nodePool v1.NodePool, it *cloudprovider.InstanceType, 
 	return it.Offerings.Compatible(overlayReq)
 }
 
-func (c *Controller) isPriceUpdatesConflicting(store *internalInstanceTypeStore, nodePoolName string, instanceTypeName string, offerings cloudprovider.Offerings, overlay v1alpha1.NodeOverlay) bool {
+func (c *Controller) isPriceUpdatesConflicting(store *conflictTracker, nodePoolName string, instanceTypeName string, offerings cloudprovider.Offerings, overlay v1alpha1.NodeOverlay) bool {
 	if overlay.Spec.Price == nil && overlay.Spec.PriceAdjustment == nil {
 		return false
 	}
@@ -356,7 +361,7 @@ func (c *Controller) isPriceUpdatesConflicting(store *internalInstanceTypeStore,
 	return false
 }
 
-func (c *Controller) isCapacityUpdatesConflicting(store *internalInstanceTypeStore, nodePoolName string, instanceTypeName string, overlay v1alpha1.NodeOverlay) bool {
+func (c *Controller) isCapacityUpdatesConflicting(store *conflictTracker, nodePoolName string, instanceTypeName string, overlay v1alpha1.NodeOverlay) bool {
 	if overlay.Spec.Capacity == nil {
 		return false
 	}

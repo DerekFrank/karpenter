@@ -29,15 +29,18 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/util/workqueue"
 	controllerruntime "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
+	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 )
 
 var _ = Describe("Wakes", func() {
@@ -189,6 +192,25 @@ var _ = Describe("Wakes", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
 		Eventually(drain).Should(BeTrue(), "want a wake for the NodePool's generation")
 		Expect(emptiness.IsConsolidated()).To(BeFalse(), "want the spec change counted for consolidation")
+	})
+	It("should wake as a NodePool's NodeClass's instance types go pending and are published, and count it", func() {
+		nothingToDo()
+		Expect(emptiness.IsConsolidated()).To(BeTrue())
+		ExpectQuiet(wakes)
+
+		nodeClass := &testv1alpha1.TestNodeClass{}
+		Expect(env.Client.Get(ctx, client.ObjectKey{Name: nodePool.Spec.Template.Spec.NodeClassRef.Name}, nodeClass)).To(Succeed())
+		stored := nodeClass.DeepCopy()
+		nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
+		Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
+		Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPending))
+		Eventually(drain).Should(BeTrue(), "want a wake for the NodeClass's generation")
+		ExpectQuiet(wakes)
+		Expect(emptiness.IsConsolidated()).To(BeFalse(), "want the change counted for consolidation")
+
+		ExpectInstanceTypesPublished(ctx, env.Client)
+		Expect(cs.InstanceTypes.FeedStatus(nodePool)).To(Equal(karpentercluster.FeedPublished))
+		Eventually(drain).Should(BeTrue(), "want a wake for the publish, which ends the wait on pending instance types")
 	})
 	It("should run at least every revalidation period", func() {
 		Expect(ExpectSingletonReconciled(ctx, controller).RequeueAfter).To(Equal(disruption.RevalidationPeriod))

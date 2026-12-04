@@ -59,7 +59,7 @@ in `Derived`. See [Claims](#claims).
   (`NodeHealth`, the unhealthy Node counts per NodePool and cluster),
   `disruptioninputs.go`
   (`DisruptionSource` and `RepairSource`), `capacityquota.go`, `nodeclass.go` (`NodeClasses`, an object store per kind
-  of NodeClass the provider supports, and `Published`), `instancetype.go`
+  of NodeClass the provider supports, `Published` and `FeedStatusOf`), `instancetype.go`
   (`InstanceTypes`, the instance type and offering stores and their reads),
   `instancetypepublisher.go` (the `InstanceTypePublisher` handle of those
   stores and of each NodeClass's published generation),
@@ -195,10 +195,10 @@ There are two kinds of store. They differ only in where the object comes from:
   indexes on `cluster.State` as `<Store>By<Thing>`:
   `NodeClaimsByProviderID` (the providerID is never a key), `PodsByNode` (`cluster.PodsOn`), `PodsByDaemonSet`
   (`cluster.DaemonSetPod` picks a DaemonSet's newest pod from it) and
-  `PodsBySimulatedNodeClaim`, `InstanceTypesByNodeClass` and
-  `OfferingsByInstanceType`. An index only `pkg/cluster` reads stays
+  `PodsBySimulatedNodeClaim`. An index only `pkg/cluster` reads stays
   unexported: `NodePoolState.LaunchedNodes` and `UnlaunchedNodeClaims` read the
-  NodeClaim store's index by NodePool, `Nodes.Unmanaged` the Node store's
+  NodeClaim store's index by NodePool, `InstanceTypes` its index of the
+  instance types by NodeClass, `Nodes.Unmanaged` the Node store's
   index of unmanaged Nodes, and `NodeHealth.Source` the Node store's index of
   unhealthy Nodes by the counts they count toward, so a change of a NodePool's
   counts enqueues that NodePool's unhealthy Nodes without listing every Node.
@@ -447,10 +447,11 @@ err = s.DriftBackoffs.Update(name, &e)          // from the entry the last write
   controller reads to set `NodeRegistrationHealthy`, `DriftBackoffs`
   (`Update`, `UpdateWindow`, `Reset`) for disruption, and `Adjustments`
   (`Publish`) for the nodeoverlay controller, which records on each
-  NodeClass's entry whether it matched the overlays against its instance
-  types, and `InstanceTypePublisher` (`Publish`, `Drop`) for the instance type
-  feed, which writes a NodeClass's published generation after its instance
-  types. A controller without the handle can't write the intent.
+  NodeClass's entry the published generation it matched the overlays
+  against, and `InstanceTypePublisher` (`Publish`, `Attempt`, `Drop`) for the
+  instance type feed, which writes a NodeClass's published generation after
+  its instance types, and its attempted generation after every ask of the
+  provider. A controller without the handle can't write the intent.
 - **An `Update` of an entry that doesn't exist writes nothing**, since intent
   about an object the store doesn't hold would outlive it.
 - **A value lapses at its `Until`**, or never for a zero `Until`. The store
@@ -645,7 +646,7 @@ controllerruntime.NewControllerManagedBy(m).
 ## Startup
 
 ```go
-s := cluster.New(ctx, clk, mgr.GetClient(), cloudProvider) // the overlay client, which overlays cluster.Kinds
+s := cluster.New(ctx, clk, mgr.GetClient(), cloudProvider) // the overlay client; New overlays the provider's NodeClass kinds on it
 defer s.Close()
 lo.Must0(s.Register(mgr))
 op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).Start(ctx)
@@ -675,11 +676,14 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
   once the counts `NodeClaimsLaunched` reads hold the change; a wake on the
   NodeClaim store can come before they do. A wait returns without a
   `RequeueAfter`, and the provisioner's woken pass schedules the batch the
-  wait consumed.
+  wait consumed. They wait the same way while a NodePool's NodeClass is
+  pending, and wake on `NodeClasses.Source(cluster.FeedInputs)`. See
+  [The instance type layout](#the-instance-type-layout).
 - **Every kind cluster state follows reads through the overlay.** The
-  operator overlays `cluster.Kinds`, with the provider's NodeClass kinds
-  from `operator.WithNodeClasses`, and `cluster.New` reads each kind's
-  newest versions through the overlay client it's given.
+  operator overlays `cluster.Kinds`, and `cluster.New` overlays the cloud
+  provider's `GetSupportedNodeClasses` on the overlay client it's given, so the
+  provider is the one source of the NodeClass kinds, then reads each kind's
+  newest versions through it.
 - **A suite's cluster state follows the envtest cache and the overlay**, as
   under the manager. See [Testing](#testing).
 
@@ -825,12 +829,17 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
   each under its own key. `NodeClasses` is an object store per kind
   `GetSupportedNodeClasses` returns, keyed by name, read by the
   `NodeClassReference` a NodePool holds. Its `Derived.NodePools` counts the
-  NodePools that reference it, a `state.Count` from the NodePool store; its
-  `Intent.Published` is the generation whose instance types are published.
-  The instance types and offerings are `NewStore` stores, and a layer finds
-  its children through an index: `InstanceTypesByNodeClass`, and
-  `OfferingsByInstanceType`, by the instance type rather than the NodeClass,
-  since an index holds few keys per value.
+  NodePools that reference it, a `state.Count` from the NodePool store. Its
+  intent holds three generations, each written by one handle: `Published`,
+  the generation whose instance types are published, and `Attempted`, the
+  generation the feed last asked the provider about, each by its own handle
+  that the feed holds through `InstanceTypePublisher`, and
+  `OverlaysEvaluated`, the published generation the nodeoverlay controller
+  matched the overlays against, by the `Adjustments` handle. The instance
+  types and offerings are `NewStore` stores. The instance types are indexed,
+  unexported, by NodeClass; an instance type's offerings are found through
+  its stored object's `Offerings`, which are the offering entries the feed
+  fed with it.
 - **The provider computes, cluster state keeps.** The provider's
   `InstanceTypes(ctx, nodeClass)` returns a NodeClass's set and the NodeClass
   generation it reflects (`cloudprovider.InstanceTypeSet`), and
@@ -839,30 +848,56 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
   cache for core, and core never calls it but from the feed.
 - **The instance type feed is the stores' one writer**, the controller in
   `pkg/controllers/nodeclass/instancetypes`, keyed by NodeClass name, which
-  writes through the `InstanceTypePublisher` handle (`Publish`, `Drop`). It
-  wakes on each NodeClass's object and on whether a NodePool references it,
-  on `InstanceTypeChanges()`, and on a one-hour floor resync, a
+  writes through the `InstanceTypePublisher` handle (`Publish`, `Attempt`,
+  `Drop`). It wakes on each NodeClass's object and on whether a NodePool
+  references it (`NodeClasses.NamedSource`), on `InstanceTypeChanges()`, and,
+  while a NodePool references the NodeClass, on a one-hour floor resync, a
   `//storelint:poll` of the provider's instance types, which no store holds
-  until the feed asks. Its reconcile reads the NodeClass's entry, asks the provider
-  outside every lock, and publishes only a set the provider reports for the
-  NodeClass's current generation; a behind provider or an error keeps the
-  set the stores hold and requeues. A NodeClass no NodePool references, or
-  one that's gone, drops its entries and its published generation.
+  until the feed asks. Its reconcile reads the NodeClass's entry and asks the
+  provider outside every lock, with a context bounded by
+  `instancetypes.Timeout`, one minute. It publishes only a set the provider
+  reports for the NodeClass's current generation. A provider behind that
+  generation, an error, or a timeout keeps the set the stores hold and
+  requeues. Every outcome records the generation as `Attempted`.
+- **A NodeClass's NodePool count reaching 0 drops it,** as does the NodeClass
+  going: `Drop` clears its `Published` and `Attempted` first, then drops its
+  entries, so no reader sees a published generation without its entries, and
+  drift never reads an instance type as gone from a NodeClass that reads as
+  published. A NodeClass no NodePool references isn't polled; a NodePool
+  coming to reference it enqueues it.
 - **A publish is entry by entry, like an informer's relist:** it `Feed`s each
   instance type and offering the set adds or changes, each at the set's
   generation, then drops what the set no longer has, offerings before their
-  instance types, by feeding the zero entry, then writes the published
-  generation with the handle's `Update`, conditioned on the NodeClass entry
-  read before the provider was asked; a conflict requeues. The keys hold no
-  generation, so a republish updates entries in place. An entry equal to the
-  stored one, by what the provider reports rather than what an instance
-  type caches, is left as it is and notifies no one. There's no atomicity
-  across entries: a reader may see some entries at the new generation and
-  some at the old, each current on its own.
-- **A NodeClass is synced while its published generation is its
-  generation** (`Published`, `InstanceTypes.Synced`), an empty set
-  included. A read checks it each time, since each spec change unsyncs the
-  NodeClass until the feed publishes again.
+  instance types, by feeding the zero entry. It then writes `Published` with
+  the handle's `Update`, conditioned on the NodeClass entry read before the
+  provider was asked, and then `Attempted`. A conflict of `Published`
+  requeues before `Attempted` is written. The keys hold no generation, so a
+  republish updates entries in place. An entry equal to the stored one, by
+  what the provider reports rather than what an instance type caches, is left
+  as it is and notifies no one. There's no atomicity across entries: a reader
+  may see some entries at the new generation and some at the old, each
+  current on its own.
+- **A NodeClass is published, pending or failed at its current generation**
+  (`cluster.FeedStatusOf`, `InstanceTypes.FeedStatus`):
+  - **published:** `Published` is its generation (`Published`,
+    `InstanceTypes.Synced`), an empty set included.
+  - **pending:** `Attempted` is behind its generation, so the feed hasn't
+    asked the provider about it yet. A spec change makes a NodeClass pending,
+    and so does a `Drop`, until the feed runs again.
+  - **failed:** `Attempted` is its generation and `Published` isn't, after a
+    provider error, a timeout, or a provider behind the generation.
+
+  Once the feed has run for a generation, only its next spec change makes it
+  pending again. A read checks the status each time, since each spec change
+  unsyncs the NodeClass until the feed publishes again.
+- **A pass that decides across NodePools waits on pending and skips failed.**
+  The provisioner, for the NodePools it schedules to, and disruption, for
+  every managed NodePool, check `InstanceTypes.Pending` before they decide. While
+  a NodePool's NodeClass is pending, the pass returns without acting and
+  without a `RequeueAfter`, and wakes on `NodeClasses.Source(cluster.FeedInputs)`,
+  the NodeClasses' generations, `Published` and `Attempted`. A NodePool whose
+  NodeClass failed, or doesn't exist, is skipped, and the pass decides on the
+  others, so one broken NodeClass can't block every NodePool.
 - **NodeOverlays adjust at read time.** The nodeoverlay controller reads the
   `NodeOverlays` object store, matches each valid overlay against every
   NodeClass's instance types, and `Publish`es its adjustments, keyed as the
@@ -875,13 +910,16 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
   adjustments the NodePool meets, highest weight first: an instance type no
   overlay adjusts is the provider's own, and an adjusted one a copy for the
   read. With the NodeOverlay feature gate, read once in `cluster.New`, it
-  waits for the NodeClass's `OverlaysEvaluated` intent.
+  reads as not synced until the NodeClass's `OverlaysEvaluated` is its
+  `Published`, so a republish reads as unevaluated until the controller,
+  which wakes on each NodeClass's generation and `Published`, evaluates it.
 - **Consumers read the stores:** the provisioner, disruption's candidates,
   static reservations and transient capacity and deletion cost read
   `InstanceTypes.NodePool`; a NodeClaim's cost reads its instance type and
   offering by key; drift reads the NodeClaim's
-  instance type by key (`InstanceTypes.InstanceType`); consolidation wakes
-  on the offerings' `TermsOf`.
+  instance type by key (`InstanceTypes.InstanceType`); consolidation and
+  deletion cost wake on the offerings' `TermsOf` and the instance types'
+  `ShapeOf`, and the provisioner on them while a pod is pending.
 
 ## Lint
 

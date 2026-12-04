@@ -17,15 +17,17 @@ limitations under the License.
 package cluster
 
 import (
+	"github.com/samber/lo"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
-// InstanceTypePublisher is the handle of the instance type and offering stores, and of each NodeClass's published
-// generation, for the instance type feed (pkg/controllers/nodeclass/instancetypes), their one writer.
+// InstanceTypePublisher is the handle of the instance type and offering stores, and of each NodeClass's published and
+// attempted generations, for the instance type feed (pkg/controllers/nodeclass/instancetypes), their one writer.
 type InstanceTypePublisher struct {
 	instanceTypes *InstanceTypes
 	nodeClasses   *NodeClasses
@@ -37,42 +39,62 @@ func newInstanceTypePublisher(instanceTypes *InstanceTypes, nodeClasses *NodeCla
 
 // Publish makes set the instance types and offerings of the NodeClass ref names, entry by entry (see publish), then
 // records set's generation as the NodeClass's published generation with an Update of e, the NodeClass's entry as the
-// caller read it, with a copy, before it asked the provider. A NodeClass that changed since conflicts it, as does
-// another write of the field: Publish returns the Update's error, for which apierrors.IsConflict or IsNotFound is true,
-// and the caller requeues, recomputing from the NodeClass as it is now. The entries are published either way.
+// caller read it, with a copy, before it asked the provider, and then as its attempted generation (Attempt). A
+// NodeClass that changed since conflicts the published generation's write, as does another write of the field: Publish
+// returns the Update's error, for which apierrors.IsConflict or IsNotFound is true, before it records the attempt, and
+// the caller requeues, recomputing from the NodeClass as it is now. The entries are published either way.
 func (p *InstanceTypePublisher) Publish(ref v1.NodeClassReference, e *NodeClassEntry, set cloudprovider.InstanceTypeSet) error {
 	p.instanceTypes.publish(ref, set)
-	if e.Intent.Published.Value == set.ObservedGeneration {
-		return nil
+	if e.Intent.Published.Value != set.ObservedGeneration {
+		e.Intent.Published = state.Intended[int64]{Value: set.ObservedGeneration}
+		k := p.nodeClasses.kind(ref)
+		if k == nil {
+			return nil
+		}
+		if err := k.published.Update(ref.Name, e); err != nil {
+			return err
+		}
 	}
-	e.Intent.Published = state.Intended[int64]{Value: set.ObservedGeneration}
-	return p.update(ref, e)
+	return p.Attempt(ref, set.ObservedGeneration)
 }
 
-// Drop drops the instance types and offerings of a NodeClass that's gone or that no NodePool references, and clears
-// its published generation, so that a NodePool that comes to reference it waits for its next publish. It returns a
-// conflict of the clear, for the caller to requeue.
-func (p *InstanceTypePublisher) Drop(ref v1.NodeClassReference) error {
-	p.instanceTypes.publish(ref, cloudprovider.InstanceTypeSet{})
-	e, ok := p.nodeClasses.Get(ref)
-	if !ok || e.Intent.Published.Value == 0 {
-		return nil
-	}
-	e.Intent.Published = state.Intended[int64]{}
-	return client.IgnoreNotFound(p.update(ref, &e))
-}
-
-func (p *InstanceTypePublisher) update(ref v1.NodeClassReference, e *NodeClassEntry) error {
+// Attempt records generation as the generation of the NodeClass ref names that the feed last asked the provider about,
+// whatever the outcome, so that the NodeClass is no longer pending at it: once the published generation is written for
+// a set, and on its own for a provider error, a timeout, or a provider behind the generation. The value doesn't depend
+// on the entry, so it reads the entry afresh and writes again on a conflict, and it writes nothing to a NodeClass
+// that's gone. It returns a conflict once its retries run out, for the caller to requeue.
+func (p *InstanceTypePublisher) Attempt(ref v1.NodeClassReference, generation int64) error {
 	k := p.nodeClasses.kind(ref)
 	if k == nil {
 		return nil
 	}
-	return k.published.Update(ref.Name, e)
+	return writeIntent(k.store.Reader, k.attempted, func(i *NodeClassIntent) *state.Intended[int64] { return &i.Attempted },
+		metrics.NodeClassIntentStore, metrics.AttemptedIntentField, ref.Name, state.Intended[int64]{Value: generation})
+}
+
+// Drop clears the published and attempted generations of a NodeClass that's gone or that no NodePool references, then
+// drops its instance types and offerings, so that no reader sees its published generation without its entries, and a
+// NodePool that comes to reference it is pending until the feed asks the provider again. A clear that conflicts once
+// its retries run out returns the conflict before the entries drop, for the caller to requeue.
+func (p *InstanceTypePublisher) Drop(ref v1.NodeClassReference) error {
+	if k := p.nodeClasses.kind(ref); k != nil {
+		if err := writeIntent(k.store.Reader, k.published, func(i *NodeClassIntent) *state.Intended[int64] { return &i.Published },
+			metrics.NodeClassIntentStore, metrics.PublishedIntentField, ref.Name, state.Intended[int64]{}); err != nil {
+			return err
+		}
+		if err := writeIntent(k.store.Reader, k.attempted, func(i *NodeClassIntent) *state.Intended[int64] { return &i.Attempted },
+			metrics.NodeClassIntentStore, metrics.AttemptedIntentField, ref.Name, state.Intended[int64]{}); err != nil {
+			return err
+		}
+	}
+	p.instanceTypes.publish(ref, cloudprovider.InstanceTypeSet{})
+	return nil
 }
 
 // publish makes set the NodeClass's instance types and offerings, entry by entry, as an informer's relist does: it
 // feeds each instance type and offering the set adds or changes, then drops each the set no longer has, offerings
-// before their instance types, by feeding the zero entry. Each entry carries the set's generation. An entry equal to
+// before their instance types, by feeding the zero entry: an instance type's offering entries are those of the
+// instance type it replaces, which the feed fed with it. Each entry carries the set's generation. An entry equal to
 // the one the store holds, by what the provider reports, is left as it is: it changes nothing and notifies no one, and
 // keeps what the stored instance type caches about itself; an instance type equal to the stored one at the same
 // generation has equal offerings, which it doesn't visit. There's no atomicity across entries: a reader meanwhile sees
@@ -80,8 +102,13 @@ func (p *InstanceTypePublisher) update(ref v1.NodeClassReference, e *NodeClassEn
 func (i *InstanceTypes) publish(ref v1.NodeClassReference, set cloudprovider.InstanceTypeSet) {
 	gen := set.ObservedGeneration
 	names := make(map[string]struct{}, len(set.Items))
-	// changed are the instance types whose offerings the set may change, with their offerings' keys.
-	changed := map[InstanceTypeKey]map[OfferingKey]struct{}{}
+	// changed are the instance types whose offerings the set may change, with the offerings the store held for each,
+	// those of its stored object, and the keys of the set's.
+	type offerings struct {
+		was  cloudprovider.Offerings
+		keys map[OfferingKey]struct{}
+	}
+	changed := map[InstanceTypeKey]offerings{}
 	for _, it := range set.Items {
 		if it == nil {
 			continue
@@ -96,12 +123,15 @@ func (i *InstanceTypes) publish(ref v1.NodeClassReference, set cloudprovider.Ins
 			}
 			next.InstanceType = cur.Object.InstanceType
 		}
+		keys := make(map[OfferingKey]struct{}, len(it.Offerings))
+		changed[key] = offerings{keys: keys}
+		if cur.Object.InstanceType != nil {
+			changed[key] = offerings{keys: keys, was: cur.Object.Offerings}
+		}
 		i.store.Feed(key, next)
-		offerings := make(map[OfferingKey]struct{}, len(it.Offerings))
-		changed[key] = offerings
 		for _, o := range it.Offerings {
 			okey := OfferingKeyOf(key, o)
-			offerings[okey] = struct{}{}
+			keys[okey] = struct{}{}
 			cur, _ := i.offerings.Get(okey, client.UnsafeDisableDeepCopy)
 			next := Offering{Offering: o, Generation: gen}
 			if equalOfferings(cur.Object.Offering, o) {
@@ -112,18 +142,18 @@ func (i *InstanceTypes) publish(ref v1.NodeClassReference, set cloudprovider.Ins
 			}
 		}
 	}
-	for key := range i.byNodeClass.List(ref, client.UnsafeDisableDeepCopy) {
-		_, kept := names[key.Name]
-		offerings, ok := changed[key]
-		if kept && !ok {
-			continue
+	for key, e := range i.byNodeClass.List(ref, client.UnsafeDisableDeepCopy) {
+		if _, kept := names[key.Name]; !kept {
+			changed[key] = offerings{was: e.Object.Offerings}
 		}
-		for okey := range i.offeringsOf.List(key, client.UnsafeDisableDeepCopy) {
-			if _, ok := offerings[okey]; !ok {
+	}
+	for key, o := range changed {
+		for _, was := range o.was {
+			if okey := OfferingKeyOf(key, was); !lo.HasKey(o.keys, okey) {
 				i.offerings.Feed(okey, Offering{})
 			}
 		}
-		if !kept {
+		if _, kept := names[key.Name]; !kept {
 			i.store.Feed(key, InstanceType{})
 		}
 	}

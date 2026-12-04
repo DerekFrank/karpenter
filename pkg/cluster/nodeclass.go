@@ -19,7 +19,6 @@ package cluster
 import (
 	"context"
 	"iter"
-	"strings"
 
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/status"
@@ -49,13 +48,19 @@ type NodeClassFields struct {
 // NodeClassIntent is what Karpenter decided about a NodeClass. It drops with the NodeClass.
 type NodeClassIntent struct {
 	// Published is the NodeClass generation whose instance types the feed last published, written through the feed's
-	// handle once every instance type and offering of the set is fed, even an empty set. The NodeClass is synced while
-	// it's the NodeClass's generation (Published).
+	// published handle once every instance type and offering of the set is fed, even an empty set. The NodeClass is
+	// synced while it's the NodeClass's generation (Published).
 	Published state.Intended[int64]
-	// OverlaysEvaluated is whether the nodeoverlay controller matched the NodeOverlays against the NodeClass's instance
-	// types, written through the Adjustments handle. With the NodeOverlay feature gate, a NodePool's instance types
-	// aren't synced until its NodeClass's overlays are evaluated.
-	OverlaysEvaluated state.Intended[bool]
+	// Attempted is the NodeClass generation the feed last asked the provider about, written through the feed's attempted
+	// handle after every outcome of the ask: a published set, an empty one, a provider error or timeout, or a provider
+	// behind the generation. While it's behind the NodeClass's generation the NodeClass is pending; once it's caught up
+	// and Published hasn't, the NodeClass failed (FeedStatusOf).
+	Attempted state.Intended[int64]
+	// OverlaysEvaluated is the published generation whose instance types the nodeoverlay controller last matched the
+	// NodeOverlays against, written through the Adjustments handle. With the NodeOverlay feature gate, a NodePool's
+	// instance types aren't synced until it's its NodeClass's Published, so a republish reads as unevaluated until the
+	// controller evaluates it.
+	OverlaysEvaluated state.Intended[int64]
 }
 
 type nodeClassStore = state.Store[string, status.Object, NodeClassFields, NodeClassIntent]
@@ -71,10 +76,12 @@ type NodeClasses struct {
 type nodeClassKind struct {
 	gk    schema.GroupKind
 	store *nodeClassStore
-	// published is the handle of the published generation, which the instance type feed holds.
+	// published and attempted are the handles of the published and attempted generations, each the instance type
+	// feed's alone, which it holds through InstanceTypePublisher.
 	published *state.Intent[string, status.Object, NodeClassFields, NodeClassIntent, int64]
+	attempted *state.Intent[string, status.Object, NodeClassFields, NodeClassIntent, int64]
 	// evaluated is the handle of the overlay evaluation, which the Adjustments handle holds.
-	evaluated *state.Intent[string, status.Object, NodeClassFields, NodeClassIntent, bool]
+	evaluated *state.Intent[string, status.Object, NodeClassFields, NodeClassIntent, int64]
 }
 
 // newNodeClasses returns a store for each of the provider's NodeClass kinds, following sources, with the count of the
@@ -98,17 +105,19 @@ func newNodeClasses(clk clock.Clock, sources Sources, kinds []status.Object, nod
 			store: store,
 			published: newIntent(store, nodeClassResource(gk), metrics.NodeClassIntentStore, metrics.PublishedIntentField,
 				func(i *NodeClassIntent) *state.Intended[int64] { return &i.Published }),
+			attempted: newIntent(store, nodeClassResource(gk), metrics.NodeClassIntentStore, metrics.AttemptedIntentField,
+				func(i *NodeClassIntent) *state.Intended[int64] { return &i.Attempted }),
 			evaluated: newIntent(store, nodeClassResource(gk), metrics.NodeClassIntentStore, metrics.OverlaysEvaluatedIntentField,
-				func(i *NodeClassIntent) *state.Intended[bool] { return &i.OverlaysEvaluated }),
+				func(i *NodeClassIntent) *state.Intended[int64] { return &i.OverlaysEvaluated }),
 		})
 	}
 	return n
 }
 
-// nodeClassResource names a kind of NodeClass in the errors of an Update of its intent: the kind's lowercase plural,
-// as it is by convention.
+// nodeClassResource names a kind of NodeClass in the errors of an Update of its intent. Core knows the provider's kinds
+// but not their resources, so it names the kind rather than guess its plural.
 func nodeClassResource(gk schema.GroupKind) schema.GroupResource {
-	return schema.GroupResource{Group: gk.Group, Resource: strings.ToLower(gk.Kind) + "es"}
+	return schema.GroupResource{Group: gk.Group, Resource: gk.Kind}
 }
 
 // kind returns the kind ref names, or nil for a kind the provider doesn't support.
@@ -170,10 +179,22 @@ func (n *NodeClasses) Synced() bool {
 	return true
 }
 
-// Source enqueues each NodeClass, by name, that appears, goes, or whose on changes, of every kind: a request names a
-// NodeClass of each kind of that name.
+// Source wakes on each NodeClass, of every kind, that appears, goes, or whose on changes, folded into one empty
+// request as state.Wake folds its sources, for a controller that decides across NodeClasses. It's a state.Wake, so it
+// folds into another Wake too.
 func (n *NodeClasses) Source(on func(v1.NodeClassReference, NodeClassEntry) any) source.SyncingSource {
-	sources := make(multiSource, len(n.kinds))
+	return state.Wake(nil, n.sources(on)...)
+}
+
+// NamedSource enqueues each NodeClass, by name, that appears, goes, or whose on changes, of every kind: a request names
+// a NodeClass of each kind of that name, for a controller keyed by NodeClass name. Wake can't fold it.
+func (n *NodeClasses) NamedSource(on func(v1.NodeClassReference, NodeClassEntry) any) source.SyncingSource {
+	return multiSource(n.sources(on))
+}
+
+// sources are each kind's store's Source, narrowed to on.
+func (n *NodeClasses) sources(on func(v1.NodeClassReference, NodeClassEntry) any) []source.SyncingSource {
+	sources := make([]source.SyncingSource, len(n.kinds))
 	for i, k := range n.kinds {
 		sources[i] = k.store.Source(func(name string, e NodeClassEntry) any { return on(k.ref(name), e) })
 	}
@@ -184,6 +205,46 @@ func (n *NodeClasses) Source(on func(v1.NodeClassReference, NodeClassEntry) any)
 // the set the provider reported for it, which may be empty.
 func Published(e NodeClassEntry) bool {
 	return e.Object != nil && e.Intent.Published.Value != 0 && e.Intent.Published.Value == e.Object.GetGeneration()
+}
+
+// FeedStatus is where the instance type feed stands on a NodeClass's current generation.
+type FeedStatus int
+
+const (
+	// FeedPublished is a NodeClass whose instance types are published for its current generation (Published).
+	FeedPublished FeedStatus = iota
+	// FeedPending is a NodeClass the feed hasn't yet asked the provider about at its current generation: Attempted is
+	// behind its generation. A NodeClass no NodePool referenced is pending once one does, until the feed runs.
+	FeedPending
+	// FeedFailed is a NodeClass the feed asked the provider about at its current generation without publishing it:
+	// Attempted is its generation and Published isn't, after a provider error or timeout, or a provider behind it.
+	FeedFailed
+	// FeedMissing is a NodeClass the stores don't hold, of a kind the provider doesn't support or that doesn't exist:
+	// the feed has nothing to ask about until it appears.
+	FeedMissing
+)
+
+// FeedStatusOf returns where the feed stands on the NodeClass of e, which the store held if ok.
+func FeedStatusOf(e NodeClassEntry, ok bool) FeedStatus {
+	switch {
+	case !ok || e.Object == nil:
+		return FeedMissing
+	case Published(e):
+		return FeedPublished
+	case e.Intent.Attempted.Value < e.Object.GetGeneration():
+		return FeedPending
+	default:
+		return FeedFailed
+	}
+}
+
+// FeedInputs narrows a NodeClass's entry to what FeedStatusOf reads: its generation and the generations the feed
+// published and attempted, for a source that wakes as a NodeClass's feed status changes.
+func FeedInputs(_ v1.NodeClassReference, e NodeClassEntry) any {
+	if e.Object == nil {
+		return nil
+	}
+	return [3]int64{e.Object.GetGeneration(), e.Intent.Published.Value, e.Intent.Attempted.Value}
 }
 
 // multiSource starts several sources on one queue, and is synced once each is.

@@ -28,6 +28,7 @@ import (
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 
+	"github.com/awslabs/operatorpkg/object"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -295,6 +296,89 @@ var _ = Describe("Provisioning", func() {
 		}()
 		Eventually(done, 5*time.Second).Should(Receive())
 		Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
+	})
+	Context("NodeClass instance types", func() {
+		// reconcile runs a pass of the provisioner, stepping the clock past the batch window a trigger opens.
+		reconcileProvisioner := func() reconcile.Result {
+			GinkgoHelper()
+			done := make(chan reconcile.Result, 1)
+			go func() {
+				defer GinkgoRecover()
+				done <- ExpectSingletonReconciled(ctx, prov)
+			}()
+			var result reconcile.Result
+			Eventually(func(g Gomega) {
+				if provClock.HasWaiters() {
+					env.Clock.Step(11 * time.Second)
+				}
+				g.Expect(done).To(Receive(&result))
+			}, 5*time.Second).Should(Succeed())
+			return result
+		}
+		AfterEach(func() {
+			for provClock.HasWaiters() {
+				env.Clock.Step(time.Minute)
+			}
+		})
+		It("should wait for a NodePool whose NodeClass's instance types are pending, and provision once the feed publishes them", func() {
+			nodePool := test.NodePool()
+			pod := test.UnschedulablePod()
+			ExpectApplied(ctx, env.Client, nodePool, pod)
+			Expect(cs.InstanceTypes.FeedStatus(nodePool)).To(Equal(karpentercluster.FeedPublished))
+
+			// The NodeClass's spec changes, and the feed hasn't asked the provider about its new generation.
+			nodeClass := &v1alpha1.TestNodeClass{}
+			Expect(env.Client.Get(ctx, client.ObjectKey{Name: nodePool.Spec.Template.Spec.NodeClassRef.Name}, nodeClass)).To(Succeed())
+			stored := nodeClass.DeepCopy()
+			nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
+			Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
+			Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPending))
+
+			prov.Trigger(pod.UID)
+			Expect(reconcileProvisioner()).To(Equal(reconcile.Result{}), "want the wait for the instance types to end on a wake, not a requeue")
+			Expect(ExpectNodeClaims(ctx, env.Client)).To(BeEmpty(), "want no decision while a NodePool's instance types are pending")
+
+			wakes := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+			DeferCleanup(wakes.ShutDown)
+			started, stop := context.WithCancel(ctx)
+			DeferCleanup(stop)
+			Expect(prov.Wakes().Start(started, wakes)).To(Succeed())
+			Eventually(wakes.Len).Should(Equal(1), "want the entries the sources start with, as the singleton's one request")
+			req, _ := wakes.Get()
+			wakes.Done(req)
+
+			ExpectInstanceTypesPublished(ctx, env.Client)
+			Expect(cs.InstanceTypes.FeedStatus(nodePool)).To(Equal(karpentercluster.FeedPublished))
+			Eventually(wakes.Len).Should(Equal(1), "want a wake for the publish")
+
+			// The pass the publish wakes schedules the pod the wait held, with no trigger of its own.
+			reconcileProvisioner()
+			nodeClaims := ExpectNodeClaims(ctx, env.Client)
+			Expect(nodeClaims).To(HaveLen(1))
+			Expect(nodeClaims[0].Labels).To(HaveKeyWithValue(v1.NodePoolLabelKey, nodePool.Name))
+		})
+		DescribeTable("should skip a NodePool whose NodeClass's instance types failed, and provision on the others",
+			func(fail func(name string)) {
+				broken := test.NodeClass()
+				fail(broken.Name)
+				preferred := test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{Weight: lo.ToPtr[int32](100), Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{
+					NodeClassRef: &v1.NodeClassReference{Group: object.GVK(broken).Group, Kind: object.GVK(broken).Kind, Name: broken.Name},
+				}}}})
+				healthy := test.NodePool()
+				pod := test.UnschedulablePod()
+				ExpectApplied(ctx, env.Client, broken, preferred, healthy, pod)
+				Expect(cs.InstanceTypes.FeedStatus(preferred)).To(Equal(karpentercluster.FeedFailed))
+				Expect(cs.InstanceTypes.FeedStatus(healthy)).To(Equal(karpentercluster.FeedPublished))
+
+				prov.Trigger(pod.UID)
+				Expect(reconcileProvisioner()).To(Equal(reconcile.Result{}))
+				nodeClaims := ExpectNodeClaims(ctx, env.Client)
+				Expect(nodeClaims).To(HaveLen(1))
+				Expect(nodeClaims[0].Labels).To(HaveKeyWithValue(v1.NodePoolLabelKey, healthy.Name))
+			},
+			Entry("when the provider fails", func(name string) { cloudProvider.ErrorsForNodeClass[name] = fmt.Errorf("unavailable") }),
+			Entry("when the provider is behind the NodeClass's generation", func(name string) { cloudProvider.ObservedGenerations[name] = 0 }),
+		)
 	})
 	It("should provision nodes", func() {
 		ExpectApplied(ctx, env.Client, test.NodePool())

@@ -18,10 +18,12 @@ limitations under the License.
 package disruption_test
 
 import (
+	"fmt"
 	"sort"
 	"sync/atomic"
 	"time"
 
+	"github.com/awslabs/operatorpkg/object"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -29,13 +31,16 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
+	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 )
 
 var _ = Describe("Emptiness", func() {
@@ -360,6 +365,44 @@ var _ = Describe("Emptiness", func() {
 		})
 	})
 	Context("Emptiness", func() {
+		It("should wait while a NodePool's NodeClass's instance types are pending, and delete empty nodes once the feed publishes them", func() {
+			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+
+			// The NodeClass's spec changes, and the feed hasn't asked the provider about its new generation.
+			nodeClass := &testv1alpha1.TestNodeClass{}
+			Expect(env.Client.Get(ctx, client.ObjectKey{Name: nodePool.Spec.Template.Spec.NodeClassRef.Name}, nodeClass)).To(Succeed())
+			stored := nodeClass.DeepCopy()
+			nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
+			Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
+			Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPending))
+
+			Expect(ExpectSingletonReconciled(ctx, disruptionController)).To(Equal(reconcile.Result{}), "want the wait to end on a wake, not a requeue")
+			Expect(queue.HasAny(nodeClaim.Name)).To(BeFalse(), "want no command while a NodePool's instance types are pending")
+			ExpectExists(ctx, env.Client, nodeClaim)
+
+			ExpectInstanceTypesPublished(ctx, env.Client)
+			Expect(cs.InstanceTypes.FeedStatus(nodePool)).To(Equal(karpentercluster.FeedPublished))
+			ExpectSingletonReconciled(ctx, disruptionController)
+			ExpectObjectReconciled(ctx, env.Client, queue, nodeClaim)
+			ExpectNodeClaimsCascadeDeletion(ctx, env.Client, nodeClaim)
+			ExpectNotFound(ctx, env.Client, nodeClaim, node)
+		})
+		It("should delete empty nodes while another NodePool's NodeClass's instance types failed", func() {
+			broken := test.NodeClass()
+			cloudProvider.ErrorsForNodeClass[broken.Name] = fmt.Errorf("unavailable")
+			brokenPool := test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{
+				NodeClassRef: &v1.NodeClassReference{Group: object.GVK(broken).Group, Kind: object.GVK(broken).Kind, Name: broken.Name},
+			}}}})
+			ExpectApplied(ctx, env.Client, broken, brokenPool, nodePool, nodeClaim, node)
+			Expect(cs.InstanceTypes.FeedStatus(brokenPool)).To(Equal(karpentercluster.FeedFailed))
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+
+			ExpectSingletonReconciled(ctx, disruptionController)
+			ExpectObjectReconciled(ctx, env.Client, queue, nodeClaim)
+			ExpectNodeClaimsCascadeDeletion(ctx, env.Client, nodeClaim)
+			ExpectNotFound(ctx, env.Client, nodeClaim, node)
+		})
 		It("can delete empty nodes", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 

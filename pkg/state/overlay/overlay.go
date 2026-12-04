@@ -65,28 +65,49 @@ import (
 type Client struct {
 	client.Client
 
-	overlays map[schema.GroupVersionKind]*overlay
+	// informers are the informers each overlay listens to.
+	informers cache.Informers
 
+	// mu guards overlays, which Overlay adds to, and indexers.
 	mu       sync.RWMutex
+	overlays map[schema.GroupVersionKind]*overlay
 	indexers map[schema.GroupVersionKind]map[string]client.IndexerFunc
 }
 
 // New overlays writes of the kinds, each of which must be one the cache already has an informer for, since the overlay
-// listens to it. Writes and reads of other kinds go straight to the client.
+// listens to it. Writes and reads of other kinds go straight to the client. Overlay adds kinds after New.
 func New(ctx context.Context, c client.Client, informers cache.Informers, kinds ...client.Object) (*Client, error) {
 	o := &Client{
-		Client:   c,
-		overlays: map[schema.GroupVersionKind]*overlay{},
-		indexers: map[schema.GroupVersionKind]map[string]client.IndexerFunc{},
+		Client:    c,
+		informers: informers,
+		overlays:  map[schema.GroupVersionKind]*overlay{},
+		indexers:  map[schema.GroupVersionKind]map[string]client.IndexerFunc{},
 	}
+	if err := o.Overlay(ctx, kinds...); err != nil {
+		return nil, err
+	}
+	return o, nil
+}
+
+// Overlay overlays writes of the kinds too, as New does, from the informers New was given: kinds known only once the
+// client exists, such as the kinds of NodeClass a cloud provider built with the client supports. A kind the client
+// already overlays is left as it is. Call it before the client's first write of the kinds: an overlay holds only the
+// writes it sees.
+func (c *Client) Overlay(ctx context.Context, kinds ...client.Object) error {
 	for _, obj := range kinds {
 		gvk, err := apiutil.GVKForObject(obj, c.Scheme())
 		if err != nil {
-			return nil, err
+			return err
 		}
-		informer, err := informers.GetInformer(ctx, obj, cache.BlockUntilSynced(false))
+		c.mu.RLock()
+		_, ok := c.overlays[gvk]
+		c.mu.RUnlock()
+		if ok {
+			continue
+		}
+		informer, err := c.informers.GetInformer(ctx, obj, cache.BlockUntilSynced(false))
 		if err != nil {
-			return nil, fmt.Errorf("getting informer for %s, %w", gvk, err)
+			return fmt.Errorf("getting informer for %s, %w", gvk, err)
 		}
 		ov := newOverlay()
 		ov.informer = informer
@@ -111,11 +132,13 @@ func New(ctx context.Context, c client.Client, informers cache.Informers, kinds 
 			UpdateFunc: func(_, obj any) { ov.observe(obj) },
 			DeleteFunc: ov.observe,
 		}); err != nil {
-			return nil, fmt.Errorf("adding overlay event handler for %s, %w", gvk, err)
+			return fmt.Errorf("adding overlay event handler for %s, %w", gvk, err)
 		}
-		o.overlays[gvk] = ov
+		c.mu.Lock()
+		c.overlays[gvk] = ov
+		c.mu.Unlock()
 	}
-	return o, nil
+	return nil
 }
 
 // IndexField records a field index so that Lists with a field selector on it include overlaid objects. Register the
@@ -163,6 +186,8 @@ func (c *Client) overlayFor(obj runtime.Object) (*overlay, schema.GroupVersionKi
 		return nil, gvk, err
 	}
 	gvk.Kind = strings.TrimSuffix(gvk.Kind, "List")
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	return c.overlays[gvk], gvk, nil
 }
 

@@ -90,10 +90,6 @@ type State struct {
 	// PodsBySimulatedNodeClaim indexes the pods by the NodeClaim the provisioner's most recent scheduling simulation of
 	// each placed it on.
 	PodsBySimulatedNodeClaim *PodIndex[string]
-	// InstanceTypesByNodeClass indexes the instance types by their NodeClass.
-	InstanceTypesByNodeClass *InstanceTypeIndex[v1.NodeClassReference]
-	// OfferingsByInstanceType indexes the offerings by their instance type.
-	OfferingsByInstanceType *OfferingIndex[InstanceTypeKey]
 
 	// Deletion is the handle of the deletion marks on NodeClaims, for the disruption queue, their one writer.
 	Deletion *Deletion
@@ -145,15 +141,12 @@ func WithSources(sources Sources) option.Function[Options] {
 	return func(o *Options) { o.sources = sources }
 }
 
-// Kinds are the kinds cluster state follows, which the overlay client must overlay: each object store reads its kind's
-// newest version through the overlay. nodeClasses are the kinds of NodeClass the cloud provider supports, its
-// GetSupportedNodeClasses. CapacityQuotas and NodeOverlays are overlaid, and so followed, only with their feature
-// gates, since their CRDs are installed only with them.
-func Kinds(ctx context.Context, nodeClasses ...status.Object) []client.Object {
+// Kinds are the kinds core's cluster state follows, which the overlay client must overlay: each object store reads its
+// kind's newest version through the overlay. CapacityQuotas and NodeOverlays are overlaid, and so followed, only with
+// their feature gates, since their CRDs are installed only with them. The kinds of NodeClass the cloud provider
+// supports aren't among them: New overlays its GetSupportedNodeClasses on the client it's given.
+func Kinds(ctx context.Context) []client.Object {
 	kinds := []client.Object{&v1.NodeClaim{}, &v1.NodePool{}, &corev1.Node{}, &corev1.Pod{}, &storagev1.CSINode{}}
-	for _, nodeClass := range nodeClasses {
-		kinds = append(kinds, nodeClass)
-	}
 	if options.FromContext(ctx).FeatureGates.CapacityQuota {
 		kinds = append(kinds, &autoscalingv1beta1.CapacityQuota{})
 	}
@@ -164,9 +157,10 @@ func Kinds(ctx context.Context, nodeClasses ...status.Object) []client.Object {
 }
 
 // New builds every store, in dependency order. Each object store follows its kind's newest versions through
-// kubeClient, an overlay.Client that overlays Kinds. ctx carries the options derived fields read, such as the feature
-// gates that decide a pod's disruption cost, and cloudProvider's node classes decide which NodeClaims the NodeClaim
-// store holds.
+// kubeClient, an overlay.Client that overlays Kinds, on which New overlays cloudProvider's GetSupportedNodeClasses, so
+// that the provider is the one source of the NodeClass kinds; kubeClient must not have written them yet. ctx carries
+// the options derived fields read, such as the feature gates that decide a pod's disruption cost, and cloudProvider's
+// node classes decide which NodeClaims the NodeClaim store holds.
 func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[Options]) State {
 	o := option.Resolve(opts...)
 	sources := o.sources
@@ -174,6 +168,10 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		overlaid, ok := kubeClient.(*overlay.Client)
 		if !ok {
 			panic("cluster state reads each kind's newest versions through an overlay.Client")
+		}
+		nodeClasses := lo.Map(cloudProvider.GetSupportedNodeClasses(), func(nodeClass status.Object, _ int) client.Object { return nodeClass })
+		if err := overlaid.Overlay(ctx, nodeClasses...); err != nil {
+			panic(fmt.Sprintf("overlaying the cloud provider's NodeClasses, %s", err))
 		}
 		sources = func(obj client.Object) state.Newest {
 			src, err := overlaid.Source(obj)
@@ -247,8 +245,6 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		PodsByNode:               pods.byNode,
 		PodsByDaemonSet:          pods.byDaemonSet,
 		PodsBySimulatedNodeClaim: pods.bySimulatedNodeClaim,
-		InstanceTypesByNodeClass: instanceTypes.byNodeClass,
-		OfferingsByInstanceType:  instanceTypes.offeringsOf,
 		Deletion:                 newDeletion(nodeClaims),
 		Nomination:               newNomination(clk, nodeClaims),
 		BufferPods:               newBufferPods(nodeClaims),

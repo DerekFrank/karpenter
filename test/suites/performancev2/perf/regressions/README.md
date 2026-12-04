@@ -22,8 +22,6 @@ In every cell, "-" means not caught and "n/a" means not run.
 |---|---|---|---|---|---|---|
 | `m1953` | `Intersects` uses `HasIntersection` instead of building a set | **caught**: Scheduling1000 +46% sec/op, +521% B/op | - | - | - (CPU +3%) | - |
 | `rv1973` | `Compatible` skips the `Difference()` set allocation | **caught**: +126% B/op | **caught**: drift/initial heap +22%, CPU +20% | flaky: pods/scaleOut heap +14% in one run, -1% in the calibration run; pods/consolidation time +27% | **caught**: nodepools/startup +25% | warn: nodepools CPU +49%, 2 of 3 runs |
-| `rv3211` | `Requirement(s).String()` cached, fewer allocations | **caught**: nodeoverlay allocs +464-591% | - | **caught**: pods/scaleOut heap +13% and +24% (two runs) | n/a | warn: nodepools CPU +27%, once |
-| `m2990` | `applyPriceOverlays` skipped on empty updates | **caught**: StoreApplyCapacityOnly +194% | n/a | n/a | n/a | - |
 | `mconc1` | parallel controllers (#2252, #2270, #2293, #2324, #2406) | - | **caught**: scale-out +443%, drift +61% | **caught**: pods/scaleOut pod_ready p95 +2079%, nodepools/scheduling time +283% | n/a | **fails**: topology p95 30 s to 290 s, nodepools scheduling 7 s to 19 s |
 | `m959` | anti-affinity tracks empty domains instead of scanning all | - | **caught**: drift time +33%, CPU +20% | n/a | n/a | warn: nodepools heap +35%, once |
 | `m1820` | TSC and affinity iterate node domains when smaller | - | **caught**: drift/initial CPU +15% (thin) | n/a | n/a | - |

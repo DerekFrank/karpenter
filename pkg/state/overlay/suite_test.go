@@ -620,6 +620,25 @@ var _ = Describe("Overlay", func() {
 		Expect(overlayClient.Get(ctx, client.ObjectKeyFromObject(cm), &corev1.ConfigMap{})).To(Succeed())
 		Expect(informers.informed).To(ConsistOf("*v1.NodeClaim", "*v1.Pod"))
 	})
+	It("should overlay a kind Overlay adds after New, and leave a kind it already overlays as it is", func() {
+		Expect(overlayClient.Overlay(ctx, &corev1.ConfigMap{}, &v1.NodeClaim{})).To(Succeed())
+		Expect(informers.informed).To(ConsistOf("*v1.NodeClaim", "*v1.Pod", "*v1.ConfigMap"))
+		again, _, err := overlayClient.overlayFor(&v1.NodeClaim{})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(again).To(BeIdenticalTo(nodeClaims))
+
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: randomName(), Namespace: "default"}}
+		Expect(overlayClient.Create(ctx, cm)).To(Succeed())
+		DeferCleanup(func() { _ = env.Client.Delete(ctx, cm) })
+		configMaps, _, err := overlayClient.overlayFor(&corev1.ConfigMap{})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(configMaps.len()).To(Equal(1), "want the create held until the informer delivers it")
+		src, err := overlayClient.Source(&corev1.ConfigMap{})
+		Expect(err).ToNot(HaveOccurred())
+		got, ok := src.Get(client.ObjectKeyFromObject(cm))
+		Expect(ok).To(BeTrue())
+		Expect(got.GetResourceVersion()).To(Equal(cm.ResourceVersion))
+	})
 })
 
 var patchNodeClaim = func(c client.Client, nc *v1.NodeClaim) {

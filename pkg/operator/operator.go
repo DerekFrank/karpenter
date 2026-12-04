@@ -32,7 +32,6 @@ import (
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/serrors"
-	"github.com/awslabs/operatorpkg/status"
 	"github.com/go-logr/zapr"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/samber/lo"
@@ -149,17 +148,6 @@ type Operator struct {
 type Options struct {
 	LeaderElectionLabels map[string]string
 	LeaderElectionConfig *rest.Config // Optional separate config for leader election
-	// NodeClasses are the kinds of NodeClass the cloud provider supports, its GetSupportedNodeClasses, which cluster
-	// state follows through the overlay.
-	NodeClasses []status.Object
-}
-
-// WithNodeClasses overlays the kinds of NodeClass the cloud provider supports, its GetSupportedNodeClasses, which
-// cluster state follows: cluster.New panics on a kind the client doesn't overlay.
-func WithNodeClasses(nodeClasses ...status.Object) option.Function[Options] {
-	return func(opts *Options) {
-		opts.NodeClasses = nodeClasses
-	}
 }
 
 // Adds LeaderElectionLabels to the underlying manager's LeaderElectionOptions
@@ -287,8 +275,8 @@ func NewOperator(o ...option.Function[Options]) (context.Context, *Operator) {
 		})
 	}
 	// Every kind cluster state follows is overlaid: each of its object stores reads its kind's newest version through
-	// the overlay.
-	overlaid := cluster.Kinds(ctx, opts.NodeClasses...)
+	// the overlay. cluster.New overlays the cloud provider's kinds of NodeClass once the provider is built.
+	overlaid := cluster.Kinds(ctx)
 	var overlayClient *overlay.Client
 	mgrOpts.NewClient = func(config *rest.Config, opts client.Options) (client.Client, error) {
 		c, err := client.New(config, opts)

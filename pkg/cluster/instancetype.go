@@ -117,9 +117,9 @@ type InstanceTypes struct {
 
 	store     *instanceTypeStore
 	offerings *offeringStore
-	// byNodeClass indexes the instance types by their NodeClass, and offeringsOf the offerings by their instance type.
+	// byNodeClass indexes the instance types by their NodeClass. A publish finds an instance type's offering entries
+	// through its stored object's offerings, which are the ones the feed fed with it.
 	byNodeClass *InstanceTypeIndex[v1.NodeClassReference]
-	offeringsOf *OfferingIndex[InstanceTypeKey]
 	nodeClasses *NodeClasses
 	// overlays is the NodeOverlay feature gate, read once in cluster.New, which makes a NodePool's instance types wait
 	// for its NodeClass's NodeOverlays to be evaluated.
@@ -141,12 +141,6 @@ func newInstanceTypes(ctx context.Context, nodeClasses *NodeClasses) *InstanceTy
 				return nil
 			}
 			return []v1.NodeClassReference{k.NodeClass}
-		}),
-		offeringsOf: state.NewIndex(offerings, func(k OfferingKey, e OfferingEntry) []InstanceTypeKey {
-			if e.Object.Offering == nil {
-				return nil
-			}
-			return []InstanceTypeKey{k.InstanceTypeKey()}
 		}),
 		nodeClasses: nodeClasses,
 		overlays:    options.FromContext(ctx).FeatureGates.NodeOverlay,
@@ -184,7 +178,7 @@ func (i *InstanceTypes) NodeClass(ref v1.NodeClassReference) (cloudprovider.Inst
 // NodePool returns the NodePool's instance types: its NodeClass's, ordered by name, each with the NodeOverlays matching
 // the NodePool applied, resolved against the NodePool's name and template labels by weight. ok is false while the
 // NodePool isn't synced: its NodeClass's instance types aren't published for its current generation, or, with the
-// NodeOverlay feature gate, its NodeClass's NodeOverlays aren't evaluated yet. An instance type no overlay adjusts is
+// NodeOverlay feature gate, its NodeClass's NodeOverlays aren't evaluated at its published generation yet. An instance type no overlay adjusts is
 // the provider's own; one an overlay adjusts is a copy for the read. Either is shared and immutable: never change one.
 func (i *InstanceTypes) NodePool(nodePool *v1.NodePool) (cloudprovider.InstanceTypes, bool) {
 	ref := nodePool.Spec.Template.Spec.NodeClassRef
@@ -192,10 +186,32 @@ func (i *InstanceTypes) NodePool(nodePool *v1.NodePool) (cloudprovider.InstanceT
 		return nil, false
 	}
 	e, ok := i.nodeClasses.Get(*ref, client.UnsafeDisableDeepCopy)
-	if !ok || !Published(e) || (i.overlays && !e.Intent.OverlaysEvaluated.Value) {
+	if !ok || !Published(e) || (i.overlays && e.Intent.OverlaysEvaluated.Value != e.Intent.Published.Value) {
 		return nil, false
 	}
-	return i.read(*ref, NodePoolRequirements(nodePool)), true
+	return i.read(*ref, nodePoolRequirements(nodePool)), true
+}
+
+// FeedStatus returns where the instance type feed stands on the NodePool's NodeClass (FeedStatusOf), FeedMissing for a
+// NodePool without one. A pass that decides across NodePools waits while one it would decide on is FeedPending, and
+// skips one that's FeedFailed or FeedMissing, so that one broken NodeClass can't block every NodePool.
+func (i *InstanceTypes) FeedStatus(nodePool *v1.NodePool) FeedStatus {
+	ref := nodePool.Spec.Template.Spec.NodeClassRef
+	if ref == nil {
+		return FeedMissing
+	}
+	return FeedStatusOf(i.nodeClasses.Get(*ref, client.UnsafeDisableDeepCopy))
+}
+
+// Pending returns a NodePool of nodePools whose NodeClass is FeedPending, and whether there's one: a pass deciding
+// across them waits, returning without a RequeueAfter, and wakes on NodeClasses.Source(FeedInputs).
+func (i *InstanceTypes) Pending(nodePools []*v1.NodePool) (*v1.NodePool, bool) {
+	for _, np := range nodePools {
+		if i.FeedStatus(np) == FeedPending {
+			return np, true
+		}
+	}
+	return nil, false
 }
 
 // InstanceType returns the NodeClass's instance type named name, as the provider reported it, and whether the
@@ -287,20 +303,36 @@ func equalOfferings(a, b *cloudprovider.Offering) bool {
 		equality.Semantic.DeepEqual(a.CapacityOverride, b.CapacityOverride) && equality.Semantic.DeepEqual(a.OverheadOverride, b.OverheadOverride)
 }
 
-// OfferingTerms are what consolidation decides on about an offering: its price, with the NodeOverlays adjusting it,
+// instanceTypeShape is what a NodePool's read of an instance type's shape reads: the provider's object, by identity,
+// since the feed replaces it only with one that differs, and the capacity adjustments of the NodeOverlays matching it.
+type instanceTypeShape struct {
+	Object           uintptr
+	CapacityOverlays CapacityOverlays
+}
+
+// ShapeOf narrows an instance type's entry to its shape, for a source that wakes on what a NodePool's read of it reads,
+// such as the provisioner's and deletion cost's. Its offerings' terms are TermsOf's.
+func ShapeOf(_ InstanceTypeKey, e InstanceTypeEntry) any {
+	if e.Object.InstanceType == nil {
+		return nil
+	}
+	return instanceTypeShape{Object: reflect.ValueOf(e.Object.InstanceType).Pointer(), CapacityOverlays: e.Derived.CapacityOverlays}
+}
+
+// offeringTerms are what consolidation decides on about an offering: its price, with the NodeOverlays adjusting it,
 // its availability and its reservation capacity.
-type OfferingTerms struct {
+type offeringTerms struct {
 	Price               float64
 	Available           bool
 	ReservationCapacity int
 	PriceOverlays       PriceOverlays
 }
 
-// TermsOf narrows an offering's entry to its OfferingTerms, for a source that wakes on them, such as consolidation's.
+// TermsOf narrows an offering's entry to its offeringTerms, for a source that wakes on them, such as consolidation's.
 func TermsOf(_ OfferingKey, e OfferingEntry) any {
 	if e.Object.Offering == nil {
 		return nil
 	}
-	return OfferingTerms{Price: e.Object.Price, Available: e.Object.Available, ReservationCapacity: e.Object.ReservationCapacity,
+	return offeringTerms{Price: e.Object.Price, Available: e.Object.Available, ReservationCapacity: e.Object.ReservationCapacity,
 		PriceOverlays: e.Derived.PriceOverlays}
 }

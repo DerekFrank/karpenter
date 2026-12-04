@@ -40,22 +40,22 @@ type instanceTypeUpdate struct {
 	Capacity *capacityUpdate
 }
 
-// internalInstanceTypeStore tracks, while the controller validates the NodeOverlays, the updates each valid overlay
-// makes to each NodePool's instance types, so that a later overlay of the same weight that updates the same price or
-// capacity is a conflict. It maintains a nested mapping structure where:
+// conflictTracker tracks, while the controller validates the NodeOverlays, the updates each valid overlay makes to each
+// NodePool's instance types, so that a later overlay of the same weight that updates the same price or capacity is a
+// conflict. It only validates: the adjustments the controller publishes are adjustmentsOf's. It maintains a nested mapping structure where:
 //   - First level:  nodePoolName -> map of instance updates
 //   - Second level: instanceName -> specific update configurations
-type internalInstanceTypeStore struct {
+type conflictTracker struct {
 	updates map[string]map[string]*instanceTypeUpdate // nodePoolName -> (instanceName -> updates)
 }
 
-func newInternalInstanceTypeStore() *internalInstanceTypeStore {
-	return &internalInstanceTypeStore{updates: map[string]map[string]*instanceTypeUpdate{}}
+func newConflictTracker() *conflictTracker {
+	return &conflictTracker{updates: map[string]map[string]*instanceTypeUpdate{}}
 }
 
 // updateInstanceTypeCapacity add a new Capacity overlay update to the associated instance type.
 // NOTE: This method does not perform conflict validation. The callee must check for conflicts first.
-func (i *internalInstanceTypeStore) updateInstanceTypeCapacity(nodePoolName string, instanceTypeName string, nodeOverlay v1alpha1.NodeOverlay) {
+func (i *conflictTracker) updateInstanceTypeCapacity(nodePoolName string, instanceTypeName string, nodeOverlay v1alpha1.NodeOverlay) {
 	if nodeOverlay.Spec.Capacity == nil {
 		return
 	}
@@ -89,7 +89,7 @@ func (i *internalInstanceTypeStore) updateInstanceTypeCapacity(nodePoolName stri
 	}
 }
 
-func (i *internalInstanceTypeStore) isCapacityUpdateConflicting(nodePoolName string, instanceTypeName string, nodeOverlay v1alpha1.NodeOverlay) bool {
+func (i *conflictTracker) isCapacityUpdateConflicting(nodePoolName string, instanceTypeName string, nodeOverlay v1alpha1.NodeOverlay) bool {
 	_, ok := i.updates[nodePoolName]
 	if !ok {
 		return false
@@ -117,7 +117,7 @@ func (i *internalInstanceTypeStore) isCapacityUpdateConflicting(nodePoolName str
 
 // updateInstanceTypeOffering add a new Price overlay update to the associated instance type.
 // NOTE: This method does not perform conflict validation. The callee must check for conflicts first.
-func (i *internalInstanceTypeStore) updateInstanceTypeOffering(nodePoolName string, instanceTypeName string, nodeOverlay v1alpha1.NodeOverlay, offerings cloudprovider.Offerings) {
+func (i *conflictTracker) updateInstanceTypeOffering(nodePoolName string, instanceTypeName string, nodeOverlay v1alpha1.NodeOverlay, offerings cloudprovider.Offerings) {
 	price := lo.Ternary(nodeOverlay.Spec.Price == nil, nodeOverlay.Spec.PriceAdjustment, nodeOverlay.Spec.Price)
 	if price == nil {
 		return
@@ -145,7 +145,7 @@ func (i *internalInstanceTypeStore) updateInstanceTypeOffering(nodePoolName stri
 	}
 }
 
-func (i *internalInstanceTypeStore) isOfferingUpdateConflicting(nodePoolName string, instanceTypeName string, of *cloudprovider.Offering, nodeOverlay v1alpha1.NodeOverlay) bool {
+func (i *conflictTracker) isOfferingUpdateConflicting(nodePoolName string, instanceTypeName string, of *cloudprovider.Offering, nodeOverlay v1alpha1.NodeOverlay) bool {
 	_, ok := i.updates[nodePoolName]
 	if !ok {
 		return false

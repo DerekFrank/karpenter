@@ -35,6 +35,7 @@ import (
 	"go.uber.org/multierr"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/workqueue"
+	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -68,12 +69,14 @@ type Stores struct {
 	RepairPolicyMatcher *repair.PolicyMatcher
 	// InstanceTypes are read for each candidate's NodePool's instance types.
 	InstanceTypes *karpentercluster.InstanceTypes
+	// NodeClasses wake a pass that waits for a NodePool's pending instance types.
+	NodeClasses *karpentercluster.NodeClasses
 }
 
 // StoresOf returns the stores of cluster state disruption reads.
 func StoresOf(s karpentercluster.State) Stores {
 	return Stores{NodeClaims: s.NodeClaims, Nodes: s.Nodes, Cluster: s.Cluster, PodsByNode: s.PodsByNode, RepairPolicyMatcher: s.RepairPolicyMatcher,
-		InstanceTypes: s.InstanceTypes}
+		InstanceTypes: s.InstanceTypes, NodeClasses: s.NodeClasses}
 }
 
 // launchedNodeClaims returns the entries of the launched NodeClaims, the nodes disruption considers, with the store's
@@ -226,6 +229,18 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	if !c.cluster.Cluster.NodeClaimsLaunched() {
 		return reconciler.Result{}, nil
 	}
+	// A NodePool whose NodeClass's instance types are pending, which the feed hasn't asked the provider about at its
+	// current generation, would be left out of every simulation, so a decision made now could replace nodes onto the
+	// other NodePools. The NodeClasses wake the controller once the feed publishes them or fails to; a NodePool whose
+	// NodeClass failed is left out, so that one broken NodeClass can't block disruption.
+	nodePools, err := nodepoolutils.ListManaged(ctx, c.kubeClient, c.cloudProvider)
+	if err != nil {
+		return reconciler.Result{}, fmt.Errorf("listing nodepools, %w", err)
+	}
+	if np, pending := c.cluster.InstanceTypes.Pending(nodePools); pending {
+		log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("waiting for the nodepool's instance types")
+		return reconciler.Result{}, nil
+	}
 
 	// A deletion mark that no command in the queue holds, left by a command that failed to clear it, would keep the node
 	// out of every decision and counted as disrupting, so it's cleared first, and the taint and condition below with it.
@@ -284,7 +299,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	}
 
 	// All methods did nothing, so wait for a change, or for the revalidation period
-	return reconciler.Result{RequeueAfter: revalidationPeriod}, nil //storelint:poll PodDisruptionBudgets, NodeOverlays, VPA predictions, prices and availability, which no store holds, and budget schedules, tolerations and durations
+	return reconciler.Result{RequeueAfter: revalidationPeriod}, nil //storelint:poll PodDisruptionBudgets and VPA predictions, which no store holds, and budget schedules, tolerations and durations
 }
 
 func (c *Controller) disrupt(ctx context.Context, disruption Method) (bool, error) {

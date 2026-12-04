@@ -68,7 +68,7 @@ func (p PriceOverlays) Equal(o PriceOverlays) bool {
 	})
 }
 
-// For resolves the capacity adjustments for a NodePool, by its NodePoolRequirements: each resource from the highest
+// For resolves the capacity adjustments for a NodePool, by its nodePoolRequirements: each resource from the highest
 // weight adjustment whose condition the NodePool meets.
 func (c CapacityOverlays) For(nodePool scheduling.Requirements) corev1.ResourceList {
 	var capacity corev1.ResourceList
@@ -89,7 +89,7 @@ func (c CapacityOverlays) For(nodePool scheduling.Requirements) corev1.ResourceL
 	return capacity
 }
 
-// For resolves the price adjustments for a NodePool, by its NodePoolRequirements: the highest weight adjustment whose
+// For resolves the price adjustments for a NodePool, by its nodePoolRequirements: the highest weight adjustment whose
 // condition the NodePool meets.
 func (p PriceOverlays) For(nodePool scheduling.Requirements) (string, bool) {
 	for _, a := range p {
@@ -100,9 +100,9 @@ func (p PriceOverlays) For(nodePool scheduling.Requirements) (string, bool) {
 	return "", false
 }
 
-// NodePoolRequirements are the requirements a NodePool puts on its nodes that a NodeOverlay's condition selects on:
+// nodePoolRequirements are the requirements a NodePool puts on its nodes that a NodeOverlay's condition selects on:
 // its name and its template labels.
-func NodePoolRequirements(nodePool *v1.NodePool) scheduling.Requirements {
+func nodePoolRequirements(nodePool *v1.NodePool) scheduling.Requirements {
 	reqs := scheduling.NewRequirements(scheduling.NewRequirement(v1.NodePoolLabelKey, corev1.NodeSelectorOpIn, nodePool.Name))
 	reqs.Add(scheduling.NewLabelRequirements(nodePool.Spec.Template.Labels).Values()...)
 	return reqs
@@ -154,11 +154,13 @@ func newAdjustments(instanceTypes *InstanceTypes, nodeClasses *NodeClasses) *Adj
 }
 
 // Publish makes capacity and price the adjustments of every instance type and offering, entry by entry: it feeds each
-// adjustment that changed, then drops each it no longer has. It then records, on each NodeClass's entry, whether
-// evaluated holds it: whether the controller matched the overlays against its instance types. It returns the first
-// conflict or NotFound of a NodeClass whose entry changed since the controller read it, for the controller to requeue;
-// the adjustments are published either way.
-func (a *Adjustments) Publish(capacity map[InstanceTypeKey]CapacityOverlays, price map[OfferingKey]PriceOverlays, evaluated map[v1.NodeClassReference]bool) error {
+// adjustment that changed, then drops each it no longer has. It then records, on each NodeClass's entry, the published
+// generation evaluated holds for it, the one whose instance types the controller matched the overlays against, or
+// zero for one it didn't evaluate. A NodeClass's overlays are evaluated while that's its published generation, so a
+// republish reads as unevaluated until the controller evaluates it. It returns the first conflict or NotFound of a
+// NodeClass whose entry changed since the controller read it, for the controller to requeue; the adjustments are
+// published either way.
+func (a *Adjustments) Publish(capacity map[InstanceTypeKey]CapacityOverlays, price map[OfferingKey]PriceOverlays, evaluated map[v1.NodeClassReference]int64) error {
 	for k, v := range capacity {
 		if cur, _ := a.capacity.Get(k, client.UnsafeDisableDeepCopy); !cur.Object.Equal(v) {
 			a.capacity.Feed(k, v)
@@ -183,7 +185,7 @@ func (a *Adjustments) Publish(capacity map[InstanceTypeKey]CapacityOverlays, pri
 	for _, k := range a.nodeClasses.kinds {
 		for name, e := range k.store.List() {
 			if done := evaluated[k.ref(name)]; e.Intent.OverlaysEvaluated.Value != done {
-				e.Intent.OverlaysEvaluated = state.Intended[bool]{Value: done}
+				e.Intent.OverlaysEvaluated = state.Intended[int64]{Value: done}
 				if err := k.evaluated.Update(name, &e); err != nil && errs == nil {
 					errs = err
 				}

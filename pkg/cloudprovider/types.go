@@ -132,10 +132,17 @@ type CloudProvider interface {
 	List(context.Context) ([]*v1.NodeClaim, error)
 	// InstanceTypes returns the instance types of nodeClass, one of the kinds GetSupportedNodeClasses returns: every
 	// instance type, even those with no offering available. It's a function of the object it's passed, its spec and
-	// status, and the provider's own state, and it never reads the NodeClass back through a client. Core calls it, from
-	// the instance type feed, and keeps what it returns as cluster state, shared and immutable: the provider never
-	// changes an instance type or an offering once it returned it, and returns a new one instead. No other caller reads
-	// it; a NodePool's instance types are read from cluster state.
+	// status, and the provider's own state, and it never reads the NodeClass back through a client. Its callers are
+	// core's instance type feed (pkg/controllers/nodeclass/instancetypes), which keeps what it returns as cluster state,
+	// and test expectations that publish a NodeClass's set the way the feed does; a NodePool's instance types are read
+	// from cluster state, never from here. What the feed keeps is shared and immutable: the provider never changes an
+	// instance type or an offering once it returned it, and returns a new one instead. The feed relies on:
+	//   - ObservedGeneration: the set counts only for the NodeClass generation it reports. A set for an older
+	//     generation, a provider still behind the spec, keeps the set already published, and the feed retries.
+	//   - an error keeps the set already published, and the feed retries.
+	//   - an empty set, with no error, at the NodeClass's generation, publishes: the NodeClass has no instance types.
+	// The feed passes a context with a deadline, so that a hung call can't stall it; a call that runs past it returns
+	// an error, which counts as one.
 	InstanceTypes(ctx context.Context, nodeClass client.Object) (InstanceTypeSet, error)
 	// InstanceTypeChanges emits the NodeClasses, by name, whose instance types may have changed out of band, such as on
 	// a capacity error or a price refresh. A request with an empty name means every NodeClass. Core recomputes a
@@ -989,29 +996,6 @@ func (e *CreateError) Error() string {
 
 func (e *CreateError) Unwrap() error {
 	return e.error
-}
-
-// UnevaluatedNodePoolError is an error when the NodePool isn't ready for evaluation
-type UnevaluatedNodePoolError struct {
-	nodePoolName string
-}
-
-func NewUnevaluatedNodePoolError(nodePoolName string) *UnevaluatedNodePoolError {
-	return &UnevaluatedNodePoolError{
-		nodePoolName: nodePoolName,
-	}
-}
-
-func (e *UnevaluatedNodePoolError) Error() string {
-	return fmt.Sprintf("nodepool %q is awaiting evaluation", e.nodePoolName)
-}
-
-func IsUnevaluatedNodePoolError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var onatnpErr *UnevaluatedNodePoolError
-	return errors.As(err, &onatnpErr)
 }
 
 // DeviceID is a hashable, unique ID for a device. This ID is absolute - depending on the driver, pool, and device

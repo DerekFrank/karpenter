@@ -106,9 +106,12 @@ type Provisioner struct {
 	nomination    *karpentercluster.Nomination
 	bufferPods    *karpentercluster.BufferPods
 	podScheduling *karpentercluster.PodScheduling
-	// awaitingLaunch is whether the last pass consumed a batch, then waited for the NodeClaims launching to launch: the
-	// pass the launch wakes schedules that batch without waiting on the batcher for a trigger it already consumed.
-	awaitingLaunch atomic.Bool
+	// awaiting is whether the last pass consumed a batch, then waited for the NodeClaims launching to launch, or for a
+	// NodePool's pending instance types: the pass the wait's end wakes schedules that batch without waiting on the
+	// batcher for a trigger it already consumed.
+	awaiting atomic.Bool
+	// capacityChanged is whether an offering's terms or an instance type's shape changed since a pass last read it.
+	capacityChanged atomic.Bool
 }
 
 // Stores are the cluster state stores the provisioner reads: the managed nodes, the unmanaged Nodes, the pods, the
@@ -122,12 +125,14 @@ type Stores struct {
 	PodsByDaemonSet *karpentercluster.PodIndex[types.NamespacedName]
 	// InstanceTypes are read for each NodePool's instance types, with its NodeOverlays applied.
 	InstanceTypes *karpentercluster.InstanceTypes
+	// NodeClasses wake a pass that waits for a NodePool's pending instance types.
+	NodeClasses *karpentercluster.NodeClasses
 }
 
 // StoresOf returns the stores of cluster state the provisioner reads.
 func StoresOf(s karpentercluster.State) Stores {
 	return Stores{NodeClaims: s.NodeClaims, Nodes: s.Nodes, Pods: s.Pods, Cluster: s.Cluster, PodsByNode: s.PodsByNode, PodsByDaemonSet: s.PodsByDaemonSet,
-		InstanceTypes: s.InstanceTypes}
+		InstanceTypes: s.InstanceTypes, NodeClasses: s.NodeClasses}
 }
 
 func NewProvisioner(kubeClient client.Client, recorder events.Recorder,
@@ -192,19 +197,27 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 }
 
 // wakes are the sources the provisioner wakes on, besides its batcher's Source: the cluster's LaunchedSource, once the
-// counts NodeClaimsLaunched reads hold a change of it, which ends the wait on NodeClaimsLaunched. It folds into the
-// singleton's one request.
+// counts NodeClaimsLaunched reads hold a change of it, which ends the wait on NodeClaimsLaunched; the NodeClasses'
+// generations and the generations the feed published and attempted, which end the wait on pending instance types; and
+// the offerings' terms and the instance types' shapes, which can make a pending pod schedulable, and which count, so
+// that the pass they wake triggers a batch while a pod is pending. It folds into the singleton's one request.
 func (p *Provisioner) wakes() source.SyncingSource {
-	return karpenterstate.Wake(nil, p.stores.Cluster.LaunchedSource())
+	return karpenterstate.Wake(nil, p.stores.Cluster.LaunchedSource(), p.stores.NodeClasses.Source(karpentercluster.FeedInputs),
+		karpenterstate.Wake(func() { p.capacityChanged.Store(true) },
+			p.stores.InstanceTypes.Offerings.Source(karpentercluster.TermsOf), p.stores.InstanceTypes.Source(karpentercluster.ShapeOf)))
 }
 
 func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, err error) {
 	ctx = injection.WithControllerName(ctx, p.Name())
 
-	// Batch pods, unless the last pass batched them and waited for a launch. A pass with no trigger pending, woken by a
-	// source with nothing to batch, returns: the next trigger wakes the provisioner through the batcher's Source.
-	if !p.awaitingLaunch.Load() {
+	// Batch pods, unless the last pass batched them and waited. A pass with no trigger pending, woken by a source with
+	// nothing to batch, returns: the next trigger wakes the provisioner through the batcher's Source. One woken by the
+	// instance types or offerings changing while a pod is pending triggers a batch for it first.
+	if !p.awaiting.Load() {
 		if triggered := p.batcher.Wait(ctx); !triggered {
+			if p.capacityChanged.Swap(false) && p.podsPending() {
+				p.batcher.TriggerNow()
+			}
 			return reconciler.Result{}, nil
 		}
 	}
@@ -212,10 +225,20 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 	// subset of nodes than actually exist, and provision for them again. The cluster's counts wake the provisioner once
 	// they launch, and that pass schedules the batch this one consumed.
 	if !p.stores.Cluster.NodeClaimsLaunched() {
-		p.awaitingLaunch.Store(true)
+		p.awaiting.Store(true)
 		return reconciler.Result{}, nil
 	}
-	p.awaitingLaunch.Store(false)
+	// A NodePool whose NodeClass's instance types are pending would be left out of the pass. The NodeClasses wake the
+	// provisioner once the feed publishes them or fails to, and that pass schedules the batch this one consumed.
+	awaiting, err := p.awaitingInstanceTypes(ctx)
+	if err != nil {
+		return reconciler.Result{}, err
+	}
+	if awaiting {
+		p.awaiting.Store(true)
+		return reconciler.Result{}, nil
+	}
+	p.awaiting.Store(false)
 	// Hydrated waits for the prediction store to hydrate, and returns false only once ctx is done.
 	if options.FromContext(ctx).FeatureGates.PredictionEnabled && !p.predictionStore.Hydrated(ctx) {
 		return reconciler.Result{}, nil
@@ -248,6 +271,43 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 		return reconciler.Result{}, err
 	}
 	return reconciler.Result{}, nil
+}
+
+// schedulableNodePools returns the NodePools the provisioner schedules to: the managed ones that aren't static, are
+// ready, and aren't being deleted. logNotReady logs each it ignores for not being ready.
+func (p *Provisioner) schedulableNodePools(ctx context.Context, logNotReady bool) ([]*v1.NodePool, error) {
+	nodePools, err := nodepoolutils.ListManaged(ctx, p.kubeClient, p.cloudProvider)
+	if err != nil {
+		return nil, fmt.Errorf("listing nodepools, %w", err)
+	}
+	return lo.Filter(nodePools, func(np *v1.NodePool, _ int) bool {
+		if nodepoolutils.IsStatic(np) {
+			return false
+		}
+		if !np.StatusConditions().IsTrue(status.ConditionReady) {
+			if logNotReady {
+				log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).Error(nil, "ignoring nodepool, not ready")
+			}
+			return false
+		}
+		return np.DeletionTimestamp.IsZero()
+	}), nil
+}
+
+// awaitingInstanceTypes returns whether a NodePool the provisioner schedules to has a NodeClass whose instance types
+// are pending: the feed hasn't asked the provider about its current generation yet. Scheduling now would decide
+// without that NodePool, such as on a lower weight one, so the pass waits, and the NodeClasses' source wakes it once
+// the feed publishes the NodeClass or fails to.
+func (p *Provisioner) awaitingInstanceTypes(ctx context.Context) (bool, error) {
+	nodePools, err := p.schedulableNodePools(ctx, false)
+	if err != nil {
+		return false, err
+	}
+	np, pending := p.stores.InstanceTypes.Pending(nodePools)
+	if pending {
+		log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("waiting for the nodepool's instance types")
+	}
+	return pending, nil
 }
 
 // CreateNodeClaims launches nodes passed into the function in parallel. It returns a slice of the successfully created node
@@ -321,6 +381,16 @@ func (p *Provisioner) GetPendingPods(ctx context.Context) []*corev1.Pod {
 // provisionablePods returns a copy of each provisionable pod the pod store holds, so that every pod the provisioner
 // decides about has an entry to hold the decision. The scheduler relaxes a pod's preferences in place, so it gets a
 // copy, never the store's object.
+// podsPending returns whether a pod waits for the provisioner, as provisionablePods reads them, without copying any.
+func (p *Provisioner) podsPending() bool {
+	for _, e := range p.stores.Pods.List(client.UnsafeDisableDeepCopy) {
+		if e.Object.Spec.NodeName == "" && podutils.IsProvisionable(e.Object) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Provisioner) provisionablePods() []*corev1.Pod {
 	var pods []*corev1.Pod
 	for _, e := range p.stores.Pods.List(client.UnsafeDisableDeepCopy) {
@@ -374,20 +444,10 @@ func (p *Provisioner) NewScheduler(
 	deletingPodUIDs sets.Set[types.UID],
 	opts ...scheduler.Options,
 ) (*scheduler.Scheduler, error) {
-	nodePools, err := nodepoolutils.ListManaged(ctx, p.kubeClient, p.cloudProvider)
+	nodePools, err := p.schedulableNodePools(ctx, true)
 	if err != nil {
-		return nil, fmt.Errorf("listing nodepools, %w", err)
+		return nil, err
 	}
-	nodePools = lo.Filter(nodePools, func(np *v1.NodePool, _ int) bool {
-		if nodepoolutils.IsStatic(np) {
-			return false
-		}
-		if !np.StatusConditions().IsTrue(status.ConditionReady) {
-			log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).Error(err, "ignoring nodepool, not ready")
-			return false
-		}
-		return np.DeletionTimestamp.IsZero()
-	})
 	if len(nodePools) == 0 {
 		return nil, ErrNodePoolsNotFound
 	}
@@ -399,6 +459,9 @@ func (p *Provisioner) NewScheduler(
 
 	instanceTypes := map[string][]*cloudprovider.InstanceType{}
 	for _, np := range nodePools {
+		// A NodePool whose NodeClass's instance types failed to publish, or whose NodeClass doesn't exist, is skipped, so
+		// that one broken NodeClass doesn't block every NodePool. The provisioner's pass waits out a pending one first
+		// (awaitingInstanceTypes); a simulation that runs meanwhile skips it too.
 		its, ok := p.stores.InstanceTypes.NodePool(np)
 		if !ok {
 			log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("skipping, awaiting its instance types")

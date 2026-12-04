@@ -46,6 +46,10 @@ import (
 // signal the provider missed, or a provider that emits none.
 const Resync = time.Hour
 
+// Timeout bounds each ask of the provider for a NodeClass's instance types, so that a hung provider can't hold the
+// NodeClass pending, and every pass that waits on it: a timeout is a failed attempt.
+const Timeout = time.Minute
+
 // Controller is the instance type feed: it publishes each NodeClass's instance types from the provider into cluster
 // state through the InstanceTypePublisher handle, with one workqueue keyed by NodeClass name. Every trigger enqueues,
 // and nothing recomputes inline. controller-runtime never reconciles one key concurrently, so a slow recompute against
@@ -66,55 +70,77 @@ func (c *Controller) Name() string { return "nodeclass.instancetypes" }
 
 // Reconcile recomputes the instance types of the NodeClasses named req.Name, one of each kind. It publishes a
 // NodeClass's set once the provider reports it for the NodeClass's current generation; otherwise it keeps the set
-// cluster state holds and requeues with backoff. The provider's I/O runs outside every store's lock; only the publish
-// takes them, one entry at a time.
+// cluster state holds and requeues with backoff. Either way it records the generation it attempted, so that the
+// NodeClass is published or failed, and no longer pending. The provider's I/O runs outside every store's lock; only
+// the publish takes them, one entry at a time. A name no NodePool's NodeClass has isn't polled: a NodePool coming to
+// reference it enqueues it.
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	var errs []error
-	requeue := false
+	requeue, referenced := false, false
 	for _, ref := range c.nodeClasses.Refs(req.Name) {
-		retry, err := c.reconcile(ctx, ref)
+		r, err := c.reconcile(ctx, ref)
 		if err != nil {
 			errs = append(errs, err)
 		}
-		requeue = requeue || retry
+		requeue = requeue || r.requeue
+		referenced = referenced || r.referenced
 	}
 	if len(errs) > 0 {
 		return reconcile.Result{}, errors.Join(errs...)
 	}
 	if requeue {
-		return reconcile.Result{Requeue: true}, nil //nolint:staticcheck // backoff from the rate limiter until the provider observes the NodeClass, or the published generation's write stops conflicting
+		return reconcile.Result{Requeue: true}, nil //nolint:staticcheck // backoff from the rate limiter until the provider observes the NodeClass, or the intent writes stop conflicting
+	}
+	if !referenced {
+		return reconcile.Result{}, nil
 	}
 	return reconcile.Result{RequeueAfter: Resync}, nil //storelint:poll the cloud provider's instance types
 }
 
-// reconcile publishes the instance types of the NodeClass ref names, and returns whether to requeue.
-func (c *Controller) reconcile(ctx context.Context, ref v1.NodeClassReference) (bool, error) {
+// result is what reconciling one NodeClass decided: whether to requeue it, and whether a NodePool references it.
+type result struct {
+	requeue    bool
+	referenced bool
+}
+
+// reconcile publishes the instance types of the NodeClass ref names.
+func (c *Controller) reconcile(ctx context.Context, ref v1.NodeClassReference) (result, error) {
 	// The entry, read with a copy before the provider is, is what the published generation's write is conditioned on:
 	// a NodeClass that changes meanwhile conflicts it, and the change, which also enqueues the NodeClass, recomputes.
 	nc, ok := c.nodeClasses.Get(ref)
 	// The provider is asked only about a NodeClass a NodePool references.
 	if !ok || nc.Derived.NodePools == 0 {
-		return requeueOnConflict(c.publisher.Drop(ref))
+		return requeueOnConflict(c.publisher.Drop(ref), false)
 	}
-	set, err := c.provider.InstanceTypes(ctx, nc.Object.DeepCopyObject().(client.Object))
+	generation := nc.Object.GetGeneration()
+	asked, cancel := context.WithTimeout(ctx, Timeout)
+	set, err := c.provider.InstanceTypes(asked, nc.Object.DeepCopyObject().(client.Object))
+	cancel()
 	if err != nil {
-		return false, serrors.Wrap(fmt.Errorf("getting instance types, %w", err), "NodeClass", ref.Name, "kind", ref.Kind)
+		// A failed attempt leaves the set the stores hold. The error requeues with backoff.
+		if err := c.publisher.Attempt(ref, generation); err != nil && !apierrors.IsConflict(err) {
+			return result{referenced: true}, err
+		}
+		return result{referenced: true}, serrors.Wrap(fmt.Errorf("getting instance types, %w", err), "NodeClass", ref.Name, "kind", ref.Kind)
 	}
-	if set.ObservedGeneration != nc.Object.GetGeneration() {
-		log.FromContext(ctx).V(1).WithValues("NodeClass", ref.Name, "kind", ref.Kind, "generation", nc.Object.GetGeneration(),
+	if set.ObservedGeneration != generation {
+		log.FromContext(ctx).V(1).WithValues("NodeClass", ref.Name, "kind", ref.Kind, "generation", generation,
 			"observed-generation", set.ObservedGeneration).Info("waiting for the provider to observe the nodeclass")
-		return true, nil
+		if err := c.publisher.Attempt(ref, generation); err != nil && !apierrors.IsConflict(err) {
+			return result{referenced: true}, err
+		}
+		return result{requeue: true, referenced: true}, nil
 	}
-	return requeueOnConflict(c.publisher.Publish(ref, &nc, set))
+	return requeueOnConflict(c.publisher.Publish(ref, &nc, set), true)
 }
 
-// requeueOnConflict requeues on a conflict or a NotFound of the published generation's write: the NodeClass changed,
-// and the reconcile recomputes from it as it is now.
-func requeueOnConflict(err error) (bool, error) {
+// requeueOnConflict requeues on a conflict or a NotFound of an intent write: the NodeClass changed, and the reconcile
+// recomputes from it as it is now.
+func requeueOnConflict(err error, referenced bool) (result, error) {
 	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-		return true, nil
+		return result{requeue: true, referenced: referenced}, nil
 	}
-	return false, err
+	return result{referenced: referenced}, err
 }
 
 // Register wakes the controller on each NodeClass's object and on whether a NodePool references it, and on the
@@ -123,7 +149,7 @@ func requeueOnConflict(err error) (bool, error) {
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		WatchesRawSource(c.nodeClasses.Source(func(_ v1.NodeClassReference, e cluster.NodeClassEntry) any {
+		WatchesRawSource(c.nodeClasses.NamedSource(func(_ v1.NodeClassReference, e cluster.NodeClassEntry) any {
 			return nodeClassInputs{ResourceVersion: e.Object.GetResourceVersion(), Referenced: e.Derived.NodePools > 0}
 		})).
 		WatchesRawSource(everyNodeClass{changes: c.provider.InstanceTypeChanges(), nodeClasses: c.nodeClasses}).
@@ -159,11 +185,25 @@ type everyNodeClassQueue struct {
 }
 
 func (q everyNodeClassQueue) Add(r reconcile.Request) {
+	q.each(r, q.TypedRateLimitingInterface.Add)
+}
+
+func (q everyNodeClassQueue) AddAfter(r reconcile.Request, after time.Duration) {
+	q.each(r, func(r reconcile.Request) { q.TypedRateLimitingInterface.AddAfter(r, after) })
+}
+
+func (q everyNodeClassQueue) AddRateLimited(r reconcile.Request) {
+	q.each(r, q.TypedRateLimitingInterface.AddRateLimited)
+}
+
+// each calls add with r, or, for a request with an empty name, with a request naming each NodeClass cluster state
+// holds.
+func (q everyNodeClassQueue) each(r reconcile.Request, add func(reconcile.Request)) {
 	if r.Name != "" {
-		q.TypedRateLimitingInterface.Add(r)
+		add(r)
 		return
 	}
 	for ref := range q.nodeClasses.List() {
-		q.TypedRateLimitingInterface.Add(reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}})
+		add(reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}})
 	}
 }

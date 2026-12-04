@@ -182,7 +182,7 @@ func (c *nodeClaimCost) price(nodeClaim *v1.NodeClaim) float64 {
 	if !ok {
 		return price
 	}
-	if adjustment, ok := overlays.For(NodePoolRequirements(np.Object)); ok {
+	if adjustment, ok := overlays.For(nodePoolRequirements(np.Object)); ok {
 		return cloudprovider.AdjustedPrice(price, adjustment)
 	}
 	return price
