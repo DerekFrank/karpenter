@@ -36,16 +36,19 @@ import (
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
+	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
-// withUnresolvableInstanceTypes gives the NodePool a NodeClass of its own whose instance types the provider fails to
-// report, so they're never published and the NodePool's instance types never sync.
+// withUnresolvableInstanceTypes gives the NodePool a NodeClass of its own, which it applies, whose instance types the
+// provider fails to report, so they're never published and the NodePool's instance types never sync.
 func withUnresolvableInstanceTypes(np *v1.NodePool) {
+	GinkgoHelper()
 	ref := *np.Spec.Template.Spec.NodeClassRef
 	ref.Name = "unresolvable"
 	np.Spec.Template.Spec.NodeClassRef = &ref
-	cloudProvider.ErrorsForNodeClass[ref.Name] = fmt.Errorf("injected instance type error")
+	cloudProvider.SetErrorForNodeClass(ref.Name, fmt.Errorf("injected instance type error"))
+	ExpectApplied(ctx, env.Client, test.NodeClass(v1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name}}))
 }
 
 // Terminate-First Disruption (RFC kubernetes-sigs/karpenter#3203) end-to-end. A voluntary disruption of a

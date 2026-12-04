@@ -21,6 +21,7 @@ import (
 
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/imdario/mergo"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 )
@@ -54,4 +55,10 @@ func NodeClass(overrides ...v1alpha1.TestNodeClass) *v1alpha1.TestNodeClass {
 		ObjectMeta: ObjectMeta(override.ObjectMeta),
 		Status:     override.Status,
 	}
+}
+
+// DefaultNodeClass returns a TestNodeClass named as the NodeClassRef that NodePool and NodeClaim default to, which a
+// suite applies, in its BeforeEach, for the specs whose NodePools reference it.
+func DefaultNodeClass() *v1alpha1.TestNodeClass {
+	return NodeClass(v1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: "default"}})
 }

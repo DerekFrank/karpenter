@@ -66,13 +66,14 @@ var _ = Describe("Instance Type Selection", func() {
 				},
 			},
 		})
-		cloudProvider.InstanceTypeList = fake.InstanceTypesAssorted()
-		instanceTypeMap = getInstanceTypeMap(cloudProvider.InstanceTypeList)
-		minPrice = getMinPrice(cloudProvider.InstanceTypeList)
+		instanceTypes := fake.InstanceTypesAssorted()
+		instanceTypeMap = getInstanceTypeMap(instanceTypes)
+		minPrice = getMinPrice(instanceTypes)
 		// add some randomness to instance type ordering to ensure we sort everywhere we need to
-		rand.Shuffle(len(cloudProvider.InstanceTypeList), func(i, j int) {
-			cloudProvider.InstanceTypeList[i], cloudProvider.InstanceTypeList[j] = cloudProvider.InstanceTypeList[j], cloudProvider.InstanceTypeList[i]
+		rand.Shuffle(len(instanceTypes), func(i, j int) {
+			instanceTypes[i], instanceTypes[j] = instanceTypes[j], instanceTypes[i]
 		})
+		cloudProvider.SetInstanceTypes(instanceTypes)
 	})
 
 	// This set of tests ensure that we schedule on the cheapest valid instance type while also ensuring that all of the
@@ -427,11 +428,11 @@ var _ = Describe("Instance Type Selection", func() {
 	})
 	It("should not schedule if no instance type matches selector (pod arch = arm)", func() {
 		// remove all Arm instance types
-		cloudProvider.InstanceTypeList = filterInstanceTypes(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType) bool {
+		cloudProvider.SetInstanceTypes(filterInstanceTypes(cloudProvider.InstanceTypeList(), func(i *cloudprovider.InstanceType) bool {
 			return i.Requirements.Get(corev1.LabelArchStable).Has(v1.ArchitectureAmd64)
-		})
+		}))
 
-		Expect(len(cloudProvider.InstanceTypeList)).To(BeNumerically(">", 0))
+		Expect(len(cloudProvider.InstanceTypeList())).To(BeNumerically(">", 0))
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod(
 			test.PodOptions{NodeRequirements: []corev1.NodeSelectorRequirement{
@@ -447,15 +448,15 @@ var _ = Describe("Instance Type Selection", func() {
 	})
 	It("should not schedule if no instance type matches selector (pod arch = arm zone=test-zone-2)", func() {
 		// remove all Arm instance types in zone-2
-		cloudProvider.InstanceTypeList = filterInstanceTypes(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType) bool {
+		cloudProvider.SetInstanceTypes(filterInstanceTypes(cloudProvider.InstanceTypeList(), func(i *cloudprovider.InstanceType) bool {
 			for _, off := range i.Offerings {
 				if off.Requirements.Get(corev1.LabelTopologyZone).Any() == "test-zone-2" {
 					return i.Requirements.Get(corev1.LabelArchStable).Has(v1.ArchitectureAmd64)
 				}
 			}
 			return true
-		})
-		Expect(len(cloudProvider.InstanceTypeList)).To(BeNumerically(">", 0))
+		}))
+		Expect(len(cloudProvider.InstanceTypeList())).To(BeNumerically(">", 0))
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod(
 			test.PodOptions{NodeRequirements: []corev1.NodeSelectorRequirement{
@@ -476,14 +477,14 @@ var _ = Describe("Instance Type Selection", func() {
 	})
 	It("should not schedule if no instance type matches selector (prov arch = arm / pod zone=test-zone-2)", func() {
 		// remove all Arm instance types in zone-2
-		cloudProvider.InstanceTypeList = filterInstanceTypes(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType) bool {
+		cloudProvider.SetInstanceTypes(filterInstanceTypes(cloudProvider.InstanceTypeList(), func(i *cloudprovider.InstanceType) bool {
 			for _, off := range i.Offerings {
 				if off.Requirements.Get(corev1.LabelTopologyZone).Any() == "test-zone-2" {
 					return i.Requirements.Get(corev1.LabelArchStable).Has(v1.ArchitectureAmd64)
 				}
 			}
 			return true
-		})
+		}))
 
 		nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
 			{
@@ -492,7 +493,7 @@ var _ = Describe("Instance Type Selection", func() {
 				Values:   []string{v1.ArchitectureArm64},
 			},
 		}
-		Expect(len(cloudProvider.InstanceTypeList)).To(BeNumerically(">", 0))
+		Expect(len(cloudProvider.InstanceTypeList())).To(BeNumerically(">", 0))
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod(
 			test.PodOptions{NodeRequirements: []corev1.NodeSelectorRequirement{
@@ -512,7 +513,7 @@ var _ = Describe("Instance Type Selection", func() {
 		// of re-alllocating a new one per call
 		resourceHashes := map[string]uint64{}
 		overheadHashes := map[string]uint64{}
-		for _, it := range cloudProvider.InstanceTypeList {
+		for _, it := range cloudProvider.InstanceTypeList() {
 			var err error
 			resourceHashes[it.Name], err = hashstructure.Hash(it.Capacity, hashstructure.FormatV2, nil)
 			Expect(err).To(BeNil())
@@ -551,7 +552,7 @@ var _ = Describe("Instance Type Selection", func() {
 				}
 			}
 		}
-		for _, it := range cloudProvider.InstanceTypeList {
+		for _, it := range cloudProvider.InstanceTypeList() {
 			resourceHash, err := hashstructure.Hash(it.Capacity, hashstructure.FormatV2, nil)
 			Expect(err).To(BeNil())
 			overheadHash, err := hashstructure.Hash(it.Overhead.Total(), hashstructure.FormatV2, nil)
@@ -561,7 +562,7 @@ var _ = Describe("Instance Type Selection", func() {
 		}
 	})
 	It("should schedule on cheaper on-demand instance even when spot price ordering would place other instance types first", func() {
-		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 			fake.NewInstanceType("test-instance1",
 				fake.WithArchitecture("amd64"),
 				fake.WithOperatingSystems(string(corev1.Linux)),
@@ -606,7 +607,7 @@ var _ = Describe("Instance Type Selection", func() {
 					},
 				),
 			),
-		}
+		})
 		nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
 			{
 				Key:      v1.CapacityTypeLabelKey,
@@ -657,7 +658,7 @@ var _ = Describe("Instance Type Selection", func() {
 					},
 				),
 			))
-			cloudProvider.InstanceTypeList = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance-type requirement.
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -751,7 +752,7 @@ var _ = Describe("Instance Type Selection", func() {
 				),
 				fake.WithRequirements(scheduler.NewRequirement(instanceGeneration, corev1.NodeSelectorOpIn, "4")),
 			))
-			cloudProvider.InstanceTypeList = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance generation using Gt operator in requirement.
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -828,7 +829,7 @@ var _ = Describe("Instance Type Selection", func() {
 				),
 				fake.WithRequirements(scheduler.NewRequirement(instanceGeneration, corev1.NodeSelectorOpIn, "3")),
 			))
-			cloudProvider.InstanceTypeList = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance generation using Gt operator in requirement.
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -933,7 +934,7 @@ var _ = Describe("Instance Type Selection", func() {
 				),
 				fake.WithRequirements(scheduler.NewRequirement(instanceGeneration, corev1.NodeSelectorOpIn, "4")),
 			))
-			cloudProvider.InstanceTypeList = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance generation using Lt operator in requirement.
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -1010,7 +1011,7 @@ var _ = Describe("Instance Type Selection", func() {
 				),
 				fake.WithRequirements(scheduler.NewRequirement(instanceGeneration, corev1.NodeSelectorOpIn, "4")),
 			))
-			cloudProvider.InstanceTypeList = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance generation using Lt operator in requirement.
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -1092,7 +1093,7 @@ var _ = Describe("Instance Type Selection", func() {
 					},
 				),
 			))
-			cloudProvider.InstanceTypeList = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on both In and NotIn operators for instance-type requirement.
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -1209,7 +1210,7 @@ var _ = Describe("Instance Type Selection", func() {
 				),
 				fake.WithRequirements(scheduler.NewRequirement(instanceGeneration, corev1.NodeSelectorOpIn, "5")),
 			))
-			cloudProvider.InstanceTypeList = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance generation using Gt operator in requirement.
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -1257,12 +1258,12 @@ var _ = Describe("Instance Type Selection", func() {
 		It("schedule should fail if minimum number of InstanceTypes is not met as per the minValues in the requirement", func() {
 			// Construct InstanceTypeOptions
 			var instanceTypes []*cloudprovider.InstanceType
-			for i, instanceType := range cloudProvider.InstanceTypeList {
+			for i, instanceType := range cloudProvider.InstanceTypeList() {
 				if i < 10 {
 					instanceTypes = append(instanceTypes, instanceType)
 				}
 			}
-			cloudProvider.InstanceTypeList = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance-type requirement such that it is more than
 			// the number of instanceTypes that the scheduler has from the requirement.
@@ -1317,7 +1318,7 @@ var _ = Describe("Instance Type Selection", func() {
 				),
 			))
 			// We have the required InstanceTypes that meet the minValues requirement.
-			cloudProvider.InstanceTypeList = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 			// The truncation is changed from the default to 1 for the ease of testing.
 			// This will truncate the 2 InstanceTypes to 1 resulting in breaking the minValue requirement and hence should fail the scheduling.
 			scheduling.MaxInstanceTypes = 1
@@ -1388,7 +1389,7 @@ var _ = Describe("Instance Type Selection", func() {
 					},
 				),
 			))
-			cloudProvider.InstanceTypeList = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance-type requirement with multiple operators
 			// like "In", "Exists"
@@ -1469,7 +1470,7 @@ var _ = Describe("Instance Type Selection", func() {
 					},
 				),
 			))
-			cloudProvider.InstanceTypeList = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on multiple requirements
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{

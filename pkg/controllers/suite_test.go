@@ -93,8 +93,10 @@ var _ = Describe("NewControllers", func() {
 				Controller: config.Controller{SkipNameValidation: lo.ToPtr(true)},
 			})
 			Expect(err).ToNot(HaveOccurred())
-			// Cluster state is built as the operator builds it, with the repair policy matcher node repair reads.
-			s := NewClusterState(ctx, env, cloudProvider, cluster.WithRepairPolicyMatcher(lo.Must(repair.NewPolicyMatcher(ctx, cloudProvider))))
+			// Cluster state is built as the operator builds it, with the repair policy matcher node repair reads, and without
+			// the env-run instance type feed: the manager runs the production one.
+			s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed(),
+				WithClusterOptions(cluster.WithRepairPolicyMatcher(lo.Must(repair.NewPolicyMatcher(ctx, cloudProvider)))))
 			Expect(s.Register(m)).To(Succeed())
 			cs := controllers.NewControllers(ctx, m, env.Clock, env.Overlay, test.NewEventRecorder(), cloudProvider, s,
 				prediction.NewStore(env.Client), controllers.WithVPAPrediction())

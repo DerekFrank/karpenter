@@ -101,31 +101,31 @@ func BenchmarkInstanceTypePublish(b *testing.B) {
 			i := 0
 			for b.Loop() {
 				// Alternate the set and the empty set, so that every other publish adds every entry; report both.
-				f.provider.InstanceTypeList = sets[i%2]
+				f.provider.SetInstanceTypes(sets[i%2])
 				f.publish(b)
 				i++
 			}
 		})
 		b.Run(fmt.Sprintf("instancetypes=%d/offerings=%d/unchanged", tc.n, tc.m), func(b *testing.B) {
 			f := newInstanceTypeFixture(b)
-			f.provider.InstanceTypeList = instanceTypeSet(tc.n, tc.m, 1)
+			f.provider.SetInstanceTypes(instanceTypeSet(tc.n, tc.m, 1))
 			f.publish(b)
 			rebuilt := instanceTypeSet(tc.n, tc.m, 1)
 			b.ReportAllocs()
 			for b.Loop() {
-				f.provider.InstanceTypeList = rebuilt
+				f.provider.SetInstanceTypes(rebuilt)
 				f.publish(b)
 			}
 		})
 		b.Run(fmt.Sprintf("instancetypes=%d/offerings=%d/repriced", tc.n, tc.m), func(b *testing.B) {
 			f := newInstanceTypeFixture(b)
 			sets := [2][]*cloudprovider.InstanceType{instanceTypeSet(tc.n, tc.m, 1), instanceTypeSet(tc.n, tc.m, 2)}
-			f.provider.InstanceTypeList = sets[0]
+			f.provider.SetInstanceTypes(sets[0])
 			f.publish(b)
 			b.ReportAllocs()
 			i := 1
 			for b.Loop() {
-				f.provider.InstanceTypeList = sets[i%2]
+				f.provider.SetInstanceTypes(sets[i%2])
 				f.publish(b)
 				i++
 			}
@@ -141,7 +141,7 @@ func BenchmarkInstanceTypeRead(b *testing.B) {
 		b.Run(fmt.Sprintf("publishing=%t", publishing), func(b *testing.B) {
 			f := newInstanceTypeFixture(b)
 			sets := [2][]*cloudprovider.InstanceType{instanceTypeSet(800, 12, 1), instanceTypeSet(800, 12, 2)}
-			f.provider.InstanceTypeList = sets[0]
+			f.provider.SetInstanceTypes(sets[0])
 			f.publish(b)
 			var stop atomic.Bool
 			var publishes atomic.Int64
@@ -149,7 +149,7 @@ func BenchmarkInstanceTypeRead(b *testing.B) {
 			if publishing {
 				wg.Go(func() {
 					for i := 1; !stop.Load(); i++ {
-						f.provider.InstanceTypeList = sets[i%2]
+						f.provider.SetInstanceTypes(sets[i%2])
 						f.publish(b)
 						publishes.Add(1)
 					}

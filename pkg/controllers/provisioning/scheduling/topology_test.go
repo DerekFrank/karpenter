@@ -1345,7 +1345,7 @@ var _ = Describe("Topology", func() {
 				}},
 			})
 			topology, err := scheduling.NewTopology(ctx, env.Overlay, cs.Nodes, nil, []*v1.NodePool{nodePool},
-				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList}, []*corev1.Pod{pod})
+				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList()}, []*corev1.Pod{pod})
 			Expect(err).ToNot(HaveOccurred())
 			Expect(pod.Spec.TopologySpreadConstraints[0].LabelSelector.MatchExpressions).To(BeEmpty())
 
@@ -1374,7 +1374,7 @@ var _ = Describe("Topology", func() {
 				}},
 			}, 3)
 			_, err := scheduling.NewTopology(ctx, env.Overlay, cs.Nodes, nil, []*v1.NodePool{nodePool},
-				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList}, pods)
+				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList()}, pods)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(selector.MatchExpressions).To(BeEmpty())
 		})
@@ -1883,7 +1883,7 @@ var _ = Describe("Topology", func() {
 	Context("Combined Hostname, Zonal, and Capacity Type Topology", func() {
 		It("should spread pods while respecting all constraints", func() {
 			// ensure we've got an instance type for every zone/capacity-type pair
-			cloudProvider.InstanceTypeList = fake.InstanceTypesAssorted()
+			cloudProvider.SetInstanceTypes(fake.InstanceTypesAssorted())
 			topology := []corev1.TopologySpreadConstraint{{
 				TopologyKey:       v1.CapacityTypeLabelKey,
 				WhenUnsatisfiable: corev1.DoNotSchedule,
@@ -2956,7 +2956,8 @@ var _ = Describe("Topology", func() {
 			cacheLabels := map[string]string{"type": "cache", "spread": "spread"}
 			uiLabels := map[string]string{"type": "ui", "spread": "spread"}
 			for range 50 {
-				ExpectApplied(ctx, env.Client, nodePool.DeepCopy())
+				// ExpectCleanedUp removes the NodePool's NodeClass with it.
+				ExpectApplied(ctx, env.Client, test.DefaultNodeClass(), nodePool.DeepCopy())
 				// we have to schedule DB -> Web -> Cache -> UI in that order or else there are pod affinity violations
 				pods := []*corev1.Pod{
 					test.UnschedulablePod(test.PodOptions{ObjectMeta: metav1.ObjectMeta{Labels: dbLabels}}),

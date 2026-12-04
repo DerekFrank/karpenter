@@ -133,12 +133,13 @@ var _ = AfterSuite(func() {
 var _ = BeforeEach(func() {
 	validationClock = test.NewClockView(env.Clock)
 	cloudProvider.Reset()
-	cloudProvider.InstanceTypeList = fake.InstanceTypesAssorted()
+	cloudProvider.SetInstanceTypes(fake.InstanceTypesAssorted())
 
 	recorder.Reset() // Reset the events that we captured during the run
 	useRepairPolicies(cloudProvider.RepairPolicy)
-	cs = NewClusterState(ctx, env, cloudProvider, karpentercluster.WithRepairPolicyMatcher(repairPolicyMatcher))
-	UseInstanceTypeFeed(cs, cloudProvider)
+	cs = NewClusterState(ctx, env, cloudProvider, WithClusterOptions(karpentercluster.WithRepairPolicyMatcher(repairPolicyMatcher)))
+	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
+	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 	stores = disruption.StoresOf(cs)
 
 	// Rebuild the DRA device-allocation controller and the provisioner bound to it each test so DRA tracking state
@@ -161,7 +162,7 @@ var _ = BeforeEach(func() {
 	// Reset Feature Flags to test defaults
 	ctx = options.ToContext(ctx, test.Options())
 
-	onDemandInstances = lo.Filter(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType, _ int) bool {
+	onDemandInstances = lo.Filter(cloudProvider.InstanceTypeList(), func(i *cloudprovider.InstanceType, _ int) bool {
 		for _, o := range i.Offerings.Available() {
 			if o.Requirements.Get(v1.CapacityTypeLabelKey).Any() == v1.CapacityTypeOnDemand {
 				return true
@@ -175,7 +176,7 @@ var _ = BeforeEach(func() {
 	})
 	leastExpensiveInstance, mostExpensiveInstance = onDemandInstances[0], onDemandInstances[len(onDemandInstances)-1]
 	leastExpensiveOffering, mostExpensiveOffering = leastExpensiveInstance.Offerings[0], mostExpensiveInstance.Offerings[0]
-	spotInstances = lo.Filter(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType, _ int) bool {
+	spotInstances = lo.Filter(cloudProvider.InstanceTypeList(), func(i *cloudprovider.InstanceType, _ int) bool {
 		for _, o := range i.Offerings.Available() {
 			if o.Requirements.Get(v1.CapacityTypeLabelKey).Any() == v1.CapacityTypeSpot {
 				return true
@@ -606,10 +607,10 @@ var _ = Describe("Disruption Taints", func() {
 				},
 			},
 		})
-		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 			currentInstance,
 			replacementInstance,
-		}
+		})
 
 		nodePool.Spec.Disruption.ConsolidateAfter.Duration = lo.ToPtr(time.Duration(0))
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeConsolidatable)
@@ -1074,7 +1075,7 @@ var _ = Describe("Candidate Filtering", func() {
 			nodePool.Name: nodePool,
 		}
 		nodePoolInstanceTypeMap = map[string]map[string]*cloudprovider.InstanceType{
-			nodePool.Name: lo.SliceToMap(cloudProvider.InstanceTypeList, func(i *cloudprovider.InstanceType) (string, *cloudprovider.InstanceType) {
+			nodePool.Name: lo.SliceToMap(cloudProvider.InstanceTypeList(), func(i *cloudprovider.InstanceType) (string, *cloudprovider.InstanceType) {
 				return i.Name, i
 			}),
 		}
@@ -2440,7 +2441,6 @@ func (h *hangCreateClient) Create(_ context.Context, _ client.Object, _ ...clien
 // NodePool's instance types, and each NodePool's cost to be the sum of its NodeClaims'.
 func expectPriced() {
 	GinkgoHelper()
-	ExpectInstanceTypesPublished(ctx, env.Client)
 	Eventually(func(g Gomega) {
 		costs := map[string]float64{}
 		for _, e := range cs.NodeClaims.List(client.UnsafeDisableDeepCopy) {

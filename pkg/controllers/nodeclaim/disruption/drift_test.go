@@ -107,7 +107,7 @@ var _ = Describe("Drift", func() {
 	})
 	It("should not detect instance type drift while the NodeClass's instance types aren't synced", func() {
 		// The provider fails to report the NodeClass's instance types, so the feed never publishes them.
-		cp.ErrorsForNodeClass[nodeClaim.Spec.NodeClassRef.Name] = errors.New("provider unavailable")
+		cp.SetErrorForNodeClass(nodeClaim.Spec.NodeClassRef.Name, errors.New("provider unavailable"))
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 		Expect(cs.InstanceTypes.Synced(*nodeClaim.Spec.NodeClassRef)).To(BeFalse())
 		env.Clock.Step(time.Hour * 2)
@@ -133,7 +133,7 @@ var _ = Describe("Drift", func() {
 		Expect(errors.Is(err, providerErr)).To(BeTrue())
 	})
 	It("should detect stale instance type drift if the instance type doesn't exist", func() {
-		cp.InstanceTypeList = nil
+		cp.SetInstanceTypes(nil)
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 		env.Clock.Step(time.Hour * 2) // To move 2h past the creationTimestamp
 		ExpectObjectReconciled(ctx, env.Client, nodeClaimDisruptionController, nodeClaim)
@@ -142,10 +142,10 @@ var _ = Describe("Drift", func() {
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).IsTrue()).To(BeTrue())
 	})
 	It("should detect stale instance type drift if the instance type offerings doesn't exist", func() {
-		cp.InstanceTypeList = lo.Map(cp.InstanceTypeList, func(it *cloudprovider.InstanceType, _ int) *cloudprovider.InstanceType {
+		cp.SetInstanceTypes(lo.Map(cp.InstanceTypeList(), func(it *cloudprovider.InstanceType, _ int) *cloudprovider.InstanceType {
 			it.Offerings = cloudprovider.Offerings{}
 			return it
-		})
+		}))
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 		env.Clock.Step(time.Hour * 2) // To move 2h past the creationTimestamp
 		ExpectObjectReconciled(ctx, env.Client, nodeClaimDisruptionController, nodeClaim)
@@ -154,7 +154,7 @@ var _ = Describe("Drift", func() {
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).IsTrue()).To(BeTrue())
 	})
 	It("should detect stale instance type drift if the instance type offerings aren't compatible with the nodeclaim", func() {
-		cp.InstanceTypeList = lo.Map(cp.InstanceTypeList, func(it *cloudprovider.InstanceType, _ int) *cloudprovider.InstanceType {
+		cp.SetInstanceTypes(lo.Map(cp.InstanceTypeList(), func(it *cloudprovider.InstanceType, _ int) *cloudprovider.InstanceType {
 			if it.Name == nodeClaim.Labels[corev1.LabelInstanceTypeStable] {
 				for i := range it.Offerings {
 					it.Offerings[i].Requirements = scheduling.NewLabelRequirements(map[string]string{
@@ -163,7 +163,7 @@ var _ = Describe("Drift", func() {
 				}
 			}
 			return it
-		})
+		}))
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 		env.Clock.Step(time.Hour * 2) // To move 2h past the creationTimestamp
 		ExpectObjectReconciled(ctx, env.Client, nodeClaimDisruptionController, nodeClaim)
@@ -619,7 +619,7 @@ var _ = Describe("Drift", func() {
 			v1.WellKnownLabels.Insert(fake.DriverModeGPULabelKey, fake.DriverModeNICLabelKey)
 			DeferCleanup(func() { v1.WellKnownLabels.Delete(fake.DriverModeGPULabelKey, fake.DriverModeNICLabelKey) })
 			modeIT = fake.DriverModeInstanceType("mode-it", 1, nil)
-			cp.InstanceTypeList = []*cloudprovider.InstanceType{modeIT}
+			cp.SetInstanceTypes([]*cloudprovider.InstanceType{modeIT})
 			nodeClaim.Labels = lo.Assign(nodeClaim.Labels, map[string]string{
 				corev1.LabelInstanceTypeStable: modeIT.Name,
 				corev1.LabelTopologyZone:       "test-zone-1",
@@ -651,7 +651,7 @@ var _ = Describe("Drift", func() {
 		})
 		It("should not drift a labeled NodeClaim when its instance type's offerings omit the mode keys", func() {
 			// e.g. after the provider stops offering a mode dimension (a gate turned off)
-			cp.InstanceTypeList = []*cloudprovider.InstanceType{fake.NewInstanceType(modeIT.Name)}
+			cp.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType(modeIT.Name)})
 			nodeClaim.Labels = lo.Assign(nodeClaim.Labels, map[string]string{
 				fake.DriverModeGPULabelKey: fake.DriverModeDRA,
 				fake.DriverModeNICLabelKey: fake.DriverModeDevicePlugin,
@@ -664,7 +664,7 @@ var _ = Describe("Drift", func() {
 			for _, o := range dneIT.Offerings {
 				o.Requirements.Add(scheduling.NewRequirement(fake.DriverModeGPULabelKey, corev1.NodeSelectorOpDoesNotExist))
 			}
-			cp.InstanceTypeList = []*cloudprovider.InstanceType{dneIT}
+			cp.SetInstanceTypes([]*cloudprovider.InstanceType{dneIT})
 			nodeClaim.Labels = lo.Assign(nodeClaim.Labels, map[string]string{fake.DriverModeGPULabelKey: fake.DriverModeDRA})
 			expectDrifted(true)
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).Reason).To(Equal(string(disruption.InstanceTypeNotFound)))

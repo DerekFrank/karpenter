@@ -181,7 +181,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 	Context("Single unallocated claim (A)", func() {
 		It("should provision a new NodeClaim, allocate the claim, and annotate the drivers (A1)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 2)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 2)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			claim := test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1))
 			ExpectApplied(ctx, env.Client, claim)
@@ -199,10 +199,10 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		})
 		It("should restrict instance types to those providing the requested device (A2)", func() {
 			// Only gpu-it provides the GPU device; no-gpu-it does not.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				gpuInstanceType("gpu-it", 1),
 				fake.NewInstanceType("no-gpu-it"),
-			}
+			})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -216,7 +216,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Expect(nodeClaims[0].Labels[corev1.LabelInstanceTypeStable]).To(Equal("gpu-it"))
 		})
 		It("should not annotate or allocate for a non-DRA pod (A3)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool)
 
 			pod := test.UnschedulablePod()
@@ -228,7 +228,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Expect(nodeClaims[0].Annotations).ToNot(HaveKey(v1.DRADriversAnnotationKey))
 		})
 		It("should resolve and allocate a claim generated from a ResourceClaimTemplate (A4)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			// The pod references a ResourceClaimTemplate; the framework generates the per-pod claim (the integration
 			// analog of the in-cluster claim-template controller) before scheduling.
@@ -253,7 +253,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 	Context("Template (in-flight) device allocation (B)", func() {
 		It("should pack multiple pods onto one NodeClaim using distinct devices (B1)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 2)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 2)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client,
 				test.ResourceClaimForRequests("claim-a", test.ExactDeviceRequest("req", "gpu", 1)),
@@ -273,7 +273,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Expect(devicesA).ToNot(ConsistOf(devicesB), "claims must not share a device")
 		})
 		It("should create a second NodeClaim when per-node device capacity is exhausted (B2)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client,
 				test.ResourceClaimForRequests("claim-a", test.ExactDeviceRequest("req", "gpu", 1)),
@@ -292,7 +292,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 	Context("Allocation modes & constraints (F)", func() {
 		It("should allocate every matching device in All mode (F1)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 3)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 3)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.AllDeviceRequest("req", "gpu")))
 
@@ -315,7 +315,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 					fake.Device("gpu-1", map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{pcieRoot: test.StringAttribute("root-a")}),
 				),
 			))
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{it}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{it})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaim(resourcev1.ResourceClaim{
 				ObjectMeta: metav1.ObjectMeta{Name: "gpu-claim", Namespace: "default"},
@@ -352,7 +352,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		It("should bind the selected sub-request with a qualified reference when falling back (H1)", func() {
 			// Only 2 GPUs available: prefer-4 cannot be satisfied, so the claim must fall back to fallback-2.
 			// The bound result must reference the fallback sub-request via the qualified "req/fallback-2" form.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 2)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 2)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			claim := test.ResourceClaimForRequests("gpu-claim", test.FirstAvailableDeviceRequest("req",
 				test.DeviceSubRequest("prefer-4", "gpu", 4),
@@ -371,7 +371,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 		It("should bind the preferred sub-request with a qualified reference when it fits (H2)", func() {
 			// 4 GPUs available: the preferred sub-request wins. The bound result references "req/prefer-4".
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 4)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 4)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			claim := test.ResourceClaimForRequests("gpu-claim", test.FirstAvailableDeviceRequest("req",
 				test.DeviceSubRequest("prefer-4", "gpu", 4),
@@ -391,7 +391,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 	Context("requested-dra-drivers annotation (G)", func() {
 		It("should list every driver whose devices were allocated (G1)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuAndNICInstanceType("multi-it")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuAndNICInstanceType("multi-it")})
 			ExpectApplied(ctx, env.Client, nodePool,
 				test.DeviceClassWithSelector("gpu", gpuDriver),
 				test.DeviceClassWithSelector("nic", nicDriver),
@@ -415,7 +415,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 	Context("Multiple provisioner runs (H)", func() {
 		It("should not double-allocate a device across runs (H1)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client,
 				test.ResourceClaimForRequests("claim-a", test.ExactDeviceRequest("req", "gpu", 1)),
@@ -441,7 +441,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
 		})
 		It("should treat a claim allocated in a prior run as already-allocated (H2)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 2)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 2)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("shared-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -461,7 +461,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			_ = nodeA
 		})
 		It("should schedule on a later run once a missing claim is created (H3)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 
 			// Run 1: the referenced claim doesn't exist yet — pod is deferred, no NodeClaim.
@@ -486,7 +486,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 	Context("Enablement gating (N)", func() {
 		It("should reject DRA pods with a DRAError when IgnoreDRARequests is enabled (N1)", func() {
 			ctx = options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(true)}))
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -500,7 +500,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 	Context("Unsatisfiable / deferred (U)", func() {
 		It("should defer a pod whose ResourceClaim does not exist yet (U1)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 
 			pod := draPod("gpu", "missing-claim")
@@ -511,7 +511,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(0))
 		})
 		It("should fail to schedule when no instance type provides the requested device (U2)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.NewInstanceType("no-gpu-it")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("no-gpu-it")})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -521,7 +521,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(0))
 		})
 		It("should fail to schedule when the DeviceClass is missing (U3)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool)
 			// Note: no DeviceClass applied.
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
@@ -534,7 +534,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		It("should skip a claim-template reference whose generated name is nil (U4)", func() {
 			// A ResourceClaimTemplate reference whose status entry reports no generated claim name (claim generation was
 			// unnecessary). The allocator must skip it without panicking or allocating, and the pod schedules normally.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 
 			pod := draPodForClaims(test.PodResourceClaimTemplateReference("gpu", "gpu-template"))
@@ -556,7 +556,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			// plain-it provides no template devices, so both claims must be satisfied by the zoned in-cluster pools —
 			// forcing the genuine zone conflict (an instance type with a template GPU would let the gpu claim escape the
 			// zone constraint).
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")})
 			ExpectApplied(ctx, env.Client, nodePool,
 				test.DeviceClassWithSelector("gpu", gpuDriver),
 				test.DeviceClassWithSelector("nic", nicDriver),
@@ -582,13 +582,13 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		It("should fail when DRA prunes all instance types that otherwise fit (X3)", func() {
 			// Only the arm instance type provides the GPU device, but the pod requires amd64, so after DRA pruning no
 			// instance type satisfies both constraints.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				fake.NewInstanceType("arm-gpu-it",
 					fake.WithArchitecture("arm64"),
 					fake.WithResourceSliceTemplates(fake.ResourceSliceTemplate(gpuDriver, "arm-gpu-pool", fake.Devices("arm-gpu-0")...)),
 				),
 				fake.NewInstanceType("amd-no-gpu-it", fake.WithArchitecture("amd64")),
-			}
+			})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -607,7 +607,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 	Context("Cross-cutting / regression (R)", func() {
 		It("should handle a mixed batch of DRA and non-DRA pods (R1)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -620,7 +620,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			ExpectResourceClaimAllocated(ctx, env.Client, "default", "gpu-claim", gpuDriver)
 		})
 		It("should surface DRA allocation metadata keyed by claim namespaced name (R2)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -635,7 +635,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 	Context("In-cluster device allocation against existing nodes (C)", func() {
 		It("should bind to an existing initialized node whose published device satisfies the claim (C1)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -656,7 +656,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Expect(devices).To(ConsistOf(test.NodeLocalPoolName(gpuDriver, node.Name) + "/incluster-gpu-0"))
 		})
 		It("should prefer an existing node's published device over launching a new node (C2)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -675,7 +675,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		})
 		It("should not allocate a device that requires a well-known label the existing node lacks (C3)", func() {
 			// plain-it provides no templates, so the claim can only be satisfied by the in-cluster device.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -719,7 +719,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 	Context("Topology propagation from node-local devices (D)", func() {
 		It("should tighten a new NodeClaim to the zone of a zoned in-cluster device (D1)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 			// A cluster-managed pool restricts its device to test-zone-2.
@@ -739,7 +739,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Expect(req.Values).To(ConsistOf("test-zone-2"))
 		})
 		It("should allocate the zoned in-cluster device that matches a pod's zone affinity (D3)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 			ExpectApplied(ctx, env.Client,
@@ -755,7 +755,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		It("should collapse a NodeClaim to the shared zone of two compatibly-zoned claims (D2)", func() {
 			// plain-it provides no templates, so both claims are satisfied by the zoned in-cluster pools and both
 			// contribute their zone requirement — exercising the intersection of two device topologies.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")})
 			ExpectApplied(ctx, env.Client, nodePool,
 				test.DeviceClassWithSelector("gpu", gpuDriver),
 				test.DeviceClassWithSelector("nic", nicDriver),
@@ -791,7 +791,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			// Two pods reference the same claim in one provisioning round. The claim is satisfied by a cluster-wide
 			// in-cluster device (not a template), so it is allocated once and the second pod reuses that in-memory
 			// allocation rather than re-running the DFS or allocating a second device.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, clusterWideSlice("shared-gpu-pool", gpuDriver, "shared-gpu-0", "shared-gpu-1"))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("shared-claim", test.ExactDeviceRequest("req", "gpu", 1)))
@@ -807,7 +807,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Expect(devices).To(HaveLen(1))
 		})
 		It("should land a second pod on the same NodeClaim for a template-allocated shared claim (E2)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 2)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 2)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("shared-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -828,7 +828,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		It("should not reallocate a cluster-wide device held by a live pod (V2)", func() {
 			// No instance type provides template GPUs, so the only GPU devices are the two cluster-wide ones below. A
 			// live pod holds device-0, so a new claim must be given device-1 — never the held device.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, clusterWideSlice("shared-gpu-pool", gpuDriver, "shared-gpu-0", "shared-gpu-1"))
 
@@ -849,7 +849,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		It("should reclaim a cluster-wide device whose only consumer is a deleting pod (V1)", func() {
 			// A single cluster-wide GPU device, held by a pod on a deleting node. Because the consuming pod is on a
 			// node being deleted, the allocator treats the device as available and the new claim reclaims it.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, clusterWideSlice("shared-gpu-pool", gpuDriver, "shared-gpu-0"))
 
@@ -879,7 +879,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 	Context("Slice sourcing / lifecycle edges (S)", func() {
 		It("should exclude published slices of an uninitialized node (S1)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -901,7 +901,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Expect(devices).ToNot(ConsistOf(test.NodeLocalPoolName(gpuDriver, node.Name) + "/incluster-gpu-0"))
 		})
 		It("should exclude slices owned by a node not in cluster state (S2)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -926,7 +926,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 	Context("Partially-initialized nodes (I)", func() {
 		It("should satisfy a pod via template devices for a pre-initialized node (I1)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -946,7 +946,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Expect(devices).ToNot(ConsistOf(test.NodeLocalPoolName(gpuDriver, node.Name) + "/incluster-gpu-0"))
 		})
 		It("should not double-count a node's devices across the uninitialized→initialized transition (I2)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 
 			// A pre-initialized node publishes its single GPU device in-cluster, but while uninitialized that device is
@@ -987,7 +987,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		})
 
 		It("should provision a node and allocate a capacity slice of a multi-allocatable device (P1)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{capacityGPUInstanceType("gpu-it", "16Gi")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{capacityGPUInstanceType("gpu-it", "16Gi")})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaim(resourcev1.ResourceClaim{
 				ObjectMeta: metav1.ObjectMeta{Name: "gpu-claim", Namespace: "default"},
@@ -1007,7 +1007,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		It("should pack multiple pods onto one multi-allocatable device via capacity (P2)", func() {
 			// A single multi-allocatable device with 16Gi; three pods each consume 4Gi (12Gi <= 16Gi), so all three
 			// share the one device on a single NodeClaim — the core consumable-capacity packing win.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{capacityGPUInstanceType("gpu-it", "16Gi")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{capacityGPUInstanceType("gpu-it", "16Gi")})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			pods := lo.Times(3, func(i int) *corev1.Pod {
 				name := fmt.Sprintf("cap-claim-%d", i)
@@ -1032,7 +1032,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		It("should create a second NodeClaim when device capacity is exhausted (P3)", func() {
 			// 16Gi device per node. Three 4Gi pods fit (12Gi); a fourth 8Gi pod (20Gi total) cannot share, forcing a
 			// second node.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{capacityGPUInstanceType("gpu-it", "16Gi")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{capacityGPUInstanceType("gpu-it", "16Gi")})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			var pods []*corev1.Pod
 			for i, amount := range []string{"4Gi", "4Gi", "4Gi", "8Gi"} {
@@ -1058,7 +1058,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			// A cluster-wide multi-allocatable device with 16Gi, partially consumed: a live pod holds 4Gi and a pod on a
 			// deleting node holds 10Gi. Only 2Gi is nominally free, but the deleting pod's 10Gi must be reclaimed, so a
 			// new 10Gi claim fits on the existing device (exercises B2 partial subtraction end to end).
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("plain-it")})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, sharedCapacitySlice("shared-gpu-pool", gpuDriver, "shared-gpu-0", "16Gi"))
 
@@ -1099,7 +1099,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		})
 
 		It("should fail to schedule when a single request exceeds total device capacity (P6)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{capacityGPUInstanceType("gpu-it", "16Gi")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{capacityGPUInstanceType("gpu-it", "16Gi")})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaim(resourcev1.ResourceClaim{
 				ObjectMeta: metav1.ObjectMeta{Name: "gpu-claim", Namespace: "default"},
@@ -1116,7 +1116,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 		It("should fail to schedule when a requested capacity dimension is not offered (P8)", func() {
 			// The device offers only "memory" capacity; a request for "bandwidth" can't be satisfied by any device.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{capacityGPUInstanceType("gpu-it", "16Gi")}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{capacityGPUInstanceType("gpu-it", "16Gi")})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaim(resourcev1.ResourceClaim{
 				ObjectMeta: metav1.ObjectMeta{Name: "gpu-claim", Namespace: "default"},
@@ -1136,11 +1136,11 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 		It("should reject a request that violates a ValidValues RequestPolicy (P9)", func() {
 			// Device capacity restricted to {4Gi,8Gi,16Gi}; a 32Gi request exceeds all valid values and is rejected.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{capacityPolicyGPUInstanceType("gpu-it", "16Gi",
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{capacityPolicyGPUInstanceType("gpu-it", "16Gi",
 				&resourcev1.CapacityRequestPolicy{
 					Default:     new(resource.MustParse("4Gi")),
 					ValidValues: []resource.Quantity{resource.MustParse("4Gi"), resource.MustParse("8Gi"), resource.MustParse("16Gi")},
-				})}
+				})})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaim(resourcev1.ResourceClaim{
 				ObjectMeta: metav1.ObjectMeta{Name: "gpu-claim", Namespace: "default"},
@@ -1158,8 +1158,8 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		It("should apply RequestPolicy.Default for an unspecified dimension, enabling packing (P10)", func() {
 			// Device has 16Gi with a Default consumption of 4Gi. Three pods that request the device WITHOUT naming the
 			// capacity dimension each consume the 4Gi default (not the whole device), so all three pack onto one device.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{capacityPolicyGPUInstanceType("gpu-it", "16Gi",
-				&resourcev1.CapacityRequestPolicy{Default: new(resource.MustParse("4Gi"))})}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{capacityPolicyGPUInstanceType("gpu-it", "16Gi",
+				&resourcev1.CapacityRequestPolicy{Default: new(resource.MustParse("4Gi"))})})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			pods := lo.Times(3, func(i int) *corev1.Pod {
 				name := fmt.Sprintf("default-claim-%d", i)
@@ -1187,9 +1187,9 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 		It("should pack counter-constrained profiles onto one NodeClaim within budget (K1)", func() {
 			// Budget memory:80Gi; two profiles each consume 40Gi → both fit on one node's pool.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				partitionableGPUInstanceType("gpu-it", quantities("memory", "80Gi"), 2, quantities("memory", "40Gi")),
-			}
+			})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client,
 				test.ResourceClaimForRequests("claim-a", test.ExactDeviceRequest("req", "gpu", 1)),
@@ -1207,9 +1207,9 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 		It("should create a second NodeClaim when the counter budget is exhausted (K2)", func() {
 			// Budget 80Gi; three 40Gi profiles (120Gi) cannot all draw from one pool → a second node is required.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				partitionableGPUInstanceType("gpu-it", quantities("memory", "80Gi"), 3, quantities("memory", "40Gi")),
-			}
+			})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			pods := lo.Times(3, func(i int) *corev1.Pod {
 				name := fmt.Sprintf("claim-%d", i)
@@ -1227,9 +1227,9 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 		It("should track multiple counter dimensions independently (K3)", func() {
 			// Budget memory:80Gi, compute:100. Two profiles consume memory:40Gi + compute:50 each → both fit.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				partitionableGPUInstanceType("gpu-it", quantities("memory", "80Gi", "compute", "100"), 2, quantities("memory", "40Gi", "compute", "50")),
-			}
+			})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client,
 				test.ResourceClaimForRequests("claim-a", test.ExactDeviceRequest("req", "gpu", 1)),
@@ -1247,9 +1247,9 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 		It("should fail to schedule when a single profile exceeds the counter budget (K5)", func() {
 			// Budget memory:40Gi; the single profile consumes 80Gi — over budget, so no device is allocatable.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				partitionableGPUInstanceType("gpu-it", quantities("memory", "40Gi"), 1, quantities("memory", "80Gi")),
-			}
+			})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -1263,7 +1263,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			// The device consumes from a counter set name that the pool's SharedCounters doesn't define. The allocator
 			// marks the pool invalid (getAndValidateCounterSets / validateDeviceCounterConsumption), so no device is
 			// allocatable and the pod can't schedule.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				fake.NewInstanceType("gpu-it", fake.WithResourceSliceTemplates(
 					fake.ResourceSliceTemplateWithCounters(gpuDriver, "gpu-it-pool", fake.CounterSet(counterSetName, quantities("memory", "80Gi"))),
 					fake.ResourceSliceTemplate(gpuDriver, "gpu-it-pool",
@@ -1272,7 +1272,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 						),
 					),
 				)),
-			}
+			})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 
@@ -1284,9 +1284,9 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 
 		It("should never co-locate profiles whose combined consumption exceeds a dimension budget (K7)", func() {
 			// Budget compute:100; two profiles each consume compute:60 (120 > 100). They must land on separate nodes.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				partitionableGPUInstanceType("gpu-it", quantities("compute", "100"), 2, quantities("compute", "60")),
-			}
+			})
 			ExpectApplied(ctx, env.Client, nodePool, test.DeviceClassWithSelector("gpu", gpuDriver))
 			ExpectApplied(ctx, env.Client,
 				test.ResourceClaimForRequests("claim-a", test.ExactDeviceRequest("req", "gpu", 1)),
@@ -1349,7 +1349,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		BeforeEach(func() {
 			v1.WellKnownLabels.Insert(fake.DriverModeGPULabelKey, fake.DriverModeNICLabelKey)
 			DeferCleanup(func() { v1.WellKnownLabels.Delete(fake.DriverModeGPULabelKey, fake.DriverModeNICLabelKey) })
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.DriverModeInstanceType("mode-it", 2, nil)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.DriverModeInstanceType("mode-it", 2, nil)})
 			ExpectApplied(ctx, env.Client, test.DeviceClassWithSelector("gpu", gpuDriver), test.DeviceClassWithSelector("nic", nicDriver))
 		})
 
@@ -1373,7 +1373,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			// DRA offerings' CapacityOverride (zero device-plugin GPUs) keeps the pod out of them.
 			instanceType := fake.DriverModeInstanceType("mode-it", 2, nil)
 			slices.Reverse(instanceType.Offerings)
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{instanceType}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{instanceType})
 			ExpectApplied(ctx, env.Client, nodePool)
 			pod := devicePluginGPUPod()
 			provisionDRA(pod)
@@ -1467,11 +1467,11 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 				return scheduling.NewRequirements(scheduling.NewRequirement(corev1.LabelTopologyZone, corev1.NodeSelectorOpIn, zone))
 			}
 			tier := resourcev1.QualifiedName(gpuDriver + "/tier")
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{fake.NewInstanceType("zoned-sets-it",
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("zoned-sets-it",
 				fake.WithDynamicResources(zoneReq("test-zone-2"), fake.ResourceSliceTemplate(gpuDriver, "zone-2-gpus", fake.Devices("gpu-z2")...)),
 				fake.WithDynamicResources(zoneReq("test-zone-1"), fake.ResourceSliceTemplate(gpuDriver, "zone-1-gpus",
 					fake.Device("gpu-z1", map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{tier: {StringValue: new("preferred")}}))),
-			)}
+			)})
 			ExpectApplied(ctx, env.Client, nodePool, test.ResourceClaimForRequests("gpu-claim", test.FirstAvailableDeviceRequest("req",
 				resourcev1.DeviceSubRequest{
 					Name: "preferred", DeviceClassName: "gpu", Count: 1,
@@ -1494,11 +1494,14 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			})).To(ConsistOf("gpu-z2"))
 		})
 		It("should not use a set whose offerings are all unavailable as a device source (M7)", func() {
-			for _, o := range cloudProvider.InstanceTypeList[0].Offerings {
+			// The provider owns the offerings it reports: change them on a new instance type, and set it.
+			instanceType := fake.DriverModeInstanceType("mode-it", 2, nil)
+			for _, o := range instanceType.Offerings {
 				if o.Requirements.Get(fake.DriverModeGPULabelKey).Has(fake.DriverModeDRA) {
 					o.Available = false
 				}
 			}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{instanceType})
 			ExpectApplied(ctx, env.Client, nodePool, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 			draGPUPod := draPod("gpu", "gpu-claim")
 			dpGPUPod := devicePluginGPUPod()
@@ -1508,11 +1511,14 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			ExpectScheduled(ctx, env.Client, dpGPUPod)
 		})
 		It("should not provision for a DRA pod when every offering publishing its devices is unavailable (M7b)", func() {
-			for _, o := range cloudProvider.InstanceTypeList[0].Offerings {
+			// The provider owns the offerings it reports: change them on a new instance type, and set it.
+			instanceType := fake.DriverModeInstanceType("mode-it", 2, nil)
+			for _, o := range instanceType.Offerings {
 				if o.Requirements.Get(fake.DriverModeGPULabelKey).Has(fake.DriverModeDRA) {
 					o.Available = false
 				}
 			}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{instanceType})
 			ExpectApplied(ctx, env.Client, nodePool, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 			pod := draPod("gpu", "gpu-claim")
 			provisionDRA(pod)
@@ -1521,11 +1527,14 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(BeEmpty())
 		})
 		It("should not provision for a device-plugin pod when every device-plugin offering is unavailable (M7c)", func() {
-			for _, o := range cloudProvider.InstanceTypeList[0].Offerings {
+			// The provider owns the offerings it reports: change them on a new instance type, and set it.
+			instanceType := fake.DriverModeInstanceType("mode-it", 2, nil)
+			for _, o := range instanceType.Offerings {
 				if o.Requirements.Get(fake.DriverModeGPULabelKey).Has(fake.DriverModeDevicePlugin) {
 					o.Available = false
 				}
 			}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{instanceType})
 			ExpectApplied(ctx, env.Client, nodePool)
 			pod := devicePluginGPUPod()
 			provisionDRA(pod)
@@ -1537,7 +1546,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			partial := fake.DriverModeInstanceType("partial-it", 2, func(gpuMode, nicMode string) bool {
 				return gpuMode != fake.DriverModeDRA || nicMode != fake.DriverModeDRA
 			})
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{partial}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{partial})
 			ExpectApplied(ctx, env.Client, nodePool,
 				test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)),
 				test.ResourceClaimForRequests("nic-claim", test.ExactDeviceRequest("req", "nic", 1)),
@@ -1547,12 +1556,12 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			ExpectNotScheduled(ctx, env.Client, pod)
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(BeEmpty())
 
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				fake.DriverModeInstanceType("partial-it", 2, func(gpuMode, nicMode string) bool {
 					return gpuMode != fake.DriverModeDRA || nicMode != fake.DriverModeDRA
 				}),
 				fake.DriverModeInstanceType("full-it", 2, nil),
-			}
+			})
 			provisionDRA(pod)
 			Expect(ExpectScheduled(ctx, env.Client, pod).Labels).To(HaveKeyWithValue(corev1.LabelInstanceTypeStable, "full-it"))
 		})
@@ -1591,7 +1600,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Expect(ExpectScheduled(ctx, env.Client, pod).Name).ToNot(Equal(node.Name))
 		})
 		It("should keep an unscoped set's behavior unchanged (M12)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{gpuInstanceType("gpu-it", 1)})
 			ExpectApplied(ctx, env.Client, nodePool, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 1)))
 			pod := draPod("gpu", "gpu-claim")
 			provisionDRA(pod)
@@ -1672,7 +1681,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		})
 
 		DescribeTable("should narrow to the set whose own counter budget fits the claim (N1)", func(bFirst bool) {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{reusedInstanceType(bFirst)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{reusedInstanceType(bFirst)})
 			ExpectApplied(ctx, env.Client, nodePool, test.ResourceClaimForRequests("gpu-claim", test.ExactDeviceRequest("req", "gpu", 2)))
 			pod := draPod("gpu", "gpu-claim")
 			provisionDRA(pod)
@@ -1685,7 +1694,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Entry("set b first", true),
 		)
 		DescribeTable("should pack two single-device claims onto one NodeClaim within a set's budget (N2)", func(bFirst bool) {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{reusedInstanceType(bFirst)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{reusedInstanceType(bFirst)})
 			// Both claims prefer set "a", whichever set is listed first.
 			preferA := func() resourcev1.DeviceRequest {
 				return test.FirstAvailableDeviceRequest("req",
@@ -1715,7 +1724,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Entry("set b first", true),
 		)
 		DescribeTable("should split a pod pinned to one set from a claim only the other set fits (N3)", func(bFirst bool) {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{reusedInstanceType(bFirst)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{reusedInstanceType(bFirst)})
 			modeBPool := test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{
 				Requirements: []v1.NodeSelectorRequirementWithMinValues{{Key: fake.DriverModeGPULabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{modeB}}},
 			}}}})
@@ -1738,7 +1747,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 			Entry("set b first", true),
 		)
 		DescribeTable("should split a pod that pins one set itself from a claim only the other set fits (N3b)", func(bFirst bool) {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{reusedInstanceType(bFirst)}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{reusedInstanceType(bFirst)})
 			ExpectApplied(ctx, env.Client, nodePool,
 				test.ResourceClaimForRequests("pinned-claim", test.ExactDeviceRequest("req", "gpu", 1)),
 				test.ResourceClaimForRequests("pair-claim", test.ExactDeviceRequest("req", "gpu", 2)),

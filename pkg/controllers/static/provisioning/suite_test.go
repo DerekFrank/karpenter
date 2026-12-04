@@ -122,7 +122,8 @@ var _ = BeforeEach(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	cloudProvider.Reset()
 	cs = NewClusterState(ctx, env, cloudProvider)
-	UseInstanceTypeFeed(cs, cloudProvider)
+	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
+	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 	virtualPodCache := virtualpods.NewVirtualPodCache(env.Overlay)
 	prov = newProvisioner(env.Overlay, virtualPodCache)
 	controller = static.NewController(cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, prov)

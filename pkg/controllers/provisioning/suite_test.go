@@ -86,7 +86,7 @@ var _ = BeforeSuite(func() {
 	cloudProvider = fake.NewCloudProvider()
 	predictionStore = prediction.NewStore(env.Overlay)
 	provClock = test.NewClockView(env.Clock)
-	instanceTypes, _ := cloudProvider.GetInstanceTypes(ctx, nil)
+	instanceTypes := cloudProvider.InstanceTypeList()
 	instanceTypeMap = map[string]*cloudprovider.InstanceType{}
 	for _, it := range instanceTypes {
 		instanceTypeMap[it.Name] = it
@@ -106,7 +106,8 @@ var _ = BeforeEach(func() {
 	karpentercluster.PodSchedulingDecisionSeconds.Reset()
 	pscheduling.DefaultTerminationGracePeriod = nil
 	cs = NewClusterState(ctx, env, cloudProvider)
-	UseInstanceTypeFeed(cs, cloudProvider)
+	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
+	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, cs.CapacityQuotaState, provClock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 })
 
@@ -326,12 +327,15 @@ var _ = Describe("Provisioning", func() {
 			ExpectApplied(ctx, env.Client, nodePool, pod)
 			Expect(cs.InstanceTypes.FeedStatus(nodePool)).To(Equal(karpentercluster.FeedPublished))
 
-			// The NodeClass's spec changes, and the feed hasn't asked the provider about its new generation.
+			// The NodeClass's spec changes, and the provider hasn't answered the feed's ask about its new generation. The
+			// patch goes through env.Overlay, which doesn't wait for the NodeClass to be published.
+			release := cloudProvider.HoldInstanceTypes(nodePool.Spec.Template.Spec.NodeClassRef.Name)
+			DeferCleanup(release)
 			nodeClass := &v1alpha1.TestNodeClass{}
 			Expect(env.Client.Get(ctx, client.ObjectKey{Name: nodePool.Spec.Template.Spec.NodeClassRef.Name}, nodeClass)).To(Succeed())
 			stored := nodeClass.DeepCopy()
 			nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
-			Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
+			Expect(env.Overlay.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
 			Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPending))
 
 			prov.Trigger(pod.UID)
@@ -347,8 +351,8 @@ var _ = Describe("Provisioning", func() {
 			req, _ := wakes.Get()
 			wakes.Done(req)
 
-			ExpectInstanceTypesPublished(ctx, env.Client)
-			Expect(cs.InstanceTypes.FeedStatus(nodePool)).To(Equal(karpentercluster.FeedPublished))
+			release()
+			Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPublished))
 			Eventually(wakes.Len).Should(Equal(1), "want a wake for the publish")
 
 			// The pass the publish wakes schedules the pod the wait held, with no trigger of its own.
@@ -376,8 +380,8 @@ var _ = Describe("Provisioning", func() {
 				Expect(nodeClaims).To(HaveLen(1))
 				Expect(nodeClaims[0].Labels).To(HaveKeyWithValue(v1.NodePoolLabelKey, healthy.Name))
 			},
-			Entry("when the provider fails", func(name string) { cloudProvider.ErrorsForNodeClass[name] = fmt.Errorf("unavailable") }),
-			Entry("when the provider is behind the NodeClass's generation", func(name string) { cloudProvider.ObservedGenerations[name] = 0 }),
+			Entry("when the provider fails", func(name string) { cloudProvider.SetErrorForNodeClass(name, fmt.Errorf("unavailable")) }),
+			Entry("when the provider is behind the NodeClass's generation", func(name string) { cloudProvider.SetObservedGeneration(name, 0) }),
 		)
 	})
 	It("should provision nodes", func() {
@@ -626,8 +630,7 @@ var _ = Describe("Provisioning", func() {
 	})
 	It("should schedule all pods on one inflight node when node is in deleting state", func() {
 		nodePool := test.NodePool()
-		its, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-		Expect(err).To(BeNil())
+		its := cloudProvider.InstanceTypesForNodePool(nodePool)
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{
 				Labels: map[string]string{
@@ -671,18 +674,18 @@ var _ = Describe("Provisioning", func() {
 
 		// Add three instance types, one that's what we want, one that's slightly smaller, one that's slightly bigger.
 		// If we miscalculate resources, we'll schedule to the smaller instance type rather than the larger one
-		cloudProvider.InstanceTypeList = AddInstanceResources(cloudProvider.InstanceTypeList, corev1.ResourceList{
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 10)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 4)),
-		})
-		cloudProvider.InstanceTypeList = AddInstanceResources(cloudProvider.InstanceTypeList, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 11)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 5)),
-		})
-		cloudProvider.InstanceTypeList = AddInstanceResources(cloudProvider.InstanceTypeList, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 12)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 6)),
-		})
+		}))
 
 		pod := test.UnschedulablePod(test.PodOptions{
 			ResourceRequirements: corev1.ResourceRequirements{
@@ -722,18 +725,18 @@ var _ = Describe("Provisioning", func() {
 
 		// Add three instance types, one that's what we want, one that's slightly smaller, one that's slightly bigger.
 		// If we miscalculate resources, we'll schedule to the smaller instance type rather than the larger one
-		cloudProvider.InstanceTypeList = AddInstanceResources(cloudProvider.InstanceTypeList, corev1.ResourceList{
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 10)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 4)),
-		})
-		cloudProvider.InstanceTypeList = AddInstanceResources(cloudProvider.InstanceTypeList, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 11)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 5)),
-		})
-		cloudProvider.InstanceTypeList = AddInstanceResources(cloudProvider.InstanceTypeList, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 12)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 6)),
-		})
+		}))
 
 		pod := test.UnschedulablePod(test.PodOptions{
 			ResourceRequirements: corev1.ResourceRequirements{
@@ -773,18 +776,18 @@ var _ = Describe("Provisioning", func() {
 
 		// Add three instance types, one that's what we want, one that's slightly smaller, one that's slightly bigger.
 		// If we miscalculate resources, we'll schedule to the smaller instance type rather than the larger one
-		cloudProvider.InstanceTypeList = AddInstanceResources(cloudProvider.InstanceTypeList, corev1.ResourceList{
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 10)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 4)),
-		})
-		cloudProvider.InstanceTypeList = AddInstanceResources(cloudProvider.InstanceTypeList, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 11)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 5)),
-		})
-		cloudProvider.InstanceTypeList = AddInstanceResources(cloudProvider.InstanceTypeList, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 12)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 6)),
-		})
+		}))
 
 		pod := test.UnschedulablePod(test.PodOptions{
 			ResourceRequirements: corev1.ResourceRequirements{
@@ -824,18 +827,18 @@ var _ = Describe("Provisioning", func() {
 
 		// Add three instance types, one that's what we want, one that's slightly smaller, one that's slightly bigger.
 		// If we miscalculate resources, we'll schedule to the smaller instance type rather than the larger one
-		cloudProvider.InstanceTypeList = AddInstanceResources(cloudProvider.InstanceTypeList, corev1.ResourceList{
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 10)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 4)),
-		})
-		cloudProvider.InstanceTypeList = AddInstanceResources(cloudProvider.InstanceTypeList, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 11)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 5)),
-		})
-		cloudProvider.InstanceTypeList = AddInstanceResources(cloudProvider.InstanceTypeList, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 12)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 6)),
-		})
+		}))
 
 		pod := test.UnschedulablePod(test.PodOptions{
 			PodResourceRequirements: corev1.ResourceRequirements{
@@ -2085,7 +2088,7 @@ var _ = Describe("Provisioning", func() {
 					},
 				},
 			})
-			ExpectApplied(ctx, env.Client, nodePool)
+			ExpectApplied(ctx, env.Client, test.NodeClass(v1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: "test"}}), nodePool)
 			pod := test.UnschedulablePod()
 			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 
@@ -3130,7 +3133,7 @@ var _ = Describe("Provisioning", func() {
 							}),
 						),
 					)
-					cloudProvider.InstanceTypeList = instanceTypes
+					cloudProvider.SetInstanceTypes(instanceTypes)
 
 					ExpectApplied(ctx, env.Client, defaultNodePool)
 					pod := test.UnschedulablePod(test.PodOptions{
@@ -3183,7 +3186,7 @@ var _ = Describe("Provisioning", func() {
 							}),
 						),
 					)
-					cloudProvider.InstanceTypeList = instanceTypes
+					cloudProvider.SetInstanceTypes(instanceTypes)
 
 					ExpectApplied(ctx, env.Client, defaultNodePool)
 					pod := test.UnschedulablePod(test.PodOptions{
@@ -3246,7 +3249,7 @@ var _ = Describe("Provisioning", func() {
 							}),
 						),
 					)
-					cloudProvider.InstanceTypeList = instanceTypes
+					cloudProvider.SetInstanceTypes(instanceTypes)
 
 					ExpectApplied(ctx, env.Client, defaultNodePool)
 
@@ -3324,7 +3327,7 @@ var _ = Describe("Provisioning", func() {
 							}),
 						),
 					)
-					cloudProvider.InstanceTypeList = instanceTypes
+					cloudProvider.SetInstanceTypes(instanceTypes)
 
 					ExpectApplied(ctx, env.Client, defaultNodePool)
 
@@ -3435,7 +3438,7 @@ var _ = Describe("Provisioning", func() {
 							},
 						),
 					))
-					cloudProvider.InstanceTypeList = instanceTypes
+					cloudProvider.SetInstanceTypes(instanceTypes)
 
 					ExpectApplied(ctx, env.Client, nodePool)
 					pod := test.UnschedulablePod(test.PodOptions{
@@ -3452,7 +3455,7 @@ var _ = Describe("Provisioning", func() {
 				It("should not schedule when pod volume topology narrows zones below minValues", func() {
 					// The instance type offers all three zones, but the pod's volume topology narrows the
 					// NodeClaim requirements to a single zone, which can't satisfy minValues=3
-					cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{multiZoneInstanceType("instance-type-1", "test-zone-1", "test-zone-2", "test-zone-3")}
+					cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{multiZoneInstanceType("instance-type-1", "test-zone-1", "test-zone-2", "test-zone-3")})
 
 					storageClass := test.StorageClass(test.StorageClassOptions{
 						Zones:             []string{"test-zone-1"},
@@ -3503,7 +3506,7 @@ var _ = Describe("Provisioning", func() {
 							},
 						),
 					))
-					cloudProvider.InstanceTypeList = instanceTypes
+					cloudProvider.SetInstanceTypes(instanceTypes)
 
 					ExpectApplied(ctx, env.Client, nodePool)
 					pod := test.UnschedulablePod(test.PodOptions{
@@ -3540,7 +3543,7 @@ var _ = Describe("Provisioning", func() {
 					// NodeClaim requirements to a single zone. minValues must be relaxed against the narrowed
 					// requirements, otherwise the NodeClaim is created with one zone value and minValues=3,
 					// which fails CRD validation
-					cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{multiZoneInstanceType("instance-type-1", "test-zone-1", "test-zone-2", "test-zone-3")}
+					cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{multiZoneInstanceType("instance-type-1", "test-zone-1", "test-zone-2", "test-zone-3")})
 
 					storageClass := test.StorageClass(test.StorageClassOptions{
 						Zones:             []string{"test-zone-1"},
@@ -3634,7 +3637,7 @@ var _ = Describe("Provisioning", func() {
 							},
 						),
 					))
-					cloudProvider.InstanceTypeList = instanceTypes
+					cloudProvider.SetInstanceTypes(instanceTypes)
 
 					ExpectApplied(ctx, env.Client, defaultNodePool)
 					pod := test.UnschedulablePod(test.PodOptions{

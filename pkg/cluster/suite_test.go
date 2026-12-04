@@ -70,12 +70,12 @@ var _ = AfterSuite(func() {
 
 var _ = BeforeEach(func() {
 	env.Clock.SetTime(time.Now())
-	cloudProvider.InstanceTypeList = fake.InstanceTypesAssorted()
+	cloudProvider.SetInstanceTypes(fake.InstanceTypesAssorted())
 	cs = NewClusterState(ctx, env, cloudProvider)
-	UseInstanceTypeFeed(cs, cloudProvider)
 	pvcDriverController = driver.NewController(env.Overlay, cs.PVCs)
 	nodePool = test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "default"}})
-	ExpectApplied(ctx, env.Client, nodePool)
+	// The NodePool's NodeClass, which the env-run instance type feed publishes the provider's instance types of.
+	ExpectApplied(ctx, env.Client, test.DefaultNodeClass(), nodePool)
 })
 
 var _ = AfterEach(func() {

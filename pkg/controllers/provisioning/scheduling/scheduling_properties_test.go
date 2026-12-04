@@ -31,11 +31,11 @@ var _ = Describe("Scheduling Properties", func() {
 	var cfg schedulingproperties.Config
 	BeforeEach(func() {
 		launcher := fake.NewCloudProvider()
-		launcher.InstanceTypeList = fake.InstanceTypesAssorted()
+		launcher.SetInstanceTypes(fake.InstanceTypesAssorted())
 		nodeClass := object.GVK(&v1alpha1.TestNodeClass{}).GroupKind()
 		cfg = schedulingproperties.Config{
 			CloudProvider: launcher,
-			InstanceTypes: launcher.InstanceTypeList,
+			InstanceTypes: launcher.InstanceTypeList(),
 			Launch:        launcher.Create,
 			// Real providers restrict their own label domain, which also covers the NodeClass label that core stamps.
 			RestrictedLabelDomains: []string{nodeClass.Group},

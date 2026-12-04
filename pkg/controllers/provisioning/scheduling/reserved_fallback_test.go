@@ -100,7 +100,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 	})
 
 	It("fallback: a full reservation with no fallback yields no NodeClaim (pod falls through / pends, not a phantom reserved NodeClaim)", func() {
-		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{newReservedType(reservedOffering("r-full", true, 0))}
+		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{newReservedType(reservedOffering("r-full", true, 0))})
 		nodePool = reservedOnlyNodePool("reserved-type")
 		ExpectApplied(ctx, env.Client, nodePool)
 
@@ -117,7 +117,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 	})
 
 	It("fallback: a reservation that still has capacity is reserved normally (regression guard)", func() {
-		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{newReservedType(reservedOffering("r-has-cap", true, 3))}
+		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{newReservedType(reservedOffering("r-has-cap", true, 3))})
 		nodePool = reservedOnlyNodePool("reserved-type")
 		ExpectApplied(ctx, env.Client, nodePool)
 
@@ -131,7 +131,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 	})
 
 	It("a reservation marked unavailable is skipped even when it reports capacity (Available=false respected)", func() {
-		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{newReservedType(reservedOffering("r-unavail", false, 5))}
+		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{newReservedType(reservedOffering("r-unavail", false, 5))})
 		nodePool = reservedOnlyNodePool("reserved-type")
 		ExpectApplied(ctx, env.Client, nodePool)
 
@@ -145,7 +145,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 
 	It("strict (provisioning): a full-but-available reservation does not block scheduling and holds no reservation", func() {
 		// A mixed NodePool (allows reserved + on-demand/spot). The instance type's reservation is full but Available.
-		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{newReservedType(reservedOffering("r-full", true, 0))}
+		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{newReservedType(reservedOffering("r-full", true, 0))})
 		nodePool = test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{
 			Requirements: []v1.NodeSelectorRequirementWithMinValues{
 				{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"reserved-type"}},
@@ -174,7 +174,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 		// A reserved-ONLY NodePool (capacity-type In [reserved], no on-demand/spot fallback) whose reservation is full
 		// but Available. There is no non-reserved fallback, so strict must not create a NodeClaim that would be launched
 		// on-demand — this is the reserved-only mislaunch guard.
-		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{newReservedType(reservedOffering("r-full", true, 0))}
+		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{newReservedType(reservedOffering("r-full", true, 0))})
 		nodePool = test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{
 			Requirements: []v1.NodeSelectorRequirementWithMinValues{
 				{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"reserved-type"}},
@@ -196,7 +196,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 	})
 
 	It("strict (provisioning): a reservation with capacity is preferred over on-demand (regression guard)", func() {
-		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{newReservedType(reservedOffering("r-has-cap", true, 1))}
+		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{newReservedType(reservedOffering("r-has-cap", true, 1))})
 		nodePool = test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{
 			Requirements: []v1.NodeSelectorRequirementWithMinValues{
 				{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"reserved-type"}},
@@ -233,7 +233,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 
 	Context("fallback: full reservation falls through across NodePools", func() {
 		It("falls through to a lower-weight on-demand NodePool when the higher-weight reserved NodePool's reservation is full", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{newReservedType(reservedOffering("r-full", true, 0))}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{newReservedType(reservedOffering("r-full", true, 0))})
 			reserved := reservedOnlyNodePool("reserved-type")
 			reserved.Spec.Weight = new(int32(100))
 			od := onDemandNodePool("reserved-type")
@@ -252,7 +252,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 
 	Context("CreditReservationCapacity (terminate-first feasibility pass)", func() {
 		It("schedules onto a full reservation once a slot is credited back (strict)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{newReservedType(reservedOffering("r-full", true, 0))}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{newReservedType(reservedOffering("r-full", true, 0))})
 			ExpectApplied(ctx, env.Client, reservedOnlyNodePool("reserved-type"))
 
 			pod := smallPod()
@@ -264,7 +264,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 		})
 
 		It("credits only the granted number of slots — a surplus pod still fails under strict (multi-pod/single-slot)", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{newReservedType(reservedOffering("r-full", true, 0))}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{newReservedType(reservedOffering("r-full", true, 0))})
 			// Anti-affinity forces each pod onto its own node, so two pods need two reserved slots.
 			antiAffinityPod := func() *corev1.Pod {
 				return test.UnschedulablePod(test.PodOptions{
@@ -319,7 +319,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 		}
 
 		It("relaxes the preference and falls back to on-demand in a NodePool that allows it", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{instanceType("reserved-type", reservedOffering("r-full", true, 0))}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{instanceType("reserved-type", reservedOffering("r-full", true, 0))})
 			ExpectApplied(ctx, env.Client, nodePoolWith(10, "reserved-type", v1.CapacityTypeReserved, v1.CapacityTypeOnDemand))
 
 			pod := test.UnschedulablePod(podOpts(test.PodOptions{NodePreferences: preferReserved}))
@@ -331,7 +331,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 			Expect(results.NewNodeClaims[0].Requirements.Get(v1.CapacityTypeLabelKey).Has(v1.CapacityTypeOnDemand)).To(BeTrue())
 		})
 		It("provisions a node for the pod end to end", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{instanceType("reserved-type", reservedOffering("r-full", true, 0))}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{instanceType("reserved-type", reservedOffering("r-full", true, 0))})
 			ExpectApplied(ctx, env.Client, nodePoolWith(10, "reserved-type", v1.CapacityTypeReserved, v1.CapacityTypeOnDemand))
 
 			pod := test.UnschedulablePod(podOpts(test.PodOptions{NodePreferences: preferReserved}))
@@ -339,7 +339,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 			ExpectScheduled(ctx, env.Client, pod)
 		})
 		It("doesn't launch on-demand in a reserved-only NodePool", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{instanceType("reserved-type", reservedOffering("r-full", true, 0))}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{instanceType("reserved-type", reservedOffering("r-full", true, 0))})
 			ExpectApplied(ctx, env.Client, nodePoolWith(10, "reserved-type", v1.CapacityTypeReserved))
 
 			pod := test.UnschedulablePod(podOpts(test.PodOptions{NodePreferences: preferReserved}))
@@ -349,7 +349,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 			Expect(results.PodErrors).To(HaveKey(pod))
 		})
 		It("doesn't launch on-demand for a pod that requires reserved, even if it has other preferences to relax", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{instanceType("reserved-type", reservedOffering("r-full", true, 0))}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{instanceType("reserved-type", reservedOffering("r-full", true, 0))})
 			ExpectApplied(ctx, env.Client, nodePoolWith(10, "reserved-type", v1.CapacityTypeReserved, v1.CapacityTypeOnDemand))
 
 			pod := test.UnschedulablePod(podOpts(test.PodOptions{
@@ -366,7 +366,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 		It("reserves a sibling reservation with capacity instead of treating a full one as exhaustion", func() {
 			it := instanceType("reserved-type", reservedOffering("r-full", true, 0))
 			it.Offerings = append(it.Offerings, reservedOffering("r-has-cap", true, 1))
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{it}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{it})
 			ExpectApplied(ctx, env.Client, nodePoolWith(10, "reserved-type", v1.CapacityTypeReserved))
 
 			pod := test.UnschedulablePod(podOpts(test.PodOptions{NodePreferences: preferReserved}))
@@ -377,10 +377,10 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 			Expect(results.NewNodeClaims[0].Requirements.Get(v1alpha1.LabelReservationID).Values()).To(ConsistOf("r-has-cap"))
 		})
 		It("honors the preference via a lower-weight NodePool's reservation before relaxing it", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				instanceType("type-a", reservedOffering("r-full", true, 0)),
 				instanceType("type-b", reservedOffering("r-has-cap", true, 1)),
-			}
+			})
 			ExpectApplied(ctx, env.Client,
 				nodePoolWith(100, "type-a", v1.CapacityTypeReserved, v1.CapacityTypeOnDemand),
 				nodePoolWith(10, "type-b", v1.CapacityTypeReserved),
@@ -394,10 +394,10 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 			Expect(results.NewNodeClaims[0].Requirements.Get(v1alpha1.LabelReservationID).Values()).To(ConsistOf("r-has-cap"))
 		})
 		It("relaxes the preference when a lower-weight NodePool's reservation is also full", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				instanceType("type-a", reservedOffering("r-full-a", true, 0)),
 				instanceType("type-b", reservedOffering("r-full-b", true, 0)),
-			}
+			})
 			ExpectApplied(ctx, env.Client,
 				nodePoolWith(100, "type-a", v1.CapacityTypeReserved, v1.CapacityTypeOnDemand),
 				nodePoolWith(10, "type-b", v1.CapacityTypeReserved),
@@ -412,7 +412,7 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 			Expect(results.NewNodeClaims[0].Requirements.Get(v1.CapacityTypeLabelKey).Has(v1.CapacityTypeOnDemand)).To(BeTrue())
 		})
 		It("falls through from a full reserved-only NodePool to a lower-weight on-demand NodePool", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{instanceType("reserved-type", reservedOffering("r-full", true, 0))}
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{instanceType("reserved-type", reservedOffering("r-full", true, 0))})
 			ExpectApplied(ctx, env.Client,
 				nodePoolWith(100, "reserved-type", v1.CapacityTypeReserved),
 				nodePoolWith(10, "reserved-type", v1.CapacityTypeOnDemand),
@@ -428,10 +428,10 @@ var _ = Describe("Reserved Instance Types/Full-but-available (capacity-availabil
 		It("doesn't relax while a reservation with capacity is pessimistically held, regardless of concurrency", func() {
 			// The second pod can't reserve r-has-cap this pass (the first pod holds it), so it must defer to the next loop
 			// rather than relax to on-demand, even though a lower-weight NodePool's reservation is full.
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				instanceType("type-a", reservedOffering("r-has-cap", true, 1)),
 				instanceType("type-b", reservedOffering("r-full", true, 0)),
-			}
+			})
 			ExpectApplied(ctx, env.Client,
 				nodePoolWith(100, "type-a", v1.CapacityTypeOnDemand),
 				nodePoolWith(50, "type-a", v1.CapacityTypeReserved, v1.CapacityTypeOnDemand),

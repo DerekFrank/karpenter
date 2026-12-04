@@ -56,9 +56,8 @@ var _ = Describe("Cost", func() {
 		}
 		instanceType = &cloudprovider.InstanceType{Name: "test-instance", Offerings: []*cloudprovider.Offering{spot, onDemand},
 			Requirements: scheduling.NewLabelRequirements(map[string]string{corev1.LabelInstanceTypeStable: "test-instance"})}
-		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{instanceType}
+		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{instanceType})
 		ExpectApplied(ctx, env.Client, pool, pool2)
-		ExpectInstanceTypesPublished(ctx, env.Client)
 	})
 	nodeClaimCost := func(s karpentercluster.State, nc *v1.NodeClaim) func() float64 {
 		return func() float64 {
@@ -121,10 +120,9 @@ var _ = Describe("Cost", func() {
 		nc := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeOnDemand)
 		ExpectApplied(ctx, env.Client, nc)
 		Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 3.00, 1e-9))
-		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{{Name: instanceType.Name, Offerings: []*cloudprovider.Offering{
+		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{{Name: instanceType.Name, Offerings: []*cloudprovider.Offering{
 			spot, {Requirements: onDemand.Requirements, Price: 4.00, Available: true, Compatible: true},
-		}}}
-		ExpectInstanceTypesPublished(ctx, env.Client)
+		}}})
 		Eventually(nodeClaimCost(cs, nc)).Should(BeNumerically("~", 4.00, 1e-9))
 		Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 4.00, 1e-9))
 	})
@@ -136,10 +134,9 @@ var _ = Describe("Cost", func() {
 			g.Expect(ok).To(BeTrue())
 		}).Should(Succeed())
 		Consistently(nodeClaimCost(cs, nc)).Should(BeZero())
-		cloudProvider.InstanceTypeList = append(cloudProvider.InstanceTypeList, &cloudprovider.InstanceType{Name: "unpublished-instance", Offerings: []*cloudprovider.Offering{
+		cloudProvider.SetInstanceTypes(append(cloudProvider.InstanceTypeList(), &cloudprovider.InstanceType{Name: "unpublished-instance", Offerings: []*cloudprovider.Offering{
 			{Requirements: spot.Requirements, Price: 0.50, Available: true, Compatible: true},
-		}})
-		ExpectInstanceTypesPublished(ctx, env.Client)
+		}}))
 		Eventually(nodeClaimCost(cs, nc)).Should(BeNumerically("~", 0.50, 1e-9))
 		Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 0.50, 1e-9))
 	})
@@ -162,11 +159,8 @@ var _ = Describe("Cost", func() {
 		var overlays *nodeoverlay.Controller
 		BeforeEach(func() {
 			ctx := options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodeOverlay: new(true)}}))
-			gated = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
-			DeferCleanup(gated.Close)
-			UseInstanceTypeFeed(gated, cloudProvider)
+			gated = NewClusterState(ctx, env, cloudProvider)
 			overlays = nodeoverlay.NewController(env.Clock, env.Overlay, gated.NodeOverlays, gated.NodePoolState, gated.NodeClasses, gated.InstanceTypes, gated.Adjustments)
-			ExpectInstanceTypesPublished(ctx, env.Client)
 			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
 		})
 		It("should apply an overlay's price adjustment, and follow the NodePool its condition selects on", func() {
@@ -222,10 +216,9 @@ var _ = Describe("Cost", func() {
 			ExpectApplied(ctx, env.Client, annotated, unannotated)
 			Eventually(nodeClaimCost(cs, annotated)).Should(BeNumerically("~", 0.75, 1e-9))
 			Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 3.75, 1e-9))
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{{Name: instanceType.Name, Offerings: []*cloudprovider.Offering{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{{Name: instanceType.Name, Offerings: []*cloudprovider.Offering{
 				spot, {Requirements: onDemand.Requirements, Price: 4.00, Available: true, Compatible: true},
-			}}}
-			ExpectInstanceTypesPublished(ctx, env.Client)
+			}}})
 			Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 4.75, 1e-9))
 			ExpectDeleted(ctx, env.Client, annotated)
 			Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 4.00, 1e-9))

@@ -96,11 +96,12 @@ var _ = BeforeEach(func() {
 			},
 		),
 	)
-	cp.InstanceTypeList = append(cp.InstanceTypeList, it)
+	cp.SetInstanceTypes(append(cp.InstanceTypeList(), it))
 	ctx = options.ToContext(ctx, test.Options())
 	env.Clock.SetTime(time.Now())
 	cs = NewClusterState(ctx, env, cp)
-	UseInstanceTypeFeed(cs, cp)
+	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
+	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 	nodeClaimDisruptionController = nodeclaimdisruption.NewController(env.Clock, env.Overlay, cp, cs.InstanceTypes)
 })
 

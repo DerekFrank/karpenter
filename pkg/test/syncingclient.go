@@ -50,10 +50,10 @@ const syncTimeout = 30 * time.Second
 // SyncingClient is a suite's client: the third party the controller under test shares the cluster with. It writes to
 // the API server directly, not through the overlay, so its writes reach the cache and cluster state through the
 // informer, as another writer's do. Each write returns once the cache holds it and, for a kind a store built over
-// Sources follows, once every such store holds it, or its removal. It learns that by observing: each store reads the
-// object from its Source on each key the overlay notifies, and the client records what the Source served before each
-// notification the store has finished applying. It never notifies a store itself. It reads through the overlay client,
-// as the controller under test does.
+// Sources follows, once every such store holds it, or its removal, then once each Awaiter has settled what follows from
+// it. It learns that by observing: each store reads the object from its Source on each key the overlay notifies, and
+// the client records what the Source served before each notification the store has finished applying. It never
+// notifies a store itself. It reads through the overlay client, as the controller under test does.
 type SyncingClient struct {
 	// Client is the overlay client, which the SyncingClient reads through.
 	*overlay.Client
@@ -65,12 +65,15 @@ type SyncingClient struct {
 	mu sync.Mutex
 	// observed are the Sources of the stores following each kind, which a write of the kind waits on.
 	observed map[schema.GroupKind]map[*observedSource]struct{}
+	// awaiters are what each write waits for once the stores hold it.
+	awaiters map[Awaiter]struct{}
 }
 
 // NewSyncingClient returns a client that reads through overlaid, and writes through writer, which shares overlaid's
 // cache but not its overlay, then waits for overlaid's cache and the stores following its Sources to see each write.
 func NewSyncingClient(overlaid *overlay.Client, writer client.Client, direct client.Reader) *SyncingClient {
-	return &SyncingClient{Client: overlaid, writer: writer, direct: direct, observed: map[schema.GroupKind]map[*observedSource]struct{}{}}
+	return &SyncingClient{Client: overlaid, writer: writer, direct: direct, observed: map[schema.GroupKind]map[*observedSource]struct{}{},
+		awaiters: map[Awaiter]struct{}{}}
 }
 
 // Sources returns the overlay's Source of obj's kind, observed, or nil for a kind the overlay doesn't overlay. A suite
@@ -240,8 +243,69 @@ func await(ctx context.Context, what string, obj client.Object, detail func() st
 	}
 }
 
-// synced waits until the cache, and every store following obj's kind, hold obj's version, or a newer one.
+// Awaiter is what a write waits for once the cache and the stores hold what it wrote, or its removal, such as the
+// publish of the instance types of an env-run instance type feed (expectations.NewClusterState), which observes the
+// stores and never notifies one itself.
+type Awaiter interface {
+	// AwaitWrite returns once what follows from the write of obj, or its removal, has settled, or an error once ctx,
+	// bounded by the write's sync timeout, is done.
+	AwaitWrite(ctx context.Context, obj client.Object) error
+}
+
+// AddAwaiter makes each write wait for a, and fail with its error. It returns a func that removes a.
+func (c *SyncingClient) AddAwaiter(a Awaiter) func() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.awaiters[a] = struct{}{}
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.awaiters, a)
+	}
+}
+
+// Awaiters returns the Awaiters AddAwaiter added.
+func (c *SyncingClient) Awaiters() []Awaiter {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	awaiters := make([]Awaiter, 0, len(c.awaiters))
+	for a := range c.awaiters {
+		awaiters = append(awaiters, a)
+	}
+	return awaiters
+}
+
+// awaited waits for each Awaiter of a write of obj.
+func (c *SyncingClient) awaited(ctx context.Context, obj client.Object) error {
+	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
+	defer cancel()
+	for _, a := range c.Awaiters() {
+		if err := a.AwaitWrite(ctx, obj); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// synced waits until the cache and every store following obj's kind hold obj's version, or a newer one, then for each
+// Awaiter.
 func (c *SyncingClient) synced(ctx context.Context, obj client.Object) error {
+	if err := c.holds(ctx, obj); err != nil {
+		return err
+	}
+	return c.awaited(ctx, obj)
+}
+
+// removed waits until neither the cache nor any store following obj's kind holds obj, then for each Awaiter.
+func (c *SyncingClient) removed(ctx context.Context, obj client.Object) error {
+	if err := c.drops(ctx, obj); err != nil {
+		return err
+	}
+	return c.awaited(ctx, obj)
+}
+
+// holds waits until the cache, and every store following obj's kind, hold obj's version, or a newer one.
+func (c *SyncingClient) holds(ctx context.Context, obj client.Object) error {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
 	if stores := c.stores(obj); len(stores) > 0 {
@@ -288,8 +352,8 @@ func (c *SyncingClient) gone(ctx context.Context, obj client.Object) (bool, erro
 	return current.GetUID() != obj.GetUID(), nil
 }
 
-// removed waits until neither the cache nor any store following obj's kind holds obj.
-func (c *SyncingClient) removed(ctx context.Context, obj client.Object) error {
+// drops waits until neither the cache nor any store following obj's kind holds obj.
+func (c *SyncingClient) drops(ctx context.Context, obj client.Object) error {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
 	if stores := c.stores(obj); len(stores) > 0 {

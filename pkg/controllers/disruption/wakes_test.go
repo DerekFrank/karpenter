@@ -142,17 +142,15 @@ var _ = Describe("Wakes", func() {
 		drain()
 
 		// The provider rebuilds its instance types unchanged: the publish leaves every offering as it was.
-		cloudProvider.InstanceTypeList = lo.Map(cloudProvider.InstanceTypeList, func(it *cloudprovider.InstanceType, _ int) *cloudprovider.InstanceType {
+		cloudProvider.SetInstanceTypes(lo.Map(cloudProvider.InstanceTypeList(), func(it *cloudprovider.InstanceType, _ int) *cloudprovider.InstanceType {
 			return it.DeepCopy()
-		})
-		ExpectInstanceTypesPublished(ctx, env.Client)
+		}))
 		Expect(drain()).To(BeFalse(), "want nothing for a publish that changes no offering")
 		Expect(emptiness.IsConsolidated()).To(BeTrue())
 
-		repriced := cloudProvider.InstanceTypeList[0].DeepCopy()
+		repriced := cloudProvider.InstanceTypeList()[0].DeepCopy()
 		repriced.Offerings[0].Price /= 2
-		cloudProvider.InstanceTypeList = append([]*cloudprovider.InstanceType{repriced}, cloudProvider.InstanceTypeList[1:]...)
-		ExpectInstanceTypesPublished(ctx, env.Client)
+		cloudProvider.SetInstanceTypes(append([]*cloudprovider.InstanceType{repriced}, cloudProvider.InstanceTypeList()[1:]...))
 		Expect(drain()).To(BeTrue(), "want a wake for the offering's price")
 		Expect(emptiness.IsConsolidated()).To(BeFalse(), "want consolidation revalidated after the price change")
 	})
@@ -198,18 +196,22 @@ var _ = Describe("Wakes", func() {
 		Expect(emptiness.IsConsolidated()).To(BeTrue())
 		ExpectQuiet(wakes)
 
+		// The NodeClass's spec changes, and the provider hasn't answered the feed's ask about its new generation. The
+		// patch goes through env.Overlay, which doesn't wait for the NodeClass to be published.
+		release := cloudProvider.HoldInstanceTypes(nodePool.Spec.Template.Spec.NodeClassRef.Name)
+		DeferCleanup(release)
 		nodeClass := &testv1alpha1.TestNodeClass{}
 		Expect(env.Client.Get(ctx, client.ObjectKey{Name: nodePool.Spec.Template.Spec.NodeClassRef.Name}, nodeClass)).To(Succeed())
 		stored := nodeClass.DeepCopy()
 		nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
-		Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
+		Expect(env.Overlay.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
 		Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPending))
 		Eventually(drain).Should(BeTrue(), "want a wake for the NodeClass's generation")
 		ExpectQuiet(wakes)
 		Expect(emptiness.IsConsolidated()).To(BeFalse(), "want the change counted for consolidation")
 
-		ExpectInstanceTypesPublished(ctx, env.Client)
-		Expect(cs.InstanceTypes.FeedStatus(nodePool)).To(Equal(karpentercluster.FeedPublished))
+		release()
+		Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPublished))
 		Eventually(drain).Should(BeTrue(), "want a wake for the publish, which ends the wait on pending instance types")
 	})
 	It("should run at least every revalidation period", func() {

@@ -104,10 +104,11 @@ var _ = AfterSuite(func() {
 
 var _ = BeforeEach(func() {
 	cloudProvider.Reset()
-	cloudProvider.InstanceTypeList = fake.InstanceTypesAssorted()
+	cloudProvider.SetInstanceTypes(fake.InstanceTypesAssorted())
 	queue = deletioncost.NewQueue(env.Overlay)
 	cs = NewClusterState(ctx, env, cloudProvider)
-	UseInstanceTypeFeed(cs, cloudProvider)
+	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
+	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 })
 
 var _ = AfterEach(func() {

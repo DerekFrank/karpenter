@@ -143,22 +143,29 @@ func requeueOnConflict(err error, referenced bool) (result, error) {
 	return result{referenced: referenced}, err
 }
 
-// Register wakes the controller on each NodeClass's object and on whether a NodePool references it, and on the
+// Register wakes the controller on its Sources.
+func (c *Controller) Register(_ context.Context, m manager.Manager) error {
+	b := controllerruntime.NewControllerManagedBy(m).Named(c.Name())
+	for _, src := range c.Sources() {
+		b = b.WatchesRawSource(src)
+	}
+	return b.WithOptions(controller.Options{
+		RateLimiter:             reasonable.RateLimiter(),
+		MaxConcurrentReconciles: 10,
+	}).Complete(c)
+}
+
+// Sources are what the controller wakes on: each NodeClass's object and whether a NodePool references it, and the
 // provider's out-of-band changes. It reads the NodePools' count of each NodeClass's references, so it waits for the
 // NodePool store.
-func (c *Controller) Register(_ context.Context, m manager.Manager) error {
-	return controllerruntime.NewControllerManagedBy(m).
-		Named(c.Name()).
-		WatchesRawSource(c.nodeClasses.NamedSource(func(_ v1.NodeClassReference, e cluster.NodeClassEntry) any {
+func (c *Controller) Sources() []source.TypedSource[reconcile.Request] {
+	return []source.TypedSource[reconcile.Request]{
+		c.nodeClasses.NamedSource(func(_ v1.NodeClassReference, e cluster.NodeClassEntry) any {
 			return nodeClassInputs{ResourceVersion: e.Object.GetResourceVersion(), Referenced: e.Derived.NodePools > 0}
-		})).
-		WatchesRawSource(everyNodeClass{changes: c.provider.InstanceTypeChanges(), nodeClasses: c.nodeClasses}).
-		WatchesRawSource(state.Requires(c.nodePools)).
-		WithOptions(controller.Options{
-			RateLimiter:             reasonable.RateLimiter(),
-			MaxConcurrentReconciles: 10,
-		}).
-		Complete(c)
+		}),
+		everyNodeClass{changes: c.provider.InstanceTypeChanges(), nodeClasses: c.nodeClasses},
+		state.Requires(c.nodePools),
+	}
 }
 
 // nodeClassInputs are what the controller recomputes a NodeClass's instance types on: its object's version, which

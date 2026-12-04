@@ -1017,10 +1017,10 @@ var _ = Describe("Drift", func() {
 				}),
 				fake.WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3")}),
 			)
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				currentInstance,
 				replacementInstance,
-			}
+			})
 
 			labels := map[string]string{
 				"app": "test",

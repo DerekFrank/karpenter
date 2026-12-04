@@ -76,13 +76,14 @@ func applied(np *v1.NodePool) ([]*cloudprovider.InstanceType, error) {
 // the controller, which wakes on them.
 func reconcileOverlays() reconcile.Result {
 	GinkgoHelper()
-	ExpectInstanceTypesPublished(ctx, env.Client)
 	return ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
 }
 
-// withNodeClass gives the NodePool a NodeClass of its own named name, so that the provider can report its instance types,
-// or fail to, apart from the other NodePools'.
+// withNodeClass gives the NodePool a NodeClass of its own named name, which it applies, so that the provider can report
+// its instance types, or fail to, apart from the other NodePools'.
 func withNodeClass(np *v1.NodePool, name string) *v1.NodePool {
+	GinkgoHelper()
+	ExpectApplied(ctx, env.Client, test.NodeClass(testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: name}}))
 	np.Spec.Template.Spec.NodeClassRef = &v1.NodeClassReference{Group: np.Spec.Template.Spec.NodeClassRef.Group,
 		Kind: np.Spec.Template.Spec.NodeClassRef.Kind, Name: name}
 	return np
@@ -90,7 +91,6 @@ func withNodeClass(np *v1.NodePool, name string) *v1.NodePool {
 
 func reconcileOverlaysFailed() {
 	GinkgoHelper()
-	ExpectInstanceTypesPublished(ctx, env.Client)
 	ExpectReconciledFailed(ctx, nodeOverlayController, reconcile.Request{})
 }
 
@@ -111,10 +111,11 @@ var _ = BeforeEach(func() {
 	cloudProvider.Reset()
 	ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodeOverlay: new(true)}}))
 	cs = NewClusterState(ctx, env, cloudProvider)
-	UseInstanceTypeFeed(cs, cloudProvider)
+	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
+	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 	nodeOverlayController = NewController(env.Clock, env.Overlay, cs.NodeOverlays, cs.NodePoolState, cs.NodeClasses, cs.InstanceTypes, cs.Adjustments)
 
-	cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+	cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 		fake.NewInstanceType("default-instance-type",
 			fake.WithOfferings(cloudprovider.Offering{
 				Available:  true,
@@ -126,7 +127,7 @@ var _ = BeforeEach(func() {
 				Price: 1.020,
 			}),
 		),
-	}
+	})
 	ExpectApplied(ctx, env.Client, nodePool)
 })
 
@@ -267,7 +268,7 @@ var _ = Describe("Validation", func() {
 				Expect(updatedOverlayB.StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
 			})
 			It("should succeed with requirements overlays don't overlap", func() {
-				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+				cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 					fake.NewInstanceType("arm-instance-type",
 						fake.WithArchitecture("arm64"),
 						fake.WithOperatingSystems(string(corev1.Linux), string(corev1.Windows), "darwin"),
@@ -276,7 +277,7 @@ var _ = Describe("Validation", func() {
 						fake.WithArchitecture("amd64"),
 						fake.WithOperatingSystems("ios"),
 					),
-				}
+				})
 				overlayA := test.NodeOverlay(v1alpha1.NodeOverlay{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "overlay-a",
@@ -324,7 +325,7 @@ var _ = Describe("Validation", func() {
 		})
 		Describe("Offering Requirements", func() {
 			BeforeEach(func() {
-				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+				cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 					fake.NewInstanceType("default-instance-type",
 						fake.WithOfferings(
 							cloudprovider.Offering{
@@ -365,7 +366,7 @@ var _ = Describe("Validation", func() {
 							},
 						),
 					),
-				}
+				})
 			})
 			It("should fail with requirements overlays overlap on zone", func() {
 				overlayA := test.NodeOverlay(v1alpha1.NodeOverlay{
@@ -1096,9 +1097,9 @@ var _ = Describe("Instance Type Controller", func() {
 					ExpectApplied(ctx, env.Client, nodePool, nodePoolTwo, overlay)
 					reconcileOverlays()
 
-					instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+					instanceTypeList := cloudProvider.InstanceTypesForNodePool(nodePool)
 					Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
-					Expect(err).To(BeNil())
+					var err error
 					instanceTypeList, err = applied(nodePool)
 					Expect(err).To(BeNil())
 
@@ -1148,9 +1149,9 @@ var _ = Describe("Instance Type Controller", func() {
 					ExpectApplied(ctx, env.Client, nodePool, nodePoolTwo, overlayA, overlayB)
 					reconcileOverlays()
 
-					instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+					instanceTypeList := cloudProvider.InstanceTypesForNodePool(nodePool)
 					Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
-					Expect(err).To(BeNil())
+					var err error
 					instanceTypeList, err = applied(nodePool)
 					Expect(err).To(BeNil())
 
@@ -1308,7 +1309,7 @@ var _ = Describe("Instance Type Controller", func() {
 		)
 		DescribeTable("should apply pricing updates for instances types for capacity type",
 			func(changesOverlay v1alpha1.NodeOverlay, expectedValue float64) {
-				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+				cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 					fake.NewInstanceType("default-instance-type",
 						fake.WithOfferings(
 							cloudprovider.Offering{
@@ -1331,7 +1332,7 @@ var _ = Describe("Instance Type Controller", func() {
 							},
 						),
 					),
-				}
+				})
 				overlay := test.NodeOverlay(v1alpha1.NodeOverlay{
 					Spec: v1alpha1.NodeOverlaySpec{
 						Requirements: []v1alpha1.NodeSelectorRequirement{
@@ -1373,7 +1374,7 @@ var _ = Describe("Instance Type Controller", func() {
 		)
 		DescribeTable("should apply pricing updates for instances types for availability zone",
 			func(changesOverlay v1alpha1.NodeOverlay, expectedValue float64) {
-				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+				cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 					fake.NewInstanceType("default-instance-type",
 						fake.WithOfferings(
 							cloudprovider.Offering{
@@ -1396,7 +1397,7 @@ var _ = Describe("Instance Type Controller", func() {
 							},
 						),
 					),
-				}
+				})
 				overlay := test.NodeOverlay(v1alpha1.NodeOverlay{
 					Spec: v1alpha1.NodeOverlaySpec{
 						Requirements: []v1alpha1.NodeSelectorRequirement{
@@ -1438,7 +1439,7 @@ var _ = Describe("Instance Type Controller", func() {
 		)
 		DescribeTable("should update price updates offerings instance types from multiple overlays",
 			func(changesOverlayA v1alpha1.NodeOverlay, changesOverlayB v1alpha1.NodeOverlay, expectedValueOne float64, expectedValueTwo float64, expectedValueThree float64) {
-				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+				cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 					fake.NewInstanceType("default-instance-type",
 						fake.WithOfferings(
 							cloudprovider.Offering{
@@ -1470,7 +1471,7 @@ var _ = Describe("Instance Type Controller", func() {
 							},
 						),
 					),
-				}
+				})
 				overlayA := test.NodeOverlay(v1alpha1.NodeOverlay{
 					Spec: v1alpha1.NodeOverlaySpec{
 						Requirements: []v1alpha1.NodeSelectorRequirement{
@@ -1545,7 +1546,7 @@ var _ = Describe("Instance Type Controller", func() {
 		)
 		DescribeTable("should update price updates offerings instance types from multiple overlays with different weights",
 			func(changesOverlayA v1alpha1.NodeOverlay, changesOverlayB v1alpha1.NodeOverlay, expectedValueOne float64, expectedValueTwo float64) {
-				cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+				cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 					fake.NewInstanceType("default-instance-type",
 						fake.WithOfferings(
 							cloudprovider.Offering{
@@ -1577,7 +1578,7 @@ var _ = Describe("Instance Type Controller", func() {
 							},
 						),
 					),
-				}
+				})
 				overlayA := test.NodeOverlay(v1alpha1.NodeOverlay{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "a-test-100",
@@ -1650,7 +1651,7 @@ var _ = Describe("Instance Type Controller", func() {
 		)
 		DescribeTable("should not partial apply instance types in a nodepool",
 			func(changesOverlayA v1alpha1.NodeOverlay, changesOverlayB v1alpha1.NodeOverlay) {
-				cloudProvider.InstanceTypeList = nil
+				cloudProvider.SetInstanceTypes(nil)
 				overlayA := test.NodeOverlay(v1alpha1.NodeOverlay{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "overlay-a",
@@ -1723,7 +1724,7 @@ var _ = Describe("Instance Type Controller", func() {
 		)
 		DescribeTable("should not partial apply for a subset of nodepools",
 			func(changesOverlayA v1alpha1.NodeOverlay, changesOverlayB v1alpha1.NodeOverlay) {
-				cloudProvider.InstanceTypeList = nil
+				cloudProvider.SetInstanceTypes(nil)
 				nodePool = test.ReplaceRequirements(nodePool, v1.NodeSelectorRequirementWithMinValues{
 					Key:      corev1.LabelInstanceTypeStable,
 					Operator: corev1.NodeSelectorOpIn,
@@ -1853,8 +1854,7 @@ var _ = Describe("Instance Type Controller", func() {
 				Expect(exist).To(BeTrue())
 				Expect(resource).To(BeNumerically("==", 1))
 
-				instanceTypeList, err = cloudProvider.GetInstanceTypes(ctx, nodePoolTwo)
-				Expect(err).To(BeNil())
+				instanceTypeList = cloudProvider.InstanceTypesForNodePool(nodePoolTwo)
 				Expect(len(instanceTypeList)).To(BeNumerically("==", 1))
 				Expect(len(instanceTypeList[0].Offerings)).To(BeNumerically("==", 1))
 				Expect(lo.Keys(instanceTypeList[0].Capacity)).ToNot(ContainElement("smarter-devices/fuse"))
@@ -2032,7 +2032,7 @@ var _ = Describe("Instance Type Controller", func() {
 			Expect(resource).To(BeNumerically("==", 1))
 		})
 		It("should update capacity for instance types from multiple overlays", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				fake.NewInstanceType("default-instance-type-zone-one",
 					fake.WithOfferings(cloudprovider.Offering{
 						Available:  true,
@@ -2066,7 +2066,7 @@ var _ = Describe("Instance Type Controller", func() {
 						Price: 4.020,
 					}),
 				),
-			}
+			})
 			overlayA := test.NodeOverlay(v1alpha1.NodeOverlay{
 				Spec: v1alpha1.NodeOverlaySpec{
 					Requirements: []v1alpha1.NodeSelectorRequirement{
@@ -2128,7 +2128,7 @@ var _ = Describe("Instance Type Controller", func() {
 			}
 		})
 		It("should update capacity for one instance types from multiple overlays", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				fake.NewInstanceType("default-instance-type-zone-one",
 					fake.WithOfferings(cloudprovider.Offering{
 						Available:  true,
@@ -2140,7 +2140,7 @@ var _ = Describe("Instance Type Controller", func() {
 						Price: 1.020,
 					}),
 				),
-			}
+			})
 			overlayA := test.NodeOverlay(v1alpha1.NodeOverlay{
 				Spec: v1alpha1.NodeOverlaySpec{
 					Requirements: []v1alpha1.NodeSelectorRequirement{
@@ -2191,7 +2191,7 @@ var _ = Describe("Instance Type Controller", func() {
 			}
 		})
 		It("should update price offerings instance types from multiple overlays with different weights", func() {
-			cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 				fake.NewInstanceType("default-instance-type-zone-one",
 					fake.WithOfferings(cloudprovider.Offering{
 						Available:  true,
@@ -2225,7 +2225,7 @@ var _ = Describe("Instance Type Controller", func() {
 						Price: 4.020,
 					}),
 				),
-			}
+			})
 			overlayA := test.NodeOverlay(v1alpha1.NodeOverlay{
 				Spec: v1alpha1.NodeOverlaySpec{
 					Requirements: []v1alpha1.NodeSelectorRequirement{
@@ -2337,7 +2337,7 @@ var _ = Describe("Instance Type Controller", func() {
 			Expect(fuseResource).To(BeNumerically("==", 99))
 		})
 		It("should that there is not a partial application for instance types", func() {
-			cloudProvider.InstanceTypeList = nil
+			cloudProvider.SetInstanceTypes(nil)
 			overlayA := test.NodeOverlay(v1alpha1.NodeOverlay{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "overlay-a",
@@ -2404,7 +2404,7 @@ var _ = Describe("Instance Type Controller", func() {
 			}
 		})
 		It("should that there is not a partial application for nodepools", func() {
-			cloudProvider.InstanceTypeList = nil
+			cloudProvider.SetInstanceTypes(nil)
 			nodePool = test.ReplaceRequirements(nodePool, v1.NodeSelectorRequirementWithMinValues{
 				Key:      corev1.LabelInstanceTypeStable,
 				Operator: corev1.NodeSelectorOpIn,
@@ -2542,7 +2542,7 @@ var _ = Describe("Instance Type Controller", func() {
 		Expect(resource).To(BeNumerically("==", 1))
 	})
 	It("should have an empty instance types set when cloudprovider does not return instance types", func() {
-		cloudProvider.InstanceTypeList = []*cloudprovider.InstanceType{}
+		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{})
 		overlayPrice := test.NodeOverlay(v1alpha1.NodeOverlay{
 			Spec: v1alpha1.NodeOverlaySpec{
 				Requirements: []v1alpha1.NodeSelectorRequirement{
@@ -2569,7 +2569,7 @@ var _ = Describe("Instance Type Controller", func() {
 	It("should have an empty instance types set when cloudprovider return an error", func() {
 		// The provider fails for the NodePool's NodeClass from the start, so its instance types are never published.
 		nodePool = withNodeClass(test.NodePool(), "erroring")
-		cloudProvider.ErrorsForNodeClass["erroring"] = fmt.Errorf("test error")
+		cloudProvider.SetErrorForNodeClass("erroring", fmt.Errorf("test error"))
 		overlayPrice := test.NodeOverlay(v1alpha1.NodeOverlay{
 			Spec: v1alpha1.NodeOverlaySpec{
 				Requirements: []v1alpha1.NodeSelectorRequirement{
@@ -2633,7 +2633,7 @@ var _ = Describe("Failure Isolation", func() {
 		// Create a second NodePool that will fail
 		brokenNodePool := withNodeClass(test.NodePool(), "broken")
 		// Inject an error for only the broken NodePool's NodeClass
-		cloudProvider.ErrorsForNodeClass["broken"] = fmt.Errorf("resolving node class, AKSNodeClass not found")
+		cloudProvider.SetErrorForNodeClass("broken", fmt.Errorf("resolving node class, AKSNodeClass not found"))
 		ExpectApplied(ctx, env.Client, nodePool, brokenNodePool)
 
 		// Reconcile returns the aggregated per-NodePool errors so they
@@ -2654,7 +2654,7 @@ var _ = Describe("Failure Isolation", func() {
 	})
 	It("should update the store even when one NodePool fails", func() {
 		brokenNodePool := withNodeClass(test.NodePool(), "broken")
-		cloudProvider.ErrorsForNodeClass["broken"] = fmt.Errorf("resolving node class, AKSNodeClass not found")
+		cloudProvider.SetErrorForNodeClass("broken", fmt.Errorf("resolving node class, AKSNodeClass not found"))
 		ExpectApplied(ctx, env.Client, nodePool, brokenNodePool)
 
 		// Before reconcile, healthy pool should be unevaluated
@@ -2682,7 +2682,7 @@ var _ = Describe("Failure Isolation", func() {
 		brokenNodePool := withNodeClass(test.NodePool(), "broken")
 		// First reconcile: one pool fails, so the reconciler returns the
 		// multierr and controller-runtime handles requeue via rate limiter.
-		cloudProvider.ErrorsForNodeClass["broken"] = fmt.Errorf("resolving node class, AKSNodeClass not found")
+		cloudProvider.SetErrorForNodeClass("broken", fmt.Errorf("resolving node class, AKSNodeClass not found"))
 		ExpectApplied(ctx, env.Client, nodePool, brokenNodePool)
 		reconcileOverlaysFailed()
 
@@ -2692,7 +2692,7 @@ var _ = Describe("Failure Isolation", func() {
 		Expect(errors.Is(err, errUnevaluated)).To(BeTrue())
 
 		// Fix the broken pool (transient error resolved)
-		delete(cloudProvider.ErrorsForNodeClass, "broken")
+		cloudProvider.SetErrorForNodeClass("broken", nil)
 
 		// Second reconcile, once the feed publishes the NodeClass's instance types: all pools succeed
 		result := reconcileOverlays()

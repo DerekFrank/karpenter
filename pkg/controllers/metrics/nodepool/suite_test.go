@@ -65,7 +65,8 @@ var _ = BeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cp)
-	UseInstanceTypeFeed(cs, cp)
+	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
+	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 	nodePoolController = nodepool.NewController(env.Clock, cs.NodePoolState, cp)
 	Expect(nodePoolController.Register(ctx, nil)).To(Succeed())
 	DeferCleanup(func() { crmetrics.Registry.Unregister(nodePoolController.Collector()) })
@@ -130,10 +131,9 @@ var _ = Describe("Metrics", func() {
 	)
 	It("should emit the nodepool's cost, the sum of its NodeClaims' costs", func() {
 		it := fake.NewInstanceType("cost-instance")
-		cp.InstanceTypeList = []*cloudprovider.InstanceType{it}
-		DeferCleanup(func() { cp.InstanceTypeList = nil })
+		cp.SetInstanceTypes([]*cloudprovider.InstanceType{it})
+		DeferCleanup(func() { cp.SetInstanceTypes(nil) })
 		ExpectApplied(ctx, env.Client, nodePool)
-		ExpectInstanceTypesPublished(ctx, env.Client)
 		offering := it.Offerings[0]
 		nodeClaims := lo.Times(2, func(int) *v1.NodeClaim {
 			return test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{

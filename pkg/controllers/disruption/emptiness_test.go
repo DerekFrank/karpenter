@@ -369,20 +369,23 @@ var _ = Describe("Emptiness", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-			// The NodeClass's spec changes, and the feed hasn't asked the provider about its new generation.
+			// The NodeClass's spec changes, and the provider hasn't answered the feed's ask about its new generation. The
+			// patch goes through env.Overlay, which doesn't wait for the NodeClass to be published.
+			release := cloudProvider.HoldInstanceTypes(nodePool.Spec.Template.Spec.NodeClassRef.Name)
+			DeferCleanup(release)
 			nodeClass := &testv1alpha1.TestNodeClass{}
 			Expect(env.Client.Get(ctx, client.ObjectKey{Name: nodePool.Spec.Template.Spec.NodeClassRef.Name}, nodeClass)).To(Succeed())
 			stored := nodeClass.DeepCopy()
 			nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
-			Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
+			Expect(env.Overlay.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
 			Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPending))
 
 			Expect(ExpectSingletonReconciled(ctx, disruptionController)).To(Equal(reconcile.Result{}), "want the wait to end on a wake, not a requeue")
 			Expect(queue.HasAny(nodeClaim.Name)).To(BeFalse(), "want no command while a NodePool's instance types are pending")
 			ExpectExists(ctx, env.Client, nodeClaim)
 
-			ExpectInstanceTypesPublished(ctx, env.Client)
-			Expect(cs.InstanceTypes.FeedStatus(nodePool)).To(Equal(karpentercluster.FeedPublished))
+			release()
+			Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPublished))
 			ExpectSingletonReconciled(ctx, disruptionController)
 			ExpectObjectReconciled(ctx, env.Client, queue, nodeClaim)
 			ExpectNodeClaimsCascadeDeletion(ctx, env.Client, nodeClaim)
@@ -390,7 +393,7 @@ var _ = Describe("Emptiness", func() {
 		})
 		It("should delete empty nodes while another NodePool's NodeClass's instance types failed", func() {
 			broken := test.NodeClass()
-			cloudProvider.ErrorsForNodeClass[broken.Name] = fmt.Errorf("unavailable")
+			cloudProvider.SetErrorForNodeClass(broken.Name, fmt.Errorf("unavailable"))
 			brokenPool := test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{
 				NodeClassRef: &v1.NodeClassReference{Group: object.GVK(broken).Group, Kind: object.GVK(broken).Kind, Name: broken.Name},
 			}}}})
@@ -526,7 +529,7 @@ var _ = Describe("Emptiness", func() {
 		ExpectNotFound(ctx, env.Client, nodeClaim2)
 	})
 	It("considers pending pods when consolidating", func() {
-		largeTypes := lo.Filter(cloudProvider.InstanceTypeList, func(item *cloudprovider.InstanceType, index int) bool {
+		largeTypes := lo.Filter(cloudProvider.InstanceTypeList(), func(item *cloudprovider.InstanceType, index int) bool {
 			return item.Capacity.Cpu().Cmp(resource.MustParse("64")) >= 0
 		})
 		sort.Slice(largeTypes, func(i, j int) bool {

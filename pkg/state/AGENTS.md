@@ -1016,12 +1016,38 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   method exists only so a spec can swap or fail a dependency.
 - **`env.APIServer`** reads back a controller's write to a kind the overlay
   doesn't record.
-- **A suite that reads instance types publishes them as the feed would**:
-  `UseInstanceTypeFeed(cs, cloudProvider)` after building its State makes
-  `ExpectApplied` of a NodePool or a NodeClass and `ExpectProvisioned`
-  reconcile an instance type feed of `cs` for each NodeClass, creating a NodePool's missing
-  TestNodeClass; a spec that changes the fake's instance types afterwards
-  calls `ExpectInstanceTypesPublished`.
+- **`NewClusterState` runs the instance type feed**, the production
+  `nodeclass.instancetypes` controller, against the State and the suite's
+  provider, as an unmanaged controller-runtime controller woken by the
+  controller's own `Sources`: the NodeClass and NodePool stores and the
+  provider's `InstanceTypeChanges`. `State.Close` stops it, and returns once no
+  reconcile of it runs ("NewClusterState should run no reconcile of the
+  instance type feed once State.Close returns"). A spec that reconciles the feed
+  itself, as the feed's own specs in `pkg/cluster`'s `instancetype_test.go` do,
+  builds its State with `NewClusterState(ctx, env, cloudProvider,
+  WithoutInstanceTypeFeed())`. Nothing creates a NodeClass a NodePool
+  references: a suite applies it, in `BeforeEach` where most specs need it.
+- **The fake provider's instance types change only through its setters**:
+  `SetInstanceTypes`, `SetInstanceTypesForNodeClass`, `SetErrorForNodeClass`,
+  `SetObservedGeneration` and `ClearObservedGeneration`, and `Reset`. Each emits
+  the NodeClasses it changes on `InstanceTypeChanges`, every one for
+  `SetInstanceTypes` and `Reset`. The instance types it reports are its own: a
+  spec changes new or copied ones and sets them.
+- **The env drains publishes as it drains writes, by observing**: a write
+  through `env.Client` of a NodePool, or its removal, or of a NodeClass,
+  returns once the feed has published the NodeClass, `Published` at its
+  generation, or dropped it once no NodePool references it; a setter returns
+  once a reconcile that started after its change has published each NodeClass
+  it affects; and `NewClusterState` returns once the NodeClasses the API
+  server already holds are published. Each waits only when there's something
+  to wait for: the stores hold the NodeClass, and, while a NodePool references
+  it, the provider reports a set for its generation, with no error and no
+  observed generation behind it.
+  Otherwise it returns once the stores hold the write. A wait that times out
+  names each NodeClass, its generation and `Published`. A spec of a publish
+  that fails or lags sets the error or the observed generation through the
+  setter, and asserts with `Eventually` or `Consistently` that the NodeClass
+  stays unpublished.
 - **`pkg/state`'s primitive specs and benchmarks drive stores through
   `statetest.Objects`**, filled with `Put` and `Remove`: `cluster.WithSources`
   for cluster state. `pkg/cluster` and controller specs write through

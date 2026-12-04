@@ -42,7 +42,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 	managedNode := func(conditions ...corev1.NodeCondition) (*v1.NodeClaim, *corev1.Node) {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 			v1.NodePoolLabelKey:            nodePool.Name,
-			corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList[0].Name,
+			corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
 		}}})
 		node.Status.Conditions = append(node.Status.Conditions, conditions...)
 		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
@@ -96,7 +96,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 	var matcher *repair.PolicyMatcher
 	// useMatcher builds cluster state around a matcher, as the operator does once at startup.
 	useMatcher := func(m *repair.PolicyMatcher) {
-		cs = NewClusterState(ctx, env, cloudProvider, karpentercluster.WithRepairPolicyMatcher(m))
+		cs = NewClusterState(ctx, env, cloudProvider, WithClusterOptions(karpentercluster.WithRepairPolicyMatcher(m)))
 	}
 
 	BeforeEach(func() {
@@ -192,7 +192,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 	})
 	It("should match nodes in a newly constructed cluster", func() {
 		managedNode(badNode())
-		cs := NewClusterState(ctx, env, cloudProvider, karpentercluster.WithRepairPolicyMatcher(matcher))
+		cs := NewClusterState(ctx, env, cloudProvider, WithClusterOptions(karpentercluster.WithRepairPolicyMatcher(matcher)))
 		var matched bool
 		for _, e := range cs.NodeClaims.List() {
 			matched = matched || repairResult(cs.Nodes, e, env.Clock.Now().Add(24*time.Hour)).Action != ""

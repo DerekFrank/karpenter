@@ -26,6 +26,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unique"
 
@@ -72,6 +73,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	pscheduling "sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
+	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
@@ -190,9 +192,6 @@ func ExpectApplied(ctx context.Context, c client.Client, objects ...client.Objec
 		if deletionTimestampSet {
 			ExpectDeletionTimestampSet(ctx, c, object)
 		}
-	}
-	if publishesInstanceTypes(objects) {
-		ExpectInstanceTypesPublished(ctx, c)
 	}
 }
 
@@ -408,7 +407,6 @@ func ExpectProvisionedNoNode(ctx context.Context, c client.Client, cloudProvider
 	for _, pod := range pods {
 		ExpectApplied(ctx, c, pod)
 	}
-	ExpectInstanceTypesPublished(ctx, c)
 	results, err := provisioner.Schedule(ctx)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -438,7 +436,6 @@ func ExpectProvisionedNoBinding(ctx context.Context, c client.Client, cloudProvi
 	for _, pod := range pods {
 		ExpectResourceClaimsProcessed(ctx, c, pod)
 	}
-	ExpectInstanceTypesPublished(ctx, c)
 	// TODO: Check the error on the provisioner scheduling round
 	results, err := provisioner.Schedule(ctx)
 	result := ProvisioningResult{Bindings: map[*corev1.Pod]*Binding{}}
@@ -487,7 +484,6 @@ func ExpectProvisionedResults(ctx context.Context, c client.Client, provisioner 
 	for _, pod := range pods {
 		ExpectApplied(ctx, c, pod)
 	}
-	ExpectInstanceTypesPublished(ctx, c)
 	results, err := provisioner.Schedule(ctx)
 	Expect(err).ToNot(HaveOccurred())
 	return results
@@ -527,24 +523,24 @@ func ExpectNodeClaimDeployed(ctx context.Context, c client.Client, cloudProvider
 	node = nodeclaimutils.UpdateNodeOwnerReferences(nc, node)
 	nc.Status.NodeName = node.Name
 	ExpectApplied(ctx, c, nc, node)
-	expectResourceSlicesCreated(ctx, c, cloudProvider, nc, node)
+	expectResourceSlicesCreated(ctx, c, nc, node)
 	return nc, node, nil
 }
 
-func expectResourceSlicesCreated(ctx context.Context, c client.Client, cp cloudprovider.CloudProvider, nc *v1.NodeClaim, node *corev1.Node) {
+func expectResourceSlicesCreated(ctx context.Context, c client.Client, nc *v1.NodeClaim, node *corev1.Node) {
 	GinkgoHelper()
 
 	instanceTypeName := nc.Labels[corev1.LabelInstanceTypeStable]
 	if instanceTypeName == "" {
 		return
 	}
-	// The provider reads only the NodeClass's name and generation.
-	set, err := cp.InstanceTypes(ctx, &testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: lo.FromPtr(nc.Spec.NodeClassRef).Name}})
-	Expect(err).ToNot(HaveOccurred())
-	it, found := lo.Find(set.Items, func(it *cloudprovider.InstanceType) bool {
-		return it.Name == instanceTypeName
-	})
-	Expect(found).To(BeTrue(), "instance type %q not found in cloud provider", instanceTypeName)
+	// The NodeClaim launched from its NodeClass's instance types, as the env-run instance type feed published them. A
+	// suite that runs no feed, as one that builds no cluster state, publishes no devices.
+	it, found, feeds := instanceType(c, lo.FromPtr(nc.Spec.NodeClassRef), instanceTypeName)
+	if !feeds {
+		return
+	}
+	Expect(found).To(BeTrue(), "instance type %q of NodeClass %s isn't published in cluster state", instanceTypeName, lo.FromPtr(nc.Spec.NodeClassRef).Name)
 	// Only the sets the node was launched with are published: unscoped sets, and sets whose requirements the node's
 	// labels satisfy.
 	nodeReqs := pscheduling.NewLabelRequirements(node.Labels)
@@ -1235,12 +1231,60 @@ func ExpectQuiet[T comparable](queue workqueue.TypedInterface[T]) []T {
 	return drained
 }
 
+// ClusterStateOptions configure the cluster state NewClusterState builds.
+type ClusterStateOptions struct {
+	cluster            []option.Function[karpentercluster.Options]
+	noInstanceTypeFeed bool
+}
+
+// WithClusterOptions builds the cluster state with opts.
+func WithClusterOptions(opts ...option.Function[karpentercluster.Options]) option.Function[ClusterStateOptions] {
+	return func(o *ClusterStateOptions) { o.cluster = append(o.cluster, opts...) }
+}
+
+// WithoutInstanceTypeFeed runs no instance type feed against the cluster state, for a spec that reconciles one itself,
+// as the instance type feed's own specs do.
+func WithoutInstanceTypeFeed() option.Function[ClusterStateOptions] {
+	return func(o *ClusterStateOptions) { o.noInstanceTypeFeed = true }
+}
+
 // NewClusterState builds a spec's cluster state over the suite's environment, as each spec does in its BeforeEach: it
 // follows env.Sources, so each write through env.Client returns once every store of the state holds it, and it closes
 // when the spec ends. ctx carries the options its derived fields read.
-func NewClusterState(ctx context.Context, env *test.Environment, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[karpentercluster.Options]) karpentercluster.State {
+//
+// Unless WithoutInstanceTypeFeed, it runs the production instance type feed against the state and cloudProvider, as
+// the manager does, woken by its own Sources: the NodeClass and NodePool stores, and cloudProvider's
+// InstanceTypeChanges. A write through env.Client of a NodePool or a NodeClass then returns once the NodeClass is
+// published, and a setter of the fake provider once its change is, whenever there's something to wait for (see
+// instanceTypeFeed.unpublished), and NewClusterState returns once the NodeClasses the API server already holds are.
+// State.Close stops the feed, and returns once no reconcile of it runs.
+func NewClusterState(ctx context.Context, env *test.Environment, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[ClusterStateOptions]) karpentercluster.State {
 	GinkgoHelper()
-	s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, append(opts, karpentercluster.WithSources(env.Sources))...)
+	o := option.Resolve(opts...)
+	sources := env.Sources
+	var stop atomic.Pointer[func()]
+	var stopOnce sync.Once
+	if !o.noInstanceTypeFeed {
+		sources = func(obj client.Object) state.Newest {
+			src := env.Sources(obj)
+			if _, ok := obj.(*v1.NodePool); ok && src != nil {
+				return stopping{Newest: src, stop: func() {
+					stopOnce.Do(func() {
+						if fn := stop.Load(); fn != nil {
+							(*fn)()
+						}
+					})
+				}}
+			}
+			return src
+		}
+	}
+	s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, append(o.cluster, karpentercluster.WithSources(sources))...)
 	DeferCleanup(s.Close)
+	if !o.noInstanceTypeFeed {
+		feed, fn := startInstanceTypeFeed(ctx, env, cloudProvider, s)
+		stop.Store(&fn)
+		feed.awaitPublished(ctx)
+	}
 	return s
 }

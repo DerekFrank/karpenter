@@ -90,9 +90,9 @@ func expectReconciled(np *v1.NodePool, check func(g Gomega, np *v1.NodePool)) *v
 
 var _ = Describe("Counter", func() {
 	BeforeEach(func() {
-		cloudProvider.InstanceTypeList = fake.InstanceTypesAssorted()
+		cloudProvider.SetInstanceTypes(fake.InstanceTypesAssorted())
 		nodePool = test.NodePool()
-		instanceType := cloudProvider.InstanceTypeList[0]
+		instanceType := cloudProvider.InstanceTypeList()[0]
 		nodeClaim = test.NodeClaim(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				v1.NodePoolLabelKey:            nodePool.Name,

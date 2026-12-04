@@ -75,12 +75,11 @@ var _ = AfterSuite(func() {
 	Expect(env.Stop()).To(Succeed(), "Failed to stop environment")
 })
 
-// Each spec builds cluster state straight over the environment's sources, without the suite feed UseInstanceTypeFeed
-// installs, so that the only writer of the instance types is the feed the spec runs.
+// Each spec builds cluster state without the env-run instance type feed, so that the only writer of the instance
+// types is the feed the spec runs.
 var _ = BeforeEach(func() {
 	provider = &recordingProvider{CloudProvider: cloudProvider, asked: map[string]int{}, items: map[string][]*cloudprovider.InstanceType{}}
-	s = cluster.New(ctx, env.Clock, env.Overlay, provider, cluster.WithSources(env.Sources))
-	DeferCleanup(s.Close)
+	s = NewClusterState(ctx, env, provider, WithoutInstanceTypeFeed())
 })
 
 var _ = AfterEach(func() {
@@ -252,14 +251,14 @@ var _ = Describe("Feed", func() {
 			provider.set(nodeClass.Name, fake.NewInstanceType("by-name"))
 			provider.set(other.Name, fake.NewInstanceType("by-name"))
 			asked := provider.askedFor(other.Name)
-			cloudProvider.EmitInstanceTypeChange(nodeClass.Name)
+			cloudProvider.SetErrorForNodeClass(nodeClass.Name, nil) // emits the NodeClass
 			Eventually(func() []string { return instanceTypeNames(nodeClass.Name) }).Should(ConsistOf("by-name"))
 			Consistently(func() int { return provider.askedFor(other.Name) }, 300*time.Millisecond).Should(Equal(asked),
 				"a change naming one NodeClass recomputes only it")
 
 			provider.set(nodeClass.Name, fake.NewInstanceType("every"))
 			provider.set(other.Name, fake.NewInstanceType("every"))
-			cloudProvider.EmitInstanceTypeChange("")
+			cloudProvider.SetInstanceTypes(nil) // emits every NodeClass
 			Eventually(func() []string { return instanceTypeNames(nodeClass.Name) }).Should(ConsistOf("every"))
 			Eventually(func() []string { return instanceTypeNames(other.Name) }).Should(ConsistOf("every"))
 		})
@@ -313,7 +312,7 @@ var _ = Describe("Feed", func() {
 			Expect(feedStatus(nodeClass.Name)).To(Equal(cluster.FeedFailed))
 		})
 		It("should leave a NodeClass failed, not pending, when the provider is behind its generation", func() {
-			cloudProvider.ObservedGenerations[nodeClass.Name] = nodeClass.Generation - 1
+			cloudProvider.SetObservedGeneration(nodeClass.Name, nodeClass.Generation-1)
 			behind := instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePoolState, s.InstanceTypePublisher)
 			result, err := behind.Reconcile(ctx, request(nodeClass.Name))
 			Expect(err).ToNot(HaveOccurred())
