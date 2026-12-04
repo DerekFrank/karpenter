@@ -18,6 +18,7 @@ package state
 
 import (
 	"fmt"
+	"iter"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -216,6 +217,42 @@ type Keys[K1 comparable, O1, D1, I1 any, K2 comparable] interface {
 	func(K1, Entry[O1, D1, I1]) K2 | func(K1, Entry[O1, D1, I1]) []K2
 }
 
+// affector is an Affects of a source store keyed by K1.
+type affector[K1 comparable] interface {
+	DeriveOption
+	// follow follows the store the Affects names, calling touch with each source key a change of it affects, and returns
+	// a func that stops it.
+	follow(touch func(K1)) (stop func())
+}
+
+type affects[K1 comparable, K3 comparable, O3, D3, I3 any] struct {
+	dep      Reader[K3, O3, D3, I3]
+	affected func(key K3, old, new Entry[O3, D3, I3]) iter.Seq[K1]
+}
+
+func (affects[K1, K3, O3, D3, I3]) deriveOption() {}
+
+// Affects is the option of a Derive whose key or value reads dep's entries, and whose sources a change of a dep entry
+// affects are found from the change rather than by an index of the sources, such as the NodeClaims a CapacityQuota's
+// new selector moves, which a scan of them finds: Derive(nodeClaims, quotas, key, value, field, Affects(quotas, moved)).
+// On each change of dep's entry under key, including one that appears or goes, for which old or new is the zero Entry,
+// affected returns the keys of the sources whose contribution the change may change, and the Derive recomputes each,
+// as a Reads does: it touches the source entry, so a recompute that read dep before the change is refused at commit,
+// and the one the touch triggers holds. Each recompute reads dep as it is, so changes delivered out of order still
+// converge. affected runs on the goroutine that changed dep, after dep's lock is released, so it may read stores; it
+// never blocks. It follows dep until the Derivation stops or is removed.
+func Affects[K1 comparable, K3 comparable, O3, D3, I3 any](dep Reader[K3, O3, D3, I3], affected func(key K3, old, new Entry[O3, D3, I3]) iter.Seq[K1]) DeriveOption {
+	return affects[K1, K3, O3, D3, I3]{dep: dep, affected: affected}
+}
+
+func (a affects[K1, K3, O3, D3, I3]) follow(touch func(K1)) func() {
+	return a.dep.Subscribe(func(c Change[K3, O3, D3, I3]) {
+		for k := range a.affected(c.Key, c.Old, c.New) {
+			touch(k)
+		}
+	})
+}
+
 // Derive keeps one field of the Derived fields of to's entries up to date from from's entries, such as each NodeClaim's
 // capacity summed onto its NodePool's Usage. Each entry of from contributes value(key, entry) to the field that field
 // points to in the Derived fields under each key that key returns in to, dispatched to the contribution's Update as
@@ -239,6 +276,7 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 	src := from.s
 	var unchanged func(Change[K1, O1, D1, I1]) bool
 	var follows []follower[K1, O1, D1, I1]
+	var affected []affector[K1]
 	for _, opt := range opts {
 		switch o := opt.(type) {
 		case fromObject:
@@ -247,12 +285,14 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 			}
 		case follower[K1, O1, D1, I1]:
 			follows = append(follows, o)
+		case affector[K1]:
+			affected = append(affected, o)
 		default:
 			panic(fmt.Sprintf("%T doesn't configure a Derive from a store of %s keyed by %s", opt, reflect.TypeFor[O1](), reflect.TypeFor[K1]()))
 		}
 	}
-	if unchanged != nil && len(follows) != 0 {
-		panic("a Derive with FromObject and Reads: a dep's change leaves the source's object as it is")
+	if unchanged != nil && len(follows)+len(affected) != 0 {
+		panic("a Derive with FromObject and Reads or Affects: a dep's change leaves the source's object as it is")
 	}
 	if unchanged != nil && !reflect.TypeFor[O1]().Comparable() {
 		panic(fmt.Sprintf("FromObject of a store of %s, which isn't comparable", reflect.TypeFor[O1]()))
@@ -317,6 +357,9 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 	}
 	for _, follow := range starts {
 		d.follows = append(d.follows, follow(reindex))
+	}
+	for _, a := range affected {
+		d.follows = append(d.follows, a.follow(func(k K1) { src.touch(k, reindex) }))
 	}
 	d.unsubscribe = from.Subscribe(func(c Change[K1, O1, D1, I1]) {
 		if unchanged == nil || !unchanged(c) {
