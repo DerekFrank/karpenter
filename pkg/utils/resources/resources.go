@@ -207,3 +207,36 @@ func String(list v1.ResourceList) string {
 	}
 	return pretty.Concise(list)
 }
+
+// Resources is a contribution of a resource list to a ResourceList field that sums every source's, such as a
+// NodeClaim's capacity to its NodePool's usage. The field drops the resources it sums to zero, and is nil once they
+// all are. The zero Resources contributes nothing, so its Update takes prev out.
+type Resources v1.ResourceList
+
+// Update returns a new f with r in place of prev, or f itself if r and prev are equal.
+func (r Resources) Update(f v1.ResourceList, prev Resources) v1.ResourceList {
+	if r.Equal(prev) {
+		return f
+	}
+	sum := Merge(f, v1.ResourceList(r))
+	SubtractFrom(sum, v1.ResourceList(prev))
+	return nonzero(sum)
+}
+
+// Equal returns whether r and o hold equal quantities of the same resources, an empty list being equal to nil.
+func (r Resources) Equal(o Resources) bool {
+	return maps.EqualFunc(r, o, func(x, y resource.Quantity) bool { return x.Cmp(y) == 0 })
+}
+
+// nonzero drops list's zero quantities in place, and returns nil for a list that is all zero.
+func nonzero(list v1.ResourceList) v1.ResourceList {
+	for name, q := range list {
+		if q.IsZero() {
+			delete(list, name)
+		}
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	return list
+}
