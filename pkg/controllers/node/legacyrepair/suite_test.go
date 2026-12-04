@@ -591,10 +591,9 @@ var _ = Describe("Node Health", func() {
 
 var _ = Describe("LegacyRepair Wakes", func() {
 	var wakes workqueue.TypedRateLimitingInterface[reconcile.Request]
-	BeforeEach(func() {
-		cloudProvider.Reset()
-		cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
-		DeferCleanup(cs.Close)
+	// start builds the controller over the cloud provider's policies as they are, and starts its conditions source.
+	start := func() {
+		cs = NewClusterState(ctx, env, cloudProvider)
 		c := legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, env.Clock, recorder)
 		register(c)
 		wakes = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
@@ -602,7 +601,8 @@ var _ = Describe("LegacyRepair Wakes", func() {
 		started, stop := context.WithCancel(ctx)
 		DeferCleanup(stop)
 		Expect(c.Conditions().Start(started, wakes)).To(Succeed())
-	})
+	}
+	BeforeEach(func() { cloudProvider.Reset() })
 	AfterEach(func() { ExpectCleanedUp(ctx, env.Client) })
 	drain := func() []string {
 		var names []string
@@ -614,6 +614,7 @@ var _ = Describe("LegacyRepair Wakes", func() {
 		return names
 	}
 	It("should wake for a Node becoming managed and its policy condition transitioning, and not for a heartbeat", func() {
+		start()
 		_, node := test.NodeClaimAndNode(managedNodeClaim())
 		nodeClassLabel := v1.NodeClassLabelKey(object.GVK(cloudProvider.GetSupportedNodeClasses()[0]).GroupKind())
 		nodeClass := node.Labels[nodeClassLabel]
@@ -629,11 +630,35 @@ var _ = Describe("LegacyRepair Wakes", func() {
 
 		node.Status.Conditions[0].LastHeartbeatTime = metav1.Time{Time: env.Clock.Now().Add(time.Minute)}
 		expectApplied(node)
-		Expect(drain()).To(BeEmpty(), "want nothing for a heartbeat")
+		Consistently(drain).Should(BeEmpty(), "want nothing for a heartbeat")
 
 		node.Status.Conditions[0].Status = corev1.ConditionFalse
 		node.Status.Conditions[0].LastTransitionTime = metav1.Time{Time: env.Clock.Now().Add(time.Minute)}
 		expectApplied(node)
 		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node for its policy condition transitioning")
+	})
+
+	It("should wake for a reason change a ReasonRegex policy matches on, and not for one no policy reads", func() {
+		cloudProvider.RepairPolicy = append(cloudProvider.RepairPolicy, cloudprovider.RepairPolicy{
+			ConditionType: "FatalNode", ConditionStatus: corev1.ConditionTrue, ReasonRegex: "^Fatal$",
+			TolerationDuration: 30 * time.Minute, TerminationGracePeriod: lo.ToPtr(time.Duration(0)), Action: cloudprovider.ReplaceNode,
+		})
+		start()
+		_, node := test.NodeClaimAndNode(managedNodeClaim())
+		now := metav1.Time{Time: env.Clock.Now()}
+		node.Status.Conditions = []corev1.NodeCondition{
+			{Type: "BadNode", Status: corev1.ConditionTrue, Reason: "Starting", LastTransitionTime: now},
+			{Type: "FatalNode", Status: corev1.ConditionTrue, Reason: "Starting", LastTransitionTime: now},
+		}
+		expectApplied(node)
+		Expect(ExpectQuiet(wakes)).To(ContainElement(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(node)}))
+
+		node.Status.Conditions[0].Reason = "Other"
+		expectApplied(node)
+		Consistently(drain).Should(BeEmpty(), "want nothing for a reason no policy reads")
+
+		node.Status.Conditions[1].Reason = "Fatal"
+		expectApplied(node)
+		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node for a reason its ReasonRegex policy matches on")
 	})
 })

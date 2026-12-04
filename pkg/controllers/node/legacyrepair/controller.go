@@ -82,6 +82,8 @@ type policyCondition struct {
 	Type               corev1.NodeConditionType
 	Status             corev1.ConditionStatus
 	LastTransitionTime metav1.Time
+	// Reason is the condition's reason for a policy that matches on it, and empty for one that doesn't.
+	Reason string
 }
 
 // replacePolicy is a ReplaceNode RepairPolicy. The legacy controller can only replace nodes, so it ignores policies with
@@ -141,16 +143,18 @@ func (c *Controller) Name() string {
 
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	c.deriveHealth()
-	// conditions narrows each Node's entry to the status and transition time of its conditions of the policies' types
-	// while it's managed, so a Node becoming managed, or one of those conditions transitioning, wakes the controller,
-	// and a heartbeat doesn't.
+	// conditions narrows each Node's entry to what the policies read of its conditions of their types while it's
+	// managed: the status and transition time, and the reason for a policy with a ReasonRegex. So a Node becoming
+	// managed, one of those conditions transitioning, or a reason a policy matches on changing wakes the controller, and
+	// a heartbeat doesn't.
 	c.conditions = c.nodes.Source(func(_ string, e karpentercluster.NodeEntry) any {
 		if !nodeutils.IsManaged(e.Object, c.cloudProvider) {
 			return nil
 		}
 		return lo.Map(c.policies, func(p replacePolicy, _ int) policyCondition {
 			cond := nodeutils.GetCondition(e.Object, p.ConditionType)
-			return policyCondition{Type: p.ConditionType, Status: cond.Status, LastTransitionTime: cond.LastTransitionTime}
+			return policyCondition{Type: p.ConditionType, Status: cond.Status, LastTransitionTime: cond.LastTransitionTime,
+				Reason: lo.Ternary(p.reasonRegex != nil, cond.Reason, "")}
 		})
 	})
 	return controllerruntime.NewControllerManagedBy(m).
