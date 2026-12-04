@@ -83,7 +83,7 @@ in `Derived`. See [Claims](#claims).
   `Adjustments`, and the instance type feed
   (`pkg/controllers/nodeclass/instancetypes`) gets `InstanceTypePublisher`.
   `NewControllers` also adds the quota controller, with the CapacityQuota
-  feature gate. `State.Close` stops it once the manager stops. See
+  feature gate. `State.Close` stops the stores once the manager stops. See
   [Startup](#startup).
 - **No store exists outside `pkg/cluster`.** A controller builds no store,
   `Derive`, index, intent handle or claim. A field whose value needs a
@@ -968,10 +968,12 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
   but `pkg/state` itself, `pkg/cluster` or a test;
 - outside `pkg/state` and `pkg/cluster`, a call of a `pkg/cluster` builder
   anywhere but a `Register(context.Context, manager.Manager) error` method or a
-  test. A builder is a method that carries the `builds` fact, which storelint
-  exports for each `pkg/cluster` method that builds one of the above, itself or
-  through a function or method it calls, such as `Clusters.DeriveNodeHealth`; a
-  function that isn't a method, such as `cluster.New`, carries none;
+  test. A builder is a function or method that carries the `builds` fact,
+  which storelint exports for each `pkg/cluster` function and method that
+  builds one of the above, itself or through a function or method it calls,
+  such as `Clusters.DeriveNodeHealth`; `cluster.New`, which builds the state
+  every controller is given, carries none, and every other constructor of a
+  store is unexported;
 - a `Derive` whose target, a variable or field of the package, is read only as
   a source (`Source`, `Subscribe`, `Synced`, `Close`): wake on the source
   store's narrowed `Source` instead;

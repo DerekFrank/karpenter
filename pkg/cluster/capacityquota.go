@@ -250,11 +250,11 @@ type CapacityQuotaState struct {
 	built map[string]*Quota // bounded: CapacityQuotas
 }
 
-// NewCapacityQuotaState returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores, whose count
+// newCapacityQuotaState returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores, whose count
 // of the quotas not enforced yet is clusters' PendingQuotas. Its CapacityQuota store follows from, the newest version
 // of each CapacityQuota, and the quota controller (NewQuotaController) enforces each quota it holds, both only with the
 // CapacityQuota feature gate.
-func NewCapacityQuotaState(ctx context.Context, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes, clusters *Clusters) *CapacityQuotaState {
+func newCapacityQuotaState(ctx context.Context, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes, clusters *Clusters) *CapacityQuotaState {
 	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent](from, state.WithClock(clk))
 	return &CapacityQuotaState{
 		quotas: quotas,
@@ -381,9 +381,11 @@ func (s *CapacityQuotaState) Reserved(q *Quota) corev1.ResourceList {
 
 // Synced returns whether the CapacityQuota store has applied its first List, every quota it holds is enforced as it
 // holds it (ClusterDerived.PendingQuotas), counting everything that counts against it, and no quota it no longer holds
-// is enforced.
+// is enforced. It waits on the CapacityQuota store alone, whose sync covers each quota's Derives from the NodeClaim and
+// Node stores, and PendingQuotas' Derive from it, which swept the store when New built it: the cluster's entry's
+// other Derives, from other stores, don't hold it.
 func (s *CapacityQuotaState) Synced() bool {
-	if !s.quotas.Synced() || !s.clusters.Synced() || s.clusters.Counts().PendingQuotas != 0 {
+	if !s.quotas.Synced() || s.clusters.Counts().PendingQuotas != 0 {
 		return false
 	}
 	s.rebuilding.Lock()

@@ -17,9 +17,10 @@ limitations under the License.
 // Package storelint checks the state rules pkg/state/AGENTS.md lays out:
 //
 //   - Stores, Derives, indexes, Claims and intent handles are built in pkg/state itself, in pkg/cluster, or in a test.
-//     A pkg/cluster method that builds one, itself or through its package, carries the builds fact, and outside
-//     pkg/state and pkg/cluster is called only from a controller's Register(context.Context, manager.Manager) error
-//     method, or a test: a controller passes its policy to a pkg/cluster builder, and builds nothing itself.
+//     A pkg/cluster function or method that builds one, itself or through its package, carries the builds fact,
+//     cluster.New aside, and outside pkg/state and pkg/cluster is called only from a controller's
+//     Register(context.Context, manager.Manager) error method, or a test: a controller passes its policy to a
+//     pkg/cluster builder, and builds nothing itself.
 //   - A New* function or constructor outside pkg/state and pkg/cluster subscribes to nothing.
 //   - A store pkg/cluster builds is shared, and is added to a manager only by cluster.State.Register; outside
 //     pkg/cluster no store can be reached to add, since pkg/cluster exports only Readers.
@@ -82,9 +83,9 @@ var Analyzer = &analysis.Analyzer{
 	FactTypes: []analysis.Fact{new(builds)},
 }
 
-// builds is the fact of a pkg/cluster method that builds a store, a Derive, an index, an intent handle or Claims,
-// itself or through a function of its package, such as Clusters.DeriveNodeHealth: a builder, which a controller calls
-// from its Register with its policy.
+// builds is the fact of a pkg/cluster function or method that builds a store, a Derive, an index, an intent handle or
+// Claims, itself or through a function of its package, such as Clusters.DeriveNodeHealth: a builder, which a controller
+// calls from its Register with its policy. cluster.New, which builds the state every controller is given, carries none.
 type builds struct{ Builder bool }
 
 func (*builds) AFact()         {}
@@ -205,7 +206,7 @@ func holdsState(path string) bool {
 	return path == statePkg || path == clusterPkg || strings.HasPrefix(path, clusterPkg+"/")
 }
 
-// clusterBuilder returns the name of the pkg/cluster method call calls, if it carries the builds fact.
+// clusterBuilder returns the name of the pkg/cluster function or method call calls, if it carries the builds fact.
 func clusterBuilder(pass *analysis.Pass, call *ast.CallExpr) (string, bool) {
 	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
 	if !ok || fn.Pkg() == nil || !holdsState(fn.Pkg().Path()) {
@@ -217,9 +218,10 @@ func clusterBuilder(pass *analysis.Pass, call *ast.CallExpr) (string, bool) {
 	return types.ExprString(call.Fun), true
 }
 
-// exportBuilders exports the builds fact of each method of the package that builds a store, a Derive, an index, an
-// intent handle or Claims, itself or through a function or method of the package, or of another package, that does.
-// A function that isn't a method, such as cluster.New, builds the state a controller is given, and carries no fact.
+// exportBuilders exports the builds fact of each function and method of the package that builds a store, a Derive, an
+// index, an intent handle or Claims, itself or through a function or method of the package, or of another package,
+// that does. cluster.New builds the state a controller is given, once, where the operator is wired, and carries no
+// fact.
 func exportBuilders(pass *analysis.Pass) {
 	direct := map[*types.Func]bool{}
 	calls := map[*types.Func][]*types.Func{}
@@ -267,10 +269,15 @@ func exportBuilders(pass *analysis.Pass) {
 		}
 	}
 	for fn := range direct {
-		if fn.Type().(*types.Signature).Recv() != nil {
+		if !stateConstructor(fn) {
 			pass.ExportObjectFact(fn, &builds{Builder: true})
 		}
 	}
+}
+
+// stateConstructor returns whether fn is cluster.New, which builds the State every controller is given.
+func stateConstructor(fn *types.Func) bool {
+	return fn.Name() == "New" && fn.Pkg().Path() == clusterPkg && fn.Type().(*types.Signature).Recv() == nil
 }
 
 // isConstructor returns whether fn is a New* function or method.

@@ -63,10 +63,17 @@ func (u *NodePoolUsage) Healthy() bool {
 	return ok
 }
 
+// NewNodePoolUsage is a builder that isn't a method: it builds a store, so it carries the builds fact too.
+func NewNodePoolUsage() *NodePoolUsage { // want NewNodePoolUsage:"builds"
+	store := state.NewStore[string, string, Fields, struct{}]()
+	return &NodePoolUsage{NodeClaims: store.Reader, store: store}
+}
+
 type State struct {
 	NodePoolUsage *NodePoolUsage
 }
 
+// New builds the state every controller is given, where the operator is wired, so it carries no builds fact.
 func New() State {
 	nodeClaims := state.NewStore[string, string, Fields, struct{}]()
 	d := state.Derive(nodeClaims.Reader, state.NewStore[string, string, bool, struct{}]())
@@ -161,7 +168,7 @@ func usageField(c *Counts) *Usage { return &c.Usage }
 func wholeField(c *Counts) *Counts { return c }
 
 // deriveFields derives one field per Derive, and reports each field func that returns its parameter.
-func deriveFields(nodeClaims *state.Store[string, string, Fields, struct{}]) {
+func deriveFields(nodeClaims *state.Store[string, string, Fields, struct{}]) { // want deriveFields:"builds"
 	counts := state.NewStore[string, struct{}, Counts, struct{}]()
 	key := func(string, state.Entry[string, Fields, struct{}]) string { return "" }
 	d := state.Derive(nodeClaims.Reader, counts, key, nil, func(c *Counts) *int { return &c.Active })

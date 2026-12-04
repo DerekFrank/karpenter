@@ -116,9 +116,9 @@ type NodePoolState struct {
 	legacyNodeHealth builtOnce
 }
 
-// NewNodePoolState returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store
+// newNodePoolState returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store
 // follows from, the newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy.
-func NewNodePoolState(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes, matcher *repair.PolicyMatcher) *NodePoolState {
+func newNodePoolState(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *Nodes, matcher *repair.PolicyMatcher) *NodePoolState {
 	store := state.NewObjectStore[string, *v1.NodePool, NodePoolFields, NodePoolIntent](from, state.WithClock(clk))
 	usage := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimUsageOf,
 		func(f *NodePoolFields) *corev1.ResourceList { return &f.Usage }, state.FromObject())

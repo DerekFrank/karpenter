@@ -241,7 +241,10 @@ func (c *Controller) Register(_ context.Context, _ manager.Manager) error {
 	return crmetrics.Registry.Register(c.collector())
 }
 
-// synced returns whether the stores the node metrics read hold what the API server held when they started.
+// synced returns whether the stores the node metrics read hold what the API server held when they started. The
+// NodeClaim and Node stores' sync covers the node count's Derives from them, LaunchedNodeClaims and UnmanagedNodes, which
+// swept them when cluster.New built them, so the gate doesn't wait on the cluster's entry, whose other Derives read
+// other stores.
 func (c *Controller) synced() bool { return c.nodeClaims.Synced() && c.nodes.Synced() }
 
 // syncedCollector builds whether cluster state is synced, and for how long it hasn't been. It isn't gated on the
@@ -265,7 +268,7 @@ func (c *Controller) collectSynced(emit metrics.Emit) {
 // collector builds the gauges at scrape time. It reads the stores' own objects and usage, copying none of them.
 func (c *Controller) collector() *metrics.Collector {
 	return metrics.NewCollector(
-		func() bool { return c.synced() && c.clusters.Synced() },
+		c.synced,
 		c.collect,
 		ClusterStateNodesCount, Allocatable, TotalPodRequests, TotalPodLimits, TotalDaemonRequests, TotalDaemonLimits, SystemOverhead, Lifetime, ClusterUtilization,
 	)

@@ -101,6 +101,13 @@ func (o Other) Register(manager.Manager) error {
 	return nil
 }
 
+// wire builds the state, which cluster.New may anywhere, and a NodePool usage, which a package-level builder may only
+// in a Register.
+func wire() {
+	_ = cluster.New()
+	_ = cluster.NewNodePoolUsage() // want `cluster.NewNodePoolUsage builds a store: call it from a controller's Register`
+}
+
 func helper(store *state.Store[string, string, int, struct{}]) {
 	_ = state.NewStore[string, int, struct{}, struct{}]()                                               // want `state.NewStore builds a store`
 	_ = state.NewIndex(store, func(string, state.Entry[string, int, struct{}]) []string { return nil }) // want `state.NewIndex builds a store`

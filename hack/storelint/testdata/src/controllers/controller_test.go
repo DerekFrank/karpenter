@@ -19,6 +19,7 @@ package controllers
 import (
 	"testing"
 
+	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 )
@@ -28,6 +29,12 @@ func TestBuildsStores(t *testing.T) {
 	s := state.NewStore[string, string, int, struct{}]()
 	state.Derive(s.Reader, state.NewStore[string, string, int, struct{}]())
 	statetest.ExpectContribution(t, 0, tested(1), tested(2))
+}
+
+// A test calls a pkg/cluster builder wherever it likes.
+func TestCallsBuilders(t *testing.T) {
+	_ = cluster.NewNodePoolUsage()
+	cluster.NewNodePoolUsage().DeriveHealth(nil)
 }
 
 // A test's Derive writes one field too.

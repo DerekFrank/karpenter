@@ -216,8 +216,8 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	nodeClaims.deriveNodes(nodes)
 	clusters.deriveNodeClaims(nodeClaims)
 	clusters.deriveUnmanagedNodes(nodes)
-	nodePools := NewNodePoolState(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher)
-	quotaState := NewCapacityQuotaState(ctx, clk, quotas, nodeClaims, nodes, clusters)
+	nodePools := newNodePoolState(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher)
+	quotaState := newCapacityQuotaState(ctx, clk, quotas, nodeClaims, nodes, clusters)
 	if quotaState.follows {
 		clusters.derivePendingQuotas(quotaState)
 	}

@@ -184,12 +184,13 @@ var _ = Describe("Cluster State Synced", func() {
 		c := node.NewController(unsynced.NodeClaims, unsynced.Nodes, unsynced.Cluster)
 		registry := prometheus.NewRegistry()
 		Expect(registry.Register(c.SyncedCollector())).To(Succeed())
-		time.Sleep(10 * time.Millisecond)
-
-		families := lo.Must(registry.Gather())
-		values := lo.SliceToMap(families, func(f *dto.MetricFamily) (string, float64) { return f.GetName(), f.Metric[0].GetGauge().GetValue() })
-		Expect(values).To(HaveKeyWithValue("karpenter_cluster_state_synced", 0.0))
-		Expect(values).To(HaveKeyWithValue("karpenter_cluster_state_unsynced_time_seconds", BeNumerically(">", 0)))
+		Consistently(func() map[string]float64 {
+			families := lo.Must(registry.Gather())
+			return lo.SliceToMap(families, func(f *dto.MetricFamily) (string, float64) { return f.GetName(), f.Metric[0].GetGauge().GetValue() })
+		}).WithTimeout(50 * time.Millisecond).Should(And(
+			HaveKeyWithValue("karpenter_cluster_state_synced", 0.0),
+			HaveKeyWithValue("karpenter_cluster_state_unsynced_time_seconds", BeNumerically(">", 0)),
+		))
 	})
 })
 
