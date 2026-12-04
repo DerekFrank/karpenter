@@ -31,7 +31,6 @@ import (
 	. "github.com/onsi/ginkgo/v2" //nolint:revive
 	. "github.com/onsi/gomega"    //nolint:revive
 	"github.com/samber/lo"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -40,7 +39,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclass/instancetypes"
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -54,22 +52,27 @@ const publishTimeout = 30 * time.Second
 // InstanceTypeChanges). It's also the env.Client Awaiter that makes a write of a NodePool or a NodeClass return once
 // the NodeClass is published, and the provider's await that makes a setter return once its change is.
 type instanceTypeFeed struct {
+	// ctx is the spec's, which a setter's wait is bounded by.
+	ctx        context.Context
 	state      karpentercluster.State
 	provider   cloudprovider.CloudProvider
 	controller *instancetypes.Controller
 
-	// started counts the reconciles started, each numbered by the count when it starts.
-	started atomic.Uint64
-	mu      sync.Mutex
+	// started counts the reconciles started, each numbered by the count when it starts, and returned those that
+	// returned.
+	started  atomic.Uint64
+	returned atomic.Uint64
+	mu       sync.Mutex
 	// settled are, by NodeClass name, the number of the latest reconcile that returned without an error or a requeue.
 	settled map[string]uint64
 }
 
-// startInstanceTypeFeed runs the instance type feed of s until the func it returns, which returns once no reconcile
-// runs and none will.
+// startInstanceTypeFeed runs the instance type feed of s until the func it returns is called, which returns once no
+// reconcile runs and none will, and may be called more than once.
 func startInstanceTypeFeed(ctx context.Context, env *test.Environment, cloudProvider cloudprovider.CloudProvider, s karpentercluster.State) (*instanceTypeFeed, func()) {
 	GinkgoHelper()
 	f := &instanceTypeFeed{
+		ctx:        ctx,
 		state:      s,
 		provider:   cloudProvider,
 		controller: instancetypes.NewController(cloudProvider, s.NodeClasses, s.NodePoolState, s.InstanceTypePublisher),
@@ -101,11 +104,14 @@ func startInstanceTypeFeed(ctx context.Context, env *test.Environment, cloudProv
 			fmt.Fprintf(GinkgoWriter, "the instance type feed stopped, %s\n", err)
 		}
 	}()
+	var once sync.Once
 	return f, func() {
-		removeAwaiter()
-		unregister()
-		cancel()
-		<-done
+		once.Do(func() {
+			removeAwaiter()
+			unregister()
+			cancel()
+			<-done
+		})
 	}
 }
 
@@ -113,6 +119,7 @@ func startInstanceTypeFeed(ctx context.Context, env *test.Environment, cloudProv
 // returns without an error or a requeue.
 func (f *instanceTypeFeed) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	n := f.started.Add(1)
+	defer f.returned.Add(1)
 	result, err := f.controller.Reconcile(ctx, req)
 	if err == nil && !result.Requeue { //nolint:staticcheck // the feed requeues with backoff
 		f.mu.Lock()
@@ -122,20 +129,32 @@ func (f *instanceTypeFeed) Reconcile(ctx context.Context, req reconcile.Request)
 	return result, err
 }
 
-// AwaitWrite returns once the NodeClass a NodePool written or removed references, or a NodeClass written, is published,
-// if there's something to wait for (see unpublished).
-func (f *instanceTypeFeed) AwaitWrite(ctx context.Context, obj client.Object) error {
-	var refs []v1.NodeClassReference
-	if nodePool, ok := obj.(*v1.NodePool); ok {
-		if ref := nodePool.Spec.Template.Spec.NodeClassRef; ref != nil {
-			refs = append(refs, *ref)
+// BeforeWrite reads, before a write of a NodePool, the NodeClass the stores hold it referencing. The write, or its
+// removal, returns once that NodeClass, which the write may leave unreferenced, and the one the NodePool written
+// references are each published or dropped, and a write of a NodeClass once it is, if there's something to wait for
+// (see unpublished).
+func (f *instanceTypeFeed) BeforeWrite(obj client.Object) test.Await {
+	var before []v1.NodeClassReference
+	if _, ok := obj.(*v1.NodePool); ok {
+		if e, ok := f.state.NodePoolState.Get(obj.GetName(), client.UnsafeDisableDeepCopy); ok {
+			if ref := e.Object.Spec.Template.Spec.NodeClassRef; ref != nil {
+				before = append(before, *ref)
+			}
 		}
-	} else if gk := object.GVK(obj).GroupKind(); lo.ContainsBy(f.provider.GetSupportedNodeClasses(), func(nc status.Object) bool {
-		return object.GVK(nc).GroupKind() == gk
-	}) {
-		refs = append(refs, v1.NodeClassReference{Group: gk.Group, Kind: gk.Kind, Name: obj.GetName()})
 	}
-	return f.await(ctx, refs, 0)
+	return func(ctx context.Context, obj client.Object) error {
+		refs := before
+		if nodePool, ok := obj.(*v1.NodePool); ok {
+			if ref := nodePool.Spec.Template.Spec.NodeClassRef; ref != nil && !lo.Contains(refs, *ref) {
+				refs = append(refs, *ref)
+			}
+		} else if gk := object.GVK(obj).GroupKind(); lo.ContainsBy(f.provider.GetSupportedNodeClasses(), func(nc status.Object) bool {
+			return object.GVK(nc).GroupKind() == gk
+		}) {
+			refs = append(refs, v1.NodeClassReference{Group: gk.Group, Kind: gk.Kind, Name: obj.GetName()})
+		}
+		return f.await(ctx, refs, 0)
+	}
 }
 
 // awaitPublished returns once each NodeClass the stores hold is published, if there's something to wait for: a State
@@ -152,8 +171,9 @@ func (f *instanceTypeFeed) awaitPublished(ctx context.Context) {
 }
 
 // awaitChange is the provider's await of a setter's change of the NodeClass named name, or of every NodeClass for "":
-// it's called before the change, and the func it returns once the change is emitted, which returns once each NodeClass
-// it affects is published by a reconcile that started after the change, if there's something to wait for.
+// it's called once the change is made and before it's emitted, so that each reconcile numbered after the count it
+// reads reads the change, and the func it returns once the change is emitted, which returns once each NodeClass it
+// affects is published by such a reconcile, if there's something to wait for.
 func (f *instanceTypeFeed) awaitChange(name string) func() {
 	after := f.started.Load()
 	return func() {
@@ -166,7 +186,7 @@ func (f *instanceTypeFeed) awaitChange(name string) func() {
 		} else {
 			refs = f.state.NodeClasses.Refs(name)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), publishTimeout)
+		ctx, cancel := context.WithTimeout(f.ctx, publishTimeout)
 		defer cancel()
 		Expect(f.await(ctx, refs, after)).To(Succeed())
 	}
@@ -229,38 +249,4 @@ func (f *instanceTypeFeed) referenced(ref v1.NodeClassReference) bool {
 		}
 	}
 	return false
-}
-
-// instanceType returns the instance type named name of the NodeClass ref names, as an env-run feed of c's environment
-// published it, whether one did, and whether c's environment runs a feed.
-func instanceType(c client.Client, ref v1.NodeClassReference, name string) (*cloudprovider.InstanceType, bool, bool) {
-	sc, ok := c.(*test.SyncingClient)
-	if !ok {
-		return nil, false, false
-	}
-	feeds := false
-	for _, a := range sc.Awaiters() {
-		if f, ok := a.(*instanceTypeFeed); ok {
-			feeds = true
-			if it, ok := f.state.InstanceTypes.InstanceType(ref, name); ok {
-				return it, true, true
-			}
-		}
-	}
-	return nil, false, feeds
-}
-
-// stopping is a NodePool Source that stops the instance type feed once the NodePool store stops following it, which
-// State.Close does: Close returns once no reconcile of the feed runs and none will.
-type stopping struct {
-	state.Newest
-	stop func()
-}
-
-func (s stopping) Subscribe(fn func(types.NamespacedName)) func() {
-	unsubscribe := s.Newest.Subscribe(fn)
-	return func() {
-		unsubscribe()
-		s.stop()
-	}
 }

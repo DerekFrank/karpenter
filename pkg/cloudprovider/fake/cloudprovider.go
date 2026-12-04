@@ -58,8 +58,8 @@ type CloudProvider struct {
 	// itMu guards the instance types InstanceTypes reports, which only the setters change, each emitting the NodeClasses
 	// it changes on InstanceTypeChanges.
 	itMu sync.RWMutex
-	// instanceTypeList are the instance types of every NodeClass, unless instanceTypesForNodeClass sets a NodeClass's,
-	// or DefaultInstanceTypes while it's nil.
+	// instanceTypeList are the instance types of every NodeClass, unless instanceTypesForNodeClass sets a NodeClass's:
+	// one set of DefaultInstanceTypes until SetInstanceTypes sets others.
 	instanceTypeList []*cloudprovider.InstanceType
 	// instanceTypesForNodeClass and errorsForNodeClass are what InstanceTypes returns for a NodeClass, by name. A suite
 	// that gives a NodePool instance types of its own gives it a NodeClass of its own.
@@ -95,17 +95,19 @@ func NewCloudProvider() *CloudProvider {
 	return &CloudProvider{
 		AllowedCreateCalls:        math.MaxInt,
 		CreatedNodeClaims:         map[string]*v1.NodeClaim{},
+		instanceTypeList:          DefaultInstanceTypes(),
 		instanceTypesForNodeClass: map[string][]*cloudprovider.InstanceType{},
 		errorsForNodeClass:        map[string]error{},
 		observedGenerations:       map[string]int64{},
 	}
 }
 
-// Reset is for BeforeEach calls in testing to reset the tracking of CreateCalls. It resets the instance types to
-// DefaultInstanceTypes, with no errors or observed generations, and emits every NodeClass, as SetInstanceTypes does.
+// Reset is for BeforeEach calls in testing to reset the tracking of CreateCalls. It resets the instance types to one
+// new set of DefaultInstanceTypes, with no errors or observed generations, and emits every NodeClass, as
+// SetInstanceTypes does.
 func (c *CloudProvider) Reset() {
 	c.setInstanceTypes("", func() {
-		c.instanceTypeList = nil
+		c.instanceTypeList = DefaultInstanceTypes()
 		c.instanceTypesForNodeClass = map[string][]*cloudprovider.InstanceType{}
 		c.errorsForNodeClass = map[string]error{}
 		c.observedGenerations = map[string]int64{}
@@ -277,7 +279,7 @@ func (c *CloudProvider) List(_ context.Context) ([]*v1.NodeClaim, error) {
 }
 
 // InstanceTypes returns the NodeClass's instance types: those SetInstanceTypesForNodeClass sets for it by name, or else
-// those SetInstanceTypes sets, or else DefaultInstanceTypes. It reads only the NodeClass it's passed, as a provider
+// those SetInstanceTypes or Reset sets. It reads only the NodeClass it's passed, as a provider
 // does.
 func (c *CloudProvider) InstanceTypes(ctx context.Context, nodeClass client.Object) (cloudprovider.InstanceTypeSet, error) {
 	name := nodeClass.GetName()
@@ -321,7 +323,7 @@ func (c *CloudProvider) Reports(name string, generation int64) bool {
 }
 
 // InstanceTypeList returns the instance types of every NodeClass SetInstanceTypesForNodeClass sets none for: those
-// SetInstanceTypes sets, or else DefaultInstanceTypes. They're the instance types the provider reports, not copies: a
+// SetInstanceTypes or Reset sets. They're the instance types the provider reports, not copies: a
 // spec that changes one changes a copy and sets it.
 func (c *CloudProvider) InstanceTypeList() []*cloudprovider.InstanceType {
 	return c.InstanceTypesForNodeClass("")
@@ -348,16 +350,16 @@ func (c *CloudProvider) instanceTypesOf(nodeClass string) []*cloudprovider.Insta
 	if its, ok := c.instanceTypesForNodeClass[nodeClass]; ok {
 		return its
 	}
-	if c.instanceTypeList != nil {
-		return c.instanceTypeList
-	}
-	return DefaultInstanceTypes()
+	return c.instanceTypeList
 }
 
-// SetInstanceTypes sets the instance types of every NodeClass SetInstanceTypesForNodeClass sets none for, or
-// DefaultInstanceTypes for nil, and emits every NodeClass. The provider owns them from then on: a spec changes a copy
+// SetInstanceTypes sets the instance types of every NodeClass SetInstanceTypesForNodeClass sets none for, or a new set
+// of DefaultInstanceTypes for nil, and emits every NodeClass. The provider owns them from then on: a spec changes a copy
 // and sets it again.
 func (c *CloudProvider) SetInstanceTypes(instanceTypes []*cloudprovider.InstanceType) {
+	if instanceTypes == nil {
+		instanceTypes = DefaultInstanceTypes()
+	}
 	c.setInstanceTypes("", func() { c.instanceTypeList = instanceTypes })
 }
 
@@ -392,6 +394,13 @@ func (c *CloudProvider) ClearObservedGeneration(name string) {
 	c.setInstanceTypes(name, func() { delete(c.observedGenerations, name) })
 }
 
+// EmitInstanceTypeChange emits the NodeClass named name, or every NodeClass for "", without changing what InstanceTypes
+// reports, as a provider emits a NodeClass whose instance types it recomputes out of band, and returns once each
+// registered await has observed it, as a setter does.
+func (c *CloudProvider) EmitInstanceTypeChange(name string) {
+	c.setInstanceTypes(name, func() {})
+}
+
 // HoldInstanceTypes makes InstanceTypes for the NodeClass named name block until the returned func is called, or its
 // ctx is done, as a provider whose answer is slow does, so that a spec can hold the NodeClass's instance types pending.
 // Release may be called more than once, and Reset releases every hold. While it's held, Reports is false for it, so a
@@ -415,19 +424,20 @@ func (c *CloudProvider) HoldInstanceTypes(name string) (release func()) {
 }
 
 // AwaitInstanceTypeChanges registers await, which each setter calls with the NodeClass it changes, or "" for every
-// NodeClass, before it changes it: the func await returns is called once the setter has emitted the change, and returns
-// once the change is observed, so that a setter returns once its change is. It returns a func that unregisters await.
+// NodeClass, once it has changed it and before it emits the change: InstanceTypes reports the change to whatever reads
+// it from then on. The func await returns is called once the setter has emitted the change, and returns once the change
+// is observed, so that a setter returns once its change is. It returns a func that unregisters await.
 func (c *CloudProvider) AwaitInstanceTypeChanges(await func(name string) func()) func() {
 	return c.changes.register(await)
 }
 
-// setInstanceTypes changes the instance types with set, then emits the NodeClass named name, or every NodeClass for "",
-// and returns once each registered await has observed the change.
+// setInstanceTypes changes the instance types with set, calls each registered await, then emits the NodeClass named
+// name, or every NodeClass for "", and returns once each await has observed the change.
 func (c *CloudProvider) setInstanceTypes(name string, set func()) {
-	waits := c.changes.before(name)
 	c.itMu.Lock()
 	set()
 	c.itMu.Unlock()
+	waits := c.changes.changed(name)
 	c.changes.emit(reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 	for _, wait := range waits {
 		wait()
@@ -488,8 +498,8 @@ func (i *instanceTypeChanges) register(await func(string) func()) func() {
 	}
 }
 
-// before calls each await with the NodeClass a setter is about to change, and returns the waits they return.
-func (i *instanceTypeChanges) before(name string) []func() {
+// changed calls each await with the NodeClass a setter changed, before it emits it, and returns the waits they return.
+func (i *instanceTypeChanges) changed(name string) []func() {
 	i.mu.Lock()
 	awaits := make([]func(string) func(), 0, len(i.awaits))
 	for await := range i.awaits {
@@ -499,7 +509,8 @@ func (i *instanceTypeChanges) before(name string) []func() {
 	return lo.Map(awaits, func(await func(string) func(), _ int) func() { return await(name) })
 }
 
-// DefaultInstanceTypes are the instance types the fake reports when a suite sets none: new ones on each call.
+// DefaultInstanceTypes are the instance types the fake reports when a suite sets none: new ones on each call, which
+// NewCloudProvider, Reset and SetInstanceTypes(nil) each make once.
 func DefaultInstanceTypes() []*cloudprovider.InstanceType {
 	return []*cloudprovider.InstanceType{
 		NewInstanceType("default-instance-type"),

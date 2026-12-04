@@ -358,7 +358,7 @@ var _ = Describe("Simulate Scheduling", func() {
 		})
 		Expect(ok).To(BeTrue())
 		// which needs to be deployed
-		ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, nc)
+		ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, nc)
 		nodeClaimNames[nc.Name] = struct{}{}
 		ExpectSingletonReconciled(ctx, disruptionController)
 
@@ -369,7 +369,7 @@ var _ = Describe("Simulate Scheduling", func() {
 			return !nodeClaimNames.Has(nc.Name)
 		})
 		Expect(ok).To(BeTrue())
-		ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, nc)
+		ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, nc)
 		nodeClaimNames[nc.Name] = struct{}{}
 
 		ExpectSingletonReconciled(ctx, disruptionController)
@@ -381,7 +381,7 @@ var _ = Describe("Simulate Scheduling", func() {
 			return !nodeClaimNames.Has(nc.Name)
 		})
 		Expect(ok).To(BeTrue())
-		ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, nc)
+		ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, nc)
 		nodeClaimNames[nc.Name] = struct{}{}
 
 		// Try one more time, but fail since the budgets only allow 3 disruptions.
@@ -2406,7 +2406,7 @@ func ExpectMakeNewNodeClaimsReady(ctx context.Context, c client.Client, clk cloc
 	for _, replacement := range cmd.Replacements {
 		nc := &v1.NodeClaim{}
 		Expect(c.Get(ctx, types.NamespacedName{Name: replacement.Name}, nc)).To(Succeed())
-		nc, n := ExpectNodeClaimDeployedOrFailed(ctx, c, cloudProvider, nc)
+		nc, n := ExpectNodeClaimDeployedOrFailed(ctx, c, cloudProvider, cs.InstanceTypes, nc)
 		ExpectMakeNodeClaimsInitialized(ctx, c, clk, nc)
 		ExpectMakeNodesInitialized(ctx, c, clk, n)
 	}

@@ -251,14 +251,14 @@ var _ = Describe("Feed", func() {
 			provider.set(nodeClass.Name, fake.NewInstanceType("by-name"))
 			provider.set(other.Name, fake.NewInstanceType("by-name"))
 			asked := provider.askedFor(other.Name)
-			cloudProvider.SetErrorForNodeClass(nodeClass.Name, nil) // emits the NodeClass
+			cloudProvider.EmitInstanceTypeChange(nodeClass.Name)
 			Eventually(func() []string { return instanceTypeNames(nodeClass.Name) }).Should(ConsistOf("by-name"))
 			Consistently(func() int { return provider.askedFor(other.Name) }, 300*time.Millisecond).Should(Equal(asked),
 				"a change naming one NodeClass recomputes only it")
 
 			provider.set(nodeClass.Name, fake.NewInstanceType("every"))
 			provider.set(other.Name, fake.NewInstanceType("every"))
-			cloudProvider.SetInstanceTypes(nil) // emits every NodeClass
+			cloudProvider.EmitInstanceTypeChange("")
 			Eventually(func() []string { return instanceTypeNames(nodeClass.Name) }).Should(ConsistOf("every"))
 			Eventually(func() []string { return instanceTypeNames(other.Name) }).Should(ConsistOf("every"))
 		})

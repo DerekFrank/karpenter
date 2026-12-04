@@ -18,9 +18,11 @@ package cluster_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/awslabs/operatorpkg/option"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -47,6 +49,10 @@ var nodePool *v1.NodePool
 
 const csiProvider = "fake.csi.provider"
 
+// withoutInstanceTypeFeed labels a container whose specs reconcile the instance type feed themselves: the suite builds
+// their cluster state WithoutInstanceTypeFeed, so that no env-run feed publishes into it.
+var withoutInstanceTypeFeed = Label("without-instance-type-feed")
+
 func TestAPIs(t *testing.T) {
 	ctx = TestContextWithLogger(t)
 	RegisterFailHandler(Fail)
@@ -71,7 +77,11 @@ var _ = AfterSuite(func() {
 var _ = BeforeEach(func() {
 	env.Clock.SetTime(time.Now())
 	cloudProvider.SetInstanceTypes(fake.InstanceTypesAssorted())
-	cs = NewClusterState(ctx, env, cloudProvider)
+	var opts []option.Function[ClusterStateOptions]
+	if slices.Contains(CurrentSpecReport().Labels(), withoutInstanceTypeFeed[0]) {
+		opts = append(opts, WithoutInstanceTypeFeed())
+	}
+	cs = NewClusterState(ctx, env, cloudProvider, opts...)
 	pvcDriverController = driver.NewController(env.Overlay, cs.PVCs)
 	nodePool = test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "default"}})
 	// The NodePool's NodeClass, which the env-run instance type feed publishes the provider's instance types of.

@@ -532,7 +532,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 
 			// Update the state with Created NodeClaims
 			for _, nodeClaim := range nodeClaims.Items {
-				ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, &nodeClaim)
+				ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, &nodeClaim)
 			}
 
 			result = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
@@ -546,7 +546,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			// Should not be able to Reserve more, before or after cluster state counts the NodeClaims it created
 			Expect(cs.NodePoolState.ReserveReplicas(nodePool.Name, 100, 10)).To(BeEmpty())
 			for _, nodeClaim := range nodeClaims.Items {
-				ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, &nodeClaim)
+				ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, &nodeClaim)
 			}
 			Expect(cs.NodePoolState.ReserveReplicas(nodePool.Name, 100, 10)).To(BeEmpty())
 

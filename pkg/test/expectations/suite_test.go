@@ -24,6 +24,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
@@ -105,6 +106,22 @@ var _ = Describe("NewClusterState", func() {
 		Expect(its).To(HaveLen(1))
 		Expect(its[0].Name).To(Equal("only"))
 	})
+	It("should call the provider's awaits once a setter's change is made, before the setter emits it", func() {
+		s := NewClusterState(ctx, env, cloudProvider)
+		ExpectApplied(ctx, env.Client, nodeClass, nodePool)
+		// The feed numbers the reconciles that read a setter's change by the count when the provider calls its await: a
+		// reconcile that started before the change was made would read the instance types it replaced.
+		var seen []string
+		DeferCleanup(cloudProvider.AwaitInstanceTypeChanges(func(name string) func() {
+			seen = lo.Map(cloudProvider.InstanceTypesForNodeClass(name), func(it *cloudprovider.InstanceType, _ int) string { return it.Name })
+			return func() {}
+		}))
+		cloudProvider.SetInstanceTypesForNodeClass(nodeClass.Name, []*cloudprovider.InstanceType{fake.NewInstanceType("only")})
+		Expect(seen).To(Equal([]string{"only"}))
+		its, ok := s.InstanceTypes.NodePool(nodePool)
+		Expect(ok).To(BeTrue())
+		Expect(lo.Map(its, func(it *cloudprovider.InstanceType, _ int) string { return it.Name })).To(Equal([]string{"only"}))
+	})
 	It("should return a write at once when the provider fails for the NodeClass, which stays unpublished", func() {
 		s := NewClusterState(ctx, env, cloudProvider)
 		cloudProvider.SetErrorForNodeClass(nodeClass.Name, errors.New("unavailable"))
@@ -133,13 +150,45 @@ var _ = Describe("NewClusterState", func() {
 		Expect(ok).To(BeTrue())
 		Expect(e.Intent.Published.Value).To(BeZero())
 	})
-	It("should run no reconcile of the instance type feed once State.Close returns", func() {
+	It("should return a NodePool's move to another NodeClass once the feed drops the NodeClass it left", func() {
 		s := NewClusterState(ctx, env, cloudProvider)
+		other := test.NodeClass()
+		ExpectApplied(ctx, env.Client, nodeClass, other, nodePool)
+		Expect(published(s)).To(BeTrue())
+		// A reconcile of the NodeClass the NodePool leaves is in flight, held by the provider, so its drop waits behind
+		// it: the provider releases it a while after the stores count the move.
 		f := feedOf(s)
+		release := cloudProvider.HoldInstanceTypes(nodeClass.Name)
+		DeferCleanup(release)
+		cloudProvider.EmitInstanceTypeChange(nodeClass.Name)
+		Eventually(func() uint64 { return f.started.Load() - f.returned.Load() }).Should(Equal(uint64(1)))
+		go func() {
+			defer GinkgoRecover()
+			Eventually(func() int {
+				e, _ := s.NodeClasses.Get(ref)
+				return e.Derived.NodePools
+			}).Should(BeZero())
+			time.Sleep(200 * time.Millisecond)
+			release()
+		}()
+		nodePool.Spec.Template.Spec.NodeClassRef.Name = other.Name
+		ExpectApplied(ctx, env.Client, nodePool)
+		e, ok := s.NodeClasses.Get(ref)
+		Expect(ok).To(BeTrue())
+		Expect(e.Intent.Published.Value).To(BeZero())
+	})
+	It("should stop the instance type feed once its reconcile in flight returns, and run none after", func() {
+		s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed())
+		f, stop := startInstanceTypeFeed(ctx, env, cloudProvider, s)
+		DeferCleanup(stop)
+		// The provider holds the reconcile that asks about the NodeClass until its ctx is done.
+		DeferCleanup(cloudProvider.HoldInstanceTypes(nodeClass.Name))
 		ExpectApplied(ctx, env.Client, nodeClass, nodePool)
-		s.Close()
+		Eventually(func() uint64 { return f.started.Load() - f.returned.Load() }).Should(Equal(uint64(1)))
+		Consistently(func() uint64 { return f.started.Load() - f.returned.Load() }, 100*time.Millisecond).Should(Equal(uint64(1)))
+		stop()
 		reconciles := f.started.Load()
-		Expect(reconciles).ToNot(BeZero())
+		Expect(f.returned.Load()).To(Equal(reconciles), "the reconcile in flight returned")
 		// Each would wake a running feed.
 		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("after")})
 		stored := nodeClass.DeepCopy()

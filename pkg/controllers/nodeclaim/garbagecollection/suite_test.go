@@ -86,7 +86,7 @@ var _ = Describe("GarbageCollection", func() {
 		})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 
-		nodeClaim, node, err := ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nodeClaim)
+		nodeClaim, node, err := ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nil, nodeClaim)
 		Expect(err).ToNot(HaveOccurred())
 
 		// Mark the node as NotReady after the launch
@@ -113,7 +113,7 @@ var _ = Describe("GarbageCollection", func() {
 		})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 
-		nodeClaim, _, err := ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nodeClaim)
+		nodeClaim, _, err := ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nil, nodeClaim)
 		Expect(err).ToNot(HaveOccurred())
 
 		// Step forward to move past the cache eventual consistency timeout
@@ -144,7 +144,7 @@ var _ = Describe("GarbageCollection", func() {
 			ExpectApplied(ctx, env.Client, nodeClaims[i])
 			var node *corev1.Node
 			var err error
-			nodeClaims[i], node, err = ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nodeClaims[i])
+			nodeClaims[i], node, err = ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nil, nodeClaims[i])
 			Expect(err).ToNot(HaveOccurred())
 
 			// Mark the node as NotReady after the launch
@@ -201,7 +201,7 @@ var _ = Describe("GarbageCollection", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-		nodeClaim, node, err := ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nodeClaim)
+		nodeClaim, node, err := ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nil, nodeClaim)
 		Expect(err).ToNot(HaveOccurred())
 
 		Expect(env.Client.Delete(ctx, node)).To(Succeed())

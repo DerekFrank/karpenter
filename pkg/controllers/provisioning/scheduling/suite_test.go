@@ -2537,7 +2537,7 @@ var _ = Context("Scheduling", func() {
 				})
 				ExpectApplied(ctx, env.Client, nc)
 				if i == elem {
-					nc, node = ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, nc)
+					nc, node = ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, nc)
 				} else {
 					var err error
 					nc, err = ExpectNodeClaimDeployedNoNode(ctx, env.Client, cloudProvider, nc)
@@ -2638,7 +2638,7 @@ var _ = Context("Scheduling", func() {
 					},
 				})
 				ExpectApplied(ctx, env.Client, nc)
-				nc, n := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, nc)
+				nc, n := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, nc)
 				nodeClaims = append(nodeClaims, nc)
 				nodes = append(nodes, n)
 			}
@@ -3042,7 +3042,7 @@ var _ = Context("Scheduling", func() {
 					})
 					ExpectApplied(ctx, env.Client, nodeClaim)
 					if registered {
-						ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, nodeClaim)
+						ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, nodeClaim)
 					} else {
 						var err error
 						_, err = ExpectNodeClaimDeployedNoNode(ctx, env.Client, cloudProvider, nodeClaim)

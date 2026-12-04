@@ -26,7 +26,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unique"
 
@@ -73,7 +72,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	pscheduling "sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
@@ -452,7 +450,7 @@ func ExpectProvisionedNoBinding(ctx context.Context, c client.Client, cloudProvi
 		}
 		nodeClaim := &v1.NodeClaim{}
 		Expect(c.Get(ctx, types.NamespacedName{Name: nodeClaimNames[0]}, nodeClaim)).To(Succeed())
-		nodeClaim, node := ExpectNodeClaimDeployedOrFailed(ctx, c, cloudProvider, nodeClaim)
+		nodeClaim, node := ExpectNodeClaimDeployedOrFailed(ctx, c, cloudProvider, provisioner.InstanceTypes(), nodeClaim)
 		if nodeClaim != nil && node != nil {
 			for _, pod := range m.Pods {
 				result.Bindings[pod] = &Binding{
@@ -506,7 +504,10 @@ func ExpectNodeClaimDeployedNoNode(ctx context.Context, c client.Client, cloudPr
 	return nc, nil
 }
 
-func ExpectNodeClaimDeployed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node, error) {
+// ExpectNodeClaimDeployed launches the NodeClaim and registers its Node, then publishes the ResourceSlices of the devices
+// it launched with, which it reads from the instance type of the NodeClaim's NodeClass that instanceTypes, the spec's
+// cluster state's, publishes. A suite that builds no cluster state passes nil, and publishes no devices.
+func ExpectNodeClaimDeployed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *karpentercluster.InstanceTypes, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node, error) {
 	GinkgoHelper()
 
 	nc, err := ExpectNodeClaimDeployedNoNode(ctx, c, cloudProvider, nc)
@@ -523,23 +524,21 @@ func ExpectNodeClaimDeployed(ctx context.Context, c client.Client, cloudProvider
 	node = nodeclaimutils.UpdateNodeOwnerReferences(nc, node)
 	nc.Status.NodeName = node.Name
 	ExpectApplied(ctx, c, nc, node)
-	expectResourceSlicesCreated(ctx, c, nc, node)
+	expectResourceSlicesCreated(ctx, c, instanceTypes, nc, node)
 	return nc, node, nil
 }
 
-func expectResourceSlicesCreated(ctx context.Context, c client.Client, nc *v1.NodeClaim, node *corev1.Node) {
+// expectResourceSlicesCreated publishes the ResourceSlices of the devices the NodeClaim launched with, from its
+// instance type as instanceTypes publishes it, which it fails unless it does, or none for nil instanceTypes.
+func expectResourceSlicesCreated(ctx context.Context, c client.Client, instanceTypes *karpentercluster.InstanceTypes, nc *v1.NodeClaim, node *corev1.Node) {
 	GinkgoHelper()
 
 	instanceTypeName := nc.Labels[corev1.LabelInstanceTypeStable]
-	if instanceTypeName == "" {
+	if instanceTypeName == "" || instanceTypes == nil {
 		return
 	}
-	// The NodeClaim launched from its NodeClass's instance types, as the env-run instance type feed published them. A
-	// suite that runs no feed, as one that builds no cluster state, publishes no devices.
-	it, found, feeds := instanceType(c, lo.FromPtr(nc.Spec.NodeClassRef), instanceTypeName)
-	if !feeds {
-		return
-	}
+	// The NodeClaim launched from its NodeClass's instance types, as the spec's cluster state published them.
+	it, found := instanceTypes.InstanceType(lo.FromPtr(nc.Spec.NodeClassRef), instanceTypeName)
 	Expect(found).To(BeTrue(), "instance type %q of NodeClass %s isn't published in cluster state", instanceTypeName, lo.FromPtr(nc.Spec.NodeClassRef).Name)
 	// Only the sets the node was launched with are published: unscoped sets, and sets whose requirements the node's
 	// labels satisfy.
@@ -791,10 +790,10 @@ func resolvedClaimName(pod *corev1.Pod, pc *corev1.PodResourceClaim) (string, bo
 
 // ExpectNodeClaimDeployedOrFailed launches the NodeClaim and registers its Node, as ExpectNodeClaimDeployed does, and
 // returns the Node, or nil if the launch failed. Cluster state holds both once it returns, since c's writes wait for it.
-func ExpectNodeClaimDeployedOrFailed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node) {
+func ExpectNodeClaimDeployedOrFailed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *karpentercluster.InstanceTypes, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node) {
 	GinkgoHelper()
 
-	nc, node, err := ExpectNodeClaimDeployed(ctx, c, cloudProvider, nc)
+	nc, node, err := ExpectNodeClaimDeployed(ctx, c, cloudProvider, instanceTypes, nc)
 	if err != nil {
 		return nc, nil
 	}
@@ -1257,33 +1256,16 @@ func WithoutInstanceTypeFeed() option.Function[ClusterStateOptions] {
 // InstanceTypeChanges. A write through env.Client of a NodePool or a NodeClass then returns once the NodeClass is
 // published, and a setter of the fake provider once its change is, whenever there's something to wait for (see
 // instanceTypeFeed.unpublished), and NewClusterState returns once the NodeClasses the API server already holds are.
-// State.Close stops the feed, and returns once no reconcile of it runs.
+// The feed stops when the spec ends, before the State closes: its cleanup is registered after the State's, and Ginkgo
+// runs cleanups last registered first. It stops once no reconcile of it runs, so none reads a closing store.
 func NewClusterState(ctx context.Context, env *test.Environment, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[ClusterStateOptions]) karpentercluster.State {
 	GinkgoHelper()
 	o := option.Resolve(opts...)
-	sources := env.Sources
-	var stop atomic.Pointer[func()]
-	var stopOnce sync.Once
-	if !o.noInstanceTypeFeed {
-		sources = func(obj client.Object) state.Newest {
-			src := env.Sources(obj)
-			if _, ok := obj.(*v1.NodePool); ok && src != nil {
-				return stopping{Newest: src, stop: func() {
-					stopOnce.Do(func() {
-						if fn := stop.Load(); fn != nil {
-							(*fn)()
-						}
-					})
-				}}
-			}
-			return src
-		}
-	}
-	s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, append(o.cluster, karpentercluster.WithSources(sources))...)
+	s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, append(o.cluster, karpentercluster.WithSources(env.Sources))...)
 	DeferCleanup(s.Close)
 	if !o.noInstanceTypeFeed {
-		feed, fn := startInstanceTypeFeed(ctx, env, cloudProvider, s)
-		stop.Store(&fn)
+		feed, stop := startInstanceTypeFeed(ctx, env, cloudProvider, s)
+		DeferCleanup(stop)
 		feed.awaitPublished(ctx)
 	}
 	return s

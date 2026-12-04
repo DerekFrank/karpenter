@@ -1060,10 +1060,11 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   `nodeclass.instancetypes` controller, against the State and the suite's
   provider, as an unmanaged controller-runtime controller woken by the
   controller's own `Sources`: the NodeClass and NodePool stores and the
-  provider's `InstanceTypeChanges`. `State.Close` stops it, and returns once no
-  reconcile of it runs ("NewClusterState should run no reconcile of the
-  instance type feed once State.Close returns"). A spec that reconciles the feed
-  itself, as the feed's own specs in `pkg/cluster`'s `instancetype_test.go` do,
+  provider's `InstanceTypeChanges`. A cleanup registered after `State.Close`'s
+  stops it first, since cleanups run last-registered first, and returns once its
+  reconcile in flight has returned ("should stop the instance type feed once its
+  reconcile in flight returns, and run none after"). A spec that reconciles the
+  feed itself, as the feed's own specs in `pkg/cluster`'s `instancetype_test.go` do,
   builds its State with `NewClusterState(ctx, env, cloudProvider,
   WithoutInstanceTypeFeed())`. Nothing creates a NodeClass a NodePool
   references: a suite applies it, in `BeforeEach` where most specs need it.
@@ -1071,7 +1072,9 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   `SetInstanceTypes`, `SetInstanceTypesForNodeClass`, `SetErrorForNodeClass`,
   `SetObservedGeneration` and `ClearObservedGeneration`, and `Reset`. Each emits
   the NodeClasses it changes on `InstanceTypeChanges`, every one for
-  `SetInstanceTypes` and `Reset`. The instance types it reports are its own: a
+  `SetInstanceTypes` and `Reset`; `EmitInstanceTypeChange` emits one and
+  changes nothing, and `HoldInstanceTypes` holds the provider's ask for one
+  until released. The instance types it reports are its own: a
   spec changes new or copied ones and sets them.
 - **The env drains publishes as it drains writes, by observing**: a write
   through `env.Client` of a NodePool, or its removal, or of a NodeClass,
@@ -1081,8 +1084,9 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   it affects; and `NewClusterState` returns once the NodeClasses the API
   server already holds are published. Each waits only when there's something
   to wait for: the stores hold the NodeClass, and, while a NodePool references
-  it, the provider reports a set for its generation, with no error and no
-  observed generation behind it.
+  it, the provider reports a set for its generation, not held, with no error
+  and no observed generation behind it. A NodePool's move to another NodeClass
+  waits for both: the publish of the new one and the drop of the one it left.
   Otherwise it returns once the stores hold the write. A wait that times out
   names each NodeClass, its generation and `Published`. A spec of a publish
   that fails or lags sets the error or the observed generation through the

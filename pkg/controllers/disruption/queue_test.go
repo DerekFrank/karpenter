@@ -271,7 +271,7 @@ var _ = Describe("Queue", func() {
 
 			replacementNodeClaim := &v1.NodeClaim{}
 			Expect(env.Client.Get(ctx, types.NamespacedName{Name: cmd.Replacements[0].Name}, replacementNodeClaim))
-			ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, replacementNodeClaim)
+			ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, replacementNodeClaim)
 			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
 			Expect(queue.HasAny(nodeEntry.Object.Name)).To(BeTrue()) // Expect the command to still be in the queue
 		})
@@ -370,7 +370,7 @@ var _ = Describe("Queue", func() {
 
 			replacementNodeClaim := &v1.NodeClaim{}
 			Expect(env.Client.Get(ctx, types.NamespacedName{Name: cmd.Replacements[0].Name}, replacementNodeClaim))
-			replacementNodeClaim, replacementNode := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, replacementNodeClaim)
+			replacementNodeClaim, replacementNode := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, replacementNodeClaim)
 
 			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
 			// Get the command
@@ -423,10 +423,10 @@ var _ = Describe("Queue", func() {
 
 			replacementNodeClaim1 := &v1.NodeClaim{}
 			Expect(env.Client.Get(ctx, types.NamespacedName{Name: cmd.Replacements[0].Name}, replacementNodeClaim1))
-			replacementNodeClaim1, replacementNode1 := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, replacementNodeClaim1)
+			replacementNodeClaim1, replacementNode1 := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, replacementNodeClaim1)
 			replacementNodeClaim2 := &v1.NodeClaim{}
 			Expect(env.Client.Get(ctx, types.NamespacedName{Name: cmd.Replacements[1].Name}, replacementNodeClaim2))
-			replacementNodeClaim2, replacementNode2 := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, replacementNodeClaim2)
+			replacementNodeClaim2, replacementNode2 := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, replacementNodeClaim2)
 
 			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
 			Expect(cmd.Replacements[0].Initialized).To(BeFalse())
@@ -542,8 +542,8 @@ var _ = Describe("Queue", func() {
 			replacementNodeClaim2 := &v1.NodeClaim{}
 			Expect(env.Client.Get(ctx, types.NamespacedName{Name: cmd2.Replacements[0].Name}, replacementNodeClaim2))
 
-			replacementNodeClaim1, replacementNode1 := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, replacementNodeClaim1)
-			replacementNodeClaim2, replacementNode2 := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, replacementNodeClaim2)
+			replacementNodeClaim1, replacementNode1 := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, replacementNodeClaim1)
+			replacementNodeClaim2, replacementNode2 := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, replacementNodeClaim2)
 
 			// Reconcile the first command and expect nothing to be initialized
 			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
@@ -628,7 +628,7 @@ var _ = Describe("Queue", func() {
 				if len(cmd.Replacements) > 0 {
 					replacementNodeClaim := &v1.NodeClaim{}
 					Expect(env.Client.Get(ctx, types.NamespacedName{Name: cmd.Replacements[0].Name}, replacementNodeClaim)).To(Succeed())
-					replacementNodeClaim, replacementNode := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, replacementNodeClaim)
+					replacementNodeClaim, replacementNode := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, replacementNodeClaim)
 					ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{replacementNode}, []*v1.NodeClaim{replacementNodeClaim})
 				}
 				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)

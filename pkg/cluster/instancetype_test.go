@@ -44,12 +44,11 @@ import (
 	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 )
 
-var _ = Describe("InstanceTypes", func() {
+// The specs reconcile the feed under test themselves, against cluster state no env-run feed publishes into.
+var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 	var ref v1.NodeClassReference
 	var nodeClass *testv1alpha1.TestNodeClass
 	BeforeEach(func() {
-		// The specs reconcile the feed under test themselves, against cluster state no env-run feed publishes into.
-		cs = NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed())
 		ref = *nodePool.Spec.Template.Spec.NodeClassRef
 		nodeClass = &testv1alpha1.TestNodeClass{}
 		Expect(env.Client.Get(ctx, client.ObjectKey{Name: ref.Name}, nodeClass)).To(Succeed())
