@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
+	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
@@ -64,6 +65,8 @@ type LinkedNode struct {
 	// Usage is the usage on Node's entry: the pods bound to it (requests, limits, host ports, volumes, DaemonSet usage,
 	// pod counts) and its CSINode's drivers. It's empty while Node is nil.
 	Usage node.Usage
+	// Requirements are the Node's labels as requirements, from its entry. They're empty while Node is nil.
+	Requirements scheduling.SharedRequirements
 }
 
 // NodeClaimIntent is what Karpenter decided about a NodeClaim's node. It drops with the NodeClaim.
@@ -171,7 +174,7 @@ func (n *NodeClaims) linkedNodeKey(_ string, e node.Entry) string {
 // NodeClaim has one such Node, as a Value needs; were two to name it, the last to change would be its Node, and the
 // first to leave would zero it.
 func linkedNodeOf(_ string, e node.Entry) state.Value[LinkedNode] {
-	return state.Value[LinkedNode]{V: LinkedNode{Node: e.Object, Usage: e.Derived.Usage}}
+	return state.Value[LinkedNode]{V: LinkedNode{Node: e.Object, Usage: e.Derived.Usage, Requirements: e.Derived.Requirements}}
 }
 
 func linkedField(f *NodeClaimDerived) *LinkedNode { return &f.Linked }
@@ -179,7 +182,9 @@ func linkedField(f *NodeClaimDerived) *LinkedNode { return &f.Linked }
 // Equal reports whether both are the same Node entry's: a Node entry's fields never change once stored, so the same
 // Node and the same usage maps are the same fields; equal fields in new maps compare unequal, which costs a write. It's
 // the Value's comparison on every change of a Node's entry, so it compares by reference rather than reflection.
-func (n LinkedNode) Equal(o LinkedNode) bool { return n.Node == o.Node && sameUsage(n.Usage, o.Usage) }
+func (n LinkedNode) Equal(o LinkedNode) bool {
+	return n.Node == o.Node && sameUsage(n.Usage, o.Usage) && n.Requirements.Same(o.Requirements)
+}
 
 // sameUsage returns whether a and b are the same usage: equal counts, and the same maps and slices.
 func sameUsage(a, b node.Usage) bool {

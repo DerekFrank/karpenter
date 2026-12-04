@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
+	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
@@ -49,6 +50,10 @@ type Derived struct {
 	// RepairPolicyMatches are the repair policies the Node's conditions match, regardless of toleration, while cluster
 	// state tracks it, contributed by the Node store itself when node repair is enabled.
 	RepairPolicyMatches []repair.Match // bounded: repair policies
+	// Requirements are the Node's labels as requirements, each In its one value, contributed by the Node store itself
+	// from the Node's object, so they're recomputed only when the Node changes, never as pods bind to it. A reader
+	// reads them through NodeView.Requirements, and clones them to change them.
+	Requirements scheduling.SharedRequirements
 }
 
 // Entry is a Node's entry: the Node, and what its pods, its CSINode and its conditions contribute.
@@ -74,6 +79,7 @@ type Store struct {
 // name is its key.
 func New(from state.Newest) *Store {
 	store := state.NewObjectStore[string, *corev1.Node, Derived, struct{}](from)
+	deriveRequirements(store)
 	return &Store{
 		Reader: store.Reader,
 		store:  store,
@@ -129,6 +135,17 @@ func OwnerReference(node *corev1.Node) (metav1.OwnerReference, bool) {
 // Node with the label and no owner reference is registering: its NodeClaim's entry already represents it.
 func Unmanaged(node *corev1.Node) bool {
 	return OwnerNodeClaim(node) == "" && node.Labels[v1.NodePoolLabelKey] == ""
+}
+
+// deriveRequirements keeps each Node's Requirements from its labels, onto its own entry: one contributor per key, the
+// Node itself.
+func deriveRequirements(store *nodeStore) {
+	state.Derive(store.Reader, store,
+		func(name string, _ Entry) string { return name },
+		func(_ string, e Entry) state.Value[scheduling.SharedRequirements] {
+			return state.Value[scheduling.SharedRequirements]{V: scheduling.Share(scheduling.NewLabelRequirements(e.Object.Labels))}
+		},
+		func(f *Derived) *scheduling.SharedRequirements { return &f.Requirements }, state.FromObject())
 }
 
 // DeriveRepairMatches matches each tracked Node against the repair policies as it changes, onto its own entry's

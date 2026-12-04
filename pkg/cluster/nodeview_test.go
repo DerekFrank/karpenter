@@ -249,6 +249,62 @@ var _ = Describe("Node model", func() {
 		plain.Labels = map[string]string{"unmanaged": "label"}
 		Expect(ViewOfNode(clusternode.Entry{Object: plain}).Labels()).To(Equal(nodeLabels(nil, plain)), "an unmanaged Node")
 	})
+	It("should derive a Node's requirements from its labels, recomputed when the Node changes and not when pods bind to it", func() {
+		apply(nodeClaim("nc", "fake://p1"))
+		apply(node("n1", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"}))
+		var before scheduling.SharedRequirements
+		Eventually(func(g Gomega) {
+			e, ok := s.Nodes.Get("n1")
+			g.Expect(ok).To(BeTrue())
+			g.Expect(e.Derived.Requirements.Keys().UnsortedList()).To(ContainElements("node", v1.NodeRegisteredLabelKey))
+			before = e.Derived.Requirements
+			g.Expect(entryOf(g, "nc").Derived.Linked.Requirements.Same(before)).To(BeTrue(), "the NodeClaim's entry carries the Node's requirements")
+		}).Should(Succeed())
+		apply(pod("a", "n1", "1"))
+		Eventually(func(g Gomega) { g.Expect(entryOf(g, "nc").Derived.Linked.Usage.Pods).To(Equal(1)) }).Should(Succeed())
+		e, _ := s.Nodes.Get("n1")
+		Expect(e.Derived.Requirements.Same(before)).To(BeTrue(), "recomputed as a pod bound to the Node")
+
+		apply(node("n1", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true", "team": "a"}))
+		Eventually(func(g Gomega) {
+			e, _ := s.Nodes.Get("n1")
+			g.Expect(e.Derived.Requirements.Has("team")).To(BeTrue())
+			g.Expect(ViewOfNodeClaim(entryOf(g, "nc")).Requirements().Has("team")).To(BeTrue(), "the view reads the relabeled Node's requirements")
+		}).Should(Succeed())
+	})
+	It("should read a node's requirements from its NodeClaim's until its Node registers, and complete from then", func() {
+		nc := nodeClaim("nc", "fake://p1")
+		nc.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{{Key: corev1.LabelTopologyZone, Operator: corev1.NodeSelectorOpIn, Values: []string{"z1", "z2"}}}
+		unregistered := node("n", "fake://p1", "", nil)
+		registered := node("n", "fake://p1", "", map[string]string{v1.NodeRegisteredLabelKey: "true"})
+		shared := scheduling.Share(scheduling.NewLabelRequirements(registered.Labels))
+		for _, c := range []struct {
+			name     string
+			node     *corev1.Node
+			complete bool
+		}{
+			{"in flight", nil, false},
+			{"unregistered Node", unregistered, false},
+			{"registered Node", registered, true},
+		} {
+			view := ViewOfNodeClaim(NodeClaimEntry{Object: nc, Derived: NodeClaimDerived{Linked: LinkedNode{Node: c.node, Requirements: shared}}})
+			Expect(view.Complete()).To(Equal(c.complete), c.name)
+			if c.complete {
+				Expect(view.Requirements().Same(shared)).To(BeTrue(), "%s: the Node's derived requirements", c.name)
+			} else {
+				Expect(view.Requirements().Keys().UnsortedList()).To(ConsistOf(corev1.LabelTopologyZone), "%s: the NodeClaim's requirements", c.name)
+			}
+		}
+		plain := plainNode()
+		plainShared := scheduling.Share(scheduling.NewLabelRequirements(map[string]string{"unmanaged": "label"}))
+		view := ViewOfNode(clusternode.Entry{Object: plain, Derived: clusternode.Derived{Requirements: plainShared}})
+		Expect(view.Complete()).To(BeTrue(), "an unmanaged Node")
+		Expect(view.Requirements().Same(plainShared)).To(BeTrue(), "an unmanaged Node's derived requirements")
+		clone := view.Requirements().Clone()
+		clone.Add(scheduling.NewRequirement("unmanaged", corev1.NodeSelectorOpIn, "other"))
+		clone.Get("unmanaged").Insert("more")
+		Expect(plainShared.Equal(scheduling.Share(scheduling.NewLabelRequirements(map[string]string{"unmanaged": "label"})))).To(BeTrue(), "a change to a clone changed the shared requirements")
+	})
 	It("should index the NodeClaims by providerID and the pods by their Node", func() {
 		a := nodeClaim("a", "fake://p1")
 		byProviderID := func(providerID string) func() []string {

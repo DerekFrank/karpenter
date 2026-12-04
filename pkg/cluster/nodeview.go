@@ -51,6 +51,8 @@ type NodeView struct {
 	nodeClaim *v1.NodeClaim
 	node      *corev1.Node
 	usage     *node.Usage
+	// requirements are the Node's derived requirements, the zero SharedRequirements without a Node.
+	requirements scheduling.SharedRequirements
 	// marked is whether the disruption queue marked the managed node for deletion, the NodeClaim entry's intent.
 	marked bool
 }
@@ -59,7 +61,8 @@ type NodeView struct {
 // entry carries, nil and empty while it's in flight or registering. (A method on NodeClaimEntry would be the natural
 // spelling, but Go defines no methods on an alias of another package's instantiated generic type.)
 func ViewOfNodeClaim(e NodeClaimEntry) NodeView {
-	return NodeView{nodeClaim: e.Object, node: e.Derived.Linked.Node, usage: &e.Derived.Linked.Usage, marked: e.Intent.Deletion.Value}
+	return NodeView{nodeClaim: e.Object, node: e.Derived.Linked.Node, usage: &e.Derived.Linked.Usage, requirements: e.Derived.Linked.Requirements,
+		marked: e.Intent.Deletion.Value}
 }
 
 // ViewOfNode returns the view of a Node from its own entry, with the usage of its pods: an unmanaged Node, or a managed
@@ -67,7 +70,7 @@ func ViewOfNodeClaim(e NodeClaimEntry) NodeView {
 // NodeClaim and no deletion mark, so its facts are the Node's own; read the managed node's NodeClaim-backed facts, and
 // address it, through its NodeClaim's entry (ViewOfNodeClaim).
 func ViewOfNode(e node.Entry) NodeView {
-	return NodeView{node: e.Object, usage: &e.Derived.Usage}
+	return NodeView{node: e.Object, usage: &e.Derived.Usage, requirements: e.Derived.Requirements}
 }
 
 // Key is the node's identity: its NodeClaim's name for a view of a managed node's NodeClaim, and the Node's name for a
@@ -179,6 +182,20 @@ func nodeLabels(nodeClaim *v1.NodeClaim, node *corev1.Node) map[string]string {
 	}
 	return nodeClaim.Labels
 }
+
+// Requirements are the requirements of the node's labels: the Node's, derived onto its entry from its labels, once
+// the node is Complete; before, a managed node's NodeClaim's spec.requirements, built on each read. They're shared:
+// Clone them to change them.
+func (v NodeView) Requirements() scheduling.SharedRequirements {
+	if v.Complete() {
+		return v.requirements
+	}
+	return scheduling.Share(scheduling.NewNodeSelectorRequirementsWithMinValues(v.nodeClaim.Spec.Requirements...))
+}
+
+// Complete returns whether the node's labels are known: its Node has registered, or it's unmanaged. A key Requirements
+// don't hold is then a label the node doesn't have; before, it's a label the NodeClaim's requirements leave open.
+func (v NodeView) Complete() bool { return v.node != nil && v.registered() }
 
 // Annotations are the NodeClaim's until the Node registers, then the Node's.
 func (v NodeView) Annotations() map[string]string {
