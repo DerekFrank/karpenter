@@ -43,6 +43,8 @@ import (
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
+	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
+
 	disruptionutils "sigs.k8s.io/karpenter/pkg/utils/disruption"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 
@@ -57,6 +59,10 @@ type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
 	nodePools     *karpentercluster.NodePoolState
+	// nodeClaims and pods are the stores the NodePool's members and the pods bound to a candidate's Node are read from,
+	// which the controller requires.
+	nodeClaims *karpentercluster.NodeClaims
+	pods       *karpentercluster.Pods
 	// podsByNode reads the pods bound to a candidate's Node.
 	podsByNode *karpentercluster.PodIndex[string]
 	clock      clock.Clock
@@ -81,11 +87,14 @@ func (c *Controller) activeNodeClaimsOf(_ string, e karpentercluster.NodePoolEnt
 	return activeNodeClaims{Active: e.Derived.NodeClaims.Active, Replicas: lo.FromPtr(np.Spec.Replicas)}
 }
 
-func NewController(kubeClient client.Client, nodePools *karpentercluster.NodePoolState, podsByNode *karpentercluster.PodIndex[string], cloudProvider cloudprovider.CloudProvider, clock clock.Clock, recorder events.Recorder) *Controller {
+func NewController(kubeClient client.Client, nodePools *karpentercluster.NodePoolState, nodeClaims *karpentercluster.NodeClaims, pods *karpentercluster.Pods,
+	podsByNode *karpentercluster.PodIndex[string], cloudProvider cloudprovider.CloudProvider, clock clock.Clock, recorder events.Recorder) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
 		nodePools:     nodePools,
+		nodeClaims:    nodeClaims,
+		pods:          pods,
 		podsByNode:    podsByNode,
 		clock:         clock,
 		recorder:      recorder,
@@ -103,8 +112,6 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 		return reconcile.Result{}, nil
 	}
 
-	// We dont have to wait for cluster sync as we cannot really have internal state representing more NodeClaims than actual
-	// During controller crashes we gradually populate our cluster/NodePoolState, as and when we populate we delete NC if we are over-provisioned
 	runningNodeClaims, _, _ := c.nodePools.GetNodeCount(np.Name)
 	desiredReplicas := lo.FromPtr(np.Spec.Replicas)
 	// To avoid race conditions between deprovisioning and the disruption controller,
@@ -154,6 +161,9 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 		// A NodePool appearing or its replicas changing, a NodeClaim being created, or one that stops deleting, can put
 		// the NodePool over its replicas.
 		WatchesRawSource(c.active).
+		// The NodePool's NodeClaims and the pods bound to their Nodes decide the candidates, so they're read only once
+		// their stores are whole.
+		WatchesRawSource(karpenterstate.Requires(c.nodePools, c.nodeClaims, c.pods)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 10}).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
 }
@@ -176,7 +186,9 @@ func (c *Controller) getDeprovisioningCandidates(ctx context.Context, np *v1.Nod
 	}
 
 	// The NodePool's launched NodeClaims, from the NodeClaims' index by NodePool
-	nodes := lo.Filter(c.nodePools.LaunchedNodes(np.Name), func(n karpentercluster.NodeClaimEntry, _ int) bool { return !karpentercluster.Deleting(n) })
+	nodes := lo.Filter(c.nodePools.LaunchedNodes(np.Name), func(n karpentercluster.NodeClaimEntry, _ int) bool {
+		return !karpentercluster.ViewOfNodeClaim(n).Deleting()
+	})
 
 	// Resolved nodes (empty first, then by disruption cost)
 	for _, nc := range c.resolvedDeprovisioningCandidates(ctx, nodes, np, remaining) {

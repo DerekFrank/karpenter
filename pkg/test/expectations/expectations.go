@@ -393,7 +393,9 @@ func ExpectPVCDriversResolved(ctx context.Context, c client.Client, pvcs *karpen
 				Expect(client.IgnoreNotFound(err)).To(Succeed())
 				continue
 			}
-			Expect(pvcs.Resolve(ctx, c, pvc)).To(Succeed())
+			driver, err := pscheduling.ResolveDriver(ctx, c, nil, "", pvc, lo.FromPtr(pvc.Spec.StorageClassName))
+			Expect(err).ToNot(HaveOccurred())
+			pvcs.Feed(client.ObjectKeyFromObject(pvc), driver)
 		}
 	}
 }

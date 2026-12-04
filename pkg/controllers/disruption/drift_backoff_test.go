@@ -260,7 +260,7 @@ var _ = Describe("DriftBackoff", func() {
 		spark, ingress = test.NodePool(), test.NodePool()
 		ExpectApplied(ctx, env.Client, spark, ingress)
 		// The real delays, base and max, with the real jitter: each window is asserted within its bounds.
-		backoff = disruption.NewDriftBackoff(env.Clock, cs.NodePoolState, cs.DriftBackoffs)
+		backoff = disruption.NewDriftBackoff(env.Clock, cs.DriftBackoffs, cs.DriftWindows)
 	})
 	backedOff := func(nodePool *v1.NodePool) bool {
 		_, _, b := backoff.Get(nodePool)

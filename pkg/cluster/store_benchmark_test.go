@@ -137,7 +137,7 @@ func (f *storeFixture) ingest() {
 func (f *storeFixture) snapshot() []karpentercluster.NodeView {
 	var nodes []karpentercluster.NodeView
 	for _, e := range f.cs.NodeClaims.List(client.UnsafeDisableDeepCopy) {
-		if karpentercluster.Launched(e) && !karpentercluster.Deleting(e) {
+		if karpentercluster.Launched(e) && !karpentercluster.ViewOfNodeClaim(e).Deleting() {
 			nodes = append(nodes, karpentercluster.ViewOfNodeClaim(e))
 		}
 	}

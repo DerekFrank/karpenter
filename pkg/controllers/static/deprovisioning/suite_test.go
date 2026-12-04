@@ -90,7 +90,7 @@ var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cloudProvider)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
-	controller = static.NewController(env.Overlay, cs.NodePoolState, cs.PodsByNode, cloudProvider, env.Clock, recorder)
+	controller = static.NewController(env.Overlay, cs.NodePoolState, cs.NodeClaims, cs.Pods, cs.PodsByNode, cloudProvider, env.Clock, recorder)
 
 	// ensure any waiters on our clock are allowed to proceed before resetting our clock time
 	for env.Clock.HasWaiters() {
@@ -374,7 +374,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 				nodePool.Spec.Replicas = new(int64(1))
 				ExpectApplied(ctx, env.Client, nodePool)
 
-				failingController := static.NewController(&failingClient{Client: env.Overlay}, cs.NodePoolState, cs.PodsByNode, cloudProvider, env.Clock, recorder)
+				failingController := static.NewController(&failingClient{Client: env.Overlay}, cs.NodePoolState, cs.NodeClaims, cs.Pods, cs.PodsByNode, cloudProvider, env.Clock, recorder)
 
 				// Create 3 nodeclaims, so 2 need to be terminated
 				nodeClaims, nodes := test.NodeClaimsAndNodes(3, v1.NodeClaim{
@@ -884,7 +884,7 @@ var _ = Describe("Static Deprovisioning Wakes", func() {
 	var nodeClaim *v1.NodeClaim
 	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
 	BeforeEach(func() {
-		c := static.NewController(env.Overlay, cs.NodePoolState, cs.PodsByNode, cloudProvider, env.Clock, recorder)
+		c := static.NewController(env.Overlay, cs.NodePoolState, cs.NodeClaims, cs.Pods, cs.PodsByNode, cloudProvider, env.Clock, recorder)
 		register(c)
 		nodePool = test.StaticNodePool()
 		nodePool.Spec.Replicas = new(int64(1))

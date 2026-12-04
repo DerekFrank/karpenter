@@ -138,10 +138,6 @@ func Registered(e NodeClaimEntry) bool { return registered(e.Object, e.Derived.L
 // InFlight returns whether the managed node has no Node yet: it's launching, or its Node is registering.
 func InFlight(e NodeClaimEntry) bool { return e.Derived.Linked.Node == nil }
 
-// Deleting returns whether the managed node is going away: the disruption queue marked it for deletion, or its
-// NodeClaim is being deleted or its instance is terminating. Its pods are reschedulable.
-func Deleting(e NodeClaimEntry) bool { return e.Intent.Deletion.Value || deleted(e.Object) }
-
 // Nominated returns whether the managed node was the target of a pending pod in a recent scheduling pass, at now.
 func Nominated(e NodeClaimEntry, now time.Time) bool {
 	nominated, holds := e.Intent.Nomination.At(now)
@@ -195,7 +191,8 @@ func sameUsage(a, b NodeUsage) bool {
 // same returns whether two maps or two slices are the same one, by reference.
 func same(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }
 
-// deleted returns whether the NodeClaim is being deleted or its instance is terminating.
+// deleted returns whether the NodeClaim is being deleted or its instance is terminating: the NodeClaim's own part of
+// NodeView.Deleting, which a FromObject Derive, reading neither the deletion mark nor the linked Node, reads alone.
 func deleted(nodeClaim *v1.NodeClaim) bool {
 	return !nodeClaim.DeletionTimestamp.IsZero() || conditionTrue(nodeClaim, v1.ConditionTypeInstanceTerminating)
 }

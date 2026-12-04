@@ -20,7 +20,9 @@ package driver
 
 import (
 	"context"
+	"fmt"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -33,6 +35,8 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
+	"sigs.k8s.io/karpenter/pkg/scheduling"
+
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	volumeutil "sigs.k8s.io/karpenter/pkg/utils/volume"
 )
@@ -64,17 +68,19 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if err := c.kubeClient.Get(ctx, req.NamespacedName, pvc); err != nil {
 		// A PVC that's gone was deleted and its finalizer removed, so its volume no longer counts.
 		if errors.IsNotFound(err) {
-			c.pvcs.Forget(req.NamespacedName)
+			c.pvcs.Drop(req.NamespacedName)
 		}
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
-	if err := c.pvcs.Resolve(ctx, c.kubeClient, pvc); err != nil {
+	driver, err := scheduling.ResolveDriver(ctx, c.kubeClient, nil, "", pvc, lo.FromPtr(pvc.Spec.StorageClassName))
+	if err != nil {
 		// A PVC's volume or StorageClass may not exist yet.
 		if errors.IsNotFound(err) {
 			return reconcile.Result{Requeue: true}, nil
 		}
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fmt.Errorf("tracking volume usage, %w", err)
 	}
+	c.pvcs.Feed(req.NamespacedName, driver)
 	return reconcile.Result{}, nil
 }
 

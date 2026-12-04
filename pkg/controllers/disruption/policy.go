@@ -235,7 +235,7 @@ func ValidateNodeDisruptable(e karpentercluster.NodeClaimEntry, clk clock.Clock)
 	if in.RebootInProgress() {
 		return fmt.Errorf("node is rebooting")
 	}
-	if karpentercluster.Deleting(e) {
+	if karpentercluster.ViewOfNodeClaim(e).Deleting() {
 		return fmt.Errorf("node is deleting or marked for deletion")
 	}
 	// Checked ahead of nomination, which provisioning keeps renewing on an uninitialized node while pods wait for it.

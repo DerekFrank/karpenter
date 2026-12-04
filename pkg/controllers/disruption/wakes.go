@@ -55,14 +55,14 @@ type changeTracker interface{ trackChanges(*changes) }
 // inputs, and neither does a NodePool's drift back-off window arming or lapsing, which only drift reads.
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
-		c.cluster.Cluster.LaunchedSource(),
+		c.clusters.LaunchedSource(),
 		c.nodePools.Source(func(_ string, e karpentercluster.NodePoolEntry) any {
 			// The window's level and end, as values the semantic comparison can compare.
 			w := e.Intent.DriftWindow
 			return [2]int64{int64(w.Value), lo.Ternary(w.Until.IsZero(), 0, w.Until.UnixNano())}
 		}),
-		karpenterstate.Wake(c.changes.add, c.cluster.NodeClaims.DisruptionSource(), c.cluster.Nodes.RepairSource(), NodePoolSpecSource(c.nodePools, c.cloudProvider),
-			c.cluster.InstanceTypes.Offerings.Source(karpentercluster.TermsOf), c.cluster.InstanceTypes.Source(karpentercluster.ShapeOf), c.cluster.NodeClasses.Source(karpentercluster.FeedInputs)),
+		karpenterstate.Wake(c.changes.add, c.nodeClaims.DisruptionSource(), c.nodes.RepairSource(), NodePoolSpecSource(c.nodePools, c.cloudProvider),
+			c.instanceTypes.Offerings.Source(karpentercluster.TermsOf), c.instanceTypes.Source(karpentercluster.ShapeOf), c.nodeClasses.Source(karpentercluster.FeedInputs)),
 	)
 }
 

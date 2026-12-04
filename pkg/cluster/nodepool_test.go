@@ -248,7 +248,7 @@ func recountNodePools(s State) map[string]NodePoolFields {
 		update(pool, func(n NodePoolFields) NodePoolFields {
 			n.Disruption.Nodes++
 			switch {
-			case f.Intent.Deletion.Value || deleted(nc) || rebooting(nc):
+			case f.Intent.Deletion.Value || deleted(nc) || (node != nil && !node.DeletionTimestamp.IsZero()) || rebooting(nc):
 				n.Disruption.Disrupting++
 			case node == nil || nodeutils.GetCondition(node, corev1.NodeReady).Status != corev1.ConditionTrue:
 				n.Disruption.NotReady++

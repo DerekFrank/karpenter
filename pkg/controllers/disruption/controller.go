@@ -56,34 +56,12 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 )
 
-// Stores are the cluster state stores disruption reads: the managed nodes, the cluster-wide counts, the pods by
-// Node, and the repair policy matcher. Disruption reads only the NodeClaim store for nodes; the scheduling
-// simulations read the rest of the cluster's capacity through the provisioner.
-type Stores struct {
-	NodeClaims *karpentercluster.NodeClaims
-	// Nodes are read for the repair policy matches on a managed node's Node's entry.
-	Nodes      *karpentercluster.Nodes
-	Cluster    *karpentercluster.Clusters
-	PodsByNode *karpentercluster.PodIndex[string]
-	// RepairPolicyMatcher is the matcher cluster state matches Nodes with, nil when node repair is disabled.
-	RepairPolicyMatcher *repair.PolicyMatcher
-	// InstanceTypes are read for each candidate's NodePool's instance types.
-	InstanceTypes *karpentercluster.InstanceTypes
-	// NodeClasses wake a pass that waits for a NodePool's pending instance types.
-	NodeClasses *karpentercluster.NodeClasses
-}
-
-// StoresOf returns the stores of cluster state disruption reads.
-func StoresOf(s karpentercluster.State) Stores {
-	return Stores{NodeClaims: s.NodeClaims, Nodes: s.Nodes, Cluster: s.Cluster, PodsByNode: s.PodsByNode, RepairPolicyMatcher: s.RepairPolicyMatcher,
-		InstanceTypes: s.InstanceTypes, NodeClasses: s.NodeClasses}
-}
-
 // launchedNodeClaims returns the entries of the launched NodeClaims, the nodes disruption considers, with the store's
-// own objects: a caller copies one before changing or writing it.
-func (s Stores) launchedNodeClaims() []karpentercluster.NodeClaimEntry {
+// own objects: a caller copies one before changing or writing it. Disruption reads only the NodeClaim store for nodes;
+// the scheduling simulations read the rest of the cluster's capacity through the provisioner.
+func launchedNodeClaims(nodeClaims *karpentercluster.NodeClaims) []karpentercluster.NodeClaimEntry {
 	var nodes []karpentercluster.NodeClaimEntry
-	for _, e := range s.NodeClaims.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range nodeClaims.List(client.UnsafeDisableDeepCopy) {
 		if karpentercluster.Launched(e) {
 			nodes = append(nodes, e)
 		}
@@ -92,22 +70,30 @@ func (s Stores) launchedNodeClaims() []karpentercluster.NodeClaimEntry {
 }
 
 // nominated returns whether the NodeClaim's node is nominated for a pending pod now, read from the store as it is now.
-func (s Stores) nominated(nodeClaimName string, now time.Time) bool {
-	e, ok := s.NodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
+func nominated(nodeClaims *karpentercluster.NodeClaims, nodeClaimName string, now time.Time) bool {
+	e, ok := nodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
 	return ok && karpentercluster.Nominated(e, now)
 }
 
 // hasBufferPods returns whether the provisioner's last pass placed a virtual buffer pod on the NodeClaim's node, read
 // from the store as it is now.
-func (s Stores) hasBufferPods(nodeClaimName string) bool {
-	e, _ := s.NodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
+func hasBufferPods(nodeClaims *karpentercluster.NodeClaims, nodeClaimName string) bool {
+	e, _ := nodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
 	return karpentercluster.HasBufferPods(e)
 }
 
 type Controller struct {
-	queue         *Queue
-	kubeClient    client.Client
-	cluster       Stores
+	queue      *Queue
+	kubeClient client.Client
+	// nodeClaims are the managed nodes, and nodes the Nodes, whose repair policy matches wake the controller.
+	nodeClaims *karpentercluster.NodeClaims
+	nodes      *karpentercluster.Nodes
+	clusters   *karpentercluster.Clusters
+	podsByNode *karpentercluster.PodIndex[string]
+	// instanceTypes are read for each candidate's NodePool's instance types, and nodeClasses wake a pass that waits for
+	// a NodePool's pending instance types.
+	instanceTypes *karpentercluster.InstanceTypes
+	nodeClasses   *karpentercluster.NodeClasses
 	nodePools     *karpentercluster.NodePoolState
 	provisioner   *provisioning.Provisioner
 	recorder      events.Recorder
@@ -132,14 +118,23 @@ func WithMethods(methods ...Method) option.Function[ControllerOptions] {
 }
 
 func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Client, provisioner *provisioning.Provisioner,
-	cp cloudprovider.CloudProvider, recorder events.Recorder, cluster Stores, nodePools *karpentercluster.NodePoolState, queue *Queue, opts ...option.Function[ControllerOptions]) *Controller {
+	cp cloudprovider.CloudProvider, recorder events.Recorder, nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes,
+	clusters *karpentercluster.Clusters, podsByNode *karpentercluster.PodIndex[string], instanceTypes *karpentercluster.InstanceTypes,
+	nodeClasses *karpentercluster.NodeClasses, repairPolicyMatcher *repair.PolicyMatcher, nodePools *karpentercluster.NodePoolState, queue *Queue,
+	opts ...option.Function[ControllerOptions]) *Controller {
 
-	o := option.Resolve(append([]option.Function[ControllerOptions]{WithMethods(NewMethods(ctx, clk, cluster, nodePools, kubeClient, provisioner, cp, recorder, queue)...)}, opts...)...)
+	o := option.Resolve(append([]option.Function[ControllerOptions]{WithMethods(NewMethods(ctx, clk, nodeClaims, nodes, podsByNode, instanceTypes,
+		repairPolicyMatcher, nodePools, kubeClient, provisioner, cp, recorder, queue)...)}, opts...)...)
 	return &Controller{
 		queue:         queue,
 		clock:         clk,
 		kubeClient:    kubeClient,
-		cluster:       cluster,
+		nodeClaims:    nodeClaims,
+		nodes:         nodes,
+		clusters:      clusters,
+		podsByNode:    podsByNode,
+		instanceTypes: instanceTypes,
+		nodeClasses:   nodeClasses,
 		nodePools:     nodePools,
 		provisioner:   provisioner,
 		recorder:      recorder,
@@ -150,14 +145,19 @@ func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Clien
 	}
 }
 
-func NewMethods(ctx context.Context, clk clock.Clock, cluster Stores, nodePools *karpentercluster.NodePoolState, kubeClient client.Client, provisioner *provisioning.Provisioner, cp cloudprovider.CloudProvider, recorder events.Recorder, queue *Queue) []Method {
-	c := MakeConsolidation(clk, cluster, nodePools, kubeClient, provisioner, cp, recorder, queue)
+// NewMethods returns the disruption methods, in the order they run. repairPolicyMatcher is the matcher cluster state
+// matches Nodes with, nil when node repair is disabled.
+func NewMethods(ctx context.Context, clk clock.Clock, nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes,
+	podsByNode *karpentercluster.PodIndex[string], instanceTypes *karpentercluster.InstanceTypes, repairPolicyMatcher *repair.PolicyMatcher,
+	nodePools *karpentercluster.NodePoolState, kubeClient client.Client, provisioner *provisioning.Provisioner, cp cloudprovider.CloudProvider,
+	recorder events.Recorder, queue *Queue) []Method {
+	c := MakeConsolidation(clk, nodeClaims, nodes, podsByNode, instanceTypes, nodePools, kubeClient, provisioner, cp, recorder, queue)
 	methods := []Method{}
 	// Repair runs first: fixing a fault outranks any discretionary rebalance. Do not register the method while the
 	// feature gate is disabled, since candidate construction performs cluster-wide API and scheduling work.
 	// --legacy-node-repair runs the legacy node.health controller in place of this method.
 	if options.FromContext(ctx).FeatureGates.NodeRepair && !options.FromContext(ctx).LegacyNodeRepair {
-		methods = append(methods, NewRepair(c))
+		methods = append(methods, NewRepair(c, repairPolicyMatcher))
 	}
 	return append(methods, []Method{
 		// Delete empty nodes across all consolidation policies (WhenEmpty, WhenEmptyOrUnderutilized, Balanced).
@@ -206,7 +206,7 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(singleton.Source()).
-		WatchesRawSource(karpenterstate.Requires(c.cluster.NodeClaims, c.cluster.Nodes, c.cluster.Cluster, c.nodePools)).
+		WatchesRawSource(karpenterstate.Requires(c.nodeClaims, c.nodes, c.clusters, c.nodePools)).
 		// Every source enqueues the same empty request, so the controller runs once for each burst of changes.
 		WatchesRawSource(c.wakes()).
 		Complete(singleton.AsReconciler(c))
@@ -226,7 +226,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 
 	// A NodeClaim that's launching isn't a node in cluster state yet, so a decision made now would be made off a
 	// smaller subset of nodes than actually exist. The cluster's counts wake the controller once they launch.
-	if !c.cluster.Cluster.NodeClaimsLaunched() {
+	if !c.clusters.NodeClaimsLaunched() {
 		return reconciler.Result{}, nil
 	}
 	// A NodePool whose NodeClass's instance types are pending, which the feed hasn't asked the provider about at its
@@ -237,14 +237,14 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	if err != nil {
 		return reconciler.Result{}, fmt.Errorf("listing nodepools, %w", err)
 	}
-	if np, pending := c.cluster.InstanceTypes.Pending(nodePools); pending {
+	if np, pending := c.instanceTypes.Pending(nodePools); pending {
 		log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("waiting for the nodepool's instance types")
 		return reconciler.Result{}, nil
 	}
 
 	// A deletion mark that no command in the queue holds, left by a command that failed to clear it, would keep the node
 	// out of every decision and counted as disrupting, so it's cleared first, and the taint and condition below with it.
-	if err := c.queue.unmarkUnqueued(c.cluster.launchedNodeClaims()); err != nil {
+	if err := c.queue.unmarkUnqueued(launchedNodeClaims(c.nodeClaims)); err != nil {
 		if errors.IsConflict(err) {
 			return reconciler.Result{Requeue: true}, nil
 		}
@@ -254,8 +254,8 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	// If Karpenter restarts or fails with an error during a disruption action, some nodes can be left tainted.
 	// Idempotently remove this taint from candidates that are not in the orchestration queue before continuing.
 	// Reboot bypasses the queue, so preserve its DisruptionReason during drain.
-	outdatedNodes := lo.Reject(c.cluster.launchedNodeClaims(), func(e karpentercluster.NodeClaimEntry, _ int) bool {
-		return c.queue.HasNode(e) || karpentercluster.Deleting(e) || karpentercluster.ViewOfNodeClaim(e).RebootInProgress()
+	outdatedNodes := lo.Reject(launchedNodeClaims(c.nodeClaims), func(e karpentercluster.NodeClaimEntry, _ int) bool {
+		return c.queue.HasNode(e) || karpentercluster.ViewOfNodeClaim(e).Deleting() || karpentercluster.ViewOfNodeClaim(e).RebootInProgress()
 	})
 	if err := RequireNoScheduleTaint(ctx, c.kubeClient, false, outdatedNodes...); err != nil {
 		if errors.IsConflict(err) {
@@ -307,7 +307,8 @@ func (c *Controller) disrupt(ctx context.Context, disruption Method) (bool, erro
 		metrics.ReasonLabel:    strings.ToLower(string(disruption.Reason())),
 		ConsolidationTypeLabel: disruption.ConsolidationType(),
 	})()
-	candidates, nodePoolTotals, err := GetCandidatesWithTotals(ctx, c.cluster, c.kubeClient, c.recorder, c.clock, c.cloudProvider, disruption.ShouldDisrupt, disruption.Class(), c.queue, c.nodePools)
+	candidates, nodePoolTotals, err := GetCandidatesWithTotals(ctx, c.nodeClaims, c.podsByNode, c.instanceTypes, c.kubeClient,
+		c.recorder, c.clock, c.cloudProvider, disruption.ShouldDisrupt, disruption.Class(), c.queue, c.nodePools)
 	if err != nil {
 		return false, fmt.Errorf("determining candidates, %w", err)
 	}

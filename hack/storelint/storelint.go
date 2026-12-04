@@ -157,7 +157,7 @@ func checkCall(pass *analysis.Pass, h *held, call *ast.CallExpr, stack []ast.Nod
 }
 
 // updatedSharedEntry returns the entry an intent handle's Update, or a pkg/cluster handle's Update method such as
-// UpdateWindow, is passed the address of, Update(key, &e), if it's an entry a read returned without a copy: a change to
+// DriftWindows.Update, is passed the address of, Update(key, &e), if it's an entry a read returned without a copy: a change to
 // its Intent before the Update changes the store's.
 func updatedSharedEntry(pass *analysis.Pass, h *held, call *ast.CallExpr) (ast.Expr, bool) {
 	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)

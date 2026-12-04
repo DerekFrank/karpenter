@@ -103,7 +103,7 @@ func (c nodeClaimDisruptionCount) Update(f NodePoolDisruption, prev nodeClaimDis
 // without a linked Node reads as not Ready: an initialized NodeClaim's Node has registered, so it has the owner
 // reference that links it, and a missing one is gone.
 func nodeClaimDisruption(e NodeClaimEntry, node *corev1.Node) NodePoolDisruption {
-	if e.Intent.Deletion.Value || deleted(e.Object) || rebootDisrupting(e.Object) {
+	if ViewOfNodeClaim(e).Deleting() || rebootDisrupting(e.Object) {
 		return NodePoolDisruption{Nodes: 1, Disrupting: 1}
 	}
 	if node == nil || nodeutils.GetCondition(node, corev1.NodeReady).Status != corev1.ConditionTrue {

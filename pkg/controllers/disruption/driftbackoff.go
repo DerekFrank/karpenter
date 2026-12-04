@@ -45,32 +45,34 @@ const (
 // candidate selection while its window holds, so it stops monopolizing the single drift command each pass and stops
 // burning launch attempts. Once the window ends the NodePool is eligible again; a successful replacement resets it, and
 // a failure doubles the window, with jitter, up to the maximum. It keeps the back-off as intent on each NodePool's
-// entry, through the DriftBackoffs handle, so it goes with the NodePool: the back-off's level, which holds until it's
-// reset, and its window, which the store lapses at its end. A window arming or lapsing notifies the NodePool's entry,
-// which wakes the disruption controller.
+// entry, through the DriftBackoffs and DriftWindows handles, so it goes with the NodePool: the back-off's level, which
+// holds until it's reset, and its window, which the store lapses at its end. A window arming or lapsing notifies the
+// NodePool's entry, which wakes the disruption controller.
 //
-// It's the handle's one writer: the queue records drift outcomes through it, and the controller resets the NodePools
+// It's the handles' one writer: the queue records drift outcomes through it, and the controller resets the NodePools
 // that have no drifted NodeClaims left. Each write reads the NodePool's entry, computes the next back-off from it and
 // Updates it, which conflicts if another write of the back-off, or a new NodePool, came between. See
 // designs/drift-per-nodepool-backoff.md.
 type DriftBackoff struct {
-	handle    *karpentercluster.DriftBackoffs
-	nodePools *karpentercluster.NodePoolState
-	clock     clock.Clock
-	base      time.Duration
-	max       time.Duration
-	maxLevel  int
+	// backoffs and windows are the handles of the back-off's level and of its window, which read the NodePools'
+	// entries they write.
+	backoffs *karpentercluster.DriftBackoffs
+	windows  *karpentercluster.DriftWindows
+	clock    clock.Clock
+	base     time.Duration
+	max      time.Duration
+	maxLevel int
 }
 
-// NewDriftBackoff returns the drift back-off of the NodePools, kept through handle.
-func NewDriftBackoff(clk clock.Clock, nodePools *karpentercluster.NodePoolState, handle *karpentercluster.DriftBackoffs) *DriftBackoff {
+// NewDriftBackoff returns the drift back-off of the NodePools, kept through the backoffs and windows handles.
+func NewDriftBackoff(clk clock.Clock, backoffs *karpentercluster.DriftBackoffs, windows *karpentercluster.DriftWindows) *DriftBackoff {
 	return &DriftBackoff{
-		handle:    handle,
-		nodePools: nodePools,
-		clock:     clk,
-		base:      driftBackoffBaseDelay,
-		max:       driftBackoffMaxDelay,
-		maxLevel:  saturationLevel(driftBackoffBaseDelay, driftBackoffMaxDelay),
+		backoffs: backoffs,
+		windows:  windows,
+		clock:    clk,
+		base:     driftBackoffBaseDelay,
+		max:      driftBackoffMaxDelay,
+		maxLevel: saturationLevel(driftBackoffBaseDelay, driftBackoffMaxDelay),
 	}
 }
 
@@ -86,7 +88,7 @@ func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (
 	var now time.Time
 	err := karpentercluster.RetryOnConflict(metrics.NodePoolIntentStore, metrics.DriftWindowIntentField, func() error {
 		window = state.Intended[int]{}
-		e, ok := b.nodePools.Get(nodePool.Name)
+		e, ok := b.windows.Get(nodePool.Name)
 		if !ok || e.Object.UID != nodePool.UID {
 			return nil
 		}
@@ -101,7 +103,7 @@ func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (
 		level := min(current.Level+1, b.maxLevel)
 		// The window is written before the level: a failed level write leaves a window with no level, which is harmless.
 		e.Intent.DriftWindow = state.Intended[int]{Value: level, Until: now.Add(b.jitteredWindow(level))}
-		if err := b.handle.UpdateWindow(nodePool.Name, &e); err != nil {
+		if err := b.windows.Update(nodePool.Name, &e); err != nil {
 			return err
 		}
 		window = e.Intent.DriftWindow
@@ -113,14 +115,14 @@ func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (
 	recorded := false
 	err = karpentercluster.RetryOnConflict(metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField, func() error {
 		recorded = false
-		e, ok := b.nodePools.Get(nodePool.Name)
+		e, ok := b.backoffs.Get(nodePool.Name)
 		// The window is compared by its level and the instant it ends: a time.Time's == also compares its monotonic
 		// reading and location, which a copy of the same instant needn't share.
 		if !ok || e.Object.UID != nodePool.UID || e.Intent.DriftWindow.Value != window.Value || !e.Intent.DriftWindow.Until.Equal(window.Until) {
 			return nil
 		}
 		e.Intent.DriftBackoff.Value = karpentercluster.DriftBackoff{Level: window.Value, LastFailure: now}
-		if err := b.handle.Update(nodePool.Name, &e); err != nil {
+		if err := b.backoffs.Update(nodePool.Name, &e); err != nil {
 			return err
 		}
 		recorded = true
@@ -135,7 +137,10 @@ func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (
 // Reset returns the NodePool to healthy, after a successful drift replacement, whatever its back-off: it clears the
 // back-off and its window. It retries a conflict, and returns one once its retries run out.
 func (b *DriftBackoff) Reset(nodePoolName string) error {
-	return b.handle.Reset(nodePoolName)
+	if err := b.backoffs.Reset(nodePoolName); err != nil {
+		return err
+	}
+	return b.windows.Reset(nodePoolName)
 }
 
 // ResetUndrifted resets the back-off, with its level, and its window, of every NodePool that has no drifted NodeClaim
@@ -144,23 +149,23 @@ func (b *DriftBackoff) Reset(nodePoolName string) error {
 // the read and the reset, or a new NodePool, conflicts. A NodeClaim that drifts between them doesn't, since Drifted is
 // derived, so the reset holds and the NodePool's next failure starts over from the first level.
 func (b *DriftBackoff) ResetUndrifted() error {
-	for name, e := range b.nodePools.List(client.UnsafeDisableDeepCopy) {
+	for name, e := range b.backoffs.List(client.UnsafeDisableDeepCopy) {
 		if e.Intent.DriftBackoff.Value.Level == 0 || e.Derived.Drifted != 0 {
 			continue
 		}
-		e, ok := b.nodePools.Get(name)
+		e, ok := b.backoffs.Get(name)
 		if !ok || e.Intent.DriftBackoff.Value.Level == 0 || e.Derived.Drifted != 0 {
 			continue
 		}
 		e.Intent.DriftBackoff = state.Intended[karpentercluster.DriftBackoff]{}
-		if err := b.handle.Update(name, &e); client.IgnoreNotFound(err) != nil {
+		if err := b.backoffs.Update(name, &e); client.IgnoreNotFound(err) != nil {
 			return err
 		}
 		if e.Intent.DriftWindow == (state.Intended[int]{}) {
 			continue
 		}
 		e.Intent.DriftWindow = state.Intended[int]{}
-		if err := b.handle.UpdateWindow(name, &e); client.IgnoreNotFound(err) != nil {
+		if err := b.windows.Update(name, &e); client.IgnoreNotFound(err) != nil {
 			return err
 		}
 	}
@@ -170,7 +175,8 @@ func (b *DriftBackoff) ResetUndrifted() error {
 // Get returns the NodePool's back-off level, the end of its window, and whether its window holds now. A level of 0 is
 // a healthy NodePool.
 func (b *DriftBackoff) Get(nodePool *v1.NodePool) (level int, until time.Time, backedOff bool) {
-	e, ok := b.nodePools.Get(nodePool.Name, client.UnsafeDisableDeepCopy)
+	e, ok := b.backoffs.Get(nodePool.Name, client.UnsafeDisableDeepCopy)
+
 	if !ok || e.Object.UID != nodePool.UID {
 		return 0, time.Time{}, false
 	}

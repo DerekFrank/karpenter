@@ -51,9 +51,15 @@ const MinInstanceTypesForSpotToSpotConsolidation = 15
 // consolidation provides common functionality for single-node and multi-node consolidation.
 type consolidation struct {
 	// Consolidation needs to be aware of the queue for validation
-	queue         *Queue
-	clock         clock.Clock
-	cluster       Stores
+	queue *Queue
+	clock clock.Clock
+	// nodeClaims are the managed nodes, the only node store disruption reads for candidates; nodes are read for the
+	// repair policy matches on a managed node's Node's entry; podsByNode for the pods bound to a candidate's Node; and
+	// instanceTypes for each candidate's NodePool's instance types.
+	nodeClaims    *karpentercluster.NodeClaims
+	nodes         *karpentercluster.Nodes
+	podsByNode    *karpentercluster.PodIndex[string]
+	instanceTypes *karpentercluster.InstanceTypes
 	nodePools     *karpentercluster.NodePoolState
 	kubeClient    client.Client
 	provisioner   *provisioning.Provisioner
@@ -80,12 +86,17 @@ func (c *consolidation) SetNodePoolTotals(totals map[string]NodePoolTotals) {
 	c.evaluator = NewBalancedEvaluator(totals, c.recorder)
 }
 
-func MakeConsolidation(clock clock.Clock, cluster Stores, nodePools *karpentercluster.NodePoolState, kubeClient client.Client, provisioner *provisioning.Provisioner,
+func MakeConsolidation(clock clock.Clock, nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes, podsByNode *karpentercluster.PodIndex[string],
+	instanceTypes *karpentercluster.InstanceTypes, nodePools *karpentercluster.NodePoolState, kubeClient client.Client, provisioner *provisioning.Provisioner,
 	cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, queue *Queue) consolidation {
 	return consolidation{
 		queue:         queue,
 		clock:         clock,
-		cluster:       cluster,
+		nodeClaims:    nodeClaims,
+		nodes:         nodes,
+		podsByNode:    podsByNode,
+		instanceTypes: instanceTypes,
+
 		nodePools:     nodePools,
 		kubeClient:    kubeClient,
 		provisioner:   provisioner,

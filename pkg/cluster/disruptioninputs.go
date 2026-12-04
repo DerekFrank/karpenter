@@ -71,7 +71,7 @@ func disruptionInputsOf(_ string, e NodeClaimEntry) any {
 	in := disruptionInputs{
 		Launched:          nc.Status.ProviderID != "",
 		Linked:            e.Derived.Linked.Node != nil,
-		Deleting:          !nc.DeletionTimestamp.IsZero() || conditionTrue(nc, v1.ConditionTypeInstanceTerminating),
+		Deleting:          ViewOfNodeClaim(e).Deleting(),
 		MarkedForDeletion: e.Intent.Deletion.Value,
 		Drifted:           conditionTrue(nc, v1.ConditionTypeDrifted),
 		Consolidatable:    conditionTrue(nc, v1.ConditionTypeConsolidatable),

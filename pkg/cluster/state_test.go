@@ -744,8 +744,8 @@ var _ = Describe("Node Resource Level", func() {
 		Expect(env.Client.Delete(ctx, nodeClaim)).To(Succeed())
 		ExpectExists(ctx, env.Client, nodeClaim)
 
-		Expect(karpentercluster.Deleting(ExpectNodeClaimEntryExists(cs, nodeClaim))).To(BeTrue())
-		Expect(karpentercluster.Deleting(nodeClaimEntryOf(node))).To(BeTrue())
+		Expect(karpentercluster.ViewOfNodeClaim(ExpectNodeClaimEntryExists(cs, nodeClaim)).Deleting()).To(BeTrue())
+		Expect(karpentercluster.ViewOfNodeClaim(nodeClaimEntryOf(node)).Deleting()).To(BeTrue())
 	})
 	It("should nominate the node until the nomination time passes", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{

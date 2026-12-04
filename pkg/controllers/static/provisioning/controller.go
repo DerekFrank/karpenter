@@ -85,10 +85,10 @@ func (c *Controller) nodeCountsOf(_ string, e karpentercluster.NodePoolEntry) an
 
 // NewController builds the static provisioning controller on the operator's one Provisioner, whose writes to the
 // pod scheduling, nomination and buffer pod handles are the provisioner's own.
-func NewController(cloudProvider cloudprovider.CloudProvider, stores provisioning.Stores, nodePools *karpentercluster.NodePoolState, provisioner *provisioning.Provisioner) *Controller {
+func NewController(cloudProvider cloudprovider.CloudProvider, nodeClaims *karpentercluster.NodeClaims, nodePools *karpentercluster.NodePoolState, provisioner *provisioning.Provisioner) *Controller {
 	return &Controller{
 		cloudProvider: cloudProvider,
-		nodeClaims:    stores.NodeClaims,
+		nodeClaims:    nodeClaims,
 		nodePools:     nodePools,
 		provisioner:   provisioner,
 	}

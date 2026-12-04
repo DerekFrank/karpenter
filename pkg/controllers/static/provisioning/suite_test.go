@@ -126,7 +126,7 @@ var _ = BeforeEach(func() {
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 	virtualPodCache := virtualpods.NewVirtualPodCache(env.Overlay)
 	prov = newProvisioner(env.Overlay, virtualPodCache)
-	controller = static.NewController(cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, prov)
+	controller = static.NewController(cloudProvider, cs.NodeClaims, cs.NodePoolState, prov)
 
 	// ensure any waiters on our clock are allowed to proceed before resetting our clock time
 	for env.Clock.HasWaiters() {
@@ -137,7 +137,7 @@ var _ = BeforeEach(func() {
 
 // newProvisioner builds the operator's Provisioner over c, with every intent handle the operator gives it.
 func newProvisioner(c client.Client, virtualPodCache *virtualpods.Cache) *provisioning.Provisioner {
-	return provisioning.NewProvisioner(c, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, cs.CapacityQuotaState, env.Clock, deviceallocation.NewController(c), virtualPodCache, nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+	return provisioning.NewProvisioner(c, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePoolState, cs.CapacityQuotaState, env.Clock, deviceallocation.NewController(c), virtualPodCache, nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 }
 
 var _ = AfterSuite(func() {
@@ -157,7 +157,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			ExpectApplied(ctx, env.Client, nodePool)
 
 			// Create controller with failing client
-			failingController := static.NewController(cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, newProvisioner(&failingClient{Client: env.Overlay}, virtualpods.NewVirtualPodCache(env.Overlay)))
+			failingController := static.NewController(cloudProvider, cs.NodeClaims, cs.NodePoolState, newProvisioner(&failingClient{Client: env.Overlay}, virtualpods.NewVirtualPodCache(env.Overlay)))
 
 			result, err := failingController.Reconcile(ctx, nodePool)
 			Expect(err).To(HaveOccurred())
@@ -176,7 +176,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 				nodePool := test.StaticNodePool()
 				nodePool.Spec.Replicas = new(int64(2))
 				ExpectApplied(ctx, env.Client, nodePool)
-				reconciler := static.NewController(cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, newProvisioner(newClient(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay)))
+				reconciler := static.NewController(cloudProvider, cs.NodeClaims, cs.NodePoolState, newProvisioner(newClient(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay)))
 				reconcileCtx := ctx
 				if canceled {
 					var cancel context.CancelFunc
@@ -722,7 +722,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 	var nodeClaim *v1.NodeClaim
 	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
 	BeforeEach(func() {
-		c := static.NewController(cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, prov)
+		c := static.NewController(cloudProvider, cs.NodeClaims, cs.NodePoolState, prov)
 		register(c)
 		nodePool = test.StaticNodePool()
 		nodePool.Spec.Replicas = new(int64(2))

@@ -40,7 +40,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
-	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -175,7 +174,7 @@ func newQuota(capacityQuota *autoscalingv1beta1.CapacityQuota) (*Quota, error) {
 func (q *Quota) nodeClaimKey() func(string, NodeClaimEntry) string {
 	return func(_ string, e NodeClaimEntry) string {
 		nodeClaim := e.Object
-		if !nodeClaim.DeletionTimestamp.IsZero() || conditionTrue(nodeClaim, v1.ConditionTypeDisruptionReason) {
+		if nodeClaimDeleting(nodeClaim) {
 			return ""
 		}
 		if len(nodeClaim.Status.Capacity) > 0 {

@@ -118,16 +118,16 @@ func NewControllers(
 	o := option.Resolve(opts...)
 	deviceAllocationController := deviceallocation.NewController(kubeClient)
 	virtualPodCache := virtualpods.NewVirtualPodCache(kubeClient)
-	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, provisioning.StoresOf(s), s.NodePoolState, s.CapacityQuotaState, clock,
+	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.Nodes, s.Pods, s.Cluster, s.PodsByNode, s.PodsByDaemonSet, s.InstanceTypes, s.NodeClasses, s.NodePoolState, s.CapacityQuotaState, clock,
 		deviceAllocationController, virtualPodCache, predictionStore, s.Nomination, s.BufferPods, s.PodScheduling)
 	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder, s.NodeClaimsByProviderID)
 	disruptionQueue := disruption.NewQueue(kubeClient, recorder, s.NodeClaims, clock, p, s.Deletion,
-		disruption.NewDriftBackoff(clock, s.NodePoolState, s.DriftBackoffs))
+		disruption.NewDriftBackoff(clock, s.DriftBackoffs, s.DriftWindows))
 	controllers := []controller.Controller{
 		p, evictionQueue, disruptionQueue,
-		disruption.NewController(ctx, clock, kubeClient, p, cloudProvider, recorder, disruption.StoresOf(s), s.NodePoolState, disruptionQueue),
+		disruption.NewController(ctx, clock, kubeClient, p, cloudProvider, recorder, s.NodeClaims, s.Nodes, s.Cluster, s.PodsByNode, s.InstanceTypes, s.NodeClasses, s.RepairPolicyMatcher, s.NodePoolState, disruptionQueue),
 		provisioning.NewPodController(kubeClient, p, s.PodScheduling),
-		provisioning.NewNodeController(kubeClient, p),
+		provisioning.NewNodeController(kubeClient, p, s.Nodes),
 		nodepoolhash.NewController(kubeClient, cloudProvider),
 		expiration.NewController(clock, kubeClient, cloudProvider),
 		pvcdriver.NewController(kubeClient, s.PVCs),
@@ -188,8 +188,8 @@ func NewControllers(
 		controllers = append(controllers, cluster.NewQuotaController(s.CapacityQuotaState))
 	}
 	if options.FromContext(ctx).FeatureGates.StaticCapacity {
-		controllers = append(controllers, staticprovisioning.NewController(cloudProvider, provisioning.StoresOf(s), s.NodePoolState, p))
-		controllers = append(controllers, staticdeprovisioning.NewController(kubeClient, s.NodePoolState, s.PodsByNode, cloudProvider, clock, recorder))
+		controllers = append(controllers, staticprovisioning.NewController(cloudProvider, s.NodeClaims, s.NodePoolState, p))
+		controllers = append(controllers, staticdeprovisioning.NewController(kubeClient, s.NodePoolState, s.NodeClaims, s.Pods, s.PodsByNode, cloudProvider, clock, recorder))
 	}
 
 	if options.FromContext(ctx).FeatureGates.NodeOverlay {

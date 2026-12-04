@@ -32,6 +32,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
@@ -299,12 +300,14 @@ var _ = Describe("Node model", func() {
 			StorageClassName: new(sc.Name),
 		})
 		apply(sc, claim)
-		Expect(s.PVCs.Resolve(testContext(), env.Client, claim)).To(Succeed())
+		driver, err := scheduling.ResolveDriver(testContext(), env.Client, nil, "", claim, sc.Name)
+		Expect(err).ToNot(HaveOccurred())
+		s.PVCs.Feed(pvc, driver)
 		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the NodeClaim once the driver resolves")
 		n, _ := s.Nodes.Get("n1")
 		Expect(n.Derived.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the Node")
-		s.PVCs.Forget(pvc)
-		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc}: 1}), "once the driver is forgotten")
+		s.PVCs.Drop(pvc)
+		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[volume]int{{PVC: pvc}: 1}), "once the driver is dropped")
 	})
 	// viewCount counts the nodes as the scheduler reads them: each launched NodeClaim's node, and each unmanaged Node.
 	viewCount := func() int {
@@ -376,7 +379,7 @@ var _ = Describe("Node model", func() {
 
 		Eventually(viewCount).Should(Equal(1))
 		e := entry("nc")
-		Expect(Deleting(e)).To(BeTrue())
+		Expect(ViewOfNodeClaim(e).Deleting()).To(BeTrue())
 		Expect(Nominated(e, env.Clock.Now())).To(BeTrue())
 		Expect(e.Intent.BufferPods.Value).To(Equal(2))
 	})
@@ -411,7 +414,7 @@ var _ = Describe("Node model", func() {
 		apply(nodeClaim("nc", "fake://p2"))
 		Eventually(viewCount).Should(Equal(1))
 		Eventually(func(g Gomega) {
-			g.Expect(Deleting(entryOf(g, "nc"))).To(BeFalse())
+			g.Expect(ViewOfNodeClaim(entryOf(g, "nc")).Deleting()).To(BeFalse())
 		}).Should(Succeed())
 	})
 })

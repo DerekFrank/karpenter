@@ -456,11 +456,14 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	// delete or becoming managed wakes it, as does its Ready status changing, which decides whether finalize asks the
 	// cloud provider if the instance is gone.
 	c.draining = c.nodes.Source(func(_ string, e karpentercluster.NodeEntry) any {
-		if e.Object.DeletionTimestamp.IsZero() || !nodeutils.IsManaged(e.Object, c.cloudProvider) {
+		v := karpentercluster.ViewOfNode(e)
+		if !v.Deleting() || !nodeutils.IsManaged(e.Object, c.cloudProvider) {
 			return nil
 		}
-		return drainingView{Pods: e.Derived.Usage.Pods, Ready: nodeutils.GetCondition(e.Object, corev1.NodeReady).Status}
+		return drainingView{Pods: v.Pods(), Ready: nodeutils.GetCondition(e.Object, corev1.NodeReady).Status}
+
 	})
+
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(c.draining).

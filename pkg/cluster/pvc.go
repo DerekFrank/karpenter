@@ -17,15 +17,8 @@ limitations under the License.
 package cluster
 
 import (
-	"context"
-	"fmt"
-
-	"github.com/samber/lo"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
 	volumeutil "sigs.k8s.io/karpenter/pkg/utils/volume"
 )
@@ -53,19 +46,15 @@ func newPVCs() *PVCs {
 	return &PVCs{Reader: store.Reader, store: store}
 }
 
-// Resolve resolves the PVC's CSI driver from its PersistentVolume or StorageClass, read through kubeClient, and feeds
-// it. "" is a PVC whose volume no driver limits, and is held, because Resolved makes it other than the zero object.
-func (p *PVCs) Resolve(ctx context.Context, kubeClient client.Client, pvc *corev1.PersistentVolumeClaim) error {
-	driver, err := scheduling.ResolveDriver(ctx, kubeClient, nil, "", pvc, lo.FromPtr(pvc.Spec.StorageClassName))
-	if err != nil {
-		return fmt.Errorf("tracking volume usage, %w", err)
-	}
-	p.store.Feed(client.ObjectKeyFromObject(pvc), PVCDriver{Driver: driver, Resolved: true})
-	return nil
+// Feed feeds the PVC's CSI driver, which the PVC driver controller resolves from the PVC's PersistentVolume or
+// StorageClass. "" is a PVC whose volume no driver limits, and is held, because Resolved makes it other than the zero
+// object.
+func (p *PVCs) Feed(pvc types.NamespacedName, driver string) {
+	p.store.Feed(pvc, PVCDriver{Driver: driver, Resolved: true})
 }
 
-// Forget drops the driver of a PVC that's gone: the feed of the zero PVCDriver.
-func (p *PVCs) Forget(pvc types.NamespacedName) {
+// Drop drops the driver of a PVC that's gone: the feed of the zero PVCDriver.
+func (p *PVCs) Drop(pvc types.NamespacedName) {
 	p.store.Feed(pvc, PVCDriver{})
 }
 

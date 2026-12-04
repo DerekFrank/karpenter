@@ -198,7 +198,7 @@ func isConsolidationDisabled(node karpentercluster.NodeClaimEntry, nodePoolMap m
 }
 
 func isGoingAway(node karpentercluster.NodeClaimEntry) bool {
-	if karpentercluster.Deleting(node) {
+	if karpentercluster.ViewOfNodeClaim(node).Deleting() {
 		return true
 	}
 	n := karpentercluster.ViewOfNodeClaim(node).Node()

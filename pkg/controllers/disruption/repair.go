@@ -59,11 +59,12 @@ type Repair struct {
 	rebootHistory *RebootHistory
 }
 
-// NewRepair constructs the repair method around the matcher cluster state matches Nodes with. It panics when cluster
-// state has none, since repair.NewPolicyMatcher only returns nil when node repair is disabled or replaced by --legacy-node-repair.
-func NewRepair(c consolidation) *Repair {
-	policyMatcher := c.cluster.RepairPolicyMatcher
+// NewRepair constructs the repair method around policyMatcher, the matcher cluster state matches Nodes with. It panics
+// when cluster state has none, since repair.NewPolicyMatcher only returns nil when node repair is disabled or replaced
+// by --legacy-node-repair.
+func NewRepair(c consolidation, policyMatcher *repair.PolicyMatcher) *Repair {
 	if policyMatcher == nil {
+
 		panic("node repair requires cluster state built with a repair policy matcher")
 	}
 	return &Repair{
@@ -86,7 +87,7 @@ func (r *Repair) ShouldDisrupt(ctx context.Context, c *Candidate) bool {
 		panic(fmt.Sprintf("repair candidate has no Node: %#v", c))
 	}
 	// Cluster state matches the Node against the repair policies as it changes; only the toleration is resolved here.
-	c.RepairPolicyResult = repairResult(r.cluster.Nodes, c.Entry, r.clock.Now())
+	c.RepairPolicyResult = repairResult(r.nodes, c.Entry, r.clock.Now())
 	// Resolve rejects an empty Action, so this also skips healthy Nodes and those still within toleration.
 	if !r.rebootHistory.Resolve(c) {
 		return false

@@ -42,29 +42,35 @@ type NodeKey struct {
 func (k NodeKey) String() string { return lo.Ternary(k.NodeClaim != "", k.NodeClaim, k.Node) }
 
 // NodeView is how a reader sees one node's facts: a managed node's NodeClaim and the Node its owner reference links, or
-// an unmanaged Node, with the usage of the pods bound to the Node. Make one with ViewOfNodeClaim or ViewOfNode. It's a
-// value of three pointers to what the stores hold, so it's cheap to pass, and it shares them: its NodeClaim, Node and
-// usage are read-only. HostPortUsage and VolumeUsage return the view's own copies, which a scheduler adds simulated
-// pods to.
+// a Node read from its own entry, with the usage of the pods bound to the Node. Make one with ViewOfNodeClaim or
+// ViewOfNode. It's a value of three pointers to what the stores hold and the node's deletion mark, so it's cheap to
+// pass, and it shares them: its NodeClaim, Node and usage are read-only. HostPortUsage and VolumeUsage return the view's
+// own copies, which a scheduler adds simulated pods to.
 type NodeView struct {
 	nodeClaim *v1.NodeClaim
 	node      *corev1.Node
 	usage     *NodeUsage
+	// marked is whether the disruption queue marked the managed node for deletion, the NodeClaim entry's intent.
+	marked bool
 }
 
-// ViewOfNodeClaim returns the view of a managed node: its NodeClaim, and the Node and usage its entry carries, nil and
-// empty while it's in flight or registering. (A method on NodeClaimEntry would be the natural spelling, but Go defines
-// no methods on an alias of another package's instantiated generic type.)
+// ViewOfNodeClaim returns the view of a managed node: its NodeClaim, its deletion mark, and the Node and usage its
+// entry carries, nil and empty while it's in flight or registering. (A method on NodeClaimEntry would be the natural
+// spelling, but Go defines no methods on an alias of another package's instantiated generic type.)
 func ViewOfNodeClaim(e NodeClaimEntry) NodeView {
-	return NodeView{nodeClaim: e.Object, node: e.Derived.Linked.Node, usage: &e.Derived.Linked.Usage}
+	return NodeView{nodeClaim: e.Object, node: e.Derived.Linked.Node, usage: &e.Derived.Linked.Usage, marked: e.Intent.Deletion.Value}
 }
 
-// ViewOfNode returns the view of an unmanaged Node, with the usage of its pods.
+// ViewOfNode returns the view of a Node from its own entry, with the usage of its pods: an unmanaged Node, or a managed
+// one read by a controller keyed by Node, such as termination, without its NodeClaim. A managed Node's view has no
+// NodeClaim and no deletion mark, so its facts are the Node's own; read the managed node's NodeClaim-backed facts, and
+// address it, through its NodeClaim's entry (ViewOfNodeClaim).
 func ViewOfNode(e NodeEntry) NodeView {
 	return NodeView{node: e.Object, usage: &e.Derived.Usage}
 }
 
-// Key is the node's identity: its NodeClaim's name for a managed node, its Node's name for an unmanaged one.
+// Key is the node's identity: its NodeClaim's name for a view of a managed node's NodeClaim, and the Node's name for a
+// view of a Node's own entry.
 func (v NodeView) Key() NodeKey {
 	if v.nodeClaim != nil {
 		return NodeKey{NodeClaim: v.nodeClaim.Name}
@@ -72,8 +78,19 @@ func (v NodeView) Key() NodeKey {
 	return NodeKey{Node: v.node.Name}
 }
 
-// Managed returns whether Karpenter manages the node: it has a NodeClaim.
-func (v NodeView) Managed() bool { return v.nodeClaim != nil }
+// Managed returns whether Karpenter manages the node: it has a NodeClaim, or its Node isn't Unmanaged, since its owner
+// reference names a NodeClaim, or it's registering, with its NodePool label and before the owner reference lands.
+func (v NodeView) Managed() bool { return v.nodeClaim != nil || !Unmanaged(v.node) }
+
+// Deleting returns whether the node is going away, and its pods are reschedulable: the disruption queue marked a
+// managed node for deletion, its NodeClaim is being deleted or its instance is terminating (deleted), or its Node is
+// being deleted. It's the one definition of a node's deletion.
+func (v NodeView) Deleting() bool {
+	return v.marked || (v.nodeClaim != nil && deleted(v.nodeClaim)) || (v.node != nil && !v.node.DeletionTimestamp.IsZero())
+}
+
+// Pods is the number of pods bound to the Node that count on it: until each is terminal or gone.
+func (v NodeView) Pods() int { return v.usage.Pods }
 
 // NodeName is the Node's name, or "" while the node is in flight. It's what pods' spec.nodeName, DRA slices and
 // events compare against: a fact, not the node's identity, which is Key.

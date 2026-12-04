@@ -47,47 +47,66 @@ func DriftBackoffAt(e NodePoolEntry, now time.Time) (level int, until time.Time,
 
 type nodePoolIntent[V any] = state.Intent[string, *v1.NodePool, NodePoolFields, NodePoolIntent, V]
 
-// DriftBackoffs is the handle of the drift back-off on NodePools and their windows, which disruption, its one writer,
-// holds. Each write reads a NodePool's entry, computes the next value from it and Updates it, which conflicts if the
-// NodePool or the field it writes changed since the read. The back-off and its window are two fields, written one
-// after the other: the window lapses at its end, and the back-off holds after it so that the next failure escalates.
+// nodePoolReader is the NodePool store's Reader, which each NodePool intent handle reads the entries it writes through.
+type nodePoolReader = state.Reader[string, *v1.NodePool, NodePoolFields, NodePoolIntent]
+
+// DriftBackoffs is the handle of the drift back-off on NodePools, DriftBackoff, which disruption, its one writer,
+// holds. Its window is the DriftWindows handle's: the window lapses at its end, and the back-off holds after it so
+// that the next failure escalates. The handle reads the NodePools' entries it writes: each write reads a NodePool's
+// entry, computes the next value from it and Updates it, which conflicts if the NodePool or the back-off changed since
+// the read.
 type DriftBackoffs struct {
-	nodePools *NodePoolState
-	backoff   *nodePoolIntent[DriftBackoff]
-	window    *nodePoolIntent[int]
+	nodePoolReader
+	intent *nodePoolIntent[DriftBackoff]
 }
 
 func newDriftBackoffs(n *NodePoolState) *DriftBackoffs {
 	return &DriftBackoffs{
-		nodePools: n,
-		backoff:   newIntent(n.store, nodePoolResource, metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField, driftBackoffOf),
-		window:    newIntent(n.store, nodePoolResource, metrics.NodePoolIntentStore, metrics.DriftWindowIntentField, driftWindowOf),
+		nodePoolReader: n.Reader,
+		intent:         newIntent(n.store, nodePoolResource, metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField, driftBackoffOf),
 	}
 }
 
 func driftBackoffOf(i *NodePoolIntent) *state.Intended[DriftBackoff] { return &i.DriftBackoff }
-func driftWindowOf(i *NodePoolIntent) *state.Intended[int]           { return &i.DriftWindow }
 
 // Update writes e's drift back-off to the NodePool's entry, if neither the NodePool nor its back-off changed since e was
 // read, as state.Intent's Update does: it returns a Conflict error if one did, and a NotFound error for a NodePool
 // that's gone.
 func (h *DriftBackoffs) Update(nodePoolName string, e *NodePoolEntry) error {
-	return h.backoff.Update(nodePoolName, e)
+	return h.intent.Update(nodePoolName, e)
 }
 
-// UpdateWindow writes e's drift back-off window to the NodePool's entry, as Update writes its back-off: the window, at
-// its level, lapses at its Until.
-func (h *DriftBackoffs) UpdateWindow(nodePoolName string, e *NodePoolEntry) error {
-	return h.window.Update(nodePoolName, e)
-}
-
-// Reset clears the NodePool's back-off and its window, whatever they are: it writes the zero value of each, the
-// back-off first, with a Get and an Update, again on a conflict, since the disruption queue resets them as it completes
-// a command. It returns a Conflict error once a write's retries run out.
+// Reset clears the NodePool's back-off, whatever it is: it writes the zero value with a Get and an Update, again on a
+// conflict, since the disruption queue resets it as it completes a command. It returns a Conflict error once its
+// retries run out.
 func (h *DriftBackoffs) Reset(nodePoolName string) error {
-	if err := writeIntent(h.nodePools.Reader, h.backoff, driftBackoffOf, metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField,
-		nodePoolName, state.Intended[DriftBackoff]{}); err != nil {
-		return err
+	return writeIntent(h.nodePoolReader, h.intent, driftBackoffOf, metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField,
+		nodePoolName, state.Intended[DriftBackoff]{})
+}
+
+// DriftWindows is the handle of the drift back-off windows on NodePools, DriftWindow, which disruption, its one writer,
+// holds, written after the back-off's level in DriftBackoffs. A window, at its level, lapses at its Until. The handle
+// reads the NodePools' entries it writes, as DriftBackoffs does.
+type DriftWindows struct {
+	nodePoolReader
+	intent *nodePoolIntent[int]
+}
+
+func newDriftWindows(n *NodePoolState) *DriftWindows {
+	return &DriftWindows{
+		nodePoolReader: n.Reader,
+		intent:         newIntent(n.store, nodePoolResource, metrics.NodePoolIntentStore, metrics.DriftWindowIntentField, driftWindowOf),
 	}
-	return writeIntent(h.nodePools.Reader, h.window, driftWindowOf, metrics.NodePoolIntentStore, metrics.DriftWindowIntentField, nodePoolName, state.Intended[int]{})
+}
+
+func driftWindowOf(i *NodePoolIntent) *state.Intended[int] { return &i.DriftWindow }
+
+// Update writes e's drift back-off window to the NodePool's entry, as DriftBackoffs.Update writes its back-off.
+func (h *DriftWindows) Update(nodePoolName string, e *NodePoolEntry) error {
+	return h.intent.Update(nodePoolName, e)
+}
+
+// Reset clears the NodePool's window, whatever it is, as DriftBackoffs.Reset clears its back-off.
+func (h *DriftWindows) Reset(nodePoolName string) error {
+	return writeIntent(h.nodePoolReader, h.intent, driftWindowOf, metrics.NodePoolIntentStore, metrics.DriftWindowIntentField, nodePoolName, state.Intended[int]{})
 }

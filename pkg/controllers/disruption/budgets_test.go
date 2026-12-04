@@ -63,7 +63,7 @@ func recountNodePoolStats(nodeClaims *karpentercluster.NodeClaims, nodeObjects m
 		}
 		nodePool := nodeClaim.Labels[v1.NodePoolLabelKey]
 		numNodes[nodePool]++
-		if karpentercluster.Deleting(e) || rebootDisrupting {
+		if karpentercluster.ViewOfNodeClaim(e).Deleting() || rebootDisrupting {
 			disrupting[nodePool]++
 			continue
 		}

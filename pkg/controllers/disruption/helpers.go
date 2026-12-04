@@ -234,10 +234,12 @@ func instanceTypesAreSubset(lhs []*cloudprovider.InstanceType, rhs []*cloudprovi
 }
 
 // GetCandidates returns nodes that appear to be currently deprovisionable based off of their nodePool.
-func GetCandidates(ctx context.Context, cluster Stores, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+// The candidates are the launched NodeClaims, with the pods bound to their Nodes, and their NodePools' instance types.
+func GetCandidates(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *karpentercluster.PodIndex[string],
+	instanceTypes *karpentercluster.InstanceTypes, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
-	candidates, _, err := GetCandidatesWithTotals(ctx, cluster, kubeClient, recorder, clk, cloudProvider, shouldDisrupt, disruptionClass, queue, nil)
+	candidates, _, err := GetCandidatesWithTotals(ctx, nodeClaims, podsByNode, instanceTypes, kubeClient, recorder, clk, cloudProvider, shouldDisrupt, disruptionClass, queue, nil)
 	return candidates, err
 }
 
@@ -245,10 +247,11 @@ func GetCandidates(ctx context.Context, cluster Stores, kubeClient client.Client
 // candidates before filtering, so balanced scoring normalizes against the full pool.
 // When nodePools is non-nil, TotalCost is each NodePool's derived Cost rather
 // than re-summed from candidates.
-func GetCandidatesWithTotals(ctx context.Context, cluster Stores, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+func GetCandidatesWithTotals(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *karpentercluster.PodIndex[string],
+	instanceTypes *karpentercluster.InstanceTypes, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, nodePools *karpentercluster.NodePoolState,
 ) ([]*Candidate, map[string]NodePoolTotals, error) {
-	nodePoolMap, nodePoolToInstanceTypesMap, err := BuildNodePoolMap(ctx, kubeClient, cloudProvider, cluster.InstanceTypes)
+	nodePoolMap, nodePoolToInstanceTypesMap, err := BuildNodePoolMap(ctx, kubeClient, cloudProvider, instanceTypes)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -262,9 +265,10 @@ func GetCandidatesWithTotals(ctx context.Context, cluster Stores, kubeClient cli
 	// We don't want the order in which candidates are evaluated to affect their DisruptionCost.
 	var fixedNowClk clock.Clock = fixedNowClock{Clock: clk, now: clk.Now()}
 	// The candidates only read their entries; one that's written is copied first.
-	allNodes := cluster.launchedNodeClaims()
+	allNodes := launchedNodeClaims(nodeClaims)
 	allCandidates := lo.FilterMap(allNodes, func(n karpentercluster.NodeClaimEntry, _ int) (*Candidate, bool) {
-		cn, e := NewCandidate(ctx, cluster.PodsByNode, recorder, fixedNowClk, n, pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruptionClass)
+		cn, e := NewCandidate(ctx, podsByNode, recorder,
+			fixedNowClk, n, pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruptionClass)
 		return cn, e == nil
 	})
 	// Compute totals using ALL nodes for disruption cost denominator (RFC requirement:

@@ -127,7 +127,7 @@ func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 	}
 
 	var resets, racedResets atomic.Int64
-	backoff := disruption.NewDriftBackoff(clk, st.NodePoolState, st.DriftBackoffs)
+	backoff := disruption.NewDriftBackoff(clk, st.DriftBackoffs, st.DriftWindows)
 	// writers are the call sites, by name, each with the intent field it writes.
 	writers := map[string]site{
 		"PodScheduling.Ack": {field: fieldKey(metrics.PodIntentStore, metrics.SchedulingIntentField), write: func(w, i int) {

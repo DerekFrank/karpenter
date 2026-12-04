@@ -90,13 +90,16 @@ func (c *PodController) Register(ctx context.Context, m manager.Manager) error {
 type NodeController struct {
 	kubeClient  client.Client
 	provisioner *Provisioner
+	// nodes are the Nodes, whose disrupted taint wakes the controller.
+	nodes *karpentercluster.Nodes
 }
 
-// NewNodeController constructs a controller instance
-func NewNodeController(kubeClient client.Client, provisioner *Provisioner) *NodeController {
+// NewNodeController constructs a controller instance, which wakes on the Node store.
+func NewNodeController(kubeClient client.Client, provisioner *Provisioner, nodes *karpentercluster.Nodes) *NodeController {
 	return &NodeController{
 		kubeClient:  kubeClient,
 		provisioner: provisioner,
+		nodes:       nodes,
 	}
 }
 
@@ -127,7 +130,8 @@ func (c *NodeController) Register(ctx context.Context, m manager.Manager) error 
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		// A Node gaining or losing the disrupted taint, which is all Reconcile reads of it.
-		WatchesRawSource(c.provisioner.stores.Nodes.Source(func(_ string, e karpentercluster.NodeEntry) any { return disrupted(e.Object) })).
+		WatchesRawSource(c.nodes.Source(
+			func(_ string, e karpentercluster.NodeEntry) any { return disrupted(e.Object) })).
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), minReconciles, maxReconciles)}).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
 }

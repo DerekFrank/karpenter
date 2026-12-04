@@ -88,11 +88,22 @@ func WithReason(reason string) func(*LaunchOptions) {
 
 // Provisioner waits for enqueued pods, batches them, creates capacity and binds the pods to the capacity.
 type Provisioner struct {
-	cloudProvider              cloudprovider.CloudProvider
-	kubeClient                 client.Client
-	batcher                    *Batcher[types.UID]
-	volumeTopology             *scheduler.VolumeTopology
-	stores                     Stores
+	cloudProvider  cloudprovider.CloudProvider
+	kubeClient     client.Client
+	batcher        *Batcher[types.UID]
+	volumeTopology *scheduler.VolumeTopology
+	// nodeClaims are the managed nodes, nodes the Nodes, of which the unmanaged ones are capacity too, pods the pods,
+	// clusters the cluster-wide counts, and podsByNode and podsByDaemonSet the pods by Node and by DaemonSet.
+	nodeClaims      *karpentercluster.NodeClaims
+	nodes           *karpentercluster.Nodes
+	pods            *karpentercluster.Pods
+	clusters        *karpentercluster.Clusters
+	podsByNode      *karpentercluster.PodIndex[string]
+	podsByDaemonSet *karpentercluster.PodIndex[types.NamespacedName]
+	// instanceTypes are read for each NodePool's instance types, with its NodeOverlays applied, and nodeClasses wake a
+	// pass that waits for a NodePool's pending instance types.
+	instanceTypes              *karpentercluster.InstanceTypes
+	nodeClasses                *karpentercluster.NodeClasses
 	nodePools                  *karpentercluster.NodePoolState
 	capacityQuotas             *karpentercluster.CapacityQuotaState
 	recorder                   events.Recorder
@@ -114,39 +125,28 @@ type Provisioner struct {
 	capacityChanged atomic.Bool
 }
 
-// Stores are the cluster state stores the provisioner reads: the managed nodes, the unmanaged Nodes, the pods, the
-// cluster-wide counts, and the pods by Node and by DaemonSet.
-type Stores struct {
-	NodeClaims      *karpentercluster.NodeClaims
-	Nodes           *karpentercluster.Nodes
-	Pods            *karpentercluster.Pods
-	Cluster         *karpentercluster.Clusters
-	PodsByNode      *karpentercluster.PodIndex[string]
-	PodsByDaemonSet *karpentercluster.PodIndex[types.NamespacedName]
-	// InstanceTypes are read for each NodePool's instance types, with its NodeOverlays applied.
-	InstanceTypes *karpentercluster.InstanceTypes
-	// NodeClasses wake a pass that waits for a NodePool's pending instance types.
-	NodeClasses *karpentercluster.NodeClasses
-}
-
-// StoresOf returns the stores of cluster state the provisioner reads.
-func StoresOf(s karpentercluster.State) Stores {
-	return Stores{NodeClaims: s.NodeClaims, Nodes: s.Nodes, Pods: s.Pods, Cluster: s.Cluster, PodsByNode: s.PodsByNode, PodsByDaemonSet: s.PodsByDaemonSet,
-		InstanceTypes: s.InstanceTypes, NodeClasses: s.NodeClasses}
-}
-
-func NewProvisioner(kubeClient client.Client, recorder events.Recorder,
-	cloudProvider cloudprovider.CloudProvider, stores Stores, nodePools *karpentercluster.NodePoolState,
+func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
+	nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes, pods *karpentercluster.Pods, clusters *karpentercluster.Clusters,
+	podsByNode *karpentercluster.PodIndex[string], podsByDaemonSet *karpentercluster.PodIndex[types.NamespacedName],
+	instanceTypes *karpentercluster.InstanceTypes, nodeClasses *karpentercluster.NodeClasses, nodePools *karpentercluster.NodePoolState,
 	capacityQuotas *karpentercluster.CapacityQuotaState, clock clock.Clock, deviceAllocationController *deviceallocation.Controller,
 	virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, nomination *karpentercluster.Nomination,
 	bufferPods *karpentercluster.BufferPods, podScheduling *karpentercluster.PodScheduling,
 ) *Provisioner {
 	p := &Provisioner{
-		batcher:                    NewBatcher[types.UID](clock),
-		cloudProvider:              cloudProvider,
-		kubeClient:                 kubeClient,
-		volumeTopology:             scheduler.NewVolumeTopology(kubeClient),
-		stores:                     stores,
+		batcher:         NewBatcher[types.UID](clock),
+		cloudProvider:   cloudProvider,
+		kubeClient:      kubeClient,
+		volumeTopology:  scheduler.NewVolumeTopology(kubeClient),
+		nodeClaims:      nodeClaims,
+		nodes:           nodes,
+		pods:            pods,
+		clusters:        clusters,
+		podsByNode:      podsByNode,
+		podsByDaemonSet: podsByDaemonSet,
+		instanceTypes:   instanceTypes,
+		nodeClasses:     nodeClasses,
+
 		nodePools:                  nodePools,
 		capacityQuotas:             capacityQuotas,
 		recorder:                   recorder,
@@ -178,7 +178,7 @@ func (p *Provisioner) TriggerReconcile() {
 
 // InstanceTypes are what the provisioner reads each NodePool's instance types from.
 func (p *Provisioner) InstanceTypes() *karpentercluster.InstanceTypes {
-	return p.stores.InstanceTypes
+	return p.instanceTypes
 }
 
 func (p *Provisioner) Name() string {
@@ -192,7 +192,7 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 		// A trigger, from a pod or a CapacityBuffer, wakes the provisioner to batch it.
 		WatchesRawSource(p.batcher.Source()).
 		WatchesRawSource(p.wakes()).
-		WatchesRawSource(karpenterstate.Requires(p.stores.NodeClaims, p.stores.Nodes, p.stores.Pods, p.stores.Cluster, p.nodePools)).
+		WatchesRawSource(karpenterstate.Requires(p.nodeClaims, p.nodes, p.pods, p.clusters, p.nodePools)).
 		Complete(singleton.AsReconciler(p))
 }
 
@@ -202,9 +202,9 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 // the offerings' terms and the instance types' shapes, which can make a pending pod schedulable, and which count, so
 // that the pass they wake triggers a batch while a pod is pending. It folds into the singleton's one request.
 func (p *Provisioner) wakes() source.SyncingSource {
-	return karpenterstate.Wake(nil, p.stores.Cluster.LaunchedSource(), p.stores.NodeClasses.Source(karpentercluster.FeedInputs),
+	return karpenterstate.Wake(nil, p.clusters.LaunchedSource(), p.nodeClasses.Source(karpentercluster.FeedInputs),
 		karpenterstate.Wake(func() { p.capacityChanged.Store(true) },
-			p.stores.InstanceTypes.Offerings.Source(karpentercluster.TermsOf), p.stores.InstanceTypes.Source(karpentercluster.ShapeOf)))
+			p.instanceTypes.Offerings.Source(karpentercluster.TermsOf), p.instanceTypes.Source(karpentercluster.ShapeOf)))
 }
 
 func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, err error) {
@@ -224,7 +224,7 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 	// A NodeClaim that's launching isn't a node in cluster state yet, so scheduling now would schedule pods off a smaller
 	// subset of nodes than actually exist, and provision for them again. The cluster's counts wake the provisioner once
 	// they launch, and that pass schedules the batch this one consumed.
-	if !p.stores.Cluster.NodeClaimsLaunched() {
+	if !p.clusters.NodeClaimsLaunched() {
 		p.awaiting.Store(true)
 		return reconciler.Result{}, nil
 	}
@@ -303,7 +303,7 @@ func (p *Provisioner) awaitingInstanceTypes(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	np, pending := p.stores.InstanceTypes.Pending(nodePools)
+	np, pending := p.instanceTypes.Pending(nodePools)
 	if pending {
 		log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("waiting for the nodepool's instance types")
 	}
@@ -383,7 +383,7 @@ func (p *Provisioner) GetPendingPods(ctx context.Context) []*corev1.Pod {
 // copy, never the store's object.
 // podsPending returns whether a pod waits for the provisioner, as provisionablePods reads them, without copying any.
 func (p *Provisioner) podsPending() bool {
-	for _, e := range p.stores.Pods.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range p.pods.List(client.UnsafeDisableDeepCopy) {
 		if e.Object.Spec.NodeName == "" && podutils.IsProvisionable(e.Object) {
 			return true
 		}
@@ -393,7 +393,7 @@ func (p *Provisioner) podsPending() bool {
 
 func (p *Provisioner) provisionablePods() []*corev1.Pod {
 	var pods []*corev1.Pod
-	for _, e := range p.stores.Pods.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range p.pods.List(client.UnsafeDisableDeepCopy) {
 		if e.Object.Spec.NodeName == "" && podutils.IsProvisionable(e.Object) {
 			pods = append(pods, e.Object.DeepCopy())
 		}
@@ -462,7 +462,7 @@ func (p *Provisioner) NewScheduler(
 		// A NodePool whose NodeClass's instance types failed to publish, or whose NodeClass doesn't exist, is skipped, so
 		// that one broken NodeClass doesn't block every NodePool. The provisioner's pass waits out a pending one first
 		// (awaitingInstanceTypes); a simulation that runs meanwhile skips it too.
-		its, ok := p.stores.InstanceTypes.NodePool(np)
+		its, ok := p.instanceTypes.NodePool(np)
 		if !ok {
 			log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("skipping, awaiting its instance types")
 			continue
@@ -492,7 +492,7 @@ func (p *Provisioner) NewScheduler(
 
 	// Calculate cluster topology, if a context error occurs, it is wrapped and returned
 	stopTopologyTimer := metrics.Measure(scheduler.TopologyBuildDurationSeconds, map[string]string{scheduler.ControllerLabel: injection.GetControllerName(ctx)})
-	topology, err := scheduler.NewTopology(ctx, p.kubeClient, p.stores.Nodes, nodeViews, nodePools, instanceTypes, pods, opts...)
+	topology, err := scheduler.NewTopology(ctx, p.kubeClient, p.nodes, nodeViews, nodePools, instanceTypes, pods, opts...)
 	stopTopologyTimer()
 	if err != nil {
 		return nil, fmt.Errorf("tracking topology counts, %w", err)
@@ -536,23 +536,24 @@ func (p *Provisioner) NewScheduler(
 // Node is represented by its NodeClaim, so it counts once. The views share cluster state's objects and usage; the
 // scheduler copies what it adds simulated pods to.
 func (p *Provisioner) ExistingNodes() (active, deleting []karpentercluster.NodeView) {
-	for _, nc := range p.stores.NodeClaims.List(client.UnsafeDisableDeepCopy) {
+	for _, nc := range p.nodeClaims.List(client.UnsafeDisableDeepCopy) {
 		if !karpentercluster.Launched(nc) {
 			continue
 		}
-		if karpentercluster.Deleting(nc) {
-			deleting = append(deleting, karpentercluster.ViewOfNodeClaim(nc))
-			continue
+		if v := karpentercluster.ViewOfNodeClaim(nc); v.Deleting() {
+			deleting = append(deleting, v)
+		} else {
+			active = append(active, v)
 		}
-		active = append(active, karpentercluster.ViewOfNodeClaim(nc))
 	}
-	for _, n := range p.stores.Nodes.Unmanaged(client.UnsafeDisableDeepCopy) {
-		if !n.Object.DeletionTimestamp.IsZero() {
-			deleting = append(deleting, karpentercluster.ViewOfNode(n))
-			continue
+	for _, n := range p.nodes.Unmanaged(client.UnsafeDisableDeepCopy) {
+		if v := karpentercluster.ViewOfNode(n); v.Deleting() {
+			deleting = append(deleting, v)
+		} else {
+			active = append(active, v)
 		}
-		active = append(active, karpentercluster.ViewOfNode(n))
 	}
+
 	return active, deleting
 }
 
@@ -561,7 +562,7 @@ func (p *Provisioner) ExistingNodes() (active, deleting []karpentercluster.NodeV
 func (p *Provisioner) CurrentlyReschedulablePods(ctx context.Context, nodes ...karpentercluster.NodeView) ([]*corev1.Pod, error) {
 	var pods []*corev1.Pod
 	for _, n := range nodes {
-		pods = append(pods, karpentercluster.PodsOn(p.stores.PodsByNode, n.NodeName())...)
+		pods = append(pods, karpentercluster.PodsOn(p.podsByNode, n.NodeName())...)
 	}
 	if len(pods) == 0 {
 		return nil, nil
@@ -767,7 +768,7 @@ func (p *Provisioner) getDaemonSetPods(ctx context.Context) ([]*corev1.Pod, erro
 	}
 
 	return lo.Map(daemonSetList.Items, func(d appsv1.DaemonSet, _ int) *corev1.Pod {
-		pod := karpentercluster.DaemonSetPod(p.stores.PodsByDaemonSet, &d)
+		pod := karpentercluster.DaemonSetPod(p.podsByDaemonSet, &d)
 		if pod == nil {
 			pod = daemonset.PodForDaemonSet(&d)
 		}
