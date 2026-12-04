@@ -51,7 +51,7 @@ func TestAPIs(t *testing.T) {
 var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(v1alpha1.CRDs...))
 	cp = fake.NewCloudProvider()
-	nodePoolController = hash.NewController(env.Client, cp)
+	nodePoolController = hash.NewController(env.Overlay, cp)
 })
 
 var _ = AfterSuite(func() {

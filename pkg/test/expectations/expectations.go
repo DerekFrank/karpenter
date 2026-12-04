@@ -20,6 +20,7 @@ package expectations
 import (
 	"context"
 	"fmt"
+	"iter"
 	"log"
 	"reflect"
 	"regexp"
@@ -29,6 +30,7 @@ import (
 	"unique"
 
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
+	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/singleton"
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2" //nolint:revive
@@ -50,6 +52,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -57,20 +60,27 @@ import (
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
+	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
-	"sigs.k8s.io/karpenter/pkg/controllers/state/informer"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	pscheduling "sigs.k8s.io/karpenter/pkg/scheduling"
+	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 	"sigs.k8s.io/karpenter/pkg/test"
 	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
+	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
+	volumeutil "sigs.k8s.io/karpenter/pkg/utils/volume"
 )
 
 const (
@@ -95,6 +105,13 @@ func (r ProvisioningResult) Get(p *corev1.Pod) *Binding {
 		}
 	}
 	return nil
+}
+
+// DerivedOf is the fields derived about key, read from its entry without a copy: they're shared, and never change.
+// They count what counts toward key whether or not the store holds its object yet.
+func DerivedOf[K comparable, O, D, I any](r karpenterstate.Reader[K, O, D, I], key K) D {
+	e, _ := r.Get(key, client.UnsafeDisableDeepCopy)
+	return e.Derived
 }
 
 func ExpectExists[T client.Object](ctx context.Context, c client.Client, obj T) T {
@@ -219,6 +236,8 @@ func ExpectSingletonReconciled(ctx context.Context, reconciler singleton.Reconci
 	return result
 }
 
+// ExpectSingletonReconcileFailed reconciles a singleton and expects an error, which it returns. Core's suites don't
+// use it; the AWS provider's suites call it.
 func ExpectSingletonReconcileFailed(ctx context.Context, reconciler singleton.Reconciler) error {
 	GinkgoHelper()
 	_, err := singleton.AsReconciler(reconciler).Reconcile(ctx, reconcile.Request{})
@@ -282,6 +301,8 @@ func ExpectCleanedUp(ctx context.Context, c client.Client) {
 		&corev1.PersistentVolumeClaim{},
 		&corev1.PersistentVolume{},
 		&storagev1.StorageClass{},
+		&storagev1.CSINode{},
+		&autoscalingv1beta1.CapacityQuota{},
 		&v1.NodePool{},
 		&testv1alpha1.TestNodeClass{},
 		&v1.NodeClaim{},
@@ -342,23 +363,24 @@ func ExpectFinalizersRemoved(ctx context.Context, c client.Client, objs ...clien
 	}
 }
 
-func ExpectProvisioned(ctx context.Context, c client.Client, cluster *state.Cluster, cloudProvider cloudprovider.CloudProvider, provisioner *provisioning.Provisioner, pods ...*corev1.Pod) ProvisioningResult {
+func ExpectProvisioned(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, provisioner *provisioning.Provisioner, pods ...*corev1.Pod) ProvisioningResult {
 	GinkgoHelper()
-	result := ExpectProvisionedNoBinding(ctx, c, cluster, cloudProvider, provisioner, pods...)
+	result := ExpectProvisionedNoBinding(ctx, c, cloudProvider, provisioner, pods...)
 	podKeys := sets.New[string](lo.Map(pods, func(p *corev1.Pod, _ int) string { return client.ObjectKeyFromObject(p).String() })...)
 	for pod, binding := range result.Bindings {
 		// Only bind the pods that are passed through
 		if podKeys.Has(client.ObjectKeyFromObject(pod).String()) {
-			// We have to manually bind the pod to the node when using a fakeClient by setting the value for pod.Spec.NodeName
-			if strings.Contains(reflect.TypeOf(c).String(), "fake") {
-				pod.Spec.NodeName = binding.Node.Name
-				err := c.Update(ctx, pod)
-				Expect(err).ToNot(HaveOccurred())
-				ExpectExists(ctx, c, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: binding.Node.Name, Namespace: binding.Node.Namespace}})
-			} else {
-				ExpectManualBinding(ctx, c, pod, binding.Node)
-			}
-			Expect(cluster.UpdatePod(ctx, pod)).To(Succeed()) // track pod bindings
+			// A pod scheduled to an existing node whose NodeClaim cluster state hasn't linked to a Node, by the Node's
+			// owner reference, is scheduled to a node in flight: there's no Node to bind it to.
+			Expect(binding.Node).ToNot(BeNil(), func() string {
+				name := "<none>"
+				if binding.NodeClaim != nil {
+					name = binding.NodeClaim.Name
+				}
+				return fmt.Sprintf("pod %s scheduled to NodeClaim %s, which has no linked Node: link its Node by owner reference (ExpectLinked)",
+					client.ObjectKeyFromObject(pod), name)
+			})
+			ExpectManualBinding(ctx, c, pod, binding.Node)
 
 			if result.ResourceClaimAllocationMetadata != nil {
 				expectDRAClaimsAllocated(ctx, c, pod, binding, result.ResourceClaimAllocationMetadata)
@@ -368,7 +390,31 @@ func ExpectProvisioned(ctx context.Context, c client.Client, cluster *state.Clus
 	return result
 }
 
-func ExpectProvisionedNoNode(ctx context.Context, c client.Client, cluster *state.Cluster, cloudProvider cloudprovider.CloudProvider, provisioner *provisioning.Provisioner, pods ...*corev1.Pod) []*v1.NodeClaim {
+// ExpectPVCDriversResolved resolves the drivers of the PVCs the pods mount, as the PVC driver controller does once it
+// sees them.
+func ExpectPVCDriversResolved(ctx context.Context, c client.Client, pvcs *clusterpvc.Store, pods ...*corev1.Pod) {
+	GinkgoHelper()
+	for _, pod := range pods {
+		for _, volume := range pod.Spec.Volumes {
+			name := volumeutil.PersistentVolumeClaimName(pod, volume)
+			if name == "" {
+				continue
+			}
+			pvc := &corev1.PersistentVolumeClaim{}
+			if err := c.Get(ctx, types.NamespacedName{Namespace: pod.Namespace, Name: name}, pvc); err != nil {
+				Expect(client.IgnoreNotFound(err)).To(Succeed())
+				continue
+			}
+			driver, err := pscheduling.ResolveDriver(ctx, c, nil, "", pvc, lo.FromPtr(pvc.Spec.StorageClassName))
+			Expect(err).ToNot(HaveOccurred())
+			pvcs.Feed(client.ObjectKeyFromObject(pvc), driver)
+		}
+	}
+}
+
+// ExpectProvisionedNoNode schedules the pods and creates and launches each new NodeClaim, without registering a Node
+// for it, so the NodeClaims stay in flight.
+func ExpectProvisionedNoNode(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, provisioner *provisioning.Provisioner, pods ...*corev1.Pod) []*v1.NodeClaim {
 	GinkgoHelper()
 	for _, pod := range pods {
 		ExpectApplied(ctx, c, pod)
@@ -378,20 +424,19 @@ func ExpectProvisionedNoNode(ctx context.Context, c client.Client, cluster *stat
 
 	var nodeClaims []*v1.NodeClaim
 	for _, m := range results.NewNodeClaims {
-		nodeClaimName, err := provisioner.Create(ctx, m, provisioning.WithReason(metrics.ProvisionedReason))
+		// CreateNodeClaims binds or releases the NodeClaim's reservations, as the provisioner does.
+		nodeClaimNames, err := provisioner.CreateNodeClaims(ctx, []*scheduling.NodeClaim{m}, provisioning.WithReason(metrics.ProvisionedReason))
 		Expect(err).ToNot(HaveOccurred())
 		nodeClaim := &v1.NodeClaim{}
-		Expect(c.Get(ctx, types.NamespacedName{Name: nodeClaimName}, nodeClaim)).To(Succeed())
+		Expect(c.Get(ctx, types.NamespacedName{Name: nodeClaimNames[0]}, nodeClaim)).To(Succeed())
 		nodeClaim, err = ExpectNodeClaimDeployedNoNode(ctx, c, cloudProvider, nodeClaim)
 		Expect(err).ToNot(HaveOccurred())
-		cluster.UpdateNodeClaim(nodeClaim)
-		ExpectStateNodeExistsForNodeClaim(cluster, nodeClaim)
 		nodeClaims = append(nodeClaims, nodeClaim)
 	}
 	return nodeClaims
 }
 
-func ExpectProvisionedNoBinding(ctx context.Context, c client.Client, cluster *state.Cluster, cloudProvider cloudprovider.CloudProvider, provisioner *provisioning.Provisioner, pods ...*corev1.Pod) ProvisioningResult {
+func ExpectProvisionedNoBinding(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, provisioner *provisioning.Provisioner, pods ...*corev1.Pod) ProvisioningResult {
 	GinkgoHelper()
 	// Persist objects
 	for _, pod := range pods {
@@ -412,13 +457,14 @@ func ExpectProvisionedNoBinding(ctx context.Context, c client.Client, cluster *s
 	}
 	for _, m := range results.NewNodeClaims {
 		// TODO: Check the error on the provisioner launch
-		nodeClaimName, err := provisioner.Create(ctx, m, provisioning.WithReason(metrics.ProvisionedReason))
+		// CreateNodeClaims binds or releases the NodeClaim's reservations, as the provisioner does.
+		nodeClaimNames, err := provisioner.CreateNodeClaims(ctx, []*scheduling.NodeClaim{m}, provisioning.WithReason(metrics.ProvisionedReason))
 		if err != nil {
 			return result
 		}
 		nodeClaim := &v1.NodeClaim{}
-		Expect(c.Get(ctx, types.NamespacedName{Name: nodeClaimName}, nodeClaim)).To(Succeed())
-		nodeClaim, node := ExpectNodeClaimDeployedAndStateUpdated(ctx, c, cluster, cloudProvider, nodeClaim)
+		Expect(c.Get(ctx, types.NamespacedName{Name: nodeClaimNames[0]}, nodeClaim)).To(Succeed())
+		nodeClaim, node := ExpectNodeClaimDeployedOrFailed(ctx, c, cloudProvider, provisioner.InstanceTypes(), nodeClaim)
 		if nodeClaim != nil && node != nil {
 			for _, pod := range m.Pods {
 				result.Bindings[pod] = &Binding{
@@ -431,10 +477,10 @@ func ExpectProvisionedNoBinding(ctx context.Context, c client.Client, cluster *s
 	for _, node := range results.ExistingNodes {
 		for _, pod := range node.Pods {
 			result.Bindings[pod] = &Binding{
-				Node: node.Node,
+				Node: node.Node(),
 			}
-			if node.NodeClaim != nil {
-				result.Bindings[pod].NodeClaim = node.NodeClaim
+			if node.Managed() {
+				result.Bindings[pod].NodeClaim = node.NodeClaim()
 			}
 		}
 	}
@@ -442,13 +488,16 @@ func ExpectProvisionedNoBinding(ctx context.Context, c client.Client, cluster *s
 	return result
 }
 
-func ExpectProvisionedResults(ctx context.Context, c client.Client, cluster *state.Cluster, cloudProvider cloudprovider.CloudProvider, provisioner *provisioning.Provisioner, pods ...*corev1.Pod) scheduling.Results {
+// ExpectProvisionedResults applies the pods and runs one scheduling round, which it expects to succeed, without
+// creating its NodeClaims.
+func ExpectProvisionedResults(ctx context.Context, c client.Client, provisioner *provisioning.Provisioner, pods ...*corev1.Pod) scheduling.Results {
 	GinkgoHelper()
 	// Persist objects
 	for _, pod := range pods {
 		ExpectApplied(ctx, c, pod)
 	}
-	results, _ := provisioner.Schedule(ctx)
+	results, err := provisioner.Schedule(ctx)
+	Expect(err).ToNot(HaveOccurred())
 	return results
 }
 
@@ -469,7 +518,10 @@ func ExpectNodeClaimDeployedNoNode(ctx context.Context, c client.Client, cloudPr
 	return nc, nil
 }
 
-func ExpectNodeClaimDeployed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node, error) {
+// ExpectNodeClaimDeployed launches the NodeClaim and registers its Node, then publishes the ResourceSlices of the devices
+// it launched with, which it reads from the instance type of the NodeClaim's NodeClass that instanceTypes, the spec's
+// cluster state's, publishes. A suite that builds no cluster state passes nil, and publishes no devices.
+func ExpectNodeClaimDeployed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *karpentercluster.InstanceTypes, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node, error) {
 	GinkgoHelper()
 
 	nc, err := ExpectNodeClaimDeployedNoNode(ctx, c, cloudProvider, nc)
@@ -482,27 +534,37 @@ func ExpectNodeClaimDeployed(ctx context.Context, c client.Client, cloudProvider
 	node := test.NodeClaimLinkedNode(nc)
 	node.Spec.Taints = lo.Reject(node.Spec.Taints, func(t corev1.Taint, _ int) bool { return t.MatchTaint(&v1.UnregisteredNoExecuteTaint) })
 	node.Labels = lo.Assign(node.Labels, map[string]string{v1.NodeRegisteredLabelKey: "true"})
+	// Registration links the Node to its NodeClaim by owner reference, which cluster state reads the Node by.
+	node = nodeclaimutils.UpdateNodeOwnerReferences(nc, node)
 	nc.Status.NodeName = node.Name
 	ExpectApplied(ctx, c, nc, node)
-	expectResourceSlicesCreated(ctx, c, cloudProvider, nc, node)
+	expectResourceSlicesCreated(ctx, c, cloudProvider, instanceTypes, nc, node)
 	return nc, node, nil
 }
 
-func expectResourceSlicesCreated(ctx context.Context, c client.Client, cp cloudprovider.CloudProvider, nc *v1.NodeClaim, node *corev1.Node) {
+// expectResourceSlicesCreated publishes the ResourceSlices of the devices the NodeClaim launched with, from its
+// instance type as instanceTypes publishes it, which it fails unless it does, or none for nil instanceTypes.
+func expectResourceSlicesCreated(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *karpentercluster.InstanceTypes, nc *v1.NodeClaim, node *corev1.Node) {
 	GinkgoHelper()
 
 	instanceTypeName := nc.Labels[corev1.LabelInstanceTypeStable]
 	if instanceTypeName == "" {
 		return
 	}
-	np := &v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: nc.Labels[v1.NodePoolLabelKey]}}
-	np.Spec.Template.Spec.NodeClassRef = nc.Spec.NodeClassRef
-	instanceTypes, err := cp.GetInstanceTypes(ctx, np)
-	Expect(err).ToNot(HaveOccurred())
-	it, found := lo.Find(instanceTypes, func(it *cloudprovider.InstanceType) bool {
-		return it.Name == instanceTypeName
-	})
-	Expect(found).To(BeTrue(), "instance type %q not found in cloud provider", instanceTypeName)
+	// nil instance types means the suite deploys no devices: a NodeClaim of an instance type with any fails.
+	if instanceTypes == nil {
+		if p, ok := cloudProvider.(interface {
+			InstanceTypesForNodeClass(string) []*cloudprovider.InstanceType
+		}); ok {
+			Expect(lo.ContainsBy(p.InstanceTypesForNodeClass(lo.FromPtr(nc.Spec.NodeClassRef).Name), func(it *cloudprovider.InstanceType) bool {
+				return it.Name == instanceTypeName && len(it.DynamicResources) != 0
+			})).To(BeFalse(), "instance type %q has devices, but no cluster state's instance types were passed to publish its ResourceSlices", instanceTypeName)
+		}
+		return
+	}
+	// The NodeClaim launched from its NodeClass's instance types, as the spec's cluster state published them.
+	it, found := instanceTypes.InstanceType(lo.FromPtr(nc.Spec.NodeClassRef), instanceTypeName)
+	Expect(found).To(BeTrue(), "instance type %q of NodeClass %s isn't published in cluster state", instanceTypeName, lo.FromPtr(nc.Spec.NodeClassRef).Name)
 	// Only the sets the node was launched with are published: unscoped sets, and sets whose requirements the node's
 	// labels satisfy.
 	nodeReqs := pscheduling.NewLabelRequirements(node.Labels)
@@ -751,18 +813,22 @@ func resolvedClaimName(pod *corev1.Pod, pc *corev1.PodResourceClaim) (string, bo
 	return "", false
 }
 
-func ExpectNodeClaimDeployedAndStateUpdated(ctx context.Context, c client.Client, cluster *state.Cluster, cloudProvider cloudprovider.CloudProvider, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node) {
+// ExpectNodeClaimDeployedOrFailed launches the NodeClaim and registers its Node, as ExpectNodeClaimDeployed does, and
+// returns the Node, or nil if the launch failed. Cluster state holds both once it returns, since c's writes wait for it.
+func ExpectNodeClaimDeployedOrFailed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *karpentercluster.InstanceTypes, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node) {
 	GinkgoHelper()
 
-	nc, node, err := ExpectNodeClaimDeployed(ctx, c, cloudProvider, nc)
-	cluster.UpdateNodeClaim(nc)
+	nc, node, err := ExpectNodeClaimDeployed(ctx, c, cloudProvider, instanceTypes, nc)
 	if err != nil {
 		return nc, nil
 	}
-	Expect(cluster.UpdateNode(ctx, node)).To(Succeed())
 	return nc, node
 }
 
+// ExpectNodeClaimsCascadeDeletion deletes the Nodes of the NodeClaims that are gone, as garbage collection would:
+// each Node whose owner reference names the NodeClaim. It fails on a gone NodeClaim whose Node, by providerID, has no
+// such owner reference, or one naming another NodeClaim, which garbage collection would leave behind; a NodeClaim the
+// fixture gave no Node has none.
 func ExpectNodeClaimsCascadeDeletion(ctx context.Context, c client.Client, nodeClaims ...*v1.NodeClaim) {
 	GinkgoHelper()
 	nodes := ExpectNodes(ctx, c)
@@ -772,11 +838,14 @@ func ExpectNodeClaimsCascadeDeletion(ctx context.Context, c client.Client, nodeC
 			continue
 		}
 		for _, node := range nodes {
-			if node.Spec.ProviderID == nodeClaim.Status.ProviderID {
-				Expect(c.Delete(ctx, node))
+			if clusternode.OwnerNodeClaim(node) == nodeClaim.Name {
+				Expect(c.Delete(ctx, node)).To(Succeed())
 				ExpectFinalizersRemoved(ctx, c, node)
 				ExpectNotFound(ctx, c, node)
+				continue
 			}
+			Expect(nodeClaim.Status.ProviderID != "" && node.Spec.ProviderID == nodeClaim.Status.ProviderID).To(BeFalse(),
+				"Node %s of deleted NodeClaim %s has no owner reference to it, so nothing cascades its deletion: link it (ExpectLinked)", node.Name, nodeClaim.Name)
 		}
 	}
 }
@@ -955,6 +1024,7 @@ func ExpectMetricHistogramSampleCountValue(metricName string, expectedValue uint
 
 func ExpectManualBinding(ctx context.Context, c client.Client, pod *corev1.Pod, node *corev1.Node) {
 	GinkgoHelper()
+	Expect(node).ToNot(BeNil(), "binding pod %s to no Node", client.ObjectKeyFromObject(pod))
 	Expect(c.Create(ctx, &corev1.Binding{
 		TypeMeta: pod.TypeMeta,
 		ObjectMeta: metav1.ObjectMeta{
@@ -1022,44 +1092,89 @@ func ExpectNodeClaims(ctx context.Context, c client.Client) []*v1.NodeClaim {
 	return lo.ToSlicePtr(nodeClaims.Items)
 }
 
-func ExpectStateNodeExists(cluster *state.Cluster, node *corev1.Node) *state.StateNode {
-	GinkgoHelper()
-	var ret *state.StateNode
-	for n := range cluster.Nodes() {
-		if n.Node.Name == node.Name {
-			ret = n.DeepCopy()
-			break
-		}
-	}
-	Expect(ret).ToNot(BeNil())
-	return ret
+// PodSchedulingOf returns what the provisioner decided about the pod, from the Scheduling intent on its entry.
+func PodSchedulingOf(pods *clusterpod.Store, pod types.NamespacedName) clusterpod.SchedulingFields {
+	e, _ := pods.Get(pod)
+	return e.Intent.Scheduling.Value
 }
 
-func ExpectStateNodeExistsForNodeClaim(cluster *state.Cluster, nodeClaim *v1.NodeClaim) *state.StateNode {
-	GinkgoHelper()
-	var ret *state.StateNode
-	for n := range cluster.Nodes() {
-		if n.NodeClaim.Status.ProviderID == nodeClaim.Status.ProviderID {
-			ret = n.DeepCopy()
-			break
+// NodeViews returns the views of every launched NodeClaim's node and every unmanaged Node, deleting or not, so it
+// counts more than the scheduler's existing capacity, which skips deleting nodes. Their objects are the stores'.
+func NodeViews(cluster karpentercluster.State) iter.Seq[karpentercluster.NodeView] {
+	return func(yield func(karpentercluster.NodeView) bool) {
+		for _, e := range cluster.NodeClaims.List(client.UnsafeDisableDeepCopy) {
+			if karpentercluster.Launched(e) && !yield(karpentercluster.ViewOfNodeClaim(e)) {
+				return
+			}
+		}
+		for _, e := range cluster.Nodes.Unmanaged(client.UnsafeDisableDeepCopy) {
+			if !yield(karpentercluster.ViewOfNode(e)) {
+				return
+			}
 		}
 	}
-	Expect(ret).ToNot(BeNil())
-	return ret
 }
 
-func ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx context.Context, c client.Client, clk clock.Clock, nodeStateController *informer.NodeController, nodeClaimStateController *informer.NodeClaimController, nodes []*corev1.Node, nodeClaims []*v1.NodeClaim) {
+// ExpectNodeViewExists returns the view of the node whose Node is node: the launched NodeClaim's entry that links
+// it, or its own entry for an unmanaged Node, once cluster state shows one, since the link settles asynchronously. Its
+// objects are copies.
+func ExpectNodeViewExists(cluster karpentercluster.State, node *corev1.Node) karpentercluster.NodeView {
+	GinkgoHelper()
+	var view karpentercluster.NodeView
+	Eventually(func(g Gomega) {
+		for _, e := range cluster.NodeClaims.List() {
+			if karpentercluster.Launched(e) && karpentercluster.ViewOfNodeClaim(e).NodeName() == node.Name {
+				view = karpentercluster.ViewOfNodeClaim(e)
+				return
+			}
+		}
+		for _, e := range cluster.Nodes.Unmanaged() {
+			if e.Object.Name == node.Name {
+				view = karpentercluster.ViewOfNode(e)
+				return
+			}
+		}
+		g.Expect(false).To(BeTrue(), "expected a node for Node %s in cluster state", node.Name)
+	}).Should(Succeed())
+	return view
+}
+
+// ExpectNodeClaimEntryExists returns the entry of the NodeClaim named nodeClaim's name in the NodeClaim store. Its
+// object is a copy.
+func ExpectNodeClaimEntryExists(cluster karpentercluster.State, nodeClaim *v1.NodeClaim) karpentercluster.NodeClaimEntry {
+	GinkgoHelper()
+	e, ok := cluster.NodeClaims.Get(nodeClaim.Name)
+	Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaim.Name)
+	return e
+}
+
+// ExpectLinked applies the NodeClaim, then its Node with the owner reference registration sets, which links the Node
+// to the NodeClaim in cluster state, and returns the Node as applied. It sets no registered label or condition, so a
+// caller that needs the node registered sets them first.
+func ExpectLinked(ctx context.Context, c client.Client, nodeClaim *v1.NodeClaim, node *corev1.Node) *corev1.Node {
+	GinkgoHelper()
+	ExpectApplied(ctx, c, nodeClaim)
+	node = nodeclaimutils.UpdateNodeOwnerReferences(nodeClaim, node)
+	ExpectApplied(ctx, c, node)
+	return node
+}
+
+// ExpectMakeNodesAndNodeClaimsInitialized initializes the Nodes and NodeClaims, and links each Node to its NodeClaim,
+// as registration does. Cluster state holds them once it returns, since c's writes wait for it.
+func ExpectMakeNodesAndNodeClaimsInitialized(ctx context.Context, c client.Client, clk clock.Clock, nodes []*corev1.Node, nodeClaims []*v1.NodeClaim) {
 	GinkgoHelper()
 
 	ExpectMakeNodesInitialized(ctx, c, clk, nodes...)
 	ExpectMakeNodeClaimsInitialized(ctx, c, clk, nodeClaims...)
-
-	// Inform cluster state about node and nodeclaim readiness
-	for _, n := range nodes {
-		ExpectReconcileSucceeded(ctx, nodeStateController, client.ObjectKeyFromObject(n))
-	}
-	for _, m := range nodeClaims {
-		ExpectReconcileSucceeded(ctx, nodeClaimStateController, client.ObjectKeyFromObject(m))
+	// Registration links each Node to its NodeClaim by owner reference, which cluster state reads the Node by.
+	for i := range nodes {
+		for _, nodeClaim := range nodeClaims {
+			if nodeClaim.Status.ProviderID != "" && nodeClaim.Status.ProviderID == nodes[i].Spec.ProviderID {
+				nodes[i] = ExpectExists(ctx, c, nodes[i])
+				nodes[i] = nodeclaimutils.UpdateNodeOwnerReferences(nodeClaim, nodes[i])
+				ExpectApplied(ctx, c, nodes[i])
+			}
+		}
 	}
 }
 
@@ -1086,21 +1201,6 @@ func EventuallyExpectTerminating(ctx context.Context, c client.Client, objs ...c
 	}, time.Second).Should(Succeed())
 }
 
-// ConsistentlyExpectNotTerminating ensures that the deletion timestamp is not set
-// We need this since there is some propagation time for the eviction API to set the deletionTimestamp
-//
-// Deprecated: unused by Karpenter and will be removed in v1.18.
-func ConsistentlyExpectNotTerminating(ctx context.Context, c client.Client, objs ...client.Object) {
-	GinkgoHelper()
-
-	Consistently(func(g Gomega) {
-		for _, obj := range objs {
-			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
-			g.Expect(obj.GetDeletionTimestamp().IsZero()).To(BeTrue())
-		}
-	}, time.Second).Should(Succeed())
-}
-
 func ExpectParallelized(fs ...func()) {
 	wg := sync.WaitGroup{}
 	wg.Add(len(fs))
@@ -1114,11 +1214,85 @@ func ExpectParallelized(fs ...func()) {
 	wg.Wait()
 }
 
-func ExpectStateNodePoolCount(cluster *state.Cluster, npName string, r, d, pd int) {
+// ExpectNodePoolCounts expects the NodePool's running, deleting and reserved node counts, once they settle. It passes as
+// soon as the counts match, so a caller that expects what it did to leave the counts unchanged uses
+// ConsistentlyExpectNodePoolCounts instead.
+func ExpectNodePoolCounts(nodePools *karpentercluster.NodePools, npName string, r, d, reservedNodes int) {
 	GinkgoHelper()
+	Eventually(nodePoolCounts(nodePools, npName, r, d, reservedNodes)).Should(Succeed())
+}
 
-	running, deleting, pendingdisruption := cluster.NodePoolState.GetNodeCount(npName)
-	Expect(running).To(Equal(r))
-	Expect(deleting).To(Equal(d))
-	Expect(pendingdisruption).To(Equal(pd))
+// ConsistentlyExpectNodePoolCounts expects the NodePool's running, deleting and reserved node counts to hold, for a
+// caller that expects what it did to leave them unchanged, such as a reconcile that shouldn't launch or delete a node.
+func ConsistentlyExpectNodePoolCounts(nodePools *karpentercluster.NodePools, npName string, r, d, reservedNodes int) {
+	GinkgoHelper()
+	Consistently(nodePoolCounts(nodePools, npName, r, d, reservedNodes)).Should(Succeed())
+}
+
+func nodePoolCounts(nodePools *karpentercluster.NodePools, npName string, r, d, reservedNodes int) func(Gomega) {
+	return func(g Gomega) {
+		e, _ := nodePools.Get(npName)
+		running, deleting, reserved := e.Derived.NodeClaims.Active, e.Derived.NodeClaims.Deleting, e.Derived.Reserved
+		g.Expect(running).To(Equal(r), "running")
+		g.Expect(deleting).To(Equal(d), "deleting")
+		g.Expect(reserved).To(Equal(reservedNodes), "reserved")
+	}
+}
+
+// ExpectQuiet drains queue until nothing arrives on it for Gomega's Consistently duration, and returns what it drained.
+// A spec that asserts on the wakes a write enqueues calls it before the write, so a late wake of an earlier write can't
+// stand in for the write's own, or for its absence.
+func ExpectQuiet[T comparable](queue workqueue.TypedInterface[T]) []T {
+	GinkgoHelper()
+	var drained []T
+	Eventually(func(g Gomega) {
+		for queue.Len() > 0 {
+			item, _ := queue.Get()
+			drained = append(drained, item)
+			queue.Done(item)
+		}
+		g.Consistently(queue.Len).Should(BeZero())
+	}).Should(Succeed())
+	return drained
+}
+
+// ClusterStateOptions configure the cluster state NewClusterState builds.
+type ClusterStateOptions struct {
+	cluster            []option.Function[karpentercluster.Options]
+	noInstanceTypeFeed bool
+}
+
+// WithClusterOptions builds the cluster state with opts.
+func WithClusterOptions(opts ...option.Function[karpentercluster.Options]) option.Function[ClusterStateOptions] {
+	return func(o *ClusterStateOptions) { o.cluster = append(o.cluster, opts...) }
+}
+
+// WithoutInstanceTypeFeed runs no instance type feed against the cluster state, for a spec that reconciles one itself,
+// as the instance type feed's own specs do.
+func WithoutInstanceTypeFeed() option.Function[ClusterStateOptions] {
+	return func(o *ClusterStateOptions) { o.noInstanceTypeFeed = true }
+}
+
+// NewClusterState builds a spec's cluster state over the suite's environment, as each spec does in its BeforeEach: it
+// follows env.Sources, so each write through env.Client returns once every store of the state holds it, and it closes
+// when the spec ends. ctx carries the options its derived fields read.
+//
+// Unless WithoutInstanceTypeFeed, it runs the production instance type feed against the state and cloudProvider, as
+// the manager does, woken by its own Sources: the NodeClass and NodePool stores, and cloudProvider's
+// InstanceTypeChanges. A write through env.Client of a NodePool or a NodeClass then returns once the NodeClass is
+// published, and a setter of the fake provider once its change is, whenever there's something to wait for (see
+// instanceTypeFeed.unpublished), and NewClusterState returns once the NodeClasses the API server already holds are.
+// The feed stops when the spec ends, before the State closes: its cleanup is registered after the State's, and Ginkgo
+// runs cleanups last registered first. It stops once no reconcile of it runs, so none reads a closing store.
+func NewClusterState(ctx context.Context, env *test.Environment, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[ClusterStateOptions]) karpentercluster.State {
+	GinkgoHelper()
+	o := option.Resolve(opts...)
+	s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, append(o.cluster, karpentercluster.WithSources(env.Sources))...)
+	DeferCleanup(s.Close)
+	if !o.noInstanceTypeFeed {
+		feed, stop := startInstanceTypeFeed(ctx, env, cloudProvider, s)
+		DeferCleanup(stop)
+		feed.awaitPublished(ctx)
+	}
+	return s
 }

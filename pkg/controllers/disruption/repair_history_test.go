@@ -30,16 +30,14 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/controllers/node/health"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
+	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 )
 
 var _ = Describe("RebootHistory", func() {
 	candidateWithAction := func(uid types.UID, action cloudprovider.RepairAction) *Candidate {
-		return &Candidate{
-			StateNode:          &state.StateNode{NodeClaim: &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{UID: uid}}},
-			RepairPolicyResult: health.RepairResult{Action: action, Condition: "AcceleratorReady", Reason: "XID48"},
-		}
+		c := testCandidate(&v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{UID: uid}}, nil)
+		c.RepairPolicyResult = repair.Result{Action: action, Condition: "AcceleratorReady", Reason: "XID48"}
+		return c
 	}
 
 	It("escalates after two committed reboots", func() {

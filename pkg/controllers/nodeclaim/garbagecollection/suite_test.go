@@ -26,7 +26,6 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -34,11 +33,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	nodeclaimgarbagecollection "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/garbagecollection"
-	nodeclaimlifcycle "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
-	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/state/nodepoolhealth"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -47,11 +42,9 @@ import (
 
 var (
 	ctx                         context.Context
-	nodeClaimController         *nodeclaimlifcycle.Controller
 	garbageCollectionController *nodeclaimgarbagecollection.Controller
 	env                         *test.Environment
 	cloudProvider               *fake.CloudProvider
-	cluster                     *state.Cluster
 )
 
 func TestAPIs(t *testing.T) {
@@ -64,9 +57,7 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(v1alpha1.CRDs...), test.WithFieldIndexers(test.NodeProviderIDFieldIndexer(ctx)))
 	ctx = options.ToContext(ctx, test.Options())
 	cloudProvider = fake.NewCloudProvider()
-	cluster = state.NewCluster(env.Clock, env.Client, cloudProvider)
-	garbageCollectionController = nodeclaimgarbagecollection.NewController(env.Clock, env.Client, cloudProvider)
-	nodeClaimController = nodeclaimlifcycle.NewController(env.Clock, env.Client, cloudProvider, events.NewRecorder(&record.FakeRecorder{}), cluster, nodepoolhealth.NewState(), nil)
+	garbageCollectionController = nodeclaimgarbagecollection.NewController(env.Clock, env.Overlay, cloudProvider)
 })
 
 var _ = AfterSuite(func() {
@@ -95,7 +86,7 @@ var _ = Describe("GarbageCollection", func() {
 		})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 
-		nodeClaim, node, err := ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nodeClaim)
+		nodeClaim, node, err := ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nil, nodeClaim)
 		Expect(err).ToNot(HaveOccurred())
 
 		// Mark the node as NotReady after the launch
@@ -122,7 +113,7 @@ var _ = Describe("GarbageCollection", func() {
 		})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 
-		nodeClaim, _, err := ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nodeClaim)
+		nodeClaim, _, err := ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nil, nodeClaim)
 		Expect(err).ToNot(HaveOccurred())
 
 		// Step forward to move past the cache eventual consistency timeout
@@ -153,7 +144,7 @@ var _ = Describe("GarbageCollection", func() {
 			ExpectApplied(ctx, env.Client, nodeClaims[i])
 			var node *corev1.Node
 			var err error
-			nodeClaims[i], node, err = ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nodeClaims[i])
+			nodeClaims[i], node, err = ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nil, nodeClaims[i])
 			Expect(err).ToNot(HaveOccurred())
 
 			// Mark the node as NotReady after the launch
@@ -210,7 +201,7 @@ var _ = Describe("GarbageCollection", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-		nodeClaim, node, err := ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nodeClaim)
+		nodeClaim, node, err := ExpectNodeClaimDeployed(ctx, env.Client, cloudProvider, nil, nodeClaim)
 		Expect(err).ToNot(HaveOccurred())
 
 		Expect(env.Client.Delete(ctx, node)).To(Succeed())

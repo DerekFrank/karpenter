@@ -82,7 +82,7 @@ var _ = Describe("CanEvictPods", func() {
 			Conditions: []v1.PodCondition{{Type: v1.PodReady, Status: v1.ConditionFalse}}})
 		ExpectApplied(ctx, env.Client, podDisruptionBudget, pod)
 
-		limits, err := pdb.NewLimits(ctx, env.Client)
+		limits, err := pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).NotTo(HaveOccurred())
 
 		violatingPDBs, canEvict := limits.CanEvictPods([]*v1.Pod{pod}, env.Clock, nil)
@@ -101,7 +101,7 @@ var _ = Describe("CanEvictPods", func() {
 			Conditions: []v1.PodCondition{{Type: v1.PodReady, Status: v1.ConditionFalse}}})
 		ExpectApplied(ctx, env.Client, podDisruptionBudget, pod)
 
-		limits, err := pdb.NewLimits(ctx, env.Client)
+		limits, err := pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).NotTo(HaveOccurred())
 
 		violatingPDBs, canEvict := limits.CanEvictPods([]*v1.Pod{pod}, env.Clock, nil)
@@ -119,7 +119,7 @@ var _ = Describe("CanEvictPods", func() {
 			}})
 		ExpectApplied(ctx, env.Client, podDisruptionBudget, pod)
 
-		limits, err := pdb.NewLimits(ctx, env.Client)
+		limits, err := pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).NotTo(HaveOccurred())
 
 		violatingPDBs, canEvict := limits.CanEvictPods([]*v1.Pod{pod}, env.Clock, nil)
@@ -141,7 +141,7 @@ var _ = Describe("CanEvictPods", func() {
 			lo.ForEach(podDisruptionBudgets, func(pdb *policyv1.PodDisruptionBudget, _ int) { ExpectApplied(ctx, env.Client, pdb) })
 			ExpectApplied(ctx, env.Client, pod1, pod2)
 
-			limits, err := pdb.NewLimits(ctx, env.Client)
+			limits, err := pdb.NewLimits(ctx, env.Overlay)
 			Expect(err).NotTo(HaveOccurred())
 
 			violatingPDBs, canEvict := limits.CanEvictPods([]*v1.Pod{pod1, pod2}, env.Clock, nil)
@@ -187,7 +187,7 @@ var _ = Describe("CanEvictPods", func() {
 			lo.ForEach(podDisruptionBudgets, func(pdb *policyv1.PodDisruptionBudget, _ int) { ExpectApplied(ctx, env.Client, pdb) })
 			ExpectApplied(ctx, env.Client, pod1, pod2)
 
-			limits, err := pdb.NewLimits(ctx, env.Client)
+			limits, err := pdb.NewLimits(ctx, env.Overlay)
 			Expect(err).NotTo(HaveOccurred())
 
 			violatingPDBs, canEvict := limits.CanEvictPods([]*v1.Pod{pod1, pod2}, env.Clock, nil)
@@ -241,7 +241,7 @@ var _ = Describe("IsCurrentlyReschedulable", func() {
 			Conditions: []v1.PodCondition{{Type: v1.PodReady, Status: v1.ConditionFalse}}})
 		ExpectApplied(ctx, env.Client, podDisruptionBudget, pod)
 
-		limits, err := pdb.NewLimits(ctx, env.Client)
+		limits, err := pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(limits.IsCurrentlyReschedulable(pod, env.Clock, nil)).To(BeTrue())
@@ -258,7 +258,7 @@ var _ = Describe("IsCurrentlyReschedulable", func() {
 			Conditions: []v1.PodCondition{{Type: v1.PodReady, Status: v1.ConditionFalse}}})
 		ExpectApplied(ctx, env.Client, podDisruptionBudget, pod)
 
-		limits, err := pdb.NewLimits(ctx, env.Client)
+		limits, err := pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(limits.IsCurrentlyReschedulable(pod, env.Clock, nil)).To(BeFalse())
@@ -273,7 +273,7 @@ var _ = Describe("IsCurrentlyReschedulable", func() {
 			}})
 		ExpectApplied(ctx, env.Client, podDisruptionBudget, pod)
 
-		limits, err := pdb.NewLimits(ctx, env.Client)
+		limits, err := pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(limits.IsCurrentlyReschedulable(pod, env.Clock, nil)).To(BeTrue())
@@ -288,7 +288,7 @@ var _ = Describe("IsCurrentlyReschedulable", func() {
 			lo.ForEach(podDisruptionBudgets, func(pdb *policyv1.PodDisruptionBudget, _ int) { ExpectApplied(ctx, env.Client, pdb) })
 			ExpectApplied(ctx, env.Client, pod)
 
-			limits, err := pdb.NewLimits(ctx, env.Client)
+			limits, err := pdb.NewLimits(ctx, env.Overlay)
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(limits.IsCurrentlyReschedulable(pod, env.Clock, nil)).To(BeFalse())
@@ -327,7 +327,7 @@ var _ = Describe("IsCurrentlyReschedulable", func() {
 		})
 		ExpectApplied(ctx, env.Client, pod)
 
-		limits, err := pdb.NewLimits(ctx, env.Client)
+		limits, err := pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(limits.IsCurrentlyReschedulable(pod, env.Clock, nil)).To(BeFalse())

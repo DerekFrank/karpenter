@@ -40,7 +40,7 @@ func NewReservationManager(instanceTypes map[string][]*cloudprovider.InstanceTyp
 				}
 				// If we have multiple offerings with the same reservation ID, track the one with the least capacity. This could be
 				// the result of multiple nodepools referencing the same capacity reservation, and there being an update to the
-				// capacity between calls to GetInstanceTypes.
+				// capacity between the publishes of their NodeClasses' instance types.
 				if current, ok := capacity[o.ReservationID()]; !ok || current > o.ReservationCapacity {
 					capacity[o.ReservationID()] = o.ReservationCapacity
 				}

@@ -19,7 +19,9 @@ package nodeoverlay
 import (
 	"context"
 	"fmt"
-	"time"
+	"reflect"
+	"slices"
+	"strings"
 
 	"github.com/awslabs/operatorpkg/reasonable"
 	"github.com/awslabs/operatorpkg/status"
@@ -32,90 +34,112 @@ import (
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
+	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
+	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 )
 
-// Controller for validating NodeOverlay configuration and surfacing conflicts to the user
+// Controller validates the NodeOverlays, surfaces their conflicts in their status, and matches the valid ones against
+// every NodeClass's instance types and offerings: it publishes their adjustments to cluster state, which carries them
+// onto the instance type and offering entries, and records each NodeClass whose instance types it matched them against.
 type Controller struct {
-	kubeClient        client.Client
-	cloudProvider     cloudprovider.CloudProvider
-	clusterState      *state.Cluster
-	instanceTypeStore *InstanceTypeStore
-	clock             clock.Clock
+	kubeClient    client.Client
+	overlays      *cluster.NodeOverlays
+	nodePools     *cluster.NodePools
+	nodeClasses   *cluster.NodeClasses
+	instanceTypes *cluster.InstanceTypes
+	adjustments   *cluster.Adjustments
+	clock         clock.Clock
 }
 
 func (c *Controller) Name() string {
 	return "nodeoverlay.controller"
 }
 
-// NewController constructs a controller for node overlay validation
-func NewController(clk clock.Clock, kubeClient client.Client, cp cloudprovider.CloudProvider, instanceTypeStore *InstanceTypeStore, clusterState *state.Cluster) *Controller {
+// NewController constructs a controller for node overlay validation, which reads the NodeOverlays, the NodePools and
+// their NodeClasses' instance types from cluster state, writes the overlays' status through kubeClient, and writes
+// their adjustments through adjustments.
+func NewController(clk clock.Clock, kubeClient client.Client, overlays *cluster.NodeOverlays, nodePools *cluster.NodePools,
+	nodeClasses *cluster.NodeClasses, instanceTypes *cluster.InstanceTypes, adjustments *cluster.Adjustments) *Controller {
 	return &Controller{
-		kubeClient:        kubeClient,
-		cloudProvider:     cp,
-		instanceTypeStore: instanceTypeStore,
-		clusterState:      clusterState,
-		clock:             clk,
+		kubeClient:    kubeClient,
+		overlays:      overlays,
+		nodePools:     nodePools,
+		nodeClasses:   nodeClasses,
+		instanceTypes: instanceTypes,
+		adjustments:   adjustments,
+		clock:         clk,
 	}
 }
 
-// Reconcile validates that all node overlays don't have conflicting requirements
+// Reconcile validates every NodeOverlay against every NodePool's instance types, and publishes the valid ones'
+// adjustments.
 func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
 
 	overlayList := &v1alpha1.NodeOverlayList{}
-	nodePoolList := &v1.NodePoolList{}
-	if err := c.kubeClient.List(ctx, overlayList); err != nil {
-		return reconcile.Result{}, fmt.Errorf("listing nodeoverlays, %w", err)
-	}
-	if err := c.kubeClient.List(ctx, nodePoolList); err != nil {
-		return reconcile.Result{}, fmt.Errorf("listing nodepools, %w", err)
+	for _, e := range c.overlays.List() {
+		overlayList.Items = append(overlayList.Items, *e.Object)
 	}
 	overlayWithRuntimeValidationFailure := map[string]error{}
 	overlaysWithConflict := []string{}
-	temporaryStore := newInternalInstanceTypeStore()
+	conflicts := newConflictTracker()
 	nodePoolToInstanceTypes := map[string][]*cloudprovider.InstanceType{}
+	nodeClassInstanceTypes := map[v1.NodeClassReference]cloudprovider.InstanceTypes{}
+	// evaluated is the published generation of each NodeClass whose instance types the overlays are matched against,
+	// read before its instance types, so that a republish meanwhile reads as unevaluated, and wakes the controller.
+	evaluated := map[v1.NodeClassReference]int64{}
 
-	evaluatedNodePoolItems := make([]v1.NodePool, 0, len(nodePoolList.Items))
+	var evaluatedNodePoolItems []v1.NodePool
 	var errs error
-	for i := range nodePoolList.Items {
-		its, err := c.cloudProvider.GetInstanceTypes(ctx, &nodePoolList.Items[i])
-		if err != nil {
-			// Track the error so we can return it as a multierr below. We keep
-			// going so that a single broken NodePool (for example a missing
-			// NodeClass) does not block overlays from being applied to the
-			// healthy ones.
-			errs = multierr.Append(errs, fmt.Errorf("listing instance types for nodepool %q, %w", nodePoolList.Items[i].Name, err))
+	for name, e := range c.nodePools.List(client.UnsafeDisableDeepCopy) {
+		ref := e.Object.Spec.Template.Spec.NodeClassRef
+		// The NodePool's instance types without NodeOverlays: its NodeClass's.
+		var its cloudprovider.InstanceTypes
+		ok := ref != nil
+		var published int64
+		if ok {
+			nc, _ := c.nodeClasses.Get(*ref, client.UnsafeDisableDeepCopy)
+			published = nc.Intent.Published.Value
+			its, ok = c.instanceTypes.NodeClass(*ref)
+		}
+		if !ok {
+			// A NodePool whose NodeClass's instance types aren't synced, such as one whose NodeClass doesn't exist yet,
+			// isn't evaluated, so that a broken NodePool doesn't block overlays from applying to the healthy ones. The
+			// controller wakes once they're published.
+			errs = multierr.Append(errs, fmt.Errorf("instance types for nodepool %q aren't synced", name))
 			continue
 		}
-		nodePoolToInstanceTypes[nodePoolList.Items[i].Name] = its
-		evaluatedNodePoolItems = append(evaluatedNodePoolItems, nodePoolList.Items[i])
+		nodeClassInstanceTypes[*ref] = its
+		evaluated[*ref] = published
+		nodePoolToInstanceTypes[name] = its
+		evaluatedNodePoolItems = append(evaluatedNodePoolItems, *e.Object)
 	}
+	// Validate against the NodePools in a stable order.
+	slices.SortFunc(evaluatedNodePoolItems, func(a, b v1.NodePool) int { return strings.Compare(a.Name, b.Name) })
 
 	overlayList.OrderByWeight()
+	var valid []v1alpha1.NodeOverlay
 	for i := range overlayList.Items {
 		if err := overlayList.Items[i].RuntimeValidate(ctx); err != nil {
 			overlayWithRuntimeValidationFailure[overlayList.Items[i].Name] = err
 			continue
 		}
 
-		if !c.validateAndUpdateInstanceTypeOverrides(temporaryStore, evaluatedNodePoolItems, nodePoolToInstanceTypes, overlayList.Items[i]) {
+		if !c.validateAndUpdateInstanceTypeOverrides(conflicts, evaluatedNodePoolItems, nodePoolToInstanceTypes, overlayList.Items[i]) {
 			overlaysWithConflict = append(overlaysWithConflict, overlayList.Items[i].Name)
+			continue
 		}
+		valid = append(valid, overlayList.Items[i])
 	}
-	temporaryStore.evaluatedNodePools.Insert(lo.Map(evaluatedNodePoolItems, func(np v1.NodePool, _ int) string {
-		return np.Name
-	})...)
 
 	err, requeue := c.updateOverlayStatuses(ctx, overlayList.Items, overlaysWithConflict, overlayWithRuntimeValidationFailure)
 	if requeue {
@@ -125,47 +149,127 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		return reconcile.Result{}, fmt.Errorf("updating nodeoverlay statuses, %w", err)
 	}
 
-	c.instanceTypeStore.UpdateStore(temporaryStore)
-	c.clusterState.MarkUnconsolidated()
+	capacity, price := adjustmentsOf(valid, nodeClassInstanceTypes)
+	if err := c.adjustments.Publish(capacity, price, evaluated); err != nil {
+		if errors.IsConflict(err) || errors.IsNotFound(err) {
+			return reconcile.Result{Requeue: true}, nil
+		}
+		return reconcile.Result{}, err
+	}
 
-	// If some NodePools failed to resolve instance types, return the
-	// aggregated errors so controller-runtime logs them via its standard
-	// "Reconciler error" path and requeues via the rate limiter to recover
-	// from transient errors (for example temporary API failures or a
-	// NodeClass that has not been created yet) without waiting for the full
-	// 6h polling interval.
+	// If some NodePools' instance types aren't synced, return the aggregated errors so controller-runtime logs them via
+	// its standard "Reconciler error" path and retries through the rate limiter; the controller also wakes once they
+	// sync.
 	if errs != nil {
 		return reconcile.Result{}, errs
 	}
-	return reconcile.Result{RequeueAfter: 6 * time.Hour}, nil
+	return reconcile.Result{}, nil
 }
 
+// adjustmentsOf matches the valid overlays, highest weight first, against each NodeClass's instance types and
+// offerings. An overlay's requirements on keys an instance type defines, other than the NodePool label, match against
+// the instance type; the rest, which only a NodePool's name and template labels can meet, are the adjustment's
+// condition, which a NodePool's read resolves. An offering matches the overlay's requirements as it always did.
+func adjustmentsOf(overlays []v1alpha1.NodeOverlay, nodeClasses map[v1.NodeClassReference]cloudprovider.InstanceTypes) (
+	map[cluster.InstanceTypeKey]cluster.CapacityOverlays, map[cluster.OfferingKey]cluster.PriceOverlays) {
+	capacity := map[cluster.InstanceTypeKey]cluster.CapacityOverlays{}
+	price := map[cluster.OfferingKey]cluster.PriceOverlays{}
+	for _, overlay := range overlays {
+		overlayRequirements := scheduling.NewNodeSelectorRequirements(lo.Map(overlay.Spec.Requirements, func(r v1alpha1.NodeSelectorRequirement, _ int) corev1.NodeSelectorRequirement {
+			return r.AsNodeSelectorRequirement()
+		})...)
+		overlayPrice := lo.Ternary(overlay.Spec.Price == nil, overlay.Spec.PriceAdjustment, overlay.Spec.Price)
+		weight := lo.FromPtr(overlay.Spec.Weight)
+		for ref, its := range nodeClasses {
+			for _, it := range its {
+				instanceTypeSide, condition := scheduling.NewRequirements(), scheduling.NewRequirements()
+				for key, r := range overlayRequirements {
+					if key != v1.NodePoolLabelKey && it.Requirements.Has(key) {
+						instanceTypeSide.Add(r)
+					} else {
+						condition.Add(r)
+					}
+				}
+				if !it.Requirements.IsCompatible(instanceTypeSide) {
+					continue
+				}
+				offerings := it.Offerings.Compatible(overlayRequirements)
+				if len(offerings) == 0 {
+					continue
+				}
+				key := cluster.InstanceTypeKey{NodeClass: ref, Name: it.Name}
+				if overlay.Spec.Capacity != nil {
+					capacity[key] = append(capacity[key], cluster.CapacityAdjustment{
+						Overlay: overlay.Name, Weight: weight, Condition: condition, Capacity: overlay.Spec.Capacity,
+					})
+				}
+				if overlayPrice == nil {
+					continue
+				}
+				for _, o := range offerings {
+					okey := cluster.OfferingKeyOf(key, o)
+					price[okey] = append(price[okey], cluster.PriceAdjustment{
+						Overlay: overlay.Name, Weight: weight, Condition: condition, Price: *overlayPrice,
+					})
+				}
+			}
+		}
+	}
+	return capacity, price
+}
+
+// Register wakes the controller, which validates every overlay at once, on the NodeOverlays' specs, the NodePools'
+// names, template labels and NodeClasses, the NodeClasses' generations and published generations, and the instance
+// types' and offerings' objects, but not on the adjustments it writes onto their entries.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
-	b := controllerruntime.NewControllerManagedBy(m).
+	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		// The reconciled overlay does not matter in this case as one reconcile loop
-		// will compare every overlay against every other overlay in the cluster.
-		For(&v1alpha1.NodeOverlay{}).
-		Watches(&v1.NodePool{}, NodeOverlayEventHandler(c.kubeClient)).
-		WithEventFilter(predicate.GenerationChangedPredicate{}).
+		WatchesRawSource(c.wakes()).
+		WatchesRawSource(karpenterstate.Requires(c.overlays, c.nodePools, c.nodeClasses)).
 		WithOptions(controller.Options{
 			MaxConcurrentReconciles: 1,
 			RateLimiter:             reasonable.RateLimiter(),
-		})
-
-	for _, nodeClass := range c.cloudProvider.GetSupportedNodeClasses() {
-		b.Watches(nodeClass, NodeOverlayEventHandler(c.kubeClient))
-	}
-
-	return b.Complete(c)
+		}).
+		Complete(c)
 }
 
-func (c *Controller) validateAndUpdateInstanceTypeOverrides(temporaryStore *internalInstanceTypeStore, nodePoolList []v1.NodePool, nodePoolToInstanceTypes map[string][]*cloudprovider.InstanceType, overlay v1alpha1.NodeOverlay) bool {
-	// Due to reserved capacity type offering being dynamically injected as part of the GetInstanceTypes call
-	// We will need to make sure we are validating against each nodepool to make sure. This will ensure that
-	// overlays that are targeting reserved instance offerings will be able to apply the offering.
+// nodePoolInputs are what the controller matches a NodePool on.
+type nodePoolInputs struct {
+	Labels    map[string]string
+	NodeClass *v1.NodeClassReference
+}
+
+// published is an instance type's or offering's object as the feed published it: the provider's object, by identity,
+// since the feed replaces it only with one that differs, and its generation.
+type published struct {
+	Object     uintptr
+	Generation int64
+}
+
+func (c *Controller) wakes() source.SyncingSource {
+	return karpenterstate.Wake(nil,
+		c.overlays.Source(func(_ string, e cluster.NodeOverlayEntry) any { return e.Object.Generation }),
+		c.nodePools.Source(func(_ string, e cluster.NodePoolEntry) any {
+			return nodePoolInputs{Labels: e.Object.Spec.Template.Labels, NodeClass: e.Object.Spec.Template.Spec.NodeClassRef}
+		}),
+		c.nodeClasses.Source(func(_ v1.NodeClassReference, e cluster.NodeClassEntry) any {
+			return [2]int64{e.Object.GetGeneration(), e.Intent.Published.Value}
+		}),
+		c.instanceTypes.Source(func(_ cluster.InstanceTypeKey, e cluster.InstanceTypeEntry) any {
+			return published{Object: reflect.ValueOf(e.Object.InstanceType).Pointer(), Generation: e.Object.Generation}
+		}),
+		c.instanceTypes.Offerings.Source(func(_ cluster.OfferingKey, e cluster.OfferingEntry) any {
+			return published{Object: reflect.ValueOf(e.Object.Offering).Pointer(), Generation: e.Object.Generation}
+		}),
+	)
+}
+
+func (c *Controller) validateAndUpdateInstanceTypeOverrides(conflicts *conflictTracker, nodePoolList []v1.NodePool, nodePoolToInstanceTypes map[string][]*cloudprovider.InstanceType, overlay v1alpha1.NodeOverlay) bool {
+	// An overlay is validated against each NodePool's instance types, which are its NodeClass's, with the NodePool's
+	// name and template labels as requirements: an overlay that selects on them conflicts only where both select the
+	// same NodePool.
 	for i := range nodePoolList {
-		if !c.validateInstanceTypesOverride(temporaryStore, nodePoolList[i], nodePoolToInstanceTypes[nodePoolList[i].Name], overlay) {
+		if !c.validateInstanceTypesOverride(conflicts, nodePoolList[i], nodePoolToInstanceTypes[nodePoolList[i].Name], overlay) {
 			return false
 		}
 	}
@@ -174,13 +278,13 @@ func (c *Controller) validateAndUpdateInstanceTypeOverrides(temporaryStore *inte
 	// This two-step process verifies that all instance types across all NodePools are valid before
 	// applying any updates, ensuring atomicity of the operation.
 	for i := range nodePoolList {
-		c.storeUpdatesForInstanceTypeOverride(temporaryStore, nodePoolList[i], nodePoolToInstanceTypes[nodePoolList[i].Name], overlay)
+		c.storeUpdatesForInstanceTypeOverride(conflicts, nodePoolList[i], nodePoolToInstanceTypes[nodePoolList[i].Name], overlay)
 	}
 
 	return true
 }
 
-func (c *Controller) validateInstanceTypesOverride(store *internalInstanceTypeStore, nodePool v1.NodePool, its []*cloudprovider.InstanceType, overlay v1alpha1.NodeOverlay) bool {
+func (c *Controller) validateInstanceTypesOverride(store *conflictTracker, nodePool v1.NodePool, its []*cloudprovider.InstanceType, overlay v1alpha1.NodeOverlay) bool {
 	overlayRequirements := scheduling.NewNodeSelectorRequirements(lo.Map(overlay.Spec.Requirements, func(r v1alpha1.NodeSelectorRequirement, _ int) corev1.NodeSelectorRequirement {
 		return r.AsNodeSelectorRequirement()
 	})...)
@@ -205,7 +309,7 @@ func (c *Controller) validateInstanceTypesOverride(store *internalInstanceTypeSt
 	return true
 }
 
-func (c *Controller) storeUpdatesForInstanceTypeOverride(store *internalInstanceTypeStore, nodePool v1.NodePool, its []*cloudprovider.InstanceType, overlay v1alpha1.NodeOverlay) {
+func (c *Controller) storeUpdatesForInstanceTypeOverride(store *conflictTracker, nodePool v1.NodePool, its []*cloudprovider.InstanceType, overlay v1alpha1.NodeOverlay) {
 	overlayRequirements := scheduling.NewNodeSelectorRequirements(lo.Map(overlay.Spec.Requirements, func(r v1alpha1.NodeSelectorRequirement, _ int) corev1.NodeSelectorRequirement {
 		return r.AsNodeSelectorRequirement()
 	})...)
@@ -244,7 +348,7 @@ func getOverlaidOfferings(nodePool v1.NodePool, it *cloudprovider.InstanceType, 
 	return it.Offerings.Compatible(overlayReq)
 }
 
-func (c *Controller) isPriceUpdatesConflicting(store *internalInstanceTypeStore, nodePoolName string, instanceTypeName string, offerings cloudprovider.Offerings, overlay v1alpha1.NodeOverlay) bool {
+func (c *Controller) isPriceUpdatesConflicting(store *conflictTracker, nodePoolName string, instanceTypeName string, offerings cloudprovider.Offerings, overlay v1alpha1.NodeOverlay) bool {
 	if overlay.Spec.Price == nil && overlay.Spec.PriceAdjustment == nil {
 		return false
 	}
@@ -257,7 +361,7 @@ func (c *Controller) isPriceUpdatesConflicting(store *internalInstanceTypeStore,
 	return false
 }
 
-func (c *Controller) isCapacityUpdatesConflicting(store *internalInstanceTypeStore, nodePoolName string, instanceTypeName string, overlay v1alpha1.NodeOverlay) bool {
+func (c *Controller) isCapacityUpdatesConflicting(store *conflictTracker, nodePoolName string, instanceTypeName string, overlay v1alpha1.NodeOverlay) bool {
 	if overlay.Spec.Capacity == nil {
 		return false
 	}
@@ -296,20 +400,4 @@ func (c *Controller) updateOverlayStatuses(ctx context.Context, overlayList []v1
 		}
 	}
 	return multierr.Combine(errs...), false
-}
-
-// NodeOverlayEventHandler is a watcher on any object to trigger a overlay reconciliation to validate the Node Overlays
-// and update the instance type store
-func NodeOverlayEventHandler(c client.Client) handler.EventHandler {
-	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []reconcile.Request {
-		nodeOverlayList := &v1alpha1.NodeOverlayList{}
-		err := c.List(ctx, nodeOverlayList)
-		if err != nil {
-			return nil
-		}
-		if len(nodeOverlayList.Items) > 0 {
-			return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(&nodeOverlayList.Items[0])}}
-		}
-		return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(o)}}
-	})
 }

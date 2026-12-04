@@ -83,6 +83,31 @@ linters:
           deny:
             - pkg: sigs.k8s.io/karpenter/pkg/controllers
               desc: pkg/cluster never depends on controllers
+        # pkg/cluster wires its subpackages, one per kind, which import each other in one direction: pvc, pod and
+        # csinode, then node. See pkg/state/AGENTS.md.
+        cluster-subpackages:
+          files:
+            - "**/pkg/cluster/*/*.go"
+            - "**/pkg/cluster/*/**/*.go"
+            - "!$test"
+          deny:
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster$
+              desc: pkg/cluster wires its subpackages, which never import it
+        cluster-before-node:
+          files:
+            - "**/pkg/cluster/pvc/*.go"
+            - "**/pkg/cluster/pod/*.go"
+            - "**/pkg/cluster/csinode/*.go"
+            - "!$test"
+          deny:
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/node
+              desc: pvc, pod and csinode come before node, which imports them
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/pod
+              desc: pvc, pod and csinode import none of each other
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/pvc
+              desc: pvc, pod and csinode import none of each other
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/csinode
+              desc: pvc, pod and csinode import none of each other
     gocyclo:
       min-complexity: 30
     goheader:

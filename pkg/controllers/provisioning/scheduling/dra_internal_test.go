@@ -27,7 +27,9 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 )
@@ -216,10 +218,27 @@ var _ = Describe("DRA Scheduling Internals", func() {
 			Expect(draExistingNodeForTest(true, it).Superposed()).To(BeFalse())
 			Expect(draExistingNodeForTest(false, it).Superposed()).To(BeFalse())
 		})
+		It("should give two in-flight nodes, which have no providerID, distinct IDs", func() {
+			inFlight := func(name string) *draExistingNode {
+				nodeClaim := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}}
+				return &draExistingNode{en: &ExistingNode{NodeView: karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nodeClaim})}, instanceType: it}
+			}
+			a, b := inFlight("nodeclaim-a"), inFlight("nodeclaim-b")
+			Expect(a.en.ProviderID()).To(BeEmpty())
+			Expect(b.en.ProviderID()).To(BeEmpty())
+			Expect(a.ID()).ToNot(Equal(b.ID()))
+		})
+		It("should give a NodeClaim and an unmanaged Node of the same name distinct IDs", func() {
+			nodeClaim := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "same"}}
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "same"}}
+			managed := &draExistingNode{en: &ExistingNode{NodeView: karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nodeClaim})}}
+			unmanaged := &draExistingNode{en: &ExistingNode{NodeView: karpentercluster.ViewOfNode(clusternode.Entry{Object: node})}}
+			Expect(managed.ID()).ToNot(Equal(unmanaged.ID()))
+		})
 	})
 })
 
-// draExistingNodeForTest builds a draExistingNode backed by a StateNode whose initialization state and labels are set
+// draExistingNodeForTest builds a draExistingNode backed by a NodeView whose initialization state and labels are set
 // for exercising the adapter's ResourceSlices() behavior.
 func draExistingNodeForTest(initialized bool, it *cloudprovider.InstanceType) *draExistingNode {
 	labels := map[string]string{
@@ -231,7 +250,7 @@ func draExistingNodeForTest(initialized bool, it *cloudprovider.InstanceType) *d
 	}
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: labels}}
 	nodeClaim := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: labels}}
-	en := &ExistingNode{StateNode: &state.StateNode{Node: node, NodeClaim: nodeClaim}, instanceType: it}
+	en := &ExistingNode{NodeView: karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nodeClaim, Derived: karpentercluster.NodeClaimDerived{Linked: karpentercluster.LinkedNode{Node: node}}}), instanceType: it}
 	en.requirements = scheduling.NewLabelRequirements(labels)
 	return &draExistingNode{en: en, instanceType: it}
 }

@@ -36,9 +36,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"sigs.k8s.io/karpenter/kwok/apis/v1alpha1"
 	kwokutils "sigs.k8s.io/karpenter/kwok/utils"
@@ -203,9 +206,15 @@ func (c CloudProvider) List(ctx context.Context) ([]*v1.NodeClaim, error) {
 	return nodeClaims, nil
 }
 
-// Return the hard-coded instance types.
-func (c CloudProvider) GetInstanceTypes(ctx context.Context, nodePool *v1.NodePool) ([]*cloudprovider.InstanceType, error) {
-	return c.instanceTypes, nil
+// InstanceTypes returns the hard-coded instance types for every KWOKNodeClass. They read nothing of the NodeClass, so
+// they reflect any generation of it.
+func (c CloudProvider) InstanceTypes(_ context.Context, nodeClass client.Object) (cloudprovider.InstanceTypeSet, error) {
+	return cloudprovider.InstanceTypeSet{Items: c.instanceTypes, ObservedGeneration: nodeClass.GetGeneration()}, nil
+}
+
+// InstanceTypeChanges emits nothing: KWOK's instance types never change.
+func (c CloudProvider) InstanceTypeChanges() source.TypedSource[reconcile.Request] {
+	return source.Func(func(context.Context, workqueue.TypedRateLimitingInterface[reconcile.Request]) error { return nil })
 }
 
 // Return nothing since there's no cloud provider drift.

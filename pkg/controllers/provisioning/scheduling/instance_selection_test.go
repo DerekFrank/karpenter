@@ -66,13 +66,14 @@ var _ = Describe("Instance Type Selection", func() {
 				},
 			},
 		})
-		cloudProvider.InstanceTypes = fake.InstanceTypesAssorted()
-		instanceTypeMap = getInstanceTypeMap(cloudProvider.InstanceTypes)
-		minPrice = getMinPrice(cloudProvider.InstanceTypes)
+		instanceTypes := fake.InstanceTypesAssorted()
+		instanceTypeMap = getInstanceTypeMap(instanceTypes)
+		minPrice = getMinPrice(instanceTypes)
 		// add some randomness to instance type ordering to ensure we sort everywhere we need to
-		rand.Shuffle(len(cloudProvider.InstanceTypes), func(i, j int) {
-			cloudProvider.InstanceTypes[i], cloudProvider.InstanceTypes[j] = cloudProvider.InstanceTypes[j], cloudProvider.InstanceTypes[i]
+		rand.Shuffle(len(instanceTypes), func(i, j int) {
+			instanceTypes[i], instanceTypes[j] = instanceTypes[j], instanceTypes[i]
 		})
+		cloudProvider.SetInstanceTypes(instanceTypes)
 	})
 
 	// This set of tests ensure that we schedule on the cheapest valid instance type while also ensuring that all of the
@@ -82,7 +83,7 @@ var _ = Describe("Instance Type Selection", func() {
 	It("should schedule on one of the cheapest instances", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 	})
@@ -94,7 +95,7 @@ var _ = Describe("Instance Type Selection", func() {
 				Operator: corev1.NodeSelectorOpIn,
 				Values:   []string{v1.ArchitectureAmd64},
 			}}})
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		// ensure that the entire list of instance types match the label
@@ -108,7 +109,7 @@ var _ = Describe("Instance Type Selection", func() {
 				Operator: corev1.NodeSelectorOpIn,
 				Values:   []string{v1.ArchitectureArm64},
 			}}})
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), corev1.LabelArchStable, v1.ArchitectureArm64)
@@ -123,7 +124,7 @@ var _ = Describe("Instance Type Selection", func() {
 		}
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), corev1.LabelArchStable, v1.ArchitectureAmd64)
@@ -138,7 +139,7 @@ var _ = Describe("Instance Type Selection", func() {
 		}
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), corev1.LabelArchStable, v1.ArchitectureArm64)
@@ -153,7 +154,7 @@ var _ = Describe("Instance Type Selection", func() {
 		}
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), corev1.LabelOSStable, string(corev1.Windows))
@@ -166,7 +167,7 @@ var _ = Describe("Instance Type Selection", func() {
 				Operator: corev1.NodeSelectorOpIn,
 				Values:   []string{string(corev1.Windows)},
 			}}})
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), corev1.LabelOSStable, string(corev1.Windows))
@@ -181,7 +182,7 @@ var _ = Describe("Instance Type Selection", func() {
 		}
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), corev1.LabelOSStable, string(corev1.Windows))
@@ -194,7 +195,7 @@ var _ = Describe("Instance Type Selection", func() {
 				Operator: corev1.NodeSelectorOpIn,
 				Values:   []string{string(corev1.Linux)},
 			}}})
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), corev1.LabelOSStable, string(corev1.Linux))
@@ -207,7 +208,7 @@ var _ = Describe("Instance Type Selection", func() {
 				Operator: corev1.NodeSelectorOpIn,
 				Values:   []string{string(corev1.Linux)},
 			}}})
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), corev1.LabelOSStable, string(corev1.Linux))
@@ -222,7 +223,7 @@ var _ = Describe("Instance Type Selection", func() {
 		}
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), corev1.LabelTopologyZone, "test-zone-2")
@@ -235,7 +236,7 @@ var _ = Describe("Instance Type Selection", func() {
 				Operator: corev1.NodeSelectorOpIn,
 				Values:   []string{"test-zone-2"},
 			}}})
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), corev1.LabelTopologyZone, "test-zone-2")
@@ -250,7 +251,7 @@ var _ = Describe("Instance Type Selection", func() {
 		}
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), v1.CapacityTypeLabelKey, v1.CapacityTypeSpot)
@@ -263,7 +264,7 @@ var _ = Describe("Instance Type Selection", func() {
 				Operator: corev1.NodeSelectorOpIn,
 				Values:   []string{v1.CapacityTypeSpot},
 			}}})
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), v1.CapacityTypeLabelKey, v1.CapacityTypeSpot)
@@ -283,7 +284,7 @@ var _ = Describe("Instance Type Selection", func() {
 		}
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithOffering(supportedInstanceTypes(cloudProvider.CreateCalls[0]), v1.CapacityTypeOnDemand, "test-zone-1")
@@ -302,7 +303,7 @@ var _ = Describe("Instance Type Selection", func() {
 					Values:   []string{"test-zone-1"},
 				},
 			}})
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithOffering(supportedInstanceTypes(cloudProvider.CreateCalls[0]), v1.CapacityTypeSpot, "test-zone-1")
@@ -322,7 +323,7 @@ var _ = Describe("Instance Type Selection", func() {
 				Operator: corev1.NodeSelectorOpIn,
 				Values:   []string{"test-zone-2"},
 			}}})
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithOffering(supportedInstanceTypes(cloudProvider.CreateCalls[0]), v1.CapacityTypeSpot, "test-zone-2")
@@ -352,7 +353,7 @@ var _ = Describe("Instance Type Selection", func() {
 		}
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithOffering(supportedInstanceTypes(cloudProvider.CreateCalls[0]), v1.CapacityTypeOnDemand, "test-zone-1")
@@ -386,7 +387,7 @@ var _ = Describe("Instance Type Selection", func() {
 					Values:   []string{"test-zone-2"},
 				},
 			}})
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithOffering(supportedInstanceTypes(cloudProvider.CreateCalls[0]), v1.CapacityTypeSpot, "test-zone-2")
@@ -418,7 +419,7 @@ var _ = Describe("Instance Type Selection", func() {
 					Values:   []string{"test-zone-2"},
 				},
 			}})
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithOffering(supportedInstanceTypes(cloudProvider.CreateCalls[0]), v1.CapacityTypeSpot, "test-zone-2")
@@ -427,11 +428,11 @@ var _ = Describe("Instance Type Selection", func() {
 	})
 	It("should not schedule if no instance type matches selector (pod arch = arm)", func() {
 		// remove all Arm instance types
-		cloudProvider.InstanceTypes = filterInstanceTypes(cloudProvider.InstanceTypes, func(i *cloudprovider.InstanceType) bool {
+		cloudProvider.SetInstanceTypes(filterInstanceTypes(cloudProvider.InstanceTypeList(), func(i *cloudprovider.InstanceType) bool {
 			return i.Requirements.Get(corev1.LabelArchStable).Has(v1.ArchitectureAmd64)
-		})
+		}))
 
-		Expect(len(cloudProvider.InstanceTypes)).To(BeNumerically(">", 0))
+		Expect(len(cloudProvider.InstanceTypeList())).To(BeNumerically(">", 0))
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod(
 			test.PodOptions{NodeRequirements: []corev1.NodeSelectorRequirement{
@@ -441,21 +442,21 @@ var _ = Describe("Instance Type Selection", func() {
 					Values:   []string{v1.ArchitectureArm64},
 				},
 			}})
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		ExpectNotScheduled(ctx, env.Client, pod)
 		Expect(cloudProvider.CreateCalls).To(HaveLen(0))
 	})
 	It("should not schedule if no instance type matches selector (pod arch = arm zone=test-zone-2)", func() {
 		// remove all Arm instance types in zone-2
-		cloudProvider.InstanceTypes = filterInstanceTypes(cloudProvider.InstanceTypes, func(i *cloudprovider.InstanceType) bool {
+		cloudProvider.SetInstanceTypes(filterInstanceTypes(cloudProvider.InstanceTypeList(), func(i *cloudprovider.InstanceType) bool {
 			for _, off := range i.Offerings {
 				if off.Requirements.Get(corev1.LabelTopologyZone).Any() == "test-zone-2" {
 					return i.Requirements.Get(corev1.LabelArchStable).Has(v1.ArchitectureAmd64)
 				}
 			}
 			return true
-		})
-		Expect(len(cloudProvider.InstanceTypes)).To(BeNumerically(">", 0))
+		}))
+		Expect(len(cloudProvider.InstanceTypeList())).To(BeNumerically(">", 0))
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod(
 			test.PodOptions{NodeRequirements: []corev1.NodeSelectorRequirement{
@@ -470,20 +471,20 @@ var _ = Describe("Instance Type Selection", func() {
 					Values:   []string{"test-zone-2"},
 				},
 			}})
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		ExpectNotScheduled(ctx, env.Client, pod)
 		Expect(cloudProvider.CreateCalls).To(HaveLen(0))
 	})
 	It("should not schedule if no instance type matches selector (prov arch = arm / pod zone=test-zone-2)", func() {
 		// remove all Arm instance types in zone-2
-		cloudProvider.InstanceTypes = filterInstanceTypes(cloudProvider.InstanceTypes, func(i *cloudprovider.InstanceType) bool {
+		cloudProvider.SetInstanceTypes(filterInstanceTypes(cloudProvider.InstanceTypeList(), func(i *cloudprovider.InstanceType) bool {
 			for _, off := range i.Offerings {
 				if off.Requirements.Get(corev1.LabelTopologyZone).Any() == "test-zone-2" {
 					return i.Requirements.Get(corev1.LabelArchStable).Has(v1.ArchitectureAmd64)
 				}
 			}
 			return true
-		})
+		}))
 
 		nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
 			{
@@ -492,7 +493,7 @@ var _ = Describe("Instance Type Selection", func() {
 				Values:   []string{v1.ArchitectureArm64},
 			},
 		}
-		Expect(len(cloudProvider.InstanceTypes)).To(BeNumerically(">", 0))
+		Expect(len(cloudProvider.InstanceTypeList())).To(BeNumerically(">", 0))
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod(
 			test.PodOptions{NodeRequirements: []corev1.NodeSelectorRequirement{
@@ -502,7 +503,7 @@ var _ = Describe("Instance Type Selection", func() {
 					Values:   []string{"test-zone-2"},
 				},
 			}})
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		ExpectNotScheduled(ctx, env.Client, pod)
 		Expect(cloudProvider.CreateCalls).To(HaveLen(0))
 	})
@@ -512,7 +513,7 @@ var _ = Describe("Instance Type Selection", func() {
 		// of re-alllocating a new one per call
 		resourceHashes := map[string]uint64{}
 		overheadHashes := map[string]uint64{}
-		for _, it := range cloudProvider.InstanceTypes {
+		for _, it := range cloudProvider.InstanceTypeList() {
 			var err error
 			resourceHashes[it.Name], err = hashstructure.Hash(it.Capacity, hashstructure.FormatV2, nil)
 			Expect(err).To(BeNil())
@@ -523,7 +524,7 @@ var _ = Describe("Instance Type Selection", func() {
 		// these values are constructed so that three of these pods can always fit on at least one of our instance types
 		for _, cpu := range []float64{0.1, 1.0, 2, 2.5, 4, 8, 16} {
 			for _, mem := range []float64{0.1, 1.0, 2, 4, 8, 16, 32} {
-				cluster.Reset()
+				newState()
 				cloudProvider.CreateCalls = nil
 				opts := test.PodOptions{
 					ResourceRequirements: corev1.ResourceRequirements{Requests: map[corev1.ResourceName]resource.Quantity{
@@ -533,7 +534,7 @@ var _ = Describe("Instance Type Selection", func() {
 				pods := []*corev1.Pod{
 					test.UnschedulablePod(opts), test.UnschedulablePod(opts), test.UnschedulablePod(opts),
 				}
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pods...)
 				nodeNames := sets.New[string]()
 				for _, p := range pods {
 					node := ExpectScheduled(ctx, env.Client, p)
@@ -551,7 +552,7 @@ var _ = Describe("Instance Type Selection", func() {
 				}
 			}
 		}
-		for _, it := range cloudProvider.InstanceTypes {
+		for _, it := range cloudProvider.InstanceTypeList() {
 			resourceHash, err := hashstructure.Hash(it.Capacity, hashstructure.FormatV2, nil)
 			Expect(err).To(BeNil())
 			overheadHash, err := hashstructure.Hash(it.Overhead.Total(), hashstructure.FormatV2, nil)
@@ -561,7 +562,7 @@ var _ = Describe("Instance Type Selection", func() {
 		}
 	})
 	It("should schedule on cheaper on-demand instance even when spot price ordering would place other instance types first", func() {
-		cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 			fake.NewInstanceType("test-instance1",
 				fake.WithArchitecture("amd64"),
 				fake.WithOperatingSystems(string(corev1.Linux)),
@@ -606,7 +607,7 @@ var _ = Describe("Instance Type Selection", func() {
 					},
 				),
 			),
-		}
+		})
 		nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
 			{
 				Key:      v1.CapacityTypeLabelKey,
@@ -617,7 +618,7 @@ var _ = Describe("Instance Type Selection", func() {
 
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("test-instance1"))
 	})
@@ -657,7 +658,7 @@ var _ = Describe("Instance Type Selection", func() {
 					},
 				),
 			))
-			cloudProvider.InstanceTypes = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance-type requirement.
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -686,7 +687,7 @@ var _ = Describe("Instance Type Selection", func() {
 				},
 			})
 
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod1, pod2)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod1, pod2)
 			node1 := ExpectScheduled(ctx, env.Client, pod1)
 			node2 := ExpectScheduled(ctx, env.Client, pod2)
 
@@ -751,7 +752,7 @@ var _ = Describe("Instance Type Selection", func() {
 				),
 				fake.WithRequirements(scheduler.NewRequirement(instanceGeneration, corev1.NodeSelectorOpIn, "4")),
 			))
-			cloudProvider.InstanceTypes = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance generation using Gt operator in requirement.
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -780,7 +781,7 @@ var _ = Describe("Instance Type Selection", func() {
 				},
 			})
 
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod1, pod2)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod1, pod2)
 			node1 := ExpectScheduled(ctx, env.Client, pod1)
 			node2 := ExpectScheduled(ctx, env.Client, pod2)
 
@@ -828,7 +829,7 @@ var _ = Describe("Instance Type Selection", func() {
 				),
 				fake.WithRequirements(scheduler.NewRequirement(instanceGeneration, corev1.NodeSelectorOpIn, "3")),
 			))
-			cloudProvider.InstanceTypes = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance generation using Gt operator in requirement.
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -933,7 +934,7 @@ var _ = Describe("Instance Type Selection", func() {
 				),
 				fake.WithRequirements(scheduler.NewRequirement(instanceGeneration, corev1.NodeSelectorOpIn, "4")),
 			))
-			cloudProvider.InstanceTypes = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance generation using Lt operator in requirement.
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -962,7 +963,7 @@ var _ = Describe("Instance Type Selection", func() {
 				},
 			})
 
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod1, pod2)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod1, pod2)
 			node1 := ExpectScheduled(ctx, env.Client, pod1)
 			node2 := ExpectScheduled(ctx, env.Client, pod2)
 
@@ -1010,7 +1011,7 @@ var _ = Describe("Instance Type Selection", func() {
 				),
 				fake.WithRequirements(scheduler.NewRequirement(instanceGeneration, corev1.NodeSelectorOpIn, "4")),
 			))
-			cloudProvider.InstanceTypes = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance generation using Lt operator in requirement.
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -1038,7 +1039,7 @@ var _ = Describe("Instance Type Selection", func() {
 				},
 			})
 
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod1, pod2)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod1, pod2)
 			ExpectNotScheduled(ctx, env.Client, pod1)
 			ExpectNotScheduled(ctx, env.Client, pod2)
 		})
@@ -1092,7 +1093,7 @@ var _ = Describe("Instance Type Selection", func() {
 					},
 				),
 			))
-			cloudProvider.InstanceTypes = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on both In and NotIn operators for instance-type requirement.
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -1127,7 +1128,7 @@ var _ = Describe("Instance Type Selection", func() {
 				},
 			})
 
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod1, pod2)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod1, pod2)
 			node1 := ExpectScheduled(ctx, env.Client, pod1)
 			node2 := ExpectScheduled(ctx, env.Client, pod2)
 
@@ -1209,7 +1210,7 @@ var _ = Describe("Instance Type Selection", func() {
 				),
 				fake.WithRequirements(scheduler.NewRequirement(instanceGeneration, corev1.NodeSelectorOpIn, "5")),
 			))
-			cloudProvider.InstanceTypes = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance generation using Gt operator in requirement.
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -1244,7 +1245,7 @@ var _ = Describe("Instance Type Selection", func() {
 				},
 			})
 
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod1, pod2)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod1, pod2)
 			node1 := ExpectScheduled(ctx, env.Client, pod1)
 			node2 := ExpectScheduled(ctx, env.Client, pod2)
 
@@ -1257,12 +1258,12 @@ var _ = Describe("Instance Type Selection", func() {
 		It("schedule should fail if minimum number of InstanceTypes is not met as per the minValues in the requirement", func() {
 			// Construct InstanceTypeOptions
 			var instanceTypes []*cloudprovider.InstanceType
-			for i, instanceType := range cloudProvider.InstanceTypes {
+			for i, instanceType := range cloudProvider.InstanceTypeList() {
 				if i < 10 {
 					instanceTypes = append(instanceTypes, instanceType)
 				}
 			}
-			cloudProvider.InstanceTypes = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance-type requirement such that it is more than
 			// the number of instanceTypes that the scheduler has from the requirement.
@@ -1278,7 +1279,7 @@ var _ = Describe("Instance Type Selection", func() {
 			pod := test.UnschedulablePod()
 
 			// Pods are not scheduled since the requirements are not met
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 		It("schedule should fail if minimum number of InstanceTypes is not met as per the minValues in the requirement after truncation", func() {
@@ -1317,7 +1318,7 @@ var _ = Describe("Instance Type Selection", func() {
 				),
 			))
 			// We have the required InstanceTypes that meet the minValues requirement.
-			cloudProvider.InstanceTypes = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 			// The truncation is changed from the default to 1 for the ease of testing.
 			// This will truncate the 2 InstanceTypes to 1 resulting in breaking the minValue requirement and hence should fail the scheduling.
 			scheduling.MaxInstanceTypes = 1
@@ -1349,7 +1350,7 @@ var _ = Describe("Instance Type Selection", func() {
 				},
 			})
 			// Pods are not scheduled since the requirements are not met
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod1, pod2)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod1, pod2)
 			ExpectNotScheduled(ctx, env.Client, pod1)
 			ExpectNotScheduled(ctx, env.Client, pod2)
 		})
@@ -1388,7 +1389,7 @@ var _ = Describe("Instance Type Selection", func() {
 					},
 				),
 			))
-			cloudProvider.InstanceTypes = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on instance-type requirement with multiple operators
 			// like "In", "Exists"
@@ -1424,7 +1425,7 @@ var _ = Describe("Instance Type Selection", func() {
 				},
 			})
 
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod1, pod2)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod1, pod2)
 			node1 := ExpectScheduled(ctx, env.Client, pod1)
 			node2 := ExpectScheduled(ctx, env.Client, pod2)
 
@@ -1469,7 +1470,7 @@ var _ = Describe("Instance Type Selection", func() {
 					},
 				),
 			))
-			cloudProvider.InstanceTypes = instanceTypes
+			cloudProvider.SetInstanceTypes(instanceTypes)
 
 			// Define NodePool that has minValues on multiple requirements
 			nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
@@ -1504,7 +1505,7 @@ var _ = Describe("Instance Type Selection", func() {
 				},
 			})
 
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod1, pod2)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod1, pod2)
 			node1 := ExpectScheduled(ctx, env.Client, pod1)
 			node2 := ExpectScheduled(ctx, env.Client, pod2)
 

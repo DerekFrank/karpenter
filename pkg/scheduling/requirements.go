@@ -284,6 +284,19 @@ func (r Requirements) HasMinValues() bool {
 	return false
 }
 
+// Equal returns whether r and o hold the same requirements, by Requirement.Equal.
+func (r Requirements) Equal(o Requirements) bool {
+	if len(r) != len(o) {
+		return false
+	}
+	for key, req := range r {
+		if !req.Equal(o[key]) {
+			return false
+		}
+	}
+	return true
+}
+
 func (r Requirements) String() string {
 	result := make([]string, 0, len(r))
 

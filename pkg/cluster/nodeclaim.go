@@ -1,0 +1,323 @@
+/*
+Copyright The Kubernetes Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package cluster
+
+import (
+	"context"
+	"reflect"
+	"slices"
+	"time"
+
+	"github.com/samber/lo"
+	"go.uber.org/multierr"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/clock"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
+	"sigs.k8s.io/karpenter/pkg/metrics"
+	"sigs.k8s.io/karpenter/pkg/operator/options"
+	"sigs.k8s.io/karpenter/pkg/state"
+)
+
+// NodeClaimDerived are the fields derived about a NodeClaim from other stores. A managed node reads only its
+// NodeClaim's entry.
+type NodeClaimDerived struct {
+	// Linked is the NodeClaim's node's Node and what that Node's entry carries, contributed by the Node store keyed by
+	// each tracked Node's owner reference. A pod event writes the Node's entry, then this one. It's the zero LinkedNode
+	// while the NodeClaim is in flight, before registration sets the owner reference, and once the Node is gone.
+	Linked LinkedNode
+	// Cost is what the NodeClaim costs per hour: the price the NodeClaimPriceProvider gives for the NodeClaim alone, or
+	// its offering's price, from the instance type and offering stores, with the NodeOverlays its own labels meet
+	// applied: those carry its NodePool's name and template labels from its creation, so a NodePool's labels changed
+	// since don't reprice it. It's 0 for a NodeClaim without every costLabel, one the provider doesn't price alone
+	// whose NodeClass's instance types aren't published, with its NodeOverlays evaluated, for its current generation,
+	// or one nothing prices. Derived from the NodeClaim's own entry (deriveCost).
+	Cost float64
+}
+
+// LinkedNode is the tracked Node whose owner reference names a NodeClaim, and the usage on that Node's entry. The
+// repair policies the Node's conditions match stay on the Node's entry (node.Derived.RepairPolicyMatches): a reader of
+// them Gets the Node this names from the Node store.
+type LinkedNode struct {
+	// Node is the Node, or nil for none. It's the Node store's object, read-only.
+	Node *corev1.Node
+	// Usage is the usage on Node's entry: the pods bound to it (requests, limits, host ports, volumes, DaemonSet usage,
+	// pod counts) and its CSINode's drivers. It's empty while Node is nil.
+	Usage node.Usage
+}
+
+// NodeClaimIntent is what Karpenter decided about a NodeClaim's node. It drops with the NodeClaim.
+type NodeClaimIntent struct {
+	// Deletion marks the node while a disruption command disrupts it. Disruption holds its handle.
+	Deletion state.Intended[bool]
+	// Nomination marks the node as the target of a pending pod in a recent scheduling pass, until it lapses.
+	// Provisioning holds its handle.
+	Nomination state.Intended[bool]
+	// BufferPods counts the virtual CapacityBuffer pods the provisioner's last scheduling pass placed on the node.
+	// Provisioning holds its handle.
+	BufferPods state.Intended[int]
+}
+
+// NodeClaimEntry is a NodeClaim's entry, a managed node's: the NodeClaim, the Node it links with that Node's usage, and
+// the intent kept about the node. ViewOfNodeClaim reads its facts; Registered, InFlight, Deleting, Nominated and
+// HasBufferPods read what only a managed node has.
+type NodeClaimEntry = state.Entry[*v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]
+
+type nodeClaimStore = state.Store[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]
+
+// NodeClaimIndex is an Index of the NodeClaims by values of type V, such as NodeClaimsByProviderID.
+type NodeClaimIndex[V comparable] = state.Index[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, V]
+
+// NodeClaims are the NodeClaims of the cloud provider's node classes, by name: an object store over the newest version
+// of each NodeClaim, and the store of managed nodes, launched or in flight. The NodeClaim is the source of truth for
+// Karpenter's view of the nodes it manages, so the intent about a node lives on its NodeClaim's entry and drops with
+// it. Disruption, static provisioning, limits and nominations read only this store.
+//
+// It's the one object store with a filter: a NodeClaim of another provider's node class is no node of Karpenter's, and
+// every reader, a Derive's key, a List, a Get and a controller's source, would otherwise have to leave it out.
+type NodeClaims struct {
+	state.Reader[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]
+	store *nodeClaimStore
+	// byProviderID is NodeClaimsByProviderID, and byNodePool indexes the NodeClaims by their NodePool label.
+	byProviderID *NodeClaimIndex[string]
+	byNodePool   *NodeClaimIndex[string]
+}
+
+func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKind) *NodeClaims {
+	store := state.NewObjectStore[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent](from, state.WithClock(clk),
+		state.WithFilter(func(nodeClaim *v1.NodeClaim) bool {
+			return nodeClaim.Spec.NodeClassRef != nil && slices.Contains(managed, nodeClaim.Spec.NodeClassRef.GroupKind())
+		}))
+	return &NodeClaims{
+		Reader: store.Reader,
+		store:  store,
+		byProviderID: state.NewIndex(store, func(_ string, e NodeClaimEntry) []string {
+			return lo.Ternary(e.Object.Status.ProviderID != "", []string{e.Object.Status.ProviderID}, nil)
+		}),
+		byNodePool: state.NewIndex(store, func(_ string, e NodeClaimEntry) []string {
+			return lo.Ternary(e.Object.Labels[v1.NodePoolLabelKey] != "", []string{e.Object.Labels[v1.NodePoolLabelKey]}, nil)
+		}),
+	}
+}
+
+// deriveNodes carries each tracked Node and its usage to the Linked field of the entry of the NodeClaim its
+// owner reference names, by name and UID. It reads the Node's whole entry, so a pod bound to the Node changes the
+// NodeClaim's entry too, and Reads the NodeClaim it names, so a NodeClaim that appears, or is recreated under the
+// name, is joined again.
+func (n *NodeClaims) deriveNodes(nodes *node.Store) {
+	state.Derive(nodes.Reader, n.store, n.linkedNodeKey, linkedNodeOf, linkedField,
+		state.Reads(n.Reader, func(_ string, e node.Entry) []string {
+			return lo.Ternary(node.OwnerNodeClaim(e.Object) != "", []string{node.OwnerNodeClaim(e.Object)}, nil)
+		}))
+}
+
+// Launched returns whether the NodeClaim has a providerID: its instance exists.
+func Launched(e NodeClaimEntry) bool { return e.Object != nil && e.Object.Status.ProviderID != "" }
+
+// Registered returns whether the managed node's Node is linked and carries the registered label.
+func Registered(e NodeClaimEntry) bool { return registered(e.Object, e.Derived.Linked.Node) }
+
+// InFlight returns whether the managed node has no Node yet: it's launching, or its Node is registering.
+func InFlight(e NodeClaimEntry) bool { return e.Derived.Linked.Node == nil }
+
+// Nominated returns whether the managed node was the target of a pending pod in a recent scheduling pass, at now.
+func Nominated(e NodeClaimEntry, now time.Time) bool {
+	nominated, holds := e.Intent.Nomination.At(now)
+	return nominated && holds
+}
+
+// HasBufferPods returns whether the provisioner's last scheduling pass placed a virtual buffer pod on the managed node.
+func HasBufferPods(e NodeClaimEntry) bool { return e.Intent.BufferPods.Value > 0 }
+
+// linkedNodeKey is the NodeClaim a tracked Node links to: the one its owner reference names, by name and UID. A Node
+// whose owner reference names another UID, such as one left from an earlier NodeClaim of the same name, links to
+// nothing.
+func (n *NodeClaims) linkedNodeKey(_ string, e node.Entry) string {
+	if !node.Tracked(e.Object) {
+		return ""
+	}
+	owner, ok := node.OwnerReference(e.Object)
+	if !ok {
+		return ""
+	}
+	nodeClaim, ok := n.Get(owner.Name, client.UnsafeDisableDeepCopy)
+	if !ok || nodeClaim.Object.UID != owner.UID {
+		return ""
+	}
+	return owner.Name
+}
+
+// linkedNodeOf is a tracked Node's contribution to the NodeClaim its owner reference names: the Node and its usage. A
+// NodeClaim has one such Node, as a Value needs; were two to name it, the last to change would be its Node, and the
+// first to leave would zero it.
+func linkedNodeOf(_ string, e node.Entry) state.Value[LinkedNode] {
+	return state.Value[LinkedNode]{V: LinkedNode{Node: e.Object, Usage: e.Derived.Usage}}
+}
+
+func linkedField(f *NodeClaimDerived) *LinkedNode { return &f.Linked }
+
+// Equal reports whether both are the same Node entry's: a Node entry's fields never change once stored, so the same
+// Node and the same usage maps are the same fields; equal fields in new maps compare unequal, which costs a write. It's
+// the Value's comparison on every change of a Node's entry, so it compares by reference rather than reflection.
+func (n LinkedNode) Equal(o LinkedNode) bool { return n.Node == o.Node && sameUsage(n.Usage, o.Usage) }
+
+// sameUsage returns whether a and b are the same usage: equal counts, and the same maps and slices.
+func sameUsage(a, b node.Usage) bool {
+	return a.Pods == b.Pods && a.Terminating == b.Terminating && a.DoNotDisrupt == b.DoNotDisrupt &&
+		a.DisruptionCost == b.DisruptionCost && a.HostPorts == b.HostPorts &&
+		same(a.Requests, b.Requests) && same(a.Limits, b.Limits) && same(a.DaemonSetRequests, b.DaemonSetRequests) &&
+		same(a.DaemonSetLimits, b.DaemonSetLimits) && same(a.Volumes, b.Volumes) && same(a.AntiAffinityPods, b.AntiAffinityPods) &&
+		len(a.CSIDrivers) == len(b.CSIDrivers) && same(a.CSIDrivers, b.CSIDrivers)
+}
+
+// same returns whether two maps or two slices are the same one, by reference.
+func same(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }
+
+// deleted returns whether the NodeClaim is being deleted or its instance is terminating: the NodeClaim's own part of
+// NodeView.Deleting, which a FromObject Derive, reading neither the deletion mark nor the linked Node, reads alone.
+func deleted(nodeClaim *v1.NodeClaim) bool {
+	return !nodeClaim.DeletionTimestamp.IsZero() || conditionTrue(nodeClaim, v1.ConditionTypeInstanceTerminating)
+}
+
+func rebooting(nodeClaim *v1.NodeClaim) bool {
+	return conditionTrue(nodeClaim, v1.ConditionTypeRebooting)
+}
+
+// conditionTrue returns whether the NodeClaim's condition is true. It reads the conditions without
+// StatusConditions, which sets the NodeClaim's missing conditions Unknown, so that it never writes the NodeClaim that
+// cluster state shares.
+func conditionTrue(nodeClaim *v1.NodeClaim, conditionType string) bool {
+	for i := range nodeClaim.Status.Conditions {
+		if nodeClaim.Status.Conditions[i].Type == conditionType {
+			return nodeClaim.Status.Conditions[i].Status == metav1.ConditionTrue
+		}
+	}
+	return false
+}
+
+type nodeClaimIntent[V any] = state.Intent[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, V]
+
+// Deletion is the handle of the deletion mark on a NodeClaim's node, which the disruption queue holds while a command
+// disrupts the node. Each mark is a Get and an Update of the NodeClaim's entry, again on a conflict, since the queue
+// marks and unmarks a command's candidates once.
+type Deletion struct {
+	nodeClaims *NodeClaims
+	intent     *nodeClaimIntent[bool]
+}
+
+func newDeletion(n *NodeClaims) *Deletion {
+	return &Deletion{nodeClaims: n, intent: intent.New(n.store, intent.NodeClaimResource, metrics.NodeClaimIntentStore, metrics.DeletionIntentField, deletionOf)}
+}
+
+func deletionOf(i *NodeClaimIntent) *state.Intended[bool] { return &i.Deletion }
+
+// Mark marks the NodeClaims' nodes for deletion. A NodeClaim cluster state doesn't hold is skipped. It returns the
+// Conflict errors of the marks whose retries ran out.
+func (d *Deletion) Mark(nodeClaimNames ...string) error {
+	return d.write(true, nodeClaimNames)
+}
+
+// Unmark clears the NodeClaims' deletion marks, as Mark marks them.
+func (d *Deletion) Unmark(nodeClaimNames ...string) error {
+	return d.write(false, nodeClaimNames)
+}
+
+func (d *Deletion) write(marked bool, nodeClaimNames []string) error {
+	var errs error
+	for _, name := range nodeClaimNames {
+		errs = multierr.Append(errs, intent.Write(d.nodeClaims.Reader, d.intent, deletionOf, metrics.NodeClaimIntentStore, metrics.DeletionIntentField, name, state.Intended[bool]{Value: marked}))
+	}
+	return errs
+}
+
+// Nomination is the handle of the nomination of a NodeClaim's node for a pending pod, which the provisioner holds. A
+// nomination lapses NominationWindow after it's written, its Until, and the entry notifies the lapse; readers read it
+// with Intended.At, as Nominated does.
+type Nomination struct {
+	nodeClaims *NodeClaims
+	intent     *nodeClaimIntent[bool]
+	clock      clock.Clock
+}
+
+// minNominationWindow is the shortest a nomination holds.
+const minNominationWindow = 10 * time.Second
+
+// NominationWindow is how long a nomination holds: twice the batch's longest duration, and at least 10s.
+func NominationWindow(ctx context.Context) time.Duration {
+	return max(2*options.FromContext(ctx).BatchMaxDuration, minNominationWindow)
+}
+
+func newNomination(clk clock.Clock, n *NodeClaims) *Nomination {
+	return &Nomination{
+		nodeClaims: n,
+		intent:     intent.New(n.store, intent.NodeClaimResource, metrics.NodeClaimIntentStore, metrics.NominationIntentField, nominationOf),
+		clock:      clk,
+	}
+}
+
+func nominationOf(i *NodeClaimIntent) *state.Intended[bool] { return &i.Nomination }
+
+// Nominate records that the NodeClaim's node was the target of a pending pod in a scheduling pass, for the
+// NominationWindow of ctx's options, extending a nomination that holds: it writes the nomination with its Until with a
+// Get and an Update, again on a conflict, since the scheduler can't requeue. A NodeClaim cluster state doesn't hold is
+// skipped. It returns a Conflict error once its retries run out.
+func (n *Nomination) Nominate(ctx context.Context, nodeClaimName string) error {
+	return intent.Write(n.nodeClaims.Reader, n.intent, nominationOf, metrics.NodeClaimIntentStore, metrics.NominationIntentField,
+		nodeClaimName, state.Intended[bool]{Value: true, Until: n.clock.Now().Add(NominationWindow(ctx))})
+}
+
+// BufferPods is the handle of the buffer pod counts on NodeClaims' nodes, which the provisioner holds.
+type BufferPods struct {
+	intent     *nodeClaimIntent[int]
+	nodeClaims *NodeClaims
+}
+
+func newBufferPods(n *NodeClaims) *BufferPods {
+	return &BufferPods{
+		intent:     intent.New(n.store, intent.NodeClaimResource, metrics.NodeClaimIntentStore, metrics.BufferPodsIntentField, bufferPodsOf),
+		nodeClaims: n,
+	}
+}
+
+func bufferPodsOf(i *NodeClaimIntent) *state.Intended[int] { return &i.BufferPods }
+
+// Replace replaces the buffer pod counts with counts, by NodeClaim name. The provisioner calls it after each
+// scheduling pass with the virtual buffer pods it placed on each node; a node missing from counts no longer hosts any,
+// and its count is written to zero. Each count that changes is a Get and an Update of the NodeClaim's entry, again on
+// a conflict, since the provisioner can't requeue a pass. It returns the Conflict errors of the counts whose retries
+// ran out.
+func (b *BufferPods) Replace(counts map[string]int) error {
+	var errs error
+	write := func(name string, count int) {
+		errs = multierr.Append(errs, intent.Write(b.nodeClaims.Reader, b.intent, bufferPodsOf, metrics.NodeClaimIntentStore, metrics.BufferPodsIntentField, name, state.Intended[int]{Value: count}))
+	}
+	for name, e := range b.nodeClaims.List(client.UnsafeDisableDeepCopy) {
+		if _, ok := counts[name]; !ok && e.Intent.BufferPods.Value != 0 {
+			write(name, 0)
+		}
+	}
+	for name, count := range counts {
+		write(name, count)
+	}
+	return errs
+}

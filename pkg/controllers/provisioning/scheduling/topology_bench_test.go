@@ -29,7 +29,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -41,11 +40,13 @@ func BenchmarkNewTopology(b *testing.B) {
 
 			cp := fake.NewCloudProvider()
 			instanceTypes := fake.InstanceTypes(400)
-			cp.InstanceTypes = instanceTypes
+			cp.SetInstanceTypes(instanceTypes)
 
 			client := fakecr.NewFakeClient()
 			clk := &clock.RealClock{}
-			cl := state.NewCluster(clk, client, cp)
+			state := emptyState(ctx, clk, cp)
+			b.Cleanup(state.Close)
+			cl := state.Nodes
 
 			nodePools := benchNodePools(np)
 			itsByNP := map[string][]*cloudprovider.InstanceType{}

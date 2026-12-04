@@ -21,6 +21,7 @@ import (
 
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
 	"github.com/prometheus/client_golang/prometheus"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -67,7 +68,7 @@ var (
 var (
 	Method = opmetrics.Label{
 		Name: metricLabelMethod,
-		Help: "The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `GetInstanceTypes`, `IsDrifted`.",
+		Help: "The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `InstanceTypes`, `IsDrifted`.",
 	}
 	Provider = opmetrics.Label{
 		Name: metricLabelProvider,
@@ -186,14 +187,15 @@ func (d *decorator) List(ctx context.Context) ([]*v1.NodeClaim, error) {
 	return nodeClaims, err
 }
 
-func (d *decorator) GetInstanceTypes(ctx context.Context, nodePool *v1.NodePool) ([]*cloudprovider.InstanceType, error) {
-	method := "GetInstanceTypes"
+func (d *decorator) InstanceTypes(ctx context.Context, nodeClass client.Object) (cloudprovider.InstanceTypeSet, error) {
+	method := "InstanceTypes"
 	defer metrics.Measure(MethodDuration, getLabelsMapForDuration(ctx, d, method))()
-	instanceType, err := d.CloudProvider.GetInstanceTypes(ctx, nodePool)
+	set, err := d.CloudProvider.InstanceTypes(ctx, nodeClass)
 	if err != nil {
-		ErrorsTotal.Inc(getLabelsMapForError(ctx, d, method, nodePoolNameForNodePool(nodePool), err))
+		// A NodeClass can back several NodePools, so there is no single NodePool to label.
+		ErrorsTotal.Inc(getLabelsMapForError(ctx, d, method, "", err))
 	}
-	return instanceType, err
+	return set, err
 }
 
 func (d *decorator) IsDrifted(ctx context.Context, nodeClaim *v1.NodeClaim) (cloudprovider.DriftReason, error) {
@@ -232,13 +234,6 @@ func nodePoolNameForNodeClaim(nodeClaim *v1.NodeClaim) string {
 		return ""
 	}
 	return nodeClaim.Labels[v1.NodePoolLabelKey]
-}
-
-func nodePoolNameForNodePool(nodePool *v1.NodePool) string {
-	if nodePool == nil {
-		return ""
-	}
-	return nodePool.Name
 }
 
 // GetErrorTypeLabelValue returns the label for a known CloudProvider error.

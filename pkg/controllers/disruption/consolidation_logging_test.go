@@ -29,7 +29,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
+
 	"sigs.k8s.io/karpenter/pkg/events"
 	pkgscheduling "sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -477,15 +477,7 @@ var _ = Describe("Command.String", func() {
 })
 
 func mockCandidate(name string) *Candidate {
-	return &Candidate{
-		StateNode: &state.StateNode{
-			Node: &corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: name,
-				},
-			},
-		},
-	}
+	return testCandidate(&v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
 }
 
 var _ = Describe("Command.LogValues", func() {
@@ -531,22 +523,17 @@ var _ = Describe("ConsolidationCandidate event", func() {
 		recorder := test.NewEventRecorder()
 
 		// Create a mock candidate with Node and NodeClaim
-		candidate := &Candidate{
-			StateNode: &state.StateNode{
-				Node: &corev1.Node{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-node",
-						UID:  "test-node-uid",
-					},
-				},
-				NodeClaim: &v1.NodeClaim{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-nodeclaim",
-						UID:  "test-nodeclaim-uid",
-					},
-				},
+		candidate := testCandidate(&v1.NodeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "test-nodeclaim",
+				UID:  "test-nodeclaim-uid",
 			},
-		}
+		}, &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "test-node",
+				UID:  "test-node-uid",
+			},
+		})
 
 		// Create a command with candidates but no replacements (delete consolidation)
 		cmd := Command{
@@ -575,7 +562,7 @@ var _ = Describe("launchCapacityType", func() {
 		}))).To(Succeed())
 		DeferCleanup(test.ResetCapacityTypeClasses)
 	})
-	DescribeTable("picks the launch capacity type",
+	DescribeTable("should pick the launch capacity type",
 		func(allowed []string, expected string) {
 			requirement := pkgscheduling.NewRequirement(v1.CapacityTypeLabelKey, corev1.NodeSelectorOpIn, allowed...)
 			Expect(launchCapacityType(requirement)).To(Equal(expected))

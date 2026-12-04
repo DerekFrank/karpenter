@@ -54,7 +54,7 @@ func TestAPIs(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(v1alpha1.CRDs...), test.WithFieldIndexers(test.NodeClaimProviderIDFieldIndexer(ctx)))
+	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(v1alpha1.CRDs...))
 	cloudProvider = fake.NewCloudProvider()
 })
 
@@ -137,24 +137,6 @@ var _ = Describe("NodeClaimUtils", func() {
 		}))
 	})
 	Context("List", func() {
-		It("should filter by provider ID", func() {
-			ncs := lo.Times(2, func(_ int) *v1.NodeClaim {
-				return test.NodeClaim(v1.NodeClaim{
-					Spec: v1.NodeClaimSpec{
-						NodeClassRef: &v1.NodeClassReference{
-							Group: "karpenter.test.sh",
-							Kind:  "TestNodeClass",
-							Name:  "default",
-						},
-					},
-				})
-			})
-			ExpectApplied(ctx, env.Client, ncs[0], ncs[1])
-			res, err := nodeclaimutils.ListManaged(ctx, env.Client, cloudProvider, nodeclaimutils.ForProviderID(ncs[0].Status.ProviderID))
-			Expect(err).To(BeNil())
-			Expect(len(res)).To(Equal(1))
-			Expect(res[0].Name).To(Equal(ncs[0].Name))
-		})
 		It("should filter by NodePool", func() {
 			ncs := lo.Times(2, func(i int) *v1.NodeClaim {
 				return test.NodeClaim(v1.NodeClaim{
@@ -173,7 +155,7 @@ var _ = Describe("NodeClaimUtils", func() {
 				})
 			})
 			ExpectApplied(ctx, env.Client, ncs[0], ncs[1])
-			res, err := nodeclaimutils.ListManaged(ctx, env.Client, cloudProvider, nodeclaimutils.ForNodePool(ncs[0].Labels[v1.NodePoolLabelKey]))
+			res, err := nodeclaimutils.ListManaged(ctx, env.Overlay, cloudProvider, nodeclaimutils.ForNodePool(ncs[0].Labels[v1.NodePoolLabelKey]))
 			Expect(err).To(BeNil())
 			Expect(len(res)).To(Equal(1))
 			Expect(res[0].Name).To(Equal(ncs[0].Name))
@@ -216,7 +198,7 @@ var _ = Describe("NodeClaimUtils", func() {
 				},
 			})
 			ExpectApplied(ctx, env.Client, managed, unmanagedByGroup, unmanagedByKind, unmanaged)
-			res, err := nodeclaimutils.ListManaged(ctx, env.Client, cloudProvider)
+			res, err := nodeclaimutils.ListManaged(ctx, env.Overlay, cloudProvider)
 			Expect(err).To(BeNil())
 			Expect(len(res)).To(Equal(1))
 			Expect(res[0].Name).To(Equal(managed.Name))
