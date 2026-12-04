@@ -34,8 +34,9 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
+
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -67,29 +68,23 @@ func makeInstanceType(name string, price float64) *cloudprovider.InstanceType {
 // nodeName is used for the node, poolName for the NodePool, instanceType may be nil,
 // and pods are the reschedulable pods assigned to the candidate.
 func makeCandidate(nodeName string, np *v1.NodePool, it *cloudprovider.InstanceType, pods []*corev1.Pod) *Candidate {
-	node := &corev1.Node{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: nodeName,
-			Labels: map[string]string{
-				v1.NodePoolLabelKey:      np.Name,
-				corev1.LabelTopologyZone: "test-zone-1",
-				v1.CapacityTypeLabelKey:  v1.CapacityTypeOnDemand,
-			},
+	meta := metav1.ObjectMeta{
+		Name: nodeName,
+		Labels: map[string]string{
+			v1.NodePoolLabelKey:      np.Name,
+			corev1.LabelTopologyZone: "test-zone-1",
+			v1.CapacityTypeLabelKey:  v1.CapacityTypeOnDemand,
 		},
 	}
-	sn := &state.StateNode{
-		Node: node,
-	}
+	c := testCandidate(&v1.NodeClaim{ObjectMeta: meta}, &corev1.Node{ObjectMeta: *meta.DeepCopy()})
 	// EvictionCost reads the PodDeletionCostManagement gate off the context, so
 	// default Options must be injected. Gate-branching specs live in suite_test.go.
-	return &Candidate{
-		StateNode:                sn,
-		instanceType:             it,
-		NodePool:                 np,
-		reschedulablePods:        pods,
-		Price:                    disruptionutils.ResolveOfferingPrice(sn.Labels(), it),
-		RescheduleDisruptionCost: disruptionutils.ComputeRescheduleDisruptionCost(options.ToContext(context.Background(), &options.Options{}), pods),
-	}
+	c.instanceType = it
+	c.NodePool = np
+	c.reschedulablePods = pods
+	c.Price = disruptionutils.ResolveOfferingPrice(c.Labels(), it)
+	c.RescheduleDisruptionCost = disruptionutils.ComputeRescheduleDisruptionCost(options.ToContext(context.Background(), &options.Options{}), pods)
+	return c
 }
 
 // makeNodePool creates a NodePool with the given name and consolidation policy.
@@ -123,12 +118,12 @@ func makePod(name string, deletionCost string) *corev1.Pod {
 	return p
 }
 
-// candidateNodes extracts the StateNode references from candidates for use as
+// candidateNodes extracts the node views from candidates for use as
 // the allNodes parameter to computeNodePoolTotals in tests.
-func candidateNodes(candidates []*Candidate) []*state.StateNode {
-	nodes := make([]*state.StateNode, len(candidates))
+func candidateNodes(candidates []*Candidate) []karpentercluster.NodeView {
+	nodes := make([]karpentercluster.NodeView, len(candidates))
 	for i, c := range candidates {
-		nodes[i] = c.StateNode
+		nodes[i] = c.NodeView
 	}
 	return nodes
 }
@@ -170,15 +165,11 @@ func makeShouldDisruptCandidate(np *v1.NodePool, policy v1.ConsolidationPolicy) 
 
 	it := makeInstanceType("m7i.xlarge", 4.84)
 
-	return &Candidate{
-		StateNode: &state.StateNode{
-			Node:      node,
-			NodeClaim: nc,
-		},
-		instanceType:             it,
-		NodePool:                 np,
-		RescheduleDisruptionCost: disruptionutils.PerNodeBaseDisruptionCost + 1, // non-empty so consolidation ShouldDisrupt accepts it
-	}
+	c := testCandidate(nc, node)
+	c.instanceType = it
+	c.NodePool = np
+	c.RescheduleDisruptionCost = disruptionutils.PerNodeBaseDisruptionCost + 1 // non-empty so consolidation ShouldDisrupt accepts it
+	return c
 }
 
 var _ = Describe("Balanced Scoring", func() {
@@ -253,7 +244,8 @@ var _ = Describe("Balanced Scoring", func() {
 			}
 			nodePoolTotals := computeNodePoolTotals(context.Background(), allCandidates, candidateNodes(allCandidates), nil)
 			cmd := Command{
-				Candidates: []*Candidate{allCandidates[0], allCandidates[1]},
+				Candidates:          []*Candidate{allCandidates[0], allCandidates[1]},
+				PoolDisruptionCosts: computePoolDisruptionCosts([]*Candidate{allCandidates[0], allCandidates[1]}),
 			}
 			allApproved, perPool := EvaluateBalancedMove(ctx, cmd, nodePoolTotals)
 			// Non-Balanced pools are not subject to scoring; they must not appear
@@ -272,7 +264,8 @@ var _ = Describe("Balanced Scoring", func() {
 			}
 			emptyTotals := map[string]NodePoolTotals{}
 			cmd := Command{
-				Candidates: candidates,
+				Candidates:          candidates,
+				PoolDisruptionCosts: computePoolDisruptionCosts(candidates),
 			}
 			allApproved, perPool := EvaluateBalancedMove(ctx, cmd, emptyTotals)
 			poolResult := perPool["pool-missing"]
@@ -296,7 +289,8 @@ var _ = Describe("Balanced Scoring", func() {
 
 			// Command deletes 1 node (index 0)
 			cmd := Command{
-				Candidates: []*Candidate{allCandidates[0]},
+				Candidates:          []*Candidate{allCandidates[0]},
+				PoolDisruptionCosts: computePoolDisruptionCosts([]*Candidate{allCandidates[0]}),
 			}
 
 			allApproved, perPool := EvaluateBalancedMove(ctx, cmd, nodePoolTotals)
@@ -329,7 +323,8 @@ var _ = Describe("Balanced Scoring", func() {
 
 			// Command deletes 1 node from each pool
 			cmd := Command{
-				Candidates: []*Candidate{balancedCandidates[0], emptyCandidates[0]},
+				Candidates:          []*Candidate{balancedCandidates[0], emptyCandidates[0]},
+				PoolDisruptionCosts: computePoolDisruptionCosts([]*Candidate{balancedCandidates[0], emptyCandidates[0]}),
 			}
 
 			allApproved, perPool := EvaluateBalancedMove(ctx, cmd, nodePoolTotals)
@@ -373,7 +368,8 @@ var _ = Describe("Balanced Scoring", func() {
 
 				// Delete the heavy node from pool B + 1 from pool A
 				cmd := Command{
-					Candidates: []*Candidate{poolACandidates[0], poolBCandidates[0]},
+					Candidates:          []*Candidate{poolACandidates[0], poolBCandidates[0]},
+					PoolDisruptionCosts: computePoolDisruptionCosts([]*Candidate{poolACandidates[0], poolBCandidates[0]}),
 				}
 				_, perPool := EvaluateBalancedMove(ctx, cmd, nodePoolTotals)
 
@@ -395,7 +391,8 @@ var _ = Describe("Balanced Scoring", func() {
 				nodePoolTotals2 := computeNodePoolTotals(context.Background(), allCandidates2, candidateNodes(allCandidates2), nil)
 
 				cmd2 := Command{
-					Candidates: []*Candidate{poolACandidates[0], poolBCandidates2[0]},
+					Candidates:          []*Candidate{poolACandidates[0], poolBCandidates2[0]},
+					PoolDisruptionCosts: computePoolDisruptionCosts([]*Candidate{poolACandidates[0], poolBCandidates2[0]}),
 				}
 				_, perPool2 := EvaluateBalancedMove(ctx, cmd2, nodePoolTotals2)
 				resultB := perPool2["pool-b"]
@@ -512,8 +509,9 @@ var _ = Describe("Balanced Scoring", func() {
 				),
 			)
 			cmd := Command{
-				Candidates:   []*Candidate{candidate},
-				Replacements: []*Replacement{{}},
+				Candidates:          []*Candidate{candidate},
+				PoolDisruptionCosts: computePoolDisruptionCosts([]*Candidate{candidate}),
+				Replacements:        []*Replacement{{}},
 				Results: pscheduling.Results{
 					NewNodeClaims: []*pscheduling.NodeClaim{
 						{
@@ -653,7 +651,7 @@ var _ = Describe("Balanced Scoring", func() {
 				makeCandidate("emit-node-0", np, it, []*corev1.Pod{pod}),
 				makeCandidate("emit-node-1", np, it, []*corev1.Pod{pod}),
 			}
-			cmd := Command{Candidates: candidates}
+			cmd := Command{Candidates: candidates, PoolDisruptionCosts: computePoolDisruptionCosts(candidates)}
 			perPool := map[string]ScoreResult{
 				"pool-emit-a": {SavingsFraction: 0.15, DisruptionFraction: 0.10, K: 2},
 			}
@@ -671,7 +669,7 @@ var _ = Describe("Balanced Scoring", func() {
 			candidates := []*Candidate{
 				makeCandidate("emit-node-0", np, it, []*corev1.Pod{pod}),
 			}
-			cmd := Command{Candidates: candidates}
+			cmd := Command{Candidates: candidates, PoolDisruptionCosts: computePoolDisruptionCosts(candidates)}
 			perPool := map[string]ScoreResult{
 				"pool-emit-b": {SavingsFraction: 0.03, DisruptionFraction: 0.10, K: 1},
 			}
@@ -689,7 +687,7 @@ var _ = Describe("Balanced Scoring", func() {
 				makeCandidate("emit-node-0", poolA, it, nil),
 				makeCandidate("emit-node-1", poolB, it, nil),
 			}
-			cmd := Command{Candidates: candidates}
+			cmd := Command{Candidates: candidates, PoolDisruptionCosts: computePoolDisruptionCosts(candidates)}
 			// Only pool-a has a result; pool-b is missing and does not produce a score event.
 			perPool := map[string]ScoreResult{
 				"pool-a-emit": {SavingsFraction: 0.10, DisruptionFraction: 0.05, K: v1.BalancedK},

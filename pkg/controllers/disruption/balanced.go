@@ -20,14 +20,15 @@ import (
 	"context"
 
 	"github.com/samber/lo"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
+
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
-	"sigs.k8s.io/karpenter/pkg/state/cost"
 )
 
 // NodePoolTotals holds precomputed cost and disruption sums for a NodePool.
@@ -37,19 +38,19 @@ type NodePoolTotals struct {
 }
 
 // computeNodePoolTotals builds NodePoolTotals for each pool represented in
-// allCandidates. TotalCost is read from ClusterCost (precomputed cluster state)
-// when available, falling back to summing candidate prices. TotalDisruptionCost
+// allCandidates. TotalCost is the NodePool's derived Cost (NodePoolFields.Cost)
+// when nodePools is given and the cost is positive, falling back to summing candidate prices. TotalDisruptionCost
 // is computed from ALL nodes in the pool (not just candidates), per the RFC:
 // "Non-candidate nodes still contribute to the denominators."
 //
 // For candidate nodes, we use the accurate RescheduleDisruptionCost already
 // computed from pod objects. For non-candidate nodes, we use the exact
-// disruption cost maintained incrementally on StateNode.
-func computeNodePoolTotals(_ context.Context, allCandidates []*Candidate, allNodes []*state.StateNode, clusterCost *cost.ClusterCost) map[string]NodePoolTotals {
-	// Build candidate lookup by node name for O(1) access.
-	candidateByName := make(map[string]*Candidate, len(allCandidates))
+// disruption cost maintained incrementally on the node's usage.
+func computeNodePoolTotals(_ context.Context, allCandidates []*Candidate, allNodes []karpentercluster.NodeView, nodePools *karpentercluster.NodePools) map[string]NodePoolTotals {
+	// Build candidate lookup by node key for O(1) access.
+	candidateByKey := make(map[karpentercluster.NodeKey]*Candidate, len(allCandidates))
 	for _, c := range allCandidates {
-		candidateByName[c.Name()] = c
+		candidateByKey[c.Key()] = c
 	}
 
 	// First pass over candidates: collect NodePool references and fallback cost.
@@ -79,7 +80,7 @@ func computeNodePoolTotals(_ context.Context, allCandidates []*Candidate, allNod
 		}
 		// Use candidate's precomputed cost when available (accurate, from pod objects).
 		// For non-candidate nodes, use the incrementally-maintained exact disruption cost.
-		if c, found := candidateByName[n.Name()]; found {
+		if c, found := candidateByKey[n.Key()]; found {
 			disruptionByPool[poolName] += c.RescheduleDisruptionCost
 		} else {
 			disruptionByPool[poolName] += n.DisruptionCost()
@@ -89,8 +90,10 @@ func computeNodePoolTotals(_ context.Context, allCandidates []*Candidate, allNod
 	totalsMap := make(map[string]NodePoolTotals, len(accum))
 	for name, a := range accum {
 		totalCost := a.totalCostFallback
-		if clusterCost != nil {
-			if cc := clusterCost.GetNodepoolCost(a.nodePool); cc > 0 {
+		if nodePools != nil {
+			e, _ := nodePools.Get(name, client.UnsafeDisableDeepCopy)
+			if cc := e.Derived.Cost.PerHour(); cc > 0 {
+
 				totalCost = cc
 			}
 		}

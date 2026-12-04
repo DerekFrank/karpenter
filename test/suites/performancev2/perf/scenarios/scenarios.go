@@ -65,7 +65,7 @@ var NodePools = perf.Scenario{
 	Sweep:   map[perf.Vector][]int{perf.VectorNodePools: {1, 10, 100, 1000, 10000}, perf.VectorPods: {100, 1000, 5000}},
 	Phases: []perf.PhaseSpec{
 		{Name: "scheduling", Summary: "Pods onto the one open NodePool: per-NodePool cost in NewScheduler and Solve (templates, instance type filtering, topology domain groups). Find the function with BenchmarkNewScheduler/vector=nodepools."},
-		{Name: "startup", Summary: "Restart the controller with the NodePools and nodes present: startup cost (cluster state sync, offerings, cost tracking, NodeOverlay store)."},
+		{Name: "startup", Summary: "Restart the controller with the NodePools and nodes present: startup cost (cluster state sync, offerings, the NodePools' cost derived from their NodeClaims', NodeOverlay store)."},
 	},
 	Run: func(r *perf.Run) {
 		n, pods := r.Size(perf.VectorNodePools), r.Size(perf.VectorPods)
