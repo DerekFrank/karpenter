@@ -74,14 +74,19 @@ type Controller struct {
 	registration   *Registration
 	initialization *Initialization
 	liveness       *Liveness
+
+	// nodeClaimsByProviderID maps a Node's and a ResourceSlice's events to the NodeClaim with the Node's providerID.
+	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
 }
 
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, podsBySimulatedNodeClaim *karpentercluster.PodIndex[string], registrations *karpentercluster.Registrations, registrationHooks []cloudprovider.NodeLifecycleHook) *Controller {
+func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, podsBySimulatedNodeClaim *karpentercluster.PodIndex[string],
+	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string], registrations *karpentercluster.Registrations, registrationHooks []cloudprovider.NodeLifecycleHook) *Controller {
 	return &Controller{
-		clock:         clk,
-		kubeClient:    kubeClient,
-		cloudProvider: cloudProvider,
-		recorder:      recorder,
+		nodeClaimsByProviderID: nodeClaimsByProviderID,
+		clock:                  clk,
+		kubeClient:             kubeClient,
+		cloudProvider:          cloudProvider,
+		recorder:               recorder,
 
 		launch:         &Launch{kubeClient: kubeClient, cloudProvider: cloudProvider, simulated: podsBySimulatedNodeClaim, cache: cache.New(time.Hour, time.Minute), recorder: recorder, clock: clk},
 		registration:   &Registration{kubeClient: kubeClient, cloudProvider: cloudProvider, recorder: recorder, registrations: registrations, registrationHooks: registrationHooks, clock: clk},
@@ -97,15 +102,15 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	b := controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		For(&v1.NodeClaim{}, builder.WithPredicates(nodeclaimutils.IsManagedPredicateFuncs(c.cloudProvider))).
-		// A Node wakes the NodeClaim with its providerID, before registration links them and after, through the cache's
-		// providerID index.
-		Watches(&corev1.Node{}, nodeclaimutils.NodeEventHandler(c.kubeClient, c.cloudProvider))
+		// A Node wakes the NodeClaim with its providerID, before registration links them and after, through the
+		// NodeClaim store's providerID index.
+		Watches(&corev1.Node{}, nodeclaimutils.NodeEventHandler(c.nodeClaimsByProviderID))
 	// When DRA is enabled, watch ResourceSlices so a NodeClaim is re-evaluated for initialization as its DRA drivers
 	// publish their pools. The watch (and its resource.k8s.io RBAC) is only wired up when DRA support is on.
 	if !options.FromContext(ctx).IgnoreDRARequests {
 		b = b.Watches(
 			&resourcev1.ResourceSlice{},
-			nodeclaimutils.ResourceSliceEventHandler(c.kubeClient, c.cloudProvider),
+			nodeclaimutils.ResourceSliceEventHandler(c.kubeClient, c.nodeClaimsByProviderID),
 		)
 	}
 	return b.

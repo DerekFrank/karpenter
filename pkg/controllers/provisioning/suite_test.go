@@ -38,7 +38,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -252,6 +254,57 @@ var _ = Describe("Provisioning", func() {
 
 		Expect(env.Client.List(ctx, nodeClaims)).To(Succeed())
 		Expect(nodeClaims.Items).To(HaveLen(1))
+	})
+	It("should wait for a launching NodeClaim without requeueing, and provision once it launches without another trigger", func() {
+		nodePool := test.NodePool()
+		launching := test.NodeClaim()
+		launching.Status.ProviderID = ""
+		// The launching NodeClaim has no zone label, so the pod can't schedule to it and needs a NodeClaim of its own.
+		pod := test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{corev1.LabelTopologyZone: "test-zone-1"}})
+		ExpectApplied(ctx, env.Client, nodePool, launching, pod)
+		Expect(cs.Cluster.NodeClaimsLaunched()).To(BeFalse())
+
+		done := make(chan reconcile.Result, 2)
+		DeferCleanup(func() {
+			// Free a reconcile left waiting on the batcher.
+			for provClock.HasWaiters() {
+				env.Clock.Step(time.Minute)
+			}
+		})
+		prov.Trigger(pod.UID)
+		go func() {
+			defer GinkgoRecover()
+			done <- ExpectSingletonReconciled(ctx, prov)
+		}()
+		Eventually(provClock.HasWaiters, time.Second).Should(BeTrue())
+		env.Clock.Step(11 * time.Second)
+		var result reconcile.Result
+		Eventually(done, 5*time.Second).Should(Receive(&result))
+		Expect(result).To(Equal(reconcile.Result{}), "want the wait for the launch to end on a wake, not a requeue")
+		Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
+
+		wakes := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(wakes.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(prov.Wakes().Start(started, wakes)).To(Succeed())
+		Eventually(wakes.Len).Should(Equal(1), "want the NodeClaims the source starts with, as the singleton's one request")
+		req, _ := wakes.Get()
+		Expect(req).To(Equal(reconcile.Request{}))
+		wakes.Done(req)
+
+		launching.Status.ProviderID = test.RandomProviderID()
+		ExpectApplied(ctx, env.Client, launching)
+		Expect(cs.Cluster.NodeClaimsLaunched()).To(BeTrue())
+		Eventually(wakes.Len).Should(Equal(1), "want a wake for the launch")
+
+		// The reconcile the launch wakes schedules the pods the wait held, with no trigger of its own.
+		go func() {
+			defer GinkgoRecover()
+			done <- ExpectSingletonReconciled(ctx, prov)
+		}()
+		Eventually(done, 5*time.Second).Should(Receive())
+		Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
 	})
 	It("should provision nodes", func() {
 		ExpectApplied(ctx, env.Client, test.NodePool())

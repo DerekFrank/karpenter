@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/awslabs/operatorpkg/option"
@@ -46,6 +47,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -104,6 +106,9 @@ type Provisioner struct {
 	nomination    *karpentercluster.Nomination
 	bufferPods    *karpentercluster.BufferPods
 	podScheduling *karpentercluster.PodScheduling
+	// awaitingLaunch is whether the last pass consumed a batch, then waited for the NodeClaims launching to launch: the
+	// pass the launch wakes schedules that batch without waiting on the batcher for a trigger it already consumed.
+	awaitingLaunch atomic.Bool
 }
 
 // Stores are the cluster state stores the provisioner reads: the managed nodes, the unmanaged Nodes, the pods, the
@@ -176,22 +181,36 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(p.Name()).
 		WatchesRawSource(singleton.Source()).
+		WatchesRawSource(p.wakes()).
 		WatchesRawSource(karpenterstate.Requires(p.stores.NodeClaims, p.stores.Nodes, p.stores.Pods, p.stores.Cluster, p.nodePools)).
 		Complete(singleton.AsReconciler(p))
+}
+
+// wakes are the sources the provisioner wakes on, besides its batcher's loop: the NodeClaim store's UnlaunchedSource,
+// a NodeClaim appearing, going or launching, and the cluster's LaunchedSource, once the counts NodeClaimsLaunched reads
+// hold that change, which ends the wait on NodeClaimsLaunched however the two stores' notifications interleave. They
+// fold into the singleton's one request.
+func (p *Provisioner) wakes() source.SyncingSource {
+	return karpenterstate.Wake(nil, p.stores.NodeClaims.UnlaunchedSource(), p.stores.Cluster.LaunchedSource())
 }
 
 func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, err error) {
 	ctx = injection.WithControllerName(ctx, p.Name())
 
-	// Batch pods
-	if triggered := p.batcher.Wait(ctx); !triggered {
-		return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil //storelint:deadline the batcher's loop runs again at once
+	// Batch pods, unless the last pass batched them and waited for a launch.
+	if !p.awaitingLaunch.Load() {
+		if triggered := p.batcher.Wait(ctx); !triggered {
+			return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil //storelint:deadline the batcher's loop runs again at once
+		}
 	}
 	// A NodeClaim that's launching isn't a node in cluster state yet, so scheduling now would schedule pods off a smaller
-	// subset of nodes than actually exist, and provision for them again.
+	// subset of nodes than actually exist, and provision for them again. The unlaunched NodeClaims wake the provisioner
+	// once they launch, and that pass schedules the batch this one consumed.
 	if !p.stores.Cluster.NodeClaimsLaunched() {
-		return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil //storelint:deadline the batcher's loop runs again at once
+		p.awaitingLaunch.Store(true)
+		return reconciler.Result{}, nil
 	}
+	p.awaitingLaunch.Store(false)
 	if options.FromContext(ctx).FeatureGates.PredictionEnabled && !p.predictionStore.Hydrated(ctx) {
 		return reconciler.Result{RequeueAfter: singleton.RequeueImmediately}, nil //storelint:deadline the batcher's loop runs again at once
 	}

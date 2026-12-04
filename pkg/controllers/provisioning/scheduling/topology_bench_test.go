@@ -44,8 +44,9 @@ func BenchmarkNewTopology(b *testing.B) {
 
 			client := fakecr.NewFakeClient()
 			clk := &clock.RealClock{}
-			cs := emptyState(ctx, clk, cp)
-			cl := cs.Nodes
+			state := emptyState(ctx, clk, cp)
+			b.Cleanup(state.Close)
+			cl := state.Nodes
 
 			nodePools := benchNodePools(np)
 			itsByNP := map[string][]*cloudprovider.InstanceType{}

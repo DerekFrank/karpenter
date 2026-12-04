@@ -159,10 +159,9 @@ func (c *consolidation) ShouldDisrupt(ctx context.Context, cn *Candidate) bool {
 // as a batch. Ratio sort means the batch contains the highest-value nodes,
 // so budget-limited cycles execute the most impactful moves first.
 //
-// For WhenEmptyOrUnderutilized, the batches it finds are worth packing (high
-// savings per unit disruption) rather than merely easy to pack. The binary
-// search still converges because it shrinks the window until scheduling
-// succeeds.
+// For WhenEmptyOrUnderutilized, the batches it tries hold the candidates with the
+// most savings per unit of disruption. The binary search converges because it
+// shrinks the window until scheduling succeeds.
 func (c *consolidation) sortCandidates(_ context.Context, candidates []*Candidate) []*Candidate {
 	sort.Slice(candidates, func(i, j int) bool {
 		return candidates[i].SavingsRatio() > candidates[j].SavingsRatio()

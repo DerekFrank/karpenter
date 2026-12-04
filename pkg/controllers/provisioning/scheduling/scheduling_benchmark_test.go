@@ -160,7 +160,7 @@ func TestSchedulingProfile(t *testing.T) { //nolint:karpenterlint // profiling h
 
 func benchmarkScheduler(b *testing.B, pods []*corev1.Pod, opts ...scheduling.Options) {
 	ctx = options.ToContext(injection.WithControllerName(context.Background(), "provisioner"), test.Options())
-	scheduler, err := setupScheduler(ctx, pods, append(opts, scheduling.NumConcurrentReconciles(5))...)
+	scheduler, err := setupScheduler(ctx, b, pods, append(opts, scheduling.NumConcurrentReconciles(5))...)
 	if err != nil {
 		b.Fatalf("creating scheduler, %s", err)
 	}
@@ -213,7 +213,7 @@ func benchmarkScheduler(b *testing.B, pods []*corev1.Pod, opts ...scheduling.Opt
 	b.ReportMetric(float64(nodesInRound1), "nodes")
 }
 
-func setupScheduler(ctx context.Context, pods []*corev1.Pod, opts ...scheduling.Options) (*scheduling.Scheduler, error) {
+func setupScheduler(ctx context.Context, b *testing.B, pods []*corev1.Pod, opts ...scheduling.Options) (*scheduling.Scheduler, error) {
 	nodePool := test.NodePool(v1.NodePool{
 		Spec: v1.NodePoolSpec{
 			Limits: v1.Limits{
@@ -230,7 +230,8 @@ func setupScheduler(ctx context.Context, pods []*corev1.Pod, opts ...scheduling.
 
 	client := fakecr.NewFakeClient()
 	clock := &clock.RealClock{}
-	cs = emptyState(ctx, clock, cloudProvider)
+	cs := emptyState(ctx, clock, cloudProvider)
+	b.Cleanup(cs.Close)
 	topology, err := scheduling.NewTopology(ctx, client, cs.Nodes, nil, []*v1.NodePool{nodePool}, map[string][]*cloudprovider.InstanceType{
 		nodePool.Name: instanceTypes,
 	}, pods, opts...)

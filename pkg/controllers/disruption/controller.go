@@ -233,6 +233,14 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 		return reconciler.Result{}, nil
 	}
 
+	// A deletion mark that no command in the queue holds, left by a command that failed to clear it, would keep the node
+	// out of every decision and counted as disrupting, so it's cleared first, and the taint and condition below with it.
+	if err := c.queue.unmarkUnqueued(c.cluster.launchedNodeClaims()); err != nil {
+		if errors.IsConflict(err) {
+			return reconciler.Result{Requeue: true}, nil
+		}
+		return reconciler.Result{}, fmt.Errorf("unmarking nodeclaims, %w", err)
+	}
 	// Karpenter taints nodes with a karpenter.sh/disruption taint as part of the disruption process while it progresses in memory.
 	// If Karpenter restarts or fails with an error during a disruption action, some nodes can be left tainted.
 	// Idempotently remove this taint from candidates that are not in the orchestration queue before continuing.

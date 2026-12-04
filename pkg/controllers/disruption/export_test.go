@@ -43,3 +43,17 @@ func (c *Controller) Wakes() source.SyncingSource { return c.wakes() }
 
 // RevalidationPeriod is revalidationPeriod, for tests.
 const RevalidationPeriod = revalidationPeriod
+
+// DriftBackoffHandle is what a DriftBackoff writes through, for a spec that wraps cs.DriftBackoffs to fail writes.
+type DriftBackoffHandle = driftBackoffHandle
+
+// WithDriftBackoffHandle makes the DriftBackoff write through h, for a spec that fails chosen writes.
+func WithDriftBackoffHandle(h DriftBackoffHandle) DriftBackoffOption {
+	return func(b *DriftBackoff) { b.handle = h }
+}
+
+// DeletionMarks is what the queue marks its candidates through, for a spec that wraps cs.Deletion to fail writes.
+type DeletionMarks = deletionMarks
+
+// SetDeletion makes the queue mark its candidates through d, for a spec that fails chosen writes.
+func (q *Queue) SetDeletion(d DeletionMarks) { q.deletion = d }

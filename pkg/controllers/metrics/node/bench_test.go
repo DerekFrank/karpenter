@@ -46,12 +46,15 @@ import (
 // The benchmarks measure one scrape of the node metrics built at scrape time. Run with
 // go test ./pkg/controllers/metrics/node/ -run '^$' -bench . -benchmem
 
-func benchNodeState(b *testing.B, numNodes, podsPerNode int) karpentercluster.State {
+// benchState returns cluster state over sources filled with numNodes managed nodes of podsPerNode pods each, closed
+// once the benchmark ends.
+func benchState(b *testing.B, numNodes, podsPerNode int) karpentercluster.State {
 	b.Helper()
 	ctx := options.ToContext(context.Background(), &options.Options{BatchMaxDuration: 10 * time.Second})
 	srcs := statetest.NewSources()
 	cs := karpentercluster.New(ctx, clock.NewFakeClock(time.Now()), nil, fakecp.NewCloudProvider(),
 		karpentercluster.WithSources(func(obj client.Object) karpenterstate.Newest { return srcs.For(obj) }))
+	b.Cleanup(cs.Close)
 	rv := 0
 	version := func(obj client.Object) {
 		rv++
@@ -109,7 +112,7 @@ var benchSizes = []struct{ nodes, pods int }{{1000, 30}, {5000, 30}}
 func BenchmarkScrape(b *testing.B) {
 	for _, size := range benchSizes {
 		b.Run(fmt.Sprintf("nodes=%d", size.nodes), func(b *testing.B) {
-			cs := benchNodeState(b, size.nodes, size.pods)
+			cs := benchState(b, size.nodes, size.pods)
 			c := NewController(cs.NodeClaims, cs.Nodes)
 			registry := prometheus.NewRegistry()
 			// Register derives the node count. Only the first size registers on the global registry; the scrape reads its own.

@@ -91,7 +91,7 @@ func (o *Objects) Hold(obj client.Object) {
 // versionLocked gives obj a UID and a resourceVersion, as Put describes.
 func (o *Objects) versionLocked(key types.NamespacedName, obj, cur client.Object, ok bool) {
 	if obj.GetUID() == "" {
-		uid := types.UID(uuid.NewUUID())
+		uid := uuid.NewUUID()
 		if ok {
 			uid = cur.GetUID()
 		}

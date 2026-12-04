@@ -117,7 +117,11 @@ func (d *StaticDrift) ComputeCommands(ctx context.Context, disruptionBudgetMappi
 		// Acquire limits from cluster state without bursting over. maxAllowedDrifts is how many candidates we can drift
 		// while staging a replacement for each without exceeding the NodePool's node limit; 0 means the pool is at its
 		// limit and can't stage any replacement.
-		reservations := d.nodePools.ReserveNodeCount(npName, nodeLimit, maxDrifts)
+		// The reservation checks replicas again, atomically, against the nodes other reservers hold too.
+		reservations, overReplicas := d.nodePools.ReserveReplacements(npName, lo.FromPtr(np.Spec.Replicas), nodeLimit, maxDrifts)
+		if overReplicas {
+			continue
+		}
 		maxAllowedDrifts := len(reservations)
 
 		// Terminate-first (RFC #3203): when the NodePool is at its node limit it can't stage a replacement first — a

@@ -110,7 +110,7 @@ var _ = AfterSuite(func() {
 var _ = BeforeEach(func() {
 	// reset instance types
 	newCP := fake.CloudProvider{}
-	*predictionStore = *prediction.NewStore(env.Client)
+	*predictionStore = *prediction.NewStore(env.Overlay)
 	cloudProvider.InstanceTypes, _ = newCP.GetInstanceTypes(ctx, nil)
 	cloudProvider.CreateCalls = nil
 	scheduling.MaxInstanceTypes = 60
@@ -3043,7 +3043,7 @@ var _ = Context("Scheduling", func() {
 						ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, nodeClaim)
 					} else {
 						var err error
-						nodeClaim, err = ExpectNodeClaimDeployedNoNode(ctx, env.Client, cloudProvider, nodeClaim)
+						_, err = ExpectNodeClaimDeployedNoNode(ctx, env.Client, cloudProvider, nodeClaim)
 						Expect(err).ToNot(HaveOccurred())
 					}
 
@@ -5708,10 +5708,10 @@ var _ = Context("Scheduling", func() {
 
 			// When IgnoreDRARequests = true (default): only appPod counts (1 CPU total)
 			ctx1 := options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(true)}))
-			topology1, err := scheduling.NewTopology(ctx1, env.Client, cs.Nodes, nil, []*v1.NodePool{nodePool},
+			topology1, err := scheduling.NewTopology(ctx1, env.Overlay, cs.Nodes, nil, []*v1.NodePool{nodePool},
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypes}, []*corev1.Pod{appPod})
 			Expect(err).ToNot(HaveOccurred())
-			scheduler1 := scheduling.NewScheduler(ctx1, env.Client, []*v1.NodePool{nodePool}, nil, cs.NodePoolState, cs.CapacityQuotaState, nil, topology1,
+			scheduler1 := scheduling.NewScheduler(ctx1, env.Overlay, []*v1.NodePool{nodePool}, nil, cs.NodePoolState, cs.CapacityQuotaState, nil, topology1,
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypes},
 				[]*corev1.Pod{draDaemonPod}, events.NewRecorder(&record.FakeRecorder{}), env.Clock, nil, nil, nil, nil)
 			results1, err := scheduler1.Solve(ctx1, []*corev1.Pod{appPod})
@@ -5721,10 +5721,10 @@ var _ = Context("Scheduling", func() {
 
 			// When IgnoreDRARequests = false: both draDaemonPod + appPod count (3+1=4 CPU total)
 			ctx2 := options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(false)}))
-			topology2, err := scheduling.NewTopology(ctx2, env.Client, cs.Nodes, nil, []*v1.NodePool{nodePool},
+			topology2, err := scheduling.NewTopology(ctx2, env.Overlay, cs.Nodes, nil, []*v1.NodePool{nodePool},
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypes}, []*corev1.Pod{appPod})
 			Expect(err).ToNot(HaveOccurred())
-			scheduler2 := scheduling.NewScheduler(ctx2, env.Client, []*v1.NodePool{nodePool}, nil, cs.NodePoolState, cs.CapacityQuotaState, nil, topology2,
+			scheduler2 := scheduling.NewScheduler(ctx2, env.Overlay, []*v1.NodePool{nodePool}, nil, cs.NodePoolState, cs.CapacityQuotaState, nil, topology2,
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypes},
 				[]*corev1.Pod{draDaemonPod}, events.NewRecorder(&record.FakeRecorder{}), env.Clock, nil, nil, nil, nil)
 			results2, err := scheduler2.Solve(ctx2, []*corev1.Pod{appPod})

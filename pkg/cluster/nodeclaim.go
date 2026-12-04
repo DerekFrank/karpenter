@@ -113,9 +113,14 @@ func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKin
 }
 
 // deriveNodes carries each tracked Node and its usage to the Linked field of the entry of the NodeClaim its
-// owner reference names. It reads the Node's whole entry, so a pod bound to the Node changes the NodeClaim's entry too.
+// owner reference names, by name and UID. It reads the Node's whole entry, so a pod bound to the Node changes the
+// NodeClaim's entry too, and Reads the NodeClaim it names, so a NodeClaim that appears, or is recreated under the
+// name, is joined again.
 func (n *NodeClaims) deriveNodes(nodes *Nodes) {
-	state.Derive(nodes.Reader, n.store, linkedNodeKey, linkedNodeOf, linkedField)
+	state.Derive(nodes.Reader, n.store, n.linkedNodeKey, linkedNodeOf, linkedField,
+		state.Reads(n.Reader, func(_ string, e NodeEntry) []string {
+			return lo.Ternary(OwnerNodeClaim(e.Object) != "", []string{OwnerNodeClaim(e.Object)}, nil)
+		}))
 }
 
 // UnlaunchedSource is the NodeClaims as a source that wakes on a NodeClaim appearing, going, or launching, for a
@@ -146,12 +151,22 @@ func Nominated(e NodeClaimEntry, now time.Time) bool {
 // HasBufferPods returns whether the provisioner's last scheduling pass placed a virtual buffer pod on the managed node.
 func HasBufferPods(e NodeClaimEntry) bool { return e.Intent.BufferPods.Value > 0 }
 
-// linkedNodeKey is the NodeClaim a tracked Node links to: the one its owner reference names.
-func linkedNodeKey(_ string, e NodeEntry) string {
+// linkedNodeKey is the NodeClaim a tracked Node links to: the one its owner reference names, by name and UID. A Node
+// whose owner reference names another UID, such as one left from an earlier NodeClaim of the same name, links to
+// nothing.
+func (n *NodeClaims) linkedNodeKey(_ string, e NodeEntry) string {
 	if !Tracked(e.Object) {
 		return ""
 	}
-	return OwnerNodeClaim(e.Object)
+	owner, ok := ownerNodeClaim(e.Object)
+	if !ok {
+		return ""
+	}
+	nodeClaim, ok := n.Get(owner.Name, client.UnsafeDisableDeepCopy)
+	if !ok || nodeClaim.Object.UID != owner.UID {
+		return ""
+	}
+	return owner.Name
 }
 
 // linkedNodeOf is a tracked Node's contribution to the NodeClaim its owner reference names: the Node and its usage. A

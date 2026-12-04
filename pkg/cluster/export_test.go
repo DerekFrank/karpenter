@@ -22,6 +22,7 @@ import (
 	"github.com/awslabs/operatorpkg/option"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -56,11 +57,16 @@ func newSuiteState(ctx context.Context, opts ...option.Function[Options]) State 
 }
 
 // apply creates or updates each object through env.Client, spec then status, as the object gives them, and reads it
-// back. An object being deleted keeps the finalizers that hold it. env.Client returns once every store following the overlay holds each write.
+// back. An object being deleted keeps the finalizers that hold it. A Node's NodeClaim owner reference whose UID is the
+// NodeClaim's name, as the specs' fixtures write it, takes the UID of the NodeClaim the API server holds under that
+// name, as registration sets it. env.Client returns once every store following the overlay holds each write.
 func apply(objs ...client.Object) {
 	GinkgoHelper()
 	ctx := context.Background()
 	for _, obj := range objs {
+		if node, ok := obj.(*corev1.Node); ok {
+			resolveOwners(ctx, node)
+		}
 		want := obj.DeepCopyObject().(client.Object)
 		Expect(retry.OnError(retry.DefaultBackoff, func(err error) bool {
 			return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) || apierrors.IsNotFound(err)
@@ -102,6 +108,23 @@ func apply(objs ...client.Object) {
 				return nil
 			})).To(Succeed())
 		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+	}
+}
+
+// resolveOwners gives each of the Node's NodeClaim owner references whose UID is the NodeClaim's name the UID of the
+// NodeClaim the API server holds under that name, if it holds one.
+func resolveOwners(ctx context.Context, node *corev1.Node) {
+	GinkgoHelper()
+	for i, o := range node.OwnerReferences {
+		if o.Kind != "NodeClaim" || string(o.UID) != o.Name {
+			continue
+		}
+		nodeClaim := &v1.NodeClaim{}
+		if err := env.Client.Get(ctx, client.ObjectKey{Name: o.Name}, nodeClaim); err != nil {
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "reading NodeClaim %s", o.Name)
+			continue
+		}
+		node.OwnerReferences[i].UID = nodeClaim.UID
 	}
 }
 

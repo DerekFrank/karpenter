@@ -188,10 +188,10 @@ func (q *Quota) nodeClaimKey() func(string, NodeClaimEntry) string {
 }
 
 // nodeKey is the quota a Node Karpenter doesn't manage counts against: the quota's name if it selects the Node. A Node
-// with a NodePool label counts through its NodeClaim.
+// with a NodeClaim owner reference or a NodePool label counts through its NodeClaim (Unmanaged).
 func (q *Quota) nodeKey(_ string, e NodeEntry) string {
 	node := e.Object
-	if node.Labels[v1.NodePoolLabelKey] != "" || !q.Matches(node.Labels) {
+	if !Unmanaged(node) || !q.Matches(node.Labels) {
 		return ""
 	}
 	return q.Name

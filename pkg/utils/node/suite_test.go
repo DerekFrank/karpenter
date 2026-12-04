@@ -79,7 +79,7 @@ var _ = Describe("NodeUtils", func() {
 		testNode = test.NodeClaimLinkedNode(nodeClaim)
 		ExpectApplied(ctx, env.Client, testNode, nodeClaim)
 
-		nodeClaims, err := nodeutils.GetNodeClaims(ctx, env.Client, testNode)
+		nodeClaims, err := nodeutils.GetNodeClaims(ctx, env.Overlay, testNode)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(nodeClaims).To(HaveLen(1))
 		for _, nc := range nodeClaims {
@@ -92,7 +92,7 @@ var _ = Describe("NodeUtils", func() {
 		})
 		ExpectApplied(ctx, env.Client, testNode, nodeClaim)
 
-		nodeClaims, err := nodeutils.GetNodeClaims(ctx, env.Client, testNode)
+		nodeClaims, err := nodeutils.GetNodeClaims(ctx, env.Overlay, testNode)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(nodeClaims).To(HaveLen(0))
 	})
@@ -102,14 +102,14 @@ var _ = Describe("NodeUtils", func() {
 		})
 		ExpectApplied(ctx, env.Client, testNode, nodeClaim)
 
-		nodeClaims, err := nodeutils.GetNodeClaims(ctx, env.Client, testNode)
+		nodeClaims, err := nodeutils.GetNodeClaims(ctx, env.Overlay, testNode)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(nodeClaims).To(HaveLen(0))
 	})
 	It("should add node context to pod listing errors", func() {
 		node := test.Node()
 		listErr := errors.New("api unavailable")
-		kubeClient := &listErrorClient{Client: env.Client, err: listErr}
+		kubeClient := &listErrorClient{Client: env.Overlay, err: listErr}
 
 		_, err := nodeutils.GetPods(ctx, kubeClient, node.Name)
 		Expect(err).To(MatchError(fmt.Sprintf("listing pods, %s (Node=%s)", listErr, node.Name)))
@@ -121,14 +121,14 @@ var _ = Describe("NodeUtils", func() {
 	})
 	Context("ReschedulablePods", func() {
 		It("should return no pods for an empty node name", func() {
-			pods, err := nodeutils.ReschedulablePods(ctx, env.Client, "")
+			pods, err := nodeutils.ReschedulablePods(ctx, env.Overlay, "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(pods).To(BeEmpty())
 		})
 		It("should return no pods when no pods are bound to the node", func() {
 			testNode = test.Node()
 			ExpectApplied(ctx, env.Client, testNode)
-			pods, err := nodeutils.ReschedulablePods(ctx, env.Client, testNode.Name)
+			pods, err := nodeutils.ReschedulablePods(ctx, env.Overlay, testNode.Name)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(pods).To(BeEmpty())
 		})
@@ -159,7 +159,7 @@ var _ = Describe("NodeUtils", func() {
 
 			ExpectApplied(ctx, env.Client, pod1, pod2, daemonsetPod, otherPod)
 
-			pods, err := nodeutils.ReschedulablePods(ctx, env.Client, testNode.Name)
+			pods, err := nodeutils.ReschedulablePods(ctx, env.Overlay, testNode.Name)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(pods).To(HaveLen(2))
 		})

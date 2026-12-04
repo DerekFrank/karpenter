@@ -66,6 +66,7 @@ var cloudProvider *fake.CloudProvider
 var recorder *test.EventRecorder
 var queue *terminator.Queue
 var nodeState *karpentercluster.Nodes
+var clusterState karpentercluster.State
 
 func TestAPIs(t *testing.T) {
 	ctx = TestContextWithLogger(t)
@@ -77,20 +78,23 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(
 		test.WithCRDs(apis.CRDs...),
 		test.WithCRDs(v1alpha1.CRDs...),
-		test.WithFieldIndexers(test.NodeClaimProviderIDFieldIndexer(ctx), test.VolumeAttachmentFieldIndexer(ctx)),
+		test.WithFieldIndexers(test.VolumeAttachmentFieldIndexer(ctx)),
 	)
 	ctx = options.ToContext(ctx, test.Options())
 
 	cloudProvider = fake.NewCloudProvider()
 	recorder = test.NewEventRecorder()
-	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder)
+	// Each spec replaces the queue in place with one over its own cluster state.
+	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, nil)
 })
 
 var _ = BeforeEach(func() {
-	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
-	DeferCleanup(cs.Close)
-	nodeState = cs.Nodes
-	terminationController = termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder), recorder, nodeState)
+	clusterState = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
+	DeferCleanup(clusterState.Close)
+	nodeState = clusterState.Nodes
+	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, clusterState.NodeClaimsByProviderID))
+	terminationController = termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder), recorder, nodeState,
+		clusterState.NodeClaims, clusterState.NodeClaimsByProviderID)
 })
 
 var _ = AfterSuite(func() {
@@ -105,7 +109,7 @@ var _ = Describe("Termination", func() {
 	BeforeEach(func() {
 		env.Clock.SetTime(time.Now())
 		cloudProvider.Reset()
-		*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder))
+		*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, clusterState.NodeClaimsByProviderID))
 
 		nodePool = test.NodePool()
 		nodeClaim, node = test.NodeClaimAndNode(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Finalizers: []string{v1.TerminationFinalizer}}})
@@ -1094,7 +1098,8 @@ var _ = Describe("Termination Wakes", func() {
 	BeforeEach(func() {
 		ctx := options.ToContext(ctx, test.Options())
 		nodes = nodeState
-		c := termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder), recorder, nodes)
+		c := termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder), recorder, nodes,
+			clusterState.NodeClaims, clusterState.NodeClaimsByProviderID)
 		m, err := controllerruntime.NewManager(env.Config, controllerruntime.Options{
 			Scheme:     scheme.Scheme,
 			Metrics:    metricsserver.Options{BindAddress: "0"},

@@ -122,7 +122,7 @@ func NewControllers(
 	virtualPodCache := virtualpods.NewVirtualPodCache(kubeClient)
 	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, provisioning.StoresOf(s), s.NodePoolState, s.CapacityQuotaState, clock,
 		deviceAllocationController, virtualPodCache, predictionStore, s.Nomination, s.BufferPods, s.PodScheduling)
-	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder)
+	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder, s.NodeClaimsByProviderID)
 	disruptionQueue := disruption.NewQueue(kubeClient, recorder, s.NodeClaims, clock, p, s.Deletion,
 		disruption.NewDriftBackoff(clock, s.NodePoolState, s.DriftBackoffs))
 	controllers := []controller.Controller{
@@ -134,14 +134,14 @@ func NewControllers(
 		expiration.NewController(clock, kubeClient, cloudProvider),
 		pvcdriver.NewController(kubeClient, s.PVCs),
 		nodepoolpricing.NewController(clock, s.NodePoolState, s.Cost),
-		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, evictionQueue, recorder), recorder, s.Nodes),
+		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, evictionQueue, recorder), recorder, s.Nodes, s.NodeClaims, s.NodeClaimsByProviderID),
 		nodepoolreadiness.NewController(clock, kubeClient, cloudProvider),
 		nodepoolregistrationhealth.NewController(clock, kubeClient, cloudProvider, s.NodePoolState),
 		nodepoolcounter.NewController(kubeClient, cloudProvider, s.NodePoolState),
 		nodepoolvalidation.NewController(clock, kubeClient, cloudProvider),
-		podevents.NewController(clock, kubeClient, cloudProvider),
-		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder),
-		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.PodsBySimulatedNodeClaim, s.Registrations, o.registrationHooks),
+		podevents.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.NodeClaimsByProviderID),
+		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder, s.NodeClaimsByProviderID),
+		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.PodsBySimulatedNodeClaim, s.NodeClaimsByProviderID, s.Registrations, o.registrationHooks),
 		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider),
 		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider),
 		nodeclaimhydration.NewController(kubeClient, cloudProvider),
@@ -182,7 +182,7 @@ func NewControllers(
 	// The repair disruption method is registered in the disruption controller. --legacy-node-repair instead runs the
 	// legacy node.health controller.
 	if len(cloudProvider.RepairPolicies()) != 0 && options.FromContext(ctx).FeatureGates.NodeRepair && options.FromContext(ctx).LegacyNodeRepair {
-		controllers = append(controllers, legacyrepair.NewController(kubeClient, cloudProvider, s.Nodes, clock, recorder))
+		controllers = append(controllers, legacyrepair.NewController(kubeClient, cloudProvider, s.Nodes, s.NodeClaims, s.NodeClaimsByProviderID, clock, recorder))
 	}
 	if options.FromContext(ctx).FeatureGates.StaticCapacity {
 		controllers = append(controllers, staticprovisioning.NewController(cloudProvider, provisioning.StoresOf(s), s.NodePoolState, p))

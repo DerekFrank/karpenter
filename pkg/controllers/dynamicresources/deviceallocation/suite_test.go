@@ -215,7 +215,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			claim := resourceClaim("claim-a", deviceResult("device-0"))
 			ExpectApplied(ctx, env.Client, claim)
 			// What the client returns when the API server doesn't serve resource.k8s.io/v1.
-			kubeClient := &listErrorClient{Client: env.Client, err: &meta.NoKindMatchError{GroupKind: resourcev1.SchemeGroupVersion.WithKind("ResourceClaim").GroupKind(), SearchedVersions: []string{"v1"}}}
+			kubeClient := &listErrorClient{Client: env.Overlay, err: &meta.NoKindMatchError{GroupKind: resourcev1.SchemeGroupVersion.WithKind("ResourceClaim").GroupKind(), SearchedVersions: []string{"v1"}}}
 			controller = deviceallocation.NewController(kubeClient)
 
 			Expect(controller.Hydrate(ctx)).To(MatchError(kubeClient.err))

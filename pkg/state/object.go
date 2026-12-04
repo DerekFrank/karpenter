@@ -71,12 +71,6 @@ func keyOf[K comparable]() func(types.NamespacedName) K {
 // drops its entry's intent. from is the overlay client's Source for the kind, under the manager and in suites. It's
 // synced once from is and it has applied every key from held then; Start waits for that, as a manager runnable.
 func NewObjectStore[K comparable, S client.Object, D, I any](from Newest, opts ...StoreOption) *Store[K, S, D, I] {
-	s, _ := newObjectStore[K, S, D, I](from, opts...)
-	return s
-}
-
-// newObjectStore returns NewObjectStore's store, and what feeds it from its source.
-func newObjectStore[K comparable, S client.Object, D, I any](from Newest, opts ...StoreOption) (*Store[K, S, D, I], *newestOf[K, S, D, I]) {
 	key := keyOf[K]()
 	in := func(S) bool { return true }
 	var clk clock.WithDelayedExecution = clock.RealClock{}
@@ -97,7 +91,7 @@ func newObjectStore[K comparable, S client.Object, D, I any](from Newest, opts .
 	if from.HasSynced() {
 		n.sweep()
 	}
-	return &Store[K, S, D, I]{Reader[K, S, D, I]{c}}, n
+	return &Store[K, S, D, I]{Reader[K, S, D, I]{c}}
 }
 
 // Start waits for an object store's source to sync, then applies every object it holds, until ctx is done. It

@@ -410,6 +410,49 @@ var _ = Describe("Overlay", func() {
 			Expect(list.Items).To(ConsistOf(HaveField("DeletionTimestamp", Not(BeNil()))), "delivered: %t", delivered)
 		}
 	})
+	It("should keep reading an object a finalizer holds as terminating after a second delete of it", func() {
+		stored := nodeClaim.DeepCopy()
+		nodeClaim.Finalizers = []string{v1.TerminationFinalizer}
+		Expect(overlayClient.Patch(ctx, nodeClaim, client.MergeFrom(stored))).To(Succeed())
+		informers.release()
+		Expect(overlayClient.Delete(ctx, nodeClaim)).To(Succeed())
+		informers.release()
+
+		// The second delete changes nothing, so the server returns the same resourceVersion.
+		Expect(overlayClient.Delete(ctx, nodeClaim)).To(Succeed())
+		got := &v1.NodeClaim{}
+		Expect(overlayClient.Get(ctx, client.ObjectKeyFromObject(nodeClaim), got)).To(Succeed(), "the object the finalizer holds")
+		Expect(got.DeletionTimestamp.IsZero()).To(BeFalse())
+		list := &v1.NodeClaimList{}
+		Expect(overlayClient.List(ctx, list, client.MatchingLabels(nodeClaim.Labels))).To(Succeed())
+		Expect(list.Items).To(ConsistOf(HaveField("DeletionTimestamp", Not(BeNil()))))
+	})
+	It("should take a stub object's delete outcome and UID from the server's response", func() {
+		// A finalizer holds the NodeClaim: the stub's delete records the response, under the NodeClaim's own UID.
+		stored := nodeClaim.DeepCopy()
+		nodeClaim.Finalizers = []string{v1.TerminationFinalizer}
+		Expect(overlayClient.Patch(ctx, nodeClaim, client.MergeFrom(stored))).To(Succeed())
+		informers.release()
+		stub := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: nodeClaim.Name}}
+		Expect(overlayClient.Delete(ctx, stub)).To(Succeed())
+		Expect(stub.UID).To(Equal(nodeClaim.UID), "the stub decoded the response")
+		e, ok := nodeClaims.get(client.ObjectKeyFromObject(nodeClaim))
+		Expect(ok).To(BeTrue(), "the delete's response recorded")
+		Expect(e.obj.GetUID()).To(Equal(nodeClaim.UID))
+		Expect(e.obj.GetDeletionTimestamp()).ToNot(BeNil())
+
+		// Nothing holds the pod: the stub's delete hides the pod the informer still holds, by its UID.
+		pod := newPod("")
+		Expect(overlayClient.Create(ctx, pod)).To(Succeed())
+		informers.release()
+		Expect(overlayClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: pod.Name, Namespace: pod.Namespace}}, client.GracePeriodSeconds(0))).To(Succeed())
+		uid, buried := pods.buriedUID(client.ObjectKeyFromObject(pod))
+		Expect(buried).To(BeTrue(), "the pod the informer holds is hidden")
+		Expect(uid).To(Equal(pod.UID))
+		err := overlayClient.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "got %v", err)
+		informers.release()
+	})
 	It("should forget an object it created once it deletes it", func() {
 		pod := newPod("")
 		Expect(overlayClient.Create(ctx, pod)).To(Succeed())

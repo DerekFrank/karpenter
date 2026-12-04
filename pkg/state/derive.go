@@ -66,7 +66,7 @@ type Derivation[K1, K2 comparable, D2, C any] struct {
 	// records are what each source key contributes, under to's lock.
 	records map[K1]record[K2, C]
 	// settles hand each change of a source key's contribution to each Claims against the Derivation, under to's lock.
-	settles []func(source K1, value C, contributes bool)
+	settles []func(source K1, key K2, value C, contributes bool)
 	// removes end each Claims against the Derivation when it's removed, under to's lock.
 	removes []func()
 	// stops stop each Claims' expiry when the Derivation stops or is removed, under to's lock.
@@ -100,9 +100,9 @@ type target[K comparable, D any] interface {
 
 func (c *core[K, O, D, I]) lock() { c.mu.Lock() }
 
-func (c *core[K, O, D, I]) now() time.Time { return c.clock.Now() }
+func (c *core[K, O, D, I]) now() time.Time { return c.clock.Now() } //nolint:unused // called through an interface, which unused misses for a generic type's methods
 
-func (c *core[K, O, D, I]) derivedOfLocked(key K) D {
+func (c *core[K, O, D, I]) derivedOfLocked(key K) D { //nolint:unused // called through an interface, which unused misses for a generic type's methods
 	sl, _ := c.load(key)
 	return sl.entry.Derived
 }
@@ -113,7 +113,7 @@ func (c *core[K, O, D, I]) addSourceLocked(id any, synced func() bool, stop func
 	c.stops[id] = stop
 }
 
-func (c *core[K, O, D, I]) removeSourceLocked(id any) {
+func (c *core[K, O, D, I]) removeSourceLocked(id any) { //nolint:unused // called through an interface, which unused misses for a generic type's methods
 	delete(c.sources, id)
 	delete(c.stops, id)
 }
@@ -128,7 +128,8 @@ func (fromObject) deriveOption() {}
 // FromObject is the option of a Derive whose key and value read only the source entry's object, such as a Node's
 // NodePool label: it recomputes an entry's contribution only when its object changes, so a change of the entry's
 // Derived or Intent, such as a pod binding to a Node, costs a comparison. The source's object type is comparable, as a
-// pointer to an API object is, or the Derive panics, as it does with Reads too, whose touch leaves the object as it is.
+// pointer to an API object is, or the Derive panics, as it does with Reads too, since a change of a store it Reads
+// recomputes the source entry while leaving its object as it is.
 func FromObject() DeriveOption { return fromObject{} }
 
 // follower is a Reads of a source store keyed by K1.
@@ -157,7 +158,7 @@ func Reads[K1 comparable, O1, D1, I1 any, K3 comparable, O3, D3, I3 any](dep Rea
 	return reads[K1, O1, D1, I1, K3, O3, D3, I3]{dep: dep, of: of}
 }
 
-func (r reads[K1, O1, D1, I1, K3, O3, D3, I3]) follow(src *core[K1, O1, D1, I1]) func() {
+func (r reads[K1, O1, D1, I1, K3, O3, D3, I3]) follow(src *core[K1, O1, D1, I1]) func() { //nolint:unused // called through an interface, which unused misses for a generic type's methods
 	idx := newIndex(src, r.of)
 	unsubscribe := r.dep.Subscribe(func(c Change[K3, O3, D3, I3]) {
 		for _, key := range idx.lookup(c.Key) {
@@ -341,7 +342,7 @@ func (d *Derivation[K1, K2, D2, C]) commitLocked(k K1, next record[K2, C], contr
 	}
 	d.moveLocked(prev, had, next, contributes)
 	for _, settle := range d.settles {
-		settle(k, next.value, contributes)
+		settle(k, next.key, next.value, contributes)
 	}
 }
 

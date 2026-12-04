@@ -38,6 +38,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
@@ -51,6 +52,8 @@ type Controller struct {
 	checks        []Check
 	recorder      events.Recorder
 	lastScanned   *cache.Cache
+	// nodeClaimsByProviderID maps a Node's events to the NodeClaim with its providerID.
+	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
 }
 
 type Issue string
@@ -66,13 +69,15 @@ const scanPeriod = 10 * time.Minute
 
 // NewController returns the NodeClaim consistency controller, which reconciles a NodeClaim when it or the Node with its
 // providerID changes, finding the NodeClaim of a Node through the node state.
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder) *Controller {
+func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder,
+	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]) *Controller {
 	return &Controller{
-		clock:         clk,
-		kubeClient:    kubeClient,
-		cloudProvider: cloudProvider,
-		recorder:      recorder,
-		lastScanned:   cache.New(scanPeriod, 1*time.Minute),
+		nodeClaimsByProviderID: nodeClaimsByProviderID,
+		clock:                  clk,
+		kubeClient:             kubeClient,
+		cloudProvider:          cloudProvider,
+		recorder:               recorder,
+		lastScanned:            cache.New(scanPeriod, 1*time.Minute),
 		checks: []Check{
 			NewNodeShape(),
 		},
@@ -101,10 +106,10 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 	if lastTime, ok := c.lastScanned.Get(string(nodeClaim.UID)); ok {
 		if lastTime, ok := lastTime.(time.Time); ok {
 			remaining := scanPeriod - c.clock.Since(lastTime)
-			return reconcile.Result{RequeueAfter: remaining}, nil
+			return reconcile.Result{RequeueAfter: remaining}, nil //storelint:deadline the next consistency scan
 		}
 		// the above should always succeed
-		return reconcile.Result{RequeueAfter: scanPeriod}, nil
+		return reconcile.Result{RequeueAfter: scanPeriod}, nil //storelint:deadline the next consistency scan
 	}
 	c.lastScanned.SetDefault(string(nodeClaim.UID), c.clock.Now())
 
@@ -128,7 +133,7 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 			return reconcile.Result{}, err
 		}
 	}
-	return reconcile.Result{RequeueAfter: scanPeriod}, nil
+	return reconcile.Result{RequeueAfter: scanPeriod}, nil //storelint:deadline the next consistency scan
 }
 
 func (c *Controller) checkConsistency(ctx context.Context, nodeClaim *v1.NodeClaim, node *corev1.Node) error {
@@ -159,7 +164,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		For(&v1.NodeClaim{}, builder.WithPredicates(nodeclaimutils.IsManagedPredicateFuncs(c.cloudProvider))).
-		Watches(&corev1.Node{}, nodeclaimutils.NodeEventHandler(c.kubeClient, c.cloudProvider)).
+		Watches(&corev1.Node{}, nodeclaimutils.NodeEventHandler(c.nodeClaimsByProviderID)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000)}).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
 }

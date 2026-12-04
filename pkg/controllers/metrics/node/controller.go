@@ -109,17 +109,87 @@ type wellKnownLabel struct{ key, name string }
 // injected, preventing race conditions in dependency ordering during label injection for global variable.
 func initializeMetrics() {
 	wellKnownLabels = getWellKnownLabels()
-	gauge := func(subsystem, name, help string, labels []opmetrics.Label, stage opmetrics.Stage) *metrics.CollectedGauge {
-		return metrics.NewCollectedGauge(prometheus.GaugeOpts{Namespace: metrics.Namespace, Subsystem: subsystem, Name: name, Help: help}, labels, stage)
-	}
-	Allocatable = gauge(metrics.NodeSubsystem, "allocatable", "Node allocatable are the resources allocatable by nodes.", nodeLabelNamesWithResourceType(), opmetrics.Beta)
-	TotalPodRequests = gauge(metrics.NodeSubsystem, "total_pod_requests", "Node total pod requests are the resources requested by pods bound to nodes, including the DaemonSet pods.", nodeLabelNamesWithResourceType(), opmetrics.Beta)
-	TotalPodLimits = gauge(metrics.NodeSubsystem, "total_pod_limits", "Node total pod limits are the resources specified by pod limits, including the DaemonSet pods.", nodeLabelNamesWithResourceType(), opmetrics.Beta)
-	TotalDaemonRequests = gauge(metrics.NodeSubsystem, "total_daemon_requests", "Node total daemon requests are the resource requested by DaemonSet pods bound to nodes.", nodeLabelNamesWithResourceType(), opmetrics.Beta)
-	TotalDaemonLimits = gauge(metrics.NodeSubsystem, "total_daemon_limits", "Node total daemon limits are the resources specified by DaemonSet pod limits.", nodeLabelNamesWithResourceType(), opmetrics.Beta)
-	SystemOverhead = gauge(metrics.NodeSubsystem, "system_overhead", "Node system daemon overhead are the resources reserved for system overhead, the difference between the node's capacity and allocatable values are reported by the status.", nodeLabelNamesWithResourceType(), opmetrics.Beta)
-	Lifetime = gauge(metrics.NodeSubsystem, "current_lifetime_seconds", "Node age in seconds", nodeLabelNames(), opmetrics.Alpha)
-	ClusterUtilization = gauge("cluster", "utilization_percent", "Utilization of allocatable resources by pod requests", []opmetrics.Label{metrics.ResourceType}, opmetrics.Alpha)
+	// Each gauge is a literal metrics.NewCollectedGauge call, which the docs generator reads.
+	Allocatable = metrics.NewCollectedGauge(
+		prometheus.GaugeOpts{
+			Namespace: metrics.Namespace,
+			Subsystem: metrics.NodeSubsystem,
+			Name:      "allocatable",
+			Help:      "Node allocatable are the resources allocatable by nodes.",
+		},
+		nodeLabelNamesWithResourceType(),
+		opmetrics.Beta,
+	)
+	TotalPodRequests = metrics.NewCollectedGauge(
+		prometheus.GaugeOpts{
+			Namespace: metrics.Namespace,
+			Subsystem: metrics.NodeSubsystem,
+			Name:      "total_pod_requests",
+			Help:      "Node total pod requests are the resources requested by pods bound to nodes, including the DaemonSet pods.",
+		},
+		nodeLabelNamesWithResourceType(),
+		opmetrics.Beta,
+	)
+	TotalPodLimits = metrics.NewCollectedGauge(
+		prometheus.GaugeOpts{
+			Namespace: metrics.Namespace,
+			Subsystem: metrics.NodeSubsystem,
+			Name:      "total_pod_limits",
+			Help:      "Node total pod limits are the resources specified by pod limits, including the DaemonSet pods.",
+		},
+		nodeLabelNamesWithResourceType(),
+		opmetrics.Beta,
+	)
+	TotalDaemonRequests = metrics.NewCollectedGauge(
+		prometheus.GaugeOpts{
+			Namespace: metrics.Namespace,
+			Subsystem: metrics.NodeSubsystem,
+			Name:      "total_daemon_requests",
+			Help:      "Node total daemon requests are the resource requested by DaemonSet pods bound to nodes.",
+		},
+		nodeLabelNamesWithResourceType(),
+		opmetrics.Beta,
+	)
+	TotalDaemonLimits = metrics.NewCollectedGauge(
+		prometheus.GaugeOpts{
+			Namespace: metrics.Namespace,
+			Subsystem: metrics.NodeSubsystem,
+			Name:      "total_daemon_limits",
+			Help:      "Node total daemon limits are the resources specified by DaemonSet pod limits.",
+		},
+		nodeLabelNamesWithResourceType(),
+		opmetrics.Beta,
+	)
+	SystemOverhead = metrics.NewCollectedGauge(
+		prometheus.GaugeOpts{
+			Namespace: metrics.Namespace,
+			Subsystem: metrics.NodeSubsystem,
+			Name:      "system_overhead",
+			Help:      "Node system daemon overhead are the resources reserved for system overhead, the difference between the node's capacity and allocatable values are reported by the status.",
+		},
+		nodeLabelNamesWithResourceType(),
+		opmetrics.Beta,
+	)
+	Lifetime = metrics.NewCollectedGauge(
+		prometheus.GaugeOpts{
+			Namespace: metrics.Namespace,
+			Subsystem: metrics.NodeSubsystem,
+			Name:      "current_lifetime_seconds",
+			Help:      "Node age in seconds",
+		},
+		nodeLabelNames(),
+		opmetrics.Alpha,
+	)
+	ClusterUtilization = metrics.NewCollectedGauge(
+		prometheus.GaugeOpts{
+			Namespace: metrics.Namespace,
+			Subsystem: "cluster",
+			Name:      "utilization_percent",
+			Help:      "Utilization of allocatable resources by pod requests",
+		},
+		[]opmetrics.Label{metrics.ResourceType},
+		opmetrics.Alpha,
+	)
 }
 
 func nodeLabelNamesWithResourceType() []opmetrics.Label {

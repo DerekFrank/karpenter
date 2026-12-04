@@ -45,9 +45,9 @@ import (
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 )
 
-// startNodeState starts node state's object stores, as State.Register does under the manager, marks srcs synced, as
-// the informers sync, and returns once the stores are synced. t is a spec's GinkgoT() or a benchmark's *testing.B.
-func startNodeState(t interface {
+// startState starts the state's node and NodePool object stores, as State.Register does under the manager, marks srcs
+// synced, as the informers sync, and returns once the stores are synced. t is a spec's GinkgoT() or a benchmark's *testing.B.
+func startState(t interface {
 	Helper()
 	Fatal(args ...any)
 }, ctx context.Context, s State, srcs *statetest.Sources) {
@@ -58,14 +58,14 @@ func startNodeState(t interface {
 	srcs.SetSynced()
 	for deadline := time.Now().Add(10 * time.Second); !s.NodeClaims.Synced() || !s.Nodes.Synced() || !s.Cluster.Synced(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("node state didn't sync")
+			t.Fatal("cluster state didn't sync")
 		}
 	}
 }
 
-// unsyncedNodeState builds node state over sources that haven't synced, holding objs, as informers before their first
+// unsyncedState builds cluster state over sources that haven't synced, holding objs, as informers before their first
 // List would once they deliver it.
-func unsyncedNodeState(ctx context.Context, cloudProvider cloudprovider.CloudProvider, objs ...client.Object) (State, *statetest.Sources) {
+func unsyncedState(ctx context.Context, cloudProvider cloudprovider.CloudProvider, objs ...client.Object) (State, *statetest.Sources) {
 	srcs := statetest.NewUnsyncedSources()
 	for _, obj := range objs {
 		srcs.For(obj).Hold(obj)
@@ -139,9 +139,9 @@ var _ = Describe("Node stores", func() {
 					objs = append(objs, test.Node(test.NodeOptions{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("unmanaged-%d", i)}}))
 				}
 				kubeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(objs...).Build()
-				s, srcs := unsyncedNodeState(ctx, cloudProvider, objs...)
+				s, srcs := unsyncedState(ctx, cloudProvider, objs...)
 				Expect(s.NodeClaims.Synced() && s.Nodes.Synced()).To(BeFalse(), "round %d: node state is synced before its sources", round)
-				startNodeState(GinkgoT(), ctx, s, srcs)
+				startState(GinkgoT(), ctx, s, srcs)
 				launched := s.Cluster.NodeClaimsLaunched()
 				Expect(listSynced(ctx, kubeClient, cloudProvider, s)).To(Equal(launched),
 					"round %d: synced stores with every NodeClaim launched = %t, but the List check = %t", round, launched, !launched)

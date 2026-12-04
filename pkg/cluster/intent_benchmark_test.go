@@ -242,11 +242,6 @@ func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 	for _, write := range writers {
 		writes[write.field] += writersPerSite * b.N
 	}
-	for field := range retries {
-		if retries[field] > retriesBefore[field] {
-			writes[field] += 0
-		}
-	}
 	for _, field := range slices.Sorted(maps.Keys(writes)) {
 		n := float64(max(writes[field], 1))
 		r, c := retries[field]-retriesBefore[field], conflicts[field]-conflictsBefore[field]

@@ -17,6 +17,7 @@ limitations under the License.
 package disruption_test
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -605,6 +606,20 @@ var _ = Describe("StaticDrift", func() {
 					metrics.ReasonLabel: strings.ToLower(string(v1.DisruptionReasonDrifted)),
 				})
 			}
+		})
+		It("should not stage a replacement while another reserver's nodes fill the NodePool's replicas", func() {
+			nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDrifted)
+			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			// Another reserver holds a node against the NodePool between drift's read of its counts and its reservation.
+			held := cs.NodePoolState.ReserveNodeCount(nodePool.Name, math.MaxInt64, 1)
+			Expect(held).To(HaveLen(1))
+			DeferCleanup(held.Release)
+
+			ExpectSingletonReconciled(ctx, disruptionController)
+
+			Expect(queue.GetCommands()).To(BeEmpty())
+			Expect(cs.NodePoolState.Fields(nodePool.Name).Reserved).To(Equal(1), "drift reserved nothing")
 		})
 		It("should wait until nodes are deprovisioned when we are overscaled", func() {
 			nodePool.Spec.Replicas = new(int64(1)) // Target 1, but have 2

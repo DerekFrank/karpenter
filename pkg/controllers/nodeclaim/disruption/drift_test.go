@@ -109,7 +109,7 @@ var _ = Describe("Drift", func() {
 	It("should add resource context to instance type errors", func() {
 		providerErr := errors.New("provider unavailable")
 		cp.ErrorsForNodePool[nodePool.Name] = providerErr
-		controller := disruption.NewController(env.Clock, env.Client, cloudprovideroverlay.Decorate(cp, nil, nil))
+		controller := disruption.NewController(env.Clock, env.Overlay, cloudprovideroverlay.Decorate(cp, nil, nil))
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 		env.Clock.Step(time.Hour * 2)
 
@@ -124,7 +124,7 @@ var _ = Describe("Drift", func() {
 	})
 	It("should add NodeClaim context to drift errors", func() {
 		providerErr := errors.New("provider unavailable")
-		controller := disruption.NewController(env.Clock, env.Client, &erroringCloudProvider{
+		controller := disruption.NewController(env.Clock, env.Overlay, &erroringCloudProvider{
 			CloudProvider: cp,
 			err:           providerErr,
 		})

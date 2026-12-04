@@ -45,21 +45,21 @@ var _ = Describe("Repair Method Registration", func() {
 	})
 
 	It("registers repair when the feature gate is enabled", func() {
-		methods := disruption.NewMethods(enabledCtx, env.Clock, stores, cs.NodePoolState, env.Client, prov, cloudProvider, recorder, queue)
+		methods := disruption.NewMethods(enabledCtx, env.Clock, stores, cs.NodePoolState, env.Overlay, prov, cloudProvider, recorder, queue)
 		Expect(repairMethodCount(methods)).To(Equal(1))
 	})
 
 	It("panics when repair is enabled on cluster state built without a matcher", func() {
-		cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
-		DeferCleanup(cs.Close)
-		withoutMatcher := disruption.StoresOf(cs)
+		unmatched := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
+		DeferCleanup(unmatched.Close)
+		withoutMatcher := disruption.StoresOf(unmatched)
 		Expect(func() {
-			disruption.NewMethods(enabledCtx, env.Clock, withoutMatcher, cs.NodePoolState, env.Client, prov, cloudProvider, recorder, queue)
+			disruption.NewMethods(enabledCtx, env.Clock, withoutMatcher, unmatched.NodePoolState, env.Overlay, prov, cloudProvider, recorder, queue)
 		}).To(PanicWith("node repair requires cluster state built with a repair policy matcher"))
 	})
 
 	It("does not register repair when the feature gate is disabled", func() {
-		methods := disruption.NewMethods(disabledCtx, env.Clock, stores, cs.NodePoolState, env.Client, prov, cloudProvider, recorder, queue)
+		methods := disruption.NewMethods(disabledCtx, env.Clock, stores, cs.NodePoolState, env.Overlay, prov, cloudProvider, recorder, queue)
 		Expect(repairMethodCount(methods)).To(BeZero())
 	})
 
@@ -99,7 +99,7 @@ func repairMethodCount(methods []disruption.Method) int {
 }
 
 func NewMethodsWithRealValidator() []disruption.Method {
-	return disruption.NewMethods(ctx, validationClock, stores, cs.NodePoolState, env.Client, prov, cloudProvider, recorder, queue)
+	return disruption.NewMethods(ctx, validationClock, stores, cs.NodePoolState, env.Overlay, prov, cloudProvider, recorder, queue)
 }
 
 type NopValidator struct{}

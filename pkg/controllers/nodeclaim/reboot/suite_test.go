@@ -36,6 +36,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/reboot"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -63,12 +64,13 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(
 		test.WithCRDs(apis.CRDs...),
 		test.WithCRDs(v1alpha1.CRDs...),
-		test.WithFieldIndexers(test.NodeClaimProviderIDFieldIndexer(ctx), test.NodeProviderIDFieldIndexer(ctx), test.VolumeAttachmentFieldIndexer(ctx)),
+		test.WithFieldIndexers(test.NodeProviderIDFieldIndexer(ctx), test.VolumeAttachmentFieldIndexer(ctx)),
 	)
 	cloudProvider = fake.NewCloudProvider()
 	recorder = test.NewEventRecorder()
-	queue = terminator.NewQueue(env.Clock, env.Client, recorder)
-	rebootController = reboot.NewController(env.Clock, env.Client, cloudProvider, terminator.NewTerminator(env.Clock, env.Client, queue, recorder), recorder)
+	// Each spec replaces the queue in place with one over its own cluster state.
+	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, nil)
+	rebootController = reboot.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder), recorder)
 })
 
 // nodeClaimDeleteErrorClient fails every NodeClaim delete with err.
@@ -86,6 +88,12 @@ func (c *nodeClaimDeleteErrorClient) Delete(ctx context.Context, obj client.Obje
 
 var _ = AfterSuite(func() {
 	Expect(env.Stop()).To(Succeed(), "Failed to stop environment")
+})
+
+var _ = BeforeEach(func() {
+	cs := karpentercluster.New(options.ToContext(ctx, test.Options()), env.Clock, env.Overlay, cloudProvider)
+	DeferCleanup(cs.Close)
+	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, cs.NodeClaimsByProviderID))
 })
 
 var _ = Describe("Reboot Lifecycle", func() {
@@ -603,8 +611,8 @@ var _ = Describe("Reboot Lifecycle", func() {
 			nodeClaim.Finalizers = append(nodeClaim.Finalizers, "test.karpenter.sh/hold")
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 
-			failingClient := &nodeClaimDeleteErrorClient{Client: env.Client, err: fmt.Errorf("injected delete failure")}
-			failing := reboot.NewController(env.Clock, failingClient, cloudProvider, terminator.NewTerminator(env.Clock, env.Client, queue, recorder), recorder)
+			failingClient := &nodeClaimDeleteErrorClient{Client: env.Overlay, err: fmt.Errorf("injected delete failure")}
+			failing := reboot.NewController(env.Clock, failingClient, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder), recorder)
 			_ = ExpectObjectReconcileFailed(ctx, env.Client, failing, nodeClaim)
 
 			// Failed delete leaves the reboot active so replacement can be retried.

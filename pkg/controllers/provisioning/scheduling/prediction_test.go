@@ -38,7 +38,7 @@ var _ = Describe("PredictedRequests", func() {
 	var store *prediction.Store
 
 	BeforeEach(func() {
-		store = prediction.NewStore(env.Client)
+		store = prediction.NewStore(env.Overlay)
 		metaScheme := runtime.NewScheme()
 		Expect(metav1.AddMetaToScheme(metaScheme)).To(Succeed())
 		Expect(store.RegisterTargetKinds(ctx, &informertest.FakeInformers{Scheme: metaScheme}, prediction.SupportedTargets.UnsortedList()...)).To(Succeed())
@@ -302,7 +302,7 @@ var _ = Describe("PredictedRequests", func() {
 	})
 
 	It("should resolve a job's pod to the job without looking it up when cronjobs aren't targeted", func() {
-		jobStore := prediction.NewStore(env.Client)
+		jobStore := prediction.NewStore(env.Overlay)
 		Expect(jobStore.RegisterTargetKinds(ctx, &informertest.FakeInformers{}, schema.GroupKind{Group: "batch", Kind: "Job"})).To(Succeed())
 
 		pod := test.UnschedulablePod(test.PodOptions{
@@ -326,7 +326,7 @@ var _ = Describe("PredictedRequests", func() {
 	})
 
 	It("should keep current requests for a pod whose workload kind isn't targeted", func() {
-		deploymentStore := prediction.NewStore(env.Client)
+		deploymentStore := prediction.NewStore(env.Overlay)
 		metaScheme := runtime.NewScheme()
 		Expect(metav1.AddMetaToScheme(metaScheme)).To(Succeed())
 		Expect(deploymentStore.RegisterTargetKinds(ctx, &informertest.FakeInformers{Scheme: metaScheme}, schema.GroupKind{Group: "apps", Kind: "Deployment"})).To(Succeed())
@@ -352,7 +352,7 @@ var _ = Describe("PredictedRequests", func() {
 	})
 
 	It("should resolve a replicaset's pod to the replicaset without looking it up when deployments aren't targeted", func() {
-		rsStore := prediction.NewStore(env.Client)
+		rsStore := prediction.NewStore(env.Overlay)
 		Expect(rsStore.RegisterTargetKinds(ctx, &informertest.FakeInformers{}, schema.GroupKind{Group: "apps", Kind: "ReplicaSet"})).To(Succeed())
 
 		pod := test.UnschedulablePod(test.PodOptions{

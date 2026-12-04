@@ -65,14 +65,6 @@ func withResourceVersion(node *corev1.Node, rv string) *corev1.Node {
 	return node
 }
 
-func mapOf(h *NodeHealth) map[nodeHealthKey]NodeCounts {
-	m := map[nodeHealthKey]NodeCounts{}
-	for k, e := range h.store.List() {
-		m[k] = e.Derived
-	}
-	return m
-}
-
 var _ = Describe("NodeHealth", func() {
 	// suiteNode is healthNode as the suite writes it through env.Client, which assigns its UID and resourceVersion.
 	suiteNode := func(name, nodePool string, bad bool) *corev1.Node {
@@ -144,6 +136,41 @@ var _ = Describe("NodeHealth", func() {
 		updated.Annotations = map[string]string{"changed": "true"}
 		apply(updated)
 		Expect(drain()).To(BeEmpty())
+	})
+	It("should enqueue only the unhealthy Nodes counted where the counts change, without reading the other Nodes", func() {
+		s := newSuiteState(testContext())
+		var mu sync.Mutex
+		var read []string
+		h := s.Nodes.DeriveNodeHealth(func(node *corev1.Node) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			read = append(read, node.Name)
+			return len(node.Status.Conditions) != 0
+		})
+		apply(suiteNode("a-1", "a", true), suiteNode("a-2", "a", true), suiteNode("b-1", "b", true), suiteNode("c-1", "c", true))
+		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(queue.ShutDown)
+		ctx, cancel := context.WithCancel(context.Background())
+		DeferCleanup(cancel)
+		Expect(h.Source().Start(ctx, queue)).To(Succeed())
+		Expect(h.Source().WaitForSync(ctx)).To(Succeed())
+		mu.Lock()
+		read = nil
+		mu.Unlock()
+
+		// a-1 moving to NodePool b changes the counts of NodePools a and b, and leaves the cluster's: their unhealthy
+		// Nodes are enqueued, and NodePool c's aren't.
+		apply(suiteNode("a-1", "b", true))
+		var names []string
+		for queue.Len() > 0 {
+			req, _ := queue.Get()
+			names = append(names, req.Name)
+			queue.Done(req)
+		}
+		Expect(names).To(ConsistOf("a-1", "a-2", "b-1"))
+		mu.Lock()
+		defer mu.Unlock()
+		Expect(read).To(HaveEach("a-1"), "read Nodes that didn't change")
 	})
 	It("should derive node health that counts with its own predicate and the Nodes already held", func() {
 		s := newSuiteState(testContext(), WithRepairPolicyMatcher(testMatcher()))

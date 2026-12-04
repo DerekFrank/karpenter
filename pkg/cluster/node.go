@@ -23,6 +23,7 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
@@ -99,12 +100,18 @@ func Tracked(node *corev1.Node) bool {
 // (nodeclaimutils.UpdateNodeOwnerReferences), or "" for none. It's the one way from a Node to its NodeClaim: Get the
 // Node, then the NodeClaim this names.
 func OwnerNodeClaim(node *corev1.Node) string {
+	owner, _ := ownerNodeClaim(node)
+	return owner.Name
+}
+
+// ownerNodeClaim returns the NodeClaim owner reference in the Node's owner references, and whether it has one.
+func ownerNodeClaim(node *corev1.Node) (metav1.OwnerReference, bool) {
 	for _, o := range node.OwnerReferences {
 		if o.Kind == "NodeClaim" && strings.HasPrefix(o.APIVersion, apis.Group+"/") {
-			return o.Name
+			return o, true
 		}
 	}
-	return ""
+	return metav1.OwnerReference{}, false
 }
 
 // Unmanaged returns whether a Node is unmanaged: it has neither a NodeClaim owner reference nor the NodePool label. A

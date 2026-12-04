@@ -203,10 +203,15 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 			// Atomic accounting, not a naive count: deleting/already-reserved nodes would otherwise let repair burst
 			// past limits.nodes when commands race. A zero result reserves nothing, so the delete-only path leaks no
 			// reservation; a non-zero result's slot is consumed by the replacement staged below. Full reservations are
-			// checked first so the delete-only path never takes a slot.
+			// checked first so the delete-only path never takes a slot. The reservation checks replicas again,
+			// atomically, against the nodes other reservers hold too.
 			var reservations karpentercluster.Reservations
 			if !reservationsFull {
-				reservations = r.nodePools.ReserveNodeCount(np.Name, nodeLimit, 1)
+				var overReplicas bool
+				reservations, overReplicas = r.nodePools.ReserveReplacements(np.Name, lo.FromPtr(np.Spec.Replicas), nodeLimit, 1)
+				if overReplicas {
+					continue
+				}
 			}
 			if len(reservations) == 0 {
 				// Static provisioning refuses NotReady or deleting NodePools, so terminating first there would strand

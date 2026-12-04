@@ -57,8 +57,9 @@ type Entry[O, D, I any] struct {
 //   - intents[i] changes when the field of the store's i-th intent handle does: an Update that changes it, or its
 //     value lapsing.
 //
-// Nothing else moves it: a Derived change, a touch, or a write to another intent field leaves both versions an Update
-// compares as they were. The write count only grows, so a version is never reused, even by a new object under the key.
+// Nothing else moves it: a Derived change, a recompute that a change of a store a Derive Reads triggers, or a write to
+// another intent field leaves both versions an Update compares as they were. The write count only grows, so a version
+// is never reused, even by a new object under the key.
 type version struct {
 	object  uint64
 	intents []uint64 // bounded: the store's intent handles; never modified once stored
@@ -374,7 +375,7 @@ func (c *core[K, O, D, I]) load(key K) (*slot[O, D, I], bool) {
 // update replaces the fields it changes and shares the rest, changing no map or slice they hold. An entry of a store
 // from NewStore exists while it's fed or has a contribution: one that appears takes a new object version, and one that
 // goes drops its intent.
-func (c *core[K, O, D, I]) derivedLocked(key K, update func(*D), refs int) {
+func (c *core[K, O, D, I]) derivedLocked(key K, update func(*D), refs int) { //nolint:unused // called through an interface, which unused misses for a generic type's methods
 	cur, _ := c.load(key)
 	next := *cur
 	update(&next.entry.Derived)

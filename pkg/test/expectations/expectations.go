@@ -356,6 +356,16 @@ func ExpectProvisioned(ctx context.Context, c client.Client, cloudProvider cloud
 	for pod, binding := range result.Bindings {
 		// Only bind the pods that are passed through
 		if podKeys.Has(client.ObjectKeyFromObject(pod).String()) {
+			// A pod scheduled to an existing node whose NodeClaim cluster state hasn't linked to a Node, by the Node's
+			// owner reference, is scheduled to a node in flight: there's no Node to bind it to.
+			Expect(binding.Node).ToNot(BeNil(), func() string {
+				name := "<none>"
+				if binding.NodeClaim != nil {
+					name = binding.NodeClaim.Name
+				}
+				return fmt.Sprintf("pod %s scheduled to NodeClaim %s, which has no linked Node: link its Node by owner reference (ExpectLinked)",
+					client.ObjectKeyFromObject(pod), name)
+			})
 			ExpectManualBinding(ctx, c, pod, binding.Node)
 
 			if result.ResourceClaimAllocationMetadata != nil {
@@ -789,7 +799,8 @@ func ExpectNodeClaimDeployedOrFailed(ctx context.Context, c client.Client, cloud
 }
 
 // ExpectNodeClaimsCascadeDeletion deletes the Nodes of the NodeClaims that are gone, as garbage collection would:
-// each Node whose owner reference names the NodeClaim.
+// each Node whose owner reference names the NodeClaim. It fails on a gone NodeClaim whose Node, by providerID, has no
+// such owner reference, which garbage collection would leave behind; a NodeClaim the fixture gave no Node has none.
 func ExpectNodeClaimsCascadeDeletion(ctx context.Context, c client.Client, nodeClaims ...*v1.NodeClaim) {
 	GinkgoHelper()
 	nodes := ExpectNodes(ctx, c)
@@ -798,12 +809,22 @@ func ExpectNodeClaimsCascadeDeletion(ctx context.Context, c client.Client, nodeC
 		if !errors.IsNotFound(err) {
 			continue
 		}
+		owned := false
 		for _, node := range nodes {
 			if karpentercluster.OwnerNodeClaim(node) == nodeClaim.Name {
+				owned = true
 				Expect(c.Delete(ctx, node)).To(Succeed())
 				ExpectFinalizersRemoved(ctx, c, node)
 				ExpectNotFound(ctx, c, node)
 			}
+		}
+		if owned || nodeClaim.Status.ProviderID == "" {
+			continue
+		}
+		for _, node := range nodes {
+			unlinked := node.Spec.ProviderID == nodeClaim.Status.ProviderID && karpentercluster.OwnerNodeClaim(node) == ""
+			Expect(unlinked).To(BeFalse(),
+				"Node %s of deleted NodeClaim %s has no owner reference to it, so nothing cascades its deletion: link it (ExpectLinked)", node.Name, nodeClaim.Name)
 		}
 	}
 }
@@ -982,6 +1003,7 @@ func ExpectMetricHistogramSampleCountValue(metricName string, expectedValue uint
 
 func ExpectManualBinding(ctx context.Context, c client.Client, pod *corev1.Pod, node *corev1.Node) {
 	GinkgoHelper()
+	Expect(node).ToNot(BeNil(), "binding pod %s to no Node", client.ObjectKeyFromObject(pod))
 	Expect(c.Create(ctx, &corev1.Binding{
 		TypeMeta: pod.TypeMeta,
 		ObjectMeta: metav1.ObjectMeta{

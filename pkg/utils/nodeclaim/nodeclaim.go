@@ -37,6 +37,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/metrics"
+	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 func IsManaged(nodeClaim *v1.NodeClaim, cp cloudprovider.CloudProvider) bool {
@@ -110,27 +111,39 @@ func ListManaged(ctx context.Context, c client.Client, cloudProvider cloudprovid
 	}), nil
 }
 
-// NodeEventHandler is a watcher on corev1.Node that maps Nodes to NodeClaims based on provider ids, through the
-// cache's providerID index, and enqueues reconcile.Requests for the NodeClaims. Cluster state keys nothing by
-// providerID, so a controller that acts on a NodeClaim's Node before registration links them maps its events here.
-func NodeEventHandler(c client.Client, cloudProvider cloudprovider.CloudProvider) handler.EventHandler {
-	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []reconcile.Request {
-		// Because we get so many NodeClaims from this response, we are not DeepCopying the cached data here
-		// DO NOT MUTATE NodeClaims in this function as this will affect the underlying cached NodeClaim
-		ncs, err := ListManaged(ctx, c, cloudProvider, ForProviderID(o.(*corev1.Node).Spec.ProviderID), client.UnsafeDisableDeepCopy)
-		if err != nil {
-			return nil
+// ProviderIDIndex is an index of the managed NodeClaims by providerID, such as cluster.State's NodeClaimsByProviderID.
+type ProviderIDIndex[D, I any] = state.Index[string, *v1.NodeClaim, D, I, string]
+
+// WithProviderID returns the NodeClaims byProviderID holds under providerID, copied unless opts hold
+// client.UnsafeDisableDeepCopy, or none for an empty providerID, which a NodeClaim being created also has. It re-checks
+// each NodeClaim's providerID, since an entry read after the index may have changed.
+func WithProviderID[D, I any](byProviderID *ProviderIDIndex[D, I], providerID string, opts ...client.ListOption) []*v1.NodeClaim {
+	if providerID == "" {
+		return nil
+	}
+	var nodeClaims []*v1.NodeClaim
+	for _, e := range byProviderID.List(providerID, opts...) {
+		if e.Object.Status.ProviderID == providerID {
+			nodeClaims = append(nodeClaims, e.Object)
 		}
-		return lo.Map(ncs, func(nc *v1.NodeClaim, _ int) reconcile.Request {
-			return reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nc)}
-		})
+	}
+	return nodeClaims
+}
+
+// NodeEventHandler is a watcher on corev1.Node that maps a Node to the NodeClaims with its providerID, through
+// byProviderID, and enqueues reconcile.Requests for them, so a controller that acts on a NodeClaim's Node before
+// registration links them maps its events here.
+func NodeEventHandler[D, I any](byProviderID *ProviderIDIndex[D, I]) handler.EventHandler {
+	return handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
+		return requestsFor(WithProviderID(byProviderID, o.(*corev1.Node).Spec.ProviderID, client.UnsafeDisableDeepCopy))
 	})
 }
 
 // ResourceSliceEventHandler is a watcher on resourcev1.ResourceSlice that maps a slice to the NodeClaim(s) backing the
-// node the slice is local to (via spec.nodeName or a Node owner reference) and enqueues reconcile.Requests for them.
-// It lets the lifecycle controller re-evaluate initialization when a DRA driver publishes its slices.
-func ResourceSliceEventHandler(c client.Client, cloudProvider cloudprovider.CloudProvider) handler.EventHandler {
+// node the slice is local to (via spec.nodeName or a Node owner reference), through byProviderID, and enqueues
+// reconcile.Requests for them. It lets the lifecycle controller re-evaluate initialization when a DRA driver publishes
+// its slices.
+func ResourceSliceEventHandler[D, I any](c client.Client, byProviderID *ProviderIDIndex[D, I]) handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []reconcile.Request {
 		slice := o.(*resourcev1.ResourceSlice)
 		nodeName := lo.FromPtr(slice.Spec.NodeName)
@@ -149,15 +162,13 @@ func ResourceSliceEventHandler(c client.Client, cloudProvider cloudprovider.Clou
 		if err := c.Get(ctx, types.NamespacedName{Name: nodeName}, node); err != nil {
 			return nil
 		}
-		// Because we get so many NodeClaims from this response, we are not DeepCopying the cached data here
-		// DO NOT MUTATE NodeClaims in this function as this will affect the underlying cached NodeClaim
-		ncs, err := ListManaged(ctx, c, cloudProvider, ForProviderID(node.Spec.ProviderID), client.UnsafeDisableDeepCopy)
-		if err != nil {
-			return nil
-		}
-		return lo.Map(ncs, func(nc *v1.NodeClaim, _ int) reconcile.Request {
-			return reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nc)}
-		})
+		return requestsFor(WithProviderID(byProviderID, node.Spec.ProviderID, client.UnsafeDisableDeepCopy))
+	})
+}
+
+func requestsFor(nodeClaims []*v1.NodeClaim) []reconcile.Request {
+	return lo.Map(nodeClaims, func(nc *v1.NodeClaim, _ int) reconcile.Request {
+		return reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nc)}
 	})
 }
 

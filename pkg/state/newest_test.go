@@ -43,19 +43,15 @@ import (
 
 type objectNodeClaims = Store[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]
 
-// feeds are what feeds each store newObjectNodeClaims built, for a spec that applies a key itself.
-var feeds sync.Map // *objectNodeClaims -> *newestOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]
-
 func newObjectNodeClaims(from Newest) *objectNodeClaims {
-	store, feed := newObjectStore[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](from)
-	feeds.Store(store, feed)
-	return store
+	return NewObjectStore[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](from)
 }
 
-// feedOf returns what feeds a store newObjectNodeClaims built.
-func feedOf(store *objectNodeClaims) *newestOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent] {
-	feed, _ := feeds.Load(store)
-	return feed.(*newestOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent])
+// changes counts the changes the store notifies.
+func changes(store *objectNodeClaims) *atomic.Int64 {
+	var n atomic.Int64
+	store.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]) { n.Add(1) })
+	return &n
 }
 
 // recount returns the usage of each NodePool counted from the objects the store holds.
@@ -71,11 +67,13 @@ func recount(nodeClaims *objectNodeClaims) map[string]poolFields {
 
 var _ = ginkgo.Describe("ObjectStore", func() {
 	var objects *statetest.Objects
+	var source *lateSource
 	var nodeClaims *objectNodeClaims
 	var s *pools
 	ginkgo.BeforeEach(func() {
-		objects = statetest.NewObjects()
-		nodeClaims = newObjectNodeClaims(objects)
+		source = &lateSource{Objects: statetest.NewObjects()}
+		objects = source.Objects
+		nodeClaims = newObjectNodeClaims(source)
 		s = newPools()
 		Derive(nodeClaims.Reader, s, poolOf, usageOf, whole)
 	})
@@ -104,40 +102,36 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		Expect(changes).To(Equal(1))
 		before := dispatched
 		objects.Put(nc.DeepCopy())
-		feedOf(nodeClaims).apply(types.NamespacedName{Name: "a"})
+		objects.Notify(types.NamespacedName{Name: "a"})
 		Expect(changes).To(Equal(1), "changes for a version the store holds, want none")
 		Expect(dispatched).To(Equal(before), "contributions computed for a version the store holds, want none")
 		Expect(fields(counts, "x")).To(Equal(dispatches{Updates: 1, CPU: 2}))
 	})
 	ginkgo.It("should end equal to a recount when it skips intermediate versions", func() {
-		feed := feedOf(nodeClaims)
 		// Versions the notifications never see: the source moves on before each is applied.
 		objects.Hold(nodeClaim("a", "x", 1, "1"))
 		objects.Hold(nodeClaim("a", "y", 2, "2"))
 		objects.Hold(nodeClaim("b", "y", 3, "3"))
 		objects.Hold(nodeClaim("a", "z", 4, "5"))
-		feed.apply(types.NamespacedName{Name: "a"})
-		feed.apply(types.NamespacedName{Name: "b"})
+		objects.Notify(types.NamespacedName{Name: "a"})
+		objects.Notify(types.NamespacedName{Name: "b"})
 		Expect(pooled(s)).To(Equal(recount(nodeClaims)))
 		Expect(fields(s, "z")).To(cpuAndCount(5, 1))
 		Expect(fields(s, "y")).To(cpuAndCount(3, 1))
 	})
 	ginkgo.It("should drop a stale read of an object it removed while its source still holds it", func() {
 		key := types.NamespacedName{Name: "a"}
-		hiding := &hides{Objects: statetest.NewObjects()}
-		store := newObjectNodeClaims(hiding)
-		feed := feedOf(store)
 		stale := nodeClaim("a", "x", 1, "1")
-		hiding.Put(stale)
-		hiding.hidden = true
-		feed.apply(key)
-		_, ok := store.Get(key)
+		objects.Put(stale)
+		source.hide(true)
+		objects.Notify(key)
+		_, ok := nodeClaims.Get(key)
 		Expect(ok).To(BeFalse(), "the store once the source hides the object as deleted")
-		feed.commit(key, key, stale, true)
-		_, ok = store.Get(key)
-		Expect(ok).To(BeFalse(), "the store once a read from before the removal commits, want it dropped")
-		hiding.Remove(key)
-		_, ok = store.s.slots.Load(key)
+		changed := changes(nodeClaims)
+		source.commitLate(key, stale)
+		Expect(changed.Load()).To(BeZero(), "changes once a read from before the removal commits, want it dropped")
+		objects.Remove(key)
+		_, ok = nodeClaims.s.slots.Load(key)
 		Expect(ok).To(BeFalse(), "the slot once the source drops the object, want its gone UID pruned")
 	})
 	// A notification that read the object before its removal commits after the removal's own notification, once the
@@ -145,32 +139,31 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 	ginkgo.It("should drop a read from before a removal that commits after it", func() {
 		key := types.NamespacedName{Name: "a"}
 		stale := nodeClaim("a", "x", 1, "1")
-		late := &lateRead{Objects: statetest.NewObjects(), stale: stale}
-		store := newObjectNodeClaims(late)
-		feed := feedOf(store)
-		feed.apply(key)
-		_, ok := store.Get(key)
+		source.commitLate(key, stale)
+		_, ok := nodeClaims.Get(key)
 		Expect(ok).To(BeFalse(), "the store holds the object a read from before its removal returned")
 	})
 	ginkgo.It("should drop an old UID's stale event once the name is recreated with a new UID", func() {
-		feed := feedOf(nodeClaims)
 		key := types.NamespacedName{Name: "a"}
 		old := nodeClaim("a", "x", 1, "1")
 		objects.Put(old)
 		replacement := nodeClaim("a", "y", 5, "4")
 		replacement.UID = "a-2"
 		objects.Put(replacement)
-		feed.commit(key, key, old, true)
+		changed := changes(nodeClaims)
+		source.commitLate(key, old)
+		Expect(changed.Load()).To(BeZero(), "changes once the old UID's event arrives late")
 		e, _ := nodeClaims.Get(key)
 		Expect(e.Object.UID).To(Equal(types.UID("a-2")), "the store once the old UID's event arrives late")
 		Expect(pooled(s)).To(Equal(map[string]poolFields{"y": {CPU: 4, Count: 1}}))
 	})
 	ginkgo.It("should keep the newer version when an older read commits late", func() {
-		feed := feedOf(nodeClaims)
 		key := types.NamespacedName{Name: "a"}
 		stale := nodeClaim("a", "x", 1, "1")
 		objects.Put(nodeClaim("a", "y", 2, "2"))
-		feed.commit(key, key, stale, true)
+		changed := changes(nodeClaims)
+		source.commitLate(key, stale)
+		Expect(changed.Load()).To(BeZero(), "changes once an older read commits late")
 		e, _ := nodeClaims.Get(key)
 		Expect(e.Object.ResourceVersion).To(Equal("2"))
 		Expect(pooled(s)).To(Equal(recount(nodeClaims)))
@@ -190,7 +183,6 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		Expect(pooled(s)).To(Equal(map[string]poolFields{"y": {CPU: 4, Count: 1}}))
 	})
 	ginkgo.It("should converge on the newest version under concurrent notifications for one key", func() {
-		feed := feedOf(nodeClaims)
 		key := types.NamespacedName{Name: "a"}
 		var rv atomic.Uint64
 		var wg sync.WaitGroup
@@ -198,7 +190,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 			wg.Go(func() {
 				for i := range 500 {
 					objects.Put(nodeClaim("a", fmt.Sprintf("pool-%d", (i+w)%3), rv.Add(1), "1"))
-					feed.apply(key)
+					objects.Notify(key)
 				}
 			})
 		}
@@ -445,29 +437,39 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 
 // hides is Objects that hides the objects it holds while hidden, as the overlay hides an object the client deleted
 // while the informer's store still holds it.
-type hides struct {
+// lateSource is Objects whose next Get after commitLate returns a stale version, as a notification that read it earlier
+// and commits late would, and that hides every object while hidden, as a source does an object it deleted.
+type lateSource struct {
 	*statetest.Objects
+	mu     sync.Mutex
+	stale  client.Object
 	hidden bool
 }
 
-func (h *hides) Get(key types.NamespacedName) (client.Object, bool) {
-	if h.hidden {
+func (r *lateSource) Get(key types.NamespacedName) (client.Object, bool) {
+	r.mu.Lock()
+	stale, hidden := r.stale, r.hidden
+	r.stale = nil
+	r.mu.Unlock()
+	if stale != nil {
+		return stale, true
+	}
+	if hidden {
 		return nil, false
 	}
-	return h.Objects.Get(key)
+	return r.Objects.Get(key)
 }
 
-// lateRead is Objects whose first Get returns stale, a version read before the object's removal, as a notification
-// that read it then and commits late would.
-type lateRead struct {
-	*statetest.Objects
-	stale client.Object
-	read  atomic.Bool
+func (r *lateSource) hide(hidden bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hidden = hidden
 }
 
-func (l *lateRead) Get(key types.NamespacedName) (client.Object, bool) {
-	if !l.read.Swap(true) {
-		return l.stale, true
-	}
-	return l.Objects.Get(key)
+// commitLate notifies key, whose first read returns stale.
+func (r *lateSource) commitLate(key types.NamespacedName, stale client.Object) {
+	r.mu.Lock()
+	r.stale = stale
+	r.mu.Unlock()
+	r.Notify(key)
 }

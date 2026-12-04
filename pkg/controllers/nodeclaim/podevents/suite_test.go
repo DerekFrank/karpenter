@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/podevents"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -52,11 +53,10 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(
 		test.WithCRDs(apis.CRDs...),
 		test.WithCRDs(v1alpha1.CRDs...),
-		test.WithFieldIndexers(test.NodeClaimProviderIDFieldIndexer(ctx), test.NodeProviderIDFieldIndexer(ctx)),
+		test.WithFieldIndexers(test.NodeProviderIDFieldIndexer(ctx)),
 	)
 	ctx = options.ToContext(ctx, test.Options())
 	cp = fake.NewCloudProvider()
-	podEventsController = podevents.NewController(env.Clock, env.Client, cp)
 })
 
 var _ = AfterSuite(func() {
@@ -66,6 +66,9 @@ var _ = AfterSuite(func() {
 var _ = BeforeEach(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	env.Clock.SetTime(time.Now())
+	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cp)
+	DeferCleanup(cs.Close)
+	podEventsController = podevents.NewController(env.Clock, env.Overlay, cp, cs.NodeClaims, cs.NodeClaimsByProviderID)
 })
 
 var _ = AfterEach(func() {

@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/consistency"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -54,12 +55,11 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(
 		test.WithCRDs(apis.CRDs...),
 		test.WithCRDs(v1alpha1.CRDs...),
-		test.WithFieldIndexers(test.NodeClaimProviderIDFieldIndexer(ctx), test.NodeProviderIDFieldIndexer(ctx)),
+		test.WithFieldIndexers(test.NodeProviderIDFieldIndexer(ctx)),
 	)
 	ctx = options.ToContext(ctx, test.Options())
 	cp = &fake.CloudProvider{}
 	recorder = test.NewEventRecorder()
-	nodeClaimConsistencyController = consistency.NewController(env.Clock, env.Client, cp, recorder)
 })
 
 var _ = AfterSuite(func() {
@@ -67,8 +67,10 @@ var _ = AfterSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-
 	recorder.Reset()
+	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, cp)
+	DeferCleanup(cs.Close)
+	nodeClaimConsistencyController = consistency.NewController(env.Clock, env.Overlay, cp, recorder, cs.NodeClaimsByProviderID)
 })
 
 var _ = AfterEach(func() {

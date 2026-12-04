@@ -18,12 +18,10 @@ package cluster
 
 import (
 	"context"
-	"time"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -50,9 +48,10 @@ type nodeHealthKey struct {
 // (DeriveNodeHealth), derived from the Node store. A Node counts once cluster state tracks it (Tracked), and stops
 // counting once it's gone. The counts per NodePool by the repair policy matcher are NodePoolFields.NodeHealth.
 type NodeHealth struct {
-	store     *state.Store[nodeHealthKey, struct{}, NodeCounts, struct{}]
-	nodes     *Nodes
-	unhealthy func(*corev1.Node) bool
+	store *state.Store[nodeHealthKey, struct{}, NodeCounts, struct{}]
+	// unhealthyNodes indexes each unhealthy Node under the keys it counts toward: its NodePool's, and the cluster's once
+	// tracked.
+	unhealthyNodes *state.Index[string, *corev1.Node, NodeDerived, struct{}, nodeHealthKey]
 }
 
 // NodePool returns the counts of the Nodes labeled with the NodePool.
@@ -95,9 +94,20 @@ func (n nodeCount) Delete(f NodeCounts) NodeCounts {
 // controller calls it from its Register. unhealthy must be pure: it runs on every change of a Node.
 func (n *Nodes) DeriveNodeHealth(unhealthy func(*corev1.Node) bool) *NodeHealth {
 	h := &NodeHealth{
-		store:     state.NewStore[nodeHealthKey, struct{}, NodeCounts, struct{}](),
-		nodes:     n,
-		unhealthy: unhealthy,
+		store: state.NewStore[nodeHealthKey, struct{}, NodeCounts, struct{}](),
+		unhealthyNodes: state.NewIndex(n.store, func(_ string, e NodeEntry) []nodeHealthKey {
+			if !unhealthy(e.Object) {
+				return nil
+			}
+			var keys []nodeHealthKey
+			if np := nodePoolOfNode("", e.Object); np != "" {
+				keys = append(keys, nodeHealthKey{NodePool: np})
+			}
+			if Tracked(e.Object) {
+				keys = append(keys, nodeHealthKey{Cluster: true})
+			}
+			return keys
+		}),
 	}
 	value := func(_ string, e NodeEntry) nodeCount { return newNodeCount(unhealthy(e.Object)) }
 	counts := func(f *NodeCounts) *NodeCounts { return f }
@@ -114,7 +124,10 @@ func (n *Nodes) DeriveNodeHealth(unhealthy func(*corev1.Node) bool) *NodeHealth 
 }
 
 // Source enqueues, by name, the unhealthy Nodes counted under a NodePool, or across the cluster, whenever those counts
-// change: the Nodes a threshold over the counts may hold back from repair, or release.
+// change: the Nodes a threshold over the counts may hold back from repair, or release. It reads them from the index of
+// unhealthy Nodes under the key whose counts changed, so a change reads no other Node. Reader.Source and state.Wake
+// can't express it: a Source enqueues the keys of the store that changed, and the counts are keyed by NodePool, not
+// by the Nodes it enqueues, while Wake enqueues one empty request.
 func (h *NodeHealth) Source() source.SyncingSource { return nodeHealthSource{h} }
 
 type nodeHealthSource struct{ h *NodeHealth }
@@ -125,22 +138,16 @@ func (src nodeHealthSource) Start(ctx context.Context, queue workqueue.TypedRate
 		if c.Existed == c.Exists && c.Old.Derived == c.New.Derived {
 			return
 		}
-		for name, e := range h.nodes.List(client.UnsafeDisableDeepCopy) {
-			if !h.unhealthy(e.Object) {
-				continue
-			}
-			if np := nodePoolOfNode("", e.Object); (c.Key.Cluster && Tracked(e.Object)) || (np != "" && c.Key.NodePool == np) {
-				queue.Add(reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
-			}
+		for name := range h.unhealthyNodes.List(c.Key, client.UnsafeDisableDeepCopy) {
+			queue.Add(reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 		}
 	}))
 	return nil
 }
 
+// WaitForSync returns once the counts are synced, as state.Requires waits.
 func (src nodeHealthSource) WaitForSync(ctx context.Context) error {
-	return wait.PollUntilContextCancel(ctx, 10*time.Millisecond, true, func(context.Context) (bool, error) {
-		return src.h.store.Synced(), nil
-	})
+	return state.Requires(src.h.store).WaitForSync(ctx)
 }
 
 // NodeHealth returns the counts of the tracked Nodes labeled with the NodePool, and of those with a condition that

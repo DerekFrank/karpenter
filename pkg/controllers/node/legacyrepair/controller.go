@@ -66,7 +66,10 @@ type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
 	nodes         *karpentercluster.Nodes
-	policies      []replacePolicy
+	// nodeClaims and nodeClaimsByProviderID find an unhealthy Node's NodeClaim by its providerID.
+	nodeClaims             *karpentercluster.NodeClaims
+	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
+	policies               []replacePolicy
 	// health counts the Nodes, and those a replace policy matches, per NodePool and across the cluster. Register
 	// derives it.
 	health *karpentercluster.NodeHealth
@@ -80,7 +83,8 @@ type replacePolicy struct {
 }
 
 // NewController constructs a controller instance
-func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodes *karpentercluster.Nodes, clock clock.Clock, recorder events.Recorder) *Controller {
+func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodes *karpentercluster.Nodes,
+	nodeClaims *karpentercluster.NodeClaims, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string], clock clock.Clock, recorder events.Recorder) *Controller {
 	var policies []replacePolicy
 	for _, policy := range cloudProvider.RepairPolicies() {
 		if policy.Action != cloudprovider.ReplaceNode {
@@ -92,12 +96,14 @@ func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudPr
 		})
 	}
 	return &Controller{
-		clock:         clock,
-		recorder:      recorder,
-		kubeClient:    kubeClient,
-		cloudProvider: cloudProvider,
-		nodes:         nodes,
-		policies:      policies,
+		clock:                  clock,
+		recorder:               recorder,
+		kubeClient:             kubeClient,
+		cloudProvider:          cloudProvider,
+		nodes:                  nodes,
+		nodeClaims:             nodeClaims,
+		nodeClaimsByProviderID: nodeClaimsByProviderID,
+		policies:               policies,
 	}
 }
 
@@ -161,7 +167,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 			MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000),
 		}).
 		// The node counts that guard repair are only whole once cluster state has synced.
-		WatchesRawSource(karpenterstate.Requires(c.nodes)).
+		WatchesRawSource(karpenterstate.Requires(c.nodes, c.nodeClaims)).
 		// A change of the counts that guard repair reconciles the unhealthy Nodes they may have held back.
 		WatchesRawSource(c.health.Source()).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
@@ -171,7 +177,7 @@ func (c *Controller) Reconcile(ctx context.Context, node *corev1.Node) (reconcil
 	ctx = injection.WithControllerName(ctx, c.Name())
 
 	// Validate that the node is owned by us
-	nodeClaim, err := nodeutils.NodeClaimForNode(ctx, c.kubeClient, node)
+	nodeClaim, err := nodeutils.NodeClaimForNodeFrom(c.nodeClaimsByProviderID, node)
 	if err != nil {
 		return reconcile.Result{}, nodeutils.IgnoreDuplicateNodeClaimError(nodeutils.IgnoreNodeClaimNotFoundError(err))
 	}

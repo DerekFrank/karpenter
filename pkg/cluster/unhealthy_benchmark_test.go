@@ -133,13 +133,13 @@ func benchmarkCluster(ctx context.Context, b *testing.B, provider *fake.CloudPro
 	b.Helper()
 	clk := clock.NewFakeClock(now)
 	srcs := statetest.NewSources()
-	cs := karpentercluster.New(ctx, clk, nil, provider, karpentercluster.WithRepairPolicyMatcher(matcher),
+	benchState := karpentercluster.New(ctx, clk, nil, provider, karpentercluster.WithRepairPolicyMatcher(matcher),
 		karpentercluster.WithSources(func(obj client.Object) karpenterstate.Newest { return srcs.For(obj) }))
 	for i := range n {
 		srcs.Put(benchmarkNodeClaim(i, now))
 		srcs.Put(benchmarkNode(i, i < unhealthy, benchmarkAcceleratorReason(i < unhealthy, 0), now, now))
 	}
-	return cs, srcs
+	return benchState, srcs
 }
 
 // benchmarkContext enables node repair and carries an Info-level logger, as the controller runs with, so debug logging

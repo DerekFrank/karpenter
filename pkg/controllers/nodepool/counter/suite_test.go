@@ -277,14 +277,12 @@ var _ = Describe("Counter", func() {
 		It("should count the NodeClaims of a static NodePool, not its replicas", func() {
 			staticNodePool := test.StaticNodePool(v1.NodePool{Spec: v1.NodePoolSpec{Replicas: new(int64(3))}})
 			ExpectApplied(ctx, env.Client, staticNodePool)
-			staticNodeClaims := []*v1.NodeClaim{}
 			for range 2 {
 				nc := test.NodeClaim(v1.NodeClaim{
 					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: staticNodePool.Name}},
 					Status:     v1.NodeClaimStatus{Capacity: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("300m")}},
 				})
 				ExpectApplied(ctx, env.Client, nc)
-				staticNodeClaims = append(staticNodeClaims, nc)
 			}
 			ExpectApplied(ctx, env.Client, nodeClaim)
 

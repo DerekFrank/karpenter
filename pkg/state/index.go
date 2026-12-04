@@ -66,7 +66,7 @@ func newIndex[K comparable, O, D, I any, V comparable](c *core[K, O, D, I], valu
 }
 
 // removeIndex stops keeping x, for a Derive's Reads that stopped.
-func (c *core[K, O, D, I]) removeIndex(x indexer[K, O, D, I]) {
+func (c *core[K, O, D, I]) removeIndex(x indexer[K, O, D, I]) { //nolint:unused // called through an interface, which unused misses for a generic type's methods
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.indexes = slices.DeleteFunc(slices.Clone(c.indexes), func(other indexer[K, O, D, I]) bool { return other == x })

@@ -62,6 +62,10 @@ func NodeClaim(overrides ...v1.NodeClaim) *v1.NodeClaim {
 	}
 }
 
+// NodeClaimAndNode returns a NodeClaim and the Node it would register, not yet linked: the Node has no owner reference,
+// since the NodeClaim's UID is the API server's to assign. Link them once the NodeClaim is applied, as registration
+// does, with ExpectLinked or ExpectMakeNodesAndNodeClaimsInitialized; until then cluster state holds the NodeClaim in
+// flight and the Node as registering.
 func NodeClaimAndNode(overrides ...v1.NodeClaim) (*v1.NodeClaim, *corev1.Node) {
 	nc := NodeClaim(overrides...)
 	return nc, NodeClaimLinkedNode(nc)

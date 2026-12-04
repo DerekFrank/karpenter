@@ -97,7 +97,7 @@ var _ = BeforeEach(func() {
 	DeferCleanup(cs.Close)
 	npState = cs.NodePoolState
 	registrations = cs.Registrations
-	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cs.PodsBySimulatedNodeClaim, registrations, nil)
+	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cs.PodsBySimulatedNodeClaim, cs.NodeClaimsByProviderID, registrations, nil)
 	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, npState)
 })
 

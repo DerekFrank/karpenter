@@ -54,8 +54,9 @@ in `Derived`. See [Claims](#claims).
   handle), `nodepoolmembers.go` (`LaunchedNodes` and
   `UnlaunchedNodeClaims`), `nodepoolregistration.go` (the `Registrations`
   handle and `RegistrationHealth`) and `nodepoolreservation.go` (the node
-  count, replica and resource reservations), `nodehealth.go` (`NodeHealth`,
-  the unhealthy Node counts per NodePool and cluster), `disruptioninputs.go`
+  count, replica, replacement and resource reservations), `nodehealth.go`
+  (`NodeHealth`, the unhealthy Node counts per NodePool and cluster),
+  `disruptioninputs.go`
   (`DisruptionSource` and `RepairSource`), `capacityquota.go`, `cost.go`
   (`ClusterCost`), `intent.go` (`newIntent`, which counts every handle's
   conflicts, and `RetryOnConflict`) and `metrics.go` (the intent conflict,
@@ -96,8 +97,9 @@ There are two kinds of store. They differ only in where the object comes from:
   are kept, and the entry has them once its object arrives. `Get` returns
   them with `false`; `List` and `Subscribe` see only entries that exist.
 - **A `NewStore` object is a plain Go type**, such as `cluster.PVCDriver`, and
-  never a `client.Object`, so a client write of one doesn't compile and it
-  never reaches the API server.
+  never a `client.Object`: `NewStore` of a `client.Object` panics at
+  construction, since an API object's store is an object store, so a
+  `NewStore` object never reaches the API server.
 - **A store's entries never change once stored.** A reader takes no lock and
   can keep what `Get` and `List` return. Every write takes the store's one
   lock, and notifies once the lock is released.
@@ -113,8 +115,12 @@ There are two kinds of store. They differ only in where the object comes from:
   read is what it committed, so a read from before a removal can't commit after
   it. `overlay.Source` returns the newer of the cache's object and the client's
   own write, and hides an object the client deleted until the informer's store
-  drops it. A newer resourceVersion wins, within one UID and across UIDs under
-  one name. A removed UID is kept in the store's `gone` set while the source
+  drops it. A `Delete` decides from the server's response: a response being
+  deleted with finalizers or a grace period remains in storage, and is recorded
+  as the client's write; any other outcome removed the object, which is hidden
+  by the UID of the object deleted, the response's or, for a stub object naming
+  only the key, the newest version's. A newer resourceVersion wins, within
+  one UID and across UIDs under one name. A removed UID is kept in the store's `gone` set while the source
   still holds it, so a stale read of it loses.
 - **Every kind a store follows is overlaid**, so notifications come only from
   the overlay, after it has updated. `cluster.Kinds` lists them, and the
@@ -178,8 +184,10 @@ There are two kinds of store. They differ only in where the object comes from:
   (`cluster.DaemonSetPod` picks a DaemonSet's newest pod from it) and
   `PodsBySimulatedNodeClaim`. An index only `pkg/cluster` reads stays
   unexported: `NodePoolState.LaunchedNodes` and `UnlaunchedNodeClaims` read the
-  NodeClaim store's index by NodePool, and `Nodes.Unmanaged` the Node store's
-  index of unmanaged Nodes.
+  NodeClaim store's index by NodePool, `Nodes.Unmanaged` the Node store's
+  index of unmanaged Nodes, and `NodeHealth.Source` the Node store's index of
+  unhealthy Nodes by the counts they count toward, so a change of a NodePool's
+  counts enqueues that NodePool's unhealthy Nodes without listing every Node.
 - **Index by a value that holds few keys**, such as a PVC or a NodeClaim. A
   write that moves a key into or out of a value copies that value's keys, so
   indexing many keys under one value, such as pods by namespace, makes every
@@ -315,8 +323,9 @@ contribution's arithmetic is written and tested once:
   `NewIndex`, as the NodeClaim store's index by NodePool does for
   `NodePoolState.LaunchedNodes`.
 - **A join is a `Derive` of a `Value` onto an entry.** The Node a NodeClaim's
-  owner reference links, with its usage, is the NodeClaim entry's
-  `Derived.Linked`, a `state.Value[LinkedNode]` contributed from the Node store.
+  owner reference links, by the NodeClaim's name and UID, with its usage, is the
+  NodeClaim entry's `Derived.Linked`, a `state.Value[LinkedNode]` contributed
+  from the Node store.
 - **Every derived field has a reader.** A field with no reader is deleted with
   its `Derive`. A `Derive` computes a field a reader reads; waking a controller
   on part of an entry is a narrowed `Source`'s job.
@@ -350,10 +359,10 @@ request behind them.
 
 ```go
 e, ok := s.NodePoolState.Get(name)              // the NodePool and its Intent are deep copies
-e.Intent.DriftBackoff.Value.Level++             // change the handle's field
-err := s.DriftBackoffs.Update(name, &e)         // apierrors.IsConflict, IsNotFound
 e.Intent.DriftWindow = state.Intended[int]{Value: 1, Until: now.Add(time.Minute)} // lapses at Until
-err = s.DriftBackoffs.UpdateWindow(name, &e)    // from the entry the last Update wrote back
+err := s.DriftBackoffs.UpdateWindow(name, &e)   // apierrors.IsConflict, IsNotFound
+e.Intent.DriftBackoff.Value.Level++             // change the handle's field
+err = s.DriftBackoffs.Update(name, &e)          // from the entry the last write wrote back
 ```
 
 - **Intent is a field group on the object's entry**, read with the object, and
@@ -451,12 +460,14 @@ nodeClaim.Reservation = reservations[0]                                         
   candidates, or nil: `admit` sees the fields as if they had stopped
   contributing, under the same lock.
 - **Every claim ends exactly once.** `Bind` it to its source key once created;
-  the `Derivation` releases it when it counts that source, at once if it
-  already has, or when the source stops contributing or goes away first.
+  the `Derivation` releases it when it counts that source at the claim's own
+  key, at once if it already has, or when the source stops contributing or goes
+  away first. A source contributing to another key settles nothing: it counts
+  nothing the claim holds.
   `Release` it when the caller drops the create. Otherwise it expires.
 - **Expiry is an event.** A claim not bound, or bound to a source the
-  `Derivation` hasn't seen contributing, expires at its TTL (`ReservationTTL`
-  for NodePools and CapacityQuotas): each such claim is a deadline in its
+  `Derivation` hasn't seen contributing to the claim's key, expires at its TTL
+  (`ReservationTTL` for NodePools and CapacityQuotas): each such claim is a deadline in its
   store's expiry heap, with the store's intent lapses, and the store's timer
   expires the claims due when it fires and notifies the key. A suite steps
   its fake clock to expire claims, as it does to lapse intent. `onExpire`
@@ -609,8 +620,11 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
   gating the start is enough.
 - **An unbounded condition is waited on in `Reconcile`, and woken on.** "No
   NodeClaim is launching" may never hold, so the provisioner and disruption
-  check `NodeClaimsLaunched`, and disruption wakes on
-  `NodeClaims.UnlaunchedSource`.
+  check `NodeClaimsLaunched` and wake on `NodeClaims.UnlaunchedSource`, and
+  the provisioner on `Cluster.LaunchedSource` too, which wakes once the counts
+  `NodeClaimsLaunched` reads hold the change. A wait returns without a
+  `RequeueAfter`, and the provisioner's woken pass schedules the batch the
+  wait consumed.
 - **Every kind cluster state follows reads through the overlay.** The
   operator overlays `cluster.Kinds`, and `cluster.New` reads each kind's
   newest versions through the overlay client it's given.
@@ -672,13 +686,23 @@ type NodeDerived struct {
   of matches.
 - **Two `Derive`s join them:** pods → the Node entry's `Usage`, keyed by
   `spec.nodeName`; the Node entry → its NodeClaim entry's `Derived.Linked`,
-  keyed by the Node's owner reference, once cluster state tracks the Node. A pod event
-  writes the Node entry, then its NodeClaim entry, and the `Derive`s from the
+  keyed by the Node's owner reference, once cluster state tracks the Node and
+  the owner reference's UID is the NodeClaim entry's. A Node whose owner
+  reference names another UID, such as one left from an earlier NodeClaim of
+  the same name, joins nothing. The join `Reads` the NodeClaim store, so a
+  NodeClaim that appears, or is recreated under the name, is joined again. A
+  pod event writes the Node entry, then its NodeClaim entry, and the `Derive`s from the
   NodeClaim store recompute on the NodeClaim's change, comparing an equal
   contribution away.
 - **From a Node to its NodeClaim, follow the owner reference:**
   `nodes.Get(pod.Spec.NodeName)`, `cluster.OwnerNodeClaim(node)`, then
-  `nodeClaims.Get`. No field or index holds the link.
+  `nodeClaims.Get`. No field holds the link. Code that starts from a Node
+  before or without its owner reference, such as termination, legacy repair,
+  pod events, the eviction queue and the Node and ResourceSlice event mapping
+  of the NodeClaim lifecycle and consistency controllers, finds its NodeClaim
+  by providerID through `NodeClaimsByProviderID`
+  (`nodeutils.NodeClaimForNodeFrom`, `nodeclaimutils.WithProviderID`), and
+  `Requires` the NodeClaim store where nothing else enqueues every key.
 - **`NodeView` is how a reader sees a node's facts:** a concrete struct of
   three pointers (NodeClaim, Node, usage), passed by value, from
   `cluster.ViewOfNodeClaim(entry)` or `cluster.ViewOfNode(entry)`, since Go
@@ -820,7 +844,11 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
     unlaunched NodeClaims" in `pkg/cluster`, and "doesn't back off when the
     CapacityQuotas haven't synced" in disruption's queue;
   - the benchmarks in `pkg/cluster` (`*_benchmark_test.go`, and the store
-    memory benchmark in `nodestate_test.go`) and in metrics' `bench_test.go`
+    memory benchmark in `nodestate_test.go`), the provisioning scheduling
+    benchmarks that build cluster state through `emptyState`
+    (`scheduling/sources_test.go`, used by `scheduling_benchmark_test.go`,
+    `topology_bench_test.go` and `perf_fixtures_test.go`), and metrics'
+    `bench_test.go`
     files.
 - Drive an object store through its source, then assert on the target's `Get`,
   as `store_test.go` does.

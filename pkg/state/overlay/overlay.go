@@ -224,27 +224,45 @@ func (c *Client) Patch(ctx context.Context, obj client.Object, patch client.Patc
 	return c.record(obj, false)
 }
 
-// Delete records the object the server returned if the client updated obj with it, which it does when the object
-// remains in storage, and otherwise forgets the client's writes of the object and hides it until the informer's store
-// drops it. Telling the two apart relies on the controller-runtime fork go.mod replaces controller-runtime with
+// Delete decides from the server's response. A response being deleted with finalizers or a grace period is an object
+// that remains in storage: the client records it, and decodes it into obj. Any other outcome removed the object: the
+// client forgets its writes of the object and hides it until the informer's store drops it, by the UID of the object
+// it deleted, which a stub object naming only the key takes from the newest version the client reads. It deletes
+// through a copy of obj without its deletion state, so a response the server didn't return isn't mistaken for one.
+// Reading the response relies on the controller-runtime fork go.mod replaces controller-runtime with
 // (DerekFrank/controller-runtime, "Populate obj with the remaining object on Delete"), until upstream returns the delete
 // response.
 func (c *Client) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
-	rv := obj.GetResourceVersion()
-	if err := c.Client.Delete(ctx, obj, opts...); err != nil {
+	o, _, err := c.overlayFor(obj)
+	if err != nil {
 		return err
 	}
-	if len((&client.DeleteOptions{}).ApplyOptions(opts).DryRun) > 0 {
+	uid := obj.GetUID()
+	if o != nil && uid == "" {
+		if newest, ok := o.newestOf(client.ObjectKeyFromObject(obj)); ok {
+			uid = newest.GetUID()
+		}
+	}
+	response := obj.DeepCopyObject().(client.Object)
+	response.SetDeletionTimestamp(nil)
+	response.SetDeletionGracePeriodSeconds(nil)
+	response.SetFinalizers(nil)
+	if err := c.Client.Delete(ctx, response, opts...); err != nil {
+		return err
+	}
+	remains := !removed(response) && response.GetDeletionTimestamp() != nil
+	if remains {
+		reflect.ValueOf(obj).Elem().Set(reflect.ValueOf(response).Elem())
+	}
+	if len((&client.DeleteOptions{}).ApplyOptions(opts).DryRun) > 0 || o == nil {
 		return nil
 	}
-	o, _, err := c.overlayFor(obj)
-	if err != nil || o == nil {
-		return err
-	}
-	if obj.GetResourceVersion() != rv {
+	if remains {
 		return c.record(obj, false)
 	}
-	o.remove(obj)
+	gone := obj.DeepCopyObject().(client.Object)
+	gone.SetUID(uid)
+	o.remove(gone)
 	return nil
 }
 

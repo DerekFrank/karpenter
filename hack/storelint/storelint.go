@@ -19,7 +19,8 @@ limitations under the License.
 //   - Stores, Derives, Claims and intent handles are built in pkg/state itself, in pkg/cluster, in a controller's
 //     Register(context.Context, manager.Manager) error method, or in a test.
 //   - A New* function or constructor outside pkg/state and pkg/cluster subscribes to nothing and derives nothing.
-//   - A shared store, one reached through a pkg/cluster value, is added to a manager only by cluster.State.Register.
+//   - A store pkg/cluster builds is shared, and is added to a manager only by cluster.State.Register; outside
+//     pkg/cluster no store can be reached to add, since pkg/cluster exports only Readers.
 //   - An object a store holds is the informer cache's, so it's never passed to a client write, nor read through
 //     StatusConditions() without options, and an entry read without a copy is never passed to an intent's Update.
 //   - A controller that reads stores requeues after a wall-clock deadline only, on a line that says so with

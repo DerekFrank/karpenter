@@ -34,14 +34,13 @@ import (
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 )
 
-// newState builds cluster state without an API server, for the exceptions pkg/state/AGENTS.md's Testing section lists:
-// each object store follows statetest.Objects, which a spec fills with Put and Remove on the store's wrapper. Every
-// write applies, with each Derive of it, before Put returns.
-
 // sourcesOf are the Objects each store follows, by the store's wrapper, such as *NodeClaims.
 var sourcesOf sync.Map
 
-// newState builds cluster state over statetest.Sources, as New does over the overlay client.
+// newState builds cluster state over statetest.Sources, as New does over the overlay client, without an API server,
+// for the exceptions pkg/state/AGENTS.md's Testing section lists: each object store follows statetest.Objects, which a
+// spec fills with Put and Remove on the store's wrapper. Every write applies, with each Derive of it, before Put
+// returns.
 func newState(ctx context.Context, clk clock.Clock, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[Options]) State {
 	srcs := statetest.NewSources()
 	s := New(ctx, clk, nil, cloudProvider, append(opts, WithSources(func(obj client.Object) state.Newest { return srcs.For(obj) }))...)

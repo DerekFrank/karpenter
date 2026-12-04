@@ -86,6 +86,17 @@ var _ = ginkgo.Describe("Claims", func() {
 		put(nodeClaims, nodeClaim("a", "x", 2, "2"))
 		Expect(fields(s, "x")).To(countedAndHeld(2, 0), "after launch")
 	})
+	ginkgo.It("should settle only when the source counts at the claim's own key", func() {
+		s, nodeClaims, claims := newCPUClaims(clocktesting.NewFakeClock(time.Now()), nil)
+		// Bound before the source counts at another key, and bound after it already does.
+		claims.Reserve("x", 1, 4, nil, fitsCPU)[0].Bind(key("a"))
+		put(nodeClaims, nodeClaim("a", "y", 1, "2"))
+		put(nodeClaims, nodeClaim("b", "y", 1, "2"))
+		claims.Reserve("x", 1, 6, nil, fitsCPU)[0].Bind(key("b"))
+		Expect(fields(s, "x")).To(countedAndHeld(0, 10), "settled by sources counting at another key")
+		put(nodeClaims, nodeClaim("a", "x", 2, "2"))
+		Expect(fields(s, "x")).To(countedAndHeld(2, 6), "once a counts at the claim's key")
+	})
 	ginkgo.It("should admit replacements against what the sources they replace contribute, once", func() {
 		s, nodeClaims, claims := newCPUClaims(clocktesting.NewFakeClock(time.Now()), nil)
 		put(nodeClaims, nodeClaim("a", "x", 1, "30"))

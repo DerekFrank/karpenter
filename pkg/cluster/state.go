@@ -72,7 +72,9 @@ type State struct {
 	// disabled.
 	RepairPolicyMatcher *repair.PolicyMatcher
 
-	// NodeClaimsByProviderID indexes the NodeClaims by providerID, for code that starts from a cloud instance.
+	// NodeClaimsByProviderID indexes the NodeClaims by providerID, for code that starts from a Node's providerID, before or
+	// without its owner reference: termination, legacy repair, pod events, the eviction queue's reason, and the Node and
+	// ResourceSlice event mapping of the NodeClaim lifecycle and consistency controllers.
 	NodeClaimsByProviderID *NodeClaimIndex[string]
 	// PodsByNode indexes the pods by spec.nodeName.
 	PodsByNode *PodIndex[string]

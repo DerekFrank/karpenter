@@ -69,6 +69,29 @@ func (n *NodePoolState) ReserveReplicas(nodePoolName string, replicas, limit int
 	})
 }
 
+// ReserveReplacements reserves up to wanted nodes to replace as many of a static NodePool's nodes, each staged while
+// the node it replaces still counts, and returns a Reservation for each, and whether replicas refused one. Each admit
+// checks, under the store's lock, that the NodePool's active, deleting and reserved nodes don't exceed limit, and then
+// that its active nodes and the nodes others reserved don't exceed replicas, so a replacement is never staged while a
+// scale-down is due or another reserver's nodes already fill replicas. A replacement's own reservation, and those granted
+// before it, aren't counted against replicas, since each replaces a node that counts as active until it's marked.
+func (n *NodePoolState) ReserveReplacements(nodePoolName string, replicas, limit, wanted int64) (Reservations, bool) {
+	var granted int
+	var overReplicas bool
+	reservations := n.reservations.Reserve(nodePoolName, int(max(0, wanted)), 1, nil, func(f NodePoolFields) bool {
+		if int64(f.NodeClaims.Active+f.NodeClaims.Deleting+f.Reserved) > limit {
+			return false
+		}
+		if int64(f.NodeClaims.Active+f.Reserved-(granted+1)) > replicas {
+			overReplicas = true
+			return false
+		}
+		granted++
+		return true
+	})
+	return reservations, overReplicas
+}
+
 // ResourceReservation holds the most a NodeClaim could launch with, and one resources.Node, against its NodePool's
 // resource limits for a NodeClaim a controller is about to create, until the NodePool's Usage counts the NodeClaim's
 // launched capacity. Bind it to the NodeClaim once created, or Release it if it won't be.

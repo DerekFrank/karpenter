@@ -1342,8 +1342,8 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 				},
 				Status: v1.NodeClaimStatus{Capacity: resources, Allocatable: resources},
 			})
-			ExpectApplied(ctx, env.Client, nodeClaim, node)
-			return node
+			// Registration links the Node to its NodeClaim by owner reference, which cluster state joins them by.
+			return ExpectLinked(ctx, env.Client, nodeClaim, node)
 		}
 
 		BeforeEach(func() {

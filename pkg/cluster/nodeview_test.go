@@ -17,13 +17,18 @@ limitations under the License.
 package cluster
 
 import (
+	"context"
+	"maps"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -50,9 +55,7 @@ var _ = Describe("Node model", func() {
 	// node is a Node with the NodePool label from kubelet registration, owned by owner if it's set.
 	node := func(name, providerID, owner string, extra map[string]string) *corev1.Node {
 		labels := map[string]string{v1.NodePoolLabelKey: "default", corev1.LabelInstanceTypeStable: "x", "node": "label"}
-		for k, v := range extra {
-			labels[k] = v
-		}
+		maps.Copy(labels, extra)
 		n := &corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
 			Spec:       corev1.NodeSpec{ProviderID: providerID},
@@ -62,8 +65,9 @@ var _ = Describe("Node model", func() {
 		}
 		return n
 	}
-	unmanagedNode := func(name string) *corev1.Node {
-		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	// plainNode is a Node with neither an owner reference nor the NodePool label.
+	plainNode := func() *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "plain"}}
 	}
 	pod := func(name, nodeName, cpu string) *corev1.Pod {
 		return &corev1.Pod{
@@ -125,17 +129,66 @@ var _ = Describe("Node model", func() {
 		Expect(e.Derived.Linked.Node).To(BeNil(), "the Node is gone")
 		Expect(e.Derived.Linked.Usage).To(Equal(NodeUsage{}))
 	})
+	It("should wake LaunchedSource once the cluster's counts hold a change of NodeClaimsLaunched, and not otherwise", func() {
+		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(queue.ShutDown)
+		ctx, cancel := context.WithCancel(context.Background())
+		DeferCleanup(cancel)
+		var launched []bool
+		woken := func() {
+			for queue.Len() > 0 {
+				req, _ := queue.Get()
+				launched = append(launched, s.Cluster.NodeClaimsLaunched())
+				queue.Done(req)
+				queue.Forget(req)
+			}
+		}
+		Expect(state.Wake(nil, s.Cluster.LaunchedSource()).Start(ctx, queue)).To(Succeed())
+		woken()
+		launched = nil
+
+		apply(unlaunched("a"))
+		woken()
+		Expect(launched).To(Equal([]bool{false}), "a NodeClaim launching")
+		apply(unlaunched("b"))
+		woken()
+		Expect(launched).To(Equal([]bool{false}), "woken by a second NodeClaim while one is already launching")
+		apply(nodeClaim("a", "fake://p1"), nodeClaim("b", "fake://p2"))
+		woken()
+		Expect(launched).To(Equal([]bool{false, true}), "every NodeClaim launched, read by the pass it woke")
+	})
+	It("should link a Node only to the NodeClaim whose UID its owner reference names", func() {
+		old := nodeClaim("nc", "fake://p1")
+		apply(old)
+		n := node("n1", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"})
+		n.OwnerReferences[0].UID = entry("nc").Object.UID
+		apply(n)
+		Expect(entry("nc").Derived.Linked.Node).ToNot(BeNil(), "the Node owned by the NodeClaim")
+
+		// The NodeClaim is recreated under the same name; the Node left from the old one still names the old UID.
+		remove(old)
+		apply(nodeClaim("nc", "fake://p2"))
+		e := entry("nc")
+		Expect(e.Object.UID).ToNot(Equal(n.OwnerReferences[0].UID))
+		Expect(e.Derived.Linked.Node).To(BeNil(), "the new NodeClaim got the old NodeClaim's Node")
+		Expect(InFlight(e)).To(BeTrue())
+
+		// A Node whose owner reference names the new UID links.
+		n.OwnerReferences[0].UID = e.Object.UID
+		apply(n)
+		Expect(entry("nc").Derived.Linked.Node).ToNot(BeNil(), "the Node owned by the new NodeClaim")
+	})
 	It("should leave a registering Node out of Unmanaged, and read a Node with neither an owner nor the NodePool label as unmanaged", func() {
-		apply(nodeClaim("nc", "fake://p1"), node("registering", "fake://p1", "", nil), unmanagedNode("plain"))
+		apply(nodeClaim("nc", "fake://p1"), node("registering", "fake://p1", "", nil), plainNode())
 		Expect(unmanaged()).To(ConsistOf("plain"))
 		Expect(InFlight(entry("nc"))).To(BeTrue(), "the registering Node's NodeClaim counts it, in flight")
 
 		// A plain Node a NodeClaim's owner reference comes to name is managed.
-		owned := unmanagedNode("plain")
+		owned := plainNode()
 		owned.OwnerReferences = []metav1.OwnerReference{{APIVersion: apis.Group + "/v1", Kind: "NodeClaim", Name: "other", UID: "other"}}
 		apply(owned)
 		Expect(unmanaged()).To(BeEmpty())
-		plain := unmanagedNode("plain")
+		plain := plainNode()
 		apply(plain)
 		Expect(unmanaged()).To(ConsistOf("plain"))
 		remove(plain)
@@ -157,7 +210,7 @@ var _ = Describe("Node model", func() {
 		Expect(ViewOfNodeClaim(NodeClaimEntry{Object: nc}).Labels()).To(HaveKey("claim"), "in flight, the NodeClaim's labels")
 		registered := node("n", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"})
 		Expect(ViewOfNodeClaim(NodeClaimEntry{Object: nc, Derived: NodeClaimDerived{Linked: LinkedNode{Node: registered}}}).Labels()).To(HaveKey("node"), "registered, the Node's labels")
-		plain := unmanagedNode("plain")
+		plain := plainNode()
 		plain.Labels = map[string]string{"unmanaged": "label"}
 		Expect(ViewOfNode(NodeEntry{Object: plain}).Labels()).To(Equal(nodeLabels(nil, plain)), "an unmanaged Node")
 	})
@@ -241,7 +294,7 @@ var _ = Describe("Node model", func() {
 		Expect(s.NodePoolState.LaunchedNodes("default")).To(BeEmpty())
 	})
 	It("should read an unmanaged Node, with no owning NodeClaim and no NodePool label, as its own node", func() {
-		plain := unmanagedNode("plain")
+		plain := plainNode()
 		plain.Spec.ProviderID = "fake://p2"
 		apply(nodeClaim("nc", "fake://p1"), registeredNode("n1", "fake://p1", "nc"), plain)
 
@@ -254,7 +307,7 @@ var _ = Describe("Node model", func() {
 		// Once a NodeClaim's owner reference names it, it's that NodeClaim's node. The providerID links nothing.
 		apply(nodeClaim("claiming", "fake://p2"))
 		Expect(viewCount()).To(Equal(3))
-		owned := unmanagedNode("plain")
+		owned := plainNode()
 		owned.Spec.ProviderID = "fake://p2"
 		owned.OwnerReferences = []metav1.OwnerReference{{APIVersion: apis.Group + "/v1", Kind: "NodeClaim", Name: "claiming", UID: "claiming"}}
 		apply(owned)

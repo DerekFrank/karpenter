@@ -61,9 +61,9 @@ var _ = Describe("Consolidation/DRA", func() {
 	simulateConsolidation := func(nodes ...*corev1.Node) pscheduling.Results {
 		GinkgoHelper()
 		ExpectDeviceAllocationReconciled(ctx, env.Client, draController)
-		pdbs, err := pdb.NewLimits(ctx, env.Client)
+		pdbs, err := pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).To(Succeed())
-		nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, env.Client, cloudProvider)
+		nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, env.Overlay, cloudProvider)
 		Expect(err).To(Succeed())
 		candidates := lo.Map(nodes, func(node *corev1.Node, _ int) *disruption.Candidate {
 			nodeEntry := entryOfNode(node)
@@ -71,7 +71,7 @@ var _ = Describe("Consolidation/DRA", func() {
 			Expect(err).To(Succeed())
 			return candidate
 		})
-		results, err := disruption.SimulateScheduling(ctx, env.Client, prov, env.Clock, recorder, []pscheduling.Options{pscheduling.IsConsolidationSimulation}, disruption.SimulationOptions{}, candidates...)
+		results, err := disruption.SimulateScheduling(ctx, env.Overlay, prov, env.Clock, recorder, []pscheduling.Options{pscheduling.IsConsolidationSimulation}, disruption.SimulationOptions{}, candidates...)
 		Expect(err).To(Succeed())
 		return results
 	}
@@ -350,9 +350,9 @@ var _ = Describe("Consolidation/DRA", func() {
 				nil,
 			} {
 				_, node := modeNodeClaimAndNode(labels)
-				pdbs, err := pdb.NewLimits(ctx, env.Client)
+				pdbs, err := pdb.NewLimits(ctx, env.Overlay)
 				Expect(err).To(Succeed())
-				nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, env.Client, cloudProvider)
+				nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, env.Overlay, cloudProvider)
 				Expect(err).To(Succeed())
 				candidate, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, entryOfNode(node), pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruption.GracefulDisruptionClass)
 				Expect(err).To(Succeed())

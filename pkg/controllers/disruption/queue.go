@@ -104,9 +104,16 @@ type Queue struct {
 	clock              clock.Clock
 	provisioner        *provisioning.Provisioner
 	// deletion is the handle of the deletion marks, which the queue holds while a command disrupts its candidates.
-	deletion *karpentercluster.Deletion
+	deletion deletionMarks
 	// backoff is the NodePools' drift back-off, which the queue records each drift command's outcome in.
 	backoff *DriftBackoff
+}
+
+// deletionMarks is the Deletion handle the queue marks its candidates through, or a spec's wrapper of it that fails
+// chosen writes.
+type deletionMarks interface {
+	Mark(nodeClaimNames ...string) error
+	Unmark(nodeClaimNames ...string) error
 }
 
 // NewQueue creates a queue that will asynchronously orchestrate disruption commands, marking their candidates for
@@ -367,7 +374,9 @@ func (q *Queue) markDisrupted(ctx context.Context, cmd *Command) ([]*Candidate, 
 			}
 			stored := nodeClaim.DeepCopy()
 			nodeClaim.StatusConditions(status.WithClock(q.clock)).SetTrueWithReason(v1.ConditionTypeDisruptionReason, string(cmd.Reason()), string(cmd.Reason()))
-			return q.kubeClient.Status().Patch(ctx, nodeClaim, client.MergeFrom(stored))
+			// The merge patch replaces the whole conditions list, so it's locked to the version it read: a condition
+			// written meanwhile conflicts, and the retry reads it and writes both.
+			return q.kubeClient.Status().Patch(ctx, nodeClaim, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{}))
 		}); err != nil {
 			errs[i] = client.IgnoreNotFound(err)
 			return
@@ -471,9 +480,11 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 	// to recognize that it needs to launch capacity for terminating pods, causing us to launch
 	// capacity for these pods twice instead of just once
 	if err := q.deletion.Mark(candidateNodeClaims(cmd)...); err != nil {
-		// The replacements are launched, so the command goes on with its candidates tainted. Mark retries conflicts,
-		// and fails only once its retries run out, which IntentConflictsTotal counts.
-		log.FromContext(ctx).Error(err, "failed marking candidates for deletion")
+		// A candidate left unmarked would count as active against its NodePool's budget while the command disrupts it, so
+		// the command fails. Mark retries conflicts, and fails only once its retries run out, which IntentConflictsTotal
+		// counts. The replacements are launched and stay; the candidates' marks, taints and conditions are cleared here
+		// or, failing that, by the disruption controller's next pass, since no command in the queue holds them.
+		return serrors.Wrap(fmt.Errorf("marking candidates for deletion, %w", multierr.Combine(err, q.deletion.Unmark(candidateNodeClaims(cmd)...))), "command-id", cmd.ID)
 	}
 
 	// Nominate each node for scheduling and emit pod nomination events
@@ -576,7 +587,7 @@ func (q *Queue) GetCommands() []*Command {
 func (q *Queue) CompleteCommand(cmd *Command) {
 	if !cmd.Succeeded {
 		// Unmark retries conflicts, and fails only once its retries run out, which IntentConflictsTotal counts; the
-		// NodeClaim's mark then holds until the NodeClaim goes or a command marks it again.
+		// disruption controller's next pass unmarks a NodeClaim no command in the queue holds (unmarkUnqueued).
 		_ = q.deletion.Unmark(candidateNodeClaims(cmd)...)
 	}
 	// Remove all candidates linked to the command
@@ -585,6 +596,20 @@ func (q *Queue) CompleteCommand(cmd *Command) {
 	for _, c := range cmd.Candidates {
 		delete(q.NodeClaimToCommand, c.NodeClaim.Name)
 	}
+}
+
+// unmarkUnqueued clears the deletion mark of each of the NodeClaims that's marked, not being deleted, and held by no
+// command in the queue, such as one whose command failed and whose Unmark's retries ran out, or one a command marked
+// before it failed to start. The disruption controller calls it from its pass, which starts every command, so no command
+// is between marking its candidates and entering the queue meanwhile.
+func (q *Queue) unmarkUnqueued(nodeClaims []karpentercluster.NodeClaimEntry) error {
+	var names []string
+	for _, e := range nodeClaims {
+		if e.Intent.Deletion.Value && e.Object.DeletionTimestamp.IsZero() && !q.HasNode(e) {
+			names = append(names, e.Object.Name)
+		}
+	}
+	return q.deletion.Unmark(names...)
 }
 
 func (q *Queue) IsEmpty() bool {

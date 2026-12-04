@@ -991,7 +991,7 @@ var _ = Describe("NodeClaimsLaunched", func() {
 						ProviderID: node.Spec.ProviderID,
 					},
 				})
-				node = ExpectLinked(ctx, env.Client, nodeClaim, node)
+				ExpectLinked(ctx, env.Client, nodeClaim, node)
 			}()
 		}
 		wg.Wait()
@@ -1041,7 +1041,7 @@ var _ = Describe("NodeClaimsLaunched", func() {
 				node := test.Node(test.NodeOptions{
 					ProviderID: nodeClaim.Status.ProviderID,
 				})
-				node = ExpectLinked(ctx, env.Client, nodeClaim, node)
+				ExpectLinked(ctx, env.Client, nodeClaim, node)
 			}()
 		}
 		wg.Wait()
@@ -1549,11 +1549,6 @@ func nodeClaimEntryOf(node *corev1.Node) karpentercluster.NodeClaimEntry {
 	e, ok := cs.NodeClaims.Get(karpentercluster.OwnerNodeClaim(n.Object))
 	Expect(ok).To(BeTrue(), "cluster state holds no NodeClaim for Node %s", node.Name)
 	return e
-}
-
-func isNodeNominated(nodeClaimName string) bool {
-	e, ok := cs.NodeClaims.Get(nodeClaimName)
-	return ok && karpentercluster.Nominated(e, env.Clock.Now())
 }
 
 func hasBufferPods(nodeClaimName string) bool {

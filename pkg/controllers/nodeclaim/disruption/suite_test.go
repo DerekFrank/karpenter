@@ -58,7 +58,7 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(v1alpha1.CRDs...), test.WithFieldIndexers(test.NodeProviderIDFieldIndexer(ctx)))
 	ctx = options.ToContext(ctx, test.Options())
 	cp = fake.NewCloudProvider()
-	nodeClaimDisruptionController = nodeclaimdisruption.NewController(env.Clock, env.Client, cp)
+	nodeClaimDisruptionController = nodeclaimdisruption.NewController(env.Clock, env.Overlay, cp)
 })
 
 var _ = AfterSuite(func() {

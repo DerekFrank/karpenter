@@ -155,6 +155,21 @@ func NodeClaimForNode(ctx context.Context, c client.Client, node *corev1.Node) (
 	return nodeClaims[0], nil
 }
 
+// NodeClaimForNodeFrom returns a copy of the NodeClaim with the Node's providerID, read through byProviderID, such as
+// cluster.State's NodeClaimsByProviderID, which holds the managed NodeClaims. It returns the errors NodeClaimForNode
+// does: a NodeClaimNotFoundError when no NodeClaim has the providerID, or the Node has none, and a
+// DuplicateNodeClaimError when more than one does.
+func NodeClaimForNodeFrom[D, I any](byProviderID *nodeclaimutils.ProviderIDIndex[D, I], node *corev1.Node) (*v1.NodeClaim, error) {
+	nodeClaims := nodeclaimutils.WithProviderID(byProviderID, node.Spec.ProviderID)
+	if len(nodeClaims) > 1 {
+		return nil, NewDuplicateNodeClaimError(node.Spec.ProviderID, nodeClaims...)
+	}
+	if len(nodeClaims) == 0 {
+		return nil, NewNodeClaimNotFoundError(node.Spec.ProviderID)
+	}
+	return nodeClaims[0], nil
+}
+
 // ReschedulablePods returns all pods bound to the named nodes that satisfy the
 // pod.IsReschedulable criteria (active or stateful-set-terminating, not owned by
 // a DaemonSet, not a mirror pod). This mirrors disruption.Candidate.reschedulablePods

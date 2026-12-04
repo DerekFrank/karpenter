@@ -25,7 +25,6 @@ import (
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -50,7 +49,7 @@ var _ = Describe("CapacityQuota", func() {
 
 	var s State
 	BeforeEach(func() {
-		s = newSuiteState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: lo.ToPtr(true)}}))
+		s = newSuiteState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}))
 	})
 	quotas := func() *CapacityQuotaState { return s.CapacityQuotaState }
 	// enforce reconciles the quota controller for the CapacityQuota named name, as its source enqueues it on the
@@ -111,6 +110,18 @@ var _ = Describe("CapacityQuota", func() {
 
 		remove(node)
 		Expect(used("a")).To(BeEmpty())
+	})
+	It("should count a Node its NodeClaim owns through the NodeClaim alone, before the Node has its NodePool label", func() {
+		putQuota(capacityQuota("a", team("a"), "16"))
+		nodeClaim := quotaNodeClaim("nc", "a", "4")
+		apply(nodeClaim)
+		node := test.Node(test.NodeOptions{ObjectMeta: metav1.ObjectMeta{
+			Labels:          map[string]string{"team": "a"},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "karpenter.sh/v1", Kind: "NodeClaim", Name: nodeClaim.Name, UID: nodeClaim.UID}},
+		}, Capacity: cpu("4")})
+		apply(node)
+		Expect(cpuOf(used("a")).String()).To(Equal("4"), "counted the Node and its NodeClaim")
+		Expect(used("a")[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
 	})
 	It("should count what exists against a quota added after it, and recount once its selector changes", func() {
 		apply(quotaNodeClaim("nc-a", "a", "4"))
@@ -224,7 +235,7 @@ var _ = Describe("CapacityQuota", func() {
 	// goroutine doesn't promise.
 	Context("Concurrent reservers", func() {
 		BeforeEach(func() {
-			s = newState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: lo.ToPtr(true)}}), env.Clock, fake.NewCloudProvider())
+			s = newState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}), env.Clock, fake.NewCloudProvider())
 		})
 		// Reservers that create, launch and delete NodeClaims of random teams and sizes race against two overlapping quotas,
 		// and after each step every quota's fields match a recount of the NodeClaim store and the live reservations: each

@@ -55,6 +55,7 @@ import (
 	terminatorevents "sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator/events"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
+	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	"sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -81,20 +82,26 @@ type Controller struct {
 	terminator    *terminator.Terminator
 	recorder      events.Recorder
 	nodes         *karpentercluster.Nodes
+	// nodeClaims and nodeClaimsByProviderID find a deleting Node's NodeClaim by its providerID.
+	nodeClaims             *karpentercluster.NodeClaims
+	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
 	// draining is the Node store as a source narrowed to the pod count of each deleting managed Node, built in Register.
 	draining source.SyncingSource
 }
 
 // NewController constructs a controller instance. It reconciles a deleting Node when it changes, when a pod binds to it
 // or leaves it, as the node state's pod store sees them, and when a VolumeAttachment of it changes.
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, terminator *terminator.Terminator, recorder events.Recorder, nodes *karpentercluster.Nodes) *Controller {
+func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, terminator *terminator.Terminator, recorder events.Recorder, nodes *karpentercluster.Nodes,
+	nodeClaims *karpentercluster.NodeClaims, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]) *Controller {
 	return &Controller{
-		clock:         clk,
-		kubeClient:    kubeClient,
-		cloudProvider: cloudProvider,
-		terminator:    terminator,
-		recorder:      recorder,
-		nodes:         nodes,
+		clock:                  clk,
+		kubeClient:             kubeClient,
+		cloudProvider:          cloudProvider,
+		terminator:             terminator,
+		recorder:               recorder,
+		nodes:                  nodes,
+		nodeClaims:             nodeClaims,
+		nodeClaimsByProviderID: nodeClaimsByProviderID,
 	}
 }
 
@@ -116,7 +123,7 @@ func (c *Controller) finalize(ctx context.Context, node *corev1.Node) (reconcile
 	// We're not guaranteed to find a NodeClaim for the node (e.g. if we failed to persist the provider ID to the nodeclaim
 	// at launch). If there are duplicate NodeClaims, we will treat it as though there is no NodeClaim since there is no
 	// longer a single source of truth.
-	nodeClaim, err := nodeutils.NodeClaimForNode(ctx, c.kubeClient, node)
+	nodeClaim, err := nodeutils.NodeClaimForNodeFrom(c.nodeClaimsByProviderID, node)
 	if nodeutils.IgnoreDuplicateNodeClaimError(nodeutils.IgnoreNodeClaimNotFoundError(err)) != nil {
 		return reconcile.Result{}, err
 	}
@@ -451,6 +458,8 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 		Named(c.Name()).
 		For(&corev1.Node{}, builder.WithPredicates(nodeutils.IsManagedPredicateFuncs(c.cloudProvider))).
 		WatchesRawSource(c.draining).
+		// A deleting Node's NodeClaim is found in the NodeClaim store, so it's read only once the store is whole.
+		WatchesRawSource(karpenterstate.Requires(c.nodeClaims)).
 		Watches(&storagev1.VolumeAttachment{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
 			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: o.(*storagev1.VolumeAttachment).Spec.NodeName}}}
 		})).

@@ -34,6 +34,8 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -62,11 +64,11 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(
 		test.WithCRDs(apis.CRDs...),
 		test.WithCRDs(v1alpha1.CRDs...),
-		test.WithFieldIndexers(test.NodeClaimProviderIDFieldIndexer(ctx)),
 	)
 	ctx = options.ToContext(ctx, test.Options())
 	recorder = test.NewEventRecorder()
-	queue = terminator.NewQueue(env.Clock, env.Client, recorder)
+	// Each spec replaces the queue in place with one over its own cluster state.
+	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, nil)
 })
 
 var _ = AfterSuite(func() {
@@ -75,8 +77,10 @@ var _ = AfterSuite(func() {
 
 var _ = BeforeEach(func() {
 	recorder.Reset() // Reset the events that we captured during the run
+	cs := karpentercluster.New(ctx, env.Clock, env.Overlay, fake.NewCloudProvider())
+	DeferCleanup(cs.Close)
 	// Shut down the queue and restart it to ensure no races
-	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Client, recorder))
+	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, cs.NodeClaimsByProviderID))
 })
 
 var _ = AfterEach(func() {
@@ -382,7 +386,7 @@ var _ = Describe("Drain", func() {
 	}
 	BeforeEach(func() {
 		env.Clock.SetTime(time.Now())
-		t = terminator.NewTerminator(env.Clock, env.Client, queue, recorder)
+		t = terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder)
 		node = test.Node(test.NodeOptions{ProviderID: "my-provider"})
 	})
 	It("should retry once a terminating pod is stuck terminating", func() {

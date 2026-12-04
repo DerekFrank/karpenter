@@ -18,6 +18,7 @@ package cluster
 
 import (
 	"github.com/samber/lo"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"sigs.k8s.io/karpenter/pkg/state"
 )
@@ -70,5 +71,12 @@ func (c *Clusters) derive(nodeClaims *NodeClaims) {
 
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,
 // which waits until none is launching since an unlaunched NodeClaim has no capacity yet. A controller calling it
-// declares the NodeClaim store with state.Requires and wakes on NodeClaims.UnlaunchedSource.
+// declares the NodeClaim store with state.Requires and wakes on NodeClaims.UnlaunchedSource, or on LaunchedSource.
 func (c *Clusters) NodeClaimsLaunched() bool { return c.Counts().UnlaunchedNodeClaims == 0 }
+
+// LaunchedSource is the cluster's counts as a source that wakes, under state.Wake, when NodeClaimsLaunched changes. It
+// wakes once the counts hold the change, so a pass it wakes reads NodeClaimsLaunched as the change left it, which a
+// wake on the NodeClaim store, delivered before the counts' Derive applies the change, doesn't promise.
+func (c *Clusters) LaunchedSource() source.SyncingSource {
+	return c.Source(func(_ Cluster, e ClusterEntry) any { return e.Derived.UnlaunchedNodeClaims == 0 })
+}

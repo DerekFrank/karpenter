@@ -69,7 +69,7 @@ func recountNodePoolStats(nodeClaims *karpentercluster.NodeClaims, nodeObjects m
 		}
 		owned, ok := lo.Find(lo.Values(nodeObjects), func(n *corev1.Node) bool {
 			return karpentercluster.Tracked(n) && lo.ContainsBy(n.OwnerReferences, func(o metav1.OwnerReference) bool {
-				return o.Kind == "NodeClaim" && o.Name == nodeClaim.Name
+				return o.Kind == "NodeClaim" && o.Name == nodeClaim.Name && o.UID == nodeClaim.UID
 			})
 		})
 		if reason != v1.DisruptionReasonUnhealthy && (!ok || nodeutils.GetCondition(owned, corev1.NodeReady).Status != corev1.ConditionTrue) {

@@ -39,7 +39,6 @@ import (
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/legacyrepair"
-	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -54,7 +53,6 @@ var healthController *legacyrepair.Controller
 var env *test.Environment
 var cloudProvider *fake.CloudProvider
 var recorder *test.EventRecorder
-var queue *terminator.Queue
 var cs karpentercluster.State
 
 // register registers c on a manager that never starts, which derives the node health counts as the operator does.
@@ -93,12 +91,11 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(
 		test.WithCRDs(apis.CRDs...),
 		test.WithCRDs(v1alpha1.CRDs...),
-		test.WithFieldIndexers(test.NodeClaimProviderIDFieldIndexer(ctx), test.VolumeAttachmentFieldIndexer(ctx), test.NodeProviderIDFieldIndexer(ctx)),
+		test.WithFieldIndexers(test.VolumeAttachmentFieldIndexer(ctx), test.NodeProviderIDFieldIndexer(ctx)),
 	)
 	ctx = options.ToContext(ctx, test.Options())
 	cloudProvider = fake.NewCloudProvider()
 	recorder = test.NewEventRecorder()
-	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder)
 })
 
 var _ = AfterSuite(func() {
@@ -115,7 +112,7 @@ var _ = Describe("Node Health", func() {
 		cloudProvider.Reset()
 		cs = karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
 		DeferCleanup(cs.Close)
-		healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, env.Clock, recorder)
+		healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, env.Clock, recorder)
 		register(healthController)
 
 		nodePool = test.NodePool()
@@ -279,7 +276,7 @@ var _ = Describe("Node Health", func() {
 					Action:             cloudprovider.ReplaceNode,
 				},
 			}
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, env.Clock, recorder)
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:   "ValidUnhealthyCondition",
@@ -323,7 +320,7 @@ var _ = Describe("Node Health", func() {
 				TolerationDuration: 30 * time.Minute,
 				Action:             cloudprovider.RebootNode,
 			}}
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, env.Clock, recorder)
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:               "BadNode",
@@ -353,7 +350,7 @@ var _ = Describe("Node Health", func() {
 					Action:             cloudprovider.ReplaceNode,
 				},
 			}
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, env.Clock, recorder)
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:               "BadNode",
@@ -381,7 +378,7 @@ var _ = Describe("Node Health", func() {
 				TolerationDuration: 30 * time.Minute,
 				Action:             cloudprovider.ReplaceNode,
 			}}
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, env.Clock, recorder)
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:               "BadNode",
