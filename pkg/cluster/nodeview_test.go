@@ -432,7 +432,7 @@ func indexKeys[K comparable, O, D, I any, V comparable](idx *state.Index[K, O, D
 
 var _ = Describe("NodeView Managed and Deleting", func() {
 	owned := []metav1.OwnerReference{{APIVersion: apis.Group + "/v1", Kind: "NodeClaim", Name: "nc", UID: "uid"}}
-	labelled := map[string]string{v1.NodePoolLabelKey: "default"}
+	labeled := map[string]string{v1.NodePoolLabelKey: "default"}
 	now := metav1.Now()
 	deleting := &now
 	DescribeTable("should be managed exactly when the Node isn't unmanaged, and deleting by its own timestamp only while unmanaged",
@@ -445,8 +445,8 @@ var _ = Describe("NodeView Managed and Deleting", func() {
 			}
 		},
 		Entry("with neither an owner reference nor a NodePool label", nil, nil),
-		Entry("with a NodePool label alone, registering", nil, labelled),
+		Entry("with a NodePool label alone, registering", nil, labeled),
 		Entry("with an owner reference alone", owned, nil),
-		Entry("with both", owned, labelled),
+		Entry("with both", owned, labeled),
 	)
 })
