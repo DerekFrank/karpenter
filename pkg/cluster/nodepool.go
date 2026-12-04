@@ -79,6 +79,10 @@ type NodePoolFields struct {
 	// NodeHealth counts the NodePool's tracked Nodes by their NodePool label, and those with a condition that matches
 	// a repair policy, fed by the Node store. A Node counts once cluster state tracks it, and until it's gone.
 	NodeHealth NodeCounts
+	// LegacyNodeHealth counts the NodePool's tracked Nodes by their NodePool label, and those the unhealthy func given
+	// to DeriveLegacyNodeHealth accepts, fed by the Node store once a controller calls DeriveLegacyNodeHealth from its
+	// Register, and zero otherwise. It isn't NodeHealth, which the repair policy matcher decides.
+	LegacyNodeHealth NodeCounts
 	// Reserved is the number of nodes held against the NodePool's node limit for NodeClaims a controller is creating
 	// and NodeClaims doesn't count yet, held by claims.
 	Reserved int
@@ -108,6 +112,8 @@ type NodePoolState struct {
 	// and settled by it.
 	resourceReservations *state.Claims[string, string, NodePoolFields, nodeClaimUsage, resources.Resources]
 	nodeClaims           *NodeClaims
+	// legacyNodeHealth is the Derive of LegacyNodeHealth, which DeriveLegacyNodeHealth builds and replaces.
+	legacyNodeHealth replaced
 }
 
 // NewNodePoolState returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store

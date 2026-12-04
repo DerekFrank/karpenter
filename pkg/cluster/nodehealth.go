@@ -18,6 +18,7 @@ package cluster
 
 import (
 	"context"
+	"sync"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -27,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
@@ -34,42 +36,6 @@ import (
 type NodeCounts struct {
 	Nodes     int
 	Unhealthy int
-}
-
-// nodeHealthKey is what a Node's count goes to: its NodePool's counts, or the cluster's.
-type nodeHealthKey struct {
-	// NodePool is the Node's NodePool label, for the NodePool's counts.
-	NodePool string
-	// Cluster is set for the counts of every Node in the cluster.
-	Cluster bool
-}
-
-// nodeHealthFields are the fields derived under a nodeHealthKey.
-type nodeHealthFields struct {
-	// Health counts the Nodes under the key, and the unhealthy ones among them.
-	Health NodeCounts
-}
-
-// NodeHealth keeps NodeCounts per NodePool and across the cluster for a caller's own idea of unhealthy
-// (DeriveNodeHealth), derived from the Node store. A Node counts once cluster state tracks it (Tracked), and stops
-// counting once it's gone. The counts per NodePool by the repair policy matcher are NodePoolFields.NodeHealth.
-type NodeHealth struct {
-	store *state.Store[nodeHealthKey, struct{}, nodeHealthFields, struct{}]
-	// unhealthyNodes indexes each unhealthy Node under the keys it counts toward: its NodePool's, and the cluster's once
-	// tracked.
-	unhealthyNodes *state.Index[string, *corev1.Node, NodeDerived, struct{}, nodeHealthKey]
-}
-
-// NodePool returns the counts of the Nodes labeled with the NodePool.
-func (h *NodeHealth) NodePool(name string) NodeCounts {
-	e, _ := h.store.Get(nodeHealthKey{NodePool: name})
-	return e.Derived.Health
-}
-
-// Cluster returns the counts of every Node in the cluster, managed or not.
-func (h *NodeHealth) Cluster() NodeCounts {
-	e, _ := h.store.Get(nodeHealthKey{Cluster: true})
-	return e.Derived.Health
 }
 
 // nodeCount is a Node's contribution to its counts: one node, and one unhealthy node if it's unhealthy. The zero
@@ -89,62 +55,110 @@ func (n nodeCount) Update(f NodeCounts, prev nodeCount) NodeCounts {
 	return f
 }
 
-// DeriveNodeHealth returns counts of the tracked Nodes, and of those that unhealthy accepts, per NodePool and across
-// the cluster, kept from now on, for a caller whose idea of unhealthy isn't the matcher's. It builds a store, so a
-// controller calls it from its Register. unhealthy must be pure: it runs on every change of a Node.
-func (n *Nodes) DeriveNodeHealth(unhealthy func(*corev1.Node) bool) *NodeHealth {
-	h := &NodeHealth{
-		store: state.NewStore[nodeHealthKey, struct{}, nodeHealthFields, struct{}](),
-		unhealthyNodes: state.NewIndex(n.store, func(_ string, e NodeEntry) []nodeHealthKey {
-			if !unhealthy(e.Object) {
+// UnhealthyNodes are the unhealthy Nodes of node health counts a controller derived with its own policy, by the key
+// of the entry the counts are on: TheCluster, from Clusters.DeriveNodeHealth, or a NodePool's name, from
+// NodePoolState.DeriveLegacyNodeHealth. Its Source wakes the controller on the Nodes a threshold over the counts may
+// hold back from repair, or release.
+type UnhealthyNodes[K comparable] struct {
+	// byKey indexes each unhealthy Node under the key whose counts count it.
+	byKey *state.Index[string, *corev1.Node, NodeDerived, struct{}, K]
+	// subscribe calls its func with the key of each change of the counts, until the func it returns is called.
+	subscribe func(func(K)) func()
+	// counts is the store the counts are on.
+	counts state.Synced
+}
+
+// replaced is the Derive of a field a builder keeps, which the builder's next call replaces, so the field counts by one
+// policy, the latest.
+type replaced struct {
+	mu     sync.Mutex
+	remove func()
+}
+
+// replace records the Derive remove takes back, and takes back the one it replaces, which the caller built remove's
+// Derive after, so the field never counts less than it should meanwhile.
+func (r *replaced) replace(remove func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.remove != nil {
+		r.remove()
+	}
+	r.remove = remove
+}
+
+// DeriveNodeHealth keeps ClusterDerived.NodeHealth from now on: the counts of the tracked Nodes, and of those unhealthy
+// accepts, for a controller whose idea of unhealthy is its own policy, such as legacy repair's replace policies. It
+// builds a Derive and an index, so a controller calls it from its Register; a later call replaces the counts' Derive,
+// and the earlier call's Source enqueues by its own policy. unhealthy must be pure: it runs on every change of a Node.
+func (c *Clusters) DeriveNodeHealth(nodes *Nodes, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[Cluster] {
+	c.nodeHealth.replace(state.Derive(nodes.Reader, c.store,
+		func(_ string, e NodeEntry) Cluster { return lo.Ternary(Tracked(e.Object), TheCluster, Cluster{}) },
+		func(_ string, e NodeEntry) nodeCount { return newNodeCount(unhealthy(e.Object)) },
+		func(d *ClusterDerived) *NodeCounts { return &d.NodeHealth }, state.FromObject()).Remove)
+	return &UnhealthyNodes[Cluster]{
+		byKey: state.NewIndex(nodes.store, func(_ string, e NodeEntry) []Cluster {
+			if !Tracked(e.Object) || !unhealthy(e.Object) {
 				return nil
 			}
-			var keys []nodeHealthKey
-			if np := nodePoolOfNode("", e.Object); np != "" {
-				keys = append(keys, nodeHealthKey{NodePool: np})
-			}
-			if Tracked(e.Object) {
-				keys = append(keys, nodeHealthKey{Cluster: true})
-			}
-			return keys
+			return []Cluster{TheCluster}
 		}),
+		subscribe: func(changed func(Cluster)) func() {
+			return c.store.Subscribe(func(ch state.Change[Cluster, struct{}, ClusterDerived, struct{}]) {
+				if ch.Old.Derived.NodeHealth != ch.New.Derived.NodeHealth {
+					changed(ch.Key)
+				}
+			})
+		},
+		counts: c.store,
 	}
-	value := func(_ string, e NodeEntry) nodeCount { return newNodeCount(unhealthy(e.Object)) }
-	counts := func(f *nodeHealthFields) *NodeCounts { return &f.Health }
-	state.Derive(n.Reader, h.store, func(_ string, e NodeEntry) nodeHealthKey {
-		if np := nodePoolOfNode("", e.Object); np != "" {
-			return nodeHealthKey{NodePool: np}
-		}
-		return nodeHealthKey{}
-	}, value, counts, state.FromObject())
-	state.Derive(n.Reader, h.store, func(_ string, e NodeEntry) nodeHealthKey {
-		return nodeHealthKey{Cluster: Tracked(e.Object)}
-	}, value, counts, state.FromObject())
-	return h
 }
 
-// Source enqueues, by name, the unhealthy Nodes counted under a NodePool, or across the cluster, whenever those counts
-// change: the Nodes a threshold over the counts may hold back from repair, or release. It reads them from the index of
-// unhealthy Nodes under the key whose counts changed, so a change reads no other Node. Reader.Source and state.Wake
-// can't express it: a Source enqueues the keys of the store that changed, and the counts are keyed by NodePool, not
-// by the Nodes it enqueues, while Wake enqueues one empty request. It enqueues only the Nodes enqueue accepts, such as
-// a cloud provider's own, while the counts stay over every Node; a nil enqueue accepts every Node.
-func (h *NodeHealth) Source(enqueue func(*corev1.Node) bool) source.SyncingSource {
-	return nodeHealthSource{h: h, enqueue: enqueue}
+// DeriveLegacyNodeHealth keeps NodePoolFields.LegacyNodeHealth from now on: the counts of each NodePool's tracked Nodes
+// by their NodePool label, and of those unhealthy accepts, for a controller whose idea of unhealthy is its own policy,
+// as DeriveNodeHealth keeps the cluster's, and replaced as its are. It builds a Derive and an index, so a controller
+// calls it from its Register. unhealthy must be pure: it runs on every change of a Node.
+func (n *NodePoolState) DeriveLegacyNodeHealth(nodes *Nodes, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[string] {
+	n.legacyNodeHealth.replace(state.Derive(nodes.Reader, n.store,
+		func(name string, e NodeEntry) string { return nodePoolOfNode(name, e.Object) },
+		func(_ string, e NodeEntry) nodeCount { return newNodeCount(unhealthy(e.Object)) },
+		func(f *NodePoolFields) *NodeCounts { return &f.LegacyNodeHealth }, state.FromObject()).Remove)
+	return &UnhealthyNodes[string]{
+		byKey: state.NewIndex(nodes.store, func(name string, e NodeEntry) []string {
+			np := nodePoolOfNode(name, e.Object)
+			if np == "" || !unhealthy(e.Object) {
+				return nil
+			}
+			return []string{np}
+		}),
+		subscribe: func(changed func(string)) func() {
+			return n.store.Subscribe(func(ch state.Change[string, *v1.NodePool, NodePoolFields, NodePoolIntent]) {
+				if ch.Old.Derived.LegacyNodeHealth != ch.New.Derived.LegacyNodeHealth {
+					changed(ch.Key)
+				}
+			})
+		},
+		counts: n.store,
+	}
 }
 
-type nodeHealthSource struct {
-	h       *NodeHealth
+// Source enqueues, by name, the unhealthy Nodes counted under a key whenever that key's counts change. It reads them
+// from the index of unhealthy Nodes under the key whose counts changed, so a change reads no other Node. Reader.Source
+// and state.Wake can't express it: a Source enqueues the keys of the store that changed, and the counts are keyed by
+// the cluster or a NodePool, not by the Nodes it enqueues, while Wake enqueues one empty request. It enqueues only the
+// Nodes enqueue accepts, such as a cloud provider's own, while the counts stay over every Node; a nil enqueue accepts
+// every Node. A NodePool's counts notify only while its NodePool exists.
+func (u *UnhealthyNodes[K]) Source(enqueue func(*corev1.Node) bool) source.SyncingSource {
+	return unhealthySource[K]{u: u, enqueue: enqueue}
+}
+
+type unhealthySource[K comparable] struct {
+	u       *UnhealthyNodes[K]
 	enqueue func(*corev1.Node) bool
 }
 
-func (src nodeHealthSource) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
-	h := src.h
-	context.AfterFunc(ctx, h.store.Subscribe(func(c state.Change[nodeHealthKey, struct{}, nodeHealthFields, struct{}]) {
-		if c.Existed == c.Exists && c.Old.Derived == c.New.Derived {
-			return
-		}
-		for name, e := range h.unhealthyNodes.List(c.Key, client.UnsafeDisableDeepCopy) {
+func (src unhealthySource[K]) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+	context.AfterFunc(ctx, src.u.subscribe(func(key K) {
+		for name, e := range src.u.byKey.List(key, client.UnsafeDisableDeepCopy) {
 			if src.enqueue != nil && !src.enqueue(e.Object) {
 				continue
 			}
@@ -155,8 +169,8 @@ func (src nodeHealthSource) Start(ctx context.Context, queue workqueue.TypedRate
 }
 
 // WaitForSync returns once the counts are synced, as state.Requires waits.
-func (src nodeHealthSource) WaitForSync(ctx context.Context) error {
-	return state.Requires(src.h.store).WaitForSync(ctx)
+func (src unhealthySource[K]) WaitForSync(ctx context.Context) error {
+	return state.Requires(src.u.counts).WaitForSync(ctx)
 }
 
 // NodeHealth returns the counts of the tracked Nodes labeled with the NodePool, and of those with a condition that

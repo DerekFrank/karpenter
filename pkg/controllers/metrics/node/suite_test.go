@@ -68,8 +68,8 @@ var _ = BeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	cs := NewClusterState(ctx, env, cloudProvider)
-	c := node.NewController(cs.NodeClaims, cs.Nodes)
-	// Register derives the node count and registers the collectors, as the operator does.
+	c := node.NewController(cs.NodeClaims, cs.Nodes, cs.Cluster)
+	// Register registers the collectors, as the operator does.
 	Expect(c.Register(ctx, nil)).To(Succeed())
 	DeferCleanup(func() {
 		crmetrics.Registry.Unregister(c.SyncedCollector())
@@ -181,7 +181,7 @@ var _ = Describe("Cluster State Synced", func() {
 		sources := statetest.NewUnsyncedSources()
 		unsynced := karpentercluster.New(ctx, env.Clock, nil, cloudProvider,
 			karpentercluster.WithSources(func(obj client.Object) karpenterstate.Newest { return sources.For(obj) }))
-		c := node.NewController(unsynced.NodeClaims, unsynced.Nodes)
+		c := node.NewController(unsynced.NodeClaims, unsynced.Nodes, unsynced.Cluster)
 		registry := prometheus.NewRegistry()
 		Expect(registry.Register(c.SyncedCollector())).To(Succeed())
 		time.Sleep(10 * time.Millisecond)

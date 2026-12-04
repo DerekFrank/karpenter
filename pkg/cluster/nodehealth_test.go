@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
@@ -57,12 +58,49 @@ func healthNode(name, nodePool string, bad bool) *corev1.Node {
 	return node
 }
 
+// legacyHealth is the node health counts a controller derives with its own unhealthy func, per NodePool and across the
+// cluster, as legacy repair's Register does.
+type legacyHealth struct {
+	s         State
+	nodePools *UnhealthyNodes[string]
+	cluster   *UnhealthyNodes[Cluster]
+}
+
+func deriveLegacyHealth(s State, unhealthy func(*corev1.Node) bool) legacyHealth {
+	return legacyHealth{
+		s:         s,
+		nodePools: s.NodePoolState.DeriveLegacyNodeHealth(s.Nodes, unhealthy),
+		cluster:   s.Cluster.DeriveNodeHealth(s.Nodes, unhealthy),
+	}
+}
+
+func (h legacyHealth) NodePool(name string) NodeCounts {
+	return h.s.NodePoolState.Fields(name).LegacyNodeHealth
+}
+func (h legacyHealth) Cluster() NodeCounts { return h.s.Cluster.Counts().NodeHealth }
+
+// start starts both counts' sources on queue, and waits for them to sync.
+func (h legacyHealth) start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request], enqueue func(*corev1.Node) bool) {
+	GinkgoHelper()
+	for _, src := range []source.SyncingSource{h.nodePools.Source(enqueue), h.cluster.Source(enqueue)} {
+		Expect(src.Start(ctx, queue)).To(Succeed())
+		Expect(src.WaitForSync(ctx)).To(Succeed())
+	}
+}
+
 var _ = Describe("NodeHealth", func() {
 	// suiteNode is healthNode as the suite writes it through env.Client, which assigns its UID and resourceVersion.
 	suiteNode := func(name, nodePool string, bad bool) *corev1.Node {
 		node := healthNode(name, nodePool, bad)
 		node.UID, node.ResourceVersion = "", ""
 		return node
+	}
+	// nodePools applies a NodePool of each name: a NodePool's counts notify their Source only while it exists.
+	nodePools := func(names ...string) {
+		GinkgoHelper()
+		for _, name := range names {
+			apply(test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: name}}))
+		}
 	}
 
 	It("should count Nodes per NodePool", func() {
@@ -104,13 +142,14 @@ var _ = Describe("NodeHealth", func() {
 	})
 	It("should enqueue the unhealthy Nodes counted where the counts change, with Source", func() {
 		s := newSuiteState(testContext())
-		h := s.Nodes.DeriveNodeHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 })
+		h := deriveLegacyHealth(s, func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 })
+		nodePools("a", "b")
 		apply(suiteNode("a-1", "a", true), suiteNode("a-2", "a", true), suiteNode("a-3", "a", false), suiteNode("b-1", "b", true))
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		DeferCleanup(queue.ShutDown)
 		ctx, cancel := context.WithCancel(context.Background())
 		DeferCleanup(cancel)
-		Expect(h.Source(nil).Start(ctx, queue)).To(Succeed())
+		h.start(ctx, queue, nil)
 		drain := func() []string {
 			var names []string
 			for queue.Len() > 0 {
@@ -138,7 +177,8 @@ var _ = Describe("NodeHealth", func() {
 	})
 	It("should enqueue only the Nodes enqueue accepts, and count every Node", func() {
 		s := newSuiteState(testContext())
-		h := s.Nodes.DeriveNodeHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 })
+		h := deriveLegacyHealth(s, func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 })
+		nodePools("a")
 		foreign := suiteNode("a-1", "a", true)
 		foreign.Labels["foreign"] = "true"
 		apply(foreign, suiteNode("a-2", "a", true), suiteNode("a-3", "a", false))
@@ -146,7 +186,7 @@ var _ = Describe("NodeHealth", func() {
 		DeferCleanup(queue.ShutDown)
 		ctx, cancel := context.WithCancel(context.Background())
 		DeferCleanup(cancel)
-		Expect(h.Source(func(node *corev1.Node) bool { return node.Labels["foreign"] == "" }).Start(ctx, queue)).To(Succeed())
+		h.start(ctx, queue, func(node *corev1.Node) bool { return node.Labels["foreign"] == "" })
 
 		// a-3 turning unhealthy changes NodePool a's counts and the cluster's, which count the foreign a-1: the unhealthy
 		// Nodes enqueue accepts are enqueued, and a-1 isn't.
@@ -168,19 +208,19 @@ var _ = Describe("NodeHealth", func() {
 		s := newSuiteState(testContext())
 		var mu sync.Mutex
 		var read []string
-		h := s.Nodes.DeriveNodeHealth(func(node *corev1.Node) bool {
+		h := deriveLegacyHealth(s, func(node *corev1.Node) bool {
 			mu.Lock()
 			defer mu.Unlock()
 			read = append(read, node.Name)
 			return len(node.Status.Conditions) != 0
 		})
+		nodePools("a", "b", "c")
 		apply(suiteNode("a-1", "a", true), suiteNode("a-2", "a", true), suiteNode("b-1", "b", true), suiteNode("c-1", "c", true))
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		DeferCleanup(queue.ShutDown)
 		ctx, cancel := context.WithCancel(context.Background())
 		DeferCleanup(cancel)
-		Expect(h.Source(nil).Start(ctx, queue)).To(Succeed())
-		Expect(h.Source(nil).WaitForSync(ctx)).To(Succeed())
+		h.start(ctx, queue, nil)
 		mu.Lock()
 		read = nil
 		mu.Unlock()
@@ -205,7 +245,7 @@ var _ = Describe("NodeHealth", func() {
 		s := newSuiteState(testContext(), WithRepairPolicyMatcher(testMatcher()))
 		apply(suiteNode("a-1", "a", true), suiteNode("a-2", "a", false))
 		// Unhealthy here is a Node without the BadNode condition, the opposite of the matcher's.
-		h := s.Nodes.DeriveNodeHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) == 0 })
+		h := deriveLegacyHealth(s, func(node *corev1.Node) bool { return len(node.Status.Conditions) == 0 })
 		Expect(h.NodePool("a")).To(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
 		apply(suiteNode("a-3", "a", false))
 		Eventually(func() NodeCounts { return h.NodePool("a") }).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 2}))

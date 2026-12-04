@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package controllers holds a controller that builds a local store, and the places it may not.
+// Package controllers holds a controller that builds stores, which only pkg/state and pkg/cluster may, and calls a
+// pkg/cluster builder, which only a controller's Register may.
 package controllers
 
 import (
@@ -44,26 +45,28 @@ func newLocal() *state.Store[string, string, int, struct{}] {
 }
 
 func NewController(usage *cluster.NodePoolUsage) *Controller {
-	usage.NodeClaims.Subscribe(func() {}) // want `Subscribe in a constructor`
+	usage.NodeClaims.Subscribe(func() {})                 // want `Subscribe in a constructor`
+	usage.DeriveHealth(func(string) bool { return true }) // want `usage.DeriveHealth builds a store: call it from a controller's Register`
+	_ = usage.Healthy()
 	return &Controller{
 		usage:  usage,
-		local:  state.NewStore[string, string, int, struct{}](),                                                     // want `state.NewStore in a constructor`
-		index:  state.NewIndex(usage.Raw, func(string, state.Entry[string, int, struct{}]) []string { return nil }), // want `state.NewIndex in a constructor`
-		claims: state.NewClaims[int](nil),                                                                           // want `state.NewClaims in a constructor`
+		local:  state.NewStore[string, string, int, struct{}](),                                                     // want `state.NewStore builds a store`
+		index:  state.NewIndex(usage.Raw, func(string, state.Entry[string, int, struct{}]) []string { return nil }), // want `state.NewIndex builds a store`
+		claims: state.NewClaims[int](nil),                                                                           // want `state.NewClaims builds a store`
 	}
 }
 
-// Register builds the controller's local stores and adds one.
+// Register passes the controller's policy to a pkg/cluster builder and subscribes, which a Register may, and builds
+// stores, which it may not, but for one held on a line that says so.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
-	c.local = state.NewStore[string, string, int, struct{}]()
-	c.wakes = state.NewStore[string, string, int, struct{}]()
-	c.read = state.NewStore[string, string, int, struct{}]()
-	state.Derive(c.usage.NodeClaims, c.wakes) // want `wakes is read only as a source`
-	state.Derive(c.usage.NodeClaims, c.read)
-	_ = c.wakes.Source(nil)
+	c.usage.DeriveHealth(func(string) bool { return true })
 	c.usage.NodeClaims.Subscribe(func() {})
-	_ = state.NewIndex(c.read, func(string, state.Entry[string, int, struct{}]) []string { return nil })
-	_ = state.NewClaims[int](state.Derive(c.usage.NodeClaims, c.local))
+	c.wakes = state.NewStore[string, string, int, struct{}]() // want `state.NewStore builds a store`
+	c.read = state.NewStore[string, string, int, struct{}]()  // want `state.NewStore builds a store`
+	state.Derive(c.usage.NodeClaims, c.wakes)                 // want `state.Derive builds a store` `wakes is read only as a source`
+	state.Derive(c.usage.NodeClaims, c.read)                  // want `state.Derive builds a store`
+	_ = c.wakes.Source(nil)
+	c.local = state.NewStore[string, string, int, struct{}]() //storelint:held a decision the store waits on
 	return m.Add(c.local)
 }
 
@@ -90,11 +93,11 @@ func (c *Controller) Requeue(r *Result) {
 // Result stands in for reconcile.Result.
 type Result struct{ RequeueAfter time.Duration }
 
-type Other struct{}
+type Other struct{ usage *cluster.NodePoolUsage }
 
 // Register without a context isn't a controller's Register.
-func (Other) Register(manager.Manager) error {
-	_ = state.NewObjectStore[string, int, struct{}, struct{}]() // want `state.NewObjectStore builds a store`
+func (o Other) Register(manager.Manager) error {
+	o.usage.DeriveHealth(nil) // want `o.usage.DeriveHealth builds a store`
 	return nil
 }
 

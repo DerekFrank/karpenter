@@ -16,9 +16,11 @@ limitations under the License.
 
 // Package storelint checks the state rules pkg/state/AGENTS.md lays out:
 //
-//   - Stores, Derives, Claims and intent handles are built in pkg/state itself, in pkg/cluster, in a controller's
-//     Register(context.Context, manager.Manager) error method, or in a test.
-//   - A New* function or constructor outside pkg/state and pkg/cluster subscribes to nothing and derives nothing.
+//   - Stores, Derives, indexes, Claims and intent handles are built in pkg/state itself, in pkg/cluster, or in a test.
+//     A pkg/cluster method that builds one, itself or through its package, carries the builds fact, and outside
+//     pkg/state and pkg/cluster is called only from a controller's Register(context.Context, manager.Manager) error
+//     method, or a test: a controller passes its policy to a pkg/cluster builder, and builds nothing itself.
+//   - A New* function or constructor outside pkg/state and pkg/cluster subscribes to nothing.
 //   - A store pkg/cluster builds is shared, and is added to a manager only by cluster.State.Register; outside
 //     pkg/cluster no store can be reached to add, since pkg/cluster exports only Readers.
 //   - An object a store holds is the informer cache's, so it's never passed to a client write, nor read through
@@ -73,14 +75,26 @@ var writes = map[string]bool{"Create": true, "Update": true, "Patch": true, "Del
 var readOnlyUses = map[string]bool{"Source": true, "Subscribe": true, "Synced": true, "Close": true}
 
 var Analyzer = &analysis.Analyzer{
-	Name:     "storelint",
-	Doc:      "checks where state stores are built and started, that the objects they hold aren't written, and the rules of pkg/state/AGENTS.md",
-	Requires: []*analysis.Analyzer{inspect.Analyzer},
-	Run:      run,
+	Name:      "storelint",
+	Doc:       "checks where state stores are built and started, that the objects they hold aren't written, and the rules of pkg/state/AGENTS.md",
+	Requires:  []*analysis.Analyzer{inspect.Analyzer},
+	Run:       run,
+	FactTypes: []analysis.Fact{new(builds)},
 }
+
+// builds is the fact of a pkg/cluster method that builds a store, a Derive, an index, an intent handle or Claims,
+// itself or through a function of its package, such as Clusters.DeriveNodeHealth: a builder, which a controller calls
+// from its Register with its policy.
+type builds struct{ Builder bool }
+
+func (*builds) AFact()         {}
+func (*builds) String() string { return "builds" }
 
 func run(pass *analysis.Pass) (any, error) {
 	in := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	if holdsState(pass.Pkg.Path()) {
+		exportBuilders(pass)
+	}
 	h := newHeld(pass)
 	readsStores := importsAny(pass.Pkg, statePkg, clusterPkg) && pass.Pkg.Path() != statePkg
 	in.WithStack([]ast.Node{(*ast.CallExpr)(nil), (*ast.KeyValueExpr)(nil), (*ast.AssignStmt)(nil)}, func(n ast.Node, push bool, stack []ast.Node) bool {
@@ -115,13 +129,11 @@ func run(pass *analysis.Pass) (any, error) {
 func checkCall(pass *analysis.Pass, h *held, call *ast.CallExpr, stack []ast.Node) {
 	fn := enclosingFunc(stack)
 	constructor := isConstructor(fn) && !holdsState(pass.Pkg.Path())
-	if name, ok := builder(pass, call); ok {
-		switch {
-		case constructor:
-			pass.Reportf(call.Pos(), "state.%s in a constructor: build it in the controller's Register(context.Context, manager.Manager) error", name)
-		case !buildsStores(pass, fn):
-			pass.Reportf(call.Pos(), "state.%s builds a store: call it in pkg/cluster, or in a controller's Register(context.Context, manager.Manager) error", name)
-		}
+	if name, ok := builder(pass, call); ok && !holdsState(pass.Pkg.Path()) && !lineHas(pass, call.Pos(), "//storelint:held ") {
+		pass.Reportf(call.Pos(), "state.%s builds a store: build it in pkg/cluster, behind a builder a controller's Register(context.Context, manager.Manager) error calls with its policy", name)
+	}
+	if name, ok := clusterBuilder(pass, call); ok && !holdsState(pass.Pkg.Path()) && !registerMethod(pass, fn) {
+		pass.Reportf(call.Pos(), "%s builds a store: call it from a controller's Register(context.Context, manager.Manager) error", name)
 	}
 	if constructor && subscribes(pass, call) {
 		pass.Reportf(call.Pos(), "Subscribe in a constructor: subscribe in the controller's Register(context.Context, manager.Manager) error, or wake on a source")
@@ -193,10 +205,72 @@ func holdsState(path string) bool {
 	return path == statePkg || path == clusterPkg || strings.HasPrefix(path, clusterPkg+"/")
 }
 
-// buildsStores returns whether code in fn of the package being checked may build stores: pkg/state itself, and not its
-// subpackages; pkg/cluster; and a controller's Register.
-func buildsStores(pass *analysis.Pass, fn *ast.FuncDecl) bool {
-	return holdsState(pass.Pkg.Path()) || registerMethod(pass, fn)
+// clusterBuilder returns the name of the pkg/cluster method call calls, if it carries the builds fact.
+func clusterBuilder(pass *analysis.Pass, call *ast.CallExpr) (string, bool) {
+	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
+	if !ok || fn.Pkg() == nil || !holdsState(fn.Pkg().Path()) {
+		return "", false
+	}
+	if !pass.ImportObjectFact(fn.Origin(), new(builds)) {
+		return "", false
+	}
+	return types.ExprString(call.Fun), true
+}
+
+// exportBuilders exports the builds fact of each method of the package that builds a store, a Derive, an index, an
+// intent handle or Claims, itself or through a function or method of the package, or of another package, that does.
+// A function that isn't a method, such as cluster.New, builds the state a controller is given, and carries no fact.
+func exportBuilders(pass *analysis.Pass) {
+	direct := map[*types.Func]bool{}
+	calls := map[*types.Func][]*types.Func{}
+	for _, file := range pass.Files {
+		if isTest(pass, file.Pos()) {
+			continue
+		}
+		for _, decl := range file.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Body == nil {
+				continue
+			}
+			obj, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func)
+			if !ok {
+				continue
+			}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if _, ok := builder(pass, call); ok {
+					direct[obj] = true
+				} else if _, ok := clusterBuilder(pass, call); ok {
+					direct[obj] = true
+				} else if callee, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func); ok && callee.Pkg() == pass.Pkg {
+					calls[obj] = append(calls[obj], callee.Origin())
+				}
+				return true
+			})
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for caller, callees := range calls {
+			if direct[caller] {
+				continue
+			}
+			for _, callee := range callees {
+				if direct[callee] {
+					direct[caller], changed = true, true
+					break
+				}
+			}
+		}
+	}
+	for fn := range direct {
+		if fn.Type().(*types.Signature).Recv() != nil {
+			pass.ExportObjectFact(fn, &builds{Builder: true})
+		}
+	}
 }
 
 // isConstructor returns whether fn is a New* function or method.

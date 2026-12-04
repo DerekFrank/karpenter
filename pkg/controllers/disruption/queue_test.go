@@ -698,7 +698,7 @@ var _ = Describe("Queue", func() {
 			It("doesn't back off when the CapacityQuotas haven't synced", func() {
 				ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodePoolDriftBackoff: new(true), CapacityQuota: new(true)}}))
 				// A CapacityQuota store whose source hasn't synced, as before the informer's first List.
-				unsynced := karpentercluster.NewCapacityQuotaState(ctx, env.Clock, statetest.NewUnsyncedObjects(), cs.NodeClaims, cs.Nodes)
+				unsynced := karpentercluster.NewCapacityQuotaState(ctx, env.Clock, statetest.NewUnsyncedObjects(), cs.NodeClaims, cs.Nodes, cs.Cluster)
 				p := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, provisioning.StoresOf(cs), cs.NodePoolState, unsynced, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 				startRefused(p)
 				Expect(driftBackedOff(nodePool)).To(BeFalse())

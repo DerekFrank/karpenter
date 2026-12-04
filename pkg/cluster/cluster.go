@@ -30,12 +30,25 @@ type Cluster struct{ name string }
 // TheCluster is the key of the cluster's entry.
 var TheCluster = Cluster{name: "cluster"}
 
-// ClusterDerived are the cluster-wide counts, derived from the NodeClaim store.
+// ClusterDerived are the cluster-wide values: each a named field written by its own Derive, to which a source
+// contributes under TheCluster while it meets the field's condition, and nothing under the zero key otherwise.
 type ClusterDerived struct {
 	// UnlaunchedNodeClaims counts the NodeClaims without a providerID, deleting or not, which a decision that counts
 	// the cluster's nodes waits on (NodeClaimsLaunched). It isn't a NodePool's NodeClaims, which split by deletion
 	// rather than launch, nor NodePoolState.UnlaunchedNodeClaims, which leaves out the deleting ones.
 	UnlaunchedNodeClaims int
+	// LaunchedNodeClaims counts the NodeClaims with a providerID (Launched), in flight and deleting ones included, fed
+	// by the NodeClaim store.
+	LaunchedNodeClaims int
+	// UnmanagedNodes counts the Nodes with neither a NodeClaim owner reference nor the NodePool label (Unmanaged), fed
+	// by the Node store.
+	UnmanagedNodes int
+	// PendingQuotas counts the CapacityQuotas whose spec the quota controller hasn't enforced yet, fed by the
+	// CapacityQuota store with the CapacityQuota feature gate, and zero without it.
+	PendingQuotas int
+	// NodeHealth counts the tracked Nodes, and those the unhealthy func given to DeriveNodeHealth accepts, fed by the
+	// Node store once a controller calls DeriveNodeHealth from its Register, and zero otherwise.
+	NodeHealth NodeCounts
 }
 
 // ClusterEntry is the cluster's entry. It exists while something contributes to it, and has no object: its key is
@@ -46,6 +59,8 @@ type ClusterEntry = state.Entry[struct{}, ClusterDerived, struct{}]
 type Clusters struct {
 	state.Reader[Cluster, struct{}, ClusterDerived, struct{}]
 	store *state.Store[Cluster, struct{}, ClusterDerived, struct{}]
+	// nodeHealth is the Derive of NodeHealth, which DeriveNodeHealth builds and replaces.
+	nodeHealth replaced
 }
 
 func newClusters() *Clusters {
@@ -53,20 +68,43 @@ func newClusters() *Clusters {
 	return &Clusters{Reader: store.Reader, store: store}
 }
 
-// Counts returns the cluster's counts.
+// Counts returns the cluster-wide values.
 func (c *Clusters) Counts() ClusterDerived {
 	e, _ := c.Get(TheCluster)
 	return e.Derived
 }
 
-// derive keeps the cluster's counts from the NodeClaim store: each unlaunched NodeClaim counts one.
-func (c *Clusters) derive(nodeClaims *NodeClaims) {
+// deriveNodeClaims keeps the cluster's NodeClaim counts from the NodeClaim store: each NodeClaim counts one toward
+// UnlaunchedNodeClaims until it launches, and toward LaunchedNodeClaims from then on.
+func (c *Clusters) deriveNodeClaims(nodeClaims *NodeClaims) {
 	state.Derive(nodeClaims.Reader, c.store,
-		func(_ string, e NodeClaimEntry) Cluster {
-			return lo.Ternary(e.Object.Status.ProviderID == "", TheCluster, Cluster{})
-		},
+		func(_ string, e NodeClaimEntry) Cluster { return lo.Ternary(Launched(e), Cluster{}, TheCluster) },
 		func(string, NodeClaimEntry) state.Count { return 1 },
 		func(d *ClusterDerived) *int { return &d.UnlaunchedNodeClaims }, state.FromObject())
+	state.Derive(nodeClaims.Reader, c.store,
+		func(_ string, e NodeClaimEntry) Cluster { return lo.Ternary(Launched(e), TheCluster, Cluster{}) },
+		func(string, NodeClaimEntry) state.Count { return 1 },
+		func(d *ClusterDerived) *int { return &d.LaunchedNodeClaims }, state.FromObject())
+}
+
+// deriveUnmanagedNodes keeps UnmanagedNodes from the Node store: each unmanaged Node counts one.
+func (c *Clusters) deriveUnmanagedNodes(nodes *Nodes) {
+	state.Derive(nodes.Reader, c.store,
+		func(_ string, e NodeEntry) Cluster { return lo.Ternary(Unmanaged(e.Object), TheCluster, Cluster{}) },
+		func(string, NodeEntry) state.Count { return 1 },
+		func(d *ClusterDerived) *int { return &d.UnmanagedNodes }, state.FromObject())
+}
+
+// derivePendingQuotas keeps PendingQuotas from the CapacityQuota store: each CapacityQuota whose spec isn't the one
+// its enforced quota was built from counts one. New builds it only with the CapacityQuota feature gate, since only
+// then does State.Register start the CapacityQuota store, whose sync the Derive's waits on.
+func (c *Clusters) derivePendingQuotas(quotas *CapacityQuotaState) {
+	state.Derive(quotas.quotas.Reader, c.store,
+		func(_ string, e CapacityQuotaEntry) Cluster {
+			return lo.Ternary(specOf(e.Object).Equal(e.Intent.Enforced.Value.applied), Cluster{}, TheCluster)
+		},
+		func(string, CapacityQuotaEntry) state.Count { return 1 },
+		func(d *ClusterDerived) *int { return &d.PendingQuotas })
 }
 
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,

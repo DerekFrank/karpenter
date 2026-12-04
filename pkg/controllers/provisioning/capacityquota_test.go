@@ -36,9 +36,12 @@ import (
 
 var _ = Describe("CapacityQuota", func() {
 	var quotas []*autoscalingv1beta1.CapacityQuota
+	var quotaController *karpentercluster.QuotaController
 	BeforeEach(func() {
 		ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}))
 		quotas = nil
+		// quotaController stands in for the running quota controller, reconciled as setup after each CapacityQuota change.
+		quotaController = karpentercluster.NewQuotaController(cs.CapacityQuotaState)
 	})
 	AfterEach(func() {
 		for _, q := range quotas {
@@ -57,7 +60,7 @@ var _ = Describe("CapacityQuota", func() {
 		ExpectApplied(ctx, env.Client, q)
 		quotas = append(quotas, q)
 		// The quota controller enforces each CapacityQuota the store holds.
-		ExpectReconciled(ctx, cs.CapacityQuotaState.Controller(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(q)})
+		ExpectReconciled(ctx, quotaController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(q)})
 	}
 	nodePool := func(name string) {
 		ExpectApplied(ctx, env.Client, test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: name}}))
@@ -147,7 +150,7 @@ var _ = Describe("CapacityQuota", func() {
 		ExpectNotScheduled(ctx, env.Client, blocked)
 
 		ExpectDeleted(ctx, env.Client, quotas[0])
-		ExpectReconciled(ctx, cs.CapacityQuotaState.Controller(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(quotas[0])})
+		ExpectReconciled(ctx, quotaController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(quotas[0])})
 		quotas = nil
 		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, blocked)
 		ExpectScheduled(ctx, env.Client, blocked)

@@ -69,9 +69,10 @@ type Controller struct {
 	nodeClaims             *karpentercluster.NodeClaims
 	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
 	policies               []replacePolicy
-	// health counts the Nodes, and those a replace policy matches, per NodePool and across the cluster. Register
-	// derives it.
-	health *karpentercluster.NodeHealth
+	// nodePools and clusters hold the counts of the Nodes, and of those a replace policy matches, per NodePool
+	// (LegacyNodeHealth) and across the cluster (NodeHealth), which Register derives with the policies.
+	nodePools *karpentercluster.NodePoolState
+	clusters  *karpentercluster.Clusters
 	// conditions is the Node store as a source narrowed to the policy conditions of each managed Node, built in
 	// Register.
 	conditions source.SyncingSource
@@ -95,7 +96,8 @@ type replacePolicy struct {
 
 // NewController constructs a controller instance
 func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodes *karpentercluster.Nodes,
-	nodeClaims *karpentercluster.NodeClaims, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string], clock clock.Clock, recorder events.Recorder) *Controller {
+	nodeClaims *karpentercluster.NodeClaims, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string],
+	nodePools *karpentercluster.NodePoolState, clusters *karpentercluster.Clusters, clock clock.Clock, recorder events.Recorder) *Controller {
 	var policies []replacePolicy
 	for _, policy := range cloudProvider.RepairPolicies() {
 		if policy.Action != cloudprovider.ReplaceNode {
@@ -114,14 +116,10 @@ func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudPr
 		nodes:                  nodes,
 		nodeClaims:             nodeClaims,
 		nodeClaimsByProviderID: nodeClaimsByProviderID,
+		nodePools:              nodePools,
+		clusters:               clusters,
 		policies:               policies,
 	}
-}
-
-// deriveHealth derives the controller's own node health counts from cluster state's Node store, by the replace
-// policies, which aren't the repair policy matcher's.
-func (c *Controller) deriveHealth() {
-	c.health = c.nodes.DeriveNodeHealth(func(node *corev1.Node) bool { return unhealthy(c.policies, node) })
 }
 
 // unhealthy reports whether one of the policies matches the Node's condition of the policy's type.
@@ -142,7 +140,12 @@ func (c *Controller) Name() string {
 }
 
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
-	c.deriveHealth()
+	// The controller's own node health counts, by the replace policies, which aren't the repair policy matcher's: a
+	// change of them wakes the unhealthy managed Nodes they may have held back.
+	byPolicies := func(node *corev1.Node) bool { return unhealthy(c.policies, node) }
+	managed := func(node *corev1.Node) bool { return nodeutils.IsManaged(node, c.cloudProvider) }
+	nodePoolHealth := c.nodePools.DeriveLegacyNodeHealth(c.nodes, byPolicies).Source(managed)
+	clusterHealth := c.clusters.DeriveNodeHealth(c.nodes, byPolicies).Source(managed)
 	// conditions narrows each Node's entry to what the policies read of its conditions of their types while it's
 	// managed: the status and transition time, and the reason for a policy with a ReasonRegex. So a Node becoming
 	// managed, one of those conditions transitioning, or a reason a policy matches on changing wakes the controller, and
@@ -167,7 +170,8 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 		// The node counts that guard repair are only whole once cluster state has synced.
 		WatchesRawSource(karpenterstate.Requires(c.nodes, c.nodeClaims)).
 		// A change of the counts that guard repair reconciles the unhealthy Nodes they may have held back.
-		WatchesRawSource(c.health.Source(func(node *corev1.Node) bool { return nodeutils.IsManaged(node, c.cloudProvider) })).
+		WatchesRawSource(nodePoolHealth).
+		WatchesRawSource(clusterHealth).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
 }
 
@@ -302,12 +306,12 @@ func (c *Controller) annotateTerminationGracePeriod(ctx context.Context, nodeCla
 // For example, given a NodePool with three nodes, one may be unhealthy without rendering the NodePool unhealthy, even though that's 33% of the total nodes.
 // This is analogous to how minAvailable and maxUnavailable work for PodDisruptionBudgets: https://kubernetes.io/docs/tasks/run-application/configure-pdb/#rounding-logic-when-specifying-percentages.
 func (c *Controller) isNodePoolHealthy(nodePoolName string) bool {
-	return healthy(c.health.NodePool(nodePoolName))
+	return healthy(c.nodePools.Fields(nodePoolName).LegacyNodeHealth)
 }
 
 // isClusterHealthy checks the same threshold across every Node in the cluster, managed or not.
 func (c *Controller) isClusterHealthy() bool {
-	return healthy(c.health.Cluster())
+	return healthy(c.clusters.Counts().NodeHealth)
 }
 
 func healthy(counts karpentercluster.NodeCounts) bool {

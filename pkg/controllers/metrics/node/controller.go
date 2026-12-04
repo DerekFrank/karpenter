@@ -35,7 +35,6 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/metrics"
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -210,60 +209,32 @@ func nodeLabelNames() []opmetrics.Label {
 type Controller struct {
 	nodeClaims *karpentercluster.NodeClaims
 	nodes      *karpentercluster.Nodes
+	// clusters holds the node count ClusterStateNodesCount publishes, the cluster entry's LaunchedNodeClaims and
+	// UnmanagedNodes.
+	clusters *karpentercluster.Clusters
 	// created is when the controller was built, from which ClusterStateUnsyncedTimeSeconds counts until the stores sync.
 	created time.Time
-	// counts holds the node count ClusterStateNodesCount publishes, derived from the NodeClaim and Node stores in
-	// Register.
-	counts *state.Store[nodeCountKey, struct{}, nodeCounts, struct{}]
 }
 
-// nodeCountKey is the key of the one entry of the controller's node count. Its zero value contributes to nothing.
-type nodeCountKey struct{ counted bool }
-
-// counted is the key every counted node contributes to.
-var counted = nodeCountKey{counted: true}
-
-// nodeCounts are the nodes cluster state reads: the launched NodeClaims, and the unmanaged Nodes.
-type nodeCounts struct {
-	// LaunchedNodeClaims counts the NodeClaims with a providerID, deleting or not.
-	LaunchedNodeClaims int
-	// UnmanagedNodes counts the Nodes with neither a NodeClaim owner reference nor the NodePool label.
-	UnmanagedNodes int
-}
-
-// nodeCount is how many nodes cluster state reads.
+// nodeCount is how many nodes cluster state reads: the launched NodeClaims, and the unmanaged Nodes.
 func (c *Controller) nodeCount() int {
-	e, _ := c.counts.Get(counted)
-	return e.Derived.LaunchedNodeClaims + e.Derived.UnmanagedNodes
+	counts := c.clusters.Counts()
+	return counts.LaunchedNodeClaims + counts.UnmanagedNodes
 }
 
-// NewController returns the node metrics, which read the managed nodes from the NodeClaim store and the unmanaged
-// Nodes from the Node store at scrape time.
-func NewController(nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes) *Controller {
+// NewController returns the node metrics, which read the managed nodes from the NodeClaim store, the unmanaged Nodes
+// from the Node store and the node count from the cluster entry at scrape time.
+func NewController(nodeClaims *karpentercluster.NodeClaims, nodes *karpentercluster.Nodes, clusters *karpentercluster.Clusters) *Controller {
 	initializeMetrics()
-	return &Controller{nodeClaims: nodeClaims, nodes: nodes, created: time.Now()}
+	return &Controller{nodeClaims: nodeClaims, nodes: nodes, clusters: clusters, created: time.Now()}
 }
 
 func (c *Controller) Name() string {
 	return "metrics.node"
 }
 
-// Register derives the node count and registers the Collectors. Nothing reconciles: each scrape reads the stores.
+// Register registers the Collectors. Nothing reconciles: each scrape reads the stores.
 func (c *Controller) Register(_ context.Context, _ manager.Manager) error {
-	// The node count is derived from cluster state's NodeClaim and Node stores.
-	c.counts = state.NewStore[nodeCountKey, struct{}, nodeCounts, struct{}]()
-	state.Derive(c.nodeClaims.Reader, c.counts,
-		func(_ string, e karpentercluster.NodeClaimEntry) nodeCountKey {
-			return lo.Ternary(karpentercluster.Launched(e), counted, nodeCountKey{})
-		},
-		func(string, karpentercluster.NodeClaimEntry) state.Count { return 1 },
-		func(c *nodeCounts) *int { return &c.LaunchedNodeClaims })
-	state.Derive(c.nodes.Reader, c.counts,
-		func(_ string, e karpentercluster.NodeEntry) nodeCountKey {
-			return lo.Ternary(karpentercluster.Unmanaged(e.Object), counted, nodeCountKey{})
-		},
-		func(string, karpentercluster.NodeEntry) state.Count { return 1 },
-		func(c *nodeCounts) *int { return &c.UnmanagedNodes }, state.FromObject())
 	if err := crmetrics.Registry.Register(c.syncedCollector()); err != nil {
 		return err
 	}
@@ -294,7 +265,7 @@ func (c *Controller) collectSynced(emit metrics.Emit) {
 // collector builds the gauges at scrape time. It reads the stores' own objects and usage, copying none of them.
 func (c *Controller) collector() *metrics.Collector {
 	return metrics.NewCollector(
-		func() bool { return c.synced() && c.counts.Synced() },
+		func() bool { return c.synced() && c.clusters.Synced() },
 		c.collect,
 		ClusterStateNodesCount, Allocatable, TotalPodRequests, TotalPodLimits, TotalDaemonRequests, TotalDaemonLimits, SystemOverhead, Lifetime, ClusterUtilization,
 	)

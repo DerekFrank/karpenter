@@ -49,16 +49,20 @@ in `Derived`. See [Claims](#claims).
   Node's entry), `pod.go` (`Pods`, `PodsByNode`, `PodsByDaemonSet` and
   `PodsBySimulatedNodeClaim`, `DaemonSetPod`, `PodsOn`, and the
   `PodScheduling` handle), `pvc.go` (PVCs and their drivers), `cluster.go`
-  (the synthetic `Cluster{}` and its counts), `nodepool.go` (`NodePoolState`
+  (the synthetic `Cluster{}` and its cluster-wide values), `nodepool.go` (`NodePoolState`
   and its fields), split by concern into `nodepooldisruption.go` (the
   disruption budget counts), `nodepooldriftbackoff.go` (the `DriftBackoffs`
   handle), `nodepoolmembers.go` (`LaunchedNodes` and
   `UnlaunchedNodeClaims`), `nodepoolregistration.go` (the `Registrations`
   handle and `RegistrationHealth`) and `nodepoolreservation.go` (the node
   count, replica, replacement and resource reservations), `nodehealth.go`
-  (`NodeHealth`, the unhealthy Node counts per NodePool and cluster),
+  (`NodeCounts`, `NodePoolState.NodeHealth`, and the builders
+  `Clusters.DeriveNodeHealth` and `NodePoolState.DeriveLegacyNodeHealth`,
+  which count by a controller's own policy and return its `UnhealthyNodes`),
   `disruptioninputs.go`
-  (`DisruptionSource` and `RepairSource`), `capacityquota.go`, `nodeclass.go` (`NodeClasses`, an object store per kind
+  (`DisruptionSource` and `RepairSource`), `capacityquota.go`
+  (`CapacityQuotaState`, and the quota controller, `NewQuotaController`,
+  which builds each enforced quota's Derives and claims), `nodeclass.go` (`NodeClasses`, an object store per kind
   of NodeClass the provider supports, `Published` and `FeedStatusOf`), `instancetype.go`
   (`InstanceTypes`, the instance type and offering stores and their reads),
   `instancetypepublisher.go` (the `InstanceTypePublisher` handle of those
@@ -78,7 +82,17 @@ in `Derived`. See [Claims](#claims).
   `BufferPods` and `PodScheduling`, the nodeoverlay controller gets
   `Adjustments`, and the instance type feed
   (`pkg/controllers/nodeclass/instancetypes`) gets `InstanceTypePublisher`.
-  `State.Close` stops it once the manager stops. See [Startup](#startup).
+  `NewControllers` also adds the quota controller, with the CapacityQuota
+  feature gate. `State.Close` stops it once the manager stops. See
+  [Startup](#startup).
+- **No store exists outside `pkg/cluster`.** A controller builds no store,
+  `Derive`, index, intent handle or claim. A field whose value needs a
+  controller's policy is built by a `pkg/cluster` builder the controller calls
+  from its `Register` with that policy, such as legacy repair's
+  `Clusters.DeriveNodeHealth(nodes, unhealthy)`; while no controller calls it,
+  the field reads zero. The one exception, held for a separate decision on the
+  order a store delivers to its subscribers, is the pod metrics' progress
+  store, marked `//storelint:held`.
 - **Imports point one way:** controllers import `pkg/cluster`, which imports
   `pkg/state`. depguard (`.golangci.yaml`) enforces it. `hack/storelint`, run
   by `make verify`, enforces the rules in [Lint](#lint).
@@ -97,8 +111,7 @@ There are two kinds of store. They differ only in where the object comes from:
   object, or a new UID replaces it under the same name. A `NewStore` store's
   entry exists while a feed reports its object or a `Derive` or a claim
   contributes to it, and drops once neither does. An entry of a key alone,
-  such as the `Cluster{}` entry or a NodePool's unhealthy Node counts, has the zero
-  object, so its store's `O` is `struct{}` and its readers read its key.
+  such as the `Cluster{}` entry, has the zero object, so its store's `O` is `struct{}` and its readers read its key.
 - **Intent drops with its entry.** A new object under an old name starts with
   no intent.
 - **`Derived` waits for its object.** Contributions to a key whose entry
@@ -199,9 +212,10 @@ There are two kinds of store. They differ only in where the object comes from:
   unexported: `NodePoolState.LaunchedNodes` and `UnlaunchedNodeClaims` read the
   NodeClaim store's index by NodePool, `InstanceTypes` its index of the
   instance types by NodeClass, `Nodes.Unmanaged` the Node store's
-  index of unmanaged Nodes, and `NodeHealth.Source` the Node store's index of
-  unhealthy Nodes by the counts they count toward, so a change of a NodePool's
-  counts enqueues that NodePool's unhealthy Nodes without listing every Node.
+  index of unmanaged Nodes, and `UnhealthyNodes.Source` the Node store's index
+  of unhealthy Nodes by the counts they count toward, so a change of a
+  NodePool's counts, or the cluster's, enqueues those unhealthy Nodes without
+  listing every Node.
 - **Index by a value that holds few keys**, such as a PVC or a NodeClaim. A
   write that moves a key into or out of a value copies that value's keys, so
   indexing many keys under one value, such as pods by namespace, makes every
@@ -236,9 +250,8 @@ fields of the key `key(k, entry)` returns in `to`. `field` is a
 `Derived` fields it's given, never the fields themselves: each field has its
 own `Derive`, so each recomputes, compares and settles claims on its own, and
 one that reads only the object takes `FromObject` though another field of the
-same source doesn't. A store whose `Derived` is the field itself wraps it in a
-one-field struct, as `NodeHealth`'s counts are `nodeHealthFields{Health}` and
-the CapacityQuotas pending their spec are `pendingQuotas{Pending}`. Values one
+same source doesn't. A single cluster-wide value is a named field of
+`ClusterDerived`, on the `Cluster{}` entry, and never a store of its own. Values one
 contribution computes together stay one struct field, such as
 `NodeClaimDerived.Linked`, `NodeDerived.Usage` and `NodePoolFields.NodeHealth`.
 The contribution is a type `C` that implements
@@ -639,9 +652,6 @@ controllerruntime.NewControllerManagedBy(m).
 - **A subscriber is cheap and non-blocking.** It updates a counter or enqueues.
   Work a change triggers runs in a controller that watches a
   source.
-- **A controller's local `Derive` narrows the derived store closest to what it
-  needs**, such as node usage for pod counts per node, rather than re-folding
-  an object store.
 
 ## Startup
 
@@ -653,17 +663,24 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
 ```
 
 1. **`cluster.New` constructs the shared stores,** their `Derive`s and their
-   intent handles.
+   intent handles. It reads the CapacityQuota feature gate once, and builds
+   the `Derive` of `ClusterDerived.PendingQuotas` only with it, so `Cluster{}`
+   syncs without it.
 2. **`State.Register(mgr)` starts every shared store, once**, as a manager
-   runnable.
-3. **A controller's `Register`** builds the `Derive`s only that controller
-   reads, held in typed fields of the controller, and declares its sources and
-   `Requires`. A `Derive` moves to `pkg/cluster` when a second reader appears.
-4. **`WaitForSync` orders startup.** Each object store applies its source once synced and marks itself
+   runnable, and registers no controller.
+3. **`controllers.NewControllers` builds every controller,** the quota
+   controller (`cluster.NewQuotaController`) included, with the CapacityQuota
+   feature gate.
+4. **A controller's `Register`** declares its sources and `Requires`, and
+   passes its policy to any `pkg/cluster` builder that needs one, as legacy
+   repair calls `Clusters.DeriveNodeHealth` and
+   `NodePoolState.DeriveLegacyNodeHealth` with its replace policies. A later
+   call of a builder replaces the field's `Derive`.
+5. **`WaitForSync` orders startup.** Each object store applies its source once synced and marks itself
    synced, and each controller's workers wait on its sources and `Requires`.
-   No constructor outside `pkg/state` and `pkg/cluster` registers a `Derive`
-   or a subscriber.
-5. **`State.Close` runs once the manager's `Start` returns.** Every store
+   No constructor outside `pkg/state` and `pkg/cluster` calls a builder or
+   registers a subscriber.
+6. **`State.Close` runs once the manager's `Start` returns.** Every store
    `cluster.New` built stops following the overlay, and every lapse and expiry
    timer stops.
 
@@ -689,12 +706,21 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
 
 ## Placement
 
-- **A derived field lives with whoever defines its meaning.**
-- **State two or more controllers read lives in `pkg/cluster`.** State one
-  controller reads lives with that controller.
+- **Object data and what's derived from it live in `pkg/cluster`; acting on
+  it lives in `pkg/controllers`.** No store exists outside `pkg/cluster`, however
+  many controllers read it: a controller builds no store and no `Derive`.
+- **A derived field and its `Derive` live together,** in the file of the entry
+  it's on.
+- **Cluster-wide values live on the `Cluster{}` entry,** whoever reads them,
+  each a named field of `ClusterDerived` written by its own conditional-count
+  `Derive`, a zero key not counting. There's no other single-number store.
 - **Policy lives with its owner:** repair matching in `node/health`,
-  disruptability and budgets in `disruption`. `pkg/cluster` holds state, and
-  its node functions do no I/O and carry no policy.
+  disruptability and budgets in `disruption`. A field whose value needs a
+  controller's policy is derived in `pkg/cluster` through a builder the
+  controller calls from `Register` with its policy, such as
+  `Clusters.DeriveNodeHealth(nodes, unhealthy)`; if the controller isn't
+  registered, the field reads zero. `pkg/cluster`'s node functions do no I/O
+  and carry no policy.
 - **`pkg/state` holds the kind-free primitives,** and `pkg/cluster` holds one
   file per object or synthetic object.
 
@@ -795,8 +821,18 @@ type NodeDerived struct {
   isn't `Deleting`, and each unmanaged Node that isn't being deleted, read
   without a copy (`Provisioner.ExistingNodes`); the deleting ones' pods
   reschedule.
-- **The cluster-wide counts are the synthetic `Cluster{}` entry**, derived
-  from the NodeClaim store.
+- **The cluster-wide values are the synthetic `Cluster{}` entry's
+  `ClusterDerived`**, read with `Clusters.Counts()`, each field a
+  `state.Count` (or `NodeCounts`) toward `TheCluster` from its own `Derive`:
+  `UnlaunchedNodeClaims` and `LaunchedNodeClaims` from the NodeClaim store,
+  every NodeClaim, in flight and deleting ones included, counting toward one
+  by `Launched`; `UnmanagedNodes` from the Node store; `PendingQuotas` from
+  the CapacityQuota store, with the CapacityQuota feature gate; and
+  `NodeHealth`, the tracked Nodes and those legacy repair's policies find
+  unhealthy, from the Node store once legacy repair calls
+  `Clusters.DeriveNodeHealth`. Legacy repair's per-NodePool counts are
+  `NodePoolFields.LegacyNodeHealth`, from `NodePoolState.DeriveLegacyNodeHealth`,
+  apart from the matcher's `NodeHealth` the repair breaker reads.
 - **A NodeClaim's cost is on its own entry.** `NodeClaimDerived.Cost` is the
   price the `NodeClaimPriceProvider` gives for the NodeClaim alone, or its
   offering's price, the first offering of its NodeClass's instance type in its
@@ -928,12 +964,17 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
 - a raw `*state.Store` exported from `pkg/cluster`, as a field or a
   function's result, which would let its caller write the store: it exports
   the store's `Reader`;
-- a `Subscribe`, or a `NewObjectStore`, `NewStore`, `Derive`, `NewIndex`,
-  `NewIntent` or `NewClaims`, in a `New*` function outside `pkg/state` and
-  `pkg/cluster`;
-- a store, `Derive`, index, intent handle or `Claims` built anywhere but
-  `pkg/state` itself, `pkg/cluster`, a
-  `Register(context.Context, manager.Manager) error` method or a test;
+- a `Subscribe` in a `New*` function outside `pkg/state` and `pkg/cluster`;
+- a store, `Derive`, index, intent handle or `Claims` (`NewObjectStore`,
+  `NewStore`, `Derive`, `NewIndex`, `NewIntent`, `NewClaims`) built anywhere
+  but `pkg/state` itself, `pkg/cluster` or a test, unless the line, or the line
+  above it, carries `//storelint:held <the decision it waits on>`;
+- outside `pkg/state` and `pkg/cluster`, a call of a `pkg/cluster` builder
+  anywhere but a `Register(context.Context, manager.Manager) error` method or a
+  test. A builder is a method that carries the `builds` fact, which storelint
+  exports for each `pkg/cluster` method that builds one of the above, itself or
+  through a function or method it calls, such as `Clusters.DeriveNodeHealth`; a
+  function that isn't a method, such as `cluster.New`, carries none;
 - a `Derive` whose target, a variable or field of the package, is read only as
   a source (`Source`, `Subscribe`, `Synced`, `Close`): wake on the source
   store's narrowed `Source` instead;

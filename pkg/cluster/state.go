@@ -65,7 +65,7 @@ type State struct {
 	csiNodes *CSINodes
 	// PVCs are the PVCs' resolved CSI drivers, which the PVC driver controller feeds.
 	PVCs *PVCs
-	// Cluster is the cluster-wide counts.
+	// Cluster is the cluster-wide values, the fields of its one entry.
 	Cluster *Clusters
 	// NodeClasses are the provider's NodeClasses, by reference: each with the count of the NodePools that reference it
 	// and the generation whose instance types are published.
@@ -214,16 +214,20 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	// entry on its NodeClaim's.
 	state.Derive(pods.Reader, nodes.store, podNodeKey, podContributionOf(ctx, pvcs), usageField, state.Reads(pvcs.Reader, mountsPVCs))
 	nodeClaims.deriveNodes(nodes)
-	clusters.derive(nodeClaims)
+	clusters.deriveNodeClaims(nodeClaims)
+	clusters.deriveUnmanagedNodes(nodes)
 	nodePools := NewNodePoolState(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher)
-	quotaState := NewCapacityQuotaState(ctx, clk, quotas, nodeClaims, nodes)
+	quotaState := NewCapacityQuotaState(ctx, clk, quotas, nodeClaims, nodes, clusters)
+	if quotaState.follows {
+		clusters.derivePendingQuotas(quotaState)
+	}
 	nodeClasses := newNodeClasses(clk, sources, cloudProvider.GetSupportedNodeClasses(), nodePools)
 	instanceTypes := newInstanceTypes(ctx, nodeClasses)
 	nodeOverlays := newNodeOverlays(overlays)
 	adjustments := newAdjustments(instanceTypes, nodeClasses)
 	nodeClaims.deriveCost(ctx, instanceTypes, nodePools)
 	stores := []interface{ Close() }{nodeClaims.store, nodes.store, pods.store, csiNodes.store, pvcs.store, clusters.store,
-		nodePools.store, quotaState.quotas, quotaState.pending, instanceTypes.store, instanceTypes.offerings,
+		nodePools.store, quotaState.quotas, instanceTypes.store, instanceTypes.offerings,
 		nodeOverlays.store, adjustments.capacity, adjustments.price}
 	for _, k := range nodeClasses.kinds {
 		stores = append(stores, k.store)
@@ -278,7 +282,8 @@ func (none) Holds(types.NamespacedName, types.UID) bool     { return false }
 
 // Register adds every shared object store as a manager runnable, once, so that each applies what its source holds
 // once the manager's caches sync. A controller reading them declares it with state.Requires, which holds
-// its workers until they're synced. A controller adds only the stores it builds itself.
+// its workers until they're synced. It registers no controller: controllers.NewControllers builds every controller,
+// the quota controller (NewQuotaController) included.
 func (s State) Register(m manager.Manager) error {
 	stores := []manager.Runnable{s.NodeClaims.store, s.Nodes.store, s.Pods.store, s.csiNodes.store, s.NodePoolState.store}
 	for _, k := range s.NodeClasses.kinds {
@@ -286,7 +291,7 @@ func (s State) Register(m manager.Manager) error {
 	}
 	// The CapacityQuota store follows its source only with the CapacityQuota feature gate, and the NodeOverlay store only
 	// with the NodeOverlay feature gate.
-	if s.CapacityQuotaState.follows() {
+	if s.CapacityQuotaState.follows {
 		stores = append(stores, s.CapacityQuotaState.quotas)
 	}
 	if s.InstanceTypes.overlays {
@@ -295,12 +300,6 @@ func (s State) Register(m manager.Manager) error {
 	for _, store := range stores {
 		if err := m.Add(store); err != nil {
 			return fmt.Errorf("adding cluster state store, %w", err)
-		}
-	}
-	// The quota controller enforces each CapacityQuota the store holds, as it changes.
-	if s.CapacityQuotaState.follows() {
-		if err := s.CapacityQuotaState.register(m); err != nil {
-			return fmt.Errorf("adding capacityquota controller, %w", err)
 		}
 	}
 	return nil

@@ -55,7 +55,7 @@ var _ = Describe("CapacityQuota", func() {
 	// CapacityQuota store's change.
 	enforce := func(name string) {
 		GinkgoHelper()
-		_, err := quotas().Controller().Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+		_, err := NewQuotaController(quotas()).Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 		Expect(err).ToNot(HaveOccurred())
 	}
 	// putQuota applies the CapacityQuota and enforces it.

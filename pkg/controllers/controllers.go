@@ -154,7 +154,7 @@ func NewControllers(
 		controllers = append(controllers,
 			metricspod.NewController(s.Pods, s.Nodes),
 			metricsnodepool.NewController(clock, s.NodePoolState, cloudProvider),
-			metricsnode.NewController(s.NodeClaims, s.Nodes),
+			metricsnode.NewController(s.NodeClaims, s.Nodes, s.Cluster),
 			status.NewController[*v1.NodeClaim](
 				kubeClient,
 				mgr.GetEventRecorderFor("karpenter"), //nolint:staticcheck // SA1019: will be replaced by mgr.GetEventRecorder once operatorpkg is updated
@@ -180,7 +180,12 @@ func NewControllers(
 	// The repair disruption method is registered in the disruption controller. --legacy-node-repair instead runs the
 	// legacy node.health controller.
 	if len(cloudProvider.RepairPolicies()) != 0 && options.FromContext(ctx).FeatureGates.NodeRepair && options.FromContext(ctx).LegacyNodeRepair {
-		controllers = append(controllers, legacyrepair.NewController(kubeClient, cloudProvider, s.Nodes, s.NodeClaims, s.NodeClaimsByProviderID, clock, recorder))
+		controllers = append(controllers, legacyrepair.NewController(kubeClient, cloudProvider, s.Nodes, s.NodeClaims, s.NodeClaimsByProviderID, s.NodePoolState, s.Cluster, clock, recorder))
+	}
+	// The quota controller enforces each CapacityQuota the CapacityQuota store holds, which follows them only with the
+	// CapacityQuota feature gate.
+	if options.FromContext(ctx).FeatureGates.CapacityQuota {
+		controllers = append(controllers, cluster.NewQuotaController(s.CapacityQuotaState))
 	}
 	if options.FromContext(ctx).FeatureGates.StaticCapacity {
 		controllers = append(controllers, staticprovisioning.NewController(cloudProvider, provisioning.StoresOf(s), s.NodePoolState, p))

@@ -49,6 +49,20 @@ type NodePoolUsage struct {
 // Store returns the raw store.
 func (u *NodePoolUsage) Store() *state.Store[string, string, Fields, struct{}] { return u.store } // want `Store returns a raw store`
 
+// DeriveHealth is a builder: it builds a Derive by a controller's policy, through a function of the package, so it
+// carries the builds fact.
+func (u *NodePoolUsage) DeriveHealth(unhealthy func(string) bool) { u.deriveHealth(unhealthy) } // want DeriveHealth:"builds"
+
+func (u *NodePoolUsage) deriveHealth(unhealthy func(string) bool) { // want deriveHealth:"builds"
+	state.Derive(u.NodeClaims, u.store, unhealthy)
+}
+
+// Healthy reads the store, and builds nothing.
+func (u *NodePoolUsage) Healthy() bool {
+	_, ok := u.NodeClaims.Get("a")
+	return ok
+}
+
 type State struct {
 	NodePoolUsage *NodePoolUsage
 }
