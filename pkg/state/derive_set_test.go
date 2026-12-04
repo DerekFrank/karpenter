@@ -146,7 +146,7 @@ var _ = ginkgo.Describe("Derive keyed by a set", func() {
 	ginkgo.It("should settle a claim at one key of its source's set, release one whose source left its key, and keep one never seen at its key", func() {
 		nodeClaims, s := newNodeClaims(), NewStore[string, string, poolFields, struct{}](WithClock(clocktesting.NewFakeClock(time.Now())))
 		d := Derive(nodeClaims.Reader, s, poolsOf, usageOf, usageField)
-		claims := NewClaims[heldCPU](d, reserved, func(u usage) bool { return u.CPU > 0 }, time.Minute, nil)
+		claims := NewEarmark[heldCPU](d, reserved, func(u usage) bool { return u.CPU > 0 }, time.Minute, nil)
 		for _, k := range []string{"x", "y", "z"} {
 			claims.Reserve(k, 1, 4, nil, fitsCPU)[0].Bind(key("a"))
 		}

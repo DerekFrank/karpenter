@@ -36,10 +36,10 @@ const cpuLimit = 40
 
 // newCPUClaims holds the largest CPU a NodeClaim might launch with, until it launches with its actual CPU, against a
 // store whose claims expire on clk, calling onExpire, if it isn't nil, for each that expires.
-func newCPUClaims(clk *clocktesting.FakeClock, onExpire func(string, heldCPU)) (*pools, *nodeClaimStore, *Claims[types.NamespacedName, string, poolFields, usage, heldCPU]) {
+func newCPUClaims(clk *clocktesting.FakeClock, onExpire func(string, heldCPU)) (*pools, *nodeClaimStore, *Earmark[types.NamespacedName, string, poolFields, usage, heldCPU]) {
 	nodeClaims, s := newNodeClaims(), NewStore[string, string, poolFields, struct{}](WithClock(clk))
 	derivation := Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
-	claims := NewClaims(derivation, reserved,
+	claims := NewEarmark(derivation, reserved,
 		func(u usage) bool { return u.CPU > 0 },
 		time.Minute, onExpire)
 	return s, nodeClaims, claims
@@ -64,7 +64,7 @@ func countedAndHeld(cpu int64, reserved int) OmegaMatcher {
 	return And(HaveField("CPU", cpu), HaveField("Reserved", reserved))
 }
 
-var _ = ginkgo.Describe("Claims", func() {
+var _ = ginkgo.Describe("Earmark", func() {
 	ginkgo.It("should keep the contribution laws for held CPU", func() {
 		statetest.ExpectContribution(ginkgo.GinkgoT(), 3, heldCPU(2), heldCPU(5))
 	})
@@ -108,11 +108,11 @@ var _ = ginkgo.Describe("Claims", func() {
 		Expect(claims.Reserve("x", 1, 1, []types.NamespacedName{key("a"), key("a")}, fitsCPU)).To(BeEmpty(), "granted over the limit")
 		Expect(fields(s, "x")).To(countedAndHeld(30, 40), "the credit changed the fields")
 	})
-	ginkgo.It("should settle each Claims against one Derivation by its own counts", func() {
+	ginkgo.It("should settle each Earmark against one Derivation by its own counts", func() {
 		clk := clocktesting.NewFakeClock(time.Now())
 		s, nodeClaims, cpuClaims := newCPUClaims(clk, nil)
-		// A second Claims against the same Derivation, counted as soon as the object exists.
-		countClaims := NewClaims[heldCPU](cpuClaims.derivation, reserved,
+		// A second Earmark against the same Derivation, counted as soon as the object exists.
+		countClaims := NewEarmark[heldCPU](cpuClaims.derivation, reserved,
 			func(usage) bool { return true }, time.Minute, nil)
 		cpuClaims.Reserve("x", 1, 4, nil, fitsCPU)[0].Bind(key("a"))
 		countClaims.Reserve("x", 1, 1, nil, fitsCPU)[0].Bind(key("a"))

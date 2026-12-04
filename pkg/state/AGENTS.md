@@ -14,14 +14,14 @@ type Entry[O, D, I any] struct {
 | | Object | Derived | Intent |
 |---|---|---|---|
 | What | an API object, or a Go type Karpenter or the provider defines | values computed from other stores: a NodePool's NodeClaim usage, the pod requests on a Node | what Karpenter decided and is still doing: a node marked for deletion, a nomination |
-| Written by | the informer and the overlay; a feed; nothing, for an entry of a key alone | `Derive`s and `Claims` | the intent's handle, held by its one writer |
+| Written by | the informer and the overlay; a feed; nothing, for an entry of a key alone | `Derive`s and `Earmark` | the intent's handle, held by its one writer |
 | Consistency | an entry reads as one version | each field may lag the object and other stores, and converges | each write is atomic with the entry it's on |
 
 A decision that completes with one write, such as a NodeClaim's
 `karpenter.sh/disrupted` taint, is a fact: it's written to the object, and
 the overlay serves it as soon as the write returns. A decision that takes a
 while to come true, and that other decisions count meanwhile, is a claim held
-in `Derived`. See [Claims](#claims).
+in `Derived`. See [Claims](#earmark).
 
 ## Layout
 
@@ -30,7 +30,7 @@ in `Derived`. See [Claims](#claims).
   `WithFilter`), `Derive` (`Derivation`, `Contribution`, `Keys`,
   and the options `FromObject`, `Reads` and `Affects`), the shared contributions `Count`, `Sum`
   and `Value`, `NewIndex` (`Index`), `NewIntent` (`Intent`, `Intended`),
-  `NewClaims` (`Claims`, `Claim`), and the sources `Reader.Source`, `Requires`
+  `NewEarmark` (`Earmark`, `Claim`), and the sources `Reader.Source`, `Requires`
   and `Wake`. The shared contribution to a `corev1.ResourceList` field is
   `resources.Resources`, in `pkg/utils/resources`, so `pkg/state` knows no
   resource lists.
@@ -122,7 +122,7 @@ There are two kinds of store. They differ only in where the object comes from:
 | Store | Made with | Object | Written by |
 |---|---|---|---|
 | object store | `NewObjectStore[K, S, D, I](from, opts...)`, with `WithFilter(func(S) bool)` and `WithClock(clk)` | the newest version of each object of kind `S` that `from` holds, keyed by its name for a `string` `K`, and by its namespaced name for a `types.NamespacedName` `K`; any other `K` panics | `from`: the overlay client's `Source` for the kind, or `statetest.Objects` in a `pkg/state` primitive spec, a benchmark or the scheduling properties harness |
-| store | `NewStore[K, O, D, I](opts...)`, with `WithClock(clk)` | a Go type a feed reports, or the zero `O` for an entry that exists only by its contributions | `Feed`, and `Derive`s and `Claims`, whose contributions keep an entry |
+| store | `NewStore[K, O, D, I](opts...)`, with `WithClock(clk)` | a Go type a feed reports, or the zero `O` for an entry that exists only by its contributions | `Feed`, and `Derive`s and `Earmark`, whose contributions keep an entry |
 
 - **An entry exists while it has an object, or, in a `NewStore` store, a
   contribution.** An object store's entry drops when the informer deletes the
@@ -190,7 +190,7 @@ There are two kinds of store. They differ only in where the object comes from:
 - **`Close`** stops what keeps a store current or holds a timer on it, and
   everything that follows it: an object store stops following its source, each
   `Derive` into the store stops following its source and the stores it
-  `Reads`, after which the `Claims` against it don't expire, and the
+  `Reads`, after which the `Earmark`s against it don't expire, and the
   store's expiry timer stops. It drops every subscriber, so each `Derive` from
   the store, each `Reads` of it and each other `Subscribe`, such as a
   controller's `Source`, sees no change from it again, wherever it was built,
@@ -245,8 +245,8 @@ Each part of an entry has one kind of writer:
 
 - **`Object`**: the informer and the overlay, for object stores; the feed, for
   `NewStore` stores.
-- **`Derived`**: `Derive`s and `Claims`, and nothing else. A `Derive`'s target
-  is written only by its `Derive`s and `Claims`.
+- **`Derived`**: `Derive`s and `Earmark`, and nothing else. A `Derive`'s target
+  is written only by its `Derive`s and `Earmark`.
 - **`Intent`**: the intent's handle. Its holder is the only writer; the store
   only zeroes a value that lapsed.
 
@@ -547,7 +547,7 @@ err = s.DriftBackoffs.Update(name, &e)          // from the entry the last write
   until it's reset so that the next failure escalates, and its window, which
   lapses at its end.
 
-## Claims
+## Earmark
 
 A claim holds a value in an entry's `Derived` fields for an object a caller is
 about to create, such as a node against a static NodePool's node limit or a
@@ -560,7 +560,7 @@ reservations, _ := r.nodePools.ReserveReplacements(np.Name, replicas, nodeLimit,
 nodeClaim.Reservation = reservations[0]                                             // the provisioner binds or releases it
 ```
 
-- **`state.NewClaims[H](derivation, field, counts, ttl, onExpire)`** makes
+- **`state.NewEarmark[H](derivation, field, counts, ttl, onExpire)`** makes
   claims against the keys a `Derivation` feeds, which expire on the clock of
   the `Derivation`'s target. A held value `H` is a `state.Contribution[F, H]`
   to the field `field` points to, as a `Derive`'s does: `Update` from zero
@@ -572,9 +572,9 @@ nodeClaim.Reservation = reservations[0]                                         
   `nodeClaimUsage` says whether it counts a NodeClaim's launched capacity or
   the NodeClaim is deleting. `H` is named when `onExpire`
   is nil, since nothing else infers it. `counts` returns whether a source's
-  contribution counts what its claim held. Several `Claims` can hold against
+  contribution counts what its claim held. Several `Earmark`s can hold against
   one `Derivation`, each settled by its own `counts`.
-- **`Claims.Reserve(key, n, value, replacing, admit)`** grants up to `n`
+- **`Earmark.Reserve(key, n, value, replacing, admit)`** grants up to `n`
   claims, one at a time while `admit` accepts the entry's whole `Derived`
   fields, not only the claims' field, with the claim held.
   `admit` checks every condition the decision depends on. `n` is the most the
@@ -589,7 +589,7 @@ nodeClaim.Reservation = reservations[0]                                         
   leaves the claim's key after the `Derivation` saw it there. A source
   contributing to other keys alone, never seen at the claim's, settles
   nothing: it counts nothing the claim holds. A source holds at most one claim
-  per key of one `Claims`, so a NodeClaim holds one per CapacityQuota.
+  per key of one `Earmark`, so a NodeClaim holds one per CapacityQuota.
   `Release` it when the caller drops the create. Otherwise it expires.
 - **Expiry is an event.** A claim not bound, or bound to a source the
   `Derivation` hasn't seen contributing to the claim's key, expires at its TTL
@@ -1106,8 +1106,8 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   function's result, which would let its caller write the store: it exports
   the store's `Reader`;
 - a `Subscribe` in a `New*` function outside `pkg/state` and `pkg/cluster`;
-- a store, `Derive`, index, intent handle or `Claims` (`NewObjectStore`,
-  `NewStore`, `Derive`, `NewIndex`, `NewIntent`, `NewClaims`) built anywhere
+- a store, `Derive`, index, intent handle or `Earmark` (`NewObjectStore`,
+  `NewStore`, `Derive`, `NewIndex`, `NewIntent`, `NewEarmark`) built anywhere
   but `pkg/state` itself, `pkg/cluster` or a test;
 - outside `pkg/state` and `pkg/cluster`, a call of a `pkg/cluster` builder
   anywhere but a `Register(context.Context, manager.Manager) error` method or a
@@ -1127,7 +1127,7 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   which runs as a manager runnable;
 - a `RequeueAfter` in a controller that reads stores, unless the line carries
   `//storelint:deadline <reason>` or `//storelint:poll <what it polls>`;
-- a `Derive`'s or a `NewClaims`' `field` that returns its parameter, the
+- a `Derive`'s or a `NewEarmark`'s `field` that returns its parameter, the
   whole `Derived`, rather than the address of one field (`&d.X`): a func
   literal, a function the package declares, or a variable assigned one;
 - a `Contribution` type without a `statetest.ExpectContribution` test in the
@@ -1188,7 +1188,7 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
 - outside `pkg/state`, tests included, an assignment to an entry's `Derived` or
   a part of it (`e.Derived`, `e.Derived.X`, `p.Derived.X` through a pointer to
   the entry, or through a local defined as `&e.Derived` or `&e.Derived.X`):
-  only `Derive`s and `Claims` write `Derived`;
+  only `Derive`s and `Earmark` write `Derived`;
 - outside tests, an assignment to an entry's intent field (`e.Intent.X`,
   `e.Intent.X.Value`, `p.Intent.X` through a pointer to the entry, or through a
   local defined as `&e.Intent` or `&e.Intent.X`) in a package that holds no
@@ -1221,7 +1221,7 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   to, and it can't see that a refusal (`overReplicas`, a `QuotaRefusal`) means
   nothing was granted: such a path releases what it was given all the same.
   It checks only functions named `Reserve*`;
-- outside `pkg/state` and tests, a `state.Claims.Reserve`, or a call of a
+- outside `pkg/state` and tests, a `state.Earmark.Reserve`, or a call of a
   function that passes one of its parameters on as a `Reserve`'s `n` (the
   `reserveCount` fact, such as `ReserveReplicas`' `replicas` or
   `ReserveReplacements`' `wanted`), whose `n` is computed from a `Get` or a
@@ -1428,7 +1428,7 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   `Source` (disruption's "Wakes", "Termination Wakes" and "Hydration Wakes").
 - Test claims as `claims_test.go` does: race reservers that create and delete
   objects against a recount of what objects count and live claims hold, and
-  check that what objects count stays within the limit ("Claims should never
+  check that what objects count stays within the limit ("Earmark should never
   exceed the limit or count an object zero times"). Collect a goroutine's
   failures and assert on them after it joins; a Gomega failure inside a
   goroutine holding a lock can hang the spec.

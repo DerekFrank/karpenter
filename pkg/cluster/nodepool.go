@@ -108,10 +108,10 @@ type NodePools struct {
 	// store is the NodePool object store, which the NodeClaim and Node Derives feed.
 	store *nodePoolStore
 	// reservations hold nodes in Reserved against each NodePool's node limit, settled by the NodeClaims counts.
-	reservations *state.Claims[string, string, NodePoolFields, nodeClaimCount, state.Count]
+	reservations *state.Earmark[string, string, NodePoolFields, nodeClaimCount, state.Count]
 	// resourceReservations hold in ReservedResources against each NodePool's resource limits, admitted against Usage
 	// and settled by it.
-	resourceReservations *state.Claims[string, string, NodePoolFields, nodeClaimUsage, resources.Resources]
+	resourceReservations *state.Earmark[string, string, NodePoolFields, nodeClaimUsage, resources.Resources]
 	nodeClaims           *NodeClaims
 	// legacyNodeHealth records that DeriveLegacyNodeHealth built LegacyNodeHealth's Derive.
 	legacyNodeHealth builtOnce
@@ -144,14 +144,14 @@ func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, no
 		store:  store,
 		// A NodeClaim counts against the node limit as soon as it exists, so the first time the counts see it settles
 		// its reservation.
-		reservations: state.NewClaims(counts, func(f *NodePoolFields) *int { return &f.Reserved },
+		reservations: state.NewEarmark(counts, func(f *NodePoolFields) *int { return &f.Reserved },
 			func(nodeClaimCount) bool { return true },
 			ReservationTTL, intent.CountExpiry[string, state.Count](metrics.NodePoolClaimStore),
 		),
 		// A NodeClaim's Usage counts what a resource reservation held for it once it counts the NodeClaim's launched
 		// capacity, or never will once the NodeClaim is deleting. Until then the reservation's resources.Node counts
 		// twice, held and counted, which only refuses a later admission.
-		resourceReservations: state.NewClaims(usage, func(f *NodePoolFields) *corev1.ResourceList { return &f.ReservedResources },
+		resourceReservations: state.NewEarmark(usage, func(f *NodePoolFields) *corev1.ResourceList { return &f.ReservedResources },
 			func(c nodeClaimUsage) bool { return c.capacityCounted || c.deleting },
 			ReservationTTL, intent.CountExpiry[string, resources.Resources](metrics.NodePoolClaimStore),
 		),

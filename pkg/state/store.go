@@ -33,13 +33,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Entry describes one object: the object itself, the fields Derives and Claims compute about it from other stores,
+// Entry describes one object: the object itself, the fields Derives and Earmark compute about it from other stores,
 // and the intent Karpenter keeps about it.
 type Entry[O, D, I any] struct {
 	// Object is what the entry is about: an API object in an object store, a Go type a feed reports in a store from
 	// NewStore, or the zero O for an entry of such a store that exists only by its contributions.
 	Object O
-	// Derived are the fields computed from other stores, written only by Derives and Claims.
+	// Derived are the fields computed from other stores, written only by Derives and Earmark.
 	Derived D
 	// Intent is what Karpenter decided about the object, written only through intent handles.
 	Intent I
@@ -150,7 +150,7 @@ type intentField[I any] struct {
 type Reader[K comparable, O, D, I any] struct{ s *core[K, O, D, I] }
 
 // Store is a store and its writes: Feed, of a store from NewStore. A Derive's target, an intent handle's and an Index's
-// take a Store; Claims take the *Derivation they hold against.
+// take a Store; Earmark take the *Derivation they hold against.
 type Store[K comparable, O, D, I any] struct{ Reader[K, O, D, I] }
 
 func newCore[K comparable, O, D, I any](clk clock.WithDelayedExecution) *core[K, O, D, I] {
@@ -322,7 +322,7 @@ func (c *core[K, O, D, I]) touch(key K, reindex []indexer[K, O, D, I]) {
 
 // Close stops everything that keeps the store current or holds a timer on it, and everything that follows it: an
 // object store stops following its source, each Derive into it stops following its source and the stores it Reads,
-// after which the Claims against it don't expire, and its expiry timer stops, after which no value lapses and no
+// after which the claims of the Earmarks against it don't expire, and its expiry timer stops, after which no value lapses and no
 // claim expires. It drops every subscriber, so each Derive from it, each Reads of it and each other Subscribe, such as
 // a controller's source, sees no change from it again, and Subscribe to it adds none. The entries stay as they were.
 // It's idempotent.

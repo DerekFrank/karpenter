@@ -34,7 +34,7 @@ func (r Reservations) Release() {
 // Pools reserves nodes against each pool's limit.
 type Pools struct {
 	state.Reader[string, string, int, struct{}]
-	claims *state.Claims[int]
+	claims *state.Earmark[int]
 }
 
 // ReserveNodes reserves up to wanted nodes, within limit: wanted is its n.

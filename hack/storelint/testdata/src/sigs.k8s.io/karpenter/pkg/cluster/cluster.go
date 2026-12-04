@@ -189,13 +189,13 @@ func deriveFields(nodeClaims *state.Store[string, string, Fields, struct{}]) { /
 	state.Derive(nodeClaims.Reader, counts, key, nil, wholeField)                           // want `the field func of state.Derive returns its parameter, the whole Derived`
 	whole := func(c *Counts) *Counts { return c }
 	state.Derive(nodeClaims.Reader, counts, key, nil, whole) // want `the field func of state.Derive returns its parameter, the whole Derived`
-	_ = state.NewClaims[int](d, func(c *Counts) *int { return &c.Active })
-	_ = state.NewClaims[int](d, whole) // want `the field func of state.NewClaims returns its parameter, the whole Derived`
+	_ = state.NewEarmark[int](d, func(c *Counts) *int { return &c.Active })
+	_ = state.NewEarmark[int](d, whole) // want `the field func of state.NewEarmark returns its parameter, the whole Derived`
 	var field func(*Counts) *int
 	if key("", state.Entry[string, Fields, struct{}]{}) == "" {
 		field = func(c *Counts) *int { return &c.Active }
 	}
-	_ = state.NewClaims[int](d, field)
+	_ = state.NewEarmark[int](d, field)
 }
 
 // FleetIntent is the intent on a Fleet's entry, whose maps are the store's own in an entry read without a copy.

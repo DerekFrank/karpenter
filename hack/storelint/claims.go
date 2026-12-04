@@ -29,7 +29,7 @@ import (
 )
 
 // reserveCount is the fact of a function whose parameters Params, by their index in its signature, are the n of a
-// state.Claims.Reserve, or of another function with the fact, such as cluster.NodePools.ReserveReplacements' wanted:
+// state.Earmark.Reserve, or of another function with the fact, such as cluster.NodePools.ReserveReplacements' wanted:
 // the most claims its caller wants.
 type reserveCount struct{ Params []int }
 
@@ -388,7 +388,7 @@ func (f *claimFlow) endsIn(b *ssa.BasicBlock) bool {
 }
 
 // exportReserveCounts exports the reserveCount fact of each function of the package whose parameters are, or compute,
-// the n of a state.Claims.Reserve or of a function with the fact.
+// the n of a state.Earmark.Reserve or of a function with the fact.
 func exportReserveCounts(pass *analysis.Pass, ssaInfo *buildssa.SSA) {
 	for changed := true; changed; {
 		changed = false
@@ -449,7 +449,7 @@ func paramIndex(fn *ssa.Function, p *ssa.Parameter) int {
 	return -1
 }
 
-// reserveCountArgs returns the arguments of call that are the n of a state.Claims.Reserve, or of a function with the
+// reserveCountArgs returns the arguments of call that are the n of a state.Earmark.Reserve, or of a function with the
 // reserveCount fact.
 func reserveCountArgs(pass *analysis.Pass, call *ssa.Call) []ssa.Value {
 	callee := call.Call.StaticCallee()
@@ -470,7 +470,7 @@ func reserveCountArgs(pass *analysis.Pass, call *ssa.Call) []ssa.Value {
 		offset = 1
 	}
 	var indexes []int
-	if obj.Name() == "Reserve" && obj.Pkg() != nil && obj.Pkg().Path() == statePkg && callee.Signature.Recv() != nil && named(callee.Signature.Recv().Type(), statePkg, "Claims") {
+	if obj.Name() == "Reserve" && obj.Pkg() != nil && obj.Pkg().Path() == statePkg && callee.Signature.Recv() != nil && named(callee.Signature.Recv().Type(), statePkg, "Earmark") {
 		indexes = []int{1}
 	} else {
 		var fact reserveCount

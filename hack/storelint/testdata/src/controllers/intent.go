@@ -86,9 +86,9 @@ func (w *windowWriter) unheld() {
 	_ = w.windows.Update("a", &e)
 }
 
-// derive writes entries' Derived, which only Derives and Claims write.
+// derive writes entries' Derived, which only Derives and Earmark write.
 func derive(e cluster.PoolEntry, p *cluster.PoolEntry, n cluster.NodeClaimEntry) {
-	e.Derived = 1               // want `e.Derived writes an entry's Derived: only Derives and Claims write Derived`
+	e.Derived = 1               // want `e.Derived writes an entry's Derived: only Derives and Earmark write Derived`
 	p.Derived++                 // want `p.Derived writes an entry's Derived`
 	n.Derived.Linked.Node = nil // want `n.Derived.Linked.Node writes an entry's Derived`
 	d := &n.Derived

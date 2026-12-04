@@ -64,9 +64,9 @@ type Derivation[K1, K2 comparable, D2, C any] struct {
 
 	// records are what each source key contributes, under to's lock.
 	records map[K1]record[K2, C]
-	// settles hand each change of a source key's contribution to each Claims against the Derivation, under to's lock.
+	// settles hand each change of a source key's contribution to each Earmark against the Derivation, under to's lock.
 	settles []func(source K1, next record[K2, C], contributes bool)
-	// removes end each Claims against the Derivation when it's removed, under to's lock.
+	// removes end each Earmark against the Derivation when it's removed, under to's lock.
 	removes []func()
 	// stops stop each Claims' expiry when the Derivation stops or is removed, under to's lock.
 	stops []func()
@@ -375,7 +375,7 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 // synced returns whether the target holds what from held once from synced.
 func (d *Derivation[K1, K2, D2, C]) synced() bool { return d.swept.Load() && d.fromSynced() }
 
-// stop stops following from and the stores it Reads, leaving what it contributed, and stops the expiry of the Claims
+// stop stops following from and the stores it Reads, leaving what it contributed, and stops the expiry of the Earmark
 // against it, whose claims then hold until they're bound and settled or released.
 func (d *Derivation[K1, K2, D2, C]) stop() {
 	d.unsubscribe()
@@ -390,8 +390,8 @@ func (d *Derivation[K1, K2, D2, C]) stop() {
 }
 
 // Remove stops following from and takes back everything the Derivation contributed, ending the claims against it, for
-// a Derivation whose configuration is replaced. The target forgets the Derivation and its Claims, so a Derivation
-// built and removed leaves nothing behind. A Claims against a removed Derivation grants nothing.
+// a Derivation whose configuration is replaced. The target forgets the Derivation and its Earmark, so a Derivation
+// built and removed leaves nothing behind. An Earmark against a removed Derivation grants nothing.
 func (d *Derivation[K1, K2, D2, C]) Remove() {
 	d.unsubscribe()
 	for _, stop := range d.follows {

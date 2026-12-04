@@ -25,9 +25,9 @@ import (
 )
 
 // fieldArgs are the builders that take a field func, and the index of the argument it is.
-var fieldArgs = map[string]int{"Derive": 4, "NewClaims": 1}
+var fieldArgs = map[string]int{"Derive": 4, "NewEarmark": 1}
 
-// checkFieldFuncs reports a Derive's or NewClaims' field func that returns its parameter, the whole Derived, rather
+// checkFieldFuncs reports a Derive's or NewEarmark' field func that returns its parameter, the whole Derived, rather
 // than the address of one of its fields: one Derive writes one field. It checks tests too. A field func it can't
 // resolve to a func literal or a declared func, directly or through a variable defined as one, isn't reported.
 func checkFieldFuncs(pass *analysis.Pass, in *inspector.Inspector) {

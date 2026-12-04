@@ -720,7 +720,7 @@ var _ = ginkgo.Describe("Derive", func() {
 		nodeClaims, s, _ := newStores()
 		for range 10 {
 			d := Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
-			NewClaims[heldCPU](d, reserved, func(usage) bool { return true }, time.Minute, nil)
+			NewEarmark[heldCPU](d, reserved, func(usage) bool { return true }, time.Minute, nil)
 			d.Remove()
 		}
 		s.s.mu.Lock()
@@ -755,7 +755,7 @@ var _ = ginkgo.Describe("Close", func() {
 		nodeClaims := objectStore[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](WithClock(clk))
 		s := NewStore[string, string, poolFields, struct{}](WithClock(clk))
 		derivation := Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
-		claims := NewClaims[heldCPU](derivation, reserved, func(u usage) bool { return u.CPU > 0 },
+		claims := NewEarmark[heldCPU](derivation, reserved, func(u usage) bool { return u.CPU > 0 },
 			time.Minute, nil)
 		nomination := testIntent(nodeClaims, nominationOf)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))

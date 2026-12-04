@@ -199,7 +199,7 @@ const (
 
 // CapacityQuotas holds each CapacityQuota's entry, by name, and the reservations against them. One Derive from the
 // NodeClaim store and one from the Node store count each source against every quota whose enforced selector selects
-// it, keyed by the set of those quotas, and one Claims set against the NodeClaims' Derive holds the reservations, so a
+// it, keyed by the set of those quotas, and one Earmark set against the NodeClaims' Derive holds the reservations, so a
 // NodeClaim that may match several quotas is reserved against them one at a time, in sorted name order. The enforced
 // quota is the quota's intent, which the quota controller writes; a change of it, a quota appearing, or going,
 // recomputes each source whose selection it changes, which each Derive finds with Affects by a scan of its sources.
@@ -213,7 +213,7 @@ type CapacityQuotas struct {
 	follows bool
 	// enforcement is the handle of the enforced quota, which State gives the quota controller.
 	enforcement *QuotaEnforcement
-	claims      *state.Claims[string, string, CapacityQuotaFields, resources.Resources, resources.Resources]
+	claims      *state.Earmark[string, string, CapacityQuotaFields, resources.Resources, resources.Resources]
 
 	// versions numbers the enforcements, so that each quota's enforced version only grows.
 	versions atomic.Uint64
@@ -251,7 +251,7 @@ func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeCla
 		})))
 	// A NodeClaim's Used counts what a reservation held for it once it counts the NodeClaim's launched capacity; one that
 	// stops counting first releases it. Until then the reservation's resources.Node counts twice.
-	s.claims = state.NewClaims(derivation, reservedField, capacityCounted, ReservationTTL,
+	s.claims = state.NewEarmark(derivation, reservedField, capacityCounted, ReservationTTL,
 		intent.CountExpiry[string, resources.Resources](metrics.CapacityQuotaClaimStore))
 	return s
 }

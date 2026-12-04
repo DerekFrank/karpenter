@@ -77,12 +77,12 @@ func NewIndex[K comparable, O, D, I any, V comparable](*Store[K, O, D, I], func(
 	return &Index[K, O, D, I, V]{}
 }
 
-type Claims[H any] struct{}
+type Earmark[H any] struct{}
 
-func NewClaims[H any](*Derivation, ...any) *Claims[H] { return &Claims[H]{} }
+func NewEarmark[H any](*Derivation, ...any) *Earmark[H] { return &Earmark[H]{} }
 
 // Reserve grants up to n claims while admit accepts.
-func (*Claims[H]) Reserve(key string, n int, value H, replacing []string, admit func(any) bool) []*Claim[H] {
+func (*Earmark[H]) Reserve(key string, n int, value H, replacing []string, admit func(any) bool) []*Claim[H] {
 	return nil
 }
 

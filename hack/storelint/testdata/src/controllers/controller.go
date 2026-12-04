@@ -40,7 +40,7 @@ type Controller struct {
 	// read is a Derive target the controller reads.
 	read   *state.Store[string, string, int, struct{}]
 	index  *state.Index[string, string, int, struct{}, string]
-	claims *state.Claims[int]
+	claims *state.Earmark[int]
 }
 
 func newLocal() *state.Store[string, string, int, struct{}] {
@@ -58,7 +58,7 @@ func NewController(usage *cluster.NodePoolUsage, pools *pool.Store) *Controller 
 		usage:  usage,
 		local:  state.NewStore[string, string, int, struct{}](),                                                     // want `state.NewStore builds a store`
 		index:  state.NewIndex(usage.Raw, func(string, state.Entry[string, int, struct{}]) []string { return nil }), // want `state.NewIndex builds a store`
-		claims: state.NewClaims[int](nil),                                                                           // want `state.NewClaims builds a store`
+		claims: state.NewEarmark[int](nil),                                                                          // want `state.NewEarmark builds a store`
 	}
 }
 
@@ -119,7 +119,7 @@ func wire() {
 func helper(store *state.Store[string, string, int, struct{}]) {
 	_ = state.NewStore[string, int, struct{}, struct{}]()                                               // want `state.NewStore builds a store`
 	_ = state.NewIndex(store, func(string, state.Entry[string, int, struct{}]) []string { return nil }) // want `state.NewIndex builds a store`
-	_ = state.NewClaims[int](nil)                                                                       // want `state.NewClaims builds a store`
+	_ = state.NewEarmark[int](nil)                                                                      // want `state.NewEarmark builds a store`
 }
 
 var _ = state.NewObjectStore[string, string, struct{}, struct{}]() // want `state.NewObjectStore builds a store`
