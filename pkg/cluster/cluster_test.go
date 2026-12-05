@@ -58,13 +58,10 @@ var _ = Describe("Cluster", func() {
 		apply(q)
 		DeferCleanup(func() { remove(q) })
 		Eventually(func() bool { _, ok := gated.CapacityQuotas.Get("q"); return ok }).Should(BeTrue())
-		Expect(gated.CapacityQuotas.Quotas()).To(BeEmpty(), "enforced before the quota controller ran")
-		Expect(ungated.Cluster.Synced()).To(BeTrue())
-		Expect(ungated.CapacityQuotas.Synced()).To(BeTrue())
-
-		Expect(gated.QuotaEnforcement.Enforce("q")).To(Succeed())
 		Expect(gated.CapacityQuotas.Quotas()).To(HaveLen(1))
 		Expect(gated.CapacityQuotas.Synced()).To(BeTrue())
+		Expect(ungated.Cluster.Synced()).To(BeTrue())
+		Expect(ungated.CapacityQuotas.Synced()).To(BeTrue())
 	})
 	It("should count node health by the policy DeriveNodeHealth and DeriveLegacyNodeHealth are built with, and panic on a second build", func() {
 		s := newSuiteState(testContext())

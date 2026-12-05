@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+
 	"sigs.k8s.io/karpenter/pkg/controllers/capacityquota"
 
 	"github.com/awslabs/operatorpkg/controller"
@@ -183,10 +184,10 @@ func NewControllers(
 	if len(cloudProvider.RepairPolicies()) != 0 && options.FromContext(ctx).FeatureGates.NodeRepair && options.FromContext(ctx).LegacyNodeRepair {
 		controllers = append(controllers, legacyrepair.NewController(kubeClient, cloudProvider, s.Nodes, s.NodeClaims, s.NodeClaimsByProviderID, s.NodePools, s.Cluster, clock, recorder))
 	}
-	// The quota controller enforces each CapacityQuota the CapacityQuota store holds, which follows them only with the
-	// CapacityQuota feature gate.
+	// Cluster state enforces each CapacityQuota it holds, which it follows only with the CapacityQuota feature gate; the
+	// quota status controller reports whether each one's selector is valid.
 	if options.FromContext(ctx).FeatureGates.CapacityQuota {
-		controllers = append(controllers, capacityquota.NewController(s.QuotaEnforcement))
+		controllers = append(controllers, capacityquota.NewController(clock, kubeClient, s.CapacityQuotas))
 	}
 	if options.FromContext(ctx).FeatureGates.StaticCapacity {
 		controllers = append(controllers, staticprovisioning.NewController(cloudProvider, s.NodeClaims, s.NodePools, p))

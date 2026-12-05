@@ -22,19 +22,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 
-	"github.com/go-logr/logr"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -48,6 +43,9 @@ import (
 
 // CapacityQuotaFields are the fields derived about each CapacityQuota, on its entry, by name.
 type CapacityQuotaFields struct {
+	// Enforced is the quota Karpenter enforces from the CapacityQuota's spec, or nil for a spec whose selector is
+	// invalid, derived from the CapacityQuota's own object (enforcedQuota). Used counts against it.
+	Enforced *Quota
 	// Used is what counts against the quota: for each NodeClaim the quota's enforced selector selects, its
 	// status.capacity and one resources.Node, fed by the NodeClaim store; and for each Node without a NodePool label the
 	// selector selects, its capacity and one resources.Node, fed by the Node store. A NodeClaim counts against each quota
@@ -60,48 +58,32 @@ type CapacityQuotaFields struct {
 	Reserved corev1.ResourceList // bounded: resource names
 }
 
-// CapacityQuotaIntent is what the quota controller decided about a CapacityQuota: the quota it enforces.
-type CapacityQuotaIntent struct {
-	Enforced state.Intended[enforcement]
-}
+// CapacityQuotaEntry is a CapacityQuota's entry. Karpenter keeps no intent about a CapacityQuota.
+type CapacityQuotaEntry = state.Entry[*autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}]
 
-// enforcement is the version of a CapacityQuota the quota controller last enforced, including one that isn't
-// enforced because it's invalid, and the quota it enforces from it, or nil for an invalid one.
-type enforcement struct {
-	applied quotaSpec
-	quota   *Quota
-}
-
-// CapacityQuotaEntry is a CapacityQuota's entry.
-type CapacityQuotaEntry = state.Entry[*autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent]
-
-// quotaSpec is a CapacityQuota's identity and spec, to tell whether the enforced quota is built from the version the
-// store holds.
-type quotaSpec struct {
-	exists bool
-	uid    types.UID
-	spec   autoscalingv1beta1.CapacityQuotaSpec
-}
-
-func specOf(capacityQuota *autoscalingv1beta1.CapacityQuota) quotaSpec {
-	return quotaSpec{exists: true, uid: capacityQuota.UID, spec: capacityQuota.Spec}
-}
-
-func (q quotaSpec) Equal(o quotaSpec) bool {
-	return q.exists == o.exists && q.uid == o.uid && equality.Semantic.DeepEqual(q.spec, o.spec)
-}
-
-// Quota is a CapacityQuota as Karpenter enforces it: its limits and selector, built once per enforced version and
-// shared; never modify one.
+// Quota is a CapacityQuota as Karpenter enforces it: its limits and selector, built once per generation of the
+// CapacityQuota and shared; never modify one.
 type Quota struct {
 	Name string
 	// Limits are the quota's spec.limits.resources.
 	Limits corev1.ResourceList
 
-	// version orders the quotas the controller enforces: each enforcement builds a Quota with the next version.
-	version uint64
+	// uid and generation are the CapacityQuota's, which name the spec the quota is built from: a CapacityQuota's status
+	// is a subresource, so its generation moves with its spec alone.
+	uid        types.UID
+	generation int64
 	// requirements are the selector as node requirements.
 	requirements scheduling.Requirements
+}
+
+// Equal returns whether the quotas are built from one spec of one CapacityQuota, by its UID and generation, so that a
+// write that leaves the spec as it is, such as a status patch, keeps the derived quota and sweeps nothing. Two nil
+// quotas, of invalid selectors, are equal.
+func (q *Quota) Equal(o *Quota) bool {
+	if q == nil || o == nil {
+		return q == o
+	}
+	return q.uid == o.uid && q.generation == o.generation
 }
 
 // Selects returns whether the quota selects the node: whether the node's requirements are compatible with the
@@ -136,21 +118,36 @@ func LaunchRequirements(requirements scheduling.Requirements, instanceTypes []*c
 	})
 }
 
-// newQuota parses a CapacityQuota. An empty or missing selector selects every node.
-func newQuota(capacityQuota *autoscalingv1beta1.CapacityQuota, version uint64) (*Quota, error) {
+// SelectorError returns why a CapacityQuota's selector is invalid, or nil for a valid one, which Karpenter enforces.
+// An empty or missing selector is valid, and selects every node.
+func SelectorError(capacityQuota *autoscalingv1beta1.CapacityQuota) error {
+	if s := capacityQuota.Spec.Selector; s != nil {
+		if _, err := metav1.LabelSelectorAsSelector(s); err != nil {
+			return fmt.Errorf("parsing selector, %w", err)
+		}
+	}
+	return nil
+}
+
+// enforcedQuota is a CapacityQuota's contribution to its own entry's Enforced: the quota built from its spec, at its
+// UID and generation, or nil for a selector SelectorError rejects, which the CapacityQuota's SelectorValid condition
+// reports.
+func enforcedQuota(_ string, e CapacityQuotaEntry) state.Value[*Quota] {
+	capacityQuota := e.Object
+	if SelectorError(capacityQuota) != nil {
+		return state.Value[*Quota]{}
+	}
 	q := &Quota{
 		Name:         capacityQuota.Name,
 		Limits:       corev1.ResourceList{},
-		version:      version,
+		uid:          capacityQuota.UID,
+		generation:   capacityQuota.Generation,
 		requirements: scheduling.NewRequirements(),
 	}
 	for name, quantity := range capacityQuota.Spec.Limits.Resources {
 		q.Limits[corev1.ResourceName(name)] = quantity
 	}
 	if s := capacityQuota.Spec.Selector; s != nil {
-		if _, err := metav1.LabelSelectorAsSelector(s); err != nil {
-			return nil, fmt.Errorf("parsing selector, %w", err)
-		}
 		for key, value := range s.MatchLabels {
 			q.requirements.Add(scheduling.NewRequirement(key, corev1.NodeSelectorOpIn, value))
 		}
@@ -158,8 +155,11 @@ func newQuota(capacityQuota *autoscalingv1beta1.CapacityQuota, version uint64) (
 			q.requirements.Add(scheduling.NewRequirement(e.Key, corev1.NodeSelectorOperator(e.Operator), e.Values...))
 		}
 	}
-	return q, nil
+	return state.Value[*Quota]{V: q}
 }
+
+// ownQuota keys a CapacityQuota's enforced quota to its own entry.
+func ownQuota(name string, _ CapacityQuotaEntry) string { return name }
 
 // selects returns whether q, nil for a quota that isn't enforced, selects the node.
 func selects(q *Quota, view NodeView) bool { return q != nil && q.Selects(view) }
@@ -186,52 +186,56 @@ func capacityCounted(usage resources.Resources) bool {
 	return len(usage) > lo.Ternary(node, 1, 0)
 }
 
-// usedField and reservedField are the fields of a quota's entry its Derives and its claims write.
+// enforcedField, usedField and reservedField are the fields of a quota's entry its Derives and its claims write.
+func enforcedField(f *CapacityQuotaFields) **Quota              { return &f.Enforced }
 func usedField(f *CapacityQuotaFields) *corev1.ResourceList     { return &f.Used }
 func reservedField(f *CapacityQuotaFields) *corev1.ResourceList { return &f.Reserved }
 
-// quotaSources are the Derives into the quota store: the NodeClaims' and the unmanaged Nodes'.
+// quotaSources are the Derives into the quota store that count against the enforced quota: the NodeClaims' and the
+// unmanaged Nodes'.
 const (
 	nodeClaimSource = iota
 	nodeSource
 	quotaSources
 )
 
-// CapacityQuotas holds each CapacityQuota's entry, by name, and the reservations against them. One Derive from the
-// NodeClaim store and one from the Node store count each source against every quota whose enforced selector selects
-// it, keyed by the set of those quotas, and one Earmark set against the NodeClaims' Derive holds the reservations, so a
-// NodeClaim that may match several quotas is reserved against them one at a time, in sorted name order. The enforced
-// quota is the quota's intent, which the quota controller writes; a change of it, a quota appearing, or going,
-// recomputes each source whose selection it changes, which each Derive finds with Affects by a scan of its sources.
+// sweptVersion is the latest generation of a CapacityQuota, by its UID, whose enforced quota a Derive has swept.
+type sweptVersion struct {
+	uid        types.UID
+	generation int64
+}
+
+// CapacityQuotas holds each CapacityQuota's entry, by name, and the reservations against them. A Derive from the
+// CapacityQuota store onto itself derives each entry's Enforced quota from its spec. One Derive from the NodeClaim
+// store and one from the Node store count each source against every quota whose enforced selector selects it, keyed
+// by the set of those quotas, and one Earmark set against the NodeClaims' Derive holds the reservations, so a NodeClaim
+// that may match several quotas is reserved against them one at a time, in sorted name order. A change of an enforced
+// quota, a quota appearing, or going, recomputes each source whose selection it changes, which each Derive finds with
+// Affects by a scan of its sources.
 type CapacityQuotas struct {
-	state.Reader[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent]
+	state.Reader[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}]
 	// quotas is the CapacityQuota object store, which follows the overlay once State.Register starts it with the
 	// CapacityQuota feature gate, and which the Derives feed.
-	quotas *state.Store[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent]
+	quotas *state.Store[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}]
 	// follows is whether State.Register starts the CapacityQuota store, which it does with the CapacityQuota feature
 	// gate, read once as the state is built.
 	follows bool
-	// enforcement is the handle of the enforced quota, which State gives the quota controller.
-	enforcement *QuotaEnforcement
-	claims      *state.Earmark[string, string, CapacityQuotaFields, resources.Resources, resources.Resources]
+	claims  *state.Earmark[string, string, CapacityQuotaFields, resources.Resources, resources.Resources]
 
-	// versions numbers the enforcements, so that each quota's enforced version only grows.
-	versions atomic.Uint64
 	// mu guards applied.
 	mu sync.Mutex
-	// applied is, for each Derive, the latest enforced version of each quota it has swept: recomputed every source
-	// whose selection the enforcement changed.
-	applied [quotaSources]map[string]uint64 // bounded: CapacityQuotas
+	// applied is, for each Derive that counts against the quotas, the latest generation of each quota it has swept:
+	// recomputed every source whose selection the quota's change moved.
+	applied [quotaSources]map[string]sweptVersion // bounded: CapacityQuotas
 }
 
 // newCapacityQuotas returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores. Its CapacityQuota
-// store follows from, the newest version of each CapacityQuota, and the quota controller enforces each quota it holds,
-// both only with the CapacityQuota feature gate.
+// store follows from, the newest version of each CapacityQuota, only with the CapacityQuota feature gate.
 func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *node.Store) *CapacityQuotas {
-	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent](from, state.WithClock(clk))
+	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}](from, state.WithClock(clk))
 	s := &CapacityQuotas{Reader: quotas.Reader, quotas: quotas, follows: follows}
 	for i := range s.applied {
-		s.applied[i] = map[string]uint64{}
+		s.applied[i] = map[string]sweptVersion{}
 	}
 	derivation := state.Derive(nodeClaims.Reader, quotas, s.nodeClaimQuotas, nodeClaimQuotaUsage, usedField,
 		state.Affects(quotas.Reader, s.affected(nodeClaimSource, func(yield func(string, NodeView) bool) {
@@ -253,6 +257,12 @@ func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeCla
 	// stops counting first releases it. Until then the reservation's resources.Node counts twice.
 	s.claims = state.NewEarmark(derivation, reservedField, capacityCounted, ReservationTTL,
 		intent.CountExpiry[string, resources.Resources](metrics.CapacityQuotaClaimStore))
+	// The enforced quota is built last, after the Affects that sweep it follow the store: a store whose source synced
+	// before New holds its CapacityQuotas already, and each one's derived quota is then a change those Affects see and
+	// sweep. The CapacityQuota store reports synced once its source has, its sweep has applied every key, and with each
+	// key this Derive, a subscriber of the store, has derived its quota and the Affects have swept it, all on the
+	// goroutine that applied the key, so no quota the store holds once synced is unenforced.
+	state.Derive(quotas.Reader, quotas, ownQuota, enforcedQuota, enforcedField, state.FromObject())
 	return s
 }
 
@@ -278,20 +288,23 @@ func (s *CapacityQuotas) nodeQuotas(_ string, e node.Entry) []string {
 func (s *CapacityQuotas) selecting(view NodeView) []string {
 	var names []string
 	for name, e := range s.quotas.List(client.UnsafeDisableDeepCopy) {
-		if selects(e.Intent.Enforced.Value.quota, view) {
+		if selects(e.Derived.Enforced, view) {
 			names = append(names, name)
 		}
 	}
 	return names
 }
 
-// affected returns the Affects of the source-th Derive: on a change of a quota's enforced quota, including a quota that
+// affected returns the source-th Derive's Affects: on a change of a quota's enforced quota, including a quota that
 // appears or goes, the sources whose selection by it changed, found by a scan of sources, after which the Derive has
-// swept the enforced version. A change that leaves the enforced quota as it was, such as one of its Used, affects
-// nothing.
+// swept the enforced quota's generation. A change that leaves the enforced quota as it was, such as one of its Used,
+// affects nothing. A quota that goes forgets what was swept of it.
 func (s *CapacityQuotas) affected(source int, sources iter.Seq2[string, NodeView]) func(string, CapacityQuotaEntry, CapacityQuotaEntry) iter.Seq[string] {
 	return func(name string, old, new CapacityQuotaEntry) iter.Seq[string] {
-		before, after := old.Intent.Enforced.Value.quota, new.Intent.Enforced.Value.quota
+		if new.Object == nil && old.Object != nil {
+			s.forget(source, name, old.Object.UID)
+		}
+		before, after := old.Derived.Enforced, new.Derived.Enforced
 		if before == after {
 			return func(func(string) bool) {}
 		}
@@ -302,79 +315,53 @@ func (s *CapacityQuotas) affected(source int, sources iter.Seq2[string, NodeView
 				}
 			}
 			if after != nil {
-				s.recordSwept(source, name, after.version)
+				s.recordSwept(source, after)
 			}
 		}
 	}
 }
 
-// recordSwept records that the source-th Derive swept quota name's enforced version, keeping the latest it swept.
-func (s *CapacityQuotas) recordSwept(source int, name string, version uint64) {
+// recordSwept records that the source-th Derive swept the enforced quota q, keeping the latest generation it swept of
+// q's CapacityQuota. A sweep of another UID than the one recorded replaces it only while the store holds that UID, so
+// a sweep of a CapacityQuota that was replaced, finishing late, never displaces its replacement's.
+func (s *CapacityQuotas) recordSwept(source int, q *Quota) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.applied[source][name] = max(s.applied[source][name], version)
+	if v, ok := s.applied[source][q.Name]; ok && v.uid == q.uid {
+		s.applied[source][q.Name] = sweptVersion{uid: q.uid, generation: max(v.generation, q.generation)}
+		return
+	}
+	if e, ok := s.quotas.Get(q.Name, client.UnsafeDisableDeepCopy); ok && e.Object.UID == q.uid {
+		s.applied[source][q.Name] = sweptVersion{uid: q.uid, generation: q.generation}
+	}
 }
 
-// swept returns whether every Derive has swept the enforced quota q: recomputed each source its enforcement moved.
+// forget drops what the source-th Derive swept of the CapacityQuota named name with uid, which is gone.
+func (s *CapacityQuotas) forget(source int, name string, uid types.UID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.applied[source][name].uid == uid {
+		delete(s.applied[source], name)
+	}
+}
+
+// swept returns whether every Derive has swept the enforced quota q: recomputed each source its change moved.
 func (s *CapacityQuotas) swept(q *Quota) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, applied := range s.applied {
-		if applied[q.Name] < q.version {
+		if v, ok := applied[q.Name]; !ok || v.uid != q.uid || v.generation < q.generation {
 			return false
 		}
 	}
 	return true
 }
 
-// QuotaEnforcement is the handle of the enforced quota on CapacityQuotas, which the quota controller, its one writer,
-// holds.
-type QuotaEnforcement struct {
-	s        *CapacityQuotas
-	enforced *state.Intent[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent, enforcement]
-	log      logr.Logger
-}
-
-func newQuotaEnforcement(s *CapacityQuotas, log logr.Logger) *QuotaEnforcement {
-	s.enforcement = &QuotaEnforcement{
-		s: s,
-		enforced: intent.New(s.quotas, intent.CapacityQuotaResource, metrics.CapacityQuotaIntentStore, metrics.EnforcedIntentField,
-			func(i *CapacityQuotaIntent) *state.Intended[enforcement] { return &i.Enforced }),
-		log: log,
-	}
-	return s.enforcement
-}
-
-// Source is the CapacityQuota store as a source of the quota controller: it enqueues each CapacityQuota whose identity or
-// spec changes.
-func (h *QuotaEnforcement) Source() source.SyncingSource {
-	return h.s.quotas.Source(func(_ string, e CapacityQuotaEntry) any { return specOf(e.Object) })
-}
-
-// Enforce makes the enforced quota of the CapacityQuota named name the one the store holds, from the store as it is
-// now, rather than from a change, so that changes applied out of order still converge. A CapacityQuota whose selector
-// is invalid is enforced as no quota. It records the quota with an Update of the CapacityQuota's entry, which conflicts
-// if the CapacityQuota changed since the read it was built from, and returns the Conflict, or the NotFound of a
-// CapacityQuota that went; a CapacityQuota that's gone took its enforced quota with it.
-func (h *QuotaEnforcement) Enforce(name string) error {
-	e, exists := h.s.quotas.Get(name)
-	if !exists || e.Intent.Enforced.Value.applied.Equal(specOf(e.Object)) {
-		return nil
-	}
-	q, err := newQuota(e.Object, h.s.versions.Add(1))
-	if err != nil {
-		h.log.Error(err, "not enforcing capacityquota", "CapacityQuota", klog.KObj(e.Object))
-		q = nil
-	}
-	e.Intent.Enforced.Value = enforcement{applied: specOf(e.Object), quota: q}
-	return h.enforced.Update(name, &e)
-}
-
 // Quotas returns the quotas Karpenter enforces, sorted by name. They're shared; never modify one.
 func (s *CapacityQuotas) Quotas() []*Quota {
 	var quotas []*Quota
 	for _, e := range s.quotas.List(client.UnsafeDisableDeepCopy) {
-		if q := e.Intent.Enforced.Value.quota; q != nil {
+		if q := e.Derived.Enforced; q != nil {
 			quotas = append(quotas, q)
 		}
 	}
@@ -382,9 +369,10 @@ func (s *CapacityQuotas) Quotas() []*Quota {
 	return quotas
 }
 
-// Synced returns whether the CapacityQuota store has applied its first List, which covers its Derives from the
-// NodeClaim and Node stores, and every enforced quota is swept: each Derive recomputed every source its enforcement
-// moved. A CapacityQuota whose spec the quota controller hasn't enforced yet isn't a quota yet, and holds nothing.
+// Synced returns whether the CapacityQuota store has applied its first List, which covers its Derives, the enforced
+// quota of each CapacityQuota among them, and every enforced quota is swept: each Derive from the NodeClaim and Node
+// stores recomputed every source its change moved. Each CapacityQuota the store held once synced has its quota derived
+// before the store reports synced, so there's no window in which a CapacityQuota is held but not enforced.
 func (s *CapacityQuotas) Synced() bool {
 	if !s.quotas.Synced() {
 		return false
@@ -438,13 +426,12 @@ func (s *CapacityQuotas) Reserve(requirements []scheduling.Requirements, value c
 		}
 		synced := true
 		claims := s.claims.Reserve(q.Name, 1, resources.Resources(value), replacing, func(f CapacityQuotaFields) bool {
-			// The store's lock is held, so the entry is as the last enforcement left it.
-			e, ok := s.quotas.Get(q.Name, client.UnsafeDisableDeepCopy)
-			if current := e.Intent.Enforced.Value.quota; !ok || current == nil || !s.swept(current) {
+			// The store's lock is held, so f.Enforced is the quota the entry enforces now.
+			if f.Enforced == nil || !s.swept(f.Enforced) {
 				synced = false
 				return false
 			}
-			return withinLimits(e.Intent.Enforced.Value.quota.Limits, f.Used, f.Reserved)
+			return withinLimits(f.Enforced.Limits, f.Used, f.Reserved)
 		})
 		if len(claims) == 0 {
 			reservations.Release()

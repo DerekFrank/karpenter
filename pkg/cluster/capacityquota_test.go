@@ -23,6 +23,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
@@ -35,6 +36,7 @@ import (
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -53,22 +55,14 @@ var _ = Describe("CapacityQuota", func() {
 		s = newSuiteState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}))
 	})
 	quotas := func() *CapacityQuotas { return s.CapacityQuotas }
-	// enforce enforces the CapacityQuota named name, as the quota controller does once its source enqueues it on the
-	// CapacityQuota store's change.
-	enforce := func(name string) {
-		GinkgoHelper()
-		Expect(s.QuotaEnforcement.Enforce(name)).To(Succeed())
-	}
-	// putQuota applies the CapacityQuota and enforces it.
+	// putQuota applies the CapacityQuota, which enforces it: its quota is derived from its spec.
 	putQuota := func(q *autoscalingv1beta1.CapacityQuota) {
 		GinkgoHelper()
 		apply(q)
-		enforce(q.Name)
 	}
 	removeQuota := func(name string) {
 		GinkgoHelper()
 		remove(&autoscalingv1beta1.CapacityQuota{ObjectMeta: metav1.ObjectMeta{Name: name}})
-		enforce(name)
 	}
 	used := func(name string) corev1.ResourceList { return derivedOf(quotas().Reader, name).Used }
 	reserved := func(name string) corev1.ResourceList { return derivedOf(quotas().Reader, name).Reserved }
@@ -148,23 +142,30 @@ var _ = Describe("CapacityQuota", func() {
 		removeQuota("q")
 		Expect(quotas().Quotas()).To(BeEmpty())
 		Eventually(func() corev1.ResourceList { return used("q") }).Should(BeEmpty())
-	})
-	It("should enforce a quota from its controller, not on the CapacityQuota store's notification, and be synced once it has", func() {
-		apply(quotaNodeClaim("nc", "a", "4"))
-		// The informer feeds the CapacityQuota store; nothing enforces on the goroutine that changes it.
-		apply(capacityQuota("q", team("a"), "8"))
-		Expect(quotas().Quotas()).To(BeEmpty(), "enforced on the store's notification")
-		Expect(quotas().Synced()).To(BeTrue(), "a CapacityQuota the controller hasn't enforced isn't a quota yet")
-		Expect(used("q")).To(BeEmpty(), "counted against a quota that isn't enforced")
 
-		enforce("q")
-		Expect(quotas().Quotas()).To(HaveLen(1))
-		e, _ := quotas().quotas.Get("q")
-		Expect(e.Intent.Enforced.Value.quota).To(Equal(quotas().Quotas()[0]), "the enforced quota is the CapacityQuota's intent")
-		Eventually(func() string { return cpuOf(used("q")).String() }).Should(Equal("4"))
+		// A CapacityQuota recreated under the name starts over at its first generation, and is swept as a new quota.
+		putQuota(capacityQuota("q", team("b"), "8"))
+		Eventually(func() string { return cpuOf(used("q")).String() }).Should(Equal("2"))
 		Expect(quotas().Synced()).To(BeTrue())
+		reservations, refused := quotas().Reserve(teamB, nodeResources("1"), nil)
+		Expect(refused).To(BeNil())
+		Expect(reservations).To(HaveLen(1))
+	})
+	It("should enforce a quota once it's applied, derived onto its own entry, and drop it with its entry", func() {
+		apply(quotaNodeClaim("nc", "a", "4"))
+		apply(capacityQuota("q", team("a"), "8"))
+		Expect(quotas().Quotas()).To(HaveLen(1), "applying the CapacityQuota enforces it")
+		e, _ := quotas().quotas.Get("q")
+		Expect(e.Derived.Enforced).To(BeIdenticalTo(quotas().Quotas()[0]), "the enforced quota is the CapacityQuota's derived field")
+		Expect(quotas().Synced()).To(BeTrue())
+		Expect(cpuOf(used("q")).String()).To(Equal("4"))
 
-		// The enforced quota is the CapacityQuota's intent, so it goes with its entry.
+		// A status write leaves the generation, and so the enforced quota, as it was.
+		withStatus := capacityQuota("q", team("a"), "8")
+		withStatus.Status.Conditions = []metav1.Condition{{Type: autoscalingv1beta1.SelectorValidCondition, Status: metav1.ConditionTrue, Reason: "SelectorValid", LastTransitionTime: metav1.Now()}}
+		apply(withStatus)
+		Expect(quotas().Quotas()[0]).To(BeIdenticalTo(e.Derived.Enforced), "a status write rebuilt the enforced quota")
+
 		remove(&autoscalingv1beta1.CapacityQuota{ObjectMeta: metav1.ObjectMeta{Name: "q"}})
 		Expect(quotas().Quotas()).To(BeEmpty())
 		Eventually(func() corev1.ResourceList { return used("q") }).Should(BeEmpty())
@@ -173,11 +174,97 @@ var _ = Describe("CapacityQuota", func() {
 	It("should not enforce a quota with an invalid selector", func() {
 		invalid := capacityQuota("q", &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "team", Operator: "Bogus"}}}, "0")
 		putQuota(invalid)
+		Expect(SelectorError(invalid)).To(MatchError(ContainSubstring("Bogus")))
+		e, ok := quotas().quotas.Get("q")
+		Expect(ok).To(BeTrue())
+		Expect(e.Derived.Enforced).To(BeNil())
 		Expect(quotas().Quotas()).To(BeEmpty())
 		Expect(quotas().Synced()).To(BeTrue())
 		reservations, refused := quotas().Reserve(teamA, nodeResources("1"), nil)
 		Expect(refused).To(BeNil())
 		Expect(reservations).To(BeEmpty())
+	})
+	It("should refuse a reservation against a quota created after start until it's swept, then enforce it", func() {
+		apply(quotaNodeClaim("nc-a", "a", "4"))
+		Expect(quotas().Synced()).To(BeTrue())
+		// The sweep of the new quota touches each NodeClaim it selects; a reservation made from inside it is refused.
+		var during []*QuotaRefusal
+		stop := s.NodeClaims.Subscribe(func(state.Change[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]) {
+			if _, refused := quotas().Reserve(teamA, nodeResources("1"), nil); refused != nil {
+				during = append(during, refused)
+			}
+		})
+		putQuota(capacityQuota("q", team("a"), "8"))
+		stop()
+		Expect(during).ToNot(BeEmpty(), "no reservation was made during the sweep")
+		Expect(during).To(HaveEach(Equal(&QuotaRefusal{Quota: "q", NotSynced: true})))
+		Expect(quotas().Synced()).To(BeTrue())
+		Expect(cpuOf(used("q")).String()).To(Equal("4"))
+		_, refused := quotas().Reserve(teamA, nodeResources("5"), nil)
+		Expect(refused).To(Equal(&QuotaRefusal{Quota: "q"}), "admitted over the quota's limit")
+		reservations, refused := quotas().Reserve(teamA, nodeResources("4"), nil)
+		Expect(refused).To(BeNil())
+		Expect(reservations).To(HaveLen(1))
+	})
+	// startupQuotas are CapacityQuotas the API server holds before cluster state starts, over the NodeClaims nc-a and
+	// nc-b, of teams a and b, which use 4 and 2 CPU.
+	startupQuotas := func() {
+		GinkgoHelper()
+		apply(quotaNodeClaim("nc-a", "a", "4"), quotaNodeClaim("nc-b", "b", "2"))
+		apply(capacityQuota("a", team("a"), "8"), capacityQuota("b", team("b"), "8"), capacityQuota("all", nil, "8"))
+	}
+	// expectStartupQuotasEnforced expects every startup quota derived, swept and counting what it selects, read once,
+	// without waiting: what a controller that Requires the CapacityQuotas sees once it runs.
+	expectStartupQuotasEnforced := func(c *CapacityQuotas) {
+		GinkgoHelper()
+		Expect(lo.Map(c.Quotas(), func(q *Quota, _ int) string { return q.Name })).To(Equal([]string{"a", "all", "b"}))
+		for _, q := range c.Quotas() {
+			Expect(c.swept(q)).To(BeTrue(), "quota %s isn't swept", q.Name)
+		}
+		Expect(cpuOf(derivedOf(c.Reader, "a").Used).String()).To(Equal("4"))
+		Expect(cpuOf(derivedOf(c.Reader, "b").Used).String()).To(Equal("2"))
+		Expect(cpuOf(derivedOf(c.Reader, "all").Used).String()).To(Equal("6"))
+		reservations, refused := c.Reserve(teamA, nodeResources("2"), nil)
+		Expect(refused).To(BeNil())
+		Expect(reservations).To(HaveLen(2))
+		reservations.Release()
+		_, refused = c.Reserve(teamA, nodeResources("3"), nil)
+		Expect(refused).To(Equal(&QuotaRefusal{Quota: "all"}), "admitted over the cluster-wide quota's limit")
+	}
+	It("should be synced only once every CapacityQuota that existed before it started is derived and swept", func() {
+		startupQuotas()
+		// The CapacityQuota source hasn't synced as cluster state is built, as before the informer's first List.
+		src := &unsyncedUntil{Newest: env.Sources(&autoscalingv1beta1.CapacityQuota{})}
+		restarted := New(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}), env.Clock, env.Overlay,
+			fake.NewCloudProvider(), WithSources(func(obj client.Object) state.Newest {
+				if _, ok := obj.(*autoscalingv1beta1.CapacityQuota); ok {
+					return src
+				}
+				return env.Sources(obj)
+			}))
+		DeferCleanup(restarted.Close)
+		c := restarted.CapacityQuotas
+		Expect(c.Synced()).To(BeFalse())
+		Expect(c.Quotas()).To(BeEmpty())
+
+		ctx, cancel := context.WithCancel(context.Background())
+		DeferCleanup(cancel)
+		// The store starts as State.Register's runnable, and a controller's workers wait as Requires holds them.
+		go func() { _ = c.quotas.Start(ctx) }()
+		waited := make(chan error, 1)
+		go func() { waited <- state.Requires(c).WaitForSync(ctx) }()
+		Consistently(waited, "300ms").ShouldNot(Receive(), "synced before the CapacityQuota source did")
+		src.synced.Store(true)
+		Eventually(waited).Should(Receive(BeNil()))
+		expectStartupQuotasEnforced(c)
+	})
+	It("should be synced at once, with every CapacityQuota derived and swept, when built over sources that synced before it", func() {
+		startupQuotas()
+		// The Derives that sweep an enforced quota are built before the one that derives it, so the quotas the store held
+		// as it was built are swept too.
+		restarted := newSuiteState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}))
+		Expect(restarted.CapacityQuotas.Synced()).To(BeTrue())
+		expectStartupQuotasEnforced(restarted.CapacityQuotas)
 	})
 	It("should reserve against every quota a NodeClaim may match, in name order, and hold none when one refuses", func() {
 		putQuota(capacityQuota("a", team("a"), "8"))
@@ -420,7 +507,7 @@ var _ = Describe("CapacityQuota", func() {
 			limits := map[string]resource.Quantity{"a": resource.MustParse("12"), "all": resource.MustParse("20")}
 			var mu sync.Mutex
 			var violations []string
-			stop := quotas().quotas.Subscribe(func(c state.Change[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, CapacityQuotaIntent]) {
+			stop := quotas().quotas.Subscribe(func(c state.Change[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}]) {
 				if limit := limits[c.Key]; c.New.Derived.Used.Cpu().Cmp(limit) > 0 {
 					mu.Lock()
 					defer mu.Unlock()
@@ -458,6 +545,15 @@ var _ = Describe("CapacityQuota", func() {
 		})
 	})
 })
+
+// unsyncedUntil is a source that reports it hasn't synced until synced is set, as an informer before its first List,
+// over a Newest that has.
+type unsyncedUntil struct {
+	state.Newest
+	synced atomic.Bool
+}
+
+func (u *unsyncedUntil) HasSynced() bool { return u.synced.Load() && u.Newest.HasSynced() }
 
 func cpu(q string) corev1.ResourceList {
 	return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(q)}

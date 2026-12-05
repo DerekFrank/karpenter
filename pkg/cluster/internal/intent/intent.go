@@ -26,17 +26,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
-	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 // The resources the errors of an Update of an intent name, by the store the intent's entry is in.
 var (
-	NodeClaimResource     = schema.GroupResource{Group: apis.Group, Resource: "nodeclaims"}
-	NodePoolResource      = schema.GroupResource{Group: apis.Group, Resource: "nodepools"}
-	PodResource           = schema.GroupResource{Resource: "pods"}
-	CapacityQuotaResource = schema.GroupResource{Group: autoscalingv1beta1.Group, Resource: "capacityquotas"}
+	NodeClaimResource = schema.GroupResource{Group: apis.Group, Resource: "nodeclaims"}
+	NodePoolResource  = schema.GroupResource{Group: apis.Group, Resource: "nodepools"}
+	PodResource       = schema.GroupResource{Resource: "pods"}
 )
 
 func intentLabels(store, field opmetrics.Value) map[string]string {

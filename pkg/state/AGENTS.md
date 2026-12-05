@@ -79,8 +79,8 @@ in `Derived`. See [Claims](#earmark).
   `NodePools.DeriveLegacyNodeHealth`, which count by a controller's own
   policy and return its `UnhealthyNodes`), `disruptioninputs.go`
   (`DisruptionSource`), `capacityquota.go`
-  (`CapacityQuotas`, their Derives from the NodeClaim and Node stores and their
-  one claims set, and the `QuotaEnforcement` handle of the enforced quota), `nodeclass.go`
+  (`CapacityQuotas`, the enforced quota derived onto each one's entry, their
+  Derives from the NodeClaim and Node stores and their one claims set), `nodeclass.go`
   (`NodeClasses`, an object store per kind of NodeClass the provider supports,
   `Published` and `FeedStatusOf`), `instancetype.go` (`InstanceTypes`, the
   instance type and offering stores and their reads), `instancetypepublisher.go`
@@ -98,10 +98,11 @@ in `Derived`. See [Claims](#earmark).
   disruption queue gets `Deletion`, the provisioner gets `Nomination`,
   `BufferPods` and `PodScheduling` (a `pod.Scheduling`), the nodeoverlay controller gets
   `Adjustments`, and the instance type feed
-  (`pkg/controllers/nodeclass/instancetypes`) gets `InstanceTypePublisher`,
-  and the quota controller (`pkg/controllers/capacityquota`), which
-  `NewControllers` adds with the CapacityQuota feature gate, gets
-  `QuotaEnforcement`. `State.Close` stops the stores once the manager stops. See
+  (`pkg/controllers/nodeclass/instancetypes`) gets `InstanceTypePublisher`.
+  The quota status controller (`pkg/controllers/capacityquota`), which
+  `NewControllers` adds with the CapacityQuota feature gate, reads
+  `CapacityQuotas` and writes only the CapacityQuotas' status, through the
+  client. `State.Close` stops the stores once the manager stops. See
   [Startup](#startup).
 - **No store exists outside `pkg/cluster` and its subpackages.** A controller builds no store,
   `Derive`, index, intent handle or claim. A field whose value needs a
@@ -458,7 +459,7 @@ request behind them.
   converge. `affected` runs on the goroutine that changed `dep`, after its lock
   is released, and may read stores; it never blocks. It stops with its
   `Derivation`. The CapacityQuota Derives take it on the CapacityQuota store:
-  `affected` returns nothing unless the enforced quota changed, and otherwise
+  `affected` returns nothing unless the entry's derived quota changed, and otherwise
   scans the sources, evaluating the old and the new selector on each, and
   returns those whose answer differs. No index is kept: a quota's change is
   rare, and the scan is O(sources).
@@ -497,7 +498,7 @@ err = s.DriftBackoffs.Update(name, &e)          // from the entry the last write
   `apierrors.IsNotFound` is; on success `Update` writes the committed entry,
   at its new version, back into `e`.
 - **A writer that can requeue returns a conflict to its controller**, as the
-  undrifted reset and the CapacityQuota enforcement do. One that can't, inside a
+  undrifted reset does. One that can't, inside a
   scheduling pass or as a command completes, reads and writes again with
   `cluster.RetryOnConflict`. `karpenter_cluster_state_intent_conflicts_total`
   counts every conflict `Update` returns, by store and field, and
@@ -619,8 +620,8 @@ nodeClaim.Reservation = reservations[0]                                         
   from the NodeClaim store and one from the Node store, keyed by the set of the
   quotas whose enforced selector selects the source, with `Affects` on the
   CapacityQuota store, and one claims set against the NodeClaims' `Derive`. The
-  enforced quota is the CapacityQuota's intent, which the quota controller
-  writes; a change of it is a sweep, and a claim against a quota whose sweep
+  enforced quota is a derived field of the CapacityQuota's own entry, from its
+  spec; a change of it is a sweep, and a claim against a quota whose sweep
   hasn't applied is refused as not synced (see the quota text in
   [The node layout](#the-node-layout)). Claims outlive a quota's change of
   limits or selector: the NodeClaim they hold for is still coming.
@@ -729,15 +730,19 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
 ```
 
 1. **`cluster.New` constructs the shared stores,** their `Derive`s and their
-   intent handles, the CapacityQuotas' Derives and claims set among them,
-   whatever the CapacityQuota feature gate: without it the CapacityQuota store
-   is never started, holds nothing, and its Derives count nothing. It reads
-   the gate once, to decide whether `State.Register` starts that store.
+   intent handles, the CapacityQuotas' Derives, their enforced quota among them,
+   and claims set among them, whatever the CapacityQuota feature gate: without
+   it the CapacityQuota store is never started, holds nothing, and its Derives
+   count nothing. It reads the gate once, to decide whether `State.Register`
+   starts that store. With it, the enforced quota is derived as the store
+   applies each CapacityQuota, so a controller that `Requires` the
+   CapacityQuotas runs only once every quota is enforced and swept: no
+   controller's write puts a quota in force.
 2. **`State.Register(mgr)` starts every shared store, once**, as a manager
    runnable, and registers no controller.
 3. **`controllers.NewControllers` builds every controller,** the quota
-   controller (`capacityquota.NewController`, given `State.QuotaEnforcement`)
-   included, with the CapacityQuota feature gate.
+   status controller (`capacityquota.NewController`, given
+   `State.CapacityQuotas`) included, with the CapacityQuota feature gate.
 4. **A controller's `Register`** declares its sources and `Requires`, and
    passes its policy to any `pkg/cluster` builder that needs one, as legacy
    repair calls `Clusters.DeriveNodeHealth` and
@@ -784,9 +789,13 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
   each a named field of `ClusterDerived` written by its own conditional-count
   `Derive`, a zero key not counting. There's no other single-number store.
 - **A controller that only writes intent lives in `pkg/controllers`,** with the
-  handle `pkg/cluster` gives it, as the quota controller writes the enforced
-  quota through `QuotaEnforcement`; the Derives that read the intent are built
-  with the shared stores. No controller lives in `pkg/cluster`.
+  handle `pkg/cluster` gives it, as the nodeoverlay controller writes
+  `Adjustments`; the Derives that read the intent are built with the shared
+  stores. No controller lives in `pkg/cluster`.
+- **What follows from an object alone is derived, not intent**, so the store's
+  sync covers it: the enforced quota is a `FromObject` `Derive` of each
+  CapacityQuota onto its own entry, and the quota status controller only
+  reports it, as the CapacityQuota's `SelectorValid` condition.
 - **Policy lives with its owner:** repair matching in `node/health`,
   disruptability and budgets in `disruption`. A field whose value needs a
   controller's policy is derived in `pkg/cluster` through a builder the
@@ -918,17 +927,44 @@ type Derived struct {
   selects it, by its requirements until its Node registers, and an unmanaged
   Node by its own; `Quota.MayMatch` matches a solve's launch requirements as
   the incomplete case does.
-- **A quota's selector change is a sweep.** Each `Quota` the quota controller
-  enforces has the next version. Each of the two Derives' `Affects` callbacks
-  records, per quota, the latest version it swept, once it has touched every
-  source the change moved. `CapacityQuotas.Reserve` checks, inside `admit`
-  under the CapacityQuota store's lock, that each Derive swept the version the
-  entry enforces, and otherwise refuses with a `QuotaRefusal` whose
-  `NotSynced` is set, which the provisioner returns as
+- **The enforced quota is derived.** `CapacityQuotaFields.Enforced` is a
+  `FromObject` `Derive` of the CapacityQuota store onto each CapacityQuota's
+  own entry: a `state.Value` of the `*Quota` built from its spec, or nil for
+  a selector `cluster.SelectorError` rejects, versioned by the CapacityQuota's
+  UID and `Generation`. The CapacityQuota's status is a subresource, so its
+  generation moves with its spec alone, and `Quota.Equal` compares by UID and
+  generation: a status patch keeps the derived quota and sweeps nothing.
+  Karpenter keeps no intent about a CapacityQuota, and no controller enforces
+  one: applying it is enough. An invalid selector is reported, not logged, as
+  the CapacityQuota's `SelectorValid` condition, which the quota status
+  controller (`pkg/controllers/capacityquota`) writes, woken on the
+  CapacityQuota store's `Source` narrowed to the generation and whether the
+  derived quota is nil.
+- **A quota's selector change is a sweep.** Each of the two Derives' `Affects`
+  callbacks fires on the entry's derived change, returns nothing unless the
+  derived quota's pointer changed, and otherwise scans its sources and
+  touches those whose membership differs, then records, per quota, the
+  greatest `Generation` it swept of the quota's UID. A quota that goes forgets
+  its record, and a late sweep of a replaced UID never displaces its
+  replacement's, so a recreated quota, back at its first generation, is swept
+  anew. `CapacityQuotas.Reserve` checks, inside `admit` under the
+  CapacityQuota store's lock, that each Derive swept the generation the
+  entry's derived quota holds, and otherwise refuses with a `QuotaRefusal`
+  whose `NotSynced` is set, which the provisioner returns as
   `ErrCapacityQuotasNotSynced`, so the round retries and drift doesn't back
   off. `CapacityQuotas.Synced` is the CapacityQuota store's sync and every
-  enforced quota swept. A CapacityQuota the controller hasn't enforced yet is
-  no quota: it neither counts nor refuses.
+  derived quota swept.
+- **No CapacityQuota is held unenforced once synced.** The self-`Derive` is
+  a source of the store, synced once its constructor's sweep is, and a
+  subscriber of it: on each key the store applies, the `Derive` derives the
+  quota and the `Affects` sweep it, all on the goroutine that applied the key,
+  before the store's first sweep finishes and it reports synced. It's built in
+  `newCapacityQuotas` after the two Derives whose `Affects` sweep it, so a store
+  whose source synced before `cluster.New`, which holds its CapacityQuotas as
+  it's built, has each one's derived quota seen and swept as well. "should be
+  synced only once every CapacityQuota that existed before it started is
+  derived and swept" and "should be synced at once, with every CapacityQuota
+  derived and swept, when built over sources that synced before it" spec both.
 - **Relabels are tolerated.** A quota is enforced only at creation, through
   `Reserve`. A relabel moves a source between quotas without admission, and one
   that takes a quota over its limit is counted, as Kubernetes ResourceQuota
@@ -1116,9 +1152,8 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   builds one of the above, itself or through a function or method it calls,
   such as `Clusters.DeriveNodeHealth`, or a subpackage's `New`; `cluster.New`,
   which builds the state every controller is given, carries none. There's no
-  exception: the CapacityQuotas' Derives and claims are built in `cluster.New`,
-  and the quota controller, in `pkg/controllers`, writes only intent through
-  its handle;
+  exception: the CapacityQuotas' Derives, the enforced quota among them, and
+  claims are built in `cluster.New`;
 - a `Derive` whose target, a variable or field of the package, is read only as
   a source (`Source`, `Subscribe`, `Synced`, `Close`): wake on the source
   store's narrowed `Source` instead;
@@ -1386,7 +1421,10 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   - sources that never sync: "should report how long cluster state has been
     unsynced while its stores are" in metrics/node, "Node stores should be at
     least as strongly synced as the List check once its stores sync with no
-    unlaunched NodeClaims" in `pkg/cluster`, and "doesn't back off when the
+    unlaunched NodeClaims" in `pkg/cluster`, "should be synced only once every
+    CapacityQuota that existed before it started is derived and swept" in
+    `pkg/cluster`, whose CapacityQuota source reports unsynced until the spec
+    opens it, over the envtest overlay's, and "doesn't back off when the
     CapacityQuotas haven't synced" in disruption's queue;
   - the benchmarks in `pkg/cluster` (`*_benchmark_test.go`, and the store
     memory benchmark in `nodestate_test.go`), the provisioning scheduling

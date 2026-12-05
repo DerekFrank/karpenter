@@ -34,7 +34,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
@@ -58,10 +57,9 @@ import (
 type State struct {
 	// NodePools keeps the fields of each NodePool, by name, and the reservations against its node limit.
 	NodePools *NodePools
-	// CapacityQuotas keeps what counts against each CapacityQuota, by name, and the reservations against them.
+	// CapacityQuotas keeps the quota enforced from each CapacityQuota, by name, what counts against it, and the
+	// reservations against them.
 	CapacityQuotas *CapacityQuotas
-	// QuotaEnforcement is the handle of the enforced quota on each CapacityQuota, which the quota controller holds.
-	QuotaEnforcement *QuotaEnforcement
 	// NodeClaims are the managed nodes, by NodeClaim name: each NodeClaim with its Node, that Node's usage and the
 	// intent kept about the node.
 	NodeClaims *NodeClaims
@@ -243,7 +241,6 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	return State{
 		NodePools:                nodePools,
 		CapacityQuotas:           quotaState,
-		QuotaEnforcement:         newQuotaEnforcement(quotaState, log.FromContext(ctx)),
 		NodeClaims:               nodeClaims,
 		Nodes:                    nodes,
 		Pods:                     pods,
@@ -292,8 +289,7 @@ func (none) Holds(types.NamespacedName, types.UID) bool     { return false }
 
 // Register adds every shared object store as a manager runnable, once, so that each applies what its source holds
 // once the manager's caches sync. A controller reading them declares it with state.Requires, which holds
-// its workers until they're synced. It registers no controller: controllers.NewControllers builds every controller,
-// the quota controller (capacityquota.NewController) included.
+// its workers until they're synced. It registers no controller: controllers.NewControllers builds every controller.
 func (s State) Register(m manager.Manager) error {
 	stores := []manager.Runnable{s.NodeClaims.store, s.Nodes, s.Pods, s.csiNodes, s.NodePools.store}
 	for _, k := range s.NodeClasses.kinds {

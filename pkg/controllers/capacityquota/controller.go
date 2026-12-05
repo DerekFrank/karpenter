@@ -14,49 +14,100 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package capacityquota enforces each CapacityQuota: it writes the quota cluster state counts against, the
-// CapacityQuota's enforced-quota intent, from the CapacityQuota store.
+// Package capacityquota reports each CapacityQuota's SelectorValid condition: whether cluster state enforces the quota,
+// which it derives from the CapacityQuota's spec.
 package capacityquota
 
 import (
 	"context"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	"sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/operator/injection"
 )
 
-// Controller enforces each CapacityQuota as the CapacityQuota store holds it, reconciling the quotas the store's
-// source enqueues. It writes only the enforced quota; cluster state's Derives count against it.
-type Controller struct{ enforcement *cluster.QuotaEnforcement }
+// Reasons of the SelectorValid condition.
+const (
+	ReasonSelectorValid   = "SelectorValid"
+	ReasonInvalidSelector = "InvalidSelector"
+)
 
-// NewController returns the controller that enforces each CapacityQuota, which controllers.NewControllers adds with
-// the CapacityQuota feature gate.
-func NewController(enforcement *cluster.QuotaEnforcement) *Controller {
-	return &Controller{enforcement: enforcement}
+// Controller writes each CapacityQuota's SelectorValid condition, its one writer. It only reports: cluster state
+// enforces the quota from the CapacityQuota's spec whether or not this controller runs.
+type Controller struct {
+	clock      clock.Clock
+	kubeClient client.Client
+	quotas     *cluster.CapacityQuotas
 }
 
-func (c *Controller) Name() string { return "capacityquota" }
-
-// Register wakes the controller on each CapacityQuota whose identity or spec changes.
-func (c *Controller) Register(_ context.Context, m manager.Manager) error {
-	return controllerruntime.NewControllerManagedBy(m).
-		Named(c.Name()).
-		WatchesRawSource(c.enforcement.Source()).
-		Complete(c)
+// NewController returns the controller that reports each CapacityQuota's SelectorValid condition, which
+// controllers.NewControllers adds with the CapacityQuota feature gate.
+func NewController(clk clock.Clock, kubeClient client.Client, quotas *cluster.CapacityQuotas) *Controller {
+	return &Controller{clock: clk, kubeClient: kubeClient, quotas: quotas}
 }
 
-// Reconcile enforces the quota the request names, from the CapacityQuota store. An enforcement that conflicts, as the
-// CapacityQuota changed while it built the quota, runs again.
-func (c *Controller) Reconcile(_ context.Context, req reconcile.Request) (reconcile.Result, error) {
-	if err := c.enforcement.Enforce(req.Name); err != nil {
-		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+func (c *Controller) Name() string { return "capacityquota.status" }
+
+// Reconcile sets the CapacityQuota's SelectorValid condition from its spec, by the same parse cluster state derives its
+// enforced quota with.
+func (c *Controller) Reconcile(ctx context.Context, capacityQuota *autoscalingv1beta1.CapacityQuota) (reconcile.Result, error) {
+	ctx = injection.WithControllerName(ctx, c.Name())
+	stored := capacityQuota.DeepCopy()
+	condition := metav1.Condition{
+		Type:               autoscalingv1beta1.SelectorValidCondition,
+		Status:             metav1.ConditionTrue,
+		Reason:             ReasonSelectorValid,
+		ObservedGeneration: capacityQuota.Generation,
+		LastTransitionTime: metav1.NewTime(c.clock.Now()),
+	}
+	if err := cluster.SelectorError(capacityQuota); err != nil {
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, ReasonInvalidSelector, err.Error()
+	}
+	apimeta.SetStatusCondition(&capacityQuota.Status.Conditions, condition)
+	if equality.Semantic.DeepEqual(stored, capacityQuota) {
+		return reconcile.Result{}, nil
+	}
+	// The optimistic lock keeps a merge patch of the conditions list from replacing another writer's conditions.
+	if err := c.kubeClient.Status().Patch(ctx, capacityQuota, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})); client.IgnoreNotFound(err) != nil {
+		if errors.IsConflict(err) {
 			return reconcile.Result{Requeue: true}, nil
 		}
 		return reconcile.Result{}, err
 	}
 	return reconcile.Result{}, nil
+}
+
+// validity is what this controller reads of a CapacityQuota's entry: its generation, and whether cluster state derived
+// an enforced quota from it.
+type validity struct {
+	Generation int64
+	Valid      bool
+}
+
+// validities is the CapacityQuota store narrowed to validity: it reconciles each CapacityQuota at startup, on a spec
+// change, and once its enforced quota is derived or dropped, and not on its status patches. A CapacityQuota that's gone
+// needs no condition.
+func (c *Controller) validities() source.SyncingSource {
+	return c.quotas.Source(func(_ string, e cluster.CapacityQuotaEntry) any {
+		return validity{Generation: e.Object.Generation, Valid: e.Derived.Enforced != nil}
+	})
+}
+
+// Register wakes the controller on each CapacityQuota whose generation or validity changes.
+func (c *Controller) Register(_ context.Context, m manager.Manager) error {
+	return controllerruntime.NewControllerManagedBy(m).
+		Named(c.Name()).
+		WatchesRawSource(c.validities()).
+		Complete(reconcile.AsReconciler(m.GetClient(), c))
 }

@@ -89,11 +89,10 @@ const (
 
 // Names of the intent store dimension's values: the cluster state stores whose entries hold intent written with Update.
 const (
-	nodeClaimIntentStore     = "nodeclaim"
-	nodePoolIntentStore      = "nodepool"
-	podIntentStore           = "pod"
-	capacityQuotaIntentStore = "capacityquota"
-	nodeClassIntentStore     = "nodeclass"
+	nodeClaimIntentStore = "nodeclaim"
+	nodePoolIntentStore  = "nodepool"
+	podIntentStore       = "pod"
+	nodeClassIntentStore = "nodeclass"
 )
 
 // Names of the intent field dimension's values: the intent fields written with Update.
@@ -105,7 +104,6 @@ const (
 	driftBackoffIntentField      = "drift_backoff"
 	driftWindowIntentField       = "drift_window"
 	schedulingIntentField        = "scheduling"
-	enforcedIntentField          = "enforced"
 	publishedIntentField         = "published"
 	attemptedIntentField         = "attempted"
 	overlaysEvaluatedIntentField = "overlays_evaluated"
@@ -129,21 +127,20 @@ var (
 		Help:   "The cluster state store the claim was held in.",
 		Values: []opmetrics.Value{NodePoolClaimStore, CapacityQuotaClaimStore},
 	}
-	// NodeClaimIntentStore, NodePoolIntentStore, PodIntentStore, CapacityQuotaIntentStore and NodeClassIntentStore are
-	// the values of the IntentStore dimension.
-	NodeClaimIntentStore     = opmetrics.Value{Name: nodeClaimIntentStore, Help: "The NodeClaims: their nodes' deletion marks and buffer pod counts."}
-	NodePoolIntentStore      = opmetrics.Value{Name: nodePoolIntentStore, Help: "The NodePools: their recorded launch outcomes and drift back-off."}
-	PodIntentStore           = opmetrics.Value{Name: podIntentStore, Help: "The pods: what the provisioner decided as it scheduled each."}
-	CapacityQuotaIntentStore = opmetrics.Value{Name: capacityQuotaIntentStore, Help: "The CapacityQuotas: the quota enforced from each."}
-	NodeClassIntentStore     = opmetrics.Value{Name: nodeClassIntentStore, Help: "The NodeClasses: the generations whose instance types the feed last attempted and published, and the published generation the NodeOverlays were matched against."}
+	// NodeClaimIntentStore, NodePoolIntentStore, PodIntentStore and NodeClassIntentStore are the values of the
+	// IntentStore dimension.
+	NodeClaimIntentStore = opmetrics.Value{Name: nodeClaimIntentStore, Help: "The NodeClaims: their nodes' deletion marks and buffer pod counts."}
+	NodePoolIntentStore  = opmetrics.Value{Name: nodePoolIntentStore, Help: "The NodePools: their recorded launch outcomes and drift back-off."}
+	PodIntentStore       = opmetrics.Value{Name: podIntentStore, Help: "The pods: what the provisioner decided as it scheduled each."}
+	NodeClassIntentStore = opmetrics.Value{Name: nodeClassIntentStore, Help: "The NodeClasses: the generations whose instance types the feed last attempted and published, and the published generation the NodeOverlays were matched against."}
 	// IntentStore is the cluster state store whose entry an intent field is on.
 	IntentStore = opmetrics.Label{
 		Name:   StoreLabel,
 		Help:   "The cluster state store whose entry the intent field is on.",
-		Values: []opmetrics.Value{NodeClaimIntentStore, NodePoolIntentStore, PodIntentStore, CapacityQuotaIntentStore, NodeClassIntentStore},
+		Values: []opmetrics.Value{NodeClaimIntentStore, NodePoolIntentStore, PodIntentStore, NodeClassIntentStore},
 	}
 	// DeletionIntentField, NominationIntentField, BufferPodsIntentField, RegistrationIntentField,
-	// DriftBackoffIntentField, DriftWindowIntentField, SchedulingIntentField, EnforcedIntentField, PublishedIntentField,
+	// DriftBackoffIntentField, DriftWindowIntentField, SchedulingIntentField, PublishedIntentField,
 	// AttemptedIntentField and OverlaysEvaluatedIntentField are the values of the IntentField dimension.
 	DeletionIntentField          = opmetrics.Value{Name: deletionIntentField, Help: "A NodeClaim's deletion mark, which the disruption queue holds while a command disrupts its node."}
 	NominationIntentField        = opmetrics.Value{Name: nominationIntentField, Help: "A NodeClaim's nomination for a pending pod in a recent scheduling pass, until it lapses."}
@@ -152,7 +149,6 @@ var (
 	DriftBackoffIntentField      = opmetrics.Value{Name: driftBackoffIntentField, Help: "A NodePool's drift replacement back-off level, which disruption escalates and resets."}
 	DriftWindowIntentField       = opmetrics.Value{Name: driftWindowIntentField, Help: "A NodePool's drift back-off window, which disruption arms and which lapses at its end."}
 	SchedulingIntentField        = opmetrics.Value{Name: schedulingIntentField, Help: "What the provisioner decided about a pod as it scheduled it: when it acked and decided on it, and the NodeClaim it simulated it on."}
-	EnforcedIntentField          = opmetrics.Value{Name: enforcedIntentField, Help: "The quota enforced from a CapacityQuota, and the version of it the quota is built from."}
 	PublishedIntentField         = opmetrics.Value{Name: publishedIntentField, Help: "The NodeClass generation whose instance types the instance type feed last published."}
 	AttemptedIntentField         = opmetrics.Value{Name: attemptedIntentField, Help: "The NodeClass generation the instance type feed last asked the provider for instance types of, whatever the outcome."}
 	OverlaysEvaluatedIntentField = opmetrics.Value{Name: overlaysEvaluatedIntentField, Help: "The published NodeClass generation whose instance types the nodeoverlay controller last matched the NodeOverlays against."}
@@ -161,7 +157,7 @@ var (
 		Name: IntentFieldLabel,
 		Help: "The intent field the write wrote.",
 		Values: []opmetrics.Value{DeletionIntentField, NominationIntentField, BufferPodsIntentField, RegistrationIntentField, DriftBackoffIntentField,
-			DriftWindowIntentField, SchedulingIntentField, EnforcedIntentField, PublishedIntentField, AttemptedIntentField, OverlaysEvaluatedIntentField},
+			DriftWindowIntentField, SchedulingIntentField, PublishedIntentField, AttemptedIntentField, OverlaysEvaluatedIntentField},
 	}
 	NodePool = opmetrics.Label{
 		Name: NodePoolLabel,

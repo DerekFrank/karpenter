@@ -18,6 +18,7 @@ package cluster_test
 
 import (
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,19 +38,20 @@ func newQuotaFixture(numNodes, podsPerNode int) *storeFixture {
 	return newStoreFixtureWith(opts, numNodes, podsPerNode)
 }
 
-// putQuota shows cluster state a CapacityQuota selecting by selector and enforces it, as the quota controller would.
-func (f *storeFixture) putQuota(b *testing.B, name string, selector *metav1.LabelSelector) {
+// quotaGenerations numbers the specs putQuota shows, as the API server's generations would.
+var quotaGenerations atomic.Int64
+
+// putQuota shows cluster state a CapacityQuota selecting by selector, at a new generation as the API server would give
+// a spec change, which enforces it.
+func (f *storeFixture) putQuota(name string, selector *metav1.LabelSelector) {
 	q := &autoscalingv1beta1.CapacityQuota{
-		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("quota-" + name)},
+		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("quota-" + name), Generation: quotaGenerations.Add(1)},
 		Spec: autoscalingv1beta1.CapacityQuotaSpec{Selector: selector, Limits: autoscalingv1beta1.CapacityQuotaLimits{
 			Resources: autoscalingv1beta1.ResourceList{autoscalingv1beta1.ResourceCPU: resource.MustParse("100000")},
 		}},
 	}
 	f.version(q)
 	f.srcs.Put(q)
-	if err := f.cs.QuotaEnforcement.Enforce(name); err != nil {
-		b.Fatalf("enforcing %s: %s", name, err)
-	}
 }
 
 func inPools(op metav1.LabelSelectorOperator, pools ...string) *metav1.LabelSelector {
@@ -79,7 +81,7 @@ func BenchmarkClusterNodeClaimChurnQuotas(b *testing.B) {
 			f := newQuotaFixture(1000, 30)
 			f.ingest()
 			for p := range 10 {
-				f.putQuota(b, fmt.Sprintf("q-%d", p), inPools(metav1.LabelSelectorOpIn, fmt.Sprintf("pool-%d", p)))
+				f.putQuota(fmt.Sprintf("q-%d", p), inPools(metav1.LabelSelectorOpIn, fmt.Sprintf("pool-%d", p)))
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
@@ -101,11 +103,11 @@ func BenchmarkCapacityQuotaSelectorEdit(b *testing.B) {
 		b.Run(fmt.Sprintf("op=%s/nodeclaims=5000", op), func(b *testing.B) {
 			f := newQuotaFixture(5000, 0)
 			f.ingest()
-			f.putQuota(b, "q", inPools(op, "pool-0"))
+			f.putQuota("q", inPools(op, "pool-0"))
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := range b.N {
-				f.putQuota(b, "q", inPools(op, fmt.Sprintf("pool-%d", (i+1)%2)))
+				f.putQuota("q", inPools(op, fmt.Sprintf("pool-%d", (i+1)%2)))
 			}
 		})
 	}

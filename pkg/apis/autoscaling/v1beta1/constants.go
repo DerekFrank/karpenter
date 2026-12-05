@@ -30,6 +30,10 @@ const (
 	ProvisioningCondition         = "Provisioning"
 	LimitedByQuotasCondition      = "LimitedByQuotas"
 
+	// SelectorValidCondition is the condition type written to CapacityQuota status: whether Karpenter can parse the
+	// quota's selector, and so enforces the quota.
+	SelectorValidCondition = "SelectorValid"
+
 	// Supported scalableRef kinds.
 	KindDeployment  = "Deployment"
 	KindStatefulSet = "StatefulSet"

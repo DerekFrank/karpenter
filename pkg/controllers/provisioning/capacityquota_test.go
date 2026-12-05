@@ -23,13 +23,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/controllers/capacityquota"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -37,20 +33,17 @@ import (
 
 var _ = Describe("CapacityQuota", func() {
 	var quotas []*autoscalingv1beta1.CapacityQuota
-	var quotaController *capacityquota.Controller
 	BeforeEach(func() {
 		ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}))
 		quotas = nil
-		// quotaController stands in for the running quota controller, reconciled as setup after each CapacityQuota change.
-		quotaController = capacityquota.NewController(cs.QuotaEnforcement)
 	})
 	AfterEach(func() {
 		for _, q := range quotas {
 			ExpectDeleted(ctx, env.Client, q)
 		}
 	})
-	// applyQuota creates a CapacityQuota limiting the CPU of the nodes selector selects, and shows it to cluster state as
-	// the CapacityQuota informer would.
+	// applyQuota creates a CapacityQuota limiting the CPU of the nodes selector selects, which cluster state enforces once
+	// it holds it.
 	applyQuota := func(name string, selector *metav1.LabelSelector, cpu string) {
 		q := &autoscalingv1beta1.CapacityQuota{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -60,8 +53,6 @@ var _ = Describe("CapacityQuota", func() {
 		}
 		ExpectApplied(ctx, env.Client, q)
 		quotas = append(quotas, q)
-		// The quota controller enforces each CapacityQuota the store holds.
-		ExpectReconciled(ctx, quotaController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(q)})
 	}
 	nodePool := func(name string) {
 		ExpectApplied(ctx, env.Client, test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: name}}))
@@ -151,7 +142,6 @@ var _ = Describe("CapacityQuota", func() {
 		ExpectNotScheduled(ctx, env.Client, blocked)
 
 		ExpectDeleted(ctx, env.Client, quotas[0])
-		ExpectReconciled(ctx, quotaController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(quotas[0])})
 		quotas = nil
 		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, blocked)
 		ExpectScheduled(ctx, env.Client, blocked)

@@ -21,13 +21,11 @@ import (
 	"sync"
 
 	"github.com/awslabs/operatorpkg/option"
-	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
@@ -81,10 +79,3 @@ func removeNode(n *node.Store, name string) {
 }
 
 func (n *NodePools) Put(nodePool *v1.NodePool) { sources(n).Put(nodePool) }
-
-// Put shows the CapacityQuota store a version of the CapacityQuota, as its source would, and enforces it, as the
-// quota controller would on the store's change.
-func (s *CapacityQuotas) Put(capacityQuota *autoscalingv1beta1.CapacityQuota) {
-	sources(s).Put(capacityQuota)
-	lo.Must0(s.enforcement.Enforce(capacityQuota.Name))
-}
