@@ -49,6 +49,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
+	"sigs.k8s.io/karpenter/pkg/operator/logging"
 	karpopts "sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
@@ -868,32 +869,55 @@ func (s *Scheduler) calculateExistingNodeClaims(ctx context.Context, nodeViews [
 
 // getCompatibleDaemonPods filters daemon pods that can schedule to the given node
 func (s *Scheduler) getCompatibleDaemonPods(ctx context.Context, node karpentercluster.NodeView, taints []corev1.Taint, daemonSetPods []*corev1.Pod) []*corev1.Pod {
+	ignoreDRA := karpopts.FromContext(ctx).IgnoreDRARequests
+	nodeRequirements := labelRequirements(node)
 	var daemons []*corev1.Pod
 	for _, p := range daemonSetPods {
-		if s.shouldSkipDaemonPod(ctx, p) {
+		if ignoreDRA && pod.HasDRARequirements(p) {
 			continue
 		}
-		if s.isDaemonPodCompatibleWithNode(p, taints, labelRequirements(node)) {
+		if !daemonToleratesTaints(taints, p) {
+			continue
+		}
+		if lo.ContainsBy(daemonRequirements(p), func(r scheduling.Requirements) bool { return nodeRequirements.Compatible(r) == nil }) {
 			daemons = append(daemons, p)
 		}
 	}
 	return daemons
 }
 
-// shouldSkipDaemonPod checks if a daemon pod should be skipped due to DRA requirements
-func (s *Scheduler) shouldSkipDaemonPod(ctx context.Context, p *corev1.Pod) bool {
-	return pod.HasDRARequirements(p) && karpopts.FromContext(ctx).IgnoreDRARequests
-}
-
-// isDaemonPodCompatibleWithNode checks if a daemon pod is compatible with the node
-func (s *Scheduler) isDaemonPodCompatibleWithNode(p *corev1.Pod, taints []corev1.Taint, nodeRequirements scheduling.SharedRequirements) bool {
-	if err := scheduling.Taints(taints).ToleratesPod(p); err != nil {
-		return false
-	}
-	if err := nodeRequirements.Compatible(scheduling.NewStrictPodRequirements(p)); err != nil {
-		return false
+// daemonToleratesTaints returns whether a daemon pod tolerates taints, which a daemon pod's PreferNoSchedule effect
+// never keeps it from, without building the error a pod's own toleration check reports.
+func daemonToleratesTaints(taints []corev1.Taint, p *corev1.Pod) bool {
+	for i := range taints {
+		if taints[i].Effect == corev1.TaintEffectPreferNoSchedule {
+			continue
+		}
+		if !lo.ContainsBy(p.Spec.Tolerations, func(t corev1.Toleration) bool { return t.ToleratesTaint(logging.NopLogger, &taints[i], true) }) {
+			return false
+		}
 	}
 	return true
+}
+
+// daemonRequirements returns a daemon pod's strict requirements for each of its required node affinity terms, which
+// are ORed, each with its node selector, or its node selector alone without one. It reads the pod and never changes
+// it, as the pod is the pass's sample of its DaemonSet, shared by every template, instance type and node it's matched
+// against.
+func daemonRequirements(p *corev1.Pod) []scheduling.Requirements {
+	var terms []corev1.NodeSelectorTerm
+	if a := p.Spec.Affinity; a != nil && a.NodeAffinity != nil && a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil {
+		terms = a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	}
+	if len(terms) == 0 {
+		return []scheduling.Requirements{scheduling.NewLabelRequirements(p.Spec.NodeSelector)}
+	}
+	requirements := make([]scheduling.Requirements, len(terms))
+	for i := range terms {
+		requirements[i] = scheduling.NewLabelRequirements(p.Spec.NodeSelector)
+		requirements[i].Add(scheduling.NewNodeSelectorRequirements(terms[i].MatchExpressions...).Values()...)
+	}
+	return requirements
 }
 
 // updateRemainingResources updates the remaining resources for the node's nodepool
@@ -1032,16 +1056,33 @@ type DaemonOverheadGroup struct {
 // buildDaemonOverheadGroups groups instance types by their compatible daemon pods and computes the following for NodeClaimTemplate and group
 // - Overhead required for daemons to schedule for any node provisioned by the NodeClaimTemplate
 // - Requested host ports for DaemonSet pods
+//
+// A daemon pod's tolerations and requirements don't depend on the instance type, so the taints are checked once per
+// template and pod, and the requirements built once per pod; only their match runs per instance type.
 func buildDaemonOverheadGroups(ctx context.Context, store *prediction.Store, nodeClaimTemplates []*NodeClaimTemplate, daemonSetPods []*corev1.Pod) map[*NodeClaimTemplate][]DaemonOverheadGroup {
+	ignoreDRA := karpopts.FromContext(ctx).IgnoreDRARequests
+	requirements := make([][]scheduling.Requirements, len(daemonSetPods))
+	for i, p := range daemonSetPods {
+		requirements[i] = daemonRequirements(p)
+	}
 	return lo.SliceToMap(nodeClaimTemplates, func(nct *NodeClaimTemplate) (*NodeClaimTemplate, []DaemonOverheadGroup) {
+		var tolerated []int
+		for i, p := range daemonSetPods {
+			if ignoreDRA && pod.HasDRARequirements(p) {
+				continue
+			}
+			if daemonToleratesTaints(nct.Spec.Taints, p) {
+				tolerated = append(tolerated, i)
+			}
+		}
 		groups := map[string]*DaemonOverheadGroup{}
 		for _, it := range nct.InstanceTypeOptions {
-			compatible := lo.Filter(daemonSetPods, func(p *corev1.Pod, _ int) bool {
-				if pod.HasDRARequirements(p) && karpopts.FromContext(ctx).IgnoreDRARequests {
-					return false
+			var compatible []*corev1.Pod
+			for _, i := range tolerated {
+				if isDaemonPodCompatible(nct, it, requirements[i]) {
+					compatible = append(compatible, daemonSetPods[i])
 				}
-				return isDaemonPodCompatible(nct, it, p)
-			})
+			}
 			key := podSetKey(compatible)
 			if g, ok := groups[key]; ok {
 				g.InstanceTypes = append(g.InstanceTypes, it)
@@ -1083,30 +1124,19 @@ func podSetKey(pods []*corev1.Pod) string {
 	return strings.Join(keys, ",")
 }
 
-// isDaemonPodCompatible determines if the daemon pod is compatible with the NodeClaimTemplate for daemon scheduling
-func isDaemonPodCompatible(nodeClaimTemplate *NodeClaimTemplate, it *cloudprovider.InstanceType, pod *corev1.Pod) bool {
-	preferences := &Preferences{}
-	// Add a toleration for PreferNoSchedule since a daemon pod shouldn't respect the preference
-	_ = preferences.toleratePreferNoScheduleTaints(pod)
-	if err := scheduling.Taints(nodeClaimTemplate.Spec.Taints).ToleratesPod(pod); err != nil {
-		return false
-	}
-	for {
-		podRequirements := scheduling.NewStrictPodRequirements(pod)
-		// We don't consider pod preferences for scheduling requirements since we know that pod preferences won't matter with Daemonset scheduling
-		if nodeClaimTemplate.Requirements.IsCompatible(podRequirements, scheduling.AllowUndefinedWellKnownLabels) &&
+// isDaemonPodCompatible determines if a daemon pod, by its daemonRequirements, is compatible with the NodeClaimTemplate
+// and instance type for daemon scheduling: if any of its required node affinity terms is. Its tolerations are checked
+// against the template's taints apart.
+func isDaemonPodCompatible(nodeClaimTemplate *NodeClaimTemplate, it *cloudprovider.InstanceType, requirements []scheduling.Requirements) bool {
+	// We don't consider pod preferences for scheduling requirements since we know that pod preferences won't matter with
+	// Daemonset scheduling, nor other forms of relaxation, since we don't consider pod affinities/anti-affinities when
+	// considering DaemonSet schedulability.
+	return lo.ContainsBy(requirements, func(r scheduling.Requirements) bool {
+		return nodeClaimTemplate.Requirements.IsCompatible(r, scheduling.AllowUndefinedWellKnownLabels) &&
 			// We use Intersects instead of IsCompatible for instance type requirements since we want to ignore any custom keys on the daemonset pod since they
 			// will not be available on the instance type requirements.
-			it.Requirements.Intersects(podRequirements) == nil {
-			return true
-		}
-		// If relaxing the Node Affinity term didn't succeed, then this DaemonSet can't schedule to this NodePool
-		// We don't consider other forms of relaxation here since we don't consider pod affinities/anti-affinities
-		// when considering DaemonSet schedulability
-		if preferences.removeRequiredNodeAffinityTerm(pod) == nil {
-			return false
-		}
-	}
+			it.Requirements.Intersects(r) == nil
+	})
 }
 
 // subtractMax returns the remaining resources after subtracting the max resource quantity per instance type. To avoid
