@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/go-logr/logr"
 	"github.com/leanovate/gopter"
@@ -67,7 +68,6 @@ import (
 	karpstate "sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
-	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -88,7 +88,8 @@ type Config struct {
 	// InstanceTypes the generator draws from. Only single-valued instance type and offering requirements are used as
 	// the labels a launched node is known to carry.
 	InstanceTypes []*cloudprovider.InstanceType
-	// NodePool is the template for generated NodePools. Defaults to a NodePool named "default".
+	// NodePool is the template for generated NodePools. Its nodeClassRef must name a kind CloudProvider's
+	// GetSupportedNodeClasses returns. Defaults to a NodePool named "default" referencing the first of them.
 	NodePool *v1.NodePool
 	// Launch returns the NodeClaim launched for a scheduled NodeClaim whose instance type requirement names a single
 	// instance type, e.g. CloudProvider.Create. Its labels, taints, and allocatable are judged as the node.
@@ -200,7 +201,10 @@ func drawScenario(t *caseT, cfg Config, satisfiable bool) scenario {
 	its := lo.Map(indices, func(i int, _ int) *cloudprovider.InstanceType { return cfg.InstanceTypes[i] })
 
 	np := lo.TernaryF(cfg.NodePool == nil, func() *v1.NodePool {
-		return test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "default"}})
+		gk := object.GVK(supportedNodeClass(t, cfg)).GroupKind()
+		return test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: v1.NodePoolSpec{Template: v1.NodeClaimTemplate{
+			Spec: v1.NodeClaimTemplateSpec{NodeClassRef: &v1.NodeClassReference{Group: gk.Group, Kind: gk.Kind, Name: "default"}},
+		}}})
 	}, cfg.NodePool.DeepCopy)
 	for i := range t.intRange(0, 2) {
 		np.Spec.Template.Labels = lo.Assign(np.Spec.Template.Labels, map[string]string{fmt.Sprintf("example.com/label-%d", i): "true"})
@@ -657,9 +661,17 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 	srcs := statetest.NewSources()
 	cs := karpcluster.New(ctx, clock.RealClock{}, nil, cp, karpcluster.WithSources(func(obj client.Object) karpstate.Newest { return srcs.For(obj) }))
 	srcs.Put(lo.Map(s.pods, func(pod *corev1.Pod, _ int) client.Object { return pod.DeepCopy() })...)
-	// The NodePool's NodeClass, whose instance types are the drawn ones, published as the feed publishes them.
+	// The NodePool's NodeClass, whose instance types are the drawn ones, published as the feed publishes them. Cluster
+	// state holds only the kinds the provider supports, so it's one of them.
 	ref := np.Spec.Template.Spec.NodeClassRef
-	srcs.Put(np.DeepCopy(), &testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
+	example, ok := lo.Find(cfg.CloudProvider.GetSupportedNodeClasses(), func(nc status.Object) bool { return object.GVK(nc).GroupKind() == ref.GroupKind() })
+	if !ok {
+		t.Fatalf("the NodePool's nodeClassRef %s/%s isn't a kind the cloud provider supports", ref.Group, ref.Kind)
+	}
+	nodeClass := example.DeepCopyObject().(status.Object)
+	nodeClass.SetName(ref.Name)
+	nodeClass.SetGeneration(1)
+	srcs.Put(np.DeepCopy(), nodeClass)
 	if _, err := instancetypes.NewController(cp, cs.NodeClasses, cs.InstanceTypePublisher).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}}); err != nil {
 		t.Fatalf("publishing instance types, %v", err)
 	}
@@ -671,7 +683,19 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 	if err != nil {
 		t.Fatalf("scheduling, %v", err)
 	}
+	if len(results.NewNodeClaims) > 0 {
+		*t.scheduled = true
+	}
 	return results, prov
+}
+
+// supportedNodeClass returns the first NodeClass kind the cloud provider supports.
+func supportedNodeClass(t *caseT, cfg Config) status.Object {
+	kinds := cfg.CloudProvider.GetSupportedNodeClasses()
+	if len(kinds) == 0 {
+		t.Fatalf("the cloud provider supports no NodeClass kind")
+	}
+	return kinds[0]
 }
 
 // drawnInstanceTypes returns the drawn instance types for every NodeClass.
@@ -1120,6 +1144,8 @@ var defaultLimits = limits{InstanceTypes: 20, Pods: 5, RequiredTerms: 3, Preferr
 type caseT struct {
 	*rand.Rand
 	limits limits
+	// scheduled records that some case placed a pod on a new NodeClaim.
+	scheduled *bool
 }
 
 type (
@@ -1151,9 +1177,9 @@ func check(t TB, cfg Config, property func(*caseT)) {
 	parameters.MinSuccessfulTests = lo.CoalesceOrEmpty(*checksFlag, cfg.Checks, parameters.MinSuccessfulTests)
 	properties := gopter.NewProperties(parameters)
 	// Once a case fails, every later run is a shrink candidate, and a skipped candidate mustn't count as failing.
-	var shrinking bool
+	var shrinking, scheduled bool
 	properties.Property("", prop.ForAll(func(l limits) *gopter.PropResult {
-		result := run(property, l, shrinking)
+		result := run(property, l, shrinking, &scheduled)
 		shrinking = shrinking || result.Status == gopter.PropFalse
 		return result
 	}, func(p *gopter.GenParameters) *gopter.GenResult {
@@ -1162,6 +1188,10 @@ func check(t TB, cfg Config, property func(*caseT)) {
 	}))
 	var result *gopter.TestResult
 	if properties.Run(reporter(func(r *gopter.TestResult) { result = r })) {
+		// Cases that all fail to schedule pass every check vacuously, as when cluster state holds no NodePool.
+		if !scheduled {
+			t.Fatalf("[schedulingproperties] no generated case placed a pod on a new NodeClaim with -schedulingproperties.seed=%d", seed)
+		}
 		return
 	}
 	args := lo.Map(result.Args, func(a *gopter.PropArg, _ int) string { return fmt.Sprintf("%+v after %d shrinks", a.Arg, a.Shrinks) })
@@ -1171,7 +1201,7 @@ func check(t TB, cfg Config, property func(*caseT)) {
 
 // run draws one case from l and checks property. Cases with no launchable instance type are discarded, or pass while
 // shrinking.
-func run(property func(*caseT), l limits, shrinking bool) (result *gopter.PropResult) {
+func run(property func(*caseT), l limits, shrinking bool, scheduled *bool) (result *gopter.PropResult) {
 	defer func() {
 		switch r := recover().(type) {
 		case nil:
@@ -1183,7 +1213,7 @@ func run(property func(*caseT), l limits, shrinking bool) (result *gopter.PropRe
 			panic(r)
 		}
 	}()
-	property(&caseT{Rand: rand.New(rand.NewSource(l.Seed)), limits: l}) //nolint:gosec
+	property(&caseT{Rand: rand.New(rand.NewSource(l.Seed)), limits: l, scheduled: scheduled}) //nolint:gosec
 	return &gopter.PropResult{Status: gopter.PropTrue}
 }
 
