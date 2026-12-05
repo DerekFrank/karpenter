@@ -474,3 +474,38 @@ func (r *lateSource) commitLate(key types.NamespacedName, stale client.Object) {
 	r.mu.Unlock()
 	r.Notify(key)
 }
+
+var _ = ginkgo.Describe("ObjectStore sweep", func() {
+	ginkgo.It("should run the Derives of every key its source held at sync before it reports synced, whichever goroutine committed the key", func() {
+		from := statetest.NewUnsyncedObjects()
+		nodeClaims := newObjectNodeClaims(from)
+		ginkgo.DeferCleanup(nodeClaims.Close)
+		pools := NewStore[string, string, poolFields, struct{}]()
+		ginkgo.DeferCleanup(pools.Close)
+		// The first recompute, on the goroutine whose notification commits the NodeClaim, blocks until the spec
+		// releases it, as a delivery still pending on another goroutine would be.
+		release := make(chan struct{})
+		var calls atomic.Int32
+		Derive(nodeClaims.Reader, pools,
+			func(types.NamespacedName, Entry[*v1.NodeClaim, struct{}, nodeClaimIntent]) string { return "pool" },
+			func(types.NamespacedName, Entry[*v1.NodeClaim, struct{}, nodeClaimIntent]) Count {
+				if calls.Add(1) == 1 {
+					<-release
+				}
+				return 1
+			},
+			func(f *poolFields) *int { return &f.Reserved })
+		ginkgo.DeferCleanup(func() { close(release) })
+
+		go from.Put(&v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "nc", UID: "uid"}})
+		Eventually(calls.Load).Should(BeEquivalentTo(1), "the informer-side delivery is pending")
+
+		from.SetSynced()
+		ctx, cancel := context.WithCancel(context.Background())
+		ginkgo.DeferCleanup(cancel)
+		go func() { _ = nodeClaims.Start(ctx) }()
+		Eventually(nodeClaims.Synced).Should(BeTrue())
+		e, _ := pools.Get("pool")
+		Expect(e.Derived.Reserved).To(Equal(1), "synced before the Derive from the store ran for a key it held at sync")
+	})
+})

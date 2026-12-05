@@ -69,9 +69,15 @@ func (n *newestOf[K, S, D, I]) start(ctx context.Context) error {
 
 func (n *newestOf[K, S, D, I]) stop() { n.unsubscribe() }
 
+// sweep applies every key from holds, then delivers each one's entry to the store's subscribers on its own goroutine
+// before it reports the store swept. A notification can commit a key on another goroutine before the sweep reads it, and
+// notifies that goroutine's subscribers only after its unlock, so the sweep's own apply of the key, which then commits
+// nothing, would otherwise let the store report synced before the Derives from it have run for an object the source held
+// when it synced. Subscribers are level-based, so the extra delivery is a recompute that compares equal.
 func (n *newestOf[K, S, D, I]) sweep() {
 	for _, name := range n.from.Keys() {
 		n.apply(name)
+		n.core.touch(n.key(name), nil)
 	}
 	n.swept.Store(true)
 }
