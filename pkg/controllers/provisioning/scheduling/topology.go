@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"sort"
 
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/samber/lo"
@@ -36,6 +35,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/utils/pod"
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
@@ -58,14 +58,18 @@ type Topology struct {
 	// excludedPods are the pod UIDs of pods that are excluded from counting.  This is used so we can simulate
 	// moving pods to prevent them from being double counted.
 	excludedPods sets.Set[string]
-	nodes        *clusternode.Store
-	nodeViews    []karpentercluster.NodeView
+	// nodes and podsByNamespacedNode are the Node store and the pods bound to each Node by namespace, from which each
+	// group counts the pods it selects on each Node, so that it reads the pods and their Nodes from stores alike.
+	nodes                *clusternode.Store
+	podsByNamespacedNode *clusterpod.Index[clusterpod.NamespacedNode]
+	nodeViews            []karpentercluster.NodeView
 }
 
 func NewTopology(
 	ctx context.Context,
 	kubeClient client.Client,
 	nodes *clusternode.Store,
+	podsByNamespacedNode *clusterpod.Index[clusterpod.NamespacedNode],
 	nodeViews []karpentercluster.NodeView,
 	nodePools []*v1.NodePool,
 	instanceTypes map[string][]*cloudprovider.InstanceType,
@@ -76,6 +80,7 @@ func NewTopology(
 		kubeClient:            kubeClient,
 		preferencePolicy:      option.Resolve(opts...).preferencePolicy,
 		nodes:                 nodes,
+		podsByNamespacedNode:  podsByNamespacedNode,
 		nodeViews:             nodeViews,
 		domainGroups:          buildDomainGroups(nodePools, instanceTypes),
 		topologyGroups:        map[uint64]*TopologyGroup{},
@@ -354,17 +359,6 @@ func (t *Topology) updateInverseAntiAffinity(ctx context.Context, pod *corev1.Po
 // countDomains initializes the topology group by registereding any well known domains and performing pod counts
 // against the cluster for any existing pods.
 func (t *Topology) countDomains(ctx context.Context, tg *TopologyGroup) error {
-	podList := &corev1.PodList{}
-
-	// collect the pods from all the specified namespaces (don't see a way to query multiple namespaces
-	// simultaneously)
-	var pods []corev1.Pod
-	for _, ns := range tg.namespaces.UnsortedList() {
-		if err := t.kubeClient.List(ctx, podList, TopologyListOptions(ns, tg.rawSelector)); err != nil {
-			return fmt.Errorf("listing pods, %w", err)
-		}
-		pods = append(pods, podList.Items...)
-	}
 
 	// capture new domain values from existing nodes that may not have any pods selected by the topology group
 	// scheduled to them already
@@ -390,45 +384,32 @@ func (t *Topology) countDomains(ctx context.Context, tg *TopologyGroup) error {
 		}
 	}
 
-	// sort our pods by the node they are scheduled to
-	sort.Slice(pods, func(i, j int) bool {
-		return pods[i].Spec.NodeName < pods[j].Spec.NodeName
-	})
-	var previousNode *corev1.Node
-	var previousNodeRequirements scheduling.SharedRequirements
-
-	for i, p := range pods {
-		if IgnoredForTopology(&pods[i]) {
-			continue
-		}
-		// pod is excluded for counting purposes
-		if t.excludedPods.Has(string(p.UID)) {
-			continue
-		}
-		var node *corev1.Node
-		var nodeRequirements scheduling.SharedRequirements
-		if previousNode != nil && previousNode.Name == p.Spec.NodeName {
-			// no need to look up the node since we already have it
-			node = previousNode
-			nodeRequirements = previousNodeRequirements
-		} else {
-			e, ok := t.nodes.Get(p.Spec.NodeName, client.UnsafeDisableDeepCopy)
-			if !ok {
-				// Pods that cannot be evicted can be leaked in the API Server after
-				// a Node is removed. Since pod bindings are immutable, these pods
-				// cannot be recovered, and will be deleted by the pod lifecycle
-				// garbage collector. These pods are not running, and should not
-				// impact future topology calculations.
-				continue
+	// count the pods the group selects on each Node, from each of its namespaces: the pod store's own, read-only. A pod
+	// bound to a Node the Node store doesn't hold isn't counted: pods that cannot be evicted can be leaked in the API
+	// Server after a Node is removed. Since pod bindings are immutable, these pods cannot be recovered, and will be
+	// deleted by the pod lifecycle garbage collector. These pods are not running, and should not impact future topology
+	// calculations.
+	selector := client.MatchingLabelsSelector{Selector: TopologySelector(tg.rawSelector)}
+	for name, e := range t.nodes.List(client.UnsafeDisableDeepCopy) {
+		counted := 0
+		for ns := range tg.namespaces {
+			for _, p := range t.podsByNamespacedNode.List(clusterpod.NamespacedNode{Namespace: ns, Node: name}, selector, client.UnsafeDisableDeepCopy) {
+				// the index's keys may be older than the pod: re-check that it's still bound here
+				if p.Object.Spec.NodeName != name || IgnoredForTopology(p.Object) {
+					continue
+				}
+				// pod is excluded for counting purposes
+				if t.excludedPods.Has(string(p.Object.UID)) {
+					continue
+				}
+				counted++
 			}
-			// The Node store's own Node, read-only, and its requirements, derived once from its labels.
-			node, nodeRequirements = e.Object, e.Derived.Requirements
-
-			// assign back to previous node so we can hopefully re-use these in the next iteration
-			previousNode = node
-			previousNodeRequirements = nodeRequirements
 		}
-
+		if counted == 0 {
+			continue
+		}
+		// The Node store's own Node, read-only, and its requirements, derived once from its labels.
+		node := e.Object
 		domain, ok := node.Labels[tg.Key]
 		// Kubelet sets the hostname label, but the node may not be ready yet so there is no label.  We fall back and just
 		// treat the node name as the label.  It probably is in most cases, but even if not we at least count the existence
@@ -444,10 +425,12 @@ func (t *Topology) countDomains(ctx context.Context, tg *TopologyGroup) error {
 
 		// nodes may or may not be considered for counting purposes for topology spread constraints depending on if they
 		// are selected by the pod's node selectors and required node affinities.  If these are unset, the node always counts.
-		if !tg.nodeFilter.Matches(node.Spec.Taints, nodeRequirements) {
+		if !tg.nodeFilter.Matches(node.Spec.Taints, e.Derived.Requirements) {
 			continue
 		}
-		tg.Record(domain)
+		for range counted {
+			tg.Record(domain)
+		}
 	}
 	return nil
 }
@@ -574,25 +557,31 @@ func (t *Topology) getMatchingTopologies(p *corev1.Pod, taints []corev1.Taint, r
 }
 
 func TopologyListOptions(namespace string, labelSelector *metav1.LabelSelector) *client.ListOptions {
+	return &client.ListOptions{Namespace: namespace, LabelSelector: TopologySelector(labelSelector)}
+}
+
+// TopologySelector returns the selector of a topology group's label selector: everything for none, and nothing for
+// one that doesn't parse.
+func TopologySelector(labelSelector *metav1.LabelSelector) labels.Selector {
 	selector := labels.Everything()
 	if labelSelector == nil {
-		return &client.ListOptions{Namespace: namespace, LabelSelector: selector}
+		return selector
 	}
 	for key, value := range labelSelector.MatchLabels {
 		requirement, err := labels.NewRequirement(key, selection.Equals, []string{value})
 		if err != nil {
-			return &client.ListOptions{Namespace: namespace, LabelSelector: labels.Nothing()}
+			return labels.Nothing()
 		}
 		selector = selector.Add(*requirement)
 	}
 	for _, expression := range labelSelector.MatchExpressions {
 		requirement, err := labels.NewRequirement(expression.Key, mapOperator(expression.Operator), expression.Values)
 		if err != nil {
-			return &client.ListOptions{Namespace: namespace, LabelSelector: labels.Nothing()}
+			return labels.Nothing()
 		}
 		selector = selector.Add(*requirement)
 	}
-	return &client.ListOptions{Namespace: namespace, LabelSelector: selector}
+	return selector
 }
 
 func mapOperator(operator metav1.LabelSelectorOperator) selection.Operator {

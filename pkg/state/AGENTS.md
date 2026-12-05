@@ -45,7 +45,7 @@ in `Derived`. See [Claims](#earmark).
   `Reader` embedded, which `State.Register` adds as a manager runnable),
   `Entry`, `Derived`, `Intent`, `Index[V]` and `New`. The subpackages so far
   are `pvc` (`Store`, the PVCs' resolved `Driver`s), `pod` (`Store`, with
-  `ByNode`, `ByDaemonSet` and `BySimulatedNodeClaim`, `DaemonSetPod`,
+  `ByNode`, `ByNamespacedNode`, `ByDaemonSet` and `BySimulatedNodeClaim`, `DaemonSetPod`,
   `BoundTo`, the `Scheduling` handle and `SchedulingFields`, and the pod
   metrics' `Progresses`), `csinode` (`Store`) and `node` (`Store` with
   `Unmanaged`, `RepairSource` and `ForPodsWithAntiAffinity`, `Derived`, its
@@ -225,7 +225,7 @@ There are two kinds of store. They differ only in where the object comes from:
   it.
 - **An index relates many objects to one key.** `pkg/cluster` exports its
   indexes on `cluster.State` as `<Store>By<Thing>`:
-  `NodeClaimsByProviderID` (the providerID is never a key), `PodsByNode` (`pod.BoundTo`), `PodsByDaemonSet`
+  `NodeClaimsByProviderID` (the providerID is never a key), `PodsByNode` (`pod.BoundTo`), `PodsByNamespacedNode` (the scheduler's topology groups), `PodsByDaemonSet`
   (`pod.DaemonSetPod` picks a DaemonSet's newest pod from it) and
   `PodsBySimulatedNodeClaim`. An index only `pkg/cluster` reads stays
   unexported: `NodePools.LaunchedNodes` and `UnlaunchedNodeClaims` read the
@@ -238,7 +238,9 @@ There are two kinds of store. They differ only in where the object comes from:
 - **Index by a value that holds few keys**, such as a PVC or a NodeClaim. A
   write that moves a key into or out of a value copies that value's keys, so
   indexing many keys under one value, such as pods by namespace, makes every
-  create and delete under it cost the size of the value.
+  create and delete under it cost the size of the value. Index by a finer
+  value and read each, as `PodsByNamespacedNode` indexes the bound pods by
+  namespace and Node, and a topology group reads its namespaces Node by Node.
 
 ## Writers
 

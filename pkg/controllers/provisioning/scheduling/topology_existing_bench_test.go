@@ -61,8 +61,11 @@ func BenchmarkNewTopologyExistingNodes(b *testing.B) {
 				srcs.Put(node)
 				objs = append(objs, node)
 				for j := range 10 {
-					objs = append(objs, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pod-%d-%d", i, j), Namespace: "default", Labels: labels},
-						Spec: corev1.PodSpec{NodeName: node.Name}, Status: corev1.PodStatus{Phase: corev1.PodRunning}})
+					pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pod-%d-%d", i, j), Namespace: "default", Labels: labels,
+						UID: types.UID(fmt.Sprintf("pod-%d-%d", i, j)), ResourceVersion: "1"},
+						Spec: corev1.PodSpec{NodeName: node.Name}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+					srcs.Put(pod)
+					objs = append(objs, pod)
 				}
 			}
 			kubeClient := fakecr.NewClientBuilder().WithObjects(objs...).Build()
@@ -82,7 +85,7 @@ func BenchmarkNewTopologyExistingNodes(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				if _, err := scheduling.NewTopology(ctx, kubeClient, state.Nodes, views, nodePools, itsByNP, pods); err != nil {
+				if _, err := scheduling.NewTopology(ctx, kubeClient, state.Nodes, state.PodsByNamespacedNode, views, nodePools, itsByNP, pods); err != nil {
 					b.Fatalf("creating topology: %s", err)
 				}
 			}

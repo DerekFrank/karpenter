@@ -57,7 +57,7 @@ func BenchmarkNewTopology(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if _, err := scheduling.NewTopology(ctx, client, cl, nil, nodePools, itsByNP, pods); err != nil {
+				if _, err := scheduling.NewTopology(ctx, client, cl, state.PodsByNamespacedNode, nil, nodePools, itsByNP, pods); err != nil {
 					b.Fatalf("creating topology: %s", err)
 				}
 			}

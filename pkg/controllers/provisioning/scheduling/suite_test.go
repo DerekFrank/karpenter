@@ -5717,7 +5717,7 @@ var _ = Context("Scheduling", func() {
 
 			// When IgnoreDRARequests = true (default): only appPod counts (1 CPU total)
 			ctx1 := options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(true)}))
-			topology1, err := scheduling.NewTopology(ctx1, env.Overlay, cs.Nodes, nil, []*v1.NodePool{nodePool},
+			topology1, err := scheduling.NewTopology(ctx1, env.Overlay, cs.Nodes, cs.PodsByNamespacedNode, nil, []*v1.NodePool{nodePool},
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList()}, []*corev1.Pod{appPod})
 			Expect(err).ToNot(HaveOccurred())
 			scheduler1 := scheduling.NewScheduler(ctx1, env.Overlay, []*v1.NodePool{nodePool}, nil, cs.NodePools, cs.CapacityQuotas, nil, topology1,
@@ -5730,7 +5730,7 @@ var _ = Context("Scheduling", func() {
 
 			// When IgnoreDRARequests = false: both draDaemonPod + appPod count (3+1=4 CPU total)
 			ctx2 := options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(false)}))
-			topology2, err := scheduling.NewTopology(ctx2, env.Overlay, cs.Nodes, nil, []*v1.NodePool{nodePool},
+			topology2, err := scheduling.NewTopology(ctx2, env.Overlay, cs.Nodes, cs.PodsByNamespacedNode, nil, []*v1.NodePool{nodePool},
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList()}, []*corev1.Pod{appPod})
 			Expect(err).ToNot(HaveOccurred())
 			scheduler2 := scheduling.NewScheduler(ctx2, env.Overlay, []*v1.NodePool{nodePool}, nil, cs.NodePools, cs.CapacityQuotas, nil, topology2,

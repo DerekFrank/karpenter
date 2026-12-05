@@ -91,8 +91,10 @@ func (p *Progresses) Feed(key types.NamespacedName, progress Progress) {
 type Store struct {
 	state.Reader[types.NamespacedName, *corev1.Pod, struct{}, Intent]
 	store *state.Store[types.NamespacedName, *corev1.Pod, struct{}, Intent]
-	// byNode, byDaemonSet and bySimulatedNodeClaim are State.PodsByNode, PodsByDaemonSet and PodsBySimulatedNodeClaim.
+	// byNode, byNamespacedNode, byDaemonSet and bySimulatedNodeClaim are State.PodsByNode, PodsByNamespacedNode,
+	// PodsByDaemonSet and PodsBySimulatedNodeClaim.
 	byNode               *Index[string]
+	byNamespacedNode     *Index[NamespacedNode]
 	byDaemonSet          *Index[types.NamespacedName]
 	bySimulatedNodeClaim *Index[string]
 }
@@ -105,6 +107,12 @@ func New(clk clock.Clock, from state.Newest) *Store {
 		store:  store,
 		byNode: state.NewIndex(store, func(_ types.NamespacedName, e Entry) []string {
 			return lo.Ternary(e.Object.Spec.NodeName != "", []string{e.Object.Spec.NodeName}, nil)
+		}),
+		byNamespacedNode: state.NewIndex(store, func(_ types.NamespacedName, e Entry) []NamespacedNode {
+			if e.Object.Spec.NodeName == "" {
+				return nil
+			}
+			return []NamespacedNode{{Namespace: e.Object.Namespace, Node: e.Object.Spec.NodeName}}
 		}),
 		byDaemonSet: state.NewIndex(store, func(_ types.NamespacedName, e Entry) []types.NamespacedName {
 			if owner := metav1.GetControllerOf(e.Object); owner != nil && owner.Kind == "DaemonSet" {
@@ -121,6 +129,17 @@ func New(clk clock.Clock, from state.Newest) *Store {
 
 // ByNode indexes the pods by spec.nodeName.
 func (p *Store) ByNode() *Index[string] { return p.byNode }
+
+// NamespacedNode is a namespace on a Node: the pods of the namespace bound to the Node.
+type NamespacedNode struct {
+	Namespace string
+	Node      string
+}
+
+// ByNamespacedNode indexes the pods bound to a Node by their namespace and spec.nodeName. A namespace's bound pods are
+// those under it on each Node, so a reader of a namespace's pods reads it Node by Node, rather than the index holding
+// every pod of a namespace under one value, whose keys each pod created or deleted in it would copy.
+func (p *Store) ByNamespacedNode() *Index[NamespacedNode] { return p.byNamespacedNode }
 
 // ByDaemonSet indexes the pods by the DaemonSet that controls them, whose newest pod DaemonSetPod samples.
 func (p *Store) ByDaemonSet() *Index[types.NamespacedName] { return p.byDaemonSet }

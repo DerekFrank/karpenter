@@ -91,6 +91,9 @@ type State struct {
 	NodeClaimsByProviderID *NodeClaimIndex[string]
 	// PodsByNode indexes the pods by spec.nodeName.
 	PodsByNode *pod.Index[string]
+	// PodsByNamespacedNode indexes the pods bound to a Node by their namespace and Node, which the scheduler's topology
+	// reads Node by Node with each group's namespaces and selector.
+	PodsByNamespacedNode *pod.Index[pod.NamespacedNode]
 	// PodsByDaemonSet indexes the pods by the DaemonSet that controls them, whose newest pod DaemonSetPod samples.
 	PodsByDaemonSet *pod.Index[types.NamespacedName]
 	// PodsBySimulatedNodeClaim indexes the pods by the NodeClaim the provisioner's most recent scheduling simulation of
@@ -253,6 +256,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		RepairPolicyMatcher:      o.repairPolicyMatcher,
 		NodeClaimsByProviderID:   nodeClaims.byProviderID,
 		PodsByNode:               pods.ByNode(),
+		PodsByNamespacedNode:     pods.ByNamespacedNode(),
 		PodsByDaemonSet:          pods.ByDaemonSet(),
 		PodsBySimulatedNodeClaim: pods.BySimulatedNodeClaim(),
 		Deletion:                 newDeletion(nodeClaims),
