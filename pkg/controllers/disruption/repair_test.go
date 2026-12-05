@@ -1201,7 +1201,7 @@ var _ = Describe("Repair", func() {
 			failingClient,
 			recorder,
 			cloudProvider,
-			cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses,
+			cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses,
 			cs.NodePools,
 			cs.CapacityQuotas,
 			env.Clock,

@@ -383,7 +383,7 @@ var _ = Describe("Prediction", func() {
 
 	It("should wait for the prediction store to hydrate before disrupting when the PredictionEnabled feature gate is enabled", func() {
 		hydrationStore := prediction.NewStore(env.Overlay)
-		hydrationProv := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), hydrationStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+		hydrationProv := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), hydrationStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 
 		rs := test.ReplicaSet()
 		ExpectApplied(ctx, env.Client, rs)
@@ -422,7 +422,7 @@ var _ = Describe("Prediction", func() {
 
 	It("should remove taints left by a previous disruption action while waiting for the prediction store to hydrate", func() {
 		hydrationStore := prediction.NewStore(env.Overlay)
-		hydrationProv := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), hydrationStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+		hydrationProv := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), hydrationStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 
 		node.Spec.Taints = append(node.Spec.Taints, v1.DisruptedNoScheduleTaint)
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)

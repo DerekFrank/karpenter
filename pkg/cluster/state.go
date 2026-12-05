@@ -28,6 +28,7 @@ import (
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -41,6 +42,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
+	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
@@ -67,6 +69,9 @@ type State struct {
 	Nodes *node.Store
 	// Pods are the pods, by namespaced name, with what the provisioner decided about each.
 	Pods *pod.Store
+	// DaemonSets are the DaemonSets, by namespaced name, whose pods the scheduler counts as overhead on the nodes they
+	// schedule to.
+	DaemonSets *daemonset.Store
 	// csiNodes are the CSINodes, by name, whose drivers count on their Nodes' usage.
 	csiNodes *csinode.Store
 	// PVCs are the PVCs' resolved CSI drivers, which the PVC driver controller feeds.
@@ -158,7 +163,7 @@ func WithSources(sources Sources) option.Function[Options] {
 // their feature gates, since their CRDs are installed only with them. The kinds of NodeClass the cloud provider
 // supports aren't among them: New overlays its GetSupportedNodeClasses on the client it's given.
 func Kinds(ctx context.Context) []client.Object {
-	kinds := []client.Object{&v1.NodeClaim{}, &v1.NodePool{}, &corev1.Node{}, &corev1.Pod{}, &storagev1.CSINode{}}
+	kinds := []client.Object{&v1.NodeClaim{}, &v1.NodePool{}, &corev1.Node{}, &corev1.Pod{}, &storagev1.CSINode{}, &appsv1.DaemonSet{}}
 	if options.FromContext(ctx).FeatureGates.CapacityQuota {
 		kinds = append(kinds, &autoscalingv1beta1.CapacityQuota{})
 	}
@@ -216,6 +221,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	nodeClaims := newNodeClaims(clk, sources(&v1.NodeClaim{}), managed)
 	nodes := node.New(sources(&corev1.Node{}))
 	csiNodes := csinode.New(sources(&storagev1.CSINode{}))
+	daemonSets := daemonset.New(sources(&appsv1.DaemonSet{}))
 	pvcs := pvc.New()
 	clusters := newClusters()
 	if o.repairPolicyMatcher != nil {
@@ -235,7 +241,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	nodeOverlays := newNodeOverlays(overlays)
 	adjustments := newAdjustments(instanceTypes, nodeClasses)
 	nodeClaims.deriveCost(ctx, instanceTypes)
-	stores := []interface{ Close() }{nodeClaims.store, nodes, pods, csiNodes, pvcs, clusters.store,
+	stores := []interface{ Close() }{nodeClaims.store, nodes, pods, csiNodes, daemonSets, pvcs, clusters.store,
 		nodePools.store, quotaState.quotas, instanceTypes.store, instanceTypes.offerings,
 		nodeOverlays.store, adjustments.capacity, adjustments.price}
 	for _, k := range nodeClasses.kinds {
@@ -247,6 +253,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		NodeClaims:               nodeClaims,
 		Nodes:                    nodes,
 		Pods:                     pods,
+		DaemonSets:               daemonSets,
 		csiNodes:                 csiNodes,
 		PVCs:                     pvcs,
 		Cluster:                  clusters,
@@ -295,7 +302,7 @@ func (none) Holds(types.NamespacedName, types.UID) bool     { return false }
 // once the manager's caches sync. A controller reading them declares it with state.Requires, which holds
 // its workers until they're synced. It registers no controller: controllers.NewControllers builds every controller.
 func (s State) Register(m manager.Manager) error {
-	stores := []manager.Runnable{s.NodeClaims.store, s.Nodes, s.Pods, s.csiNodes, s.NodePools.store}
+	stores := []manager.Runnable{s.NodeClaims.store, s.Nodes, s.Pods, s.csiNodes, s.DaemonSets, s.NodePools.store}
 	for _, k := range s.NodeClasses.kinds {
 		stores = append(stores, k.store)
 	}

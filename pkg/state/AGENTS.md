@@ -47,12 +47,13 @@ in `Derived`. See [Claims](#earmark).
   are `pvc` (`Store`, the PVCs' resolved `Driver`s), `pod` (`Store`, with
   `ByNode`, `ByNamespacedNode`, `ByDaemonSet` and `BySimulatedNodeClaim`, `DaemonSetPod`,
   `BoundTo`, the `Scheduling` handle and `SchedulingFields`, and the pod
-  metrics' `Progresses`), `csinode` (`Store`) and `node` (`Store` with
+  metrics' `Progresses`), `csinode` (`Store`), `daemonset` (`Store`, the
+  DaemonSets the provisioner counts as daemon overhead) and `node` (`Store` with
   `Unmanaged`, `RepairSource` and `ForPodsWithAntiAffinity`, `Derived`, its
   `Usage` from the pods bound to the Node and its CSINode's drivers,
   `Tracked`, `Unmanaged`, `OwnerNodeClaim` and `OwnerReference`, and
   `NewIndex`, for a builder whose index is on the Nodes). They import each
-  other in one direction, `pvc`, `pod` and `csinode`, then `node`, and never
+  other in one direction, `pvc`, `pod`, `csinode` and `daemonset`, then `node`, and never
   `pkg/cluster`. **`pkg/cluster/internal/intent`** holds what every kind's
   handles share: `New`, which counts every handle's conflicts,
   `RetryOnConflict`, `Write`, `CountExpiry`, and the intent conflict, intent

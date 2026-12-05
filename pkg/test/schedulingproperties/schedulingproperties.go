@@ -663,7 +663,7 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 	if _, err := instancetypes.NewController(cp, cs.NodeClasses, cs.InstanceTypePublisher).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}}); err != nil {
 		t.Fatalf("publishing instance types, %v", err)
 	}
-	prov := provisioning.NewProvisioner(kubeClient, events.NewRecorder(&record.FakeRecorder{}), cp, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, clock.RealClock{}, nil, nil, nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+	prov := provisioning.NewProvisioner(kubeClient, events.NewRecorder(&record.FakeRecorder{}), cp, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, clock.RealClock{}, nil, nil, nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 	opts := *options.FromContext(ctx)
 	opts.MinValuesPolicy = s.minValuesPolicy
 	// Scheduling logs bury the failure report.

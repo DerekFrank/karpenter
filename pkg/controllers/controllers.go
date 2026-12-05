@@ -120,7 +120,7 @@ func NewControllers(
 	o := option.Resolve(opts...)
 	deviceAllocationController := deviceallocation.NewController(kubeClient)
 	virtualPodCache := virtualpods.NewVirtualPodCache(kubeClient)
-	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.Nodes, s.Pods, s.Cluster, s.PodsByNode, s.PodsByDaemonSet, s.InstanceTypes, s.NodeClasses, s.NodePools, s.CapacityQuotas, clock,
+	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.Nodes, s.Pods, s.Cluster, s.PodsByNode, s.PodsByDaemonSet, s.DaemonSets, s.InstanceTypes, s.NodeClasses, s.NodePools, s.CapacityQuotas, clock,
 		deviceAllocationController, virtualPodCache, predictionStore, s.Nomination, s.BufferPods, s.PodScheduling)
 	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder, s.NodeClaimsByProviderID)
 	disruptionQueue := disruption.NewQueue(kubeClient, recorder, s.NodeClaims, clock, p, s.Deletion,

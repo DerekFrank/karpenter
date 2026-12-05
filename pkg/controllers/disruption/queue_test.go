@@ -614,7 +614,7 @@ var _ = Describe("Queue", func() {
 				// fails before the command ever enters the queue: the failure is never observed by Queue.Reconcile, so
 				// StartCommand itself must arm back-off.
 				failing := &nodeClaimCreateErrorClient{Client: env.Overlay}
-				p := provisioning.NewProvisioner(failing, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(failing), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+				p := provisioning.NewProvisioner(failing, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(failing), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 				q := disruption.NewQueue(failing, recorder, cs.NodeClaims, env.Clock, p, cs.Deletion, driftBackoff)
 				err := q.StartCommand(ctx, cmd)
 				Expect(err).To(HaveOccurred())
@@ -707,7 +707,7 @@ var _ = Describe("Queue", func() {
 					return env.Sources(obj)
 				}))
 				DeferCleanup(unsynced.Close)
-				p := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, unsynced.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+				p := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, unsynced.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 				startRefused(p)
 				Expect(driftBackedOff(nodePool)).To(BeFalse())
 			})

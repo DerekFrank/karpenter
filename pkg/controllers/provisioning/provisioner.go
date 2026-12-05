@@ -35,7 +35,6 @@ import (
 
 	"github.com/samber/lo"
 	"go.uber.org/multierr"
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -55,6 +54,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
@@ -65,7 +65,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/utils/daemonset"
+	daemonsetutils "sigs.k8s.io/karpenter/pkg/utils/daemonset"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -102,6 +102,8 @@ type Provisioner struct {
 	clusters        *karpentercluster.Clusters
 	podsByNode      *clusterpod.Index[string]
 	podsByDaemonSet *clusterpod.Index[types.NamespacedName]
+	// daemonSets are the DaemonSets, each counted on the nodes it schedules to by its newest pod, or its template.
+	daemonSets *daemonset.Store
 	// instanceTypes are read for each NodePool's instance types, with its NodeOverlays applied, and nodeClasses wake a
 	// pass that waits for a NodePool's pending instance types.
 	instanceTypes              *karpentercluster.InstanceTypes
@@ -129,7 +131,7 @@ type Provisioner struct {
 
 func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
 	nodeClaims *karpentercluster.NodeClaims, nodes *node.Store, pods *clusterpod.Store, clusters *karpentercluster.Clusters,
-	podsByNode *clusterpod.Index[string], podsByDaemonSet *clusterpod.Index[types.NamespacedName],
+	podsByNode *clusterpod.Index[string], podsByDaemonSet *clusterpod.Index[types.NamespacedName], daemonSets *daemonset.Store,
 	instanceTypes *karpentercluster.InstanceTypes, nodeClasses *karpentercluster.NodeClasses, nodePools *karpentercluster.NodePools,
 	capacityQuotas *karpentercluster.CapacityQuotas, clock clock.Clock, deviceAllocationController *deviceallocation.Controller,
 	virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, nomination *karpentercluster.Nomination,
@@ -146,6 +148,7 @@ func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudPro
 		clusters:        clusters,
 		podsByNode:      podsByNode,
 		podsByDaemonSet: podsByDaemonSet,
+		daemonSets:      daemonSets,
 		instanceTypes:   instanceTypes,
 		nodeClasses:     nodeClasses,
 
@@ -763,16 +766,15 @@ func instanceTypeList(names []string) string {
 	return itSb.String()
 }
 
-func (p *Provisioner) getDaemonSetPods(ctx context.Context) ([]*corev1.Pod, error) {
-	daemonSetList := &appsv1.DaemonSetList{}
-	if err := p.kubeClient.List(ctx, daemonSetList); err != nil {
-		return nil, fmt.Errorf("listing daemonsets, %w", err)
-	}
-
-	return lo.Map(daemonSetList.Items, func(d appsv1.DaemonSet, _ int) *corev1.Pod {
-		pod := clusterpod.DaemonSetPod(p.podsByDaemonSet, &d)
+// getDaemonSetPods returns a pod for each DaemonSet the store holds: a copy of its newest pod, or a pod built from a
+// copy of its template, which PodForDaemonSet changes. The DaemonSets are the store's own, read-only.
+func (p *Provisioner) getDaemonSetPods(_ context.Context) ([]*corev1.Pod, error) {
+	var pods []*corev1.Pod
+	for _, e := range p.daemonSets.List(client.UnsafeDisableDeepCopy) {
+		d := e.Object
+		pod := clusterpod.DaemonSetPod(p.podsByDaemonSet, d)
 		if pod == nil {
-			pod = daemonset.PodForDaemonSet(&d)
+			pod = daemonsetutils.PodForDaemonSet(d.DeepCopy())
 		}
 		// Replacing retrieved pod affinity with daemonset pod template required node affinity since this is overridden
 		// by the daemonset controller during pod creation
@@ -786,8 +788,9 @@ func (p *Provisioner) getDaemonSetPods(ctx context.Context) ([]*corev1.Pod, erro
 			}
 			pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = d.Spec.Template.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
 		}
-		return pod
-	}), nil
+		pods = append(pods, pod)
+	}
+	return pods, nil
 }
 
 func (p *Provisioner) Validate(ctx context.Context, pod *corev1.Pod) error {

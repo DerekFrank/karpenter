@@ -98,6 +98,7 @@ linters:
             - "**/pkg/cluster/pvc/*.go"
             - "**/pkg/cluster/pod/*.go"
             - "**/pkg/cluster/csinode/*.go"
+            - "**/pkg/cluster/daemonset/*.go"
             - "!$test"
           deny:
             - pkg: sigs.k8s.io/karpenter/pkg/cluster/node
@@ -108,6 +109,8 @@ linters:
               desc: pvc, pod and csinode import none of each other
             - pkg: sigs.k8s.io/karpenter/pkg/cluster/csinode
               desc: pvc, pod and csinode import none of each other
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/daemonset
+              desc: pvc, pod, csinode and daemonset import none of each other
     gocyclo:
       min-complexity: 30
     goheader:

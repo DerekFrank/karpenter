@@ -137,7 +137,7 @@ var _ = BeforeEach(func() {
 
 // newProvisioner builds the operator's Provisioner over c, with every intent handle the operator gives it.
 func newProvisioner(c client.Client, virtualPodCache *virtualpods.Cache) *provisioning.Provisioner {
-	return provisioning.NewProvisioner(c, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewController(c), virtualPodCache, nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+	return provisioning.NewProvisioner(c, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewController(c), virtualPodCache, nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 }
 
 var _ = AfterSuite(func() {

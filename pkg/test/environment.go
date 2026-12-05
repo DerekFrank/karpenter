@@ -25,6 +25,7 @@ import (
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/samber/lo"
 	"go.uber.org/multierr"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -222,7 +223,7 @@ func NewEnvironment(options ...option.Function[EnvironmentOptions]) *Environment
 // server serves.
 func overlaidKinds(config *rest.Config) []client.Object {
 	mapper := lo.Must(apiutil.NewDynamicRESTMapper(config, lo.Must(rest.HTTPClientFor(config))))
-	return lo.Filter([]client.Object{&v1.NodeClaim{}, &v1.NodePool{}, &corev1.Node{}, &corev1.Pod{}, &storagev1.CSINode{}, &autoscalingv1beta1.CapacityQuota{},
+	return lo.Filter([]client.Object{&v1.NodeClaim{}, &v1.NodePool{}, &corev1.Node{}, &corev1.Pod{}, &storagev1.CSINode{}, &appsv1.DaemonSet{}, &autoscalingv1beta1.CapacityQuota{},
 		&testv1alpha1.TestNodeClass{}, &apisv1alpha1.NodeOverlay{}},
 		func(obj client.Object, _ int) bool {
 			gvk := lo.Must(apiutil.GVKForObject(obj, scheme.Scheme))
