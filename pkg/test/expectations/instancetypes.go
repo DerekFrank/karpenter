@@ -31,8 +31,11 @@ import (
 	. "github.com/onsi/ginkgo/v2" //nolint:revive
 	. "github.com/onsi/gomega"    //nolint:revive
 	"github.com/samber/lo"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/priorityqueue"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -78,12 +81,18 @@ func startInstanceTypeFeed(ctx context.Context, env *test.Environment, cloudProv
 		controller: instancetypes.NewController(cloudProvider, s.NodeClasses, s.InstanceTypePublisher),
 		settled:    map[string]uint64{},
 	}
+	var queue *drainingQueue
 	c, err := controller.NewTypedUnmanaged[reconcile.Request](f.controller.Name(), controller.TypedOptions[reconcile.Request]{
 		Reconciler:              f,
 		RateLimiter:             reasonable.RateLimiter(),
-		MaxConcurrentReconciles: 10,
+		MaxConcurrentReconciles: feedWorkers,
 		// Each spec runs its own.
 		SkipNameValidation: lo.ToPtr(true),
+		// The manager's default queue, which a stop drains before it shuts it down.
+		NewQueue: func(name string, rateLimiter workqueue.TypedRateLimiter[reconcile.Request]) workqueue.TypedRateLimitingInterface[reconcile.Request] {
+			queue = &drainingQueue{PriorityQueue: priorityqueue.New(name, func(o *priorityqueue.Opts[reconcile.Request]) { o.RateLimiter = rateLimiter })}
+			return queue
+		},
 	})
 	Expect(err).ToNot(HaveOccurred())
 	for _, src := range f.controller.Sources() {
@@ -111,8 +120,58 @@ func startInstanceTypeFeed(ctx context.Context, env *test.Environment, cloudProv
 			unregister()
 			cancel()
 			<-done
+			// No worker is left to use the queue: shutting it down now can't strand one.
+			if queue != nil {
+				queue.PriorityQueue.ShutDown()
+			}
 		})
 	}
+}
+
+// feedWorkers is the feed's MaxConcurrentReconciles.
+const feedWorkers = 10
+
+// drainingQueue is a priority queue that the controller's shutdown drains rather than shuts down: once ShutDown is
+// called, each worker's next Get returns shutdown, after it marks done whatever the queue handed it, and the stop
+// shuts the queue down once every worker has returned. controller-runtime's priority queue, at the version the go.mod
+// pins, can deadlock when it's shut down under workers: its handout holds the queue's locks while it sends to a worker
+// that has already left on the shutdown, so the workers still running block on those locks, and the controller's
+// Start never returns. A spec of a feed whose reconciles fail and requeue hit it ("should stop the instance type feed
+// while its reconciles fail and requeue").
+type drainingQueue struct {
+	priorityqueue.PriorityQueue[reconcile.Request]
+	draining atomic.Bool
+}
+
+// ShutDown makes each worker's next Get return shutdown, and hands each worker blocked in Get an item, which it marks
+// done and returns shutdown for. It leaves the queue running.
+func (q *drainingQueue) ShutDown() {
+	if q.draining.Swap(true) {
+		return
+	}
+	// One item for each worker that may be blocked in Get, under a name no NodeClass has.
+	for i := range feedWorkers {
+		q.PriorityQueue.Add(reconcile.Request{NamespacedName: types.NamespacedName{Name: fmt.Sprintf("/drain-%d", i)}})
+	}
+}
+
+func (q *drainingQueue) ShutDownWithDrain() { q.ShutDown() }
+
+func (q *drainingQueue) GetWithPriority() (reconcile.Request, int, bool) {
+	if q.draining.Load() {
+		return reconcile.Request{}, 0, true
+	}
+	req, priority, shutdown := q.PriorityQueue.GetWithPriority()
+	if !shutdown && q.draining.Load() {
+		q.PriorityQueue.Done(req)
+		return reconcile.Request{}, 0, true
+	}
+	return req, priority, shutdown
+}
+
+func (q *drainingQueue) Get() (reconcile.Request, bool) {
+	req, _, shutdown := q.GetWithPriority()
+	return req, shutdown
 }
 
 // Reconcile reconciles the feed, numbering the reconcile, and records it as the NodeClass's latest settled one once it

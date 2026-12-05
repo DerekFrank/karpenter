@@ -19,6 +19,9 @@ package expectations
 import (
 	"context"
 	"errors"
+	"math/rand"
+	"runtime/pprof"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,6 +195,55 @@ var _ = Describe("NewClusterState", func() {
 		nodeClass.Labels = map[string]string{"changed": "true"}
 		Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
 		Consistently(f.started.Load, time.Second).Should(Equal(reconciles))
+	})
+	It("should stop the instance type feed while its reconciles fail and requeue", func() {
+		s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed())
+		var names []string
+		for range 10 {
+			nc := test.NodeClass()
+			cloudProvider.SetErrorForNodeClass(nc.Name, errors.New("unavailable"))
+			ExpectApplied(ctx, env.Client, nc)
+			names = append(names, nc.Name)
+		}
+		// stopped stops a feed, and returns whether it stopped within the timeout, so that a feed that hangs fails the
+		// spec rather than hanging it.
+		stopped := func(stop func()) bool {
+			done := make(chan struct{})
+			go func() { defer close(done); stop() }()
+			select {
+			case <-done:
+				return true
+			case <-time.After(10 * time.Second):
+				return false
+			}
+		}
+		for range 20 {
+			f, stop := startInstanceTypeFeed(ctx, env, cloudProvider, s)
+			DeferCleanup(func() { stopped(stop) })
+			// Wake every NodeClass while their reconciles fail, so that some are in flight and some ready as it stops.
+			emitting, emitted := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(emitted)
+				for {
+					select {
+					case <-emitting:
+						return
+					default:
+						cloudProvider.EmitInstanceTypeChange(names[rand.Intn(len(names))]) //nolint:gosec
+					}
+				}
+			}()
+			started := f.started.Load()
+			Eventually(f.started.Load).Should(BeNumerically(">", started+20))
+			ok := stopped(stop)
+			close(emitting)
+			<-emitted
+			if !ok {
+				var dump strings.Builder
+				_ = pprof.Lookup("goroutine").WriteTo(&dump, 2)
+				Fail("the instance type feed didn't stop:\n" + dump.String())
+			}
+		}
 	})
 	It("should run no instance type feed WithoutInstanceTypeFeed", func() {
 		s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed())
