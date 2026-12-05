@@ -29,10 +29,12 @@ import (
 	"github.com/awslabs/operatorpkg/reconciler"
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/awslabs/operatorpkg/singleton"
+	"github.com/awslabs/operatorpkg/status"
 
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"go.uber.org/multierr"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
@@ -259,13 +261,22 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	outdatedNodes := lo.Reject(launchedNodeClaims(c.nodeClaims), func(e karpentercluster.NodeClaimEntry, _ int) bool {
 		return c.queue.HasNode(e) || karpentercluster.ViewOfNodeClaim(e).Deleting() || karpentercluster.ViewOfNodeClaim(e).RebootInProgress()
 	})
-	if err := RequireNoScheduleTaint(ctx, c.kubeClient, false, outdatedNodes...); err != nil {
+	// Only the nodes whose entries still carry the taint or the condition are read from and patched through the client:
+	// a node whose entry lags its write is cleaned up on a later pass.
+	tainted := lo.Filter(outdatedNodes, func(e karpentercluster.NodeClaimEntry, _ int) bool {
+		node := karpentercluster.ViewOfNodeClaim(e).Node()
+		return node != nil && lo.ContainsBy(node.Spec.Taints, func(t corev1.Taint) bool { return t.MatchTaint(&v1.DisruptedNoScheduleTaint) })
+	})
+	conditioned := lo.Filter(outdatedNodes, func(e karpentercluster.NodeClaimEntry, _ int) bool {
+		return e.Object.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeDisruptionReason) != nil
+	})
+	if err := RequireNoScheduleTaint(ctx, c.kubeClient, false, tainted...); err != nil {
 		if errors.IsConflict(err) {
 			return reconciler.Result{Requeue: true}, nil
 		}
 		return reconciler.Result{}, serrors.Wrap(fmt.Errorf("removing taint from nodes, %w", err), "taint", pretty.Taint(v1.DisruptedNoScheduleTaint))
 	}
-	if err := ClearNodeClaimsCondition(ctx, c.kubeClient, c.clock, v1.ConditionTypeDisruptionReason, outdatedNodes...); err != nil {
+	if err := ClearNodeClaimsCondition(ctx, c.kubeClient, c.clock, v1.ConditionTypeDisruptionReason, conditioned...); err != nil {
 		if errors.IsConflict(err) {
 			return reconciler.Result{Requeue: true}, nil
 		}

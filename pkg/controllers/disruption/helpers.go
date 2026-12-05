@@ -281,6 +281,38 @@ func GetCandidatesWithTotals(ctx context.Context, nodeClaims *karpentercluster.N
 	return filtered, nodePoolTotals, nil
 }
 
+// GetCandidatesOf returns the candidates GetCandidates would return among the launched NodeClaims named, each read
+// from the store as it is now, such as a command's candidates as it's validated, without building a candidate of every
+// other node.
+func GetCandidatesOf(ctx context.Context, names []string, nodeClaims *karpentercluster.NodeClaims, podsByNode *pod.Index[string],
+	instanceTypes *karpentercluster.InstanceTypes, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
+) ([]*Candidate, error) {
+	nodePoolMap, nodePoolToInstanceTypesMap, err := BuildNodePoolMap(ctx, kubeClient, cloudProvider, instanceTypes)
+	if err != nil {
+		return nil, err
+	}
+	pdbs, err := pdb.NewLimits(ctx, kubeClient)
+	if err != nil {
+		return nil, fmt.Errorf("tracking PodDisruptionBudgets, %w", err)
+	}
+	var fixedNowClk clock.Clock = fixedNowClock{Clock: clk, now: clk.Now()}
+	var candidates []*Candidate
+	for _, name := range names {
+		// The candidates only read their entries; one that's written is copied first.
+		e, ok := nodeClaims.Get(name, client.UnsafeDisableDeepCopy)
+		if !ok || !karpentercluster.Launched(e) {
+			continue
+		}
+		cn, err := NewCandidate(ctx, podsByNode, recorder, fixedNowClk, e, pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruptionClass)
+		if err != nil || !shouldDisrupt(ctx, cn) {
+			continue
+		}
+		candidates = append(candidates, cn)
+	}
+	return candidates, nil
+}
+
 // fixedNowClock is a clock that has a fixed value for now.
 type fixedNowClock struct {
 	clock.Clock
