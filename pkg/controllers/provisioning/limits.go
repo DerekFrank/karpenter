@@ -53,6 +53,8 @@ func (p *Provisioner) ReserveLimits(ctx context.Context, nodeClaims []*scheduler
 		if n.LimitsReserved {
 			continue
 		}
+		// The NodeClaim is named before anything is reserved for it, so that what's held names the NodeClaim it's for.
+		n.EnsureName()
 		nodePool := &v1.NodePool{}
 		err := p.kubeClient.Get(ctx, types.NamespacedName{Name: n.NodePoolName}, nodePool)
 		var reservations scheduler.Reservations

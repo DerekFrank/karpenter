@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -91,6 +92,20 @@ func NewNodeClaimTemplate(nodePool *v1.NodePool) *NodeClaimTemplate {
 	return nct
 }
 
+// nameSuffixLength is the length of the random suffix of a NodeClaim's name, as the API server's generateName gives it.
+const nameSuffixLength = 5
+
+// EnsureName names the NodeClaim the template creates, unless it's named already, and returns the name:
+// <nodepool>-<5 random lowercase alphanumerics>, the shape the API server's generateName gives, so that what's held for
+// the NodeClaim against its limits names it before it's created. Name each NodeClaim's own template, never one shared
+// by several. A NodeClaim the template doesn't name, such as a simulation's, gets the generateName <nodepool>-.
+func (i *NodeClaimTemplate) EnsureName() string {
+	if i.Name == "" {
+		i.Name = fmt.Sprintf("%s-%s", i.NodePoolName, utilrand.String(nameSuffixLength))
+	}
+	return i.Name
+}
+
 // resolveCustomLabelsFromRequirements resolves the concrete values for user-defined labels from a NodeClaimTemplate's
 // requirements.
 func (i *NodeClaimTemplate) resolveCustomLabelsFromRequirements() map[string]string {
@@ -154,9 +169,9 @@ func (i *NodeClaimTemplate) ToNodeClaim() *v1.NodeClaim {
 
 	nc := &v1.NodeClaim{
 		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: fmt.Sprintf("%s-", i.NodePoolName),
-			Annotations:  i.Annotations,
-			Labels:       i.Labels,
+			Name:        i.Name,
+			Annotations: i.Annotations,
+			Labels:      i.Labels,
 			OwnerReferences: []metav1.OwnerReference{
 				{
 					APIVersion:         object.GVK(&v1.NodePool{}).GroupVersion().String(),
@@ -168,6 +183,9 @@ func (i *NodeClaimTemplate) ToNodeClaim() *v1.NodeClaim {
 			},
 		},
 		Spec: i.Spec,
+	}
+	if nc.Name == "" {
+		nc.GenerateName = fmt.Sprintf("%s-", i.NodePoolName)
 	}
 	nc.Spec.Requirements = requirements.NodeSelectorRequirements()
 	if nc.Spec.TerminationGracePeriod == nil {

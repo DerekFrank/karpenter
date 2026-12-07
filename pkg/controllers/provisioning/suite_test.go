@@ -35,6 +35,7 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -1885,6 +1886,35 @@ var _ = Describe("Provisioning", func() {
 		})
 	})
 	Context("NodeClaim Creation", func() {
+		It("should name each NodeClaim before it creates it, as generateName would", func() {
+			nodePool := test.NodePool()
+			ExpectApplied(ctx, env.Client, nodePool)
+			results := ExpectProvisionedResults(ctx, env.Client, prov, test.UnschedulablePod())
+			Expect(results.NewNodeClaims).To(HaveLen(1))
+			names, err := prov.CreateNodeClaims(ctx, results.NewNodeClaims)
+			Expect(err).ToNot(HaveOccurred())
+			for i, name := range names {
+				Expect(name).To(MatchRegexp(`^%s-[a-z0-9]{5}$`, nodePool.Name))
+				Expect(results.NewNodeClaims[i].Name).To(Equal(name), "the NodeClaim was created under another name than it was given")
+				Expect(ExpectExists(ctx, env.Client, &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}}).GenerateName).To(BeEmpty())
+			}
+		})
+		It("should release what it reserved for a NodeClaim whose name another NodeClaim has", func() {
+			nodePool := test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{
+				Limits: v1.Limits(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100")}),
+			}})
+			ExpectApplied(ctx, env.Client, nodePool)
+			taken := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: nodePool.Name + "-taken"}})
+			ExpectApplied(ctx, env.Client, taken)
+			results := ExpectProvisionedResults(ctx, env.Client, prov, test.UnschedulablePod())
+			Expect(results.NewNodeClaims).To(HaveLen(1))
+			results.NewNodeClaims[0].Name = taken.Name
+			_, err := prov.CreateNodeClaims(ctx, results.NewNodeClaims)
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "created a NodeClaim under a name another has: %v", err)
+			Eventually(func(g Gomega) {
+				g.Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).ReservedResources).To(BeEmpty())
+			}).Should(Succeed())
+		})
 		It("should create a nodeclaim request with expected requirements", func() {
 			nodePool := test.NodePool()
 			ExpectApplied(ctx, env.Client, nodePool)

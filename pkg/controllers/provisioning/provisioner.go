@@ -700,6 +700,8 @@ func (p *Provisioner) Create(ctx context.Context, n *scheduler.NodeClaim, opts .
 	if err := p.kubeClient.Get(ctx, types.NamespacedName{Name: n.NodePoolName}, latest); err != nil {
 		return "", notCreatedError{fmt.Errorf("getting nodepool, %w", err)}
 	}
+	// The NodeClaim is named before anything is reserved for it, so that what's held names the NodeClaim it's for.
+	n.EnsureName()
 	// Reserve against the NodePool's limits unless the caller already has, as the disruption queue does before it marks
 	// its candidates. The caller binds or releases the reservation with the NodeClaim's others.
 	if !n.LimitsReserved {
@@ -715,11 +717,15 @@ func (p *Provisioner) Create(ctx context.Context, n *scheduler.NodeClaim, opts .
 	nodeClaim := n.ToNodeClaim()
 
 	if err := p.kubeClient.Create(ctx, nodeClaim); err != nil {
+		// A name another NodeClaim has is a definite failure, which releases what's held for this one; the next round
+		// names its NodeClaims anew.
+		if apierrors.IsAlreadyExists(err) {
+			return "", serrors.Wrap(fmt.Errorf("naming nodeclaim, %w", err), "NodeClaim", klog.KObj(nodeClaim))
+		}
 		return "", err
 	}
 
-	// Update pod to nodeClaim mapping for newly created nodeClaims. We do
-	// this here because nodeClaim does not have a name until it is created.
+	// Update pod to nodeClaim mapping for newly created nodeClaims.
 	p.podScheduling.MapToNodeClaims(map[string][]*corev1.Pod{nodeClaim.Name: n.Pods})
 
 	instanceTypeRequirement, _ := lo.Find(nodeClaim.Spec.Requirements, func(req v1.NodeSelectorRequirementWithMinValues) bool {
