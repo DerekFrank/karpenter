@@ -287,12 +287,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 		return reconciler.Result{}, nil
 	}
 
-	if err := resetUndriftedNodePoolBackoffs(ctx, c.queue.backoff); err != nil {
-		if errors.IsConflict(err) {
-			return reconciler.Result{Requeue: true}, nil
-		}
-		return reconciler.Result{}, fmt.Errorf("resetting drift back-off, %w", err)
-	}
+	resetUndriftedNodePoolBackoffs(ctx, c.queue.backoff)
 
 	// Attempt different disruption methods. We'll only let one method perform an action
 	for _, m := range c.methods {

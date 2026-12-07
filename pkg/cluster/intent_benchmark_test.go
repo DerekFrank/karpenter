@@ -39,7 +39,6 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	fakecp "sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
@@ -85,9 +84,7 @@ func intentCounts(b *testing.B, name string) map[string]float64 {
 // NodeClaims and Nodes churn and the clock steps, and reports, for each intent field, the retries
 // (karpenter_cluster_state_intent_retries_total) and conflicts (karpenter_cluster_state_intent_conflicts_total) per 1k
 // of the writes the sites writing it made. A write is one call of a site; a RetryOnConflict in it is a Get, a change
-// and an Update, again on each conflict. The drift back-off reset is ResetUndrifted's own sequence, so that it also
-// counts the resets that ran while a NodeClaim of the NodePool drifted between the read and the commit, which Drifted,
-// a derived field, doesn't conflict on.
+// and an Update, again on each conflict.
 // Run it with a fixed count, as -bench=IntentConflicts -benchtime=2000x, which is each writer's operations.
 func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 	const (
@@ -126,8 +123,6 @@ func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 		srcs.Put(version(pending[i].DeepCopy()))
 	}
 
-	var resets, racedResets atomic.Int64
-	backoff := disruption.NewDriftBackoff(clk, st.DriftBackoffs, st.DriftWindows)
 	// writers are the call sites, by name, each with the intent field it writes.
 	writers := map[string]site{
 		"PodScheduling.Ack": {field: fieldKey(metrics.PodIntentStore, metrics.SchedulingIntentField), write: func(w, i int) {
@@ -143,28 +138,6 @@ func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 		}},
 		"Registrations.Record": {field: fieldKey(metrics.NodePoolIntentStore, metrics.RegistrationIntentField), write: func(w, i int) {
 			_ = st.Registrations.Record(nodePools[(w+i)%numNodePools], 1, karpentercluster.RegistrationOutcome{Registered: i%3 != 0, Reason: "Failed"})
-		}},
-		"DriftBackoff.Fail": {field: fieldKey(metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField), write: func(w, i int) {
-			_, _ = backoff.Fail(nodePools[(w+i)%numNodePools], clk.Now())
-		}},
-		"DriftBackoff.ResetUndrifted": {field: fieldKey(metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField), write: func(w, i int) {
-			name := nodePools[(w+i)%numNodePools].Name
-			_ = karpentercluster.RetryOnConflict(metrics.NodePoolIntentStore, metrics.DriftBackoffIntentField, func() error {
-				e, ok := st.NodePools.Get(name)
-				if !ok || e.Intent.DriftBackoff.Value.Level == 0 || e.Derived.Drifted != 0 {
-					return nil
-				}
-				read := e.Derived.Drifted
-				e.Intent.DriftBackoff = karpenterstate.Intended[karpentercluster.DriftBackoff]{}
-				if err := st.DriftBackoffs.Update(name, &e); err != nil {
-					return err
-				}
-				resets.Add(1)
-				if e.Derived.Drifted != read {
-					racedResets.Add(1)
-				}
-				return nil
-			})
 		}},
 		"Deletion.Mark/Unmark": {field: fieldKey(metrics.NodeClaimIntentStore, metrics.DeletionIntentField), write: func(w, i int) {
 			name := f.nodeClaims[(w*31+i)%numNodes].Name
@@ -249,5 +222,4 @@ func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 		b.ReportMetric(1000*r/n, field+"-retries/1k")
 		b.ReportMetric(1000*c/n, field+"-conflicts/1k")
 	}
-	report("undrifted resets=%d, of which a NodeClaim drifted between the read and the commit=%d", resets.Load(), racedResets.Load())
 }

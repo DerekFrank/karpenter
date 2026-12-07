@@ -124,7 +124,7 @@ func NewControllers(
 		deviceAllocationController, virtualPodCache, predictionStore, s.Nomination, s.BufferPods, s.PodScheduling)
 	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder, s.NodeClaimsByProviderID)
 	disruptionQueue := disruption.NewQueue(kubeClient, recorder, s.NodeClaims, clock, p, s.Deletion,
-		disruption.NewDriftBackoff(clock, s.DriftBackoffs, s.DriftWindows))
+		disruption.NewDriftBackoff(clock, s.DriftBackoffs))
 	controllers := []controller.Controller{
 		p, evictionQueue, disruptionQueue,
 		disruption.NewController(ctx, clock, kubeClient, p, cloudProvider, recorder, s.NodeClaims, s.Nodes, s.Cluster, s.PodsByNode, s.InstanceTypes, s.NodeClasses, s.RepairPolicyMatcher, s.NodePools, disruptionQueue),

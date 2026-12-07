@@ -153,7 +153,7 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 	prov := provisioning.NewProvisioner(kubeClient, recorder, cp, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets,
 		cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, clk, deviceallocation.NewController(kubeClient),
 		virtualpods.NewVirtualPodCache(kubeClient), nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
-	queue := disruption.NewQueue(kubeClient, recorder, cs.NodeClaims, clk, prov, cs.Deletion, disruption.NewDriftBackoff(clk, cs.DriftBackoffs, cs.DriftWindows))
+	queue := disruption.NewQueue(kubeClient, recorder, cs.NodeClaims, clk, prov, cs.Deletion, disruption.NewDriftBackoff(clk, cs.DriftBackoffs))
 	c := disruption.MakeConsolidation(clk, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, kubeClient, prov, cp, recorder, queue)
 	var method disruption.Method
 	if multi {

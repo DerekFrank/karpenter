@@ -75,8 +75,8 @@ See [Holds](#holds).
   (`NodeKey` and `NodeView`), `cluster.go` (the synthetic
   `Cluster{}` and its cluster-wide values), `nodepool.go` (`NodePools` and
   its fields), split by concern into `nodepooldisruption.go` (the disruption
-  budget counts), `nodepooldriftbackoff.go` (the `DriftBackoffs` and
-  `DriftWindows` handles),
+  budget counts), `nodepooldriftbackoff.go` (`DriftBackoffs`, the held-only
+  drift back-off and window),
   `nodepoolmembers.go` (`LaunchedNodes` and `UnlaunchedNodeClaims`),
   `nodepoolregistration.go` (the `Registrations` handle and
   `RegistrationHealth`) and `nodepoolreservation.go` (the node count, replica,
@@ -1125,6 +1125,17 @@ type Derived struct {
   its NodeClaims are gone, which the NodePool metrics and balanced
   consolidation read through `Cost.PerHour`.
   A NodePool's `Cost` goes with its entry.
+- **A NodePool's drift back-off is held only.** `DriftBackoff` and
+  `DriftWindow` are each a `Derive` of the NodePool store onto itself that no
+  NodePool contributes to, so only disruption's holds set them, through
+  `DriftBackoffs`: the back-off with no TTL, until a successful replacement or
+  `ResetUndrifted` releases it by the NodePool's name (`Derivation.Release`),
+  and the window until its end, whose expiry notifies the entry and wakes
+  disruption. Each failure re-reserves both at the next level, the window
+  admitted only while the back-off is the one read and the level only while
+  the window is the one just held, a compare-and-swap in `admit`. Both end
+  with the NodePool or a new UID. Readers read them through
+  `DriftBackoffOf`, `DriftWindowOf` and `DriftBackoffAt`.
 
 ## The instance type layout
 

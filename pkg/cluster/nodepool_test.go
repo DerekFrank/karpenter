@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/conversion"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 
@@ -111,7 +112,7 @@ var _ = Describe("NodePool", func() {
 				got[name] = derivedOf(s.NodePools.Reader, name)
 			}
 			for _, name := range lo.Uniq(append(slices.Collect(maps.Keys(got)), slices.Collect(maps.Keys(want))...)) {
-				Expect(equality.Semantic.DeepEqual(nonzeroFields(got[name]), nonzeroFields(want[name]))).To(BeTrue(),
+				Expect(nodePoolFieldsEquality.DeepEqual(nonzeroFields(got[name]), nonzeroFields(want[name]))).To(BeTrue(),
 					"NodePool %q fields = %+v, want the recount %+v", name, got[name], want[name])
 			}
 		},
@@ -283,6 +284,14 @@ func recountNodePools(s State) map[string]NodePoolFields {
 	}
 	return want
 }
+
+// nodePoolFieldsEquality is equality.Semantic with the drift back-off fields compared by their Equal, since
+// equality.Semantic can't compare a time.Time.
+var nodePoolFieldsEquality = func() conversion.Equalities {
+	eq := conversion.EqualitiesOrDie(func(a, b DriftBackoff) bool { return a.Equal(b) }, func(a, b DriftWindow) bool { return a.Equal(b) })
+	maps.Copy(eq.Equalities, equality.Semantic.Equalities)
+	return eq
+}()
 
 // nonzeroFields drops the zero quantities a sum leaves, so that fields compare by what they count.
 func nonzeroFields(f NodePoolFields) NodePoolFields {

@@ -153,7 +153,7 @@ var _ = BeforeEach(func() {
 	// Build the queue, and the drift back-off it shares with the Drift methods, before the controller, whose methods
 	// take the queue's back-off.
 	env.Clock.SetTime(time.Now())
-	driftBackoff = disruption.NewDriftBackoff(env.Clock, cs.DriftBackoffs, cs.DriftWindows)
+	driftBackoff = disruption.NewDriftBackoff(env.Clock, cs.DriftBackoffs)
 	*queue = lo.FromPtr(disruption.NewQueue(env.Overlay, recorder, cs.NodeClaims, env.Clock, prov, cs.Deletion, driftBackoff))
 	disruptionController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
 

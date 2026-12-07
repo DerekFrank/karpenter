@@ -17,6 +17,8 @@ limitations under the License.
 package disruption_test
 
 import (
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/awslabs/operatorpkg/status"
@@ -27,8 +29,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -260,8 +264,14 @@ var _ = Describe("DriftBackoff", func() {
 		spark, ingress = test.NodePool(), test.NodePool()
 		ExpectApplied(ctx, env.Client, spark, ingress)
 		// The real delays, base and max, with the real jitter: each window is asserted within its bounds.
-		backoff = disruption.NewDriftBackoff(env.Clock, cs.DriftBackoffs, cs.DriftWindows)
+		backoff = disruption.NewDriftBackoff(env.Clock, cs.DriftBackoffs)
 	})
+	entry := func(nodePool *v1.NodePool) karpentercluster.NodePoolEntry {
+		GinkgoHelper()
+		e, ok := cs.NodePools.Get(nodePool.Name, client.UnsafeDisableDeepCopy)
+		Expect(ok).To(BeTrue())
+		return e
+	}
 	backedOff := func(nodePool *v1.NodePool) bool {
 		_, _, b := backoff.Get(nodePool)
 		return b
@@ -346,11 +356,51 @@ var _ = Describe("DriftBackoff", func() {
 		level, _, _ = backoff.Get(spark)
 		Expect(level).To(Equal(2))
 	})
+	It("should hold the window on the NodePool's entry until its end, and expire it there", func() {
+		Expect(backoff.Fail(spark, env.Clock.Now())).To(BeTrue())
+		_, until, _ := backoff.Get(spark)
+		Expect(karpentercluster.DriftWindowOf(entry(spark))).To(Equal(karpentercluster.DriftWindow{Level: 1, Until: until}))
+		Expect(karpentercluster.DriftBackoffOf(entry(spark)).Level).To(Equal(1))
+
+		env.Clock.Step(until.Sub(env.Clock.Now()) - time.Nanosecond)
+		Expect(karpentercluster.DriftWindowOf(entry(spark)).Level).To(Equal(1), "expired before its end")
+		env.Clock.Step(time.Nanosecond)
+		Expect(karpentercluster.DriftWindowOf(entry(spark))).To(BeZero(), "the store expired the window at its end")
+		Expect(karpentercluster.DriftBackoffOf(entry(spark)).Level).To(Equal(1), "the level expired with the window")
+	})
+	It("should advance the level by one for each window under concurrent failures, never skipping or losing one", func() {
+		const failures = 8
+		for want := 1; want <= 5; want++ {
+			expireWindow(spark)
+			start := make(chan struct{})
+			var recorded atomic.Int32
+			var wg sync.WaitGroup
+			for range failures {
+				wg.Go(func() {
+					defer GinkgoRecover()
+					<-start
+					ok, err := backoff.Fail(spark, env.Clock.Now())
+					Expect(err).ToNot(HaveOccurred())
+					if ok {
+						recorded.Add(1)
+					}
+				})
+			}
+			close(start)
+			wg.Wait()
+			Expect(recorded.Load()).To(Equal(int32(1)), "failures read together applied %d times, not once", recorded.Load())
+			level, until, b := backoff.Get(spark)
+			Expect(level).To(Equal(want))
+			Expect(b).To(BeTrue())
+			Expect(karpentercluster.DriftWindowOf(entry(spark))).To(Equal(karpentercluster.DriftWindow{Level: want, Until: until}),
+				"the window isn't the one the recorded level armed")
+		}
+	})
 	It("should return to healthy on Reset", func() {
 		Expect(backoff.Fail(spark, env.Clock.Now())).To(BeTrue())
 		Expect(backedOff(spark)).To(BeTrue())
 
-		Expect(backoff.Reset(spark.Name)).To(Succeed())
+		backoff.Reset(spark.Name)
 		level, _, b := backoff.Get(spark)
 		Expect(level).To(Equal(0))
 		Expect(b).To(BeFalse())
@@ -366,7 +416,7 @@ var _ = Describe("DriftBackoff", func() {
 		expireWindow(spark)
 		Expect(backoff.Fail(spark, env.Clock.Now())).To(BeTrue())
 
-		Expect(backoff.ResetUndrifted()).To(Succeed())
+		backoff.ResetUndrifted()
 		level, _, b := backoff.Get(spark)
 		Expect(level).To(Equal(0))
 		Expect(b).To(BeFalse())

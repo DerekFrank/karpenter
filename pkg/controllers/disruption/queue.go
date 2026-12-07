@@ -209,9 +209,7 @@ func (q *Queue) observeDriftOutcome(ctx context.Context, cmd *Command, succeeded
 		// A delete-only drift command can succeed by placing pods on existing capacity, which
 		// doesn't demonstrate that replacement capacity has recovered.
 		if len(cmd.Replacements) > 0 {
-			if err := q.backoff.Reset(nodePool.Name); err != nil {
-				log.FromContext(ctx).Error(err, "failed resetting drift back-off for nodepool", "NodePool", klog.KObj(nodePool))
-			}
+			q.backoff.Reset(nodePool.Name)
 		}
 		return
 	}

@@ -38,12 +38,6 @@ type NodePoolEntry = state.Entry[*v1.NodePool, NodePoolFields, NodePoolIntent]
 
 // NodePoolIntent is what Karpenter decided about a NodePool. It drops with the NodePool.
 type NodePoolIntent struct {
-	// DriftBackoff is the NodePool's drift replacement back-off level and its last failure, which hold until they're
-	// reset, written by disruption through the DriftBackoffs handle.
-	DriftBackoff state.Intended[DriftBackoff]
-	// DriftWindow is the level of the NodePool's drift back-off window while it holds, which lapses at the window's
-	// end, its Until, written after DriftBackoff.
-	DriftWindow state.Intended[int]
 }
 
 type nodePoolStore = state.Store[string, *v1.NodePool, NodePoolFields, NodePoolIntent]
@@ -94,6 +88,13 @@ type NodePoolFields struct {
 	// to DeriveLegacyNodeHealth accepts, fed by the Node store once a controller calls DeriveLegacyNodeHealth from its
 	// Register, and zero otherwise. It isn't NodeHealth, which the repair policy matcher decides.
 	LegacyNodeHealth NodeCounts
+	// DriftBackoff is the NodePool's drift replacement back-off level and its last failure, held by disruption through
+	// DriftBackoffs until it resets them, and zero otherwise: no NodePool contributes to it. Read it with
+	// DriftBackoffOf.
+	DriftBackoff DriftBackoff
+	// DriftWindow is the NodePool's drift back-off window, held by disruption through DriftBackoffs until the window's
+	// end, its Until, and zero otherwise: no NodePool contributes to it. Read it with DriftBackoffAt.
+	DriftWindow DriftWindow
 }
 
 // NodeClaimCounts are a NodePool's NodeClaims by state.

@@ -38,7 +38,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/controllers/metrics/nodepool"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	coreoptions "sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -212,11 +211,11 @@ var _ = Describe("Metrics", func() {
 		backOff := func() {
 			GinkgoHelper()
 			now := env.Clock.Now()
-			e, _ := cs.NodePools.Get(nodePool.Name)
-			e.Intent.DriftBackoff.Value = karpentercluster.DriftBackoff{Level: 1, LastFailure: now}
-			Expect(cs.DriftBackoffs.Update(nodePool.Name, &e)).To(Succeed())
-			e.Intent.DriftWindow = state.Intended[int]{Value: 1, Until: now.Add(time.Minute)}
-			Expect(cs.DriftWindows.Update(nodePool.Name, &e)).To(Succeed())
+			e, ok := cs.NodePools.Get(nodePool.Name)
+			Expect(ok).To(BeTrue())
+			window := karpentercluster.DriftWindow{Level: 1, Until: now.Add(time.Minute)}
+			Expect(cs.DriftBackoffs.Arm(nodePool.Name, e.Object.UID, karpentercluster.DriftBackoff{}, window, time.Minute)).To(BeTrue())
+			Expect(cs.DriftBackoffs.Record(nodePool.Name, e.Object.UID, window, karpentercluster.DriftBackoff{Level: 1, LastFailure: now})).To(BeTrue())
 		}
 		expectRemaining := func(seconds float64) {
 			GinkgoHelper()
@@ -243,8 +242,7 @@ var _ = Describe("Metrics", func() {
 			backOff()
 			expectRemaining(60)
 
-			Expect(cs.DriftBackoffs.Reset(nodePool.Name)).To(Succeed())
-			Expect(cs.DriftWindows.Reset(nodePool.Name)).To(Succeed())
+			cs.DriftBackoffs.Reset(nodePool.Name)
 			expectAbsent()
 		})
 		It("should delete the metric when the backoff window expires", func() {

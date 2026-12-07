@@ -52,14 +52,14 @@ type changeTracker interface{ trackChanges(*changes) }
 // NodeClass's feed status (karpentercluster.FeedInputs), which ends the wait on pending instance types, counts, as the sources enqueue it, so the run it wakes sees it, and so
 // does a managed NodePool's spec changing, through its generation. The cluster's counts changing NodeClaimsLaunched,
 // which ends the wait on it once the counts hold the change, doesn't count, since a launch also changes the NodeClaim's
-// inputs, and neither does a NodePool's drift back-off window arming or lapsing, which only drift reads.
+// inputs, and neither does a NodePool's drift back-off window arming or expiring, which only drift reads.
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
 		c.clusters.LaunchedSource(),
 		c.nodePools.Source(func(_ string, e karpentercluster.NodePoolEntry) any {
 			// The window's level and end, as values the semantic comparison can compare.
-			w := e.Intent.DriftWindow
-			return [2]int64{int64(w.Value), lo.Ternary(w.Until.IsZero(), 0, w.Until.UnixNano())}
+			w := karpentercluster.DriftWindowOf(e)
+			return [2]int64{int64(w.Level), lo.Ternary(w.Until.IsZero(), 0, w.Until.UnixNano())}
 		}),
 		karpenterstate.Wake(c.changes.add, c.nodeClaims.DisruptionSource(), c.nodes.RepairSource(), NodePoolSpecSource(c.nodePools, c.cloudProvider),
 			c.instanceTypes.Offerings.Source(karpentercluster.TermsOf), c.instanceTypes.Source(karpentercluster.ShapeOf), c.nodeClasses.Source(karpentercluster.FeedInputs)),

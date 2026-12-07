@@ -118,10 +118,8 @@ type State struct {
 	// Registrations is the handle of the launch outcomes recorded on NodePools, for the NodeClaim lifecycle controller,
 	// their one writer.
 	Registrations *Registrations
-	// DriftBackoffs is the handle of the drift back-off level on NodePools, and DriftWindows of its windows, for
-	// disruption, their one writer.
+	// DriftBackoffs holds the drift back-off level and window on NodePools, for disruption, their one writer.
 	DriftBackoffs *DriftBackoffs
-	DriftWindows  *DriftWindows
 
 	// Adjustments is the handle of the NodeOverlays' adjustments of the instance types and offerings, and of each
 	// NodeClass's overlay evaluation, for the nodeoverlay controller, their one writer.
@@ -272,7 +270,6 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		PodScheduling:            pod.NewScheduling(clk, pods),
 		Registrations:            newRegistrations(nodePools),
 		DriftBackoffs:            newDriftBackoffs(nodePools),
-		DriftWindows:             newDriftWindows(nodePools),
 		Adjustments:              adjustments,
 		InstanceTypePublisher:    newInstanceTypePublisher(instanceTypes, nodeClasses),
 		stores:                   stores,
