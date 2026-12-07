@@ -395,7 +395,7 @@ value sees the whole entry, as it always has.
   them, which recompute a source whose object is the same, it skips nothing,
   and `P`'s comparison does the work.
 - **Holds work as they do on a `Derive`.** It returns a `*Derivation`, so
-  `Reserve`, `ReserveEach` and `Remove` take it, a hold's value
+  `Reserve`, `ReserveEach`, `Release` and `Remove` take it, a hold's value
   being a contribution `C`. A source that holds a hold commits on every change,
   whatever its `P`, so the hold ends when its real contribution covers it or
   its object goes.

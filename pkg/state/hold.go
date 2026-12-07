@@ -285,6 +285,18 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) endLocked(s *sourceSlot[K2, C]) {
 	s.held = nil
 }
 
+// Release ends the hold source holds, whichever Reserve made it, and moves the field back to source's real
+// contribution, for a writer that ends a value it holds without keeping each Reserve's Hold: one whose holds replace
+// each other, such as a NodePool's drift back-off, which each failure re-reserves at its next level. Release of a source
+// that holds nothing does nothing.
+func (d *Derivation[K1, K2, O2, D2, I2, C]) Release(source K1) {
+	d.to.lock()
+	defer d.to.unlock()
+	if held := d.slots[source].held; held != nil {
+		d.releaseLocked(source, held)
+	}
+}
+
 // release ends held, if it's still source's hold, and moves the field back to source's real contribution.
 func (d *Derivation[K1, K2, O2, D2, I2, C]) release(source K1, held *provisional[K2, C]) {
 	d.to.lock()
