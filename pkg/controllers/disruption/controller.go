@@ -83,7 +83,7 @@ func nominated(nodeClaims *karpentercluster.NodeClaims, nodeClaimName string, no
 // from the store as it is now.
 func hasBufferPods(nodeClaims *karpentercluster.NodeClaims, nodeClaimName string) bool {
 	e, _ := nodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
-	return karpentercluster.HasBufferPods(e)
+	return nodeClaims.HasBufferPods(e)
 }
 
 type Controller struct {

@@ -20,15 +20,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 // DisruptionSource is the NodeClaim store narrowed to what disruption decides on, for the controllers that decide on
-// it: disruption, and the pod deletion cost, which ranks the nodes as disruption would disrupt them. It enqueues every
-// NodeClaim it holds, then each one whose inputs change. A managed node's Node and the pods bound to it are on its
+// it: disruption, and the pod deletion cost, which ranks the nodes as disruption would disrupt them. It wakes for every
+// NodeClaim it holds, then for each one whose inputs change. A managed node's Node and the pods bound to it are on its
 // NodeClaim's entry, so the one store covers them; the repair policies its Node matches are on the Node's entry, which
-// node.Store.RepairSource wakes on.
+// node.Store.RepairSource wakes on. The buffer pods the provisioner's last pass placed on each node are in their own
+// store, which wakes it as a count changes. It's a state.Wake, which enqueues one empty request and folds into another
+// Wake, as each of its controllers folds it.
 func (n *NodeClaims) DisruptionSource() source.SyncingSource {
-	return n.Source(disruptionInputsOf)
+	return state.Wake(nil, n.Source(disruptionInputsOf), n.bufferPods.Source(nil))
 }
 
 // disruptionInputs are what disruption decides on about each NodeClaim's entry: whether it's a node yet and linked to
@@ -47,7 +50,6 @@ type disruptionInputs struct {
 	Consolidatable    bool
 	Rebooting         bool
 	DoNotDisrupt      bool
-	BufferPods        bool
 
 	Initialized      bool
 	NodeDoNotDisrupt bool
@@ -67,7 +69,6 @@ func disruptionInputsOf(_ string, e NodeClaimEntry) any {
 		Consolidatable:    conditionTrue(nc, v1.ConditionTypeConsolidatable),
 		Rebooting:         conditionTrue(nc, v1.ConditionTypeRebooting),
 		DoNotDisrupt:      nc.Annotations[v1.DoNotDisruptAnnotationKey] == "true",
-		BufferPods:        e.Intent.BufferPods.Value > 0,
 	}
 	if node := e.Derived.Linked.Node; node != nil {
 		u := e.Derived.Linked.Usage

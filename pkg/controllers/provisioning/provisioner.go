@@ -116,8 +116,8 @@ type Provisioner struct {
 	deviceAllocationController *deviceallocation.Controller
 	virtualPodCache            *virtualpods.Cache
 	predictionStore            *prediction.Store
-	// nomination and bufferPods are the handles of the intents the provisioner writes on NodeClaims, and
-	// podScheduling the handle of what it decides about each pod.
+	// nomination is the handle of the intent the provisioner writes on NodeClaims, bufferPods that of the buffer pods
+	// its last pass placed on each NodeClaim's node, and podScheduling the handle of what it decides about each pod.
 	nomination    *karpentercluster.Nomination
 	bufferPods    *karpentercluster.BufferPods
 	podScheduling *clusterpod.Scheduling
@@ -264,9 +264,7 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 		if err := p.updateBufferProvisioningStatus(ctx, results); err != nil {
 			log.FromContext(ctx).Error(err, "updating CapacityBuffer provisioning status")
 		}
-		if err := p.bufferPods.Replace(bufferPodCountsFromResults(results)); err != nil {
-			log.FromContext(ctx).Error(err, "recording CapacityBuffer pod counts")
-		}
+		p.bufferPods.Replace(bufferPodCountsFromResults(results))
 	}
 	// The next trigger wakes the next pass.
 	if len(results.NewNodeClaims) == 0 {

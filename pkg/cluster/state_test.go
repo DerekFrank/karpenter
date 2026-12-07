@@ -1605,5 +1605,5 @@ func nodeClaimEntryOf(node *corev1.Node) karpentercluster.NodeClaimEntry {
 
 func hasBufferPods(nodeClaimName string) bool {
 	e, _ := cs.NodeClaims.Get(nodeClaimName)
-	return karpentercluster.HasBufferPods(e)
+	return cs.NodeClaims.HasBufferPods(e)
 }

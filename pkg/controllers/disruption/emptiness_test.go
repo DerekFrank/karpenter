@@ -836,9 +836,9 @@ var _ = Describe("Emptiness", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 			// Mark the node as hosting buffer pods
-			Expect(cs.BufferPods.Replace(map[string]int{
+			cs.BufferPods.Replace(map[string]int{
 				nodeClaim.Name: 3,
-			})).To(Succeed())
+			})
 
 			ExpectSingletonReconciled(ctx, disruptionController)
 
@@ -853,15 +853,15 @@ var _ = Describe("Emptiness", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 			// First: mark node as hosting buffer pods
-			Expect(cs.BufferPods.Replace(map[string]int{
+			cs.BufferPods.Replace(map[string]int{
 				nodeClaim.Name: 2,
-			})).To(Succeed())
+			})
 
 			ExpectSingletonReconciled(ctx, disruptionController)
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
 
 			// Now: buffer consumed (real pods took the space, or buffer deleted)
-			Expect(cs.BufferPods.Replace(map[string]int{})).To(Succeed())
+			cs.BufferPods.Replace(map[string]int{})
 
 			ExpectSingletonReconciled(ctx, disruptionController)
 			ExpectObjectReconciled(ctx, env.Client, queue, nodeClaim)
@@ -877,9 +877,9 @@ var _ = Describe("Emptiness", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node, node2}, []*v1.NodeClaim{nodeClaim, nodeClaim2})
 
 			// Only node1 hosts buffer pods
-			Expect(cs.BufferPods.Replace(map[string]int{
+			cs.BufferPods.Replace(map[string]int{
 				nodeClaim.Name: 1,
-			})).To(Succeed())
+			})
 
 			ExpectSingletonReconciled(ctx, disruptionController)
 			ExpectObjectReconciled(ctx, env.Client, queue, nodeClaim2)
@@ -898,9 +898,9 @@ var _ = Describe("Emptiness", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 			// Node has both real pods and buffer pods
-			Expect(cs.BufferPods.Replace(map[string]int{
+			cs.BufferPods.Replace(map[string]int{
 				nodeClaim.Name: 2,
-			})).To(Succeed())
+			})
 
 			ExpectSingletonReconciled(ctx, disruptionController)
 
@@ -914,10 +914,10 @@ var _ = Describe("Emptiness", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node, node2}, []*v1.NodeClaim{nodeClaim, nodeClaim2})
 
 			// Both nodes host buffer pods
-			Expect(cs.BufferPods.Replace(map[string]int{
+			cs.BufferPods.Replace(map[string]int{
 				nodeClaim.Name:  2,
 				nodeClaim2.Name: 3,
-			})).To(Succeed())
+			})
 
 			ExpectSingletonReconciled(ctx, disruptionController)
 
@@ -932,9 +932,9 @@ var _ = Describe("Emptiness", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 			// Buffer pods were cleared (count = 0 explicitly)
-			Expect(cs.BufferPods.Replace(map[string]int{
+			cs.BufferPods.Replace(map[string]int{
 				nodeClaim.Name: 0,
-			})).To(Succeed())
+			})
 
 			ExpectSingletonReconciled(ctx, disruptionController)
 			ExpectObjectReconciled(ctx, env.Client, queue, nodeClaim)

@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -76,14 +77,11 @@ type NodeClaimIntent struct {
 	// Nomination marks the node as the target of a pending pod in a recent scheduling pass, until it lapses.
 	// Provisioning holds its handle.
 	Nomination state.Intended[bool]
-	// BufferPods counts the virtual CapacityBuffer pods the provisioner's last scheduling pass placed on the node.
-	// Provisioning holds its handle.
-	BufferPods state.Intended[int]
 }
 
 // NodeClaimEntry is a NodeClaim's entry, a managed node's: the NodeClaim, the Node it links with that Node's usage, and
-// the intent kept about the node. ViewOfNodeClaim reads its facts; Registered, InFlight, Deleting, Nominated and
-// HasBufferPods read what only a managed node has.
+// the intent kept about the node. ViewOfNodeClaim reads its facts; Registered, InFlight, Deleting and Nominated read
+// what only a managed node has, and NodeClaims.HasBufferPods the buffer pods on it.
 type NodeClaimEntry = state.Entry[*v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]
 
 type nodeClaimStore = state.Store[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]
@@ -104,6 +102,9 @@ type NodeClaims struct {
 	// byProviderID is NodeClaimsByProviderID, and byNodePool indexes the NodeClaims by their NodePool label.
 	byProviderID *NodeClaimIndex[string]
 	byNodePool   *NodeClaimIndex[string]
+	// bufferPods are the buffer pod counts of the provisioner's last scheduling pass, by NodeClaim name, which the
+	// BufferPods handle feeds and HasBufferPods reads.
+	bufferPods *state.Store[string, BufferPodCount, struct{}, struct{}]
 }
 
 func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKind) *NodeClaims {
@@ -120,6 +121,7 @@ func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKin
 		byNodePool: state.NewIndex(store, func(_ string, e NodeClaimEntry) []string {
 			return lo.Ternary(e.Object.Labels[v1.NodePoolLabelKey] != "", []string{e.Object.Labels[v1.NodePoolLabelKey]}, nil)
 		}),
+		bufferPods: state.NewStore[string, BufferPodCount, struct{}, struct{}](),
 	}
 }
 
@@ -149,8 +151,22 @@ func Nominated(e NodeClaimEntry, now time.Time) bool {
 	return nominated && holds
 }
 
-// HasBufferPods returns whether the provisioner's last scheduling pass placed a virtual buffer pod on the managed node.
-func HasBufferPods(e NodeClaimEntry) bool { return e.Intent.BufferPods.Value > 0 }
+// HasBufferPods returns whether the provisioner's last scheduling pass placed a virtual buffer pod on the managed node
+// of e, the NodeClaim's entry.
+func (n *NodeClaims) HasBufferPods(e NodeClaimEntry) bool { return n.BufferPodCount(e) > 0 }
+
+// BufferPodCount returns how many virtual buffer pods the provisioner's last scheduling pass placed on the managed node
+// of e, the NodeClaim's entry: a count recorded for another NodeClaim of the same name, by UID, doesn't count.
+func (n *NodeClaims) BufferPodCount(e NodeClaimEntry) int {
+	if e.Object == nil {
+		return 0
+	}
+	b, ok := n.bufferPods.Get(e.Object.Name)
+	if !ok || b.Object.UID != e.Object.UID {
+		return 0
+	}
+	return b.Object.Count
+}
 
 // linkedNodeKey is the NodeClaim a tracked Node links to: the one its owner reference names, by name and UID. A Node
 // whose owner reference names another UID, such as one left from an earlier NodeClaim of the same name, links to
@@ -291,38 +307,41 @@ func (n *Nomination) Nominate(ctx context.Context, nodeClaimName string) error {
 		nodeClaimName, state.Intended[bool]{Value: true, Until: n.clock.Now().Add(NominationWindow(ctx))})
 }
 
-// BufferPods is the handle of the buffer pod counts on NodeClaims' nodes, which the provisioner holds.
+// BufferPodCount is the count of the virtual CapacityBuffer pods the provisioner's last scheduling pass placed on a
+// NodeClaim's node, and the UID of the NodeClaim it was placed on, so that a NodeClaim recreated under the name doesn't
+// read it.
+type BufferPodCount struct {
+	UID   types.UID
+	Count int
+}
+
+// BufferPods is the handle of the buffer pod counts on NodeClaims' nodes, a plain store keyed by NodeClaim name, which
+// the provisioner, its one writer, holds: virtual pods never bind, and each pass replaces the whole set.
 type BufferPods struct {
-	intent     *nodeClaimIntent[int]
 	nodeClaims *NodeClaims
 }
 
 func newBufferPods(n *NodeClaims) *BufferPods {
-	return &BufferPods{
-		intent:     intent.New(n.store, intent.NodeClaimResource, metrics.NodeClaimIntentStore, metrics.BufferPodsIntentField, bufferPodsOf),
-		nodeClaims: n,
-	}
+	return &BufferPods{nodeClaims: n}
 }
-
-func bufferPodsOf(i *NodeClaimIntent) *state.Intended[int] { return &i.BufferPods }
 
 // Replace replaces the buffer pod counts with counts, by NodeClaim name. The provisioner calls it after each
 // scheduling pass with the virtual buffer pods it placed on each node; a node missing from counts no longer hosts any,
-// and its count is written to zero. Each count that changes is a Get and an Update of the NodeClaim's entry, again on
-// a conflict, since the provisioner can't requeue a pass. It returns the Conflict errors of the counts whose retries
-// ran out.
-func (b *BufferPods) Replace(counts map[string]int) error {
-	var errs error
-	write := func(name string, count int) {
-		errs = multierr.Append(errs, intent.Write(b.nodeClaims.Reader, b.intent, bufferPodsOf, metrics.NodeClaimIntentStore, metrics.BufferPodsIntentField, name, state.Intended[int]{Value: count}))
-	}
-	for name, e := range b.nodeClaims.List(client.UnsafeDisableDeepCopy) {
-		if _, ok := counts[name]; !ok && e.Intent.BufferPods.Value != 0 {
-			write(name, 0)
+// and its count drops, as does that of a NodeClaim gone since the last pass. A NodeClaim cluster state doesn't hold is
+// skipped. Each count is recorded with the UID of the NodeClaim it's of.
+func (b *BufferPods) Replace(counts map[string]int) {
+	store := b.nodeClaims.bufferPods
+	for name := range store.List(client.UnsafeDisableDeepCopy) {
+		if _, ok := counts[name]; !ok {
+			store.Feed(name, BufferPodCount{})
 		}
 	}
 	for name, count := range counts {
-		write(name, count)
+		e, ok := b.nodeClaims.Get(name, client.UnsafeDisableDeepCopy)
+		if !ok || count == 0 {
+			store.Feed(name, BufferPodCount{})
+			continue
+		}
+		store.Feed(name, BufferPodCount{UID: e.Object.UID, Count: count})
 	}
-	return errs
 }
