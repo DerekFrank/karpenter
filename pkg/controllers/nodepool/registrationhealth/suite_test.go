@@ -90,9 +90,9 @@ func record(registered bool) {
 // expectRecordUntouched expects nothing recorded for the NodePool, so the controller wrote no outcome.
 func expectRecordUntouched() {
 	GinkgoHelper()
-	np, ok := nodePools.Get(nodePool.Name)
+	_, ok := nodePools.Get(nodePool.Name)
 	Expect(ok).To(BeTrue())
-	Expect(np.Intent.Registration.Value).To(BeZero(), "the controller recorded launch outcomes")
+	Expect(nodePools.Registration(nodePool.Name)).To(BeZero(), "the controller recorded launch outcomes")
 }
 
 func expectCondition(want metav1.ConditionStatus) {

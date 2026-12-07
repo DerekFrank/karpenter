@@ -112,22 +112,11 @@ func (c *Controller) Reconcile(ctx context.Context, nodePool *v1.NodePool) (reco
 	return reconcile.Result{}, nil
 }
 
-// registration is what this controller reads of a NodePool's entry: the NodePool's generation, and the spec and health
-// of its recorded launch outcomes.
-type registration struct {
-	Generation int64
-	Key        cluster.RegistrationKey
-	Health     cluster.RegistrationHealth
-}
-
-// registrations is the NodePool store narrowed to registration: it reconciles each NodePool at startup, on a NodePool
-// spec change, and when a recorded outcome changes its health, and not on the NodePool's every status update. A
-// NodePool that's gone takes its outcomes with it, and needs no reconcile.
+// registrations reconciles each NodePool at startup, on a NodePool spec change, and when a recorded outcome changes its
+// health, and not on the NodePool's every status update. A NodePool that's gone takes its outcomes with it, and needs
+// no reconcile.
 func (c *Controller) registrations() source.SyncingSource {
-	return c.nodePools.Source(func(_ string, e cluster.NodePoolEntry) any {
-		r := e.Intent.Registration.Value
-		return registration{Generation: e.Object.Generation, Key: r.RegistrationKey, Health: r.Health()}
-	})
+	return c.nodePools.RegistrationSource()
 }
 
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {

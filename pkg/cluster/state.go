@@ -242,7 +242,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	adjustments := newAdjustments(instanceTypes, nodeClasses)
 	nodeClaims.deriveCost(ctx, instanceTypes)
 	stores := []interface{ Close() }{nodeClaims.store, nodeClaims.bufferPods, nodes, pods, csiNodes, daemonSets, pvcs, clusters.store,
-		nodePools.store, quotaState.quotas, instanceTypes.store, instanceTypes.offerings,
+		nodePools.store, nodePools.registrations.store, quotaState.quotas, instanceTypes.store, instanceTypes.offerings,
 		nodeOverlays.store, adjustments.capacity, adjustments.price}
 	for _, k := range nodeClasses.kinds {
 		stores = append(stores, k.store)

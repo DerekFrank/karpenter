@@ -46,8 +46,7 @@ func registrationNodePool(name string) *v1.NodePool {
 
 // registration returns what's recorded on the NodePool's entry.
 func registration(s *NodePools, name string) Registration {
-	e, _ := s.store.Get(name)
-	return e.Intent.Registration.Value
+	return s.Registration(name)
 }
 
 func recordOutcome(rec *Registrations, nodePool *v1.NodePool, registered bool) {
@@ -194,9 +193,7 @@ var _ = Describe("NodePool Registration", func() {
 		expectRegistration(s, np, RegistrationUnhealthy)
 
 		remove(np)
-		got := registration(s, np.Name)
-		Expect(got.UID).To(BeEmpty(), "Registration = %+v once the NodePool is gone, want none", got)
-		Expect(got.Outcomes).To(BeNil(), "Registration = %+v once the NodePool is gone, want none", got)
+		Eventually(func() Registration { return registration(s, np.Name) }).Should(BeZero(), "outcomes once the NodePool is gone, want none")
 		_, ok := s.store.Get(np.Name)
 		Expect(ok).To(BeFalse(), "a gone NodePool keeps its entry")
 		Expect(apierrors.IsNotFound(rec.Record(np, registrationNodeClassGeneration, RegistrationOutcome{Registered: true}))).To(BeTrue(), "a record for a NodePool cluster state doesn't hold, want NotFound")
@@ -210,7 +207,7 @@ var _ = Describe("NodePool Registration", func() {
 		replacement := registrationNodePool(np.Name)
 		remove(np)
 		apply(replacement)
-		Expect(registration(s, np.Name).Outcomes).To(BeNil(), "outcomes once another NodePool took the name, want none")
+		Eventually(func() []bool { return registration(s, np.Name).Outcomes }).Should(BeNil(), "outcomes once another NodePool took the name, want none")
 		Eventually(func() int { return derivedOf(s.Reader, np.Name).NodeClaims.Active }).Should(Equal(1), "once another NodePool took the name, want the counts kept")
 	})
 })

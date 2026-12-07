@@ -38,9 +38,6 @@ type NodePoolEntry = state.Entry[*v1.NodePool, NodePoolFields, NodePoolIntent]
 
 // NodePoolIntent is what Karpenter decided about a NodePool. It drops with the NodePool.
 type NodePoolIntent struct {
-	// Registration is the NodePool's recent launch outcomes, recorded by the NodeClaim lifecycle controller through the
-	// Registrations handle.
-	Registration state.Intended[Registration]
 	// DriftBackoff is the NodePool's drift replacement back-off level and its last failure, which hold until they're
 	// reset, written by disruption through the DriftBackoffs handle.
 	DriftBackoff state.Intended[DriftBackoff]
@@ -119,6 +116,9 @@ type NodePools struct {
 	nodeClaims *NodeClaims
 	// legacyNodeHealth records that DeriveLegacyNodeHealth built LegacyNodeHealth's Derive.
 	legacyNodeHealth builtOnce
+	// registrations are the launch outcomes recorded about each NodePool, which the Registrations handle feeds and
+	// RegistrationHealth reads.
+	registrations *registrationStore
 }
 
 // newNodePools returns the NodePools' entries, derived from the NodeClaim and Node stores, and the instance types an
@@ -151,7 +151,8 @@ func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, no
 			return newNodeCount(matcher != nil && matcher.MatchesAny(e.Object))
 		},
 		func(f *NodePoolFields) *NodeCounts { return &f.NodeHealth }, state.FromObject())
-	return &NodePools{Reader: store.Reader, store: store, usage: usage, counts: counts, nodeClaims: nodeClaims}
+	return &NodePools{Reader: store.Reader, store: store, usage: usage, counts: counts, nodeClaims: nodeClaims,
+		registrations: newRegistrationStore(store)}
 }
 
 // nodePoolOfNodeClaim is the NodePool a NodeClaim counts toward: its NodePool label, for as long as it exists. Each
