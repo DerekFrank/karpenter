@@ -26,9 +26,10 @@ in `Derived`. See [Claims](#earmark).
 ## Layout
 
 - **`pkg/state`** holds the primitives, which know no object kinds: `Entry`,
-  `Store` and `Reader` (`NewObjectStore`, `NewStore`, with `WithClock` and
-  `WithFilter`), `Derive` (`Derivation`, `Contribution`, `Keys`,
-  and the options `FromObject`, `Reads` and `Affects`), the shared contributions `Count`, `Sum`
+  `Store` and `Reader` (`NewObjectStore`, `NewStore`, with `WithClock`,
+  `WithEqual` and `WithFilter`), `Derive` (`Derivation`, `Contribution`, `Keys`,
+  and the options `FromObject`, `Reads` and `Affects`), `DeriveFrom`
+  (`Projection`, `KeysOf`, `Deps`, `Dep`, `ObjectOf` and `ProjectObject`), the shared contributions `Count`, `Sum`
   and `Value`, `NewIndex` (`Index`), `NewIntent` (`Intent`, `Intended`),
   `NewEarmark` (`Earmark`, `Claim`), and the sources `Reader.Source`, `Requires`
   and `Wake`. The shared contribution to a `corev1.ResourceList` field is
@@ -124,7 +125,7 @@ There are two kinds of store. They differ only in where the object comes from:
 | Store | Made with | Object | Written by |
 |---|---|---|---|
 | object store | `NewObjectStore[K, S, D, I](from, opts...)`, with `WithFilter(func(S) bool)` and `WithClock(clk)` | the newest version of each object of kind `S` that `from` holds, keyed by its name for a `string` `K`, and by its namespaced name for a `types.NamespacedName` `K`; any other `K` panics | `from`: the overlay client's `Source` for the kind, or `statetest.Objects` in a `pkg/state` primitive spec, a benchmark or the scheduling properties harness |
-| store | `NewStore[K, O, D, I](opts...)`, with `WithClock(clk)` | a Go type a feed reports, or the zero `O` for an entry that exists only by its contributions | `Feed`, and `Derive`s and `Earmark`, whose contributions keep an entry |
+| store | `NewStore[K, O, D, I](opts...)`, with `WithClock(clk)` and `WithEqual(func(a, b O) bool)` | a Go type a feed reports, or the zero `O` for an entry that exists only by its contributions | `Feed`, and `Derive`s and `Earmark`, whose contributions keep an entry |
 
 - **An entry exists while it has an object, or, in a `NewStore` store, a
   contribution.** An object store's entry drops when the informer deletes the
@@ -179,7 +180,11 @@ There are two kinds of store. They differ only in where the object comes from:
   panics: it has no source.
 - **A feed upserts one entry with `Feed(key, obj)`.** `Feed` with the zero
   object drops the object, and the entry with it unless something contributes
-  to it. `Feed` of an object store panics: its source feeds it.
+  to it. An object equal to the one held, by `WithEqual`'s func or else
+  `reflect.DeepEqual`, writes and notifies nothing: an `O` whose values
+  reflection mustn't walk, such as one holding `scheduling.Requirements`, whose
+  `String` caches itself, takes `WithEqual`. `Feed` of an object store panics:
+  its source feeds it.
 - **`Reader`** is a store's read-only handle: `Get`, `List`, `Subscribe`,
   `Synced` and `Source`. `pkg/cluster` exports Readers. See
   [Reading](#reading).
@@ -325,7 +330,74 @@ target, for a `Derive` whose configuration is replaced.
 the source's object, such as a Node's NodePool label: it recomputes only when
 the object changes, so a change of the entry's `Derived`, such as a pod binding
 to the Node, costs a comparison. The source's object type is comparable, as a
-pointer to an API object is, and `FromObject` with `Reads` or `Affects` panics.
+pointer to an API object is, and a `Derive` with `FromObject` and `Reads` or
+`Affects` panics. A `DeriveFrom` takes either with it.
+
+### DeriveFrom
+
+A sketch, of pods onto the size of the volumes their Nodes mount:
+
+```go
+type podVolumes struct{ Node string; Size int64 }           // what the contribution reads, and nothing else
+func (p podVolumes) Equal(o podVolumes) bool { return p == o }
+
+state.DeriveFrom(pods, nodes,
+	func(_ types.NamespacedName, p podVolumes) string { return p.Node }, // key, of the projection
+	func(k types.NamespacedName, e pod.Entry, deps state.Deps[types.NamespacedName, *corev1.Pod, pod.Derived, pod.Intent]) podVolumes {
+		p := podVolumes{Node: e.Object.Spec.NodeName}
+		for _, name := range claimsOf(e.Object) {
+			v, _ := state.Dep(deps, pvcs, types.NamespacedName{Namespace: k.Namespace, Name: name}) // a key mountsPVCs returns
+			p.Size += v.Object.Size
+		}
+		return p
+	},
+	func(_ types.NamespacedName, p podVolumes) volumeUsage { return volumeUsage{size: p.Size} }, // sees only p
+	usageField, state.Reads(pvcs, mountsPVCs))
+```
+
+`DeriveFrom(from, to, key, project, contribution, field, opts...)` is a
+`Derive` from a projection of the source entry. It's opt-in: a plain `Derive`'s
+value sees the whole entry, as it always has.
+
+- **`project(k, entry, deps)` picks out a `P`**, everything the key and the
+  contribution read, folding in what it reads of the deps. `P` is a
+  `state.Projection[P]`: `Equal(P) bool`, which runs under the target's lock,
+  so it's pure and cheap.
+- **`key(k, p)` and `contribution(k, p)` see only `P`**, never the entry: a
+  contribution can't read anything its `P` doesn't contain. `key` is a
+  `state.KeysOf`, one key or a set, as a `Derive`'s `Keys` is, but of `P`,
+  so that everything the Derive commits follows from `P`.
+- **Only a changed `P` recomputes.** Each change of the source entry, or of a
+  dep it reads, re-runs `project`; a `P` equal, by its `Equal`, to the one the
+  committed contribution was computed from recomputes nothing, commits nothing
+  and notifies no one. An unequal one recomputes the key and contribution and
+  commits them as a `Derive` does, comparing the contribution with its own
+  `Equal`. So a pod change its contribution doesn't read, or a dep change the
+  projection leaves out, costs a projection and a comparison.
+- **`project` reads deps through `state.Dep(deps, dep, key)`**, the dep
+  store's own entry, read-only. `dep` is a store the `DeriveFrom` `Reads`
+  with an `of` that returns `key` for the entry, or one it `Affects`, any of
+  whose keys it may read. `Dep` panics on any other read, naming the source,
+  the key and the store, since a change of a dep nothing declared would
+  recompute nothing. A dep change re-runs `project` only for the sources that
+  read it, and commits only those whose `P` changed. `Deps` is a value of the
+  source's types, so `Dep` is type-checked against the store and key; it's
+  good only for the `project` call it's passed to.
+- **`ProjectObject` is `FromObject` as a projection**: `ObjectOf[O]`, the
+  source's object, compared by identity, so a change of the entry's `Derived`
+  or `Intent`, or a touch another `Derive`'s `Reads` makes, commits nothing.
+  `FromObject` is accepted on a `DeriveFrom`: without `Reads` or `Affects` it
+  skips a change that leaves the object as it was before projecting it; with
+  them, which recompute a source whose object is the same, it skips nothing,
+  and `P`'s comparison does the work.
+- **Holds work as they do on a `Derive`.** It returns a `*Derivation`, so
+  `Reserve`, `ReserveEach`, `NewEarmark` and `Remove` take it, a hold's value
+  being a contribution `C`. A source that holds a hold commits on every change,
+  whatever its `P`, so the hold ends when its real contribution covers it or
+  its object goes.
+- **A recompute that read a source or a dep before it changed is refused at
+  commit**, as a `Derive`'s is: the comparison and the commit each check that
+  the source's slot is still the one projected.
 
 ### Shared contributions
 
@@ -1146,7 +1218,7 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   the store's `Reader`;
 - a `Subscribe` in a `New*` function outside `pkg/state` and `pkg/cluster`;
 - a store, `Derive`, index, intent handle or `Earmark` (`NewObjectStore`,
-  `NewStore`, `Derive`, `NewIndex`, `NewIntent`, `NewEarmark`) built anywhere
+  `NewStore`, `Derive`, `DeriveFrom`, `NewIndex`, `NewIntent`, `NewEarmark`) built anywhere
   but `pkg/state` itself, `pkg/cluster` or a test;
 - outside `pkg/state` and `pkg/cluster`, a call of a `pkg/cluster` builder
   anywhere but a `Register(context.Context, manager.Manager) error` method or a
@@ -1165,7 +1237,7 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   which runs as a manager runnable;
 - a `RequeueAfter` in a controller that reads stores, unless the line carries
   `//storelint:deadline <reason>` or `//storelint:poll <what it polls>`;
-- a `Derive`'s or a `NewEarmark`'s `field` that returns its parameter, the
+- a `Derive`'s, a `DeriveFrom`'s or a `NewEarmark`'s `field` that returns its parameter, the
   whole `Derived`, rather than the address of one field (`&d.X`): a func
   literal, a function the package declares, or a variable assigned one;
 - a `Contribution` type without a `statetest.ExpectContribution` test in the

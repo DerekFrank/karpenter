@@ -41,6 +41,7 @@ func TestCallsBuilders(t *testing.T) {
 func TestDerivesOneField(t *testing.T) {
 	s := state.NewStore[string, string, int, struct{}]()
 	state.Derive(s.Reader, state.NewStore[string, string, int, struct{}](), nil, nil, func(n *int) *int { return n }) // want `the field func of state.Derive returns its parameter, the whole Derived`
+	state.DeriveFrom(s.Reader, state.NewStore[string, string, int, struct{}](), nil, nil, nil, func(n *int) *int { return n }) // want `the field func of state.DeriveFrom returns its parameter, the whole Derived`
 }
 
 // A test builds cluster state over the env's sources: through expectations.NewClusterState, or with WithSources.

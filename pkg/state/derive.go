@@ -64,9 +64,12 @@ type Derivation[K1, K2 comparable, O2, D2, I2, C any] struct {
 	update func(fields *D2, next, prev C)
 	// equal is the contribution's Equal: whether next would leave the field as prev did.
 	equal func(prev, next C) bool
-	// read computes a source key's contribution, and returns the slot it computed it from.
-	read    func(K1) (slot any, next record[K2, C], contributes bool)
-	current func(K1) any
+	// read computes a source key's contribution, and returns the slot it computed it from, for a Derive.
+	read func(K1) (slot any, next record[K2, C], contributes bool)
+	// applyFrom applies a source key's latest entry for a DeriveFrom, in place of read: it recomputes the contribution
+	// only once the entry's projection changes.
+	applyFrom func(K1)
+	current   func(K1) any
 	// uidOf returns the UID of the source object a slot read holds, the empty UID for a source that isn't an API
 	// object, and whether the source exists.
 	uidOf      func(slot any) (types.UID, bool)
@@ -186,8 +189,9 @@ func (fromObject) deriveOption() {}
 // FromObject is the option of a Derive whose key and value read only the source entry's object, such as a Node's
 // NodePool label: it recomputes an entry's contribution only when its object changes, so a change of the entry's
 // Derived or Intent, such as a pod binding to a Node, costs a comparison. The source's object type is comparable, as a
-// pointer to an API object is, or the Derive panics, as it does with Reads too, since a change of a store it Reads
-// recomputes the source entry while leaving its object as it is.
+// pointer to an API object is, or the Derive panics, as a Derive does with Reads or Affects too, since a change of a
+// store it Reads recomputes the source entry while leaving its object as it is. A DeriveFrom takes it with either: see
+// DeriveFrom, and ProjectObject, the projection FromObject is.
 func FromObject() DeriveOption { return fromObject{} }
 
 // follower is a Reads of a source store keyed by K1.
@@ -297,33 +301,86 @@ func (a affects[K1, K3, O3, D3, I3]) follow(touch func(K1)) func() {
 // briefly lag from. to is synced once from is.
 func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, C], KS Keys[K1, O1, D1, I1, K2]](from Reader[K1, O1, D1, I1], to *Store[K2, O2, D2, I2],
 	key KS, value func(K1, Entry[O1, D1, I1]) C, field func(*D2) *F, opts ...DeriveOption) *Derivation[K1, K2, O2, D2, I2, C] {
-	src := from.s
+	cfg := deriveConfigOf[K1, O1, D1, I1](opts)
 	var unchanged func(Change[K1, O1, D1, I1]) bool
-	var follows []follower[K1, O1, D1, I1]
-	var affected []affector[K1]
-	var expired func()
+	if cfg.fromObject {
+		if len(cfg.follows)+len(cfg.affected) != 0 {
+			panic("a Derive with FromObject and Reads or Affects: a dep's change leaves the source's object as it is")
+		}
+		unchanged = sameObject[K1, O1, D1, I1]
+	}
+	cfg.checkFromObject()
+	d := newDerivation[K1, K2, O1, D1, I1, O2, D2, I2, F, C](from, to, field, cfg)
+	src := from.s
+	keyOf, set := recordKeys[K1, Entry[O1, D1, I1], K2, C](any(key))
+	d.set = set
+	d.read = func(k K1) (any, record[K2, C], bool) {
+		v, ok := src.slots.Load(k)
+		if !ok {
+			return nil, record[K2, C]{set: set}, false
+		}
+		sl := v.(*slot[O1, D1, I1])
+		if !sl.exists {
+			return v, record[K2, C]{set: set}, false
+		}
+		next := keyOf(k, sl.entry)
+		if next.len() == 0 {
+			return v, next, false
+		}
+		next.value = value(k, sl.entry)
+		return v, next, true
+	}
+	startDerivation(d, from, cfg, unchanged)
+	return d
+}
+
+// deriveConfig is a Derive's options.
+type deriveConfig[K1 comparable, O1, D1, I1 any] struct {
+	fromObject bool
+	follows    []follower[K1, O1, D1, I1]
+	affected   []affector[K1]
+	expired    func()
+	// deps are the Reads and Affects among the options: the stores a DeriveFrom's project may read through Dep.
+	deps []DeriveOption
+}
+
+func deriveConfigOf[K1 comparable, O1, D1, I1 any](opts []DeriveOption) deriveConfig[K1, O1, D1, I1] {
+	var cfg deriveConfig[K1, O1, D1, I1]
 	for _, opt := range opts {
 		switch o := opt.(type) {
 		case onExpire:
-			expired = o.fn
+			cfg.expired = o.fn
 		case fromObject:
-			unchanged = func(c Change[K1, O1, D1, I1]) bool {
-				return c.Existed && c.Exists && any(c.Old.Object) == any(c.New.Object)
-			}
+			cfg.fromObject = true
 		case follower[K1, O1, D1, I1]:
-			follows = append(follows, o)
+			cfg.follows = append(cfg.follows, o)
+			cfg.deps = append(cfg.deps, o)
 		case affector[K1]:
-			affected = append(affected, o)
+			cfg.affected = append(cfg.affected, o)
+			cfg.deps = append(cfg.deps, o)
 		default:
 			panic(fmt.Sprintf("%T doesn't configure a Derive from a store of %s keyed by %s", opt, reflect.TypeFor[O1](), reflect.TypeFor[K1]()))
 		}
 	}
-	if unchanged != nil && len(follows)+len(affected) != 0 {
-		panic("a Derive with FromObject and Reads or Affects: a dep's change leaves the source's object as it is")
-	}
-	if unchanged != nil && !reflect.TypeFor[O1]().Comparable() {
+	return cfg
+}
+
+// checkFromObject panics on FromObject of a store whose object type isn't comparable.
+func (cfg deriveConfig[K1, O1, D1, I1]) checkFromObject() {
+	if cfg.fromObject && !reflect.TypeFor[O1]().Comparable() {
 		panic(fmt.Sprintf("FromObject of a store of %s, which isn't comparable", reflect.TypeFor[O1]()))
 	}
+}
+
+// sameObject is whether a change of a source entry left its object as it was, a change FromObject skips.
+func sameObject[K1 comparable, O1, D1, I1 any](c Change[K1, O1, D1, I1]) bool {
+	return c.Existed && c.Exists && any(c.Old.Object) == any(c.New.Object)
+}
+
+// newDerivation returns a Derivation from from onto the field field points to in to's entries, without its read.
+func newDerivation[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, C]](from Reader[K1, O1, D1, I1], to *Store[K2, O2, D2, I2],
+	field func(*D2) *F, cfg deriveConfig[K1, O1, D1, I1]) *Derivation[K1, K2, O2, D2, I2, C] {
+	src := from.s
 	d := &Derivation[K1, K2, O2, D2, I2, C]{
 		uidOf: func(v any) (types.UID, bool) {
 			sl, ok := v.(*slot[O1, D1, I1])
@@ -348,50 +405,43 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 		to:         to.s,
 		slots:      map[K1]sourceSlot[K2, C]{},
 		covers:     func(real, held C) bool { return real.Covers(held) },
-		onExpire:   expired,
-	}
-	// keyOf returns an entry's record, without its value.
-	var keyOf func(K1, Entry[O1, D1, I1]) record[K2, C]
-	set := true
-	switch k := any(key).(type) {
-	case func(K1, Entry[O1, D1, I1]) K2:
-		set = false
-		keyOf = func(source K1, e Entry[O1, D1, I1]) record[K2, C] { return record[K2, C]{key: k(source, e)} }
-	case func(K1, Entry[O1, D1, I1]) []K2:
-		keyOf = func(source K1, e Entry[O1, D1, I1]) record[K2, C] {
-			return record[K2, C]{keys: unique(k(source, e)), set: true}
-		}
-	}
-	d.set = set
-	d.read = func(k K1) (any, record[K2, C], bool) {
-		v, ok := src.slots.Load(k)
-		if !ok {
-			return nil, record[K2, C]{set: set}, false
-		}
-		sl := v.(*slot[O1, D1, I1])
-		if !sl.exists {
-			return v, record[K2, C]{set: set}, false
-		}
-		next := keyOf(k, sl.entry)
-		if next.len() == 0 {
-			return v, next, false
-		}
-		next.value = value(k, sl.entry)
-		return v, next, true
+		onExpire:   cfg.expired,
 	}
 	if any(src) == any(to.s) {
 		// A Derive from a store onto itself, such as a Node's repair matches onto its entry, is synced once its sweep is:
 		// the store reports its own feed's sync.
 		d.fromSynced = func() bool { return true }
 	}
-	to.s.lock()
-	to.s.addSourceLocked(d, d.synced, d.stop, d.targetGoneLocked)
-	to.s.unlock()
+	return d
+}
+
+// recordKeys returns the func that computes a source's record, without its value, from a Derive's key, of the source
+// entry, or a DeriveFrom's, of its projection, and whether the record is keyed by a set.
+func recordKeys[K1 comparable, A any, K2 comparable, C any](key any) (func(K1, A) record[K2, C], bool) {
+	switch k := key.(type) {
+	case func(K1, A) K2:
+		return func(source K1, a A) record[K2, C] { return record[K2, C]{key: k(source, a)} }, false
+	case func(K1, A) []K2:
+		return func(source K1, a A) record[K2, C] { return record[K2, C]{keys: unique(k(source, a)), set: true} }, true
+	default:
+		panic(fmt.Sprintf("%T isn't the key of a Derive", key))
+	}
+}
+
+// startDerivation registers d as a source of its target, follows the stores its options name, then follows from and
+// applies every entry from holds. unchanged, if it isn't nil, returns whether a change of from can't change a
+// contribution, which d then skips.
+func startDerivation[K1, K2 comparable, O1, D1, I1, O2, D2, I2, C any](d *Derivation[K1, K2, O2, D2, I2, C], from Reader[K1, O1, D1, I1],
+	cfg deriveConfig[K1, O1, D1, I1], unchanged func(Change[K1, O1, D1, I1]) bool) {
+	src := from.s
+	d.to.lock()
+	d.to.addSourceLocked(d, d.synced, d.stop, d.targetGoneLocked)
+	d.to.unlock()
 	// Every Reads' index is built before any follows, so that each touch re-runs the of of each: of may read the stores
 	// the Derive Reads.
-	reindex := make([]indexer[K1, O1, D1, I1], 0, len(follows))
-	starts := make([]func([]indexer[K1, O1, D1, I1]) func(), 0, len(follows))
-	for _, f := range follows {
+	reindex := make([]indexer[K1, O1, D1, I1], 0, len(cfg.follows))
+	starts := make([]func([]indexer[K1, O1, D1, I1]) func(), 0, len(cfg.follows))
+	for _, f := range cfg.follows {
 		idx, follow := f.index(src)
 		reindex = append(reindex, idx)
 		starts = append(starts, follow)
@@ -399,7 +449,7 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 	for _, follow := range starts {
 		d.follows = append(d.follows, follow(reindex))
 	}
-	for _, a := range affected {
+	for _, a := range cfg.affected {
 		d.follows = append(d.follows, a.follow(func(k K1) { src.touch(k, reindex) }))
 	}
 	d.unsubscribe = from.Subscribe(func(c Change[K1, O1, D1, I1]) {
@@ -411,7 +461,6 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 		d.apply(k)
 	}
 	d.swept.Store(true)
-	return d
 }
 
 // synced returns whether the target holds what from held once from synced.
@@ -475,6 +524,10 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) Remove() {
 // from's slot for k is still the one it computed from, and recomputes otherwise, so the last commit for k is from k's
 // latest entry. A store's slots never change once stored, so a slot that's still current holds the entry it read.
 func (d *Derivation[K1, K2, O2, D2, I2, C]) apply(k K1) {
+	if d.applyFrom != nil {
+		d.applyFrom(k)
+		return
+	}
 	for {
 		read, next, contributes := d.read(k)
 		if d.commit(k, read, next, contributes) {
@@ -486,6 +539,11 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) apply(k K1) {
 // commit commits a contribution of k computed from the slot read, and returns false, committing nothing, if read is no
 // longer from's slot for k.
 func (d *Derivation[K1, K2, O2, D2, I2, C]) commit(k K1, read any, next record[K2, C], contributes bool) bool {
+	return d.commitWith(k, read, next, contributes, nil)
+}
+
+// commitWith commits as commit does, and calls committed, if it isn't nil, under to's lock once it commits.
+func (d *Derivation[K1, K2, O2, D2, I2, C]) commitWith(k K1, read any, next record[K2, C], contributes bool, committed func()) bool {
 	d.to.lock()
 	defer d.to.unlock()
 	if d.current(k) != read {
@@ -493,6 +551,9 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) commit(k K1, read any, next record[K
 	}
 	if !d.removed {
 		d.commitLocked(k, read, next, contributes)
+		if committed != nil {
+			committed()
+		}
 	}
 	return true
 }

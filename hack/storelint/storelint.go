@@ -87,11 +87,11 @@ const (
 
 // builders are the pkg/state functions that build a store, a Derive, Earmark or an intent handle.
 var builders = map[string]bool{
-	"NewObjectStore": true, "NewStore": true, "Derive": true, "NewEarmark": true, "NewIntent": true, "NewIndex": true,
+	"NewObjectStore": true, "NewStore": true, "Derive": true, "DeriveFrom": true, "NewEarmark": true, "NewIntent": true, "NewIndex": true,
 }
 
 // derives are the builders whose second argument is the target they write.
-var derives = map[string]bool{"Derive": true}
+var derives = map[string]bool{"Derive": true, "DeriveFrom": true}
 
 // writes are the client methods that write the object they're passed with the server's response.
 var writes = map[string]bool{"Create": true, "Update": true, "Patch": true, "Delete": true}
