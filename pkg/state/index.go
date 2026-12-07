@@ -1,0 +1,223 @@
+/*
+Copyright The Kubernetes Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package state
+
+import (
+	"fmt"
+	"iter"
+	"reflect"
+	"slices"
+	"sync"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// Index relates each value of type V that an entry of a store returns to the keys of the entries that return it, such
+// as the pods that mount each PVC. Make one with NewIndex.
+type Index[K comparable, O, D, I any, V comparable] struct {
+	s      *core[K, O, D, I]
+	values func(K, Entry[O, D, I]) []V
+	// of are each indexed key's values, unique, under the store's lock.
+	of map[K][]V
+	// keys are each value's keys, a []K replaced, never changed, on each change, so that List reads without a lock.
+	keys sync.Map // V -> []K
+}
+
+// indexer is an Index of a store, whatever its value type, which the store keeps under its lock.
+type indexer[K comparable, O, D, I any] interface {
+	updateLocked(key K, next *slot[O, D, I])
+}
+
+// NewIndex indexes s's entries by the values values returns of each, such as the pods by each Node they're bound to,
+// so that List returns the entries that return a value. The store keeps it under its lock on every change of an entry:
+// an entry that exists is indexed under each of its values, and one that stops existing leaves every value. NewIndex
+// indexes the entries s holds before it returns. values runs under the store's lock, so it's pure, cheap and never
+// blocks; it may return a value more than once.
+func NewIndex[K comparable, O, D, I any, V comparable](s *Store[K, O, D, I], values func(K, Entry[O, D, I]) []V) *Index[K, O, D, I, V] {
+	return newIndex(s.s, values)
+}
+
+func newIndex[K comparable, O, D, I any, V comparable](c *core[K, O, D, I], values func(K, Entry[O, D, I]) []V) *Index[K, O, D, I, V] {
+	x := &Index[K, O, D, I, V]{s: c, values: values, of: map[K][]V{}}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.slots.Range(func(k, v any) bool {
+		x.updateLocked(k.(K), v.(*slot[O, D, I]))
+		return true
+	})
+	c.indexes = append(slices.Clip(c.indexes), x)
+	return x
+}
+
+// removeIndex stops keeping x, for a Derive's Reads that stopped.
+func (c *core[K, O, D, I]) removeIndex(x indexer[K, O, D, I]) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.indexes = slices.DeleteFunc(slices.Clone(c.indexes), func(other indexer[K, O, D, I]) bool { return other == x })
+}
+
+// List returns the entries that exist and that return v, in no particular order, such as the pods bound to a Node:
+// matching a field is the index's List, where the client's would take client.MatchingFields. It reads v's keys without
+// a lock, then Gets each, so it skips a key whose entry has since gone, and each entry is from one moment, as
+// Reader.List's are; an entry that changed since the keys were read may no longer return v, so a reader re-checks it.
+// It takes the options listOptionsOf parses, and copies each entry as Reader.List does.
+func (x *Index[K, O, D, I, V]) List(v V, opts ...client.ListOption) iter.Seq2[K, Entry[O, D, I]] {
+	o := listOptionsOf[O](opts)
+	keys := x.lookup(v)
+	r := Reader[K, O, D, I]{x.s}
+	return func(yield func(K, Entry[O, D, I]) bool) {
+		for _, k := range keys {
+			e, ok := r.get(k)
+			if !ok || !o.matches(e.Object) {
+				continue
+			}
+			if !o.unsafeDisableDeepCopy {
+				e = r.s.copied(e)
+			}
+			if !yield(k, e) {
+				return
+			}
+		}
+	}
+}
+
+// listOptions are the options a store's List takes.
+type listOptions struct {
+	// selector filters by the object's labels, nil for every object.
+	selector labels.Selector
+	// unsafeDisableDeepCopy is client.UnsafeDisableDeepCopy: the read returns the store's own objects.
+	unsafeDisableDeepCopy bool
+}
+
+// listOptionsOf parses the options a Reader's List and an Index's List take: client.UnsafeDisableDeepCopy, and a label
+// selector, client.MatchingLabels or client.MatchingLabelsSelector, which needs O to be a metav1.Object. Any other
+// option panics, naming it, such as client.MatchingFields, which an Index's List serves, and client.InNamespace.
+func listOptionsOf[O any](opts []client.ListOption) listOptions {
+	var parsed client.ListOptions
+	for _, opt := range opts {
+		switch opt.(type) {
+		case client.MatchingLabels, client.MatchingLabelsSelector, client.UnsafeDisableDeepCopyOption:
+			opt.ApplyToList(&parsed)
+		case client.MatchingFields, client.MatchingFieldsSelector:
+			panic(fmt.Sprintf("a store's List doesn't take a %T: match a field with an Index's List", opt))
+		default:
+			panic(fmt.Sprintf("a store's List doesn't take a %T", opt))
+		}
+	}
+	o := listOptions{selector: parsed.LabelSelector, unsafeDisableDeepCopy: parsed.UnsafeDisableDeepCopy != nil && *parsed.UnsafeDisableDeepCopy}
+	if o.selector != nil && !reflect.TypeFor[O]().Implements(reflect.TypeFor[metav1.Object]()) {
+		panic(fmt.Sprintf("a label selector on a store of %s, which isn't a metav1.Object", reflect.TypeFor[O]()))
+	}
+	return o
+}
+
+// getOptionsOf parses the options a Reader's Get takes, client.UnsafeDisableDeepCopy, and returns whether it's set. Any
+// other option panics, naming it. It reads the option's value rather than applying it to a client.GetOptions, which
+// allocates, since a hot read such as a scrape's per-pod Node lookup takes it.
+func getOptionsOf(opts []client.GetOption) (unsafeDisableDeepCopy bool) {
+	for _, opt := range opts {
+		o, ok := opt.(client.UnsafeDisableDeepCopyOption)
+		if !ok {
+			panic(fmt.Sprintf("a store's Get doesn't take a %T", opt))
+		}
+		unsafeDisableDeepCopy = bool(o)
+	}
+	return unsafeDisableDeepCopy
+}
+
+// matches returns whether obj is one the options select.
+func (o listOptions) matches(obj any) bool {
+	return o.selector == nil || o.selector.Matches(labels.Set(obj.(metav1.Object).GetLabels()))
+}
+
+// lookup returns v's keys, which the caller doesn't change.
+func (x *Index[K, O, D, I, V]) lookup(v V) []K {
+	keys, _ := x.keys.Load(v)
+	ks, _ := keys.([]K)
+	return ks
+}
+
+// indexLocked moves key in each index to the values of next, the slot about to be stored under it.
+func (c *core[K, O, D, I]) indexLocked(key K, next *slot[O, D, I]) {
+	for _, x := range c.indexes {
+		x.updateLocked(key, next)
+	}
+}
+
+// updateLocked moves key from the values it's indexed under to next's: none if next's entry doesn't exist.
+func (x *Index[K, O, D, I, V]) updateLocked(key K, next *slot[O, D, I]) {
+	var values []V
+	if next.exists {
+		values = unique(x.values(key, next.entry))
+	}
+	prev := x.of[key]
+	if slices.Equal(prev, values) {
+		return
+	}
+	for _, v := range prev {
+		if !slices.Contains(values, v) {
+			x.removeLocked(v, key)
+		}
+	}
+	for _, v := range values {
+		if !slices.Contains(prev, v) {
+			x.addLocked(v, key)
+		}
+	}
+	if len(values) == 0 {
+		delete(x.of, key)
+	} else {
+		x.of[key] = values
+	}
+}
+
+func (x *Index[K, O, D, I, V]) addLocked(v V, key K) {
+	// Clip makes append copy, so a reader's keys never change.
+	x.keys.Store(v, append(slices.Clip(x.lookup(v)), key))
+}
+
+func (x *Index[K, O, D, I, V]) removeLocked(v V, key K) {
+	keys := x.lookup(v)
+	i := slices.Index(keys, key)
+	if i < 0 {
+		return
+	}
+	if len(keys) == 1 {
+		x.keys.Delete(v)
+		return
+	}
+	x.keys.Store(v, slices.Delete(slices.Clone(keys), i, i+1))
+}
+
+// unique returns values without repeats, in their order, copying them only if they repeat, since they can be the
+// entry's. An entry returns few values, so it compares each with those before it.
+func unique[V comparable](values []V) []V {
+	for i := 1; i < len(values); i++ {
+		if slices.Contains(values[:i], values[i]) {
+			out := slices.Clone(values[:i])
+			for _, v := range values[i+1:] {
+				if !slices.Contains(out, v) {
+					out = append(out, v)
+				}
+			}
+			return out
+		}
+	}
+	return values
+}
