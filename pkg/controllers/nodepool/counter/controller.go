@@ -84,7 +84,7 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 	stored := nodePool.Object.DeepCopy()
-	nodePool.Object.Status.Resources = lo.Assign(BaseResources, nodePool.Derived.Usage)
+	nodePool.Object.Status.Resources = lo.Assign(BaseResources, nodePool.Derived.StatusUsage)
 	nodes := nodePool.Object.Status.Resources[resources.Node]
 	nodePool.Object.Status.Nodes = new(nodes.Value())
 	if !equality.Semantic.DeepEqual(stored, nodePool.Object) {

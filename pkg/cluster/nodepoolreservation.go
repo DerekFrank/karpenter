@@ -17,21 +17,27 @@ limitations under the License.
 package cluster
 
 import (
+	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	utilrand "k8s.io/apimachinery/pkg/util/rand"
 
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
-// ReservationTTL bounds how long a reservation holds against a NodePool for a NodeClaim that is never created or never counted, such
-// as one whose caller dropped it, or whose create failed ambiguously.
+// ReservationTTL bounds how long what's held against a NodePool or a CapacityQuota for a NodeClaim holds when the
+// NodeClaim never counts in its place, such as one whose caller dropped it, or whose create failed ambiguously.
 const ReservationTTL = 2 * time.Minute
 
-// Reservation holds one node against a NodePool's node limit for a NodeClaim a controller is about to create, until the
-// NodePool's counts include that NodeClaim. Bind it to the NodeClaim once created, or Release it if it won't be.
-type Reservation = *state.Claim[string, string, state.Count]
+// Reservation is one node held against a static NodePool's node limit and replicas for the NodeClaim NodeClaimName,
+// which a caller is about to create, until the NodePool's NodeClaims count that NodeClaim in its place. Release it if
+// the NodeClaim won't be created.
+type Reservation struct {
+	NodeClaimName string
+	*state.Hold
+}
 
 // Reservations are the Reservations one ReserveReplicas or ReserveReplacements granted.
 type Reservations []Reservation
@@ -43,30 +49,63 @@ func (r Reservations) Release() {
 	}
 }
 
-// ReserveReplicas reserves nodes for a static NodePool's NodeClaims a caller is about to create, up to replicas less the
-// NodePool's active and reserved nodes, and without its active, deleting and reserved nodes exceeding limit, and returns
-// a Reservation for each. Each admit checks both bounds under the store's lock, so a node another controller reserves
-// meanwhile, such as a disruption replacement, counts against replicas however the two interleave.
+// nameSuffixLength is the length of the random suffix of a NodeClaim's name, as the API server's generateName gives it.
+const nameSuffixLength = 5
+
+// NodeClaimName returns a new name for a NodeClaim of the NodePool: <nodepool>-<5 random lowercase alphanumerics>, the
+// shape the API server's generateName gives, so that what's held for a NodeClaim names it before it's created.
+func NodeClaimName(nodePoolName string) string {
+	return fmt.Sprintf("%s-%s", nodePoolName, utilrand.String(nameSuffixLength))
+}
+
+// oneActive is what's held for a NodeClaim about to be created against its NodePool's NodeClaims counts.
+func oneActive(nodeClaimCount, bool) nodeClaimCount { return nodeClaimCount{active: 1} }
+
+// reserveNodes holds one active node for each of up to wanted NodeClaims, each named anew (NodeClaimName), while admit
+// accepts the NodePool's fields with it held, under one hold of the store's lock, and returns a Reservation for each.
+func (n *NodePools) reserveNodes(nodePoolName string, wanted int64, admit func(NodePoolFields) bool) Reservations {
+	var names []string
+	holds := n.counts.ReserveEach(func(yield func(string) bool) {
+		for range max(0, wanted) {
+			names = append(names, NodeClaimName(nodePoolName))
+			if !yield(names[len(names)-1]) {
+				return
+			}
+		}
+	}, []string{nodePoolName}, oneActive, ReservationTTL, nil, func(_ string, f NodePoolFields) bool { return admit(f) })
+	reservations := make(Reservations, len(holds))
+	for i, hold := range holds {
+		reservations[i] = Reservation{NodeClaimName: names[i], Hold: hold}
+	}
+	return reservations
+}
+
+// ReserveReplicas reserves nodes for a static NodePool's NodeClaims a caller is about to create, each named anew, up to
+// replicas less the NodePool's active nodes, held ones among them, and without its active and deleting nodes
+// exceeding limit, and returns a Reservation for each. Each admit checks both bounds under the store's lock, and the
+// reservations are granted under one hold of it, so a node another controller reserves meanwhile, such as a disruption
+// replacement, counts against replicas however the two interleave.
 func (n *NodePools) ReserveReplicas(nodePoolName string, replicas, limit int64) Reservations {
-	return n.reservations.Reserve(nodePoolName, int(max(0, replicas)), 1, nil, func(f NodePoolFields) bool {
-		return int64(f.NodeClaims.Active+f.Reserved) <= replicas && int64(f.NodeClaims.Active+f.NodeClaims.Deleting+f.Reserved) <= limit
+	return n.reserveNodes(nodePoolName, replicas, func(f NodePoolFields) bool {
+		return int64(f.NodeClaims.Active) <= replicas && int64(f.NodeClaims.Active+f.NodeClaims.Deleting) <= limit
 	})
 }
 
-// ReserveReplacements reserves up to wanted nodes to replace as many of a static NodePool's nodes, each staged while
-// the node it replaces still counts, and returns a Reservation for each, and whether replicas refused one. Each admit
-// checks, under the store's lock, that the NodePool's active, deleting and reserved nodes don't exceed limit, and then
-// that its active nodes and the nodes others reserved don't exceed replicas, so a replacement is never staged while a
-// scale-down is due or another reserver's nodes already fill replicas. A replacement's own reservation, and those granted
-// before it, aren't counted against replicas, since each replaces a node that counts as active until it's marked.
+// ReserveReplacements reserves up to wanted nodes to replace as many of a static NodePool's nodes, each named anew and
+// staged while the node it replaces still counts, and returns a Reservation for each, and whether replicas refused
+// one. Each admit checks, under the store's lock, that the NodePool's active and deleting nodes, held ones among them,
+// don't exceed limit, and then that its active nodes, less the replacements granted, don't exceed replicas, so a
+// replacement is never staged while a scale-down is due or another reserver's nodes already fill replicas. A
+// replacement's own hold, and those granted before it, aren't counted against replicas, since each replaces a node that
+// counts as active until it's marked.
 func (n *NodePools) ReserveReplacements(nodePoolName string, replicas, limit, wanted int64) (Reservations, bool) {
 	var granted int
 	var overReplicas bool
-	reservations := n.reservations.Reserve(nodePoolName, int(max(0, wanted)), 1, nil, func(f NodePoolFields) bool {
-		if int64(f.NodeClaims.Active+f.NodeClaims.Deleting+f.Reserved) > limit {
+	reservations := n.reserveNodes(nodePoolName, wanted, func(f NodePoolFields) bool {
+		if int64(f.NodeClaims.Active+f.NodeClaims.Deleting) > limit {
 			return false
 		}
-		if int64(f.NodeClaims.Active+f.Reserved-(granted+1)) > replicas {
+		if int64(f.NodeClaims.Active-(granted+1)) > replicas {
 			overReplicas = true
 			return false
 		}
@@ -76,32 +115,38 @@ func (n *NodePools) ReserveReplacements(nodePoolName string, replicas, limit, wa
 	return reservations, overReplicas
 }
 
-// ResourceReservation holds the most a NodeClaim could launch with, and one resources.Node, against its NodePool's
-// resource limits for a NodeClaim a controller is about to create, until the NodePool's Usage counts the NodeClaim's
-// launched capacity. Bind it to the NodeClaim once created, or Release it if it won't be.
-type ResourceReservation = *state.Claim[string, string, resources.Resources]
-
-// ReserveResources holds value against the NodePool's resource limits for a NodeClaim a caller is about to create,
-// without the NodePool's Usage and ReservedResources exceeding a limit, and returns its ResourceReservation, or nil if
-// it doesn't fit. replacing names NodeClaims that count now and stop counting before the new one launches, such as the
-// candidates a disruption command replaces, so what they count is credited. A caller reserving against several
-// NodePools reserves them in sorted name order and, on a refusal, releases every reservation it holds.
-func (n *NodePools) ReserveResources(nodePoolName string, limits, value corev1.ResourceList, replacing []string) ResourceReservation {
-	claims := n.resourceReservations.Reserve(nodePoolName, 1, resources.Resources(value), replacing, func(f NodePoolFields) bool {
-		return withinLimits(limits, f.Usage, f.ReservedResources)
-	})
-	if len(claims) == 0 {
-		return nil
-	}
-	return claims[0]
+// ReserveResources holds value, the most a NodeClaim could launch with and one resources.Node, as the contribution of
+// the NodeClaim nodeClaimName, which a caller is about to create, to its NodePool's Usage, without Usage exceeding a
+// limit, and returns the hold, or nil if it doesn't fit. Once the NodeClaim counts its launched capacity, or is
+// deleting, its own contribution replaces the hold in the commit that counts it. replacing names NodeClaims that count
+// now and stop counting before the new one launches, such as the candidates a disruption command replaces, so what
+// they count is credited. The caller Releases the hold if the create definitely failed, and otherwise leaves it to
+// ReservationTTL.
+func (n *NodePools) ReserveResources(nodeClaimName, nodePoolName string, limits, value corev1.ResourceList, replacing []string) *state.Hold {
+	// A refused Reserve returns a nil hold.
+	hold, _, _ := n.usage.Reserve(nodeClaimName, []string{nodePoolName},
+		func(nodeClaimUsage, bool) nodeClaimUsage { return nodeClaimUsage{usage: resources.Resources(value)} },
+		ReservationTTL, replacing, func(_ string, f NodePoolFields) bool { return withinLimits(limits, f.Usage) })
+	return hold
 }
 
-// withinLimits returns whether counted and held together are within every limit.
-func withinLimits(limits, counted, held corev1.ResourceList) bool {
+// Held returns what's held against the NodePool's resource limits beyond what its NodeClaims count themselves: its
+// Usage less its StatusUsage, which is the most each NodeClaim held for could launch with, less the resources.Node one
+// that exists counts already. It drops the resources it holds none of.
+func Held(f NodePoolFields) corev1.ResourceList {
+	held := resources.Subtract(f.Usage, f.StatusUsage)
+	for name, q := range held {
+		if q.IsZero() {
+			delete(held, name)
+		}
+	}
+	return held
+}
+
+// withinLimits returns whether used, which counts what's held, is within every limit.
+func withinLimits(limits, used corev1.ResourceList) bool {
 	for name, limit := range limits {
-		used := counted[name].DeepCopy()
-		used.Add(held[name])
-		if used.Cmp(limit) > 0 {
+		if q := used[name]; q.Cmp(limit) > 0 {
 			return false
 		}
 	}

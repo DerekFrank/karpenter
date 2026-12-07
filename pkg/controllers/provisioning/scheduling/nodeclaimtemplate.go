@@ -24,12 +24,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 )
 
@@ -92,16 +92,13 @@ func NewNodeClaimTemplate(nodePool *v1.NodePool) *NodeClaimTemplate {
 	return nct
 }
 
-// nameSuffixLength is the length of the random suffix of a NodeClaim's name, as the API server's generateName gives it.
-const nameSuffixLength = 5
-
 // EnsureName names the NodeClaim the template creates, unless it's named already, and returns the name:
 // <nodepool>-<5 random lowercase alphanumerics>, the shape the API server's generateName gives, so that what's held for
 // the NodeClaim against its limits names it before it's created. Name each NodeClaim's own template, never one shared
 // by several. A NodeClaim the template doesn't name, such as a simulation's, gets the generateName <nodepool>-.
 func (i *NodeClaimTemplate) EnsureName() string {
 	if i.Name == "" {
-		i.Name = fmt.Sprintf("%s-%s", i.NodePoolName, utilrand.String(nameSuffixLength))
+		i.Name = karpentercluster.NodeClaimName(i.NodePoolName)
 	}
 	return i.Name
 }

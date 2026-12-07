@@ -213,7 +213,7 @@ func NewScheduler(
 		// starts out spent. The reservation is the admission; planning around it only avoids refusals.
 		remainingResources: lo.SliceToMap(pools, func(np *v1.NodePool) (string, corev1.ResourceList) {
 			e, _ := nodePools.Get(np.Name, client.UnsafeDisableDeepCopy)
-			return np.Name, resources.Subtract(corev1.ResourceList(np.Spec.Limits), e.Derived.ReservedResources)
+			return np.Name, resources.Subtract(corev1.ResourceList(np.Spec.Limits), karpentercluster.Held(e.Derived))
 
 		}),
 		clock:                     clock,

@@ -17,6 +17,7 @@ limitations under the License.
 package state
 
 import (
+	"iter"
 	"slices"
 	"time"
 )
@@ -127,17 +128,18 @@ func (d *Derivation[K1, K2, D2, C]) Reserve(source K1, keys []K2, value func(rea
 }
 
 // ReserveEach holds value for each of sources in turn, as Reserve does, under one hold of the target store's lock, until
-// one is refused, and returns the holds of those before it: a decision for several objects at once, such as a static
+// one is refused, and returns the holds of those before it, so sources may yield names as they're asked for, under the
+// lock, cheaply and without blocking: a decision for several objects at once, such as a static
 // NodePool's replicas, that no other admission interleaves with. admit sees the fields with the holds granted before
 // each counted.
-func (d *Derivation[K1, K2, D2, C]) ReserveEach(sources []K1, keys []K2, value func(real C, exists bool) C, ttl time.Duration,
+func (d *Derivation[K1, K2, D2, C]) ReserveEach(sources iter.Seq[K1], keys []K2, value func(real C, exists bool) C, ttl time.Duration,
 	replacing []K1, admit func(key K2, fields D2) bool) []*Hold {
 	store := d.to
 	expires := d.expiresAt(ttl)
 	store.lock()
 	defer store.unlock()
 	var holds []*Hold
-	for _, source := range sources {
+	for source := range sources {
 		hold, _, ok := d.reserveLocked(source, keys, value, expires, replacing, admit)
 		if !ok {
 			break

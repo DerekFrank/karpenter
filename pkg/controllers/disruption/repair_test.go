@@ -1125,7 +1125,7 @@ var _ = Describe("Repair", func() {
 		ExpectSingletonReconciled(ctx, repairController)
 
 		Expect(queue.GetCommands()).To(BeEmpty())
-		Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).Reserved).To(Equal(1), "repair reserved nothing")
+		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 5, 0, 1)
 	})
 	It("should honor a static NodePool node limit before reserving replacement capacity", func() {
 		nodePool = test.StaticNodePool(v1.NodePool{

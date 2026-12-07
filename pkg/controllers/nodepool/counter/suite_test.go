@@ -190,6 +190,21 @@ var _ = Describe("Counter", func() {
 			g.Expect(nodePool.Status.Resources).To(BeComparableTo(expected))
 		})
 	})
+	It("should publish only what NodeClaims count, not what's held for those about to be created", func() {
+		ExpectApplied(ctx, env.Client, nodeClaim)
+		hold := nodePools.ReserveResources("about-to-be-created", nodePool.Name, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100")},
+			corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), resources.Node: resource.MustParse("1")}, nil)
+		Expect(hold).ToNot(BeNil())
+		DeferCleanup(hold.Release)
+		Eventually(func() int64 { q := DerivedOf(nodePools.Reader, nodePool.Name).Usage[resources.Node]; return q.Value() }).Should(Equal(int64(2)))
+
+		expected = resources.MergeInto(expected, nodeClaim.Status.Capacity)
+		expected[resources.Node] = resource.MustParse("1")
+		nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+			g.Expect(nodePool.Status.Resources).To(BeComparableTo(expected))
+			g.Expect(nodePool.Status.Nodes).To(Equal(new(int64(1))))
+		})
+	})
 	It("should decrease the counter when an existing NodeClaim is deleted", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim, nodeClaim2)
 

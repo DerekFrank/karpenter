@@ -622,7 +622,7 @@ var _ = Describe("StaticDrift", func() {
 			ExpectSingletonReconciled(ctx, disruptionController)
 
 			Expect(queue.GetCommands()).To(BeEmpty())
-			Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).Reserved).To(Equal(1), "drift reserved nothing")
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 1)
 		})
 		It("should wait until nodes are deprovisioned when we are overscaled", func() {
 			nodePool.Spec.Replicas = new(int64(1)) // Target 1, but have 2

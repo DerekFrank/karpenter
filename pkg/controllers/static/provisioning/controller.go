@@ -60,7 +60,6 @@ type Controller struct {
 // limit, and whether it's Ready. The counts come from NodePools, which counts a NodeClaim until it's gone.
 type nodeCounts struct {
 	NodeClaims karpentercluster.NodeClaimCounts
-	Reserved   int
 	Replicas   int64
 	NodeLimit  *resource.Quantity
 	Ready      bool
@@ -72,7 +71,7 @@ func (c *Controller) nodeCountsOf(_ string, e karpentercluster.NodePoolEntry) an
 	if np == nil || !nodepoolutils.IsManaged(np, c.cloudProvider) || !nodepoolutils.IsStatic(np) {
 		return nil
 	}
-	counts := nodeCounts{NodeClaims: e.Derived.NodeClaims, Reserved: e.Derived.Reserved, Replicas: lo.FromPtr(np.Spec.Replicas)}
+	counts := nodeCounts{NodeClaims: e.Derived.NodeClaims, Replicas: lo.FromPtr(np.Spec.Replicas)}
 	if limit, ok := np.Spec.Limits[resources.Node]; ok {
 		counts.NodeLimit = &limit
 	}
@@ -107,14 +106,14 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 	}
 
 	nodePool, _ := c.nodePools.Get(np.Name, client.UnsafeDisableDeepCopy)
-	runningNodeClaims, reservedNodes := nodePool.Derived.NodeClaims.Active, nodePool.Derived.Reserved
+	runningNodeClaims := nodePool.Derived.NodeClaims.Active
 	desiredReplicas := lo.FromPtr(np.Spec.Replicas)
 	// Size down of replicas will be handled in deprovisioning controller to drain nodes and delete NodeClaims.
-	// Reserved nodes are NodeClaims being created that the counts don't include yet: this controller's own from an
-	// earlier reconcile, held until their NodeClaims count (or, for a create that failed ambiguously, until the
-	// reservation expires), and replacements the disruption controller is creating. The counts, including a reservation
-	// expiring, and the node limit wake the controller when they change.
-	if int64(runningNodeClaims)+int64(reservedNodes) >= desiredReplicas {
+	// The active NodeClaims include those held for by name that are being created and don't exist yet: this
+	// controller's own from an earlier reconcile, held until their NodeClaims count in their place (or, for a create
+	// that failed ambiguously, until the hold expires), and replacements the disruption controller is creating. The
+	// counts, including a hold expiring, and the node limit wake the controller when they change.
+	if int64(runningNodeClaims) >= desiredReplicas {
 		return reconcile.Result{}, nil
 	}
 
@@ -122,11 +121,12 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 	nodeLimit := lo.Ternary(ok, limit.Value(), int64(math.MaxInt64))
 	// The shortfall read above can be stale by the time it reserves, such as once the disruption controller reserves a
 	// replacement, so the reservation admits against replicas as well as the node limit.
+	// Each reservation names the NodeClaim it holds for.
 	reservations := c.nodePools.ReserveReplicas(np.Name, desiredReplicas, nodeLimit)
 	countNodeClaimsToProvision := len(reservations)
 
 	if countNodeClaimsToProvision <= 0 {
-		if e, _ := c.nodePools.Get(np.Name, client.UnsafeDisableDeepCopy); int64(e.Derived.NodeClaims.Active+e.Derived.Reserved) < desiredReplicas {
+		if e, _ := c.nodePools.Get(np.Name, client.UnsafeDisableDeepCopy); int64(e.Derived.NodeClaims.Active) < desiredReplicas {
 			log.FromContext(ctx).Info("nodepool node limit reached")
 		}
 		return reconcile.Result{}, nil
@@ -138,14 +138,15 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 	nodeClaims := make([]*scheduling.NodeClaim, 0, countNodeClaimsToProvision)
 	for _, reservation := range reservations {
 		nct := scheduling.NewNodeClaimTemplate(np)
+		nct.Name = reservation.NodeClaimName
 		nodeClaims = append(nodeClaims, &scheduling.NodeClaim{
 			NodeClaimTemplate: *nct,
-			Reservation:       reservation,
+			Reservation:       reservation.Hold,
 		})
 	}
 
-	// CreateNodeClaims binds each created NodeClaim's reservation, and releases the reservation of every NodeClaim it
-	// didn't create, unless its create may have succeeded anyway, which leaves the reservation to expire.
+	// Each created NodeClaim counts in its reservation's place. CreateNodeClaims releases the reservation of every
+	// NodeClaim it didn't create, unless its create may have succeeded anyway, which leaves the reservation to expire.
 	_, err := c.provisioner.CreateNodeClaims(ctx, nodeClaims, provisioning.WithReason(metrics.ProvisionedReason))
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("creating nodeclaims, %w", err)

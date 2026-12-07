@@ -43,7 +43,8 @@ import (
 type NodeClaim struct {
 	NodeClaimTemplate
 
-	// Reservation, if set, holds the NodeClaim's place against its limits until it is created and counted.
+	// Reservation, if set, holds the NodeClaim's place against its limits, by its name, until it is created and counts
+	// in its place.
 	Reservation Reservation
 	// LimitsReserved is whether Reservation already holds the NodeClaim's place against its NodePool's resource
 	// limits, as the disruption queue reserves a replacement's before it marks its candidates, so that creating it
@@ -72,22 +73,14 @@ type NodeClaim struct {
 	creditReservationCapacity map[string]int // reservationID -> credit count
 }
 
-// Reservation holds a NodeClaim's place against a limit. Bind it to the NodeClaim once created, so it is released
-// once the NodeClaim counts against the limit, or Release it if the NodeClaim won't be created.
+// Reservation holds a NodeClaim's place against a limit, by its name, until the NodeClaim, once created, counts in its
+// place. Release it if the NodeClaim won't be created.
 type Reservation interface {
-	// Bind takes the NodeClaim's name.
-	Bind(nodeClaimName string)
 	Release()
 }
 
-// Reservations are the Reservations one NodeClaim holds against several limits, bound and released together.
+// Reservations are the Reservations one NodeClaim holds against several limits, released together.
 type Reservations []Reservation
-
-func (r Reservations) Bind(nodeClaimName string) {
-	for _, reservation := range r {
-		reservation.Bind(nodeClaimName)
-	}
-}
 
 func (r Reservations) Release() {
 	for _, reservation := range r {

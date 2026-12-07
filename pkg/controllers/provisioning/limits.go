@@ -41,7 +41,7 @@ import (
 // NodeClaim doesn't fit.
 var ErrCapacityQuotasNotSynced = errors.New("waiting for capacityquotas to sync")
 
-// ReserveLimits holds each NodeClaim's place against its NodePool's resource limits and, with the CapacityQuota
+// ReserveLimits names each NodeClaim, holds its place against its NodePool's resource limits and, with the CapacityQuota
 // feature gate, against every CapacityQuota it may match, and adds the reservations to the NodeClaim, so that creating
 // it or dropping it ends them. replacing names NodeClaims that count now and stop counting before these launch, such as
 // the candidates a disruption command replaces, so what they count is credited. If any NodeClaim doesn't fit, it
@@ -90,7 +90,7 @@ func (p *Provisioner) reserveLimits(ctx context.Context, nodePool *v1.NodePool, 
 	var reservations scheduler.Reservations
 	// A static NodePool only limits its node count, which its NodeClaims' node count reservations hold.
 	if nodePool.Spec.Replicas == nil && len(nodePool.Spec.Limits) > 0 {
-		reservation := p.nodePools.ReserveResources(nodePool.Name, corev1.ResourceList(nodePool.Spec.Limits), value, replacing)
+		reservation := p.nodePools.ReserveResources(n.Name, nodePool.Name, corev1.ResourceList(nodePool.Spec.Limits), value, replacing)
 		if reservation == nil {
 			return nil, serrors.Wrap(fmt.Errorf("all available instance types exceed limits for nodepool"), "NodePool", klog.KObj(nodePool))
 		}

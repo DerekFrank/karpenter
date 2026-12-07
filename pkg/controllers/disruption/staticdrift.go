@@ -79,7 +79,7 @@ func (d *StaticDrift) ComputeCommands(ctx context.Context, disruptionBudgetMappi
 		nodeLimit := lo.Ternary(ok, limit.Value(), int64(math.MaxInt64))
 		// Current nodes, including in-flight ones
 		nodePool, _ := d.nodePools.Get(npName, client.UnsafeDisableDeepCopy)
-		runningNodes := nodePool.Derived.NodeClaims.Active
+		runningNodes := nodePool.Derived.CreatedNodeClaims.Active
 
 		// We dont want to disrupt nodes until scale down is complete
 		if int64(runningNodes) > lo.FromPtr(np.Spec.Replicas) {
@@ -141,8 +141,10 @@ func (d *StaticDrift) ComputeCommands(ctx context.Context, disruptionBudgetMappi
 
 		// Select candidates up to maxAllowedDrifts
 		for i, c := range npCandidates[:maxAllowedDrifts] {
+			named := *nct
+			named.Name = reservations[i].NodeClaimName
 			result := scheduling.Results{
-				NewNodeClaims: []*scheduling.NodeClaim{{NodeClaimTemplate: *nct, Reservation: reservations[i]}},
+				NewNodeClaims: []*scheduling.NodeClaim{{NodeClaimTemplate: named, Reservation: reservations[i].Hold}},
 			}
 			cmds = append(cmds, Command{
 				Candidates:          []*Candidate{c},

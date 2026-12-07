@@ -72,3 +72,8 @@ var ClaimsExpiredTotal = opmetrics.NewPrometheusCounter(
 func CountExpiry[K, H any](store opmetrics.Value) func(K, H) {
 	return func(K, H) { ClaimsExpiredTotal.Inc(map[string]string{metrics.ClaimStoreLabel: store.Name}) }
 }
+
+// CountHoldExpiry returns a state.OnExpire func that counts each hold that expires against store.
+func CountHoldExpiry(store opmetrics.Value) func() {
+	return func() { ClaimsExpiredTotal.Inc(map[string]string{metrics.ClaimStoreLabel: store.Name}) }
+}

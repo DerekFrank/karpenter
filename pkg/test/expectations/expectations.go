@@ -1232,7 +1232,10 @@ func ConsistentlyExpectNodePoolCounts(nodePools *karpentercluster.NodePools, npN
 func nodePoolCounts(nodePools *karpentercluster.NodePools, npName string, r, d, reservedNodes int) func(Gomega) {
 	return func(g Gomega) {
 		e, _ := nodePools.Get(npName)
-		running, deleting, reserved := e.Derived.NodeClaims.Active, e.Derived.NodeClaims.Deleting, e.Derived.Reserved
+		// What's held for NodeClaims about to be created counts as active in NodeClaims, and not in CreatedNodeClaims.
+		running, deleting := e.Derived.CreatedNodeClaims.Active, e.Derived.CreatedNodeClaims.Deleting
+		reserved := e.Derived.NodeClaims.Active - running
+		g.Expect(e.Derived.NodeClaims.Deleting).To(Equal(deleting), "deleting, held")
 		g.Expect(running).To(Equal(r), "running")
 		g.Expect(deleting).To(Equal(d), "deleting")
 		g.Expect(reserved).To(Equal(reservedNodes), "reserved")

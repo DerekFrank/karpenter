@@ -176,7 +176,7 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 		if candidate.OwnedByStaticNodePool() {
 			np := candidate.NodePool
 			e, _ := r.nodePools.Get(np.Name, client.UnsafeDisableDeepCopy)
-			active := e.Derived.NodeClaims.Active
+			active := e.Derived.CreatedNodeClaims.Active
 
 			// Skip until scale-down completes: a replacement would just be surplus the deprovisioner deletes.
 			if int64(active) > lo.FromPtr(np.Spec.Replicas) {
@@ -234,7 +234,8 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 					TerminateFirstReason: lo.Ternary(reservationsFull, TerminateFirstNoReservedCapacity, TerminateFirstStaticAtLimit),
 				}}, nil
 			}
-			result := pscheduling.Results{NewNodeClaims: []*pscheduling.NodeClaim{{NodeClaimTemplate: *nct, Reservation: reservations[0]}}}
+			nct.Name = reservations[0].NodeClaimName
+			result := pscheduling.Results{NewNodeClaims: []*pscheduling.NodeClaim{{NodeClaimTemplate: *nct, Reservation: reservations[0].Hold}}}
 			return []Command{{
 				Candidates:          []*Candidate{candidate},
 				Replacements:        replacementsFromNodeClaims(result.NewNodeClaims...),

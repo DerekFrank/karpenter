@@ -431,7 +431,7 @@ func (s *CapacityQuotas) Reserve(requirements []scheduling.Requirements, value c
 				synced = false
 				return false
 			}
-			return withinLimits(f.Enforced.Limits, f.Used, f.Reserved)
+			return withinLimits(f.Enforced.Limits, resources.Merge(f.Used, f.Reserved))
 		})
 		if len(claims) == 0 {
 			reservations.Release()

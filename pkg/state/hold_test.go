@@ -18,6 +18,7 @@ package state
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -188,7 +189,8 @@ var _ = ginkgo.Describe("Hold", func() {
 		clk.Step(time.Nanosecond)
 		Expect(counted).To(Receive(Equal(int64(20))), "subscribers told of the expiry")
 		Expect(fields(s, "x")).To(cpuAndCount(20, 1))
-		// The timer re-arms at the next deadline on a goroutine once it fired, so the next expiry is eventual.
+		// The timer re-arms at the next deadline on a goroutine once it fired, and a step before it waits fires nothing.
+		Eventually(clk.HasWaiters).Should(BeTrue(), "re-armed the timer for the next hold")
 		clk.Step(time.Second)
 		Eventually(func() poolFields { return fields(s, "x") }).Should(cpuAndCount(0, 1), "the real record after the hold over it expired")
 		Expect(expired.Load()).To(Equal(int32(2)))
@@ -310,7 +312,7 @@ var _ = ginkgo.Describe("Hold", func() {
 	ginkgo.It("should hold each of several sources in turn under one lock until one is refused", func() {
 		put(nodeClaims, nodeClaim("a", "x", 1, "16"))
 		var seen []int64
-		holds := d.ReserveEach([]types.NamespacedName{key("h0"), key("h1"), key("h2"), key("h3")}, []string{"x"}, cpu(10), time.Minute, nil,
+		holds := d.ReserveEach(slices.Values([]types.NamespacedName{key("h0"), key("h1"), key("h2"), key("h3")}), []string{"x"}, cpu(10), time.Minute, nil,
 			func(k string, f poolFields) bool {
 				seen = append(seen, f.CPU)
 				return fitsHold(k, f)

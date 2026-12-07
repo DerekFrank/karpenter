@@ -331,15 +331,10 @@ func (p *Provisioner) CreateNodeClaims(ctx context.Context, nodeClaims []*schedu
 		} else {
 			nodeClaimNames[i] = name
 		}
-		// A created NodeClaim's reservation is held until the NodeClaim counts against the limit. A create that failed
-		// releases it, unless it may have succeeded anyway, which leaves it to expire.
-		if reservation := nodeClaims[i].Reservation; reservation != nil {
-			switch {
-			case err == nil:
-				reservation.Bind(name)
-			case !ambiguous(err):
-				reservation.Release()
-			}
+		// A created NodeClaim's reservation holds until the NodeClaim counts in its place, which ends it. A create that
+		// failed releases it, unless it may have succeeded anyway, which leaves it to expire.
+		if reservation := nodeClaims[i].Reservation; reservation != nil && err != nil && !ambiguous(err) {
+			reservation.Release()
 		}
 	})
 	// ParallelizeUntil skips the NodeClaims it hadn't started once ctx is done, so they were never created.
@@ -703,7 +698,7 @@ func (p *Provisioner) Create(ctx context.Context, n *scheduler.NodeClaim, opts .
 	// The NodeClaim is named before anything is reserved for it, so that what's held names the NodeClaim it's for.
 	n.EnsureName()
 	// Reserve against the NodePool's limits unless the caller already has, as the disruption queue does before it marks
-	// its candidates. The caller binds or releases the reservation with the NodeClaim's others.
+	// its candidates. The caller releases the reservation with the NodeClaim's others if the create fails.
 	if !n.LimitsReserved {
 		reservations, err := p.reserveLimits(ctx, latest, n, nil)
 		if err != nil {

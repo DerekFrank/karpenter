@@ -109,48 +109,47 @@ var _ = Describe("NodePoolState", func() {
 			reservations := cs.NodePools.ReserveReplicas(np.Name, 2, 5)
 			reservations[0].Release()
 			reservations[0].Release()
-			reservations[0].Bind(nodeClaim.Name)
 			ExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 1)
 		})
 
-		It("should hold a bound reservation until the NodeClaim counts, and never count the NodeClaim zero times", func() {
+		It("should hold until the NodeClaim of its name counts in its place, and never count the NodeClaim zero times", func() {
 			reservations := cs.NodePools.ReserveReplicas(np.Name, 1, 1)
 			Expect(reservations).To(HaveLen(1))
-			reservations[0].Bind(nodeClaim.Name)
 
-			// Bound, but cluster state hasn't seen the NodeClaim yet: the reservation still holds its node.
+			// Cluster state hasn't seen the NodeClaim yet: the reservation holds its node.
 			ConsistentlyExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 1)
 			Expect(cs.NodePools.ReserveReplicas(np.Name, 1, 1)).To(BeEmpty())
 
+			nodeClaim.Name = reservations[0].NodeClaimName
 			ExpectApplied(ctx, env.Client, nodeClaim)
 			ExpectNodePoolCounts(cs.NodePools, np.Name, 1, 0, 0)
 			Expect(cs.NodePools.ReserveReplicas(np.Name, 1, 1)).To(BeEmpty())
 		})
 
-		It("should release a reservation bound to a NodeClaim the counts already include", func() {
+		It("should hold for another NodeClaim than one the counts already include", func() {
 			reservations := cs.NodePools.ReserveReplicas(np.Name, 1, 2)
 			ExpectApplied(ctx, env.Client, nodeClaim)
 			ExpectNodePoolCounts(cs.NodePools, np.Name, 1, 0, 1)
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 2, 2)).To(BeEmpty())
 
-			reservations[0].Bind(nodeClaim.Name)
+			reservations.Release()
 			ExpectNodePoolCounts(cs.NodePools, np.Name, 1, 0, 0)
 			Expect(cs.NodePools.ReserveReplicas(np.Name, 2, 2)).To(HaveLen(1))
 		})
 
-		It("should release a bound reservation whose NodeClaim is deleted before it counts", func() {
+		It("should stop counting a NodeClaim deleted once it counted in its reservation's place", func() {
 			reservations := cs.NodePools.ReserveReplicas(np.Name, 1, 2)
-			reservations[0].Bind(nodeClaim.Name)
 			ConsistentlyExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 1)
 
+			nodeClaim.Name = reservations[0].NodeClaimName
 			ExpectApplied(ctx, env.Client, nodeClaim)
 			ExpectDeleted(ctx, env.Client, nodeClaim)
 			ExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 0)
 		})
 
-		It("should expire a reservation that is never counted", func() {
+		It("should expire a reservation whose NodeClaim is never created", func() {
 			Expect(cs.NodePools.ReserveReplicas(np.Name, 1, 2)).To(HaveLen(1))
-			bound := cs.NodePools.ReserveReplicas(np.Name, 2, 2)
-			bound[0].Bind(nodeClaim.Name)
+			Expect(cs.NodePools.ReserveReplicas(np.Name, 2, 2)).To(HaveLen(1))
 			Expect(cs.NodePools.ReserveReplicas(np.Name, 3, 2)).To(BeEmpty())
 
 			env.Clock.Step(karpentercluster.ReservationTTL)

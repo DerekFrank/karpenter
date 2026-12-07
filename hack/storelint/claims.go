@@ -81,16 +81,24 @@ func reservesClaims(call *ssa.Call) (string, bool) {
 	return name, holdsClaims(t)
 }
 
-// holdsClaims returns whether t is a *state.Claim, or a slice or array of them, under any names.
+// holdsClaims returns whether t is a *state.Claim or a *state.Hold, a slice or array of them, or a struct with a field
+// that holds them, such as cluster.Reservation, under any names.
 func holdsClaims(t types.Type) bool {
 	for range 4 {
 		switch u := types.Unalias(t).Underlying().(type) {
 		case *types.Pointer:
-			return named(u, statePkg, "Claim")
+			return named(u, statePkg, "Claim") || named(u, statePkg, "Hold")
 		case *types.Slice:
 			t = u.Elem()
 		case *types.Array:
 			t = u.Elem()
+		case *types.Struct:
+			for i := range u.NumFields() {
+				if holdsClaims(u.Field(i).Type()) {
+					return true
+				}
+			}
+			return false
 		default:
 			return false
 		}

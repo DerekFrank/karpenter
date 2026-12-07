@@ -85,7 +85,7 @@ func (c *Controller) activeNodeClaimsOf(_ string, e karpentercluster.NodePoolEnt
 	if np == nil || !nodepoolutils.IsManaged(np, c.cloudProvider) || !nodepoolutils.IsStatic(np) {
 		return nil
 	}
-	return activeNodeClaims{Active: e.Derived.NodeClaims.Active, Replicas: lo.FromPtr(np.Spec.Replicas)}
+	return activeNodeClaims{Active: e.Derived.CreatedNodeClaims.Active, Replicas: lo.FromPtr(np.Spec.Replicas)}
 }
 
 func NewController(kubeClient client.Client, nodePools *karpentercluster.NodePools, nodeClaims *karpentercluster.NodeClaims, pods *clusterpod.Store,
@@ -114,7 +114,7 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 	}
 
 	nodePool, _ := c.nodePools.Get(np.Name, client.UnsafeDisableDeepCopy)
-	runningNodeClaims := nodePool.Derived.NodeClaims.Active
+	runningNodeClaims := nodePool.Derived.CreatedNodeClaims.Active
 	desiredReplicas := lo.FromPtr(np.Spec.Replicas)
 	// To avoid race conditions between deprovisioning and the disruption controller,
 	// we only include running NodeClaims when counting for deprovisioning purposes.

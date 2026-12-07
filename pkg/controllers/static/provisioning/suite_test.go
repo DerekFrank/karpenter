@@ -199,10 +199,23 @@ var _ = Describe("Static Provisioning Controller", func() {
 			// A reconcile whose context is done creates none of them.
 			Entry("when the context is done", func(c client.Client) client.Client { return c }, true, 0),
 		)
+		It("should count a replacement another controller holds against replicas", func() {
+			const replicas = 3
+			nodePool := test.StaticNodePool()
+			nodePool.Spec.Replicas = new(int64(replicas))
+			ExpectApplied(ctx, env.Client, nodePool)
+			replacements, _ := cs.NodePools.ReserveReplacements(nodePool.Name, replicas, math.MaxInt64, 1)
+			Expect(replacements).To(HaveLen(1))
+			ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(replicas-1))
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, replicas-1, 0, 1)
+			replacements.Release()
+		})
 		It("should never reserve past replicas while another controller reserves replacements", func() {
-			// A disruption replacement may hold a node above replicas, but this controller's own reservations never may:
-			// each admit it makes holds the NodePool's active and reserved nodes within replicas. A replacement reserved
-			// between this controller reading the counts and reserving would otherwise be counted by neither.
+			// A disruption replacement may hold one node above replicas, but this controller's own reservations never may:
+			// each admit it makes holds the NodePool's active nodes, held ones among them, within replicas. A replacement
+			// reserved between this controller reading the counts and reserving would otherwise be counted by neither, and
+			// the two would hold more than one node above replicas.
 			const replicas = 3
 			for range 50 {
 				nodePool := test.StaticNodePool()
@@ -214,12 +227,12 @@ var _ = Describe("Static Provisioning Controller", func() {
 				var overshoots []string
 				unsubscribe := cs.NodePools.Subscribe(func(c karpenterstate.Change[string, *v1.NodePool, karpentercluster.NodePoolFields, karpentercluster.NodePoolIntent]) {
 					old, next := c.Old.Derived, c.New.Derived
-					if c.Key != nodePool.Name || next.Reserved-old.Reserved < 2 {
+					if c.Key != nodePool.Name {
 						return
 					}
-					if held := int64(next.NodeClaims.Active + next.Reserved); held > replicas {
+					if held := int64(next.NodeClaims.Active); held > replicas+1 {
 						mu.Lock()
-						overshoots = append(overshoots, fmt.Sprintf("reserved %d with %d already reserved, holding %d of %d replicas", next.Reserved-old.Reserved, old.Reserved, held, replicas))
+						overshoots = append(overshoots, fmt.Sprintf("held %d with %d held before, of %d replicas", held, old.NodeClaims.Active, replicas))
 						mu.Unlock()
 					}
 				})

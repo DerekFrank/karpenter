@@ -126,7 +126,7 @@ func contributionBase() NodePoolFields {
 	return NodePoolFields{
 		Usage: nodeResources("8"), NodeClaims: NodeClaimCounts{Active: 3, Deleting: 1},
 		Disruption: NodePoolDisruption{Nodes: 4, Disrupting: 1, NotReady: 2}, Drifted: 1, Cost: CostOf(1.5),
-		NodeHealth: NodeCounts{Nodes: 3, Unhealthy: 1}, Reserved: 2, ReservedResources: nodeResources("4"),
+		NodeHealth: NodeCounts{Nodes: 3, Unhealthy: 1}, StatusUsage: nodeResources("6"), CreatedNodeClaims: NodeClaimCounts{Active: 2, Deleting: 1},
 	}
 }
 
@@ -257,6 +257,11 @@ func recountNodePools(s State) map[string]NodePoolFields {
 			return n
 		})
 	}
+	// StatusUsage and CreatedNodeClaims: Usage and NodeClaims without holds, and nothing here holds.
+	for name, n := range want {
+		n.StatusUsage, n.CreatedNodeClaims = n.Usage, n.NodeClaims
+		want[name] = n
+	}
 	// The NodePool's node health, from the Node store.
 	for _, e := range s.Nodes.List() {
 		obj := e.Object
@@ -275,6 +280,7 @@ func recountNodePools(s State) map[string]NodePoolFields {
 // nonzeroFields drops the zero quantities a sum leaves, so that fields compare by what they count.
 func nonzeroFields(f NodePoolFields) NodePoolFields {
 	f.Usage = lo.OmitBy(f.Usage, func(_ corev1.ResourceName, q resource.Quantity) bool { return q.IsZero() })
+	f.StatusUsage = lo.OmitBy(f.StatusUsage, func(_ corev1.ResourceName, q resource.Quantity) bool { return q.IsZero() })
 	return f
 }
 
