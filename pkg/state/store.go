@@ -134,6 +134,9 @@ type core[K comparable, O, D, I any] struct {
 	// intentFields are the fields of the store's intent handles, by index: a version's intents and expiry's deadlines
 	// name a field by it.
 	intentFields []intentField[I] // bounded: the store's intent handles
+	// equal is whether Feed's object equals the one held, which Feed then doesn't set: WithEqual's, or
+	// reflect.DeepEqual.
+	equal func(a, b O) bool
 	// clock is what intent values lapse and claims expire on, through expiry.
 	clock  clock.WithDelayedExecution
 	expiry expiry[K]
@@ -155,7 +158,7 @@ type Store[K comparable, O, D, I any] struct{ Reader[K, O, D, I] }
 
 func newCore[K comparable, O, D, I any](clk clock.WithDelayedExecution) *core[K, O, D, I] {
 	c := &core[K, O, D, I]{refs: map[K]int{}, sources: map[any]func() bool{}, stops: map[any]func(){},
-		copyIntent: copierOf[I](), clock: clk}
+		copyIntent: copierOf[I](), clock: clk, equal: func(a, b O) bool { return reflect.DeepEqual(a, b) }}
 	c.stops[&c.expiry] = c.stopExpiry
 	return c
 }
@@ -164,21 +167,29 @@ func newCore[K comparable, O, D, I any](clk clock.WithDelayedExecution) *core[K,
 // singleton Cluster{} or a NodePool's unhealthy Node counts: an entry exists while a feed reports its object (Feed) or something
 // contributes to it, a Derive or a claim. An entry that exists only by its contributions holds the zero O, so its
 // reader reads its key. Its intent lapses, and its claims expire, on the clock WithClock gives, or on the real clock;
-// it takes no other option, and panics naming one. An O that's a client.Object panics: an API object's store is an
+// Feed compares objects by WithEqual's func, or by reflect.DeepEqual. It takes no other option, and panics naming one. An O that's a client.Object panics: an API object's store is an
 // object store, and a NewStore object never reaches a client write.
 func NewStore[K comparable, O, D, I any](opts ...StoreOption) *Store[K, O, D, I] {
 	if t := reflect.TypeFor[O](); t.Implements(reflect.TypeFor[client.Object]()) {
 		panic(fmt.Sprintf("NewStore of %s, a client.Object: an API object's store is an object store", t))
 	}
 	var clk clock.WithDelayedExecution = clock.RealClock{}
+	var equal func(a, b O) bool
 	for _, opt := range opts {
-		o, ok := opt.(clockOption)
-		if !ok {
-			panic(fmt.Sprintf("%T doesn't configure a store from NewStore", opt))
+		switch o := opt.(type) {
+		case clockOption:
+			clk = o.clock
+		case equalOption[O]:
+			equal = o.equal
+		default:
+			panic(fmt.Sprintf("%T doesn't configure a store from NewStore of %s", opt, reflect.TypeFor[O]()))
 		}
-		clk = o.clock
 	}
-	return &Store[K, O, D, I]{Reader[K, O, D, I]{newCore[K, O, D, I](clk)}}
+	c := newCore[K, O, D, I](clk)
+	if equal != nil {
+		c.equal = equal
+	}
+	return &Store[K, O, D, I]{Reader[K, O, D, I]{c}}
 }
 
 // Get returns key's entry, and whether it exists. An entry that doesn't exist can hold Derived contributions waiting
@@ -416,7 +427,7 @@ func (c *core[K, O, D, I]) existenceLocked(key K, next *slot[O, D, I]) {
 
 // feedLocked sets key's object as objectLocked does, unless it holds an equal one.
 func (c *core[K, O, D, I]) feedLocked(key K, obj O, ok bool) {
-	if cur, _ := c.load(key); cur.fed == ok && (!ok || reflect.DeepEqual(cur.entry.Object, obj)) {
+	if cur, _ := c.load(key); cur.fed == ok && (!ok || c.equal(cur.entry.Object, obj)) {
 		return
 	}
 	c.objectLocked(key, obj, ok)

@@ -127,8 +127,12 @@ type InstanceTypes struct {
 }
 
 func newInstanceTypes(ctx context.Context, nodeClasses *NodeClasses) *InstanceTypes {
-	store := state.NewStore[InstanceTypeKey, InstanceType, InstanceTypeDerived, struct{}]()
-	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived, struct{}]()
+	// publish feeds the object it holds again for an equal instance type or offering, so identity is equality; a
+	// DeepEqual would walk the provider's Requirements while another publish of the same shared values prints them.
+	store := state.NewStore[InstanceTypeKey, InstanceType, InstanceTypeDerived, struct{}](
+		state.WithEqual(func(a, b InstanceType) bool { return a == b }))
+	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived, struct{}](
+		state.WithEqual(func(a, b Offering) bool { return a == b }))
 	i := &InstanceTypes{
 		Reader:    store.Reader,
 		Offerings: offerings.Reader,

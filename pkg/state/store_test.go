@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ginkgo "github.com/onsi/ginkgo/v2"
@@ -930,3 +931,60 @@ func heldAt[K comparable, O, D any](s *Store[K, O, D, nodeClaimIntent], key K, f
 func testIntent[K comparable, O, D, I, V any](s *Store[K, O, D, I], field func(*I) *Intended[V]) *Intent[K, O, D, I, V] {
 	return NewIntent(s, field, schema.GroupResource{Resource: "entries"}, "intent", nil)
 }
+
+// lazy caches its String in an atomic, as scheduling.Requirement does.
+type lazy struct {
+	v      string
+	cached *atomic.Pointer[string]
+}
+
+func (l lazy) String() string {
+	if s := l.cached.Load(); s != nil {
+		return *s
+	}
+	s := "lazy:" + l.v
+	l.cached.Store(&s)
+	return s
+}
+
+var _ = ginkgo.Describe("NewStore WithEqual", func() {
+	ginkgo.It("should compare a fed object with the one held by its func, not reflection", func() {
+		s := NewStore[string, lazy, struct{}, struct{}](WithEqual(func(a, b lazy) bool { return a.v == b.v }))
+		ginkgo.DeferCleanup(s.Close)
+		var changes atomic.Int32
+		ginkgo.DeferCleanup(s.Subscribe(func(Change[string, lazy, struct{}, struct{}]) { changes.Add(1) }))
+		held := lazy{v: "a", cached: &atomic.Pointer[string]{}}
+		s.Feed("x", held)
+		Expect(changes.Load()).To(BeEquivalentTo(1))
+		s.Feed("x", lazy{v: "a", cached: &atomic.Pointer[string]{}})
+		Expect(changes.Load()).To(BeEquivalentTo(1), "an equal object with another cache, which reflection calls unequal")
+		e, _ := s.Get("x", client.UnsafeDisableDeepCopy)
+		Expect(e.Object.cached).To(BeIdenticalTo(held.cached), "the held object, kept")
+		s.Feed("x", lazy{v: "b", cached: &atomic.Pointer[string]{}})
+		Expect(changes.Load()).To(BeEquivalentTo(2))
+	})
+	ginkgo.It("should feed a shared value while another goroutine prints it, without reading its cache", func() {
+		s := NewStore[string, lazy, struct{}, struct{}](WithEqual(func(a, b lazy) bool { return a.v == b.v }))
+		ginkgo.DeferCleanup(s.Close)
+		// Two equal values with their own caches, fed in turn, so a DeepEqual can't short-circuit on one pointer: it
+		// would read the cache of the value held while another goroutine's String writes it.
+		shared := []lazy{{v: "a", cached: &atomic.Pointer[string]{}}, {v: "a", cached: &atomic.Pointer[string]{}}}
+		var wg sync.WaitGroup
+		for g := range 8 {
+			wg.Go(func() {
+				for i := range 100 {
+					v := shared[(g+i)%2]
+					v.cached.Store(nil)
+					_ = v.String()
+					s.Feed("x", v)
+				}
+			})
+		}
+		wg.Wait()
+	})
+	ginkgo.It("should panic on a WithEqual of another type", func() {
+		Expect(func() {
+			NewStore[string, lazy, struct{}, struct{}](WithEqual(func(a, b string) bool { return a == b }))
+		}).To(Panic())
+	})
+})
