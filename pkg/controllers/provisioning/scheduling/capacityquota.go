@@ -45,7 +45,7 @@ type quotaLimit struct {
 func newQuotaLimits(capacityQuotas *karpentercluster.CapacityQuotas, templates []*NodeClaimTemplate) ([]*quotaLimit, []map[string][]int) {
 	limits := lo.Map(capacityQuotas.Quotas(), func(q *karpentercluster.Quota, _ int) *quotaLimit {
 		e, _ := capacityQuotas.Get(q.Name, client.UnsafeDisableDeepCopy)
-		return &quotaLimit{quota: q, remaining: resources.Subtract(q.Limits, e.Derived.Reserved)}
+		return &quotaLimit{quota: q, remaining: resources.Subtract(q.Limits, karpentercluster.QuotaHeld(e.Derived))}
 
 	})
 	matches := lo.Map(templates, func(t *NodeClaimTemplate, _ int) map[string][]int {

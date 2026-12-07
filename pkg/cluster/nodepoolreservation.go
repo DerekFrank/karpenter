@@ -134,9 +134,15 @@ func (n *NodePools) ReserveResources(nodeClaimName, nodePoolName string, limits,
 // Usage less its StatusUsage, which is the most each NodeClaim held for could launch with, less the resources.Node one
 // that exists counts already. It drops the resources it holds none of.
 func Held(f NodePoolFields) corev1.ResourceList {
-	held := resources.Subtract(f.Usage, f.StatusUsage)
+	return heldBeyond(f.Usage, f.StatusUsage)
+}
+
+// heldBeyond returns what a field counts with holds beyond what it counts without, dropping each resource it holds
+// none of, or less of, where a hold is held on another key than its source's own contribution.
+func heldBeyond(with, without corev1.ResourceList) corev1.ResourceList {
+	held := resources.Subtract(with, without)
 	for name, q := range held {
-		if q.IsZero() {
+		if q.Sign() <= 0 {
 			delete(held, name)
 		}
 	}

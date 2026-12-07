@@ -103,10 +103,10 @@ func (p *Provisioner) reserveLimits(ctx context.Context, nodePool *v1.NodePool, 
 		reservations.Release()
 		return nil, ErrCapacityQuotasNotSynced
 	}
-	quotaReservations, refused := p.capacityQuotas.Reserve(karpentercluster.LaunchRequirements(n.Requirements, n.InstanceTypeOptions), value, replacing)
+	quotaReservation, refused := p.capacityQuotas.Reserve(n.Name, karpentercluster.LaunchRequirements(n.Requirements, n.InstanceTypeOptions), value, replacing)
 	if refused != nil {
 		// A refused Reserve holds nothing; releasing what it returned keeps that true if it ever returns some.
-		quotaReservations.Release()
+		quotaReservation.Release()
 		reservations.Release()
 		// A quota whose new selector isn't swept yet is no limit yet, and the next round retries, as before the
 		// CapacityQuota store syncs.
@@ -115,8 +115,8 @@ func (p *Provisioner) reserveLimits(ctx context.Context, nodePool *v1.NodePool, 
 		}
 		return nil, serrors.Wrap(fmt.Errorf("all available instance types exceed limits for capacityquota"), "NodePool", klog.KObj(nodePool), "CapacityQuota", klog.KRef("", refused.Quota))
 	}
-	for _, r := range quotaReservations {
-		reservations = append(reservations, r)
+	if quotaReservation != nil {
+		reservations = append(reservations, quotaReservation)
 	}
 	return reservations, nil
 }
