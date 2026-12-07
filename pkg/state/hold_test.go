@@ -279,6 +279,24 @@ var _ = ginkgo.Describe("Hold", func() {
 		Expect(fields(s, "x")).To(cpuAndCount(8, 2))
 		Expect(expired.Load()).To(BeZero())
 	})
+	ginkgo.It("should never expire a hold reserved without a positive TTL, which only its real record or Release ends", func() {
+		for _, ttl := range []time.Duration{0, -time.Minute} {
+			_, _, ok := d.Reserve(key(fmt.Sprint("covered", ttl)), []string{"x"}, cpu(4), ttl, nil, fitsHold)
+			Expect(ok).To(BeTrue())
+		}
+		released, _, ok := d.Reserve(key("released"), []string{"x"}, cpu(4), 0, nil, fitsHold)
+		Expect(ok).To(BeTrue())
+		Expect(clk.HasWaiters()).To(BeFalse(), "armed a timer for a hold that never expires")
+		clk.Step(24 * time.Hour)
+		Expect(fields(s, "x")).To(cpuAndCount(12, 3), "a hold that never expires expired")
+		Expect(expired.Load()).To(BeZero())
+
+		put(nodeClaims, nodeClaim("covered0s", "x", 1, "1"))
+		put(nodeClaims, nodeClaim("covered-1m0s", "x", 1, "1"))
+		Expect(fields(s, "x")).To(cpuAndCount(6, 3), "after the real records covered their holds")
+		released.Release()
+		Expect(fields(s, "x")).To(cpuAndCount(2, 2), "after Release")
+	})
 	ginkgo.It("should arm one timer at the earliest expiry", func() {
 		first, _ := reserve("a", 1)
 		clk.Step(time.Second)
