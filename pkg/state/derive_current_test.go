@@ -31,7 +31,7 @@ func pooled(s *pools) map[string]poolFields {
 }
 
 // staleRead reads key as an apply does, and returns whether the commit of that read, run later, commits.
-func staleRead[K1, K2 comparable, D2, C any](d *Derivation[K1, K2, D2, C], key K1) func() bool {
+func staleRead[K1, K2 comparable, O2, D2, I2, C any](d *Derivation[K1, K2, O2, D2, I2, C], key K1) func() bool {
 	read, next, contributes := d.read(key)
 	return func() bool { return d.commit(key, read, next, contributes) }
 }

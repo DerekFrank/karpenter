@@ -54,6 +54,9 @@ type costSum Cost
 // Update returns f with x in place of prev.
 func (x costSum) Update(f Cost, prev costSum) Cost { return f + Cost(x) - Cost(prev) }
 
+// Covers returns false: nothing reserves against the field, and a hold of it ends only by Release or expiry.
+func (costSum) Covers(costSum) bool { return false }
+
 func (x costSum) Equal(o costSum) bool { return x == o }
 
 // pricedOffering is what a NodeClaim is priced by: its NodeClass's instance type's offering in its zone and capacity

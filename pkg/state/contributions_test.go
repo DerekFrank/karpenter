@@ -31,16 +31,25 @@ var _ = ginkgo.Describe("Contributions", func() {
 			statetest.ExpectContribution(ginkgo.GinkgoT(), base, Count(1), Count(0))
 			statetest.ExpectContribution(ginkgo.GinkgoT(), base, Count(2), Count(5))
 		}
+		Expect(Count(1).Covers(Count(3))).To(BeTrue(), "a count that counts covers a hold")
+		Expect(Count(-1).Covers(Count(1))).To(BeTrue(), "a count that counts covers a hold")
+		Expect(Count(0).Covers(Count(1))).To(BeFalse(), "a zero count covered a hold")
 	})
 	ginkgo.It("should keep the laws for a Sum", func() {
 		for _, base := range []float64{0, 1.5, -2} {
 			statetest.ExpectContribution(ginkgo.GinkgoT(), base, Sum(0.5), Sum(2))
 			statetest.ExpectContribution(ginkgo.GinkgoT(), base, Sum(1), Sum(0))
 		}
+		Expect(Sum(0.5).Covers(Sum(2))).To(BeTrue(), "a sum that adds covers a hold")
+		Expect(Sum(0).Covers(Sum(2))).To(BeFalse(), "a zero sum covered a hold")
 	})
 	ginkgo.It("should keep the laws for a Value from a field no other source sets", func() {
 		statetest.ExpectContribution(ginkgo.GinkgoT(), "", Value[string]{V: "a"}, Value[string]{V: "b"})
 		statetest.ExpectContribution(ginkgo.GinkgoT(), []string(nil), Value[[]string]{V: []string{"a"}}, Value[[]string]{V: nil})
+		Expect(Value[string]{V: "a"}.Covers(Value[string]{V: "b"})).To(BeTrue(), "a value that isn't zero covers a hold")
+		Expect(Value[string]{}.Covers(Value[string]{V: "b"})).To(BeFalse(), "the zero value covered a hold")
+		Expect(Value[[]string]{V: []string{}}.Covers(Value[[]string]{})).To(BeTrue(), "an empty slice isn't the zero slice")
+		Expect(Value[[]string]{}.Covers(Value[[]string]{V: []string{"a"}})).To(BeFalse(), "the zero value covered a hold")
 	})
 	ginkgo.It("should write only the field its Derive names", func() {
 		nodeClaims, s := newNodeClaims(), newPools()

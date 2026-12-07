@@ -28,6 +28,10 @@ func (n Count) Update(f int, prev Count) int { return f + int(n) - int(prev) }
 // Equal compares counts directly, so an unchanged one costs a comparison and no reflection.
 func (n Count) Equal(o Count) bool { return n == o }
 
+// Covers returns whether the real count counts anything. A field whose holds need more of the real record to end has a
+// contribution of its own.
+func (n Count) Covers(Count) bool { return n != 0 }
+
 // Sum is a contribution of x to a float64 field that sums every source's, such as a pod's eviction cost to its Node's
 // disruption cost. The zero Sum contributes nothing.
 type Sum float64
@@ -37,6 +41,9 @@ func (x Sum) Update(f float64, prev Sum) float64 { return f + (float64(x) - floa
 
 // Equal compares sums directly, so an unchanged one costs a comparison and no reflection.
 func (x Sum) Equal(o Sum) bool { return x == o }
+
+// Covers returns whether the real sum adds anything.
+func (x Sum) Covers(Sum) bool { return x != 0 }
 
 // Value is a contribution that sets a field to V, for a join such as a Node onto its NodeClaim's entry: Update sets the
 // field to V, so the zero Value, which removes a source, zeroes it. It keeps the contribution laws only while each key
@@ -60,3 +67,6 @@ func (v Value[V]) Equal(o Value[V]) bool {
 	}
 	return reflect.DeepEqual(v.V, o.V)
 }
+
+// Covers returns whether the real value isn't the zero V, compared as Equal compares.
+func (v Value[V]) Covers(Value[V]) bool { return !v.Equal(Value[V]{}) }

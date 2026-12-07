@@ -72,7 +72,7 @@ func (n *NodePools) reserveNodes(nodePoolName string, wanted int64, admit func(N
 				return
 			}
 		}
-	}, []string{nodePoolName}, oneActive, ReservationTTL, nil, func(_ string, f NodePoolFields) bool { return admit(f) })
+	}, []string{nodePoolName}, oneActive, ReservationTTL, nil, func(_ string, e NodePoolEntry) bool { return admit(e.Derived) })
 	reservations := make(Reservations, len(holds))
 	for i, hold := range holds {
 		reservations[i] = Reservation{NodeClaimName: names[i], Hold: hold}
@@ -126,7 +126,7 @@ func (n *NodePools) ReserveResources(nodeClaimName, nodePoolName string, limits,
 	// A refused Reserve returns a nil hold.
 	hold, _, _ := n.usage.Reserve(nodeClaimName, []string{nodePoolName},
 		func(nodeClaimUsage, bool) nodeClaimUsage { return nodeClaimUsage{usage: resources.Resources(value)} },
-		ReservationTTL, replacing, func(_ string, f NodePoolFields) bool { return withinLimits(limits, f.Usage) })
+		ReservationTTL, replacing, func(_ string, e NodePoolEntry) bool { return withinLimits(limits, e.Derived.Usage) })
 	return hold
 }
 

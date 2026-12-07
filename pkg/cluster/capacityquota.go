@@ -220,7 +220,7 @@ type CapacityQuotas struct {
 	// follows is whether State.Register starts the CapacityQuota store, which it does with the CapacityQuota feature
 	// gate, read once as the state is built.
 	follows bool
-	claims  *state.Earmark[string, string, CapacityQuotaFields, resources.Resources, resources.Resources]
+	claims  *state.Earmark[string, string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}, resources.Resources, resources.Resources]
 
 	// mu guards applied.
 	mu sync.Mutex

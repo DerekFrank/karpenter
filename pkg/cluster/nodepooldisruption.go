@@ -94,6 +94,9 @@ func (c nodeClaimDisruptionCount) Update(f NodePoolDisruption, prev nodeClaimDis
 	return f
 }
 
+// Covers returns false: nothing reserves against the field, and a hold of it ends only by Release or expiry.
+func (nodeClaimDisruptionCount) Covers(nodeClaimDisruptionCount) bool { return false }
+
 // Equal compares the counts directly, so an unchanged contribution costs a comparison and no reflection.
 func (c nodeClaimDisruptionCount) Equal(o nodeClaimDisruptionCount) bool { return c == o }
 

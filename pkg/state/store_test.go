@@ -64,6 +64,8 @@ func (u usage) Update(f poolUsage, prev usage) poolUsage {
 	return f
 }
 
+func (usage) Covers(usage) bool { return false }
+
 func (u usage) Equal(o usage) bool { return u == o }
 
 // usageField is the field of a NodePool's fields its NodeClaims' usage contributes to.
@@ -111,13 +113,13 @@ func newPools() *pools {
 
 // newStores returns an object store of NodeClaims, and a synthetic store of their usage of each NodePool derived from
 // it.
-func newStores() (*nodeClaimStore, *pools, *Derivation[types.NamespacedName, string, poolFields, usage]) {
+func newStores() (*nodeClaimStore, *pools, *Derivation[types.NamespacedName, string, string, poolFields, struct{}, usage]) {
 	nodeClaims, s := newNodeClaims(), newPools()
 	return nodeClaims, s, Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
 }
 
 // sourcesOf returns the keys of the sources that contribute to key, from the Derivation's records.
-func sourcesOf[K1, K2 comparable, D2, C any](d *Derivation[K1, K2, D2, C], key K2) []K1 {
+func sourcesOf[K1, K2 comparable, O2, D2, I2, C any](d *Derivation[K1, K2, O2, D2, I2, C], key K2) []K1 {
 	d.to.lock()
 	defer d.to.unlock()
 	var sources []K1
@@ -154,6 +156,8 @@ func (c poolCPU) Update(f int64, prev poolCPU) int64 {
 	return f + int64(c-prev)
 }
 
+func (poolCPU) Covers(poolCPU) bool { return false }
+
 func (c poolCPU) Equal(o poolCPU) bool { return c == o }
 
 func cpuField(f *clusterFields) *int64 { return &f.CPU }
@@ -181,6 +185,8 @@ func (c counted) Update(f dispatches, prev counted) dispatches {
 	f.CPU += c.CPU - prev.CPU
 	return f
 }
+
+func (counted) Covers(counted) bool { return false }
 
 func (c counted) Equal(o counted) bool { return c == o }
 

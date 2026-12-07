@@ -161,6 +161,7 @@ func (n *newestOf[K, S, D, I]) buryLocked(name types.NamespacedName, k K, cur *s
 		next.gone = append(slices.Clip(cur.gone), uid)
 	}
 	n.core.storeLocked(k, cur, &next)
+	n.core.goneLocked(k)
 }
 
 // pruneLocked drops the UIDs gone under k that from no longer holds: from has dropped them, so no read can return them

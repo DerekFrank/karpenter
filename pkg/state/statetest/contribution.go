@@ -30,10 +30,12 @@ type TB interface {
 // Contribution is state.Contribution, restated so that pkg/state's own tests can use ExpectContribution.
 type Contribution[F, C any] interface {
 	Update(fields F, prev C) F
+	Equal(C) bool
+	Covers(provisional C) bool
 }
 
 // ExpectContribution checks that prev and next keep the laws state.Contribution states, on fields that start as base:
-// the zero contribution adds nothing, the zero contribution's Update takes out what Update from zero added for each of
+// each is Equal to itself, two that are Equal update the fields alike, the zero contribution adds nothing, the zero contribution's Update takes out what Update from zero added for each of
 // prev and next, and next.Update in place of prev equals the zero contribution's Update taking prev out, then
 // next.Update from zero. Running the zero contribution's Update on each of them catches one that reads its own fields
 // as the receiver. Fields compare semantically, so a nil and an empty map are equal, as are equal quantities.
@@ -58,5 +60,15 @@ func ExpectContributionWith[F any, C Contribution[F, C]](t TB, equal func(a, b F
 	withPrev := prev.Update(base, zero)
 	if got, want := next.Update(withPrev, prev), next.Update(zero.Update(withPrev, prev), zero); !equal(got, want) {
 		t.Errorf("%+v replacing %+v: Update = %+v, want what the zero Update then Update from zero gives, %+v", next, prev, got, want)
+	}
+	for _, c := range []C{zero, prev, next} {
+		if !c.Equal(c) {
+			t.Errorf("%+v: Equal to itself = false, want true", c)
+		}
+	}
+	if prev.Equal(next) {
+		if a, b := prev.Update(base, zero), next.Update(base, zero); !equal(a, b) {
+			t.Errorf("%+v Equal %+v, but their Updates from zero differ, %+v and %+v", prev, next, a, b)
+		}
 	}
 }

@@ -57,6 +57,9 @@ func (n nodeCount) Update(f NodeCounts, prev nodeCount) NodeCounts {
 	return f
 }
 
+// Covers returns false: nothing reserves against the field, and a hold of it ends only by Release or expiry.
+func (nodeCount) Covers(nodeCount) bool { return false }
+
 func (n nodeCount) Equal(o nodeCount) bool { return n == o }
 
 // UnhealthyNodes are the unhealthy Nodes of node health counts a controller derived with its own policy, by the key

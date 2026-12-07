@@ -110,8 +110,8 @@ type NodePools struct {
 	// store is the NodePool object store, which the NodeClaim and Node Derives feed.
 	store *nodePoolStore
 	// usage and counts are the Derives of Usage and NodeClaims, which hold for NodeClaims about to be created.
-	usage      *state.Derivation[string, string, NodePoolFields, nodeClaimUsage]
-	counts     *state.Derivation[string, string, NodePoolFields, nodeClaimCount]
+	usage      *state.Derivation[string, string, *v1.NodePool, NodePoolFields, NodePoolIntent, nodeClaimUsage]
+	counts     *state.Derivation[string, string, *v1.NodePool, NodePoolFields, NodePoolIntent, nodeClaimCount]
 	nodeClaims *NodeClaims
 	// legacyNodeHealth records that DeriveLegacyNodeHealth built LegacyNodeHealth's Derive.
 	legacyNodeHealth builtOnce

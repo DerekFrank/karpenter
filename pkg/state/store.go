@@ -122,6 +122,8 @@ type core[K comparable, O, D, I any] struct {
 	sources map[any]func() bool
 	// stops are what Close stops, by owner: each Derive into the store and the expiry timer.
 	stops map[any]func()
+	// gones are told of each key whose object goes, by owner: each Derive into the store, which ends the holds there.
+	gones map[any]func(K)
 	// closed is whether Close ran.
 	closed bool
 	// indexes are the store's Indexes, kept under mu.
@@ -157,7 +159,7 @@ type Reader[K comparable, O, D, I any] struct{ s *core[K, O, D, I] }
 type Store[K comparable, O, D, I any] struct{ Reader[K, O, D, I] }
 
 func newCore[K comparable, O, D, I any](clk clock.WithDelayedExecution) *core[K, O, D, I] {
-	c := &core[K, O, D, I]{refs: map[K]int{}, sources: map[any]func() bool{}, stops: map[any]func(){},
+	c := &core[K, O, D, I]{refs: map[K]int{}, sources: map[any]func() bool{}, stops: map[any]func(){}, gones: map[any]func(K){},
 		copyIntent: copierOf[I](), clock: clk, equal: func(a, b O) bool { return reflect.DeepEqual(a, b) }}
 	c.stops[&c.expiry] = c.stopExpiry
 	return c
@@ -447,6 +449,9 @@ func (c *core[K, O, D, I]) objectLocked(key K, obj O, ok bool) {
 		c.existenceLocked(key, &next)
 	}
 	c.storeLocked(key, cur, &next)
+	if cur.fed && !ok {
+		c.goneLocked(key)
+	}
 }
 
 // objectVersionLocked returns the version of an entry whose object just changed, with no intent field written.

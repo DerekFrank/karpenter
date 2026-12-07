@@ -66,7 +66,7 @@ func newTestPods() (*testPods, *podIndex) {
 
 // volumeStores returns pods, PVCs, and nodes each pod contributes the size of its PVCs to, read from the PVC store, kept
 // current with Reads. recomputes counts each pod's contribution computed.
-func volumeStores() (pods *testPods, pvcs *testPVCs, nodes *pools, d *Derivation[types.NamespacedName, string, poolFields, usage], recomputes *sync.Map) {
+func volumeStores() (pods *testPods, pvcs *testPVCs, nodes *pools, d *Derivation[types.NamespacedName, string, string, poolFields, struct{}, usage], recomputes *sync.Map) {
 	pods = NewStore[types.NamespacedName, testPod, struct{}, struct{}]()
 	pvcs, nodes, recomputes = NewStore[types.NamespacedName, int64, struct{}, struct{}](), newPools(), &sync.Map{}
 	d = Derive(pods.Reader, nodes, func(_ types.NamespacedName, e testPodEntry) string { return e.Object.Node },

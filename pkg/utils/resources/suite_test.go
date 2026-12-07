@@ -778,6 +778,17 @@ var _ = Describe("Resources contribution", func() {
 			statetest.ExpectContribution(GinkgoT(), base, resources.Resources(list("2", "1Gi")), resources.Resources(nil))
 			statetest.ExpectContribution(GinkgoT(), base, resources.Resources{v1.ResourcePods: resource.MustParse("1")}, resources.Resources(list("1", "1Gi")))
 		}
+		held := resources.Resources(lo.Assign(list("8", "8Gi"), v1.ResourceList{resources.Node: resource.MustParse("1")}))
+		for _, real := range []resources.Resources{
+			resources.Resources(lo.Assign(list("2", "1Gi"), v1.ResourceList{resources.Node: resource.MustParse("1")})),
+			resources.Resources(list("2", "1Gi")),
+			{v1.ResourcePods: resource.MustParse("1")},
+		} {
+			Expect(real.Covers(held)).To(BeTrue(), "%v counts launched capacity, which covers the hold, however little", real)
+		}
+		for _, real := range []resources.Resources{nil, {}, {resources.Node: resource.MustParse("1")}} {
+			Expect(real.Covers(held)).To(BeFalse(), "%v counts no launched capacity, and covered the hold", real)
+		}
 	})
 	It("should drop the resources it sums to zero, and leave the field it gets intact", func() {
 		f := list("2", "1Gi")

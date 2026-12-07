@@ -207,7 +207,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			replacements, _ := cs.NodePools.ReserveReplacements(nodePool.Name, replicas, math.MaxInt64, 1)
 			Expect(replacements).To(HaveLen(1))
 			ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
-			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(replicas-1))
+			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(replicas - 1))
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, replicas-1, 0, 1)
 			replacements.Release()
 		})

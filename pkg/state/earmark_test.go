@@ -36,7 +36,7 @@ const cpuLimit = 40
 
 // newCPUClaims holds the largest CPU a NodeClaim might launch with, until it launches with its actual CPU, against a
 // store whose claims expire on clk, calling onExpire, if it isn't nil, for each that expires.
-func newCPUClaims(clk *clocktesting.FakeClock, onExpire func(string, heldCPU)) (*pools, *nodeClaimStore, *Earmark[types.NamespacedName, string, poolFields, usage, heldCPU]) {
+func newCPUClaims(clk *clocktesting.FakeClock, onExpire func(string, heldCPU)) (*pools, *nodeClaimStore, *Earmark[types.NamespacedName, string, string, poolFields, struct{}, usage, heldCPU]) {
 	nodeClaims, s := newNodeClaims(), NewStore[string, string, poolFields, struct{}](WithClock(clk))
 	derivation := Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
 	claims := NewEarmark(derivation, reserved,
@@ -49,6 +49,8 @@ func newCPUClaims(clk *clocktesting.FakeClock, onExpire func(string, heldCPU)) (
 type heldCPU int
 
 func (h heldCPU) Update(f int, prev heldCPU) int { return f + int(h-prev) }
+
+func (heldCPU) Covers(heldCPU) bool { return false }
 
 func (h heldCPU) Equal(o heldCPU) bool { return h == o }
 

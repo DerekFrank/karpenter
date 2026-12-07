@@ -63,8 +63,15 @@ var _ = Describe("NodePool", func() {
 				statetest.ExpectContribution(GinkgoT(), b, pair[0], pair[1])
 			}
 		}
+		Expect(launched.Covers(unlaunched)).To(BeTrue(), "a launched NodeClaim's usage covers what's held for it")
+		Expect(deletingUsage.Covers(unlaunched)).To(BeTrue(), "a deleting NodeClaim's usage, which is nothing, covers what's held for it")
+		Expect(unlaunched.Covers(launched)).To(BeFalse(), "an unlaunched NodeClaim's usage covered what's held for it")
+		Expect(nodeClaimUsage{}.Covers(unlaunched)).To(BeFalse(), "the zero usage covered a hold")
 		for _, b := range []NodeClaimCounts{{}, base.NodeClaims} {
 			statetest.ExpectContribution(GinkgoT(), b, nodeClaimCount{active: 1}, nodeClaimCount{deleting: 1})
+		}
+		for _, c := range []nodeClaimCount{{active: 1}, {deleting: 1}} {
+			Expect(c.Covers(nodeClaimCount{active: 1})).To(BeTrue(), "a NodeClaim's count covers the node held for it")
 		}
 		ready := nodeClaimDisruptionCount{nodes: 1}
 		notReady := nodeClaimDisruptionCount{nodes: 1, notReady: 1}

@@ -23,6 +23,9 @@ import (
 	"slices"
 	"sync/atomic"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // Contribution is what one entry of a store contributes to one field of the Derived fields of an entry of another: the
@@ -47,26 +50,34 @@ type Contribution[F, C any] interface {
 	// Equal reports whether Update would leave the field the same holding the receiver or the other: only then is a
 	// recompute's contribution compared away. A false equal loses an update; a false unequal costs a write.
 	Equal(C) bool
+	// Covers reports whether the receiver, a source's real contribution, counts what a provisional one Reserve holds for
+	// the source counted, such as a NodeClaim's launched capacity for the largest capacity it could launch with, so that
+	// the commit that counts it ends the hold. The shared contributions cover once the real one contributes something,
+	// so a field of a Derive whose real records are always zero, which only its holds move, is never covered.
+	Covers(provisional C) bool
 }
 
 // Derivation keeps the Derived fields of a store's entries up to date from the entries of another store. Make one with
 // Derive.
-type Derivation[K1, K2 comparable, D2, C any] struct {
+type Derivation[K1, K2 comparable, O2, D2, I2, C any] struct {
 	// update writes next in place of prev to the field the Derive names.
 	update func(fields *D2, next, prev C)
 	// equal is the contribution's Equal: whether next would leave the field as prev did.
 	equal func(prev, next C) bool
 	// read computes a source key's contribution, and returns the slot it computed it from.
-	read       func(K1) (slot any, next record[K2, C], contributes bool)
-	current    func(K1) any
+	read    func(K1) (slot any, next record[K2, C], contributes bool)
+	current func(K1) any
+	// uidOf returns the UID of the source object a slot read holds, the empty UID for a source that isn't an API
+	// object, and whether the source exists.
+	uidOf      func(slot any) (types.UID, bool)
 	fromSynced func() bool
-	to         target[K2, D2]
+	to         *core[K2, O2, D2, I2]
 
 	// slots are what each source key contributes, under to's lock: its real record, and what Reserve holds for it.
 	slots map[K1]sourceSlot[K2, C]
 	// set is whether the Derive is keyed by a set, as a hold's record is then.
 	set bool
-	// covers is C's Covers, or a func that returns false for a C without it.
+	// covers is C's Covers.
 	covers func(real, held C) bool
 	// onExpire, if set, is called under to's lock for each hold that expires.
 	onExpire func()
@@ -125,19 +136,6 @@ func (r record[K, C]) has(k K) bool {
 	return k != zero && r.key == k
 }
 
-// target is the store a Derivation writes, under its lock.
-type target[K comparable, D any] interface {
-	lock()
-	unlock()
-	derivedLocked(key K, update func(*D), refs int)
-	derivedOfLocked(key K) D
-	addSourceLocked(id any, synced func() bool, stop func())
-	removeSourceLocked(id any)
-	scheduleLocked(until time.Time, fire func()) *deadline
-	unscheduleLocked(dl *deadline)
-	now() time.Time
-}
-
 func (c *core[K, O, D, I]) lock() { c.mu.Lock() }
 
 func (c *core[K, O, D, I]) now() time.Time { return c.clock.Now() }
@@ -147,15 +145,35 @@ func (c *core[K, O, D, I]) derivedOfLocked(key K) D {
 	return sl.entry.Derived
 }
 
-// addSourceLocked records what feeds the store: synced, which the store's Synced waits on, and stop, which Close calls.
-func (c *core[K, O, D, I]) addSourceLocked(id any, synced func() bool, stop func()) {
+// entryLocked returns key's entry as the store holds it, without copying it.
+func (c *core[K, O, D, I]) entryLocked(key K) Entry[O, D, I] {
+	sl, _ := c.load(key)
+	return sl.entry
+}
+
+// addSourceLocked records what feeds the store: synced, which the store's Synced waits on, stop, which Close calls,
+// and gone, if it isn't nil, which is called under the lock with each key whose object goes.
+func (c *core[K, O, D, I]) addSourceLocked(id any, synced func() bool, stop func(), gone func(K)) {
 	c.sources[id] = synced
 	c.stops[id] = stop
+	if gone != nil {
+		c.gones[id] = gone
+	}
 }
 
 func (c *core[K, O, D, I]) removeSourceLocked(id any) {
 	delete(c.sources, id)
 	delete(c.stops, id)
+	delete(c.gones, id)
+}
+
+// goneLocked tells each source of the store that key's object went: an object store's object removed or replaced
+// under another UID, or the object a feed reports for a store from NewStore removed. It's called once the slot without
+// the object is stored, so what a source writes to key's Derived lands on it.
+func (c *core[K, O, D, I]) goneLocked(key K) {
+	for _, gone := range c.gones {
+		gone(key)
+	}
 }
 
 // DeriveOption configures a Derive: FromObject and Reads.
@@ -278,7 +296,7 @@ func (a affects[K1, K3, O3, D3, I3]) follow(touch func(K1)) func() {
 // Derive applies from's entries before it returns, and each change of from after from's lock is released, so to can
 // briefly lag from. to is synced once from is.
 func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, C], KS Keys[K1, O1, D1, I1, K2]](from Reader[K1, O1, D1, I1], to *Store[K2, O2, D2, I2],
-	key KS, value func(K1, Entry[O1, D1, I1]) C, field func(*D2) *F, opts ...DeriveOption) *Derivation[K1, K2, D2, C] {
+	key KS, value func(K1, Entry[O1, D1, I1]) C, field func(*D2) *F, opts ...DeriveOption) *Derivation[K1, K2, O2, D2, I2, C] {
 	src := from.s
 	var unchanged func(Change[K1, O1, D1, I1]) bool
 	var follows []follower[K1, O1, D1, I1]
@@ -306,7 +324,17 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 	if unchanged != nil && !reflect.TypeFor[O1]().Comparable() {
 		panic(fmt.Sprintf("FromObject of a store of %s, which isn't comparable", reflect.TypeFor[O1]()))
 	}
-	d := &Derivation[K1, K2, D2, C]{
+	d := &Derivation[K1, K2, O2, D2, I2, C]{
+		uidOf: func(v any) (types.UID, bool) {
+			sl, ok := v.(*slot[O1, D1, I1])
+			if !ok || !sl.exists {
+				return "", false
+			}
+			if o, ok := any(sl.entry.Object).(metav1.Object); ok {
+				return o.GetUID(), true
+			}
+			return "", true
+		},
 		update: func(fields *D2, next, prev C) {
 			f := field(fields)
 			*f = next.Update(*f, prev)
@@ -319,7 +347,7 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 		fromSynced: from.Synced,
 		to:         to.s,
 		slots:      map[K1]sourceSlot[K2, C]{},
-		covers:     coversOf[C](),
+		covers:     func(real, held C) bool { return real.Covers(held) },
 		onExpire:   expired,
 	}
 	// keyOf returns an entry's record, without its value.
@@ -357,7 +385,7 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 		d.fromSynced = func() bool { return true }
 	}
 	to.s.lock()
-	to.s.addSourceLocked(d, d.synced, d.stop)
+	to.s.addSourceLocked(d, d.synced, d.stop, d.targetGoneLocked)
 	to.s.unlock()
 	// Every Reads' index is built before any follows, so that each touch re-runs the of of each: of may read the stores
 	// the Derive Reads.
@@ -387,11 +415,11 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 }
 
 // synced returns whether the target holds what from held once from synced.
-func (d *Derivation[K1, K2, D2, C]) synced() bool { return d.swept.Load() && d.fromSynced() }
+func (d *Derivation[K1, K2, O2, D2, I2, C]) synced() bool { return d.swept.Load() && d.fromSynced() }
 
 // stop stops following from and the stores it Reads, leaving what it contributed, and stops the expiry of its holds and
 // of the Earmark against it, which then hold until they're covered, bound and settled, or released.
-func (d *Derivation[K1, K2, D2, C]) stop() {
+func (d *Derivation[K1, K2, O2, D2, I2, C]) stop() {
 	d.unsubscribe()
 	for _, stop := range d.follows {
 		stop()
@@ -413,7 +441,7 @@ func (d *Derivation[K1, K2, D2, C]) stop() {
 // Remove stops following from and takes back everything the Derivation contributed, ending its holds and the claims
 // against it, for a Derivation whose configuration is replaced. The target forgets the Derivation and its Earmark, so a
 // Derivation built and removed leaves nothing behind. A removed Derivation, and an Earmark against it, grant nothing.
-func (d *Derivation[K1, K2, D2, C]) Remove() {
+func (d *Derivation[K1, K2, O2, D2, I2, C]) Remove() {
 	d.unsubscribe()
 	for _, stop := range d.follows {
 		stop()
@@ -446,7 +474,7 @@ func (d *Derivation[K1, K2, D2, C]) Remove() {
 // apply applies k's latest entry. It computes the contribution without a lock, then commits it under to's lock only if
 // from's slot for k is still the one it computed from, and recomputes otherwise, so the last commit for k is from k's
 // latest entry. A store's slots never change once stored, so a slot that's still current holds the entry it read.
-func (d *Derivation[K1, K2, D2, C]) apply(k K1) {
+func (d *Derivation[K1, K2, O2, D2, I2, C]) apply(k K1) {
 	for {
 		read, next, contributes := d.read(k)
 		if d.commit(k, read, next, contributes) {
@@ -457,29 +485,39 @@ func (d *Derivation[K1, K2, D2, C]) apply(k K1) {
 
 // commit commits a contribution of k computed from the slot read, and returns false, committing nothing, if read is no
 // longer from's slot for k.
-func (d *Derivation[K1, K2, D2, C]) commit(k K1, read any, next record[K2, C], contributes bool) bool {
+func (d *Derivation[K1, K2, O2, D2, I2, C]) commit(k K1, read any, next record[K2, C], contributes bool) bool {
 	d.to.lock()
 	defer d.to.unlock()
 	if d.current(k) != read {
 		return false
 	}
 	if !d.removed {
-		d.commitLocked(k, next, contributes)
+		d.commitLocked(k, read, next, contributes)
 	}
 	return true
 }
 
-// commitLocked takes next as source k's real record. While k holds, the field counts the hold, and a real record that
-// changes underneath it moves nothing; one that covers the hold ends it in the same commit, so the field moves from the
-// held contribution straight to the real one: never both, never neither. Without a hold, the move compares next with
-// the real record before it, so an equal one moves nothing.
-func (d *Derivation[K1, K2, D2, C]) commitLocked(k K1, next record[K2, C], contributes bool) {
+// commitLocked takes next, computed from the source slot read, as source k's real record. While k holds, the field
+// counts the hold, and a real record that changes underneath it moves nothing; one that covers the hold ends it in the
+// same commit, so the field moves from the held contribution straight to the real one: never both, never neither. So
+// does the source object the hold is for going, or another UID replacing it; a hold reserved before its source existed
+// is for the first object that appears. Without a hold, the move compares next with the real record before it, so an
+// equal one moves nothing.
+func (d *Derivation[K1, K2, O2, D2, I2, C]) commitLocked(k K1, read any, next record[K2, C], contributes bool) {
 	s := d.slots[k]
 	before, had := s.counted()
 	if contributes {
 		s.real, s.hasReal = next, true
 	} else {
 		s.real, s.hasReal = record[K2, C]{}, false
+	}
+	if s.held != nil {
+		switch uid, exists := d.uidOf(read); {
+		case s.held.bound && (!exists || uid != s.held.uid):
+			d.endLocked(&s)
+		case !s.held.bound && exists:
+			s.held.uid, s.held.bound = uid, true
+		}
 	}
 	switch {
 	case s.held == nil:
@@ -495,14 +533,14 @@ func (d *Derivation[K1, K2, D2, C]) commitLocked(k K1, next record[K2, C], contr
 }
 
 // remove takes c out of fields, with the zero C's Update.
-func (d *Derivation[K1, K2, D2, C]) remove(fields *D2, c C) {
+func (d *Derivation[K1, K2, O2, D2, I2, C]) remove(fields *D2, c C) {
 	var zero C
 	d.update(fields, zero, c)
 }
 
 // moveLocked moves a source's contribution from prev to next, dispatching to Update as Contribution describes: a key
 // in both takes next in place of prev, a key prev alone holds takes prev out, and a key next alone holds takes next in.
-func (d *Derivation[K1, K2, D2, C]) moveLocked(prev record[K2, C], had bool, next record[K2, C], contributes bool) {
+func (d *Derivation[K1, K2, O2, D2, I2, C]) moveLocked(prev record[K2, C], had bool, next record[K2, C], contributes bool) {
 	if !next.set && had && contributes && prev.key == next.key {
 		if d.equal(prev.value, next.value) {
 			return

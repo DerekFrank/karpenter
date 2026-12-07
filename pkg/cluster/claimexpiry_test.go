@@ -50,7 +50,9 @@ var _ = Describe("Hold expiry", func() {
 		Eventually(heldNodes).Should(Equal(0), "an expired hold is held without another Reserve")
 		ExpectMetricCounterValue(karpentercluster.ClaimsExpiredTotal, 1, map[string]string{metrics.ClaimStoreLabel: metrics.NodePoolClaimStore.Name})
 	})
-	heldResources := func() corev1.ResourceList { return karpentercluster.Held(DerivedOf(cs.NodePools.Reader, nodePool.Name)) }
+	heldResources := func() corev1.ResourceList {
+		return karpentercluster.Held(DerivedOf(cs.NodePools.Reader, nodePool.Name))
+	}
 	It("should expire a resource hold whose NodeClaim is never created at its TTL", func() {
 		Expect(cs.NodePools.ReserveResources("never-created", nodePool.Name, limits, held, nil)).ToNot(BeNil())
 		env.Clock.Step(karpentercluster.ReservationTTL)

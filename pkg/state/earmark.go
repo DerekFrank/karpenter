@@ -37,8 +37,8 @@ import (
 // A held value H is a Contribution to the field of the Derived fields that NewEarmark names: Update from the zero H
 // holds it, and the zero H's Update in place of it releases it. counts returns whether a source's contribution counts
 // what a claim held for it, such as a NodeClaim's launched capacity for a claim of its largest instance type.
-type Earmark[K1, K comparable, D, C, H any] struct {
-	derivation *Derivation[K1, K, D, C]
+type Earmark[K1, K comparable, O, D, I, C, H any] struct {
+	derivation *Derivation[K1, K, O, D, I, C]
 	// hold writes h to the field, and unhold takes it out.
 	hold   func(fields *D, h H)
 	unhold func(fields *D, h H)
@@ -76,9 +76,9 @@ type Claim[K1, K comparable, H any] struct {
 // clock of the Derivation's target, and onExpire, if it isn't nil, is called with it under the store's lock, such as
 // to count claims whose caller never bound or released them; onExpire must not block. Once the Derivation stops or is
 // removed, no claim expires.
-func NewEarmark[H Contribution[F, H], K1, K comparable, D, F, C any](derivation *Derivation[K1, K, D, C], field func(*D) *F,
-	counts func(C) bool, ttl time.Duration, onExpire func(key K, held H)) *Earmark[K1, K, D, C, H] {
-	c := &Earmark[K1, K, D, C, H]{
+func NewEarmark[H Contribution[F, H], K1, K comparable, O, D, I, F, C any](derivation *Derivation[K1, K, O, D, I, C], field func(*D) *F,
+	counts func(C) bool, ttl time.Duration, onExpire func(key K, held H)) *Earmark[K1, K, O, D, I, C, H] {
+	c := &Earmark[K1, K, O, D, I, C, H]{
 		derivation: derivation,
 		hold: func(fields *D, h H) {
 			var zero H
@@ -114,7 +114,7 @@ func NewEarmark[H Contribution[F, H], K1, K comparable, D, F, C any](derivation 
 // the nodes a disruption replaces, or nil: admit sees key's fields without what replacing contribute to key, as the
 // Derivation counts them under the same lock, so a replaced source that already stopped contributing isn't credited
 // twice.
-func (c *Earmark[K1, K, D, C, H]) Reserve(key K, n int, value H, replacing []K1, admit func(D) bool) []*Claim[K1, K, H] {
+func (c *Earmark[K1, K, O, D, I, C, H]) Reserve(key K, n int, value H, replacing []K1, admit func(D) bool) []*Claim[K1, K, H] {
 	store := c.derivation.to
 	expires := store.now().Add(c.ttl)
 	store.lock()
@@ -166,7 +166,7 @@ func (cl *Claim[K1, K, H]) Bind(source K1) { cl.bind(cl, source) }
 // Release releases the claim, for a source the caller won't create. It does nothing to a claim that has ended.
 func (cl *Claim[K1, K, H]) Release() { cl.release(cl) }
 
-func (c *Earmark[K1, K, D, C, H]) bind(claim *Claim[K1, K, H], source K1) {
+func (c *Earmark[K1, K, O, D, I, C, H]) bind(claim *Claim[K1, K, H], source K1) {
 	store := c.derivation.to
 	store.lock()
 	defer store.unlock()
@@ -193,7 +193,7 @@ func (c *Earmark[K1, K, D, C, H]) bind(claim *Claim[K1, K, H], source K1) {
 	}
 }
 
-func (c *Earmark[K1, K, D, C, H]) release(claim *Claim[K1, K, H]) {
+func (c *Earmark[K1, K, O, D, I, C, H]) release(claim *Claim[K1, K, H]) {
 	store := c.derivation.to
 	store.lock()
 	defer store.unlock()
@@ -205,7 +205,7 @@ func (c *Earmark[K1, K, D, C, H]) release(claim *Claim[K1, K, H]) {
 // counting it doesn't expire. A source contributing to other keys alone leaves a claim it was never seen contributing
 // to the key of as it was, since it counts nothing the claim holds, and releases one it left the key of, which it no
 // longer counts toward.
-func (c *Earmark[K1, K, D, C, H]) settleLocked(source K1, next record[K, C], contributes bool) {
+func (c *Earmark[K1, K, O, D, I, C, H]) settleLocked(source K1, next record[K, C], contributes bool) {
 	claims := c.bound[source]
 	if len(claims) == 0 {
 		return
@@ -223,7 +223,7 @@ func (c *Earmark[K1, K, D, C, H]) settleLocked(source K1, next record[K, C], con
 }
 
 // unbindLocked drops the claim from the claims bound to its source, if it's among them.
-func (c *Earmark[K1, K, D, C, H]) unbindLocked(claim *Claim[K1, K, H]) {
+func (c *Earmark[K1, K, O, D, I, C, H]) unbindLocked(claim *Claim[K1, K, H]) {
 	bound := c.bound[claim.source]
 	i := slices.Index(bound, claim)
 	if i < 0 {
@@ -237,12 +237,12 @@ func (c *Earmark[K1, K, D, C, H]) unbindLocked(claim *Claim[K1, K, H]) {
 }
 
 // keepLocked makes the claim never expire.
-func (c *Earmark[K1, K, D, C, H]) keepLocked(claim *Claim[K1, K, H]) {
+func (c *Earmark[K1, K, O, D, I, C, H]) keepLocked(claim *Claim[K1, K, H]) {
 	c.derivation.to.unscheduleLocked(claim.expiry)
 	claim.expiry = nil
 }
 
-func (c *Earmark[K1, K, D, C, H]) releaseLocked(claim *Claim[K1, K, H]) {
+func (c *Earmark[K1, K, O, D, I, C, H]) releaseLocked(claim *Claim[K1, K, H]) {
 	if claim.done {
 		return
 	}
@@ -254,7 +254,7 @@ func (c *Earmark[K1, K, D, C, H]) releaseLocked(claim *Claim[K1, K, H]) {
 }
 
 // expireLocked ends a claim whose TTL passed, from the store's expiry heap.
-func (c *Earmark[K1, K, D, C, H]) expireLocked(claim *Claim[K1, K, H]) {
+func (c *Earmark[K1, K, O, D, I, C, H]) expireLocked(claim *Claim[K1, K, H]) {
 	claim.expiry = nil
 	if claim.done {
 		return
@@ -266,14 +266,14 @@ func (c *Earmark[K1, K, D, C, H]) expireLocked(claim *Claim[K1, K, H]) {
 }
 
 // releaseAllLocked releases every claim, for a Derivation that's being removed.
-func (c *Earmark[K1, K, D, C, H]) releaseAllLocked() {
+func (c *Earmark[K1, K, O, D, I, C, H]) releaseAllLocked() {
 	for claim := range c.live {
 		c.releaseLocked(claim)
 	}
 }
 
 // stopLocked makes every claim never expire, for a Derivation that stopped following its source.
-func (c *Earmark[K1, K, D, C, H]) stopLocked() {
+func (c *Earmark[K1, K, O, D, I, C, H]) stopLocked() {
 	c.stopped = true
 	for claim := range c.live {
 		c.keepLocked(claim)
