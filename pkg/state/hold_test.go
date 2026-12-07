@@ -101,8 +101,8 @@ var _ = ginkgo.Describe("Hold", func() {
 		Expect(fields(s, "x")).To(cpuAndCount(40, 7))
 	})
 	ginkgo.It("should hold all of a set of keys or none", func() {
-		nodeClaims, s := newNodeClaims(), NewStore[string, string, poolFields, struct{}](WithClock(clk))
-		d := Derive(nodeClaims.Reader, s, poolsOf, launchUsageOf, usageField)
+		nodeClaims, s = newNodeClaims(), NewStore[string, string, poolFields, struct{}](WithClock(clk))
+		d = Derive(nodeClaims.Reader, s, poolsOf, launchUsageOf, usageField)
 		put(nodeClaims, pooledNodeClaim("a", "y", 1, "38"))
 		_, refused, ok := d.Reserve(key("h"), []string{"x", "y"}, cpu(4), time.Minute, nil, fitsHold)
 		Expect(ok).To(BeFalse())
@@ -194,8 +194,8 @@ var _ = ginkgo.Describe("Hold", func() {
 		Expect(fields(s, "x")).To(cpuAndCount(0, 0), "the hold outlived its target")
 		Expect(clk.HasWaiters()).To(BeFalse(), "kept a timer once the hold ended")
 
-		nodeClaims, s := newNodeClaims(), NewStore[string, string, poolFields, struct{}](WithClock(clk))
-		d := Derive(nodeClaims.Reader, s, poolsOf, launchUsageOf, usageField)
+		nodeClaims, s = newNodeClaims(), NewStore[string, string, poolFields, struct{}](WithClock(clk))
+		d = Derive(nodeClaims.Reader, s, poolsOf, launchUsageOf, usageField)
 		s.Feed("x", "pool-x")
 		s.Feed("y", "pool-y")
 		hold, _, ok := d.Reserve(key("h"), []string{"x", "y"}, cpu(4), time.Minute, nil, fitsHold)
