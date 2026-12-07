@@ -117,8 +117,9 @@ func (n *NodePools) ReserveReplacements(nodePoolName string, replicas, limit, wa
 
 // ReserveResources holds value, the most a NodeClaim could launch with and one resources.Node, as the contribution of
 // the NodeClaim nodeClaimName, which a caller is about to create, to its NodePool's Usage, without Usage exceeding a
-// limit, and returns the hold, or nil if it doesn't fit. Once the NodeClaim counts its launched capacity, or is
-// deleting, its own contribution replaces the hold in the commit that counts it. replacing names NodeClaims that count
+// limit, and returns the hold, or nil if it doesn't fit. Once the NodeClaim counts a capacity, the largest it could
+// launch with or its launched capacity (launchCapacity), or is deleting, its own contribution replaces the hold in the
+// commit that counts it. replacing names NodeClaims that count
 // now and stop counting before the new one launches, such as the candidates a disruption command replaces, so what
 // they count is credited. The caller Releases the hold if the create definitely failed, and otherwise leaves it to
 // ReservationTTL.
@@ -130,9 +131,9 @@ func (n *NodePools) ReserveResources(nodeClaimName, nodePoolName string, limits,
 	return hold
 }
 
-// Held returns what's held against the NodePool's resource limits beyond what its NodeClaims count themselves: its
-// Usage less its StatusUsage, which is the most each NodeClaim held for could launch with, less the resources.Node one
-// that exists counts already. It drops the resources it holds none of.
+// Held returns what counts against the NodePool's resource limits beyond what its NodeClaims count by their
+// status.capacity: its Usage less its StatusUsage, which is the most each NodeClaim held for, or in flight, could
+// launch with, less the resources.Node one that exists counts already. It drops the resources it holds none of.
 func Held(f NodePoolFields) corev1.ResourceList {
 	return heldBeyond(f.Usage, f.StatusUsage)
 }

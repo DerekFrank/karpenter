@@ -46,17 +46,19 @@ type CapacityQuotaFields struct {
 	// Enforced is the quota Karpenter enforces from the CapacityQuota's spec, or nil for a spec whose selector is
 	// invalid, derived from the CapacityQuota's own object (enforcedQuota). Used counts against it.
 	Enforced *Quota
-	// Used is what counts against the quota: for each NodeClaim the quota's enforced selector selects, its
-	// status.capacity and one resources.Node, fed by the NodeClaim store; and for each Node without a NodePool label the
-	// selector selects, its capacity and one resources.Node, fed by the Node store. A NodeClaim counts against each quota
-	// it may be selected by (Quota.Selects): by its spec.requirements until its Node registers, and by its Node's labels
-	// from then on, as one resources.Node until it has launched capacity. A NodeClaim stops counting once it has a
-	// deletionTimestamp or its DisruptionReason condition is true, as it does in NodePoolFields.Usage. A NodeClaim a
-	// controller holds for (Reserve) counts what's held in its place until it counts its launched capacity: the most it
-	// could launch with, and one resources.Node, against every quota it may match. Admission reads only this.
+	// Used is what counts against the quota: for each NodeClaim the quota's enforced selector selects, its launch
+	// capacity (launchCapacity), its status.capacity once it has launched and before then the largest capacity among
+	// the instance types it could launch as, and one resources.Node, fed by the NodeClaim store; and for each Node
+	// without a NodePool label the selector selects, its capacity and one resources.Node, fed by the Node store. A
+	// NodeClaim counts against each quota it may be selected by (Quota.Selects): by its spec.requirements until its Node
+	// registers, and by its Node's labels from then on. A NodeClaim stops counting once it has a deletionTimestamp or
+	// its DisruptionReason condition is true, as it does in NodePoolFields.Usage. A NodeClaim a controller holds for
+	// (Reserve) counts what's held in its place until it counts a capacity: the most it could launch with, and one
+	// resources.Node, against every quota it may match. Admission reads only this.
 	Used corev1.ResourceList // bounded: resource names
-	// Counted is Used without what's held: what the NodeClaims and Nodes count themselves. Used less Counted is what's
-	// held for NodeClaims that don't count their launched capacity yet (QuotaHeld).
+	// Counted is what the NodeClaims and Nodes count by their status.capacity: Used without what's held or what an
+	// in-flight NodeClaim could launch with. Used less Counted is what counts for NodeClaims that don't count their
+	// launched capacity yet (QuotaHeld).
 	Counted corev1.ResourceList // bounded: resource names
 }
 
@@ -166,11 +168,17 @@ func ownQuota(name string, _ CapacityQuotaEntry) string { return name }
 // selects returns whether q, nil for a quota that isn't enforced, selects the node.
 func selects(q *Quota, view NodeView) bool { return q != nil && q.Selects(view) }
 
-// nodeClaimQuotaUsage is a NodeClaim's contribution to a quota's Used and Counted: its capacity and one
-// resources.Node. It covers what's held for the NodeClaim once it counts the NodeClaim's launched capacity
-// (resources.Resources.Covers); until then what's held, the most it could launch with, counts in its place in Used, and
-// a NodeClaim that goes before it launches ends the hold.
-func nodeClaimQuotaUsage(_ string, e NodeClaimEntry) resources.Resources {
+// nodeClaimQuotaUsage is a NodeClaim's contribution to a quota's Used: its launch capacity (launchCapacity) and one
+// resources.Node. It covers what's held for the NodeClaim once it counts a capacity (resources.Resources.Covers), the
+// largest it could launch with or its launched capacity; until then what's held, the most it could launch with,
+// counts in its place, and a NodeClaim that goes before it counts one ends the hold.
+func (i *InstanceTypes) nodeClaimQuotaUsage(name string, e NodeClaimEntry) resources.Resources {
+	return quotaUsage(i.launchCapacity(name, e))
+}
+
+// nodeClaimCountedUsage is a NodeClaim's contribution to a quota's Counted: its status.capacity and one
+// resources.Node.
+func nodeClaimCountedUsage(_ string, e NodeClaimEntry) resources.Resources {
 	return quotaUsage(e.Object.Status.Capacity)
 }
 
@@ -229,9 +237,11 @@ type CapacityQuotas struct {
 	applied [quotaSources]map[string]sweptVersion // bounded: CapacityQuotas
 }
 
-// newCapacityQuotas returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores. Its CapacityQuota
-// store follows from, the newest version of each CapacityQuota, only with the CapacityQuota feature gate.
-func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *node.Store) *CapacityQuotas {
+// newCapacityQuotas returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores, and the instance
+// types an in-flight NodeClaim could launch as. Its CapacityQuota store follows from, the newest version of each
+// CapacityQuota, only with the CapacityQuota feature gate.
+func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *node.Store,
+	instanceTypes *InstanceTypes) *CapacityQuotas {
 	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}](from, state.WithClock(clk))
 	s := &CapacityQuotas{Reader: quotas.Reader, quotas: quotas, follows: follows}
 	for i := range s.applied {
@@ -251,12 +261,14 @@ func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeCla
 			}
 		}
 	}
-	s.used = state.Derive(nodeClaims.Reader, quotas, s.nodeClaimQuotas, nodeClaimQuotaUsage, usedField,
+	// Used reads the instance types an in-flight NodeClaim could launch as, so that a publish of one recounts it.
+	s.used = state.Derive(nodeClaims.Reader, quotas, s.nodeClaimQuotas, instanceTypes.nodeClaimQuotaUsage, usedField,
 		state.Affects(quotas.Reader, s.affected(nodeClaimSource, nodeClaimViews)),
+		state.Reads(instanceTypes.Reader, launchOptionsOf),
 		state.OnExpire(intent.CountHoldExpiry(metrics.CapacityQuotaClaimStore)))
 	state.Derive(nodes.Reader, quotas, s.nodeQuotas, nodeQuotaUsage, usedField,
 		state.Affects(quotas.Reader, s.affected(nodeSource, nodeViews)))
-	state.Derive(nodeClaims.Reader, quotas, s.nodeClaimQuotas, nodeClaimQuotaUsage, countedField,
+	state.Derive(nodeClaims.Reader, quotas, s.nodeClaimQuotas, nodeClaimCountedUsage, countedField,
 		state.Affects(quotas.Reader, s.affected(countedNodeClaimSource, nodeClaimViews)))
 	state.Derive(nodes.Reader, quotas, s.nodeQuotas, nodeQuotaUsage, countedField,
 		state.Affects(quotas.Reader, s.affected(countedNodeSource, nodeViews)))
@@ -405,7 +417,8 @@ func (r *QuotaRefusal) Error() string {
 // with any of requirements may match, all or none, under the quota store's lock, without a quota's Used exceeding a
 // limit, and returns the hold, nil if no quota may match. A refusal holds nothing, and names the first quota, in name
 // order, that refused: a NotSynced one for a quota whose enforced selector isn't swept, checked as it admits. Once the
-// NodeClaim counts its launched capacity its own contribution replaces the hold in the commit that counts it.
+// NodeClaim counts a capacity, the largest it could launch with or its launched capacity (launchCapacity), its own
+// contribution replaces the hold in the commit that counts it.
 // replacing names NodeClaims that count now and stop counting before the new one launches, such as the candidates a
 // disruption command replaces, so what they count is credited. The caller Releases the hold if the create definitely
 // failed, and otherwise leaves it to ReservationTTL.
@@ -437,8 +450,9 @@ func (s *CapacityQuotas) Reserve(nodeClaimName string, requirements []scheduling
 	return hold, nil
 }
 
-// QuotaHeld returns what's held against the quota beyond what its NodeClaims and Nodes count themselves: its Used less
-// its Counted, which is the most each NodeClaim held for could launch with, less what the NodeClaim counts itself.
+// QuotaHeld returns what counts against the quota beyond what its NodeClaims and Nodes count by their status.capacity:
+// its Used less its Counted, which is the most each NodeClaim held for, or in flight, could launch with, less what the
+// NodeClaim counts by its status.capacity.
 // It drops the resources it holds none of.
 func QuotaHeld(f CapacityQuotaFields) corev1.ResourceList {
 	return heldBeyond(f.Used, f.Counted)
