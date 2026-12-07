@@ -131,7 +131,7 @@ func (c *Earmark[K1, K, D, C, H]) Reserve(key K, n int, value H, replacing []K1,
 			continue
 		}
 		seen[source] = struct{}{}
-		if r, ok := c.derivation.records[source]; ok && r.has(key) {
+		if r, ok := c.derivation.realLocked(source); ok && r.has(key) {
 			c.derivation.remove(&view, r.value)
 		}
 	}
@@ -173,7 +173,7 @@ func (c *Earmark[K1, K, D, C, H]) bind(claim *Claim[K1, K, H], source K1) {
 	if claim.done {
 		return
 	}
-	r, seen := c.derivation.records[source]
+	r, seen := c.derivation.realLocked(source)
 	seen = seen && r.has(claim.key)
 	if seen && c.counts(r.value) {
 		c.releaseLocked(claim)

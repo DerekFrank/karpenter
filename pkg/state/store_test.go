@@ -121,8 +121,8 @@ func sourcesOf[K1, K2 comparable, D2, C any](d *Derivation[K1, K2, D2, C], key K
 	d.to.lock()
 	defer d.to.unlock()
 	var sources []K1
-	for k, r := range d.records {
-		if r.has(key) {
+	for k, s := range d.slots {
+		if r, ok := s.counted(); ok && r.has(key) {
 			sources = append(sources, k)
 		}
 	}

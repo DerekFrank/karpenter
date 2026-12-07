@@ -62,8 +62,16 @@ type Derivation[K1, K2 comparable, D2, C any] struct {
 	fromSynced func() bool
 	to         target[K2, D2]
 
-	// records are what each source key contributes, under to's lock.
-	records map[K1]record[K2, C]
+	// slots are what each source key contributes, under to's lock: its real record, and what Reserve holds for it.
+	slots map[K1]sourceSlot[K2, C]
+	// set is whether the Derive is keyed by a set, as a hold's record is then.
+	set bool
+	// covers is C's Covers, or a func that returns false for a C without it.
+	covers func(real, held C) bool
+	// onExpire, if set, is called under to's lock for each hold that expires.
+	onExpire func()
+	// stopped is whether the Derivation stopped, after which no hold expires, under to's lock.
+	stopped bool
 	// settles hand each change of a source key's contribution to each Earmark against the Derivation, under to's lock.
 	settles []func(source K1, next record[K2, C], contributes bool)
 	// removes end each Earmark against the Derivation when it's removed, under to's lock.
@@ -275,8 +283,11 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 	var unchanged func(Change[K1, O1, D1, I1]) bool
 	var follows []follower[K1, O1, D1, I1]
 	var affected []affector[K1]
+	var expired func()
 	for _, opt := range opts {
 		switch o := opt.(type) {
+		case onExpire:
+			expired = o.fn
 		case fromObject:
 			unchanged = func(c Change[K1, O1, D1, I1]) bool {
 				return c.Existed && c.Exists && any(c.Old.Object) == any(c.New.Object)
@@ -307,7 +318,9 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 		},
 		fromSynced: from.Synced,
 		to:         to.s,
-		records:    map[K1]record[K2, C]{},
+		slots:      map[K1]sourceSlot[K2, C]{},
+		covers:     coversOf[C](),
+		onExpire:   expired,
 	}
 	// keyOf returns an entry's record, without its value.
 	var keyOf func(K1, Entry[O1, D1, I1]) record[K2, C]
@@ -321,6 +334,7 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 			return record[K2, C]{keys: unique(k(source, e)), set: true}
 		}
 	}
+	d.set = set
 	d.read = func(k K1) (any, record[K2, C], bool) {
 		v, ok := src.slots.Load(k)
 		if !ok {
@@ -375,8 +389,8 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 // synced returns whether the target holds what from held once from synced.
 func (d *Derivation[K1, K2, D2, C]) synced() bool { return d.swept.Load() && d.fromSynced() }
 
-// stop stops following from and the stores it Reads, leaving what it contributed, and stops the expiry of the Earmark
-// against it, whose claims then hold until they're bound and settled or released.
+// stop stops following from and the stores it Reads, leaving what it contributed, and stops the expiry of its holds and
+// of the Earmark against it, which then hold until they're covered, bound and settled, or released.
 func (d *Derivation[K1, K2, D2, C]) stop() {
 	d.unsubscribe()
 	for _, stop := range d.follows {
@@ -384,14 +398,21 @@ func (d *Derivation[K1, K2, D2, C]) stop() {
 	}
 	d.to.lock()
 	defer d.to.unlock()
+	d.stopped = true
+	for _, s := range d.slots {
+		if s.held != nil {
+			d.to.unscheduleLocked(s.held.expiry)
+			s.held.expiry = nil
+		}
+	}
 	for _, stop := range d.stops {
 		stop()
 	}
 }
 
-// Remove stops following from and takes back everything the Derivation contributed, ending the claims against it, for
-// a Derivation whose configuration is replaced. The target forgets the Derivation and its Earmark, so a Derivation
-// built and removed leaves nothing behind. An Earmark against a removed Derivation grants nothing.
+// Remove stops following from and takes back everything the Derivation contributed, ending its holds and the claims
+// against it, for a Derivation whose configuration is replaced. The target forgets the Derivation and its Earmark, so a
+// Derivation built and removed leaves nothing behind. A removed Derivation, and an Earmark against it, grant nothing.
 func (d *Derivation[K1, K2, D2, C]) Remove() {
 	d.unsubscribe()
 	for _, stop := range d.follows {
@@ -405,12 +426,19 @@ func (d *Derivation[K1, K2, D2, C]) Remove() {
 	for _, stop := range d.stops {
 		stop()
 	}
-	for _, r := range d.records {
+	for _, s := range d.slots {
+		r, ok := s.counted()
+		if s.held != nil {
+			d.endLocked(&s)
+		}
+		if !ok {
+			continue
+		}
 		for i := range r.len() {
 			d.to.derivedLocked(r.at(i), func(f *D2) { d.remove(f, r.value) }, -1)
 		}
 	}
-	d.records = map[K1]record[K2, C]{}
+	d.slots = map[K1]sourceSlot[K2, C]{}
 	d.to.removeSourceLocked(d)
 	d.to.unlock()
 }
@@ -441,14 +469,26 @@ func (d *Derivation[K1, K2, D2, C]) commit(k K1, read any, next record[K2, C], c
 	return true
 }
 
+// commitLocked takes next as source k's real record. While k holds, the field counts the hold, and a real record that
+// changes underneath it moves nothing; one that covers the hold ends it in the same commit, so the field moves from the
+// held contribution straight to the real one: never both, never neither. Without a hold, the move compares next with
+// the real record before it, so an equal one moves nothing.
 func (d *Derivation[K1, K2, D2, C]) commitLocked(k K1, next record[K2, C], contributes bool) {
-	prev, had := d.records[k]
+	s := d.slots[k]
+	before, had := s.counted()
 	if contributes {
-		d.records[k] = next
+		s.real, s.hasReal = next, true
 	} else {
-		delete(d.records, k)
+		s.real, s.hasReal = record[K2, C]{}, false
 	}
-	d.moveLocked(prev, had, next, contributes)
+	switch {
+	case s.held == nil:
+		d.moveLocked(before, had, next, contributes)
+	case contributes && d.covers(next.value, s.held.record.value):
+		d.endLocked(&s)
+		d.moveLocked(before, had, next, true)
+	}
+	d.storeSlotLocked(k, s)
 	for _, settle := range d.settles {
 		settle(k, next, contributes)
 	}
