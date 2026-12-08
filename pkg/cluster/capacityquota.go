@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
+	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
@@ -171,14 +172,51 @@ func selects(q *Quota, view NodeView) bool { return q != nil && q.Selects(view) 
 // resources.Node. It covers what's held for the NodeClaim once it counts a capacity (resources.Resources.Covers), the
 // largest it could launch with or its launched capacity; until then what's held, the most it could launch with,
 // counts in its place, and a NodeClaim that goes before it counts one ends the hold.
-func nodeClaimQuotaUsage(_ string, e NodeClaimEntry) resources.Resources {
-	return quotaUsage(launchCapacity(e))
+func nodeClaimQuotaUsage(_ string, q quotaInputs) resources.Resources {
+	return quotaUsage(q.launchCapacity())
 }
 
 // nodeClaimCountedUsage is a NodeClaim's contribution to a quota's Counted: its status.capacity and one
 // resources.Node.
-func nodeClaimCountedUsage(_ string, e NodeClaimEntry) resources.Resources {
-	return quotaUsage(e.Object.Status.Capacity)
+func nodeClaimCountedUsage(_ string, q quotaInputs) resources.Resources {
+	return quotaUsage(q.nodeClaim.Status.Capacity)
+}
+
+// quotaInputs is the tile of a NodeClaim's entry its quota Derives read: the NodeClaim, its Node and that Node's
+// requirements, which decide the quotas it counts against (quotaSelector), and its LaunchCapacity, which it counts
+// until it launches (launchCapacity), so that a write of its entry that moves none of them, such as a pod binding to its
+// Node, which moves the Node's usage alone, recomputes neither.
+type quotaInputs struct {
+	nodeClaim    *v1.NodeClaim
+	node         *corev1.Node
+	requirements scheduling.SharedRequirements
+	largest      resources.Resources // bounded: resource names; its Derived.LaunchCapacity
+}
+
+func quotaInputsOf(_ string, e NodeClaimEntry) quotaInputs {
+	return quotaInputs{nodeClaim: e.Object, node: e.Derived.Linked.Node, requirements: e.Derived.Linked.Requirements,
+		largest: e.Derived.LaunchCapacity}
+}
+
+// Equal compares the objects and the derived values by reference: each is a new value on each change, never changed
+// once stored.
+func (q quotaInputs) Equal(o quotaInputs) bool {
+	return q.nodeClaim == o.nodeClaim && q.node == o.node && q.requirements.Same(o.requirements) &&
+		same(q.largest, o.largest)
+}
+
+// launchCapacity is launchCapacity of the entry q is the tile of.
+func (q quotaInputs) launchCapacity() corev1.ResourceList {
+	if capacity := q.nodeClaim.Status.Capacity; len(capacity) > 0 {
+		return capacity
+	}
+	return corev1.ResourceList(q.largest)
+}
+
+// view is the NodeClaim's view as Quota.Selects reads it: ViewOfNodeClaim's, without the usage and the daemon overhead
+// it doesn't read.
+func (q quotaInputs) view() NodeView {
+	return NodeView{nodeClaim: q.nodeClaim, node: q.node, requirements: q.requirements}
 }
 
 // nodeQuotaUsage is a Node's contribution to a quota's Used: its capacity and one resources.Node.
@@ -186,8 +224,11 @@ func nodeQuotaUsage(_ string, e node.Entry) resources.Resources {
 	return quotaUsage(e.Object.Status.Capacity)
 }
 
+// oneNode is the resources.Node of one node, parsed once rather than on each of the contributions that compute it.
+var oneNode = resource.MustParse("1")
+
 func quotaUsage(capacity corev1.ResourceList) resources.Resources {
-	return resources.Resources(lo.Assign(capacity, corev1.ResourceList{resources.Node: resource.MustParse("1")}))
+	return resources.Resources(lo.Assign(capacity, corev1.ResourceList{resources.Node: oneNode}))
 }
 
 // enforcedField, usedField and countedField are the fields of a quota's entry its Derives write.
@@ -227,10 +268,11 @@ func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeCla
 	}
 	// Used reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
 	// that moves them recounts it one hop later.
-	s.used = state.Derive(nodeClaims.Reader, quotas, s.nodeClaimQuotas, nodeClaimQuotaUsage, usedField,
+	inputs := state.TileOf(nodeClaims.Reader, quotaInputsOf)
+	s.used = state.DeriveFrom(inputs, quotas, s.nodeClaimQuotas, nodeClaimQuotaUsage, usedField,
 		state.OnExpire(intent.CountHoldExpiry(metrics.CapacityQuotaClaimStore)))
 	state.Derive(nodes.Reader, quotas, s.nodeQuotas, nodeQuotaUsage, usedField)
-	state.Derive(nodeClaims.Reader, quotas, s.nodeClaimQuotas, nodeClaimCountedUsage, countedField)
+	state.DeriveFrom(inputs, quotas, s.nodeClaimQuotas, nodeClaimCountedUsage, countedField)
 	state.Derive(nodes.Reader, quotas, s.nodeQuotas, nodeQuotaUsage, countedField)
 	state.DeriveFrom(state.ObjectTile(quotas.Reader), quotas, ownQuota, enforcedQuota, enforcedField)
 	return s
@@ -238,11 +280,11 @@ func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeCla
 
 // nodeClaimQuotas are the quotas a NodeClaim counts against: those whose enforced selector selects its node, while it
 // counts.
-func (s *CapacityQuotas) nodeClaimQuotas(_ string, e NodeClaimEntry) state.GenericSelector[string] {
-	if nodeClaimDeleting(e.Object) {
+func (s *CapacityQuotas) nodeClaimQuotas(_ string, q quotaInputs) state.GenericSelector[string] {
+	if nodeClaimDeleting(q.nodeClaim) {
 		return nil
 	}
-	return quotaSelector{quotas: s, view: ViewOfNodeClaim(e)}
+	return quotaSelector{quotas: s, view: q.view()}
 }
 
 // nodeQuotas are the quotas a Node Karpenter doesn't manage counts against: those whose enforced selector selects it.

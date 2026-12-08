@@ -803,9 +803,11 @@ nct.Name = reservations[0].NodeClaimName                                    // t
   a NodePool's and its CapacityQuotas', are reserved one store at a time, and a
   refusal releases what the others hold, as `Provisioner.ReserveLimits` does.
 - **A `Derive` whose configuration is another store's entries reads them**,
-  and is built once with the shared stores. CapacityQuotas are one `Derive`
-  from the NodeClaim store and one from the Node store into `Used`, and two
-  more into `Counted`, keyed by a `GenericSelector` of the quotas whose
+  and is built once with the shared stores. CapacityQuotas are one `DeriveFrom`
+  from the NodeClaim store, of the tile its quotas read (`quotaInputs`: the
+  NodeClaim, its Node and that Node's requirements, and its launch capacity,
+  so a pod binding to its Node recomputes nothing), and one `Derive` from the
+  Node store into `Used`, and two more into `Counted`, keyed by a `GenericSelector` of the quotas whose
   enforced selector selects the source, whose one `Term` is the CapacityQuota
   store's index of enforced quotas. The enforced quota is a derived field of
   the CapacityQuota's own entry, from its spec; a change of it re-checks every
