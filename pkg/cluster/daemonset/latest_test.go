@@ -91,7 +91,7 @@ var _ = ginkgo.Describe("Latest", func() {
 		Expect(l).To(Equal(Latest{}))
 	})
 	ginkgo.It("should count the current pods and sample the newest pod added since it last had none, over random changes", func() {
-		r := rand.New(rand.NewPCG(1, 2))
+		r := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // a seeded generator of test cases
 		for range 50 {
 			var l Latest
 			current := map[string]latestContribution{}
