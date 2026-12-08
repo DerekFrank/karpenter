@@ -41,16 +41,16 @@ import (
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 )
 
-type objectNodeClaims = Store[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]
+type objectNodeClaims = Store[types.NamespacedName, *v1.NodeClaim, struct{}]
 
 func newObjectNodeClaims(from Newest) *objectNodeClaims {
-	return NewObjectStore[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](from)
+	return NewObjectStore[types.NamespacedName, *v1.NodeClaim, struct{}](from)
 }
 
 // changes counts the changes the store notifies.
 func changes(store *objectNodeClaims) *atomic.Int64 {
 	var n atomic.Int64
-	store.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]) { n.Add(1) })
+	store.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}]) { n.Add(1) })
 	return &n
 }
 
@@ -92,8 +92,8 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 	})
 	ginkgo.It("should do nothing for a duplicate delivery", func() {
 		var changes, dispatched int
-		nodeClaims.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]) { changes++ })
-		counts := NewStore[string, string, dispatchFields, struct{}]()
+		nodeClaims.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}]) { changes++ })
+		counts := NewStore[string, string, dispatchFields]()
 		Derive(nodeClaims.Reader, counts, poolOf, func(_ types.NamespacedName, e nodeClaimEntry) counted {
 			dispatched++
 			return counted{Name: e.Object.Name, CPU: e.Object.Status.Capacity.Cpu().Value()}
@@ -169,18 +169,15 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		Expect(e.Object.ResourceVersion).To(Equal("2"))
 		Expect(pooled(s)).To(Equal(recount(nodeClaims)))
 	})
-	ginkgo.It("should drop the old object's intent and contributions when a new UID replaces it", func() {
+	ginkgo.It("should drop the old object's contributions when a new UID replaces it", func() {
 		key := types.NamespacedName{Name: "a"}
 		objects.Put(nodeClaim("a", "x", 1, "2"))
-		deletion := testIntent(nodeClaims, deletionOf)
-		Expect(write(nodeClaims, deletion, deletionOf, key, Intended[bool]{Value: true})).To(Succeed())
 		replacement := nodeClaim("a", "y", 5, "4")
 		replacement.UID = "a-2"
 		objects.Put(replacement)
 		e, ok := nodeClaims.Get(key)
 		Expect(ok).To(BeTrue())
 		Expect(e.Object.UID).To(Equal(types.UID("a-2")))
-		Expect(e.Intent.Deletion.Value).To(BeFalse(), "the replacement's intent, want none")
 		Expect(pooled(s)).To(Equal(map[string]poolFields{"y": {poolUsage: poolUsage{CPU: 4, Count: 1}}}))
 	})
 	ginkgo.It("should converge on the newest version under concurrent notifications for one key", func() {
@@ -272,12 +269,12 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 	})
 	ginkgo.It("should hold Derived for a key until its object arrives", func() {
 		nodeClaims := newNodeClaims()
-		byName := objectStore[types.NamespacedName, *v1.NodeClaim, poolFields, struct{}]()
+		byName := objectStore[types.NamespacedName, *v1.NodeClaim, poolFields]()
 		Derive(nodeClaims.Reader, byName, func(_ types.NamespacedName, e nodeClaimEntry) types.NamespacedName {
 			return types.NamespacedName{Name: e.Object.Labels[v1.NodePoolLabelKey]}
 		}, usageOf, usageField)
 		var notes int
-		byName.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, poolFields, struct{}]) { notes++ })
+		byName.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, poolFields]) { notes++ })
 		put(nodeClaims, nodeClaim("a", "b", 1, "2"))
 		_, ok := byName.Get(types.NamespacedName{Name: "b"})
 		Expect(ok).To(BeFalse(), "b's entry exists before its object")
@@ -370,7 +367,7 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 	})
 	ginkgo.It("should do nothing when the informer delivers the version it holds again", func() {
 		var changes int
-		nodeClaims.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]) { changes++ })
+		nodeClaims.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}]) { changes++ })
 		cached, _ := lo.Must2(informer.store.Get(nc))
 		informer.Update(cached.(metav1.Object), cached.(metav1.Object))
 		Expect(changes).To(Equal(0))
@@ -480,15 +477,15 @@ var _ = ginkgo.Describe("ObjectStore sweep", func() {
 		from := statetest.NewUnsyncedObjects()
 		nodeClaims := newObjectNodeClaims(from)
 		ginkgo.DeferCleanup(nodeClaims.Close)
-		pools := NewStore[string, string, poolFields, struct{}]()
+		pools := NewStore[string, string, poolFields]()
 		ginkgo.DeferCleanup(pools.Close)
 		// The first recompute, on the goroutine whose notification commits the NodeClaim, blocks until the spec
 		// releases it, as a delivery still pending on another goroutine would be.
 		release := make(chan struct{})
 		var calls atomic.Int32
 		Derive(nodeClaims.Reader, pools,
-			func(types.NamespacedName, Entry[*v1.NodeClaim, struct{}, nodeClaimIntent]) string { return "pool" },
-			func(types.NamespacedName, Entry[*v1.NodeClaim, struct{}, nodeClaimIntent]) Count {
+			func(types.NamespacedName, Entry[*v1.NodeClaim, struct{}]) string { return "pool" },
+			func(types.NamespacedName, Entry[*v1.NodeClaim, struct{}]) Count {
 				if calls.Add(1) == 1 {
 					<-release
 				}

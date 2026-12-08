@@ -135,7 +135,7 @@ var _ = BeforeEach(func() {
 	env.Clock.SetTime(time.Now())
 })
 
-// newProvisioner builds the operator's Provisioner over c, with every intent handle the operator gives it.
+// newProvisioner builds the operator's Provisioner over c, with every handle the operator gives it.
 func newProvisioner(c client.Client, virtualPodCache *virtualpods.Cache) *provisioning.Provisioner {
 	return provisioning.NewProvisioner(c, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewController(c), virtualPodCache, nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 }
@@ -225,7 +225,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 				// The controller's reservation is the only change that adds more than one node at once.
 				var mu sync.Mutex
 				var overshoots []string
-				unsubscribe := cs.NodePools.Subscribe(func(c karpenterstate.Change[string, *v1.NodePool, karpentercluster.NodePoolFields, karpentercluster.NodePoolIntent]) {
+				unsubscribe := cs.NodePools.Subscribe(func(c karpenterstate.Change[string, *v1.NodePool, karpentercluster.NodePoolFields]) {
 					old, next := c.Old.Derived, c.New.Derived
 					if c.Key != nodePool.Name {
 						return

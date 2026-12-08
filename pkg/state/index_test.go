@@ -41,12 +41,12 @@ type testPod struct {
 }
 
 type (
-	testPodEntry = Entry[testPod, struct{}, struct{}]
-	testPods     = Store[types.NamespacedName, testPod, struct{}, struct{}]
+	testPodEntry = Entry[testPod, struct{}]
+	testPods     = Store[types.NamespacedName, testPod, struct{}]
 )
 
 // podIndex indexes pods by the PVCs they mount.
-type podIndex = Index[types.NamespacedName, testPod, struct{}, struct{}, types.NamespacedName]
+type podIndex = Index[types.NamespacedName, testPod, struct{}, types.NamespacedName]
 
 func mountsPVC(k types.NamespacedName, e testPodEntry) []types.NamespacedName {
 	values := make([]types.NamespacedName, 0, len(e.Object.PVCs))
@@ -66,12 +66,12 @@ func pod(name string) types.NamespacedName { return types.NamespacedName{Namespa
 func pvc(name string) types.NamespacedName { return types.NamespacedName{Namespace: "ns", Name: name} }
 
 func newTestPods() (*testPods, *podIndex) {
-	pods := NewStore[types.NamespacedName, testPod, struct{}, struct{}]()
+	pods := NewStore[types.NamespacedName, testPod, struct{}]()
 	return pods, NewIndex(pods, mountsPVC)
 }
 
 // keysOf returns the keys of the entries idx lists under v.
-func keysOf[K comparable, O, D, I any, V comparable](idx *Index[K, O, D, I, V], v V) []K {
+func keysOf[K comparable, O, D any, V comparable](idx *Index[K, O, D, V], v V) []K {
 	var keys []K
 	for k := range idx.List(v, client.UnsafeDisableDeepCopy) {
 		keys = append(keys, k)
@@ -82,7 +82,7 @@ func keysOf[K comparable, O, D, I any, V comparable](idx *Index[K, O, D, I, V], 
 var _ = ginkgo.Describe("Index", func() {
 	ginkgo.It("should list what a recount holds as a value's keys grow past a slice's and shrink back, leaving each earlier read as it was", func() {
 		r := rand.New(rand.NewPCG(5, 5)) //nolint:gosec // a seeded source makes failures reproducible
-		pods := NewStore[types.NamespacedName, testPod, struct{}, struct{}]()
+		pods := NewStore[types.NamespacedName, testPod, struct{}]()
 		byPVC := NewIndex(pods, mountsPVC)
 		want := sets.New[string]()
 		type read struct {
@@ -204,7 +204,7 @@ var _ = ginkgo.Describe("Index", func() {
 		}
 	})
 	ginkgo.It("should List an ordered index's entries in key order as keys come, move and go", func() {
-		pods := NewStore[types.NamespacedName, testPod, struct{}, struct{}]()
+		pods := NewStore[types.NamespacedName, testPod, struct{}]()
 		mounts := NewOrderedIndex(pods, mountsPVC, func(a, b types.NamespacedName) int { return strings.Compare(a.Name, b.Name) })
 		for _, name := range []string{"d", "b", "e", "a", "c"} {
 			pods.Feed(pod(name), testPod{PVCs: []string{"x"}})
@@ -232,7 +232,7 @@ var _ = ginkgo.Describe("Index", func() {
 	})
 	ginkgo.It("should follow Derived changes, and drop an entry that stops existing", func() {
 		nodeClaims, pools, _ := newStores()
-		cpu := NewIndex(pools, func(_ string, e Entry[string, poolFields, struct{}]) []int64 {
+		cpu := NewIndex(pools, func(_ string, e Entry[string, poolFields]) []int64 {
 			return []int64{e.Derived.CPU}
 		})
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
@@ -247,7 +247,7 @@ var _ = ginkgo.Describe("Index", func() {
 	ginkgo.It("should map an index of a Tile's values only when the tile changes, and follow it as NewIndex does", func() {
 		nodeClaims, pools, _ := newStores()
 		var mapped atomic.Int64
-		big := NewIndexFrom(pools, TileOf(pools.Reader, func(_ string, e Entry[string, poolFields, struct{}]) bigTile {
+		big := NewIndexFrom(pools, TileOf(pools.Reader, func(_ string, e Entry[string, poolFields]) bigTile {
 			return bigTile{big: e.Derived.CPU >= 3}
 		}), func(_ string, t bigTile) []bool {
 			mapped.Add(1)
@@ -268,14 +268,14 @@ var _ = ginkgo.Describe("Index", func() {
 		put(nodeClaims, nodeClaim("a", "x", 4, "4"))
 		Expect(keysOf(big, true)).To(ConsistOf("x"), "an entry back with the tile it left with, want it mapped again")
 		Expect(mapped.Load()).To(BeEquivalentTo(3))
-		ofPools := TileOf(pools.Reader, func(string, Entry[string, poolFields, struct{}]) bigTile { return bigTile{} })
+		ofPools := TileOf(pools.Reader, func(string, Entry[string, poolFields]) bigTile { return bigTile{} })
 		Expect(func() { NewIndexFrom(newPools(), ofPools, func(string, bigTile) []bool { return nil }) }).
 			To(PanicWith(ContainSubstring("another store")))
 	})
 	ginkgo.It("should not index Derived waiting for an object", func() {
 		nodeClaims := newNodeClaims()
-		nodes := objectStore[types.NamespacedName, *v1.NodeClaim, poolFields, struct{}]()
-		cpu := NewIndex(nodes, func(_ types.NamespacedName, e Entry[*v1.NodeClaim, poolFields, struct{}]) []int64 {
+		nodes := objectStore[types.NamespacedName, *v1.NodeClaim, poolFields]()
+		cpu := NewIndex(nodes, func(_ types.NamespacedName, e Entry[*v1.NodeClaim, poolFields]) []int64 {
 			return []int64{e.Derived.CPU}
 		})
 		Derive(nodeClaims.Reader, nodes, func(types.NamespacedName, nodeClaimEntry) types.NamespacedName {
@@ -287,7 +287,7 @@ var _ = ginkgo.Describe("Index", func() {
 		Expect(keysOf(cpu, 2)).To(ConsistOf(types.NamespacedName{Name: "n"}), "once its object arrives")
 	})
 	ginkgo.It("should index the entries a store holds when it's added", func() {
-		pods := NewStore[types.NamespacedName, testPod, struct{}, struct{}]()
+		pods := NewStore[types.NamespacedName, testPod, struct{}]()
 		pods.Feed(pod("a"), testPod{PVCs: []string{"x"}})
 		pods.Feed(pod("b"), testPod{PVCs: []string{"x"}})
 		pods.Feed(pod("c"), testPod{PVCs: []string{"x"}})
@@ -329,7 +329,7 @@ var _ = ginkgo.Describe("Index", func() {
 		Expect(func() { byPool.List("x", client.MatchingFields{"pool": "x"}) }).
 			To(PanicWith(ContainSubstring("doesn't take a client.MatchingFields")))
 		Expect(func() { byPool.List("x", client.InNamespace("ns")) }).To(PanicWith(ContainSubstring("doesn't take a client.InNamespace")))
-		byCPU := NewIndex(pools, func(_ string, e Entry[string, poolFields, struct{}]) []int64 { return []int64{e.Derived.CPU} })
+		byCPU := NewIndex(pools, func(_ string, e Entry[string, poolFields]) []int64 { return []int64{e.Derived.CPU} })
 		Expect(func() { byCPU.List(1, client.MatchingLabels{"a": "b"}) }).
 			To(PanicWith(ContainSubstring("a label selector on a store of string")))
 	})
@@ -404,7 +404,7 @@ var _ = ginkgo.Describe("Derive FromObject", func() {
 		Expect([]int64{fromObject.Load(), plain.Load()}).To(Equal([]int64{2, 3}))
 	})
 	ginkgo.It("should panic on a FromObject of an object that isn't comparable", func() {
-		pods, nodes := NewStore[types.NamespacedName, testPod, struct{}, struct{}](), newPools()
+		pods, nodes := NewStore[types.NamespacedName, testPod, struct{}](), newPools()
 		key := func(_ types.NamespacedName, e testPodEntry) string { return e.Object.Node }
 		value := func(types.NamespacedName, testPodEntry) usage { return usage{} }
 		Expect(func() { Derive(pods.Reader, nodes, key, value, usageField, FromObject()) }).To(PanicWith(ContainSubstring("isn't comparable")))

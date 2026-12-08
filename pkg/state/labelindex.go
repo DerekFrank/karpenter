@@ -28,9 +28,9 @@ import (
 // LabelIndex holds a store's entries by their labels, for label selectors: the postings of each label key, and of each
 // key=value, kept only for the label keys some selector references, and maintained on every write that relabels an
 // entry. Make one with NewLabelIndex.
-type LabelIndex[K comparable, O, D, I any] struct {
-	s        *core[K, O, D, I]
-	labelsOf func(K, Entry[O, D, I]) map[string]string
+type LabelIndex[K comparable, O, D any] struct {
+	s        *core[K, O, D]
+	labelsOf func(K, Entry[O, D]) map[string]string
 	// labels are each existing entry's labels, the entry's own, read-only, under the store's lock.
 	labels map[K]map[string]string
 	// watched counts the selector Terms referencing each label key, under the store's lock: only a watched key has
@@ -52,14 +52,14 @@ type everyEntry struct{}
 
 // NewLabelIndex indexes s's entries by the labels labelsOf returns of each, which it reads and never changes. labelsOf
 // runs under the store's lock on every write, as an Index's values do.
-func NewLabelIndex[K comparable, O, D, I any](s *Store[K, O, D, I], labelsOf func(K, Entry[O, D, I]) map[string]string) *LabelIndex[K, O, D, I] {
-	x := &LabelIndex[K, O, D, I]{s: s.s, labelsOf: labelsOf, labels: map[K]map[string]string{}, watched: map[string]int{},
+func NewLabelIndex[K comparable, O, D any](s *Store[K, O, D], labelsOf func(K, Entry[O, D]) map[string]string) *LabelIndex[K, O, D] {
+	x := &LabelIndex[K, O, D]{s: s.s, labelsOf: labelsOf, labels: map[K]map[string]string{}, watched: map[string]int{},
 		byKey: map[string]map[K]struct{}{}, byPair: map[labelPair]map[K]struct{}{}}
 	c := s.s
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.slots.Range(func(k, v any) bool {
-		x.updateLocked(k.(K), v.(*slot[O, D, I]), nil)
+		x.updateLocked(k.(K), v.(*slot[O, D]), nil)
 		return true
 	})
 	c.indexes = append(slices.Clip(c.indexes), x)
@@ -67,19 +67,19 @@ func NewLabelIndex[K comparable, O, D, I any](s *Store[K, O, D, I], labelsOf fun
 }
 
 // LabelKeyTerm is the Term of the entries with label key, of any value.
-func (x *LabelIndex[K, O, D, I]) LabelKeyTerm(key string) Term {
+func (x *LabelIndex[K, O, D]) LabelKeyTerm(key string) Term {
 	return Term{Index: x, Value: labelKey(key)}
 }
 
 // LabelTerm is the Term of the entries whose label key is value.
-func (x *LabelIndex[K, O, D, I]) LabelTerm(key, value string) Term {
+func (x *LabelIndex[K, O, D]) LabelTerm(key, value string) Term {
 	return Term{Index: x, Value: labelPair{Key: key, Value: value}}
 }
 
 // EveryTerm is the Term of every entry, which an entry appearing or going touches.
-func (x *LabelIndex[K, O, D, I]) EveryTerm() Term { return Term{Index: x, Value: everyEntry{}} }
+func (x *LabelIndex[K, O, D]) EveryTerm() Term { return Term{Index: x, Value: everyEntry{}} }
 
-func (x *LabelIndex[K, O, D, I]) updateLocked(key K, next *slot[O, D, I], touched *[]Term) {
+func (x *LabelIndex[K, O, D]) updateLocked(key K, next *slot[O, D], touched *[]Term) {
 	prev, had := x.labels[key]
 	var cur map[string]string
 	if next.exists {
@@ -121,7 +121,7 @@ func (x *LabelIndex[K, O, D, I]) updateLocked(key K, next *slot[O, D, I], touche
 	}
 }
 
-func (x *LabelIndex[K, O, D, I]) addLocked(k, v string, key K) {
+func (x *LabelIndex[K, O, D]) addLocked(k, v string, key K) {
 	keys, ok := x.byKey[k]
 	if !ok {
 		keys = map[K]struct{}{}
@@ -138,7 +138,7 @@ func (x *LabelIndex[K, O, D, I]) addLocked(k, v string, key K) {
 }
 
 // removeLocked drops key from k=v, and from k unless it keeps the key under another value.
-func (x *LabelIndex[K, O, D, I]) removeLocked(k, v string, key K, keeps bool) {
+func (x *LabelIndex[K, O, D]) removeLocked(k, v string, key K, keeps bool) {
 	p := labelPair{Key: k, Value: v}
 	if pairs := x.byPair[p]; pairs != nil {
 		delete(pairs, key)
@@ -159,7 +159,7 @@ func (x *LabelIndex[K, O, D, I]) removeLocked(k, v string, key K, keeps bool) {
 
 // watchLocked counts a selector Term referencing value's label key, building the key's postings from every entry when
 // it's first watched, and dropping them once no selector references it.
-func (x *LabelIndex[K, O, D, I]) watchLocked(value any, delta int) {
+func (x *LabelIndex[K, O, D]) watchLocked(value any, delta int) {
 	var k string
 	switch v := value.(type) {
 	case labelKey:
@@ -190,9 +190,9 @@ func (x *LabelIndex[K, O, D, I]) watchLocked(value any, delta int) {
 	}
 }
 
-func (x *LabelIndex[K, O, D, I]) owner() any { return x.s }
+func (x *LabelIndex[K, O, D]) owner() any { return x.s }
 
-func (x *LabelIndex[K, O, D, I]) postingsLocked(value any) iter.Seq[K] {
+func (x *LabelIndex[K, O, D]) postingsLocked(value any) iter.Seq[K] {
 	switch v := value.(type) {
 	case labelKey:
 		return maps.Keys(x.byKey[string(v)])
@@ -203,7 +203,7 @@ func (x *LabelIndex[K, O, D, I]) postingsLocked(value any) iter.Seq[K] {
 	}
 }
 
-func (x *LabelIndex[K, O, D, I]) countLocked(value any) int {
+func (x *LabelIndex[K, O, D]) countLocked(value any) int {
 	switch v := value.(type) {
 	case labelKey:
 		return len(x.byKey[string(v)])
@@ -214,7 +214,7 @@ func (x *LabelIndex[K, O, D, I]) countLocked(value any) int {
 	}
 }
 
-func (x *LabelIndex[K, O, D, I]) holdsLocked(value any, key K) bool {
+func (x *LabelIndex[K, O, D]) holdsLocked(value any, key K) bool {
 	l, ok := x.labels[key]
 	switch v := value.(type) {
 	case labelKey:
@@ -231,22 +231,22 @@ func (x *LabelIndex[K, O, D, I]) holdsLocked(value any, key K) bool {
 // LabelFilter is a label selector's post-filter, for what labels can't say, such as whether a DaemonSet tolerates a
 // Node's taints: Matches reads one entry, Terms are the index Terms whose change can change it, and Equal compares it
 // with another, so that a selector of an equal filter resolves nothing anew.
-type LabelFilter[K comparable, O, D, I any, F any] interface {
+type LabelFilter[K comparable, O, D any, F any] interface {
 	Equaler[F]
-	Matches(K, Entry[O, D, I]) bool
+	Matches(K, Entry[O, D]) bool
 	Terms() []Term
 }
 
 // Unfiltered is the LabelFilter that keeps every entry.
-type Unfiltered[K comparable, O, D, I any] struct{}
+type Unfiltered[K comparable, O, D any] struct{}
 
-func (Unfiltered[K, O, D, I]) Equal(Unfiltered[K, O, D, I]) bool { return true }
-func (Unfiltered[K, O, D, I]) Matches(K, Entry[O, D, I]) bool    { return true }
-func (Unfiltered[K, O, D, I]) Terms() []Term                     { return nil }
+func (Unfiltered[K, O, D]) Equal(Unfiltered[K, O, D]) bool { return true }
+func (Unfiltered[K, O, D]) Matches(K, Entry[O, D]) bool    { return true }
+func (Unfiltered[K, O, D]) Terms() []Term                  { return nil }
 
 // labelSelector is the selector of the entries whose labels match any of selectors, and that filter keeps.
-type labelSelector[K comparable, O, D, I any, F LabelFilter[K, O, D, I, F]] struct {
-	idx    *LabelIndex[K, O, D, I]
+type labelSelector[K comparable, O, D any, F LabelFilter[K, O, D, F]] struct {
+	idx    *LabelIndex[K, O, D]
 	filter F
 	alts   []labelAlt
 }
@@ -265,18 +265,18 @@ type labelAlt struct {
 // filter. It registers each In value's key=value Term, each other requirement's key Term, the Term of every entry for an
 // alternative that an entry without its keys may match, and filter's Terms. It's a KeyMatcher: a write re-checks the
 // entry it wrote alone. No selectors selects nothing; labels.Everything() selects every entry.
-func MatchingLabels[K comparable, O, D, I any, F LabelFilter[K, O, D, I, F]](idx *LabelIndex[K, O, D, I], filter F, selectors ...labels.Selector) GenericSelector[K] {
+func MatchingLabels[K comparable, O, D any, F LabelFilter[K, O, D, F]](idx *LabelIndex[K, O, D], filter F, selectors ...labels.Selector) GenericSelector[K] {
 	alts := make([]labelAlt, 0, len(selectors))
 	for _, s := range selectors {
 		reqs, _ := s.Requirements()
 		alts = append(alts, labelAlt{requirements: reqs, selector: s, text: s.String()})
 	}
-	return labelSelector[K, O, D, I, F]{idx: idx, filter: filter, alts: alts}
+	return labelSelector[K, O, D, F]{idx: idx, filter: filter, alts: alts}
 }
 
 // narrowing returns the Terms whose postings hold every entry r can match, and false for a requirement any entry
 // lacking its key may match.
-func (s labelSelector[K, O, D, I, F]) narrowing(r labels.Requirement) ([]Term, bool) {
+func (s labelSelector[K, O, D, F]) narrowing(r labels.Requirement) ([]Term, bool) {
 	switch r.Operator() {
 	case selection.In, selection.Equals, selection.DoubleEquals:
 		terms := make([]Term, 0, r.Values().Len())
@@ -290,7 +290,7 @@ func (s labelSelector[K, O, D, I, F]) narrowing(r labels.Requirement) ([]Term, b
 	return nil, false
 }
 
-func (s labelSelector[K, O, D, I, F]) Resolve(l Lookup[K]) iter.Seq[K] {
+func (s labelSelector[K, O, D, F]) Resolve(l Lookup[K]) iter.Seq[K] {
 	return func(yield func(K) bool) {
 		for _, alt := range s.alts {
 			candidates := []Term{s.idx.EveryTerm()}
@@ -320,7 +320,7 @@ func (s labelSelector[K, O, D, I, F]) Resolve(l Lookup[K]) iter.Seq[K] {
 }
 
 // matches returns whether key's entry exists, alt matches its labels and the filter keeps it.
-func (s labelSelector[K, O, D, I, F]) matches(key K, alt labelAlt) bool {
+func (s labelSelector[K, O, D, F]) matches(key K, alt labelAlt) bool {
 	l, ok := s.idx.labels[key]
 	if !ok || !alt.selector.Matches(labels.Set(l)) {
 		return false
@@ -329,7 +329,7 @@ func (s labelSelector[K, O, D, I, F]) matches(key K, alt labelAlt) bool {
 	return s.filter.Matches(key, sl.entry)
 }
 
-func (s labelSelector[K, O, D, I, F]) Matches(_ Lookup[K], key K) bool {
+func (s labelSelector[K, O, D, F]) Matches(_ Lookup[K], key K) bool {
 	for _, alt := range s.alts {
 		if s.matches(key, alt) {
 			return true
@@ -338,7 +338,7 @@ func (s labelSelector[K, O, D, I, F]) Matches(_ Lookup[K], key K) bool {
 	return false
 }
 
-func (s labelSelector[K, O, D, I, F]) Terms() []Term {
+func (s labelSelector[K, O, D, F]) Terms() []Term {
 	var terms []Term
 	add := func(t Term) {
 		if !slices.Contains(terms, t) {
@@ -371,8 +371,8 @@ func (s labelSelector[K, O, D, I, F]) Terms() []Term {
 	return terms
 }
 
-func (s labelSelector[K, O, D, I, F]) Equal(o GenericSelector[K]) bool {
-	other, ok := o.(labelSelector[K, O, D, I, F])
+func (s labelSelector[K, O, D, F]) Equal(o GenericSelector[K]) bool {
+	other, ok := o.(labelSelector[K, O, D, F])
 	return ok && other.idx == s.idx && slices.EqualFunc(other.alts, s.alts, func(a, b labelAlt) bool { return a.text == b.text }) &&
 		other.filter.Equal(s.filter)
 }

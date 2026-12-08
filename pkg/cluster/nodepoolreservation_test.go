@@ -234,7 +234,7 @@ var _ = Describe("NodePool Reservations", func() {
 				var mu sync.Mutex
 				var violations []string
 				apply(test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "np"}}))
-				stop := s.NodePools.store.Subscribe(func(c state.Change[string, *v1.NodePool, NodePoolFields, NodePoolIntent]) {
+				stop := s.NodePools.store.Subscribe(func(c state.Change[string, *v1.NodePool, NodePoolFields]) {
 					if c.New.Derived.Usage.Cpu().Cmp(*limits.Cpu()) > 0 {
 						mu.Lock()
 						defer mu.Unlock()

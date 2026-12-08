@@ -158,7 +158,7 @@ var _ = Describe("Node stores", func() {
 		s, srcs := unsyncedState(ctx, cpfake.NewCloudProvider())
 		startState(GinkgoT(), ctx, s, srcs)
 		var linked []bool
-		DeferCleanup(s.NodeClaims.Subscribe(func(c state.Change[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]) {
+		DeferCleanup(s.NodeClaims.Subscribe(func(c state.Change[string, *v1.NodeClaim, NodeClaimDerived]) {
 			if c.Exists {
 				linked = append(linked, c.New.Derived.Linked.Node != nil)
 			}
@@ -228,7 +228,7 @@ func BenchmarkPodStoreRetained(b *testing.B) {
 					from.Hold(pod)
 				}
 				before := heapInUse()
-				pods := state.NewObjectStore[types.NamespacedName, *corev1.Pod, struct{}, struct{}](from, filter.opts...)
+				pods := state.NewObjectStore[types.NamespacedName, *corev1.Pod, struct{}](from, filter.opts...)
 				retained += heapInUse() - before
 				runtime.KeepAlive(pods)
 				runtime.KeepAlive(from)

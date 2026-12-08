@@ -24,38 +24,35 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-type Entry[O, D, I any] struct {
+type Entry[O, D any] struct {
 	Object  O
 	Derived D
-	Intent  I
 }
 
-type Intended[V any] struct{ Value V }
+type Reader[K comparable, O, D any] struct{}
 
-type Reader[K comparable, O, D, I any] struct{}
-
-func (Reader[K, O, D, I]) Subscribe(func()) func() { return func() {} }
-func (Reader[K, O, D, I]) Source(any) any          { return nil }
-func (Reader[K, O, D, I]) Get(K, ...client.GetOption) (Entry[O, D, I], bool) {
-	return Entry[O, D, I]{}, false
+func (Reader[K, O, D]) Subscribe(func()) func() { return func() {} }
+func (Reader[K, O, D]) Source(any) any          { return nil }
+func (Reader[K, O, D]) Get(K, ...client.GetOption) (Entry[O, D], bool) {
+	return Entry[O, D]{}, false
 }
-func (Reader[K, O, D, I]) List(...client.ListOption) iter.Seq2[K, Entry[O, D, I]] {
-	return func(func(K, Entry[O, D, I]) bool) {}
+func (Reader[K, O, D]) List(...client.ListOption) iter.Seq2[K, Entry[O, D]] {
+	return func(func(K, Entry[O, D]) bool) {}
 }
 
-type Index[K comparable, O, D, I any, V comparable] struct{}
+type Index[K comparable, O, D any, V comparable] struct{}
 
-func (*Index[K, O, D, I, V]) List(V, ...client.ListOption) iter.Seq2[K, Entry[O, D, I]] {
-	return func(func(K, Entry[O, D, I]) bool) {}
+func (*Index[K, O, D, V]) List(V, ...client.ListOption) iter.Seq2[K, Entry[O, D]] {
+	return func(func(K, Entry[O, D]) bool) {}
 }
 
-type Store[K comparable, O, D, I any] struct{ Reader[K, O, D, I] }
+type Store[K comparable, O, D any] struct{ Reader[K, O, D] }
 
-func (s *Store[K, O, D, I]) Start(context.Context) error { return nil }
+func (s *Store[K, O, D]) Start(context.Context) error { return nil }
 
-func NewObjectStore[K comparable, O, D, I any]() *Store[K, O, D, I] { return &Store[K, O, D, I]{} }
+func NewObjectStore[K comparable, O, D any]() *Store[K, O, D] { return &Store[K, O, D]{} }
 
-func NewStore[K comparable, O, D, I any]() *Store[K, O, D, I] { return &Store[K, O, D, I]{} }
+func NewStore[K comparable, O, D any]() *Store[K, O, D] { return &Store[K, O, D]{} }
 
 type Derivation struct{}
 
@@ -71,28 +68,20 @@ type Hold struct{}
 
 func (*Hold) Release() {}
 
-func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any](Reader[K1, O1, D1, I1], *Store[K2, O2, D2, I2], ...any) *Derivation {
+func Derive[K1, K2 comparable, O1, D1, O2, D2 any](Reader[K1, O1, D1], *Store[K2, O2, D2], ...any) *Derivation {
 	return &Derivation{}
 }
 
-type Tile[K comparable, O, D, I, T any] struct{}
+type Tile[K comparable, O, D, T any] struct{}
 
-func TileOf[K comparable, O, D, I, T any](Reader[K, O, D, I], func(K, Entry[O, D, I]) T) *Tile[K, O, D, I, T] {
-	return &Tile[K, O, D, I, T]{}
+func TileOf[K comparable, O, D, T any](Reader[K, O, D], func(K, Entry[O, D]) T) *Tile[K, O, D, T] {
+	return &Tile[K, O, D, T]{}
 }
 
-func DeriveFrom[K1, K2 comparable, O1, D1, I1, T, O2, D2, I2 any](*Tile[K1, O1, D1, I1, T], *Store[K2, O2, D2, I2], ...any) *Derivation {
+func DeriveFrom[K1, K2 comparable, O1, D1, T, O2, D2 any](*Tile[K1, O1, D1, T], *Store[K2, O2, D2], ...any) *Derivation {
 	return &Derivation{}
 }
 
-type Intent[K comparable, O, D, I, V any] struct{}
-
-func NewIntent[K comparable, O, D, I, V any](*Store[K, O, D, I], func(*I) *Intended[V]) *Intent[K, O, D, I, V] {
-	return &Intent[K, O, D, I, V]{}
-}
-
-func (*Intent[K, O, D, I, V]) Update(K, *Entry[O, D, I]) error { return nil }
-
-func NewIndex[K comparable, O, D, I any, V comparable](*Store[K, O, D, I], func(K, Entry[O, D, I]) []V) *Index[K, O, D, I, V] {
-	return &Index[K, O, D, I, V]{}
+func NewIndex[K comparable, O, D any, V comparable](*Store[K, O, D], func(K, Entry[O, D]) []V) *Index[K, O, D, V] {
+	return &Index[K, O, D, V]{}
 }

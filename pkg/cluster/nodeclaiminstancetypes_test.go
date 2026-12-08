@@ -85,7 +85,7 @@ var _ = Describe("NodeClaim instance types", func() {
 		ref = *test.NodeClaim().Spec.NodeClassRef
 		put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
 		Eventually(func() bool { _, ok := s.NodeClasses.Get(ref); return ok }).Should(BeTrue())
-		DeferCleanup(s.NodeClaims.Subscribe(func(c state.Change[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]) {
+		DeferCleanup(s.NodeClaims.Subscribe(func(c state.Change[string, *v1.NodeClaim, NodeClaimDerived]) {
 			if c.Existed && c.Exists {
 				writes++
 			}

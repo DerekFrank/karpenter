@@ -119,14 +119,14 @@ func (n *NodePools) RegistrationHealth(nodePool *v1.NodePool, nodeClassGeneratio
 // Record's, and the drop of a NodePool's outcomes once the NodePool is gone or another NodePool takes its name.
 type registrationStore struct {
 	mu    sync.Mutex
-	store *state.Store[string, Registration, struct{}, struct{}]
+	store *state.Store[string, Registration, struct{}]
 }
 
 // newRegistrationStore returns the registration store, which drops each NodePool's outcomes once nodePools no longer
 // holds that NodePool, by UID.
 func newRegistrationStore(nodePools *nodePoolStore) *registrationStore {
-	r := &registrationStore{store: state.NewStore[string, Registration, struct{}, struct{}]()}
-	nodePools.Subscribe(func(c state.Change[string, *v1.NodePool, NodePoolFields, NodePoolIntent]) {
+	r := &registrationStore{store: state.NewStore[string, Registration, struct{}]()}
+	nodePools.Subscribe(func(c state.Change[string, *v1.NodePool, NodePoolFields]) {
 		if c.Exists {
 			return
 		}
@@ -165,7 +165,7 @@ func (n *NodePools) RegistrationSource() source.SyncingSource {
 	}
 	return multiSource{
 		n.Source(state.SemanticTileOf(n.Reader, func(_ string, e NodePoolEntry) any { return e.Object.Generation })),
-		n.registrations.store.Source(state.SemanticTileOf(n.registrations.store.Reader, func(_ string, e state.Entry[Registration, struct{}, struct{}]) any {
+		n.registrations.store.Source(state.SemanticTileOf(n.registrations.store.Reader, func(_ string, e state.Entry[Registration, struct{}]) any {
 			return inputs{Key: e.Object.RegistrationKey, Health: e.Object.Health()}
 		})),
 	}

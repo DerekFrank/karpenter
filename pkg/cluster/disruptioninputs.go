@@ -36,12 +36,12 @@ func (n *NodeClaims) DisruptionSource() source.SyncingSource {
 
 // DisruptionInputs is the Tile of what disruption decides on about each NodeClaim's entry, which DisruptionSource wakes
 // on.
-func (n *NodeClaims) DisruptionInputs() *state.Tile[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, disruptionInputs] {
+func (n *NodeClaims) DisruptionInputs() *state.Tile[string, *v1.NodeClaim, NodeClaimDerived, disruptionInputs] {
 	return n.disruptionInputs
 }
 
 // disruptionInputs are what disruption decides on about each NodeClaim's entry: whether it's a node yet and linked to
-// its Node, and the conditions and intent that make it a candidate or keep it from being one; and of its Node, whether
+// its Node, and the conditions and holds that make it a candidate or keep it from being one; and of its Node, whether
 // it has initialized, its do-not-disrupt annotation, and the pods bound to it: how many there are, which decides whether the Node is empty and what its consolidation reschedules; how many
 // are terminating, which no longer reschedule; and how many carry the do-not-disrupt annotation, which blocks the
 // Node. A NodeClaim's other changes, such as its nomination for a pending pod each scheduling pass, change none of

@@ -38,7 +38,7 @@ import (
 )
 
 // Entry is a pod's entry.
-type Entry = state.Entry[*corev1.Pod, Derived, struct{}]
+type Entry = state.Entry[*corev1.Pod, Derived]
 
 // Derived are the fields derived about a pod.
 type Derived struct {
@@ -60,7 +60,7 @@ type SchedulingFields struct {
 }
 
 // Index is an Index of the pods by values of type V, such as State.PodsByNode.
-type Index[V comparable] = state.Index[types.NamespacedName, *corev1.Pod, Derived, struct{}, V]
+type Index[V comparable] = state.Index[types.NamespacedName, *corev1.Pod, Derived, V]
 
 // SchedulingRecord is what the provisioner decided about a pod, and the UID of the pod it decided it about, so that a
 // pod recreated under the name never reads its predecessor's.
@@ -70,17 +70,17 @@ type SchedulingRecord struct {
 }
 
 // SchedulingEntry is a pod's entry in the Schedulings store.
-type SchedulingEntry = state.Entry[SchedulingRecord, struct{}, struct{}]
+type SchedulingEntry = state.Entry[SchedulingRecord, struct{}]
 
 // SchedulingIndex is an Index of the Schedulings by values of type V, such as State.PodsBySimulatedNodeClaim.
-type SchedulingIndex[V comparable] = state.Index[types.NamespacedName, SchedulingRecord, struct{}, struct{}, V]
+type SchedulingIndex[V comparable] = state.Index[types.NamespacedName, SchedulingRecord, struct{}, V]
 
 // Schedulings is what the provisioner decided about each pod as it scheduled it, by the pod's namespaced name: a plain
 // store, pod-local as Progresses is, that the Scheduling handle feeds. A pod's record drops once the pod is gone, or
 // another pod takes its name. Read a pod's with Of.
 type Schedulings struct {
-	state.Reader[types.NamespacedName, SchedulingRecord, struct{}, struct{}]
-	store *state.Store[types.NamespacedName, SchedulingRecord, struct{}, struct{}]
+	state.Reader[types.NamespacedName, SchedulingRecord, struct{}]
+	store *state.Store[types.NamespacedName, SchedulingRecord, struct{}]
 	// mu serializes the writes, each a read-modify-write of a pod's record: the Scheduling handle's Ack, MarkDecisions
 	// and MapToNodeClaims, and the drop of a gone pod's record.
 	mu sync.Mutex
@@ -90,8 +90,8 @@ type Schedulings struct {
 
 // newSchedulings returns the Schedulings of pods, which drop each pod's record once pods no longer holds the pod, by
 // UID.
-func newSchedulings(pods *state.Store[types.NamespacedName, *corev1.Pod, Derived, struct{}]) *Schedulings {
-	store := state.NewStore[types.NamespacedName, SchedulingRecord, struct{}, struct{}]()
+func newSchedulings(pods *state.Store[types.NamespacedName, *corev1.Pod, Derived]) *Schedulings {
+	store := state.NewStore[types.NamespacedName, SchedulingRecord, struct{}]()
 	s := &Schedulings{
 		Reader: store.Reader,
 		store:  store,
@@ -99,7 +99,7 @@ func newSchedulings(pods *state.Store[types.NamespacedName, *corev1.Pod, Derived
 			return lo.Ternary(e.Object.NodeClaim != "", []string{e.Object.NodeClaim}, nil)
 		}),
 	}
-	pods.Subscribe(func(c state.Change[types.NamespacedName, *corev1.Pod, Derived, struct{}]) {
+	pods.Subscribe(func(c state.Change[types.NamespacedName, *corev1.Pod, Derived]) {
 		if c.Exists {
 			return
 		}
@@ -115,7 +115,7 @@ func newSchedulings(pods *state.Store[types.NamespacedName, *corev1.Pod, Derived
 // current returns the record of the pod pods holds under key, whether pods holds one, and whether the record is that
 // pod's own, of its UID. Another record reads as the zero SchedulingRecord with the UID of the pod pods holds, from
 // which a write starts. Call it with mu held.
-func (s *Schedulings) current(pods state.Reader[types.NamespacedName, *corev1.Pod, Derived, struct{}], key types.NamespacedName) (rec SchedulingRecord, held, own bool) {
+func (s *Schedulings) current(pods state.Reader[types.NamespacedName, *corev1.Pod, Derived], key types.NamespacedName) (rec SchedulingRecord, held, own bool) {
 	pod, held := pods.Get(key, client.UnsafeDisableDeepCopy)
 	if !held {
 		return SchedulingRecord{}, false, false
@@ -152,13 +152,13 @@ type Progress struct {
 // its subscribers in order: then the pod metrics observe each change's edges, counting only pods created after the pod
 // store synced, with no state of their own, and this goes.
 type Progresses struct {
-	state.Reader[types.NamespacedName, Progress, struct{}, struct{}]
-	store *state.Store[types.NamespacedName, Progress, struct{}, struct{}]
+	state.Reader[types.NamespacedName, Progress, struct{}]
+	store *state.Store[types.NamespacedName, Progress, struct{}]
 }
 
 // NewProgress builds the pod metrics' Progresses. It builds a store, so a controller calls it from its Register.
 func (p *Store) NewProgress() *Progresses {
-	s := state.NewStore[types.NamespacedName, Progress, struct{}, struct{}]()
+	s := state.NewStore[types.NamespacedName, Progress, struct{}]()
 	return &Progresses{Reader: s.Reader, store: s}
 }
 
@@ -170,8 +170,8 @@ func (p *Progresses) Feed(key types.NamespacedName, progress Progress) {
 // Store is the pods, by namespaced name: an object store, and the Schedulings of what the provisioner decided about
 // each.
 type Store struct {
-	state.Reader[types.NamespacedName, *corev1.Pod, Derived, struct{}]
-	store *state.Store[types.NamespacedName, *corev1.Pod, Derived, struct{}]
+	state.Reader[types.NamespacedName, *corev1.Pod, Derived]
+	store *state.Store[types.NamespacedName, *corev1.Pod, Derived]
 	// byNode, byNamespacedNode and byDaemonSet are State.PodsByNode, PodsByNamespacedNode and PodsByDaemonSet.
 	byNode           *Index[string]
 	byNamespacedNode *Index[NamespacedNode]
@@ -184,7 +184,7 @@ type Store struct {
 
 // New returns the pod store, which follows from, the newest version of each pod, and its Schedulings.
 func New(clk clock.Clock, from state.Newest) *Store {
-	store := state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived, struct{}](from, state.WithClock(clk))
+	store := state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived](from, state.WithClock(clk))
 	return &Store{
 		schedulings: newSchedulings(store),
 		Reader:      store.Reader,

@@ -424,7 +424,7 @@ var _ = Describe("Node model", func() {
 			g.Expect(linked.Name).To(Equal("plain"))
 		}).Should(Succeed())
 	})
-	It("should keep intent kept about a NodeClaim before its launch once it launches", func() {
+	It("should keep the holds on a NodeClaim made before its launch once it launches", func() {
 		ctx := testContext()
 		apply(unlaunched("nc"), unlaunched("marked"))
 		Eventually(viewCount).Should(BeZero())
@@ -464,7 +464,7 @@ var _ = Describe("Node model", func() {
 		markForDeletion(s, "nc")
 		Expect(derivedOf(s.NodePools.Reader, "default").Disruption).To(Equal(NodePoolDisruption{Nodes: 1, Disrupting: 1}))
 	})
-	It("should drop the intent kept about a NodeClaim once it's gone", func() {
+	It("should end the holds on a NodeClaim once it's gone", func() {
 		nc := nodeClaim("nc", "fake://p1")
 		apply(nc)
 		apply(registeredNode("n1", "fake://p1", "nc"))
@@ -480,7 +480,7 @@ var _ = Describe("Node model", func() {
 })
 
 // indexKeys returns the keys of the entries idx lists under v.
-func indexKeys[K comparable, O, D, I any, V comparable](idx *state.Index[K, O, D, I, V], v V) []K {
+func indexKeys[K comparable, O, D any, V comparable](idx *state.Index[K, O, D, V], v V) []K {
 	var keys []K
 	for k := range idx.List(v, client.UnsafeDisableDeepCopy) {
 		keys = append(keys, k)

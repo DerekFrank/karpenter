@@ -74,11 +74,11 @@ func DriftBackoffAt(e NodePoolEntry, now time.Time) (level int, until time.Time,
 }
 
 // nodePoolReader is the NodePool store's Reader.
-type nodePoolReader = state.Reader[string, *v1.NodePool, NodePoolFields, NodePoolIntent]
+type nodePoolReader = state.Reader[string, *v1.NodePool, NodePoolFields]
 
 // driftHold is the Derivation of a NodePool's held-only drift field: a Derive of the NodePool store onto itself that no
 // NodePool contributes to, so that only its holds, at most one per NodePool, held for the NodePool by its name, set it.
-type driftHold[V any] = state.Derivation[string, string, *v1.NodePool, NodePoolFields, NodePoolIntent, state.Value[V]]
+type driftHold[V any] = state.Derivation[string, string, *v1.NodePool, NodePoolFields, state.Value[V]]
 
 // deriveDriftHold builds a held-only drift field of the NodePool store. No NodePool contributes to it, so nothing
 // covers its holds: each ends on its release, at its TTL, with its NodePool, or once another UID replaces it.

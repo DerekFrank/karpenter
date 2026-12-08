@@ -34,22 +34,6 @@ func TestWritesHeldObjects(t *testing.T) {
 	copied.Object.StatusConditions().SetTrue("Ready")
 }
 
-// The Intent of an entry read without a copy holds the store's maps, slices and pointers; its own fields are the
-// caller's copy.
-func TestWritesHeldIntent(t *testing.T) {
-	var pools *cluster.Fleets
-	shared, _ := pools.Get("a", client.UnsafeDisableDeepCopy)
-	shared.Intent.Pods.Value["a"] = true  // want `shared.Intent.Pods.Value\["a"\] writes through an object a store holds`
-	delete(shared.Intent.Pods.Value, "a") // want `shared.Intent.Pods.Value writes through an object a store holds`
-	pods := shared.Intent.Pods.Value
-	pods["b"] = true // want `pods\["b"\] writes through an object a store holds`
-	shared.Intent.Size.Value = 1
-	shared.Intent.Pods.Value = map[string]bool{}
-	copied, _ := pools.Get("a")
-	copied.Intent.Pods.Value["a"] = true
-	delete(copied.Intent.Pods.Value, "a")
-}
-
 // A write of an entry's Derived is the Derived rule's, and only its.
 func TestWritesDerived(t *testing.T) {
 	var nodeClaims *cluster.NodeClaims

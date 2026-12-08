@@ -32,17 +32,17 @@ type KeysOf[K1 comparable, T any, K2 comparable] interface {
 // target's lock, read without it. A store never changes a slot once stored, so a commit allocates nothing: a change
 // that leaves the slot as it was is unchanged, and any other runs the tile of the committed slot's entry again to
 // compare. A source keeps its holder while it has a record, so that a commit stores no new map entry.
-type committedSlots[K1 comparable, O1, D1, I1 any, T Equaler[T]] struct {
+type committedSlots[K1 comparable, O1, D1 any, T Equaler[T]] struct {
 	m      sync.Map // K1 -> *atomic.Pointer[slot]
-	source *Tile[K1, O1, D1, I1, T]
+	source *Tile[K1, O1, D1, T]
 }
 
 // unchanged returns whether the source slot v of k, of tile t, is the one k's committed record was computed from, or
 // of an equal tile.
-func (c *committedSlots[K1, O1, D1, I1, T]) unchanged(k K1, v any, t T, exists bool) bool {
-	var last *slot[O1, D1, I1]
+func (c *committedSlots[K1, O1, D1, T]) unchanged(k K1, v any, t T, exists bool) bool {
+	var last *slot[O1, D1]
 	if h, ok := c.m.Load(k); ok {
-		last = h.(*atomic.Pointer[slot[O1, D1, I1]]).Load()
+		last = h.(*atomic.Pointer[slot[O1, D1]]).Load()
 	}
 	switch {
 	case last == nil:
@@ -56,18 +56,18 @@ func (c *committedSlots[K1, O1, D1, I1, T]) unchanged(k K1, v any, t T, exists b
 }
 
 // store holds k's committed record, of the source slot v, or drops k's for a source that's gone.
-func (c *committedSlots[K1, O1, D1, I1, T]) store(k K1, v any, exists bool) {
+func (c *committedSlots[K1, O1, D1, T]) store(k K1, v any, exists bool) {
 	if !exists {
 		if h, ok := c.m.LoadAndDelete(k); ok {
-			h.(*atomic.Pointer[slot[O1, D1, I1]]).Store(nil)
+			h.(*atomic.Pointer[slot[O1, D1]]).Store(nil)
 		}
 		return
 	}
 	h, ok := c.m.Load(k)
 	if !ok {
-		h, _ = c.m.LoadOrStore(k, new(atomic.Pointer[slot[O1, D1, I1]]))
+		h, _ = c.m.LoadOrStore(k, new(atomic.Pointer[slot[O1, D1]]))
 	}
-	h.(*atomic.Pointer[slot[O1, D1, I1]]).Store(v.(*slot[O1, D1, I1]))
+	h.(*atomic.Pointer[slot[O1, D1]]).Store(v.(*slot[O1, D1]))
 }
 
 // DeriveFrom keeps one field of the Derived fields of to's entries up to date from the tiles of source's entries, as
@@ -87,9 +87,9 @@ func (c *committedSlots[K1, O1, D1, I1, T]) store(k K1, v any, exists bool) {
 // key, contribution and the tile are pure and cheap and never block or do I/O, as a Derive's key and value are. The
 // Derivation is a Derive's: Reserve, ReserveEach, Set, Release, Remove and Close treat it as they do one, a hold's
 // value being a contribution, a C.
-func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F any, C Contribution[F, C], KS KeysOf[K1, T, K2]](
-	source *Tile[K1, O1, D1, I1, T], to *Store[K2, O2, D2, I2], key KS, contribution func(K1, T) C, field func(*D2) *F,
-	opts ...DeriveOption) *Derivation[K1, K2, O2, D2, I2, C] {
+func DeriveFrom[K1, K2 comparable, O1, D1 any, T Equaler[T], O2, D2, F any, C Contribution[F, C], KS KeysOf[K1, T, K2]](
+	source *Tile[K1, O1, D1, T], to *Store[K2, O2, D2], key KS, contribution func(K1, T) C, field func(*D2) *F,
+	opts ...DeriveOption) *Derivation[K1, K2, O2, D2, C] {
 	cfg := deriveConfigOf[O1](opts)
 	if cfg.fromObject {
 		panic("FromObject of a DeriveFrom: the Tile of the object is ObjectTile")
@@ -101,11 +101,11 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 // derive is the Derivation of a Derive and a DeriveFrom, from the tiles of src's entries: keyOf or selOf, whichever
 // isn't nil, returns a source's record or selector, of its tile, set is whether the record is keyed by a set, and
 // contribution is the record's value. how is how it compares tiles.
-func derive[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F any, C Contribution[F, C]](src *Tile[K1, O1, D1, I1, T],
-	how comparing, to *Store[K2, O2, D2, I2], keyOf func(K1, T) record[K2, C], selOf func(K1, T) GenericSelector[K2], set bool,
-	contribution func(K1, T) C, field func(*D2) *F, cfg deriveConfig) *Derivation[K1, K2, O2, D2, I2, C] {
+func derive[K1, K2 comparable, O1, D1 any, T Equaler[T], O2, D2, F any, C Contribution[F, C]](src *Tile[K1, O1, D1, T],
+	how comparing, to *Store[K2, O2, D2], keyOf func(K1, T) record[K2, C], selOf func(K1, T) GenericSelector[K2], set bool,
+	contribution func(K1, T) C, field func(*D2) *F, cfg deriveConfig) *Derivation[K1, K2, O2, D2, C] {
 	compares := how == tiled
-	d := &Derivation[K1, K2, O2, D2, I2, C]{
+	d := &Derivation[K1, K2, O2, D2, C]{
 		uidOf: src.uidOf,
 		update: func(fields *D2, next, prev C) {
 			f := field(fields)
@@ -128,7 +128,7 @@ func derive[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F any, 
 	if selOf != nil {
 		d.selected = newSelection[K1, K2]()
 	}
-	committed := &committedSlots[K1, O1, D1, I1, T]{source: src}
+	committed := &committedSlots[K1, O1, D1, T]{source: src}
 	// unchanged returns whether k's slot v, of tile t, is what k's committed record was computed from, for a Derivation
 	// that compares.
 	unchanged := func(k K1, v any, t T, exists bool) bool { return compares && committed.unchanged(k, v, t, exists) }
@@ -206,7 +206,7 @@ func derive[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F any, 
 	// alone: any change that moves the tile is applied, and reads the slot as it is then, without comparing it with the
 	// committed record first. A hold needs no change skipped here: a store replaces an object under another UID, which
 	// ends the hold, as a removal and an add, neither skipped, and their apply checks the hold.
-	d.unsubscribe = src.store.Subscribe(func(c Change[K1, O1, D1, I1]) {
+	d.unsubscribe = src.store.Subscribe(func(c Change[K1, O1, D1]) {
 		if how != never && c.Existed && c.Exists && src.same(c) {
 			return
 		}

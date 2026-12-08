@@ -51,7 +51,7 @@ func BenchmarkFeedIndexed(b *testing.B) {
 	for _, c := range []struct{ indexed, moved bool }{{false, true}, {true, true}, {true, false}} {
 		indexed, moved := c.indexed, c.moved
 		b.Run(fmt.Sprintf("indexed=%t/moved=%t", indexed, moved), func(b *testing.B) {
-			pods := NewStore[types.NamespacedName, testPod, struct{}, struct{}]()
+			pods := NewStore[types.NamespacedName, testPod, struct{}]()
 			if indexed {
 				NewIndex(pods, mountsPVC)
 			}

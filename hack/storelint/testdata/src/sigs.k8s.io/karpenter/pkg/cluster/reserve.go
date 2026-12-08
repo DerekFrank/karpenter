@@ -33,7 +33,7 @@ func (r Reservations) Release() {
 
 // Pools reserves nodes against each pool's limit.
 type Pools struct {
-	state.Reader[string, string, int, struct{}]
+	state.Reader[string, string, int]
 	nodes *state.Derivation
 }
 

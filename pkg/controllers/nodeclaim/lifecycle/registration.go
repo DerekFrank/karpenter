@@ -172,7 +172,7 @@ func (r *Registration) checkRegistrationHooks(ctx context.Context, nodeClaim *v1
 }
 
 // recordLaunchOutcome records the NodeClaim's launch outcome against the spec of the NodePool that owns it and its
-// NodeClass. It writes only the NodePool's Registration intent: the registration health controller derives the
+// NodeClass. It writes only the NodePool's Registration record: the registration health controller derives the
 // NodePool's NodeRegistrationHealthy condition from it. A NodeClaim whose NodePool is gone, or was replaced by another
 // of the same name, records nothing.
 func recordLaunchOutcome(ctx context.Context, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, registrations *karpentercluster.Registrations,

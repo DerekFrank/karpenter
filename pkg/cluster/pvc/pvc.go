@@ -37,19 +37,19 @@ type Driver struct {
 func (d Driver) Equal(o Driver) bool { return d == o }
 
 // Entry is a PVC's entry.
-type Entry = state.Entry[Driver, struct{}, struct{}]
+type Entry = state.Entry[Driver, struct{}]
 
 // Store is the resolved CSI drivers of the PersistentVolumeClaims, by namespaced name, which a feed reports. Each PVC's
 // driver carries to the Volumes of the pods that mount it (pod's DeriveVolumes), which a pod's contribution to its
 // Node's usage reads.
 type Store struct {
-	state.Reader[types.NamespacedName, Driver, struct{}, struct{}]
-	store *state.Store[types.NamespacedName, Driver, struct{}, struct{}]
+	state.Reader[types.NamespacedName, Driver, struct{}]
+	store *state.Store[types.NamespacedName, Driver, struct{}]
 }
 
 // New returns the PVC driver store.
 func New() *Store {
-	store := state.NewStore[types.NamespacedName, Driver, struct{}, struct{}]()
+	store := state.NewStore[types.NamespacedName, Driver, struct{}]()
 	return &Store{Reader: store.Reader, store: store}
 }
 

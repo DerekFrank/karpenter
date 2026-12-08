@@ -32,9 +32,8 @@ type clockOption struct{ clock clock.WithDelayedExecution }
 
 func (clockOption) storeOption() {}
 
-// WithClock makes the store's intent values lapse at their Until, and its holds expire, on clk, rather than on the
-// real clock, such as the operator's clock, which a suite steps. clk has AfterFunc, as the real and fake clocks do, or
-// WithClock panics.
+// WithClock makes the store's holds expire on clk, rather than on the real clock, such as the operator's clock, which a
+// suite steps. clk has AfterFunc, as the real and fake clocks do, or WithClock panics.
 func WithClock(clk clock.Clock) StoreOption {
 	delayed, ok := clk.(clock.WithDelayedExecution)
 	if !ok {
@@ -78,9 +77,9 @@ func keyOf[K comparable]() func(types.NamespacedName) K {
 // namespaced name for a types.NamespacedName K; any other K panics. It's level-triggered: on each key from notifies, it
 // reads that object's newest version from from and holds it, or drops the entry once from no longer holds it, so a
 // version from skips, repeats or delivers late never reaches it. A new UID under a name replaces the object, which
-// drops its entry's intent. from is the overlay client's Source for the kind, under the manager and in suites. It's
+// ends the holds on its entry. from is the overlay client's Source for the kind, under the manager and in suites. It's
 // synced once from is and it has applied every key from held then; Start waits for that, as a manager runnable.
-func NewObjectStore[K comparable, S client.Object, D, I any](from Newest, opts ...StoreOption) *Store[K, S, D, I] {
+func NewObjectStore[K comparable, S client.Object, D any](from Newest, opts ...StoreOption) *Store[K, S, D] {
 	key := keyOf[K]()
 	in := func(S) bool { return true }
 	var clk clock.WithDelayedExecution = clock.RealClock{}
@@ -94,19 +93,19 @@ func NewObjectStore[K comparable, S client.Object, D, I any](from Newest, opts .
 			panic(fmt.Sprintf("%T doesn't configure a store of %T keyed by %T", opt, *new(S), *new(K)))
 		}
 	}
-	c := newCore[K, S, D, I](clk)
-	n := &newestOf[K, S, D, I]{core: c, from: from, key: key, in: in}
+	c := newCore[K, S, D](clk)
+	n := &newestOf[K, S, D]{core: c, from: from, key: key, in: in}
 	c.startFeed, c.feedSynced, c.stopFeed = n.start, n.synced, n.stop
 	n.unsubscribe = from.Subscribe(n.apply)
 	if from.HasSynced() {
 		n.sweep()
 	}
-	return &Store[K, S, D, I]{Reader[K, S, D, I]{c}}
+	return &Store[K, S, D]{Reader[K, S, D]{c}}
 }
 
 // Start waits for an object store's source to sync, then applies every object it holds, until ctx is done. It
 // implements manager.Runnable. A store from NewStore has no source, so Start of one panics.
-func (s *Store[K, O, D, I]) Start(ctx context.Context) error {
+func (s *Store[K, O, D]) Start(ctx context.Context) error {
 	if s.s.startFeed == nil {
 		panic("Start of a store from NewStore")
 	}

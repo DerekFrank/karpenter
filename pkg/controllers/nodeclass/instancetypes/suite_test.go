@@ -345,7 +345,7 @@ var _ = Describe("Feed", func() {
 			Eventually(func() bool { _, ok := s.NodeClasses.Get(refOf(nodeClass.Name)); return ok }).Should(BeFalse())
 
 			var drops, publishedAtDrop atomic.Int64
-			stop := s.InstanceTypes.Subscribe(func(c state.Change[cluster.InstanceTypeKey, cluster.InstanceType, cluster.InstanceTypeDerived, struct{}]) {
+			stop := s.InstanceTypes.Subscribe(func(c state.Change[cluster.InstanceTypeKey, cluster.InstanceType, cluster.InstanceTypeDerived]) {
 				if c.Old.Object.InstanceType == nil || c.New.Object.InstanceType != nil {
 					return
 				}

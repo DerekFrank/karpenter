@@ -37,7 +37,7 @@ type testVolume struct {
 	Seen int64
 }
 
-type testVolumes = Store[types.NamespacedName, testVolume, struct{}, struct{}]
+type testVolumes = Store[types.NamespacedName, testVolume, struct{}]
 
 // podVolumes is what a pod's entry carries of the PVCs it mounts: the size of each, by its key, which a Derive from the
 // PVCs contributes through a selector of the pods that mount it.
@@ -50,8 +50,8 @@ type volumeSize int64
 func (v volumeSize) Equal(o volumeSize) bool { return v == o }
 
 type (
-	mountingPods     = Store[types.NamespacedName, testPod, podVolumes, struct{}]
-	mountingPodEntry = Entry[testPod, podVolumes, struct{}]
+	mountingPods     = Store[types.NamespacedName, testPod, podVolumes]
+	mountingPodEntry = Entry[testPod, podVolumes]
 )
 
 // podTile is a pod's tile: its node, the PVCs it mounts, as a set, and their sizes its entry carries, and nothing else
@@ -82,8 +82,8 @@ type tiledVolumes struct {
 	pods     *mountingPods
 	volumes  *testVolumes
 	nodes    *pools
-	podTiles *Tile[types.NamespacedName, testPod, podVolumes, struct{}, podTile]
-	d        *Derivation[types.NamespacedName, string, string, poolFields, struct{}, launchUsage]
+	podTiles *Tile[types.NamespacedName, testPod, podVolumes, podTile]
+	d        *Derivation[types.NamespacedName, string, string, poolFields, launchUsage]
 	tiles    sync.Map // types.NamespacedName -> *atomic.Int64: source tile runs, by pod
 	volRuns  sync.Map // types.NamespacedName -> *atomic.Int64: PVC contribution runs, by PVC
 	keys     sync.Map // types.NamespacedName -> *atomic.Int64
@@ -91,16 +91,16 @@ type tiledVolumes struct {
 }
 
 func newTiledVolumes() *tiledVolumes {
-	v := &tiledVolumes{pods: NewStore[types.NamespacedName, testPod, podVolumes, struct{}](), volumes: NewStore[types.NamespacedName, testVolume, struct{}, struct{}](),
+	v := &tiledVolumes{pods: NewStore[types.NamespacedName, testPod, podVolumes](), volumes: NewStore[types.NamespacedName, testVolume, struct{}](),
 		nodes: newPools()}
 	byMount := NewIndex(v.pods, func(k types.NamespacedName, e mountingPodEntry) []types.NamespacedName {
 		return mountsOf(k, e.Object.PVCs)
 	})
 	Derive(v.volumes.Reader, v.pods,
-		func(k types.NamespacedName, _ Entry[testVolume, struct{}, struct{}]) GenericSelector[types.NamespacedName] {
+		func(k types.NamespacedName, _ Entry[testVolume, struct{}]) GenericSelector[types.NamespacedName] {
 			return Containing(byMount, k)
 		},
-		func(k types.NamespacedName, e Entry[testVolume, struct{}, struct{}]) Keyed[types.NamespacedName, volumeSize] {
+		func(k types.NamespacedName, e Entry[testVolume, struct{}]) Keyed[types.NamespacedName, volumeSize] {
 			tally(&v.volRuns, k)
 			return Keyed[types.NamespacedName, volumeSize]{Key: k, Value: volumeSize(e.Object.Size), Set: true}
 		},
@@ -150,7 +150,7 @@ func (v *tiledVolumes) work(k types.NamespacedName) [2]int64 {
 func changesOf(s *pools) func() []string {
 	var mu sync.Mutex
 	var keys []string
-	s.Subscribe(func(c Change[string, string, poolFields, struct{}]) {
+	s.Subscribe(func(c Change[string, string, poolFields]) {
 		mu.Lock()
 		defer mu.Unlock()
 		keys = append(keys, c.Key)
@@ -213,9 +213,9 @@ var _ = ginkgo.Describe("DeriveFrom", func() {
 		// An apply that reads a slot the DeriveFrom's own subscription hasn't applied yet, as a retry or a dep's apply
 		// may: a subscriber ahead of the DeriveFrom's applies it during the change's notify.
 		nodeClaims, pools := newNodeClaims(), newPools()
-		var d *Derivation[types.NamespacedName, string, string, poolFields, struct{}, launchUsage]
+		var d *Derivation[types.NamespacedName, string, string, poolFields, launchUsage]
 		var seen []map[string]poolFields
-		nodeClaims.Subscribe(func(c Change[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]) {
+		nodeClaims.Subscribe(func(c Change[types.NamespacedName, *v1.NodeClaim, struct{}]) {
 			if d != nil {
 				d.apply(c.Key)
 				seen = append(seen, pooled(pools))

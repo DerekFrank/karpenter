@@ -32,7 +32,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -103,29 +102,25 @@ type LinkedNode struct {
 	DaemonOverhead *node.DaemonOverhead
 }
 
-// NodeClaimIntent is what Karpenter decided about a NodeClaim's node. It drops with the NodeClaim.
-type NodeClaimIntent struct {
-}
-
-// NodeClaimEntry is a NodeClaim's entry, a managed node's: the NodeClaim, the Node it links with that Node's usage, and
-// the intent kept about the node. ViewOfNodeClaim reads its facts; Registered, InFlight, Deleting and Nominated read
+// NodeClaimEntry is a NodeClaim's entry, a managed node's: the NodeClaim, and the Node it links with that Node's usage
+// and the holds on the node. ViewOfNodeClaim reads its facts; Registered, InFlight, Deleting and Nominated read
 // what only a managed node has, and NodeClaims.HasBufferPods the buffer pods on it.
-type NodeClaimEntry = state.Entry[*v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]
+type NodeClaimEntry = state.Entry[*v1.NodeClaim, NodeClaimDerived]
 
-type nodeClaimStore = state.Store[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]
+type nodeClaimStore = state.Store[string, *v1.NodeClaim, NodeClaimDerived]
 
 // NodeClaimIndex is an Index of the NodeClaims by values of type V, such as NodeClaimsByProviderID.
-type NodeClaimIndex[V comparable] = state.Index[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, V]
+type NodeClaimIndex[V comparable] = state.Index[string, *v1.NodeClaim, NodeClaimDerived, V]
 
 // NodeClaims are the NodeClaims of the cloud provider's node classes, by name: an object store over the newest version
 // of each NodeClaim, and the store of managed nodes, launched or in flight. The NodeClaim is the source of truth for
-// Karpenter's view of the nodes it manages, so the intent about a node lives on its NodeClaim's entry and drops with
-// it. Disruption, static provisioning, limits and nominations read only this store.
+// Karpenter's view of the nodes it manages, so the holds on a node, its deletion mark and nominations, live on its
+// NodeClaim's entry and end with it. Disruption, static provisioning, limits and nominations read only this store.
 //
 // It's the one object store with a filter: a NodeClaim of another provider's node class is no node of Karpenter's, and
 // every reader, a Derive's key, a List, a Get and a controller's source, would otherwise have to leave it out.
 type NodeClaims struct {
-	state.Reader[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]
+	state.Reader[string, *v1.NodeClaim, NodeClaimDerived]
 	store *nodeClaimStore
 	// byProviderID is NodeClaimsByProviderID, and byNodePool indexes the NodeClaims by their NodePool label.
 	byProviderID *NodeClaimIndex[string]
@@ -134,18 +129,18 @@ type NodeClaims struct {
 	byUID *NodeClaimIndex[types.UID]
 	// bufferPods are the buffer pod counts of the provisioner's last scheduling pass, by NodeClaim name, which the
 	// BufferPods handle feeds and HasBufferPods reads.
-	bufferPods *state.Store[string, BufferPodCount, struct{}, struct{}]
+	bufferPods *state.Store[string, BufferPodCount, struct{}]
 	// deleting is the self-Derive of Derived.Deleting, which holds the deletion marks, and nominations the Derive of
 	// Derived.Nominations from the pods, which holds the nominations.
 	deleting    *deletingDerivation
 	nominations *nominationDerivation
 	// disruptionInputs is DisruptionInputs.
-	disruptionInputs *state.Tile[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, disruptionInputs]
+	disruptionInputs *state.Tile[string, *v1.NodeClaim, NodeClaimDerived, disruptionInputs]
 	// objects is the Tile of each NodeClaim's entry that is the NodeClaim, for a DeriveFrom that reads it alone.
-	objects *state.Tile[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, nodeClaimObject]
+	objects *state.Tile[string, *v1.NodeClaim, NodeClaimDerived, nodeClaimObject]
 }
 
-type nominationDerivation = state.Derivation[types.NamespacedName, string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, state.Count]
+type nominationDerivation = state.Derivation[types.NamespacedName, string, *v1.NodeClaim, NodeClaimDerived, state.Count]
 
 // deriveNominations derives Derived.Nominations from the pods, a held-only field only Set moves: a pod's own
 // contribution is to no NodeClaim, since a nomination holds until its TTL and is never covered, and what it Sets is
@@ -157,10 +152,10 @@ func (n *NodeClaims) deriveNominations(pods *pod.Store) {
 		func(f *NodeClaimDerived) *int { return &f.Nominations }, state.FromObject())
 }
 
-type deletingDerivation = state.Derivation[string, string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, state.Value[bool]]
+type deletingDerivation = state.Derivation[string, string, *v1.NodeClaim, NodeClaimDerived, state.Value[bool]]
 
 func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKind) *NodeClaims {
-	store := state.NewObjectStore[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent](from, state.WithClock(clk),
+	store := state.NewObjectStore[string, *v1.NodeClaim, NodeClaimDerived](from, state.WithClock(clk),
 		state.WithFilter(func(nodeClaim *v1.NodeClaim) bool {
 			return nodeClaim.Spec.NodeClassRef != nil && slices.Contains(managed, nodeClaim.Spec.NodeClassRef.GroupKind())
 		}))
@@ -173,7 +168,7 @@ func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKin
 		deleting: state.Derive(store.Reader, store, func(name string, _ NodeClaimEntry) string { return name },
 			func(_ string, e NodeClaimEntry) state.Value[bool] { return state.Value[bool]{V: deleted(e.Object)} },
 			func(f *NodeClaimDerived) *bool { return &f.Deleting }, state.FromObject(),
-			state.OnExpire(intent.CountHoldExpiry(metrics.NodeClaimClaimStore))),
+			state.OnExpire(countHoldExpiry(metrics.NodeClaimClaimStore))),
 		byProviderID: state.NewIndexFrom(store, objects, func(_ string, o state.Object[*v1.NodeClaim]) []string {
 			return lo.Ternary(o.Object.Status.ProviderID != "", []string{o.Object.Status.ProviderID}, nil)
 		}),
@@ -183,7 +178,7 @@ func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKin
 		byNodePool: state.NewIndexFrom(store, objects, func(_ string, o state.Object[*v1.NodeClaim]) []string {
 			return lo.Ternary(o.Object.Labels[v1.NodePoolLabelKey] != "", []string{o.Object.Labels[v1.NodePoolLabelKey]}, nil)
 		}),
-		bufferPods:       state.NewStore[string, BufferPodCount, struct{}, struct{}](),
+		bufferPods:       state.NewStore[string, BufferPodCount, struct{}](),
 		disruptionInputs: state.TileOf(store.Reader, disruptionInputsOf),
 		objects:          objects,
 	}

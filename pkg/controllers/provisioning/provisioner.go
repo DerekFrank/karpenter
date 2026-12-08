@@ -117,8 +117,8 @@ type Provisioner struct {
 	deviceAllocationController *deviceallocation.Controller
 	virtualPodCache            *virtualpods.Cache
 	predictionStore            *prediction.Store
-	// nomination is the handle of the intent the provisioner writes on NodeClaims, bufferPods that of the buffer pods
-	// its last pass placed on each NodeClaim's node, and podScheduling the handle of what it decides about each pod.
+	// nomination is the handle of the holds the provisioner makes on NodeClaims, bufferPods that of the buffer pods its
+	// last pass placed on each NodeClaim's node, and podScheduling that of what it decides about each pod.
 	nomination    *karpentercluster.Nomination
 	bufferPods    *karpentercluster.BufferPods
 	podScheduling *clusterpod.Scheduling

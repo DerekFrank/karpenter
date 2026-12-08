@@ -34,16 +34,16 @@ type Controller struct {
 	usage *cluster.NodePoolUsage
 	// pools is a kind's store, which a pkg/cluster subpackage builds.
 	pools *pool.Store
-	local *state.Store[string, string, int, struct{}]
+	local *state.Store[string, string, int]
 	// wakes is a Derive target read only as a source.
-	wakes *state.Store[string, string, int, struct{}]
+	wakes *state.Store[string, string, int]
 	// read is a Derive target the controller reads.
-	read  *state.Store[string, string, int, struct{}]
-	index *state.Index[string, string, int, struct{}, string]
+	read  *state.Store[string, string, int]
+	index *state.Index[string, string, int, string]
 }
 
-func newLocal() *state.Store[string, string, int, struct{}] {
-	return state.NewStore[string, string, int, struct{}]() // want `state.NewStore builds a store`
+func newLocal() *state.Store[string, string, int] {
+	return state.NewStore[string, string, int]() // want `state.NewStore builds a store`
 }
 
 func NewController(usage *cluster.NodePoolUsage, pools *pool.Store) *Controller {
@@ -55,8 +55,8 @@ func NewController(usage *cluster.NodePoolUsage, pools *pool.Store) *Controller 
 	_ = usage.Healthy()
 	return &Controller{
 		usage: usage,
-		local: state.NewStore[string, string, int, struct{}](),                                                     // want `state.NewStore builds a store`
-		index: state.NewIndex(usage.Raw, func(string, state.Entry[string, int, struct{}]) []string { return nil }), // want `state.NewIndex builds a store`
+		local: state.NewStore[string, string, int](),                                                     // want `state.NewStore builds a store`
+		index: state.NewIndex(usage.Raw, func(string, state.Entry[string, int]) []string { return nil }), // want `state.NewIndex builds a store`
 	}
 }
 
@@ -67,12 +67,12 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	c.pools.DeriveHealth(func(string) bool { return true })
 	_ = m.Add(c.pools) // want `c.pools is a shared store: only cluster.State.Register adds it to the manager`
 	c.usage.NodeClaims.Subscribe(func() {})
-	c.wakes = state.NewStore[string, string, int, struct{}]() // want `state.NewStore builds a store`
-	c.read = state.NewStore[string, string, int, struct{}]()  // want `state.NewStore builds a store`
-	state.Derive(c.usage.NodeClaims, c.wakes)                 // want `state.Derive builds a store` `wakes is read only as a source`
-	state.Derive(c.usage.NodeClaims, c.read)                  // want `state.Derive builds a store`
+	c.wakes = state.NewStore[string, string, int]() // want `state.NewStore builds a store`
+	c.read = state.NewStore[string, string, int]()  // want `state.NewStore builds a store`
+	state.Derive(c.usage.NodeClaims, c.wakes)       // want `state.Derive builds a store` `wakes is read only as a source`
+	state.Derive(c.usage.NodeClaims, c.read)        // want `state.Derive builds a store`
 	_ = c.wakes.Source(nil)
-	c.local = state.NewStore[string, string, int, struct{}]() // want `state.NewStore builds a store`
+	c.local = state.NewStore[string, string, int]() // want `state.NewStore builds a store`
 	return m.Add(c.local)
 }
 
@@ -114,12 +114,12 @@ func wire() {
 	_ = cluster.NewNodePoolUsage() // want `cluster.NewNodePoolUsage builds a store: call it from a controller's Register`
 }
 
-func helper(store *state.Store[string, string, int, struct{}]) {
-	_ = state.NewStore[string, int, struct{}, struct{}]()                                               // want `state.NewStore builds a store`
-	_ = state.NewIndex(store, func(string, state.Entry[string, int, struct{}]) []string { return nil }) // want `state.NewIndex builds a store`
+func helper(store *state.Store[string, string, int]) {
+	_ = state.NewStore[string, int, struct{}]()                                               // want `state.NewStore builds a store`
+	_ = state.NewIndex(store, func(string, state.Entry[string, int]) []string { return nil }) // want `state.NewIndex builds a store`
 }
 
-var _ = state.NewObjectStore[string, string, struct{}, struct{}]() // want `state.NewObjectStore builds a store`
+var _ = state.NewObjectStore[string, string, struct{}]() // want `state.NewObjectStore builds a store`
 
 // tested is a Contribution with a law test.
 type tested int
@@ -143,7 +143,7 @@ func disrupt(ctx context.Context, kubeClient client.Writer, node cluster.NodeVie
 
 // writeEntries writes the objects of entries read without a copy, which are the store's, and of entries read with one,
 // which are the caller's.
-func writeEntries(ctx context.Context, kubeClient client.Writer, nodeClaims *cluster.NodeClaims, idx *state.Index[string, *cluster.NodeClaim, cluster.NodeClaimDerived, struct{}, string]) {
+func writeEntries(ctx context.Context, kubeClient client.Writer, nodeClaims *cluster.NodeClaims, idx *state.Index[string, *cluster.NodeClaim, cluster.NodeClaimDerived, string]) {
 	copied, _ := nodeClaims.Get("a")
 	_ = kubeClient.Patch(ctx, copied.Object, nil)
 	shared, _ := nodeClaims.Get("a", client.UnsafeDisableDeepCopy)
@@ -174,24 +174,6 @@ func writeEntries(ctx context.Context, kubeClient client.Writer, nodeClaims *clu
 	}
 }
 
-// updateIntent Updates an intent from entries read with and without a copy: one read without a copy shares the store's
-// Intent.
-func updateIntent(nodeClaims *cluster.NodeClaims, deletion *cluster.Deletion, intent *state.Intent[string, *cluster.NodeClaim, cluster.NodeClaimDerived, struct{}, bool]) {
-	copied, _ := nodeClaims.Get("a")
-	_ = deletion.Update("a", &copied)
-	_ = intent.Update("a", &copied)
-	shared, _ := nodeClaims.Get("a", client.UnsafeDisableDeepCopy)
-	_ = deletion.Update("a", &shared) // want `shared was read without a copy, so its Intent is the store's own`
-	_ = intent.Update("a", &(shared)) // want `shared was read without a copy, so its Intent is the store's own`
-	for name, e := range nodeClaims.List(client.UnsafeDisableDeepCopy) {
-		_ = deletion.Update(name, &e)       // want `e was read without a copy, so its Intent is the store's own` `deletion.Update Updates &e, which it took from a range over a List or an index`
-		_ = deletion.UpdateWindow(name, &e) // want `e was read without a copy, so its Intent is the store's own` `deletion.UpdateWindow Updates &e, which it took from a range`
-	}
-	for name, e := range nodeClaims.List() {
-		_ = deletion.Update(name, &e) // want `deletion.Update Updates &e, which it took from a range over a List or an index: Update an entry a Get of name returned in the same function`
-	}
-}
-
 // fromParameter writes the object of an entry it's passed, which may be a store's own.
 func fromParameter(ctx context.Context, kubeClient client.Writer, e cluster.NodeClaimEntry) {
 	_ = kubeClient.Delete(ctx, e.Object) // want `e.Object is the informer cache's object, which a client write overwrites`
@@ -199,7 +181,7 @@ func fromParameter(ctx context.Context, kubeClient client.Writer, e cluster.Node
 }
 
 // listByField matches a field with a store's List, which panics on it.
-func listByField(nodeClaims *cluster.NodeClaims, idx *state.Index[string, *cluster.NodeClaim, cluster.NodeClaimDerived, struct{}, string]) {
+func listByField(nodeClaims *cluster.NodeClaims, idx *state.Index[string, *cluster.NodeClaim, cluster.NodeClaimDerived, string]) {
 	for range nodeClaims.List(client.MatchingFields{"status.providerID": "a"}) { // want `client.MatchingFields in a store's List, which panics on it`
 	}
 	for range idx.List("a", client.UnsafeDisableDeepCopy, client.MatchingFields{"x": "y"}) { // want `client.MatchingFields in a store's List`

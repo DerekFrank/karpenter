@@ -66,7 +66,7 @@ var _ = ginkgo.Describe("Contributions", func() {
 	// A Value keeps the laws one contribution at a time, yet folds two sources into one key wrong: the first to leave
 	// zeroes what the other still contributes. A many-to-one fold is a Count, a Sum or a contribution of its own.
 	ginkgo.It("should break with two contributors to one key", func() {
-		nodeClaims, s := newNodeClaims(), NewStore[string, string, linked, struct{}]()
+		nodeClaims, s := newNodeClaims(), NewStore[string, string, linked]()
 		Derive(nodeClaims.Reader, s, poolOf,
 			func(k types.NamespacedName, _ nodeClaimEntry) Value[string] { return Value[string]{V: k.Name} }, linkedField)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))

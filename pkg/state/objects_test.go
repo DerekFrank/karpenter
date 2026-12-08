@@ -29,33 +29,33 @@ import (
 var sources sync.Map
 
 // objectStore returns an object store that follows Objects the test fills with put, remove and relist.
-func objectStore[K comparable, S client.Object, D, I any](opts ...StoreOption) *Store[K, S, D, I] {
-	return objectStoreOf[K, S, D, I](statetest.NewObjects(), opts...)
+func objectStore[K comparable, S client.Object, D any](opts ...StoreOption) *Store[K, S, D] {
+	return objectStoreOf[K, S, D](statetest.NewObjects(), opts...)
 }
 
-func objectStoreOf[K comparable, S client.Object, D, I any](from *statetest.Objects, opts ...StoreOption) *Store[K, S, D, I] {
-	s := NewObjectStore[K, S, D, I](from, opts...)
+func objectStoreOf[K comparable, S client.Object, D any](from *statetest.Objects, opts ...StoreOption) *Store[K, S, D] {
+	s := NewObjectStore[K, S, D](from, opts...)
 	sources.Store(s.s, from)
 	return s
 }
 
-func objectsOf[K comparable, O, D, I any](s *Store[K, O, D, I]) *statetest.Objects {
+func objectsOf[K comparable, O, D any](s *Store[K, O, D]) *statetest.Objects {
 	o, _ := sources.Load(s.s)
 	return o.(*statetest.Objects)
 }
 
 // put shows the store a version of obj, as its informer would.
-func put[K comparable, O, D, I any](s *Store[K, O, D, I], obj client.Object) {
+func put[K comparable, O, D any](s *Store[K, O, D], obj client.Object) {
 	objectsOf(s).Put(obj)
 }
 
 // remove shows the store that the object named name is gone, as its informer would.
-func remove[K comparable, O, D, I any](s *Store[K, O, D, I], name types.NamespacedName) {
+func remove[K comparable, O, D any](s *Store[K, O, D], name types.NamespacedName) {
 	objectsOf(s).Remove(name)
 }
 
 // relist makes objs the objects among those named in scope, as an informer's relist would.
-func relist[K comparable, O client.Object, D, I any](s *Store[K, O, D, I], objs []O, scope []types.NamespacedName) {
+func relist[K comparable, O client.Object, D any](s *Store[K, O, D], objs []O, scope []types.NamespacedName) {
 	listed := map[types.NamespacedName]bool{}
 	for _, obj := range objs {
 		listed[client.ObjectKeyFromObject(obj)] = true

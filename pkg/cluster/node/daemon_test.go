@@ -86,7 +86,7 @@ var _ = ginkgo.Describe("DaemonOverhead", func() {
 		daemonSets.DeriveLatest(pods.Reader)
 		nodes.DeriveDaemonOverhead(daemonSets)
 		nodes.DerivePodUsage(options.ToContext(context.Background(), test.Options()), pods)
-		ginkgo.DeferCleanup(nodes.Subscribe(func(c state.Change[string, *corev1.Node, Derived, struct{}]) {
+		ginkgo.DeferCleanup(nodes.Subscribe(func(c state.Change[string, *corev1.Node, Derived]) {
 			if !c.Existed || !c.Exists {
 				return
 			}

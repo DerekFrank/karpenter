@@ -261,7 +261,7 @@ func (c *Controller) collector() *metrics.Collector {
 // observe follows each pod that was pending until it starts and binds, and observes each duration once, on the change
 // that ends it. It's a subscriber: it reads stores, updates histograms and feeds its own store, and never blocks. It
 // reads what the provisioner decided about the pod from the pod store's Schedulings as they are at the change.
-func (c *Controller) observe(change state.Change[types.NamespacedName, *corev1.Pod, clusterpod.Derived, struct{}]) {
+func (c *Controller) observe(change state.Change[types.NamespacedName, *corev1.Pod, clusterpod.Derived]) {
 	if !change.Exists {
 		c.feed(change.Key, progress{})
 		return

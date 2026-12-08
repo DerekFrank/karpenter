@@ -162,7 +162,7 @@ func NodeClaimForNode(ctx context.Context, c client.Client, node *corev1.Node) (
 // cluster.State's NodeClaimsByProviderID, which holds the managed NodeClaims. It returns the errors NodeClaimForNode
 // does: a NodeClaimNotFoundError when no NodeClaim has the providerID, or the Node has none, and a
 // DuplicateNodeClaimError when more than one does.
-func NodeClaimForNodeFrom[D, I any](byProviderID *nodeclaimutils.ProviderIDIndex[D, I], node *corev1.Node) (*v1.NodeClaim, error) {
+func NodeClaimForNodeFrom[D any](byProviderID *nodeclaimutils.ProviderIDIndex[D], node *corev1.Node) (*v1.NodeClaim, error) {
 	nodeClaims := nodeclaimutils.WithProviderID(byProviderID, node.Spec.ProviderID)
 	if len(nodeClaims) > 1 {
 		return nil, NewDuplicateNodeClaimError(node.Spec.ProviderID, nodeClaims...)

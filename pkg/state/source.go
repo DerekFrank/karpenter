@@ -34,20 +34,20 @@ import (
 // of this store, or Source panics, so a controller's wake and a DeriveFrom can share one. The request names the object
 // the key is: a key is a name, or a types.NamespacedName. A store keyed by anything else, such as the synthetic
 // Cluster{}, is a source only under Wake, which enqueues one empty request.
-func (r Reader[K, O, D, I]) Source(tile StoreTile[K, O, D, I]) source.SyncingSource {
+func (r Reader[K, O, D]) Source(tile StoreTile[K, O, D]) source.SyncingSource {
 	if tile != nil && tile.reader().s != r.s {
 		panic(fmt.Sprintf("Source of a store of %s narrowed to a Tile of another", reflect.TypeFor[O]()))
 	}
-	return storeSource[K, O, D, I]{store: r, tile: tile}
+	return storeSource[K, O, D]{store: r, tile: tile}
 }
 
-type storeSource[K comparable, O, D, I any] struct {
-	store Reader[K, O, D, I]
+type storeSource[K comparable, O, D any] struct {
+	store Reader[K, O, D]
 	// tile, if set, narrows the source to the changes of its tile.
-	tile StoreTile[K, O, D, I]
+	tile StoreTile[K, O, D]
 }
 
-func (src storeSource[K, O, D, I]) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+func (src storeSource[K, O, D]) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
 	var zero K
 	if _, ok := request(zero); !ok {
 		return fmt.Errorf("store keyed by %T can't name a request; watch it under state.Wake", zero)
@@ -61,9 +61,9 @@ func (src storeSource[K, O, D, I]) Start(ctx context.Context, queue workqueue.Ty
 
 // subscribe calls fn with every key the store holds, then with each key whose change the source enqueues, until ctx is
 // done.
-func (src storeSource[K, O, D, I]) subscribe(ctx context.Context, fn func(K)) {
+func (src storeSource[K, O, D]) subscribe(ctx context.Context, fn func(K)) {
 	s := src.store
-	context.AfterFunc(ctx, s.Subscribe(func(c Change[K, O, D, I]) {
+	context.AfterFunc(ctx, s.Subscribe(func(c Change[K, O, D]) {
 		if src.changed(c) {
 			fn(c.Key)
 		}
@@ -73,11 +73,11 @@ func (src storeSource[K, O, D, I]) subscribe(ctx context.Context, fn func(K)) {
 	}
 }
 
-func (src storeSource[K, O, D, I]) wake(ctx context.Context, fn func()) {
+func (src storeSource[K, O, D]) wake(ctx context.Context, fn func()) {
 	src.subscribe(ctx, func(K) { fn() })
 }
 
-func (src storeSource[K, O, D, I]) changed(c Change[K, O, D, I]) bool {
+func (src storeSource[K, O, D]) changed(c Change[K, O, D]) bool {
 	if src.tile == nil || c.Existed != c.Exists {
 		return true
 	}
@@ -97,7 +97,7 @@ func request(key any) (reconcile.Request, bool) {
 // WaitForSync returns once the store is synced, so that a controller watching it never acts on partial fields.
 // controller-runtime bounds the wait with CacheSyncTimeout, which a store meets, since its feeds sync once they apply
 // their first List.
-func (src storeSource[K, O, D, I]) WaitForSync(ctx context.Context) error {
+func (src storeSource[K, O, D]) WaitForSync(ctx context.Context) error {
 	return waitForSync(ctx, src.store)
 }
 

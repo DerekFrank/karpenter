@@ -83,7 +83,7 @@ var _ = Describe("Pod Ack", func() {
 		Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt.IsZero()).To(BeFalse())
 		Expect(PodSchedulingOf(cs.Pods, nn).NodeClaim).To(BeEquivalentTo("nc1"))
 
-		// The fields are intent on the pod's entry, so they drop with it.
+		// The fields are kept per pod, so they drop with it.
 		ExpectDeleted(ctx, env.Client, pod)
 		Eventually(func(g Gomega) {
 			g.Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
@@ -98,7 +98,7 @@ var _ = Describe("Pod Ack", func() {
 		nn := client.ObjectKeyFromObject(pod)
 		var mu sync.Mutex
 		var seen []clusterpod.SchedulingFields
-		DeferCleanup(cs.Pods.Schedulings().Subscribe(func(c state.Change[types.NamespacedName, clusterpod.SchedulingRecord, struct{}, struct{}]) {
+		DeferCleanup(cs.Pods.Schedulings().Subscribe(func(c state.Change[types.NamespacedName, clusterpod.SchedulingRecord, struct{}]) {
 			if c.Key == nn {
 				mu.Lock()
 				defer mu.Unlock()
@@ -279,7 +279,7 @@ var _ = Describe("Pods Mapped To NodeClaim", func() {
 
 var _ = Describe("Buffer Pod Counts", func() {
 	BeforeEach(func() {
-		// Buffer pod counts are intent kept with each NodeClaim, by name.
+		// Buffer pod counts are kept with each NodeClaim, by name.
 		for _, name := range []string{"provider-a", "provider-b", "provider-c"} {
 			nodeClaim := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}})
 			ExpectApplied(ctx, env.Client, nodeClaim)
@@ -367,7 +367,7 @@ func bufferPodCount(nodeClaimName string) int {
 }
 
 // indexKeys returns the keys of the entries idx lists under v.
-func indexKeys[K comparable, O, D, I any, V comparable](idx *state.Index[K, O, D, I, V], v V) []K {
+func indexKeys[K comparable, O, D any, V comparable](idx *state.Index[K, O, D, V], v V) []K {
 	var keys []K
 	for k := range idx.List(v, client.UnsafeDisableDeepCopy) {
 		keys = append(keys, k)

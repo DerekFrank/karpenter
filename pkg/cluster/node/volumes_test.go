@@ -70,7 +70,7 @@ var _ = ginkgo.Describe("Volumes", func() {
 		pvcs = pvc.New()
 		pods.DeriveVolumes(pvcs)
 		nodes.DerivePodUsage(options.ToContext(context.Background(), test.Options()), pods)
-		ginkgo.DeferCleanup(pods.Subscribe(func(c state.Change[types.NamespacedName, *corev1.Pod, pod.Derived, struct{}]) {
+		ginkgo.DeferCleanup(pods.Subscribe(func(c state.Change[types.NamespacedName, *corev1.Pod, pod.Derived]) {
 			mu.Lock()
 			defer mu.Unlock()
 			changes[c.Key.Name]++

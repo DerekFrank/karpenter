@@ -34,7 +34,7 @@ import (
 )
 
 // derivedOf is the fields derived about key, read from its entry without a copy, as DerivedOf reads them.
-func derivedOf[K comparable, O, D, I any](r state.Reader[K, O, D, I], key K) D {
+func derivedOf[K comparable, O, D any](r state.Reader[K, O, D], key K) D {
 	e, _ := r.Get(key, client.UnsafeDisableDeepCopy)
 	return e.Derived
 }

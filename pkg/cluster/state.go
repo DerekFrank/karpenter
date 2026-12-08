@@ -52,10 +52,10 @@ import (
 	"sigs.k8s.io/karpenter/pkg/state/overlay"
 )
 
-// State holds every store's Reader, the indexes on them and the intent handles. Build it once, with New, where the
-// operator is wired, start its stores with Register, give each controller the Readers it reads and the intent handles
-// it writes, never State itself, so that each constructor says what it reads and writes, and Close it once the manager
-// stops.
+// State holds every store's Reader, the indexes on them and the handles that write them. Build it once, with New, where
+// the operator is wired, start its stores with Register, give each controller the Readers it reads and the handles it
+// writes through, never State itself, so that each constructor says what it reads and writes, and Close it once the
+// manager stops.
 type State struct {
 	// NodePools keeps the fields of each NodePool, by name, and the reservations against its node limit.
 	NodePools *NodePools
@@ -63,7 +63,7 @@ type State struct {
 	// reservations against them.
 	CapacityQuotas *CapacityQuotas
 	// NodeClaims are the managed nodes, by NodeClaim name: each NodeClaim with its Node, that Node's usage and the
-	// intent kept about the node.
+	// holds on the node.
 	NodeClaims *NodeClaims
 	// Nodes are the Nodes, by name, with the usage of the pods bound to each. Unmanaged reads the unmanaged ones.
 	Nodes *node.Store
@@ -288,8 +288,8 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	}
 }
 
-// Close stops every store New built: each stops following the overlay, each Derive into it stops, and every intent
-// lapse and claim expiry timer stops. The stores keep the entries they hold. The operator closes State once the
+// Close stops every store New built: each stops following the overlay, each Derive into it stops, and every hold
+// expiry timer stops. The stores keep the entries they hold. The operator closes State once the
 // manager stops; a suite closes the State it builds for each spec. It's idempotent.
 func (s *State) Close() {
 	for _, store := range s.stores {

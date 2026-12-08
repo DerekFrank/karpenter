@@ -80,7 +80,7 @@ var _ = Describe("NodePool Registration", func() {
 	BeforeEach(func() {
 		s, rec = newRegistrationState()
 		np = registrationNodePool("registration")
-		// The registration record is intent on the NodePool's entry, which exists while cluster state holds the NodePool.
+		// The registration record is kept for the NodePool while cluster state holds it.
 		apply(np)
 	})
 

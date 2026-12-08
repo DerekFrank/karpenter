@@ -109,7 +109,7 @@ func (r ProvisioningResult) Get(p *corev1.Pod) *Binding {
 
 // DerivedOf is the fields derived about key, read from its entry without a copy: they're shared, and never change.
 // They count what counts toward key whether or not the store holds its object yet.
-func DerivedOf[K comparable, O, D, I any](r karpenterstate.Reader[K, O, D, I], key K) D {
+func DerivedOf[K comparable, O, D any](r karpenterstate.Reader[K, O, D], key K) D {
 	e, _ := r.Get(key, client.UnsafeDisableDeepCopy)
 	return e.Derived
 }

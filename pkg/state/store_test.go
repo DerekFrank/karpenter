@@ -26,14 +26,10 @@ import (
 
 	ginkgo "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	realclock "k8s.io/utils/clock"
 	clock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -71,16 +67,10 @@ func (u usage) Equal(o usage) bool { return u == o }
 // usageField is the field of a NodePool's fields its NodeClaims' usage contributes to.
 func usageField(f *poolFields) *poolUsage { return &f.poolUsage }
 
-// nodeClaimIntent is what the tests decide about a NodeClaim.
-type nodeClaimIntent struct {
-	Deletion   Intended[bool]
-	Nomination Intended[bool]
-}
-
 type (
-	nodeClaimEntry = Entry[*v1.NodeClaim, struct{}, nodeClaimIntent]
-	nodeClaimStore = Store[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]
-	pools          = Store[string, string, poolFields, struct{}]
+	nodeClaimEntry = Entry[*v1.NodeClaim, struct{}]
+	nodeClaimStore = Store[types.NamespacedName, *v1.NodeClaim, struct{}]
+	pools          = Store[string, string, poolFields]
 )
 
 func nodeClaim(name, pool string, rv uint64, cpu string) *v1.NodeClaim {
@@ -104,22 +94,22 @@ func usageOf(_ types.NamespacedName, e nodeClaimEntry) usage {
 }
 
 func newNodeClaims() *nodeClaimStore {
-	return objectStore[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]()
+	return objectStore[types.NamespacedName, *v1.NodeClaim, struct{}]()
 }
 
 func newPools() *pools {
-	return NewStore[string, string, poolFields, struct{}]()
+	return NewStore[string, string, poolFields]()
 }
 
 // newStores returns an object store of NodeClaims, and a synthetic store of their usage of each NodePool derived from
 // it.
-func newStores() (*nodeClaimStore, *pools, *Derivation[types.NamespacedName, string, string, poolFields, struct{}, usage]) {
+func newStores() (*nodeClaimStore, *pools, *Derivation[types.NamespacedName, string, string, poolFields, usage]) {
 	nodeClaims, s := newNodeClaims(), newPools()
 	return nodeClaims, s, Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
 }
 
 // sourcesOf returns the keys of the sources that contribute to key, from the Derivation's records.
-func sourcesOf[K1, K2 comparable, O2, D2, I2, C any](d *Derivation[K1, K2, O2, D2, I2, C], key K2) []K1 {
+func sourcesOf[K1, K2 comparable, O2, D2, C any](d *Derivation[K1, K2, O2, D2, C], key K2) []K1 {
 	d.to.lock()
 	defer d.to.unlock()
 	var sources []K1
@@ -131,7 +121,7 @@ func sourcesOf[K1, K2 comparable, O2, D2, I2, C any](d *Derivation[K1, K2, O2, D
 	return sources
 }
 
-func fields[K comparable, O, D, I any](s *Store[K, O, D, I], key K) D {
+func fields[K comparable, O, D any](s *Store[K, O, D], key K) D {
 	e, _ := s.Get(key)
 	return e.Derived
 }
@@ -192,14 +182,14 @@ func (c counted) Equal(o counted) bool { return c == o }
 
 var _ = ginkgo.Describe("Join", func() {
 	ginkgo.It("should put a Node's name on its NodeClaim's entry", func() {
-		nodeClaims := objectStore[string, *v1.NodeClaim, linked, struct{}]()
-		nodes := objectStore[string, *corev1.Node, struct{}, struct{}]()
-		Derive(nodes.Reader, nodeClaims, func(_ string, e Entry[*corev1.Node, struct{}, struct{}]) string {
+		nodeClaims := objectStore[string, *v1.NodeClaim, linked]()
+		nodes := objectStore[string, *corev1.Node, struct{}]()
+		Derive(nodes.Reader, nodeClaims, func(_ string, e Entry[*corev1.Node, struct{}]) string {
 			if len(e.Object.OwnerReferences) == 0 {
 				return ""
 			}
 			return e.Object.OwnerReferences[0].Name
-		}, func(name string, _ Entry[*corev1.Node, struct{}, struct{}]) Value[string] {
+		}, func(name string, _ Entry[*corev1.Node, struct{}]) Value[string] {
 			return Value[string]{V: name}
 		}, linkedField)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
@@ -247,7 +237,7 @@ var _ = ginkgo.Describe("Store", func() {
 			old, new int64
 		}
 		var notes []note
-		s.Subscribe(func(c Change[string, string, poolFields, struct{}]) {
+		s.Subscribe(func(c Change[string, string, poolFields]) {
 			notes = append(notes, note{c.Key, c.Old.Derived.CPU, c.New.Derived.CPU})
 		})
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
@@ -257,15 +247,13 @@ var _ = ginkgo.Describe("Store", func() {
 	})
 	ginkgo.It("should notify an entry added or removed with zero fields", func() {
 		nodeClaims, s := newZeroStores()
-		var changes []Change[string, string, poolFields, struct{}]
-		unsubscribe := s.Subscribe(func(c Change[string, string, poolFields, struct{}]) {
-			// The entries' versions are what an Update compares, which this spec doesn't.
-			c.Old.version, c.New.version = version{}, version{}
+		var changes []Change[string, string, poolFields]
+		unsubscribe := s.Subscribe(func(c Change[string, string, poolFields]) {
 			changes = append(changes, c)
 		})
 		put(nodeClaims, nodeClaim("a", "x", 1, "0"))
 		remove(nodeClaims, types.NamespacedName{Name: "a"})
-		want := []Change[string, string, poolFields, struct{}]{
+		want := []Change[string, string, poolFields]{
 			{Key: "x", Exists: true},
 			{Key: "x", Existed: true},
 		}
@@ -280,12 +268,12 @@ var _ = ginkgo.Describe("Store", func() {
 		from := statetest.NewUnsyncedObjects()
 		from.Put(nodeClaim("a", "x", 1, "2"))
 		from.Put(nodeClaim("b", "x", 2, "4"))
-		nodeClaims := objectStoreOf[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](from)
+		nodeClaims := objectStoreOf[types.NamespacedName, *v1.NodeClaim, struct{}](from)
 		s := newPools()
 		Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
 		var mu sync.Mutex
 		var changed []string
-		s.Subscribe(func(c Change[string, string, poolFields, struct{}]) {
+		s.Subscribe(func(c Change[string, string, poolFields]) {
 			mu.Lock()
 			defer mu.Unlock()
 			changed = append(changed, c.Key)
@@ -316,317 +304,38 @@ var _ = ginkgo.Describe("Store", func() {
 		<-done
 	})
 	ginkgo.It("should hold an entry while it's fed or contributed to", func() {
-		type nameIntent struct{ Name Intended[string] }
 		nodeClaims := newNodeClaims()
-		s := NewStore[string, string, poolFields, nameIntent]()
-		names := testIntent(s, func(i *nameIntent) *Intended[string] { return &i.Name })
+		s := NewStore[string, string, poolFields]()
 		Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
 		s.Feed("x", "fed")
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		e, ok := s.Get("x")
 		Expect(ok).To(BeTrue())
 		Expect(e.Object).To(Equal("fed"))
-		e.Intent.Name.Value = "named"
-		Expect(names.Update("x", &e)).To(Succeed())
 		s.Feed("x", "")
 		e, ok = s.Get("x")
 		Expect(ok).To(BeTrue(), "x once unfed while a contributes to it")
 		Expect(e.Object).To(BeZero(), "an entry that exists by its contributions, want the zero object")
-		Expect(e.Intent.Name.Value).To(Equal("named"), "the intent of an entry that still exists")
 		remove(nodeClaims, types.NamespacedName{Name: "a"})
 		_, ok = s.Get("x")
 		Expect(ok).To(BeFalse(), "x once neither fed nor contributed to")
 		put(nodeClaims, nodeClaim("a", "x", 2, "2"))
-		e, ok = s.Get("x")
+		_, ok = s.Get("x")
 		Expect(ok).To(BeTrue(), "x once contributed to again")
-		Expect(e.Intent.Name.Value).To(BeEmpty(), "the intent of an entry that went and came back")
 	})
 	ginkgo.It("should panic on Feed of an object store", func() {
 		Expect(func() { newNodeClaims().Feed(types.NamespacedName{Name: "a"}, nodeClaim("a", "x", 1, "1")) }).
 			To(PanicWith(ContainSubstring("Feed of an object store")))
 	})
 	ginkgo.It("should panic on Start of a store from NewStore", func() {
-		Expect(func() { _ = NewStore[string, string, struct{}, struct{}]().Start(ctx) }).
+		Expect(func() { _ = NewStore[string, string, struct{}]().Start(ctx) }).
 			To(PanicWith(ContainSubstring("Start of a store from NewStore")))
 	})
 	ginkgo.It("should panic on NewStore of a client.Object", func() {
-		Expect(func() { NewStore[string, *v1.NodeClaim, struct{}, struct{}]() }).
+		Expect(func() { NewStore[string, *v1.NodeClaim, struct{}]() }).
 			To(PanicWith(ContainSubstring("a client.Object")))
-		Expect(func() { NewStore[string, client.Object, struct{}, struct{}]() }).
+		Expect(func() { NewStore[string, client.Object, struct{}]() }).
 			To(PanicWith(ContainSubstring("a client.Object")))
-	})
-})
-
-// deletionOf and nominationOf are the tests' intent fields.
-func deletionOf(i *nodeClaimIntent) *Intended[bool]   { return &i.Deletion }
-func nominationOf(i *nodeClaimIntent) *Intended[bool] { return &i.Nomination }
-
-// write writes value to key's field through h, as a Get, a change and an Update, as the field's holder does, and
-// returns what Update returns.
-func write[K comparable, O, D, V any](s *Store[K, O, D, nodeClaimIntent], h *Intent[K, O, D, nodeClaimIntent, V], field func(*nodeClaimIntent) *Intended[V],
-	key K, value Intended[V]) error {
-	e, _ := s.Get(key)
-	*field(&e.Intent) = value
-	return h.Update(key, &e)
-}
-
-var _ = ginkgo.Describe("Intent", func() {
-	ginkgo.It("should write with Update, clear with the zero value, and drop with its entry", func() {
-		nodeClaims := newNodeClaims()
-		deletion := testIntent(nodeClaims, deletionOf)
-		key := types.NamespacedName{Name: "a"}
-		mark := func(marked bool) error {
-			return write(nodeClaims, deletion, deletionOf, key, Intended[bool]{Value: marked})
-		}
-		Expect(apierrors.IsNotFound(mark(true))).To(BeTrue(), "an Update of an entry that doesn't exist, want NotFound")
-		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
-		Expect(mark(true)).To(Succeed(), "an Update of an entry that exists")
-		e, _ := nodeClaims.Get(key)
-		Expect(e.Intent.Deletion.Value).To(BeTrue(), "the entry's intent once written")
-		Expect(mark(false)).To(Succeed())
-		Expect(heldAt(nodeClaims, key, deletionOf)).To(BeFalse(), "the intent once written to its zero value")
-		Expect(mark(true)).To(Succeed())
-		recreated := nodeClaim("a", "x", 2, "2")
-		recreated.UID = "a-2"
-		put(nodeClaims, recreated)
-		Expect(heldAt(nodeClaims, key, deletionOf)).To(BeFalse(), "the intent once a new object replaced its object under the name")
-		Expect(mark(true)).To(Succeed())
-		remove(nodeClaims, key)
-		put(nodeClaims, nodeClaim("a", "x", 3, "2"))
-		e, _ = nodeClaims.Get(key)
-		Expect(e.Intent.Deletion.Value).To(BeFalse(), "the intent outlived its entry")
-	})
-	ginkgo.Context("Update", func() {
-		var nodeClaims *nodeClaimStore
-		var deletion, nomination *Intent[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent, bool]
-		key := types.NamespacedName{Name: "a"}
-		ginkgo.BeforeEach(func() {
-			nodeClaims = newNodeClaims()
-			deletion = testIntent(nodeClaims, deletionOf)
-			nomination = testIntent(nodeClaims, nominationOf)
-			put(nodeClaims, nodeClaim("a", "x", 1, "2"))
-		})
-		ginkgo.It("should write only its own field", func() {
-			e, _ := nodeClaims.Get(key)
-			e.Intent.Deletion.Value, e.Intent.Nomination.Value = true, true
-			e.Object.Labels[v1.NodePoolLabelKey] = "changed"
-			Expect(deletion.Update(key, &e)).To(Succeed())
-			got, _ := nodeClaims.Get(key)
-			Expect(got.Intent.Deletion.Value).To(BeTrue(), "the field the handle writes")
-			Expect(got.Intent.Nomination.Value).To(BeFalse(), "another handle's field, want it unwritten")
-			Expect(got.Object.Labels[v1.NodePoolLabelKey]).To(Equal("x"), "the object, want it unwritten")
-		})
-		ginkgo.It("should write the committed entry back, so the caller can Update again from it", func() {
-			e, _ := nodeClaims.Get(key)
-			e.Intent.Nomination.Value = true
-			Expect(nomination.Update(key, &e)).To(Succeed())
-			e.Intent.Deletion.Value = true
-			Expect(deletion.Update(key, &e)).To(Succeed(), "an Update from the entry the last one wrote back")
-			Expect(e.Intent.Nomination.Value).To(BeTrue(), "the written-back Intent, want the nomination committed")
-			Expect(e.Intent.Deletion.Value).To(BeTrue(), "the written-back Intent, want the deletion committed")
-			e.Intent.Deletion.Value = false
-			Expect(deletion.Update(key, &e)).To(Succeed(), "a second Update of the field from the written-back entry")
-			Expect(heldAt(nodeClaims, key, deletionOf)).To(BeFalse())
-		})
-		ginkgo.It("should conflict on a new resourceVersion or UID of the object", func() {
-			e, _ := nodeClaims.Get(key)
-			put(nodeClaims, nodeClaim("a", "x", 2, "2"))
-			e.Intent.Deletion.Value = true
-			Expect(apierrors.IsConflict(deletion.Update(key, &e))).To(BeTrue(), "an Update across a new resourceVersion, want Conflict")
-			Expect(heldAt(nodeClaims, key, deletionOf)).To(BeFalse(), "a conflicting Update wrote")
-
-			e, _ = nodeClaims.Get(key)
-			recreated := nodeClaim("a", "x", 3, "2")
-			recreated.UID = "a-2"
-			put(nodeClaims, recreated)
-			e.Intent.Deletion.Value = true
-			Expect(apierrors.IsConflict(deletion.Update(key, &e))).To(BeTrue(), "an Update across a new UID, want Conflict")
-		})
-		ginkgo.It("should not conflict on the informer's copy of the version it read", func() {
-			e, _ := nodeClaims.Get(key)
-			put(nodeClaims, nodeClaim("a", "x", 1, "2"))
-			e.Intent.Deletion.Value = true
-			Expect(deletion.Update(key, &e)).To(Succeed(), "the same resourceVersion under a new pointer")
-		})
-		ginkgo.It("should conflict on another write of the same field", func() {
-			e, _ := nodeClaims.Get(key)
-			Expect(write(nodeClaims, deletion, deletionOf, key, Intended[bool]{Value: true})).To(Succeed())
-			e.Intent.Deletion.Value = false
-			Expect(apierrors.IsConflict(deletion.Update(key, &e))).To(BeTrue(), "an Update across another write of its field, want Conflict")
-			Expect(heldAt(nodeClaims, key, deletionOf)).To(BeTrue(), "a conflicting Update wrote")
-		})
-		ginkgo.It("should not conflict on another intent field's write", func() {
-			e, _ := nodeClaims.Get(key)
-			Expect(write(nodeClaims, nomination, nominationOf, key, Intended[bool]{Value: true})).To(Succeed())
-			e.Intent.Deletion.Value = true
-			Expect(deletion.Update(key, &e)).To(Succeed())
-			Expect(e.Intent.Nomination.Value).To(BeTrue(), "the written-back Intent, want the other field's write kept")
-		})
-		ginkgo.It("should not conflict on a Derived change", func() {
-			pools := NewStore[string, string, poolFields, nodeClaimIntent]()
-			Derive(nodeClaims.Reader, pools, poolOf, usageOf, usageField)
-			poolDeletion := testIntent(pools, deletionOf)
-			e, ok := pools.Get("x")
-			Expect(ok).To(BeTrue())
-			put(nodeClaims, nodeClaim("b", "x", 2, "4"))
-			Expect(fields(pools, "x").CPU).To(Equal(int64(6)), "the Derived change")
-			e.Intent.Deletion.Value = true
-			Expect(poolDeletion.Update("x", &e)).To(Succeed(), "an Update across a Derived change")
-			Expect(e.Derived.CPU).To(Equal(int64(6)), "the written-back Derived, want the committed one")
-		})
-		ginkgo.It("should conflict on a new object in a fed store, and not on the same one fed again", func() {
-			names := NewStore[string, string, struct{}, nodeClaimIntent]()
-			fedDeletion := testIntent(names, deletionOf)
-			names.Feed("x", "x")
-			e, _ := names.Get("x")
-			names.Feed("x", "x")
-			e.Intent.Deletion.Value = true
-			Expect(fedDeletion.Update("x", &e)).To(Succeed(), "an Update across the same object fed again")
-			names.Feed("x", "y")
-			e.Intent.Deletion.Value = false
-			Expect(apierrors.IsConflict(fedDeletion.Update("x", &e))).To(BeTrue(), "an Update across a new object, want Conflict")
-		})
-		ginkgo.It("should return NotFound once the entry's removed", func() {
-			e, _ := nodeClaims.Get(key)
-			remove(nodeClaims, key)
-			e.Intent.Deletion.Value = true
-			Expect(apierrors.IsNotFound(deletion.Update(key, &e))).To(BeTrue())
-			put(nodeClaims, nodeClaim("a", "x", 2, "2"))
-			Expect(apierrors.IsConflict(deletion.Update(key, &e))).To(BeTrue(), "an Update of the object that went, once one is back under its name")
-		})
-	})
-	// lapsingNominations returns a store on a fake clock holding "a", its nomination intent, and the number of lapses of
-	// a nomination the store notified.
-	lapsingNominations := func(clk realclock.Clock) (*nodeClaimStore, *Intent[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent, bool], func() int) {
-		nodeClaims := objectStore[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](WithClock(clk))
-		nomination := testIntent(nodeClaims, nominationOf)
-		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
-		var mu sync.Mutex
-		var lapsed int
-		nodeClaims.Subscribe(func(c Change[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]) {
-			if c.Old.Intent.Nomination.Value && !c.New.Intent.Nomination.Value {
-				mu.Lock()
-				defer mu.Unlock()
-				lapsed++
-			}
-		})
-		return nodeClaims, nomination, func() int { mu.Lock(); defer mu.Unlock(); return lapsed }
-	}
-	// nominate writes key's nomination to lapse ttl from now on clk.
-	nominate := func(nodeClaims *nodeClaimStore, nomination *Intent[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent, bool],
-		clk realclock.Clock, key types.NamespacedName, ttl time.Duration) {
-		ginkgo.GinkgoHelper()
-		Expect(write(nodeClaims, nomination, nominationOf, key, Intended[bool]{Value: true, Until: clk.Now().Add(ttl)})).To(Succeed())
-	}
-	ginkgo.It("should lapse a value at its Until on the store's clock, zero it and notify the lapse", func() {
-		clk := clock.NewFakeClock(time.Now())
-		nodeClaims, nomination, lapsed := lapsingNominations(clk)
-		key := types.NamespacedName{Name: "a"}
-		nominate(nodeClaims, nomination, clk, key, time.Minute)
-		Expect(clk.Waiters()).To(Equal(1), "the lapse timer doesn't wait on the store's clock")
-		clk.Step(59 * time.Second)
-		Expect(lapsed()).To(BeZero(), "lapsed before its Until")
-		Expect(heldAt(nodeClaims, key, nominationOf)).To(BeTrue(), "a nomination before its Until")
-		clk.Step(time.Second)
-		Expect(lapsed()).To(Equal(1), "the lapse didn't notify")
-		e, _ := nodeClaims.Get(key)
-		Expect(e.Intent.Nomination).To(BeZero(), "the lapsed intent is still in the entry")
-		Expect(clk.HasWaiters()).To(BeFalse(), "kept a timer once nothing can lapse")
-	})
-	ginkgo.It("should read a value as lapsed with At from its Until, before the store zeroes it", func() {
-		clk := clock.NewFakeClock(time.Now())
-		nodeClaims, nomination, lapsed := lapsingNominations(clk)
-		key := types.NamespacedName{Name: "a"}
-		nominate(nodeClaims, nomination, clk, key, time.Minute)
-		// A closed store zeroes nothing, which stands for the store zeroing the value late.
-		nodeClaims.Close()
-		clk.Step(time.Minute)
-		e, _ := nodeClaims.Get(key)
-		Expect(e.Intent.Nomination.Value).To(BeTrue(), "the store zeroed the value once closed")
-		_, ok := e.Intent.Nomination.At(clk.Now())
-		Expect(ok).To(BeFalse(), "At read a value past its Until as held")
-		Expect(lapsed()).To(BeZero())
-	})
-	ginkgo.It("should make an Update read before a lapse conflict", func() {
-		clk := clock.NewFakeClock(time.Now())
-		nodeClaims, nomination, lapsed := lapsingNominations(clk)
-		key := types.NamespacedName{Name: "a"}
-		nominate(nodeClaims, nomination, clk, key, time.Minute)
-		stale, _ := nodeClaims.Get(key)
-		clk.Step(time.Minute)
-		Expect(lapsed()).To(Equal(1))
-		stale.Intent.Nomination.Until = clk.Now().Add(time.Minute)
-		Expect(apierrors.IsConflict(nomination.Update(key, &stale))).To(BeTrue(), "an Update read before the lapse, want Conflict")
-	})
-	ginkgo.It("should re-arm at the new Until when a value is written again", func() {
-		clk := clock.NewFakeClock(time.Now())
-		nodeClaims, nomination, lapsed := lapsingNominations(clk)
-		key := types.NamespacedName{Name: "a"}
-		nominate(nodeClaims, nomination, clk, key, time.Minute)
-		clk.Step(30 * time.Second)
-		nominate(nodeClaims, nomination, clk, key, time.Minute)
-		Expect(clk.Waiters()).To(Equal(1), "want one timer, at the new Until")
-		clk.Step(45 * time.Second)
-		Expect(lapsed()).To(BeZero(), "lapsed at the first Until once written again")
-		Expect(heldAt(nodeClaims, key, nominationOf)).To(BeTrue(), "a nomination extended before it lapsed")
-		clk.Step(15 * time.Second)
-		Expect(lapsed()).To(Equal(1), "the extended lapse didn't notify")
-		Expect(clk.HasWaiters()).To(BeFalse(), "kept a timer once nothing can lapse")
-	})
-	ginkgo.It("should keep one timer per store, at the earliest Until, and lapse each value in turn", func() {
-		clk := clock.NewFakeClock(time.Now())
-		nodeClaims, nomination, lapsed := lapsingNominations(clk)
-		deletion := testIntent(nodeClaims, deletionOf)
-		put(nodeClaims, nodeClaim("b", "x", 2, "2"))
-		a, b := types.NamespacedName{Name: "a"}, types.NamespacedName{Name: "b"}
-		nominate(nodeClaims, nomination, clk, b, 2*time.Minute)
-		nominate(nodeClaims, nomination, clk, a, time.Minute)
-		Expect(write(nodeClaims, deletion, deletionOf, a, Intended[bool]{Value: true, Until: clk.Now().Add(3 * time.Minute)})).To(Succeed())
-		Expect(clk.Waiters()).To(Equal(1), "want one timer for the store's three deadlines")
-		clk.Step(time.Minute)
-		Expect(lapsed()).To(Equal(1), "a's nomination didn't lapse")
-		Expect(heldAt(nodeClaims, b, nominationOf)).To(BeTrue(), "b's nomination lapsed at a's Until")
-		Expect(heldAt(nodeClaims, a, deletionOf)).To(BeTrue(), "a's deletion lapsed with its nomination")
-		// The fake clock fires a timer under its own lock, so the store re-arms at the next Until on a goroutine.
-		Eventually(clk.Waiters).Should(Equal(1), "didn't re-arm at the next Until")
-		clk.Step(time.Minute)
-		Expect(lapsed()).To(Equal(2), "b's nomination didn't lapse")
-		Eventually(clk.Waiters).Should(Equal(1), "didn't re-arm at the last Until")
-		clk.Step(time.Minute)
-		Expect(heldAt(nodeClaims, a, deletionOf)).To(BeFalse(), "a's deletion didn't lapse")
-		Expect(clk.HasWaiters()).To(BeFalse(), "kept a timer once nothing can lapse")
-	})
-	ginkgo.It("should stop its lapse timer once a value's cleared, or once its entry drops", func() {
-		clk := clock.NewFakeClock(time.Now())
-		nodeClaims, nomination, lapsed := lapsingNominations(clk)
-		key := types.NamespacedName{Name: "a"}
-		nominate(nodeClaims, nomination, clk, key, time.Minute)
-		Expect(clk.HasWaiters()).To(BeTrue(), "didn't arm a timer for the lapse")
-		Expect(write(nodeClaims, nomination, nominationOf, key, Intended[bool]{})).To(Succeed())
-		Expect(clk.HasWaiters()).To(BeFalse(), "kept a timer once the intent cleared")
-
-		nominate(nodeClaims, nomination, clk, key, time.Minute)
-		remove(nodeClaims, key)
-		Expect(clk.HasWaiters()).To(BeFalse(), "kept a timer once the entry dropped")
-		put(nodeClaims, nodeClaim("a", "x", 2, "2"))
-		nominate(nodeClaims, nomination, clk, key, time.Minute)
-		Expect(clk.Waiters()).To(Equal(1), "armed a timer per lapse")
-		dropped := lapsed()
-		clk.Step(time.Minute)
-		Expect(lapsed()).To(Equal(dropped+1), "the lapse after the entry dropped didn't notify")
-		Expect(clk.HasWaiters()).To(BeFalse(), "kept a timer once nothing can lapse")
-	})
-	ginkgo.It("should stop its lapse timer on Close", func() {
-		clk := clock.NewFakeClock(time.Now())
-		nodeClaims, nomination, lapsed := lapsingNominations(clk)
-		key := types.NamespacedName{Name: "a"}
-		nominate(nodeClaims, nomination, clk, key, time.Minute)
-		nodeClaims.Close()
-		Expect(clk.HasWaiters()).To(BeFalse(), "kept a timer once closed")
-		nominate(nodeClaims, nomination, clk, key, time.Minute)
-		Expect(clk.HasWaiters()).To(BeFalse(), "armed a timer once closed")
-		clk.Step(time.Minute)
-		Expect(lapsed()).To(BeZero(), "lapsed once closed")
 	})
 })
 
@@ -645,9 +354,9 @@ var _ = ginkgo.Describe("Derive", func() {
 	})
 	ginkgo.It("should follow a synthetic store", func() {
 		nodeClaims, s, _ := newStores()
-		total := NewStore[string, string, clusterFields, struct{}]()
-		Derive(s.Reader, total, func(string, Entry[string, poolFields, struct{}]) string { return "all" },
-			func(_ string, e Entry[string, poolFields, struct{}]) poolCPU { return poolCPU(e.Derived.CPU) }, cpuField)
+		total := NewStore[string, string, clusterFields]()
+		Derive(s.Reader, total, func(string, Entry[string, poolFields]) string { return "all" },
+			func(_ string, e Entry[string, poolFields]) poolCPU { return poolCPU(e.Derived.CPU) }, cpuField)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		put(nodeClaims, nodeClaim("b", "y", 2, "4"))
 		put(nodeClaims, nodeClaim("a", "x", 3, "8"))
@@ -697,12 +406,12 @@ var _ = ginkgo.Describe("Derive", func() {
 	})
 	ginkgo.It("should dispatch Update, removing with the zero contribution", func() {
 		nodeClaims := newNodeClaims()
-		s := NewStore[string, string, dispatchFields, struct{}]()
+		s := NewStore[string, string, dispatchFields]()
 		Derive(nodeClaims.Reader, s, poolOf, func(_ types.NamespacedName, e nodeClaimEntry) counted {
 			return counted{Name: e.Object.Name, CPU: e.Object.Status.Capacity.Cpu().Value()}
 		}, dispatchesField)
 		var notes int
-		s.Subscribe(func(Change[string, string, dispatchFields, struct{}]) { notes++ })
+		s.Subscribe(func(Change[string, string, dispatchFields]) { notes++ })
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		Expect(fields(s, "x").dispatches).To(Equal(dispatches{Updates: 1, CPU: 2}), "x for a new object, want one Update")
 		put(nodeClaims, nodeClaim("a", "x", 2, "4"))
@@ -728,7 +437,7 @@ var _ = ginkgo.Describe("Derive", func() {
 		for range 10 {
 			d := Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
 			_, _, ok := d.Reserve(types.NamespacedName{Name: "h"}, []string{"x"}, func(usage, bool) usage { return usage{CPU: 1, Count: 1} },
-				time.Minute, nil, func(string, Entry[string, poolFields, struct{}]) bool { return true })
+				time.Minute, nil, func(string, Entry[string, poolFields]) bool { return true })
 			Expect(ok).To(BeTrue())
 			d.Remove()
 		}
@@ -761,20 +470,18 @@ var _ = ginkgo.Describe("Derive", func() {
 var _ = ginkgo.Describe("Close", func() {
 	ginkgo.It("should stop following the source, the Derives into the store and its timers, and leave its entries", func() {
 		clk := clock.NewFakeClock(time.Now())
-		nodeClaims := objectStore[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](WithClock(clk))
-		s := NewStore[string, string, poolFields, struct{}](WithClock(clk))
+		nodeClaims := objectStore[types.NamespacedName, *v1.NodeClaim, struct{}](WithClock(clk))
+		s := NewStore[string, string, poolFields](WithClock(clk))
 		derivation := Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
 		hold := func() {
 			ginkgo.GinkgoHelper()
 			_, _, ok := derivation.Reserve(types.NamespacedName{Name: "h"}, []string{"x"}, func(usage, bool) usage { return usage{CPU: 1, Count: 1} },
-				time.Minute, nil, func(string, Entry[string, poolFields, struct{}]) bool { return true })
+				time.Minute, nil, func(string, Entry[string, poolFields]) bool { return true })
 			Expect(ok).To(BeTrue())
 		}
-		nomination := testIntent(nodeClaims, nominationOf)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
-		Expect(write(nodeClaims, nomination, nominationOf, types.NamespacedName{Name: "a"}, Intended[bool]{Value: true, Until: clk.Now().Add(time.Minute)})).To(Succeed())
 		hold()
-		Expect(clk.Waiters()).To(Equal(2), "want the lapse timer and the hold's expiry timer")
+		Expect(clk.Waiters()).To(Equal(1), "want the hold's expiry timer")
 
 		nodeClaims.Close()
 		s.Close()
@@ -783,19 +490,18 @@ var _ = ginkgo.Describe("Close", func() {
 		_, ok := nodeClaims.Get(types.NamespacedName{Name: "b"})
 		Expect(ok).To(BeFalse(), "followed its source once closed")
 		Expect(fields(s, "x")).To(cpuAndCount(3, 2), "want what the Derive and the hold counted when it closed")
-		Expect(write(nodeClaims, nomination, nominationOf, types.NamespacedName{Name: "a"}, Intended[bool]{Value: true, Until: clk.Now().Add(time.Minute)})).To(Succeed())
 		hold()
 		Expect(clk.HasWaiters()).To(BeFalse(), "armed a timer once closed")
 		nodeClaims.Close()
 		s.Close()
 	})
 	ginkgo.It("should drop every subscriber, so a Derive from it into another store stops updating", func() {
-		cpus, s := NewStore[string, int64, struct{}, struct{}](), newPools()
-		Derive(cpus.Reader, s, func(string, Entry[int64, struct{}, struct{}]) string { return "x" },
-			func(_ string, e Entry[int64, struct{}, struct{}]) Count { return Count(e.Object) },
+		cpus, s := NewStore[string, int64, struct{}](), newPools()
+		Derive(cpus.Reader, s, func(string, Entry[int64, struct{}]) string { return "x" },
+			func(_ string, e Entry[int64, struct{}]) Count { return Count(e.Object) },
 			func(f *poolFields) *int { return &f.Count })
 		var notes int
-		note := func(Change[string, int64, struct{}, struct{}]) { notes++ }
+		note := func(Change[string, int64, struct{}]) { notes++ }
 		cpus.Subscribe(note)
 		cpus.Feed("a", 2)
 		Expect(fields(s, "x").Count).To(Equal(2))
@@ -828,39 +534,16 @@ var _ = ginkgo.Describe("ObjectStore relist", func() {
 })
 
 var _ = ginkgo.Describe("Reader", func() {
-	ginkgo.It("should deep-copy the Intent unless UnsafeDisableDeepCopy", func() {
-		type labelsIntent struct{ Labels Intended[map[string]string] }
-		names := NewStore[string, string, struct{}, labelsIntent]()
-		labels := testIntent(names, func(i *labelsIntent) *Intended[map[string]string] { return &i.Labels })
-		names.Feed("x", "x")
-		e, _ := names.Get("x")
-		e.Intent.Labels.Value = map[string]string{"a": "1"}
-		Expect(labels.Update("x", &e)).To(Succeed())
-		e.Intent.Labels.Value["a"] = "changed by the writer after its Update"
-		got, _ := names.Get("x")
-		got.Intent.Labels.Value["a"] = "changed by a reader"
-		for _, e := range names.List() {
-			e.Intent.Labels.Value["a"] = "changed by a List"
-		}
-		Expect(lo.Must(names.Get("x", client.UnsafeDisableDeepCopy)).Intent.Labels.Value).To(Equal(map[string]string{"a": "1"}), "a copy's change reached the store")
-		held, _ := names.Get("x", client.UnsafeDisableDeepCopy)
-		again, _ := names.Get("x", client.UnsafeDisableDeepCopy)
-		Expect(fmt.Sprintf("%p", again.Intent.Labels.Value)).To(Equal(fmt.Sprintf("%p", held.Intent.Labels.Value)), "Get with UnsafeDisableDeepCopy, want the store's own Intent")
-		Expect(fmt.Sprintf("%p", lo.Must(names.Get("x")).Intent.Labels.Value)).ToNot(Equal(fmt.Sprintf("%p", held.Intent.Labels.Value)), "Get, want a copy")
-	})
 	ginkgo.It("should deep-copy the object unless UnsafeDisableDeepCopy", func() {
 		nodeClaims := newNodeClaims()
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		put(nodeClaims, nodeClaim("b", "y", 2, "2"))
-		deletion := testIntent(nodeClaims, deletionOf)
 		key := types.NamespacedName{Name: "a"}
-		Expect(write(nodeClaims, deletion, deletionOf, key, Intended[bool]{Value: true})).To(Succeed())
 		held, _ := nodeClaims.Get(key, client.UnsafeDisableDeepCopy)
 		got, ok := nodeClaims.Get(key)
 		Expect(ok).To(BeTrue())
 		Expect(got.Object).ToNot(BeIdenticalTo(held.Object), "Get, want a copy of a")
 		Expect(got.Object).To(Equal(held.Object), "Get, want a copy equal to a")
-		Expect(got.Intent.Deletion.Value).To(BeTrue(), "Get, want a with its intent")
 		got.Object.Labels[v1.NodePoolLabelKey] = "changed"
 		again, _ := nodeClaims.Get(key, client.UnsafeDisableDeepCopy)
 		Expect(again.Object).To(BeIdenticalTo(held.Object), "Get with UnsafeDisableDeepCopy, want the store's own object")
@@ -891,7 +574,7 @@ var _ = ginkgo.Describe("Reader", func() {
 		}
 	})
 	ginkgo.It("should return a synthetic object without DeepCopy as it is", func() {
-		names := NewStore[string, string, struct{}, struct{}]()
+		names := NewStore[string, string, struct{}]()
 		names.Feed("x", "x")
 		e, ok := names.Get("x")
 		Expect(ok).To(BeTrue())
@@ -918,23 +601,6 @@ var _ = ginkgo.Describe("Reader", func() {
 	})
 })
 
-// holds returns whether an intent handle's Get read a true value that holds.
-// heldAt returns whether key's field holds true on the store's clock, read from its entry with At, as a reader reads
-// an intent.
-func heldAt[K comparable, O, D any](s *Store[K, O, D, nodeClaimIntent], key K, field func(*nodeClaimIntent) *Intended[bool]) bool {
-	e, ok := s.Get(key)
-	if !ok {
-		return false
-	}
-	v, ok := field(&e.Intent).At(s.s.clock.Now())
-	return v && ok
-}
-
-// testIntent is NewIntent of a handle named for the tests' errors, which counts no conflicts.
-func testIntent[K comparable, O, D, I, V any](s *Store[K, O, D, I], field func(*I) *Intended[V]) *Intent[K, O, D, I, V] {
-	return NewIntent(s, field, schema.GroupResource{Resource: "entries"}, "intent", nil)
-}
-
 // lazy caches its String in an atomic, as scheduling.Requirement does.
 type lazy struct {
 	v      string
@@ -952,10 +618,10 @@ func (l lazy) String() string {
 
 var _ = ginkgo.Describe("NewStore WithEqual", func() {
 	ginkgo.It("should compare a fed object with the one held by its func, not reflection", func() {
-		s := NewStore[string, lazy, struct{}, struct{}](WithEqual(func(a, b lazy) bool { return a.v == b.v }))
+		s := NewStore[string, lazy, struct{}](WithEqual(func(a, b lazy) bool { return a.v == b.v }))
 		ginkgo.DeferCleanup(s.Close)
 		var changes atomic.Int32
-		ginkgo.DeferCleanup(s.Subscribe(func(Change[string, lazy, struct{}, struct{}]) { changes.Add(1) }))
+		ginkgo.DeferCleanup(s.Subscribe(func(Change[string, lazy, struct{}]) { changes.Add(1) }))
 		held := lazy{v: "a", cached: &atomic.Pointer[string]{}}
 		s.Feed("x", held)
 		Expect(changes.Load()).To(BeEquivalentTo(1))
@@ -967,7 +633,7 @@ var _ = ginkgo.Describe("NewStore WithEqual", func() {
 		Expect(changes.Load()).To(BeEquivalentTo(2))
 	})
 	ginkgo.It("should feed a shared value while another goroutine prints it, without reading its cache", func() {
-		s := NewStore[string, lazy, struct{}, struct{}](WithEqual(func(a, b lazy) bool { return a.v == b.v }))
+		s := NewStore[string, lazy, struct{}](WithEqual(func(a, b lazy) bool { return a.v == b.v }))
 		ginkgo.DeferCleanup(s.Close)
 		// Two equal values with their own caches, fed in turn, so a DeepEqual can't short-circuit on one pointer: it
 		// would read the cache of the value held while another goroutine's String writes it.
@@ -987,7 +653,7 @@ var _ = ginkgo.Describe("NewStore WithEqual", func() {
 	})
 	ginkgo.It("should panic on a WithEqual of another type", func() {
 		Expect(func() {
-			NewStore[string, lazy, struct{}, struct{}](WithEqual(func(a, b string) bool { return a == b }))
+			NewStore[string, lazy, struct{}](WithEqual(func(a, b string) bool { return a == b }))
 		}).To(Panic())
 	})
 })

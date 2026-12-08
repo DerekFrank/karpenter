@@ -194,7 +194,7 @@ var _ = Describe("CapacityQuota", func() {
 		// Each change of the quota that enforces it already counts the NodeClaims it selects, so no reservation sees it
 		// enforced without them.
 		var seen []string
-		stop := quotas().Subscribe(func(c state.Change[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}]) {
+		stop := quotas().Subscribe(func(c state.Change[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields]) {
 			if c.Exists && c.New.Derived.Enforced != nil {
 				seen = append(seen, cpuOf(c.New.Derived.Used).String())
 			}
@@ -366,7 +366,7 @@ var _ = Describe("CapacityQuota", func() {
 		// Each change of the quota that enforces the new selector already counts what it selects, and not what the old
 		// one did.
 		var seen []string
-		stop := quotas().Subscribe(func(c state.Change[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}]) {
+		stop := quotas().Subscribe(func(c state.Change[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields]) {
 			if q := c.New.Derived.Enforced; c.Exists && q != nil && q.generation > first {
 				seen = append(seen, cpuOf(c.New.Derived.Used).String())
 			}
@@ -528,7 +528,7 @@ var _ = Describe("CapacityQuota", func() {
 			limits := map[string]resource.Quantity{"a": resource.MustParse("12"), "all": resource.MustParse("20")}
 			var mu sync.Mutex
 			var violations []string
-			stop := quotas().quotas.Subscribe(func(c state.Change[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}]) {
+			stop := quotas().quotas.Subscribe(func(c state.Change[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields]) {
 				if limit := limits[c.Key]; c.New.Derived.Used.Cpu().Cmp(limit) > 0 {
 					mu.Lock()
 					defer mu.Unlock()

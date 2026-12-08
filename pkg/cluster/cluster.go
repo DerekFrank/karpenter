@@ -51,18 +51,18 @@ type ClusterDerived struct {
 
 // ClusterEntry is the cluster's entry. It exists while something contributes to it, and has no object: its key is
 // TheCluster.
-type ClusterEntry = state.Entry[struct{}, ClusterDerived, struct{}]
+type ClusterEntry = state.Entry[struct{}, ClusterDerived]
 
 // Clusters is the store of the cluster's one entry.
 type Clusters struct {
-	state.Reader[Cluster, struct{}, ClusterDerived, struct{}]
-	store *state.Store[Cluster, struct{}, ClusterDerived, struct{}]
+	state.Reader[Cluster, struct{}, ClusterDerived]
+	store *state.Store[Cluster, struct{}, ClusterDerived]
 	// nodeHealth records that DeriveNodeHealth built NodeHealth's Derive.
 	nodeHealth builtOnce
 }
 
 func newClusters() *Clusters {
-	store := state.NewStore[Cluster, struct{}, ClusterDerived, struct{}]()
+	store := state.NewStore[Cluster, struct{}, ClusterDerived]()
 	return &Clusters{Reader: store.Reader, store: store}
 }
 

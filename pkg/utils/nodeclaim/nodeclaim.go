@@ -108,12 +108,12 @@ func ListManaged(ctx context.Context, c client.Client, cloudProvider cloudprovid
 }
 
 // ProviderIDIndex is an index of the managed NodeClaims by providerID, such as cluster.State's NodeClaimsByProviderID.
-type ProviderIDIndex[D, I any] = state.Index[string, *v1.NodeClaim, D, I, string]
+type ProviderIDIndex[D any] = state.Index[string, *v1.NodeClaim, D, string]
 
 // WithProviderID returns the NodeClaims byProviderID holds under providerID, copied unless opts hold
 // client.UnsafeDisableDeepCopy, or none for an empty providerID, which a NodeClaim being created also has. It re-checks
 // each NodeClaim's providerID, since an entry read after the index may have changed.
-func WithProviderID[D, I any](byProviderID *ProviderIDIndex[D, I], providerID string, opts ...client.ListOption) []*v1.NodeClaim {
+func WithProviderID[D any](byProviderID *ProviderIDIndex[D], providerID string, opts ...client.ListOption) []*v1.NodeClaim {
 	if providerID == "" {
 		return nil
 	}
@@ -129,7 +129,7 @@ func WithProviderID[D, I any](byProviderID *ProviderIDIndex[D, I], providerID st
 // NodeEventHandler is a watcher on corev1.Node that maps a Node to the NodeClaims with its providerID, through
 // byProviderID, and enqueues reconcile.Requests for them, so a controller that acts on a NodeClaim's Node before
 // registration links them maps its events here.
-func NodeEventHandler[D, I any](byProviderID *ProviderIDIndex[D, I]) handler.EventHandler {
+func NodeEventHandler[D any](byProviderID *ProviderIDIndex[D]) handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
 		return requestsFor(WithProviderID(byProviderID, o.(*corev1.Node).Spec.ProviderID, client.UnsafeDisableDeepCopy))
 	})
@@ -139,7 +139,7 @@ func NodeEventHandler[D, I any](byProviderID *ProviderIDIndex[D, I]) handler.Eve
 // node the slice is local to (via spec.nodeName or a Node owner reference), through byProviderID, and enqueues
 // reconcile.Requests for them. It lets the lifecycle controller re-evaluate initialization when a DRA driver publishes
 // its slices.
-func ResourceSliceEventHandler[D, I any](c client.Client, byProviderID *ProviderIDIndex[D, I]) handler.EventHandler {
+func ResourceSliceEventHandler[D any](c client.Client, byProviderID *ProviderIDIndex[D]) handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []reconcile.Request {
 		slice := o.(*resourcev1.ResourceSlice)
 		nodeName := lo.FromPtr(slice.Spec.NodeName)
@@ -287,12 +287,12 @@ func AllNodesForNodeClaim(ctx context.Context, c client.Client, nodeClaim *v1.No
 }
 
 // NodeProviderIDIndex is an index of the Nodes by providerID, such as cluster.State's NodesByProviderID.
-type NodeProviderIDIndex[D, I any] = state.Index[string, *corev1.Node, D, I, string]
+type NodeProviderIDIndex[D any] = state.Index[string, *corev1.Node, D, string]
 
 // NodeForNodeClaimFrom returns a copy of the Node with the NodeClaim's providerID, read through byProviderID, such as
 // cluster.State's NodesByProviderID. It returns the errors NodeForNodeClaim does: a NodeNotFoundError when no Node has
 // the providerID, or the NodeClaim has none, and a DuplicateNodeError when more than one does.
-func NodeForNodeClaimFrom[D, I any](byProviderID *NodeProviderIDIndex[D, I], nodeClaim *v1.NodeClaim) (*corev1.Node, error) {
+func NodeForNodeClaimFrom[D any](byProviderID *NodeProviderIDIndex[D], nodeClaim *v1.NodeClaim) (*corev1.Node, error) {
 	nodes := AllNodesForNodeClaimFrom(byProviderID, nodeClaim)
 	if len(nodes) > 1 {
 		return nil, &DuplicateNodeError{ProviderID: nodeClaim.Status.ProviderID}
@@ -306,7 +306,7 @@ func NodeForNodeClaimFrom[D, I any](byProviderID *NodeProviderIDIndex[D, I], nod
 // AllNodesForNodeClaimFrom returns copies of every Node with the NodeClaim's providerID, read through byProviderID, or
 // none for a NodeClaim with no providerID, as AllNodesForNodeClaim does. It re-checks each Node's providerID, since an
 // entry read after the index may have changed.
-func AllNodesForNodeClaimFrom[D, I any](byProviderID *NodeProviderIDIndex[D, I], nodeClaim *v1.NodeClaim) []*corev1.Node {
+func AllNodesForNodeClaimFrom[D any](byProviderID *NodeProviderIDIndex[D], nodeClaim *v1.NodeClaim) []*corev1.Node {
 	providerID := nodeClaim.Status.ProviderID
 	if providerID == "" {
 		return nil

@@ -78,7 +78,7 @@ func fieldOf(pass *analysis.Pass, e ast.Expr) (*types.Selection, bool) {
 // cluster.NodeClaimDerived or node.Derived.
 func nodeEntry(t types.Type) bool {
 	n, ok := types.Unalias(t).(*types.Named)
-	if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != statePkg || n.Obj().Name() != "Entry" || n.TypeArgs().Len() != 3 {
+	if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != statePkg || n.Obj().Name() != "Entry" || n.TypeArgs().Len() != 2 {
 		return false
 	}
 	d := n.TypeArgs().At(1)

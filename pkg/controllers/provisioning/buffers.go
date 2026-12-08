@@ -210,7 +210,7 @@ func computeProvisioningCondition(cb *autoscalingv1beta1.CapacityBuffer, s *buff
 func bufferPodCountsFromResults(results scheduler.Results) map[string]int {
 	counts := map[string]int{}
 	for _, existing := range results.ExistingNodes {
-		// Buffer pod counts are intent kept with the NodeClaim; an unmanaged node has none.
+		// Buffer pod counts are kept with the NodeClaim; an unmanaged node has none.
 		if !existing.Managed() {
 			continue
 		}

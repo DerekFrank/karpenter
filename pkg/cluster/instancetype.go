@@ -91,20 +91,20 @@ type OfferingDerived struct {
 }
 
 // InstanceTypeEntry is an instance type's entry.
-type InstanceTypeEntry = state.Entry[InstanceType, InstanceTypeDerived, struct{}]
+type InstanceTypeEntry = state.Entry[InstanceType, InstanceTypeDerived]
 
 // OfferingEntry is an offering's entry.
-type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
+type OfferingEntry = state.Entry[Offering, OfferingDerived]
 
 // InstanceTypeIndex is an index of the instance types.
-type InstanceTypeIndex[V comparable] = state.Index[InstanceTypeKey, InstanceType, InstanceTypeDerived, struct{}, V]
+type InstanceTypeIndex[V comparable] = state.Index[InstanceTypeKey, InstanceType, InstanceTypeDerived, V]
 
 // OfferingIndex is an index of the offerings.
-type OfferingIndex[V comparable] = state.Index[OfferingKey, Offering, OfferingDerived, struct{}, V]
+type OfferingIndex[V comparable] = state.Index[OfferingKey, Offering, OfferingDerived, V]
 
-type instanceTypeStore = state.Store[InstanceTypeKey, InstanceType, InstanceTypeDerived, struct{}]
+type instanceTypeStore = state.Store[InstanceTypeKey, InstanceType, InstanceTypeDerived]
 
-type offeringStore = state.Store[OfferingKey, Offering, OfferingDerived, struct{}]
+type offeringStore = state.Store[OfferingKey, Offering, OfferingDerived]
 
 // InstanceTypes are the provider's instance types, by NodeClass and name, and their offerings, by NodeClass, instance
 // type and offering: flat synthetic stores, which the instance type feed publishes entry by entry and is the only
@@ -112,15 +112,15 @@ type offeringStore = state.Store[OfferingKey, Offering, OfferingDerived, struct{
 // references it. Its Reader reads the instance types; Offerings reads the offerings. A NodePool's instance types, with
 // its NodeOverlays applied, are NodePool's.
 type InstanceTypes struct {
-	state.Reader[InstanceTypeKey, InstanceType, InstanceTypeDerived, struct{}]
+	state.Reader[InstanceTypeKey, InstanceType, InstanceTypeDerived]
 	// Offerings reads the offerings.
-	Offerings state.Reader[OfferingKey, Offering, OfferingDerived, struct{}]
+	Offerings state.Reader[OfferingKey, Offering, OfferingDerived]
 	// Shapes is the Tile of each instance type's shape, for a source that wakes on what a NodePool's read of it reads,
 	// such as the provisioner's and deletion cost's. Its offerings' terms are Terms.
-	Shapes *state.Tile[InstanceTypeKey, InstanceType, InstanceTypeDerived, struct{}, state.Semantic]
+	Shapes *state.Tile[InstanceTypeKey, InstanceType, InstanceTypeDerived, state.Semantic]
 	// Terms is the Tile of each offering's terms, its price, availability, reservation capacity and the NodeOverlays
 	// pricing it, for a source that wakes on them, such as consolidation's.
-	Terms *state.Tile[OfferingKey, Offering, OfferingDerived, struct{}, state.Semantic]
+	Terms *state.Tile[OfferingKey, Offering, OfferingDerived, state.Semantic]
 
 	store     *instanceTypeStore
 	offerings *offeringStore
@@ -137,9 +137,9 @@ type InstanceTypes struct {
 func newInstanceTypes(ctx context.Context, nodeClasses *NodeClasses) *InstanceTypes {
 	// publish feeds the object it holds again for an equal instance type or offering, so identity is equality; a
 	// DeepEqual would walk the provider's Requirements while another publish of the same shared values prints them.
-	store := state.NewStore[InstanceTypeKey, InstanceType, InstanceTypeDerived, struct{}](
+	store := state.NewStore[InstanceTypeKey, InstanceType, InstanceTypeDerived](
 		state.WithEqual(func(a, b InstanceType) bool { return a == b }))
-	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived, struct{}](
+	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived](
 		state.WithEqual(func(a, b Offering) bool { return a == b }))
 	i := &InstanceTypes{
 		Reader:    store.Reader,

@@ -33,7 +33,6 @@ import (
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -62,8 +61,8 @@ type CapacityQuotaFields struct {
 	Counted corev1.ResourceList // bounded: resource names
 }
 
-// CapacityQuotaEntry is a CapacityQuota's entry. Karpenter keeps no intent about a CapacityQuota.
-type CapacityQuotaEntry = state.Entry[*autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}]
+// CapacityQuotaEntry is a CapacityQuota's entry.
+type CapacityQuotaEntry = state.Entry[*autoscalingv1beta1.CapacityQuota, CapacityQuotaFields]
 
 // Quota is a CapacityQuota as Karpenter enforces it: its limits and selector, built once per generation of the
 // CapacityQuota and shared; never modify one.
@@ -244,23 +243,23 @@ func countedField(f *CapacityQuotaFields) *corev1.ResourceList { return &f.Count
 // quota, a quota appearing, or going, re-checks every source against that quota in the commit that writes it, so no
 // reader sees a quota enforced without what it selects counted.
 type CapacityQuotas struct {
-	state.Reader[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}]
+	state.Reader[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields]
 	// quotas is the CapacityQuota object store, which follows the overlay once State.Register starts it with the
 	// CapacityQuota feature gate, and which the Derives feed.
-	quotas *state.Store[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}]
+	quotas *state.Store[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields]
 	// byEnforced indexes the quotas by their enforced quota, so that a change of one touches the quotaSelectors.
-	byEnforced *state.Index[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}, *Quota]
+	byEnforced *state.Index[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, *Quota]
 	// follows is whether State.Register starts the CapacityQuota store, which it does with the CapacityQuota feature
 	// gate, read once as the state is built.
 	follows bool
 	// used is the NodeClaims' Derive of Used, which holds for NodeClaims about to be created.
-	used *state.Derivation[string, string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}, resources.Resources]
+	used *state.Derivation[string, string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, resources.Resources]
 }
 
 // newCapacityQuotas returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores. Its CapacityQuota
 // store follows from, the newest version of each CapacityQuota, only with the CapacityQuota feature gate.
 func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *node.Store) *CapacityQuotas {
-	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}](from, state.WithClock(clk))
+	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields](from, state.WithClock(clk))
 	s := &CapacityQuotas{Reader: quotas.Reader, quotas: quotas, follows: follows,
 		byEnforced: state.NewIndex(quotas, func(_ string, e CapacityQuotaEntry) []*Quota {
 			return lo.Ternary(e.Derived.Enforced != nil, []*Quota{e.Derived.Enforced}, nil)
@@ -270,7 +269,7 @@ func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeCla
 	// that moves them recounts it one hop later.
 	inputs := state.TileOf(nodeClaims.Reader, quotaInputsOf)
 	s.used = state.DeriveFrom(inputs, quotas, s.nodeClaimQuotas, nodeClaimQuotaUsage, usedField,
-		state.OnExpire(intent.CountHoldExpiry(metrics.CapacityQuotaClaimStore)))
+		state.OnExpire(countHoldExpiry(metrics.CapacityQuotaClaimStore)))
 	state.Derive(nodes.Reader, quotas, s.nodeQuotas, nodeQuotaUsage, usedField)
 	state.DeriveFrom(inputs, quotas, s.nodeClaimQuotas, nodeClaimCountedUsage, countedField)
 	state.Derive(nodes.Reader, quotas, s.nodeQuotas, nodeQuotaUsage, countedField)

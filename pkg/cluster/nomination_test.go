@@ -60,7 +60,7 @@ var _ = Describe("Nomination", func() {
 		pod := types.NamespacedName{Namespace: "default", Name: "p1"}
 		Expect(s.Nomination.Nominate(ctx, "a", pod)).To(BeTrue())
 		var changes atomic.Int64
-		stop := s.NodeClaims.Subscribe(func(state.Change[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]) { changes.Add(1) })
+		stop := s.NodeClaims.Subscribe(func(state.Change[string, *v1.NodeClaim, NodeClaimDerived]) { changes.Add(1) })
 		defer stop()
 		env.Clock.Step(NominationWindow(ctx) / 2)
 		Expect(s.Nomination.Nominate(ctx, "a", pod)).To(BeTrue())

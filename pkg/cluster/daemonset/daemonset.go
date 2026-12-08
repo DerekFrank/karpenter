@@ -37,29 +37,29 @@ type Derived struct {
 }
 
 // Entry is a DaemonSet's entry.
-type Entry = state.Entry[*appsv1.DaemonSet, Derived, struct{}]
+type Entry = state.Entry[*appsv1.DaemonSet, Derived]
 
 // PodEntry is a pod's entry in the pod store, which the Latest Derive reads.
 type PodEntry = pod.Entry
 
 // Pods is the pod store's Reader, which the Latest Derive follows.
-type Pods = state.Reader[types.NamespacedName, *corev1.Pod, pod.Derived, struct{}]
+type Pods = state.Reader[types.NamespacedName, *corev1.Pod, pod.Derived]
 
 // TemplateTile is the Tile of each DaemonSet's Template.
-type TemplateTile = state.Tile[types.NamespacedName, *appsv1.DaemonSet, Derived, struct{}, Template]
+type TemplateTile = state.Tile[types.NamespacedName, *appsv1.DaemonSet, Derived, Template]
 
 // Store is the DaemonSets, by namespaced name: an object store, with each one's Latest pod, and the Tile of each one's
 // Template.
 type Store struct {
-	state.Reader[types.NamespacedName, *appsv1.DaemonSet, Derived, struct{}]
-	store *state.Store[types.NamespacedName, *appsv1.DaemonSet, Derived, struct{}]
+	state.Reader[types.NamespacedName, *appsv1.DaemonSet, Derived]
+	store *state.Store[types.NamespacedName, *appsv1.DaemonSet, Derived]
 	// templates is the Tile of each DaemonSet's Template.
 	templates *TemplateTile
 }
 
 // New returns the DaemonSet store, which follows from, the newest version of each DaemonSet.
 func New(from state.Newest) *Store {
-	store := state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived, struct{}](from)
+	store := state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived](from)
 	return &Store{Reader: store.Reader, store: store, templates: state.TileOf(store.Reader, templateOf)}
 }
 

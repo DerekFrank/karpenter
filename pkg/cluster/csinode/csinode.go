@@ -26,18 +26,18 @@ import (
 )
 
 // Entry is a CSINode's entry.
-type Entry = state.Entry[*storagev1.CSINode, struct{}, struct{}]
+type Entry = state.Entry[*storagev1.CSINode, struct{}]
 
 // Store is the CSINodes, by name, which is their Node's: an object store. Each one's drivers count the volumes its Node
 // can attach, on its Node's entry.
 type Store struct {
-	state.Reader[string, *storagev1.CSINode, struct{}, struct{}]
-	store *state.Store[string, *storagev1.CSINode, struct{}, struct{}]
+	state.Reader[string, *storagev1.CSINode, struct{}]
+	store *state.Store[string, *storagev1.CSINode, struct{}]
 }
 
 // New returns the CSINode store, which follows from, the newest version of each CSINode.
 func New(from state.Newest) *Store {
-	store := state.NewObjectStore[string, *storagev1.CSINode, struct{}, struct{}](from)
+	store := state.NewObjectStore[string, *storagev1.CSINode, struct{}](from)
 	return &Store{Reader: store.Reader, store: store}
 }
 

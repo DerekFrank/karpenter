@@ -63,12 +63,12 @@ type Derived struct {
 }
 
 // Entry is a Node's entry: the Node, and what its pods, its CSINode and its conditions contribute.
-type Entry = state.Entry[*corev1.Node, Derived, struct{}]
+type Entry = state.Entry[*corev1.Node, Derived]
 
 // Index is an Index of the Nodes by values of type V.
-type Index[V comparable] = state.Index[string, *corev1.Node, Derived, struct{}, V]
+type Index[V comparable] = state.Index[string, *corev1.Node, Derived, V]
 
-type nodeStore = state.Store[string, *corev1.Node, Derived, struct{}]
+type nodeStore = state.Store[string, *corev1.Node, Derived]
 
 // Store is the Nodes, by name: an object store of every Node. It's the source of each NodeClaim entry's Derived, and
 // only the scheduler, the metrics and the controllers keyed by Node read it. A managed Node is read through its
@@ -76,18 +76,18 @@ type nodeStore = state.Store[string, *corev1.Node, Derived, struct{}]
 // is read from this store, through Unmanaged. A controller that matches a NodeClaim to its Nodes by providerID, and so
 // needs every Node with it, linked or not, reads them through ByProviderID.
 type Store struct {
-	state.Reader[string, *corev1.Node, Derived, struct{}]
+	state.Reader[string, *corev1.Node, Derived]
 	store *nodeStore
 	// unmanaged indexes the unmanaged Nodes under true, and byProviderID every Node by its providerID.
 	unmanaged    *Index[bool]
 	byProviderID *Index[string]
 	// objects and repairMatches are Objects and RepairMatches.
 	objects       *ObjectTile
-	repairMatches *state.Tile[string, *corev1.Node, Derived, struct{}, repairMatches]
+	repairMatches *state.Tile[string, *corev1.Node, Derived, repairMatches]
 }
 
 // ObjectTile is the Tile of each Node's entry that is the Node.
-type ObjectTile = state.Tile[string, *corev1.Node, Derived, struct{}, state.Object[*corev1.Node]]
+type ObjectTile = state.Tile[string, *corev1.Node, Derived, state.Object[*corev1.Node]]
 
 // Objects is the Tile of each Node's entry that is the Node, for a reader of the Node alone.
 func (n *Store) Objects() *ObjectTile { return n.objects }
@@ -95,7 +95,7 @@ func (n *Store) Objects() *ObjectTile { return n.objects }
 // New returns the Node store, which follows from, the newest version of each Node. A Node is cluster-scoped, so its
 // name is its key.
 func New(from state.Newest) *Store {
-	store := state.NewObjectStore[string, *corev1.Node, Derived, struct{}](from)
+	store := state.NewObjectStore[string, *corev1.Node, Derived](from)
 	deriveRequirements(store)
 	return &Store{
 		Reader: store.Reader,
@@ -240,7 +240,7 @@ func (n *Store) RepairSource() source.SyncingSource { return n.Source(n.repairMa
 
 // RepairMatches is the Tile of how many repair policies each managed Node's conditions match, which disruption's repair
 // reads from the Node's entry by following its NodeClaim's link, and 0 for an unmanaged Node.
-func (n *Store) RepairMatches() *state.Tile[string, *corev1.Node, Derived, struct{}, repairMatches] {
+func (n *Store) RepairMatches() *state.Tile[string, *corev1.Node, Derived, repairMatches] {
 	return n.repairMatches
 }
 

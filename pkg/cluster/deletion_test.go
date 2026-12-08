@@ -64,7 +64,7 @@ var _ = Describe("Deletion", func() {
 	It("should mark one candidate of many racing for a budget's last disruption", func() {
 		var mu sync.Mutex
 		var violations []string
-		stop := s.NodePools.Subscribe(func(c state.Change[string, *v1.NodePool, NodePoolFields, NodePoolIntent]) {
+		stop := s.NodePools.Subscribe(func(c state.Change[string, *v1.NodePool, NodePoolFields]) {
 			if d := c.New.Derived.Disruption.Disrupting; d > 1 {
 				mu.Lock()
 				defer mu.Unlock()

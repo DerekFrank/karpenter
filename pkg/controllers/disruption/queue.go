@@ -585,7 +585,7 @@ func releaseReservations(cmd *Command) {
 	}
 }
 
-// candidateNodeClaims returns the names of the command's candidates' NodeClaims, which key the intent kept about them.
+// candidateNodeClaims returns the names of the command's candidates' NodeClaims, which key the holds on them.
 func candidateNodeClaims(cmd *Command) []string {
 	return lo.Map(cmd.Candidates, func(c *Candidate, _ int) string { return c.NodeClaim.Name })
 }

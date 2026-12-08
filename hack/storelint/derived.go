@@ -50,3 +50,52 @@ func checkDerivedWrites(pass *analysis.Pass, h *held, in *inspector.Inspector) {
 		}
 	})
 }
+
+// entryPartWrite returns the field of an entry's part named part, such as its Derived, an assignment to e writes, as
+// D.X, and the entry, or the pointer to it, it writes through, if e is that part or a part of it: e.Derived.X, a local
+// defined as &e.Derived or &e.Derived.X, or a part of one. The field is "" for e.Derived itself.
+func (h *held) entryPartWrite(e ast.Expr, part string, depth int) (field string, base ast.Expr, ok bool) {
+	if depth > 8 {
+		return "", nil, false
+	}
+	switch e := ast.Unparen(e).(type) {
+	case *ast.SelectorExpr:
+		s, isSel := h.pass.TypesInfo.Selections[e]
+		if !isSel || s.Kind() != types.FieldVal {
+			return "", nil, false
+		}
+		if s.Obj().Name() == part && named(s.Recv(), statePkg, "Entry") {
+			return "", e.X, true
+		}
+		field, base, ok := h.entryPartWrite(e.X, part, depth+1)
+		if ok && field == "" {
+			field = typeKey(s.Recv()) + "." + e.Sel.Name
+		}
+		return field, base, ok
+	case *ast.IndexExpr:
+		return h.entryPartWrite(e.X, part, depth+1)
+	case *ast.StarExpr:
+		return h.entryPartWrite(e.X, part, depth+1)
+	case *ast.Ident:
+		v, isVar := h.pass.TypesInfo.ObjectOf(e).(*types.Var)
+		if !isVar {
+			return "", nil, false
+		}
+		d, has := h.defs[v]
+		if !has || d.param || d.ranged || d.rhs == nil || d.index != 0 {
+			return "", nil, false
+		}
+		if u, isAddr := ast.Unparen(d.rhs).(*ast.UnaryExpr); isAddr && u.Op == token.AND {
+			return h.entryPartWrite(u.X, part, depth+1)
+		}
+	}
+	return "", nil, false
+}
+
+// typeKey names t, or what it points to, by its package path.
+func typeKey(t types.Type) string {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	return types.TypeString(types.Unalias(t), func(p *types.Package) string { return p.Path() })
+}

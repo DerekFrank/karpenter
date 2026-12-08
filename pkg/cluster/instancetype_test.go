@@ -155,11 +155,11 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 		publish()
 		before, _ := cs.InstanceTypes.Get(karpentercluster.InstanceTypeKey{NodeClass: ref, Name: "a"})
 		var changes atomic.Int64
-		stop := cs.InstanceTypes.Subscribe(func(state.Change[karpentercluster.InstanceTypeKey, karpentercluster.InstanceType, karpentercluster.InstanceTypeDerived, struct{}]) {
+		stop := cs.InstanceTypes.Subscribe(func(state.Change[karpentercluster.InstanceTypeKey, karpentercluster.InstanceType, karpentercluster.InstanceTypeDerived]) {
 			changes.Add(1)
 		})
 		defer stop()
-		stopOfferings := cs.InstanceTypes.Offerings.Subscribe(func(state.Change[karpentercluster.OfferingKey, karpentercluster.Offering, karpentercluster.OfferingDerived, struct{}]) {
+		stopOfferings := cs.InstanceTypes.Offerings.Subscribe(func(state.Change[karpentercluster.OfferingKey, karpentercluster.Offering, karpentercluster.OfferingDerived]) {
 			changes.Add(1)
 		})
 		defer stopOfferings()

@@ -23,7 +23,6 @@ import (
 	"k8s.io/utils/clock"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -32,13 +31,9 @@ import (
 )
 
 // NodePoolEntry is a NodePool's entry.
-type NodePoolEntry = state.Entry[*v1.NodePool, NodePoolFields, NodePoolIntent]
+type NodePoolEntry = state.Entry[*v1.NodePool, NodePoolFields]
 
-// NodePoolIntent is what Karpenter decided about a NodePool. It drops with the NodePool.
-type NodePoolIntent struct {
-}
-
-type nodePoolStore = state.Store[string, *v1.NodePool, NodePoolFields, NodePoolIntent]
+type nodePoolStore = state.Store[string, *v1.NodePool, NodePoolFields]
 
 // NodePoolFields are the fields derived about each NodePool, on its entry, so that a reservation against the NodePool's
 // node limit is admitted atomically with the counts it checks.
@@ -101,19 +96,19 @@ type NodeClaimCounts struct {
 	Deleting int
 }
 
-// NodePools holds each NodePool's entry, by name: the NodePool, its NodePoolFields and its NodePoolIntent, and what's
-// held against each NodePool's node and resource limits for NodeClaims about to be created. Read NodePools through its Reader: Get and List
-// return the NodePool, a deep copy unless client.UnsafeDisableDeepCopy, with its fields. Its fields count what counts
-// toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
+// NodePools holds each NodePool's entry, by name: the NodePool and its NodePoolFields, and what's held against each
+// NodePool's node and resource limits for NodeClaims about to be created. Read NodePools through its Reader: Get and
+// List return the NodePool, a deep copy unless client.UnsafeDisableDeepCopy, with its fields. Its fields count what
+// counts toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
 type NodePools struct {
-	state.Reader[string, *v1.NodePool, NodePoolFields, NodePoolIntent]
+	state.Reader[string, *v1.NodePool, NodePoolFields]
 	// store is the NodePool object store, which the NodeClaim and Node Derives feed.
 	store *nodePoolStore
 	// usage and counts are the Derives of Usage and NodeClaims, which hold for NodeClaims about to be created, and
 	// disruption the Derive of Disruption, which holds for NodeClaims about to be disrupted in place.
-	usage      *state.Derivation[string, string, *v1.NodePool, NodePoolFields, NodePoolIntent, nodeClaimUsage]
-	counts     *state.Derivation[string, string, *v1.NodePool, NodePoolFields, NodePoolIntent, nodeClaimCount]
-	disruption *state.Derivation[string, string, *v1.NodePool, NodePoolFields, NodePoolIntent, nodeClaimDisruptionCount]
+	usage      *state.Derivation[string, string, *v1.NodePool, NodePoolFields, nodeClaimUsage]
+	counts     *state.Derivation[string, string, *v1.NodePool, NodePoolFields, nodeClaimCount]
+	disruption *state.Derivation[string, string, *v1.NodePool, NodePoolFields, nodeClaimDisruptionCount]
 	nodeClaims *NodeClaims
 	// legacyNodeHealth records that DeriveLegacyNodeHealth built LegacyNodeHealth's Derive.
 	legacyNodeHealth builtOnce
@@ -125,8 +120,8 @@ type NodePools struct {
 // newNodePools returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store follows
 // from, the newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy.
 func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *node.Store, matcher *repair.PolicyMatcher) *NodePools {
-	store := state.NewObjectStore[string, *v1.NodePool, NodePoolFields, NodePoolIntent](from, state.WithClock(clk))
-	expired := state.OnExpire(intent.CountHoldExpiry(metrics.NodePoolClaimStore))
+	store := state.NewObjectStore[string, *v1.NodePool, NodePoolFields](from, state.WithClock(clk))
+	expired := state.OnExpire(countHoldExpiry(metrics.NodePoolClaimStore))
 	// Usage reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
 	// that moves them recounts it one hop later.
 	usage := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimUsageOf,

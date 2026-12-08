@@ -12,8 +12,6 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-
-The package fact is reported at the start of the package's first file. // want package:"intentHandles"
 */
 
 // Package cluster is a stand-in for pkg/cluster: it builds the shared stores, and only its State.Register adds them to
@@ -45,13 +43,13 @@ type Usage struct {
 type Unrelated struct{ Pods []string }
 
 type NodePoolUsage struct {
-	NodeClaims state.Reader[string, string, Fields, struct{}]
-	store      *state.Store[string, string, Fields, struct{}]
-	Raw        *state.Store[string, string, int, struct{}] // want `NodePoolUsage.Raw exports a raw store`
+	NodeClaims state.Reader[string, string, Fields]
+	store      *state.Store[string, string, Fields]
+	Raw        *state.Store[string, string, int] // want `NodePoolUsage.Raw exports a raw store`
 }
 
 // Store returns the raw store.
-func (u *NodePoolUsage) Store() *state.Store[string, string, Fields, struct{}] { return u.store } // want `Store returns a raw store`
+func (u *NodePoolUsage) Store() *state.Store[string, string, Fields] { return u.store } // want `Store returns a raw store`
 
 // DeriveHealth is a builder: it builds a Derive by a controller's policy, through a function of the package, so it
 // carries the builds fact.
@@ -69,7 +67,7 @@ func (u *NodePoolUsage) Healthy() bool {
 
 // NewNodePoolUsage is a builder that isn't a method: it builds a store, so it carries the builds fact too.
 func NewNodePoolUsage() *NodePoolUsage { // want NewNodePoolUsage:"builds"
-	store := state.NewStore[string, string, Fields, struct{}]()
+	store := state.NewStore[string, string, Fields]()
 	return &NodePoolUsage{NodeClaims: store.Reader, store: store}
 }
 
@@ -85,8 +83,8 @@ type Option func()
 func WithSources(sources any) Option { return func() {} }
 
 func New(opts ...Option) State {
-	nodeClaims := state.NewStore[string, string, Fields, struct{}]()
-	d := state.Derive(nodeClaims.Reader, state.NewStore[string, string, bool, struct{}]())
+	nodeClaims := state.NewStore[string, string, Fields]()
+	d := state.Derive(nodeClaims.Reader, state.NewStore[string, string, bool]())
 	d.Remove()
 	nodeClaims.Subscribe(func() {})
 	return State{NodePoolUsage: &NodePoolUsage{NodeClaims: nodeClaims.Reader, store: nodeClaims}}
@@ -134,11 +132,11 @@ type NodeClaimDerived struct{ Linked LinkedNode }
 // LinkedNode is the Node a NodeClaim links.
 type LinkedNode struct{ Node *Node }
 
-type NodeClaimEntry = state.Entry[*NodeClaim, NodeClaimDerived, struct{}]
+type NodeClaimEntry = state.Entry[*NodeClaim, NodeClaimDerived]
 
 // NodeClaims are the NodeClaim store's Reader.
 type NodeClaims struct {
-	state.Reader[string, *NodeClaim, NodeClaimDerived, struct{}]
+	state.Reader[string, *NodeClaim, NodeClaimDerived]
 }
 
 // NodeView shares the objects of the entry it views.
@@ -147,18 +145,6 @@ type NodeView struct{ nodeClaim *NodeClaim }
 func ViewOfNodeClaim(e NodeClaimEntry) NodeView { return NodeView{nodeClaim: e.Object} }
 
 func (v NodeView) NodeClaim() *NodeClaim { return v.nodeClaim }
-
-// Deletion is an intent handle pkg/cluster wraps, whose Update takes an entry as a state.Intent's does.
-type Deletion struct {
-	intent *state.Intent[string, *NodeClaim, NodeClaimDerived, struct{}, bool]
-}
-
-// Deletion's intent is never built, so it holds no handle, and its Updates are of the entries their callers pass.
-func (d *Deletion) Update(name string, e *NodeClaimEntry) error { return d.intent.Update(name, e) } // want Update:"updatesEntry"
-
-func (d *Deletion) UpdateWindow(name string, e *NodeClaimEntry) error { // want UpdateWindow:"updatesEntry"
-	return d.intent.Update(name, e)
-}
 
 // LaunchedNodes returns entries a store holds, uncopied.
 func LaunchedNodes() []NodeClaimEntry { return nil }
@@ -179,9 +165,9 @@ func usageField(c *Counts) *Usage { return &c.Usage }
 func wholeField(c *Counts) *Counts { return c }
 
 // deriveFields derives one field per Derive, and reports each field func that returns its parameter.
-func deriveFields(nodeClaims *state.Store[string, string, Fields, struct{}]) { // want deriveFields:"builds"
-	counts := state.NewStore[string, struct{}, Counts, struct{}]()
-	key := func(string, state.Entry[string, Fields, struct{}]) string { return "" }
+func deriveFields(nodeClaims *state.Store[string, string, Fields]) { // want deriveFields:"builds"
+	counts := state.NewStore[string, struct{}, Counts]()
+	key := func(string, state.Entry[string, Fields]) string { return "" }
 	state.Derive(nodeClaims.Reader, counts, key, nil, func(c *Counts) *int { return &c.Active })
 	state.Derive(nodeClaims.Reader, counts, key, nil, func(c *Counts) *map[string]int { return &c.Usage.Resources })
 	state.Derive(nodeClaims.Reader, counts, key, nil, usageField)
@@ -192,15 +178,15 @@ func deriveFields(nodeClaims *state.Store[string, string, Fields, struct{}]) { /
 }
 
 // deriveImpure derives from the source entry alone, and reports each key or value that reads a store.
-func deriveImpure(nodeClaims *state.Store[string, string, Fields, struct{}], other *state.Store[string, int, struct{}, struct{}]) { // want deriveImpure:"builds"
-	counts := state.NewStore[string, struct{}, Counts, struct{}]()
-	key := func(string, state.Entry[string, Fields, struct{}]) string { return "" }
-	state.Derive(nodeClaims.Reader, counts, key, func(_ string, e state.Entry[string, Fields, struct{}]) int { return len(e.Object) }, usageField)
-	state.Derive(nodeClaims.Reader, counts, key, func(k string, _ state.Entry[string, Fields, struct{}]) int {
+func deriveImpure(nodeClaims *state.Store[string, string, Fields], other *state.Store[string, int, struct{}]) { // want deriveImpure:"builds"
+	counts := state.NewStore[string, struct{}, Counts]()
+	key := func(string, state.Entry[string, Fields]) string { return "" }
+	state.Derive(nodeClaims.Reader, counts, key, func(_ string, e state.Entry[string, Fields]) int { return len(e.Object) }, usageField)
+	state.Derive(nodeClaims.Reader, counts, key, func(k string, _ state.Entry[string, Fields]) int {
 		e, _ := other.Get(k) // want `a key or value of state.Derive reads a store through other.Get`
 		return e.Object
 	}, usageField)
-	state.Derive(nodeClaims.Reader, counts, func(string, state.Entry[string, Fields, struct{}]) string {
+	state.Derive(nodeClaims.Reader, counts, func(string, state.Entry[string, Fields]) string {
 		for k := range other.List() { // want `a key or value of state.Derive reads a store through other.List`
 			return k
 		}
@@ -208,17 +194,11 @@ func deriveImpure(nodeClaims *state.Store[string, string, Fields, struct{}], oth
 	}, nil, usageField)
 }
 
-// FleetIntent is the intent on a Fleet's entry, whose maps are the store's own in an entry read without a copy.
-type FleetIntent struct {
-	Pods state.Intended[map[string]bool]
-	Size state.Intended[int]
-}
-
-type FleetEntry = state.Entry[*apis.Fleet, struct{}, FleetIntent]
+type FleetEntry = state.Entry[*apis.Fleet, struct{}]
 
 // Fleets are the fleet store's Reader.
 type Fleets struct {
-	state.Reader[string, *apis.Fleet, struct{}, FleetIntent]
+	state.Reader[string, *apis.Fleet, struct{}]
 }
 
 // FleetOptions is a value pkg/cluster declares, which its callers build and no store holds.

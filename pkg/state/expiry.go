@@ -25,28 +25,23 @@ import (
 	"k8s.io/utils/clock"
 )
 
-// expiry lapses a store's intent values at their Until and expires the holds against it at their TTL, as ttlcache
-// expires its items: each is a deadline in a min-heap, and one timer, on the store's clock, fires at the heap's head.
-// A lapse zeroes the value with a write of its field, which takes a new version of the field, so an Update read before
-// it conflicts, and an expiry ends the hold; either notifies the entry once the store's lock is released. Writing
-// a value replaces its deadline, an entry dropping drops its deadlines, and a hold that ends or no longer expires
-// drops its own. Readers read a value through Intended.At, so a value that lapsed reads as lapsed before the timer
-// fires. The heap is kept under the store's lock, and the timer outside it: nothing calls the clock under the lock.
+// expiry expires the holds against a store at their TTL, as ttlcache expires its items: each is a deadline in a
+// min-heap, and one timer, on the store's clock, fires at the heap's head. An expiry ends the hold, which notifies the
+// entry once the store's lock is released. A hold that ends or no longer expires drops its own deadline. The heap is
+// kept under the store's lock, and the timer outside it: nothing calls the clock under the lock.
 //
-// The timer fires through the clock's AfterFunc, so on a fake clock the deadlines a Step passes lapse and expire
-// synchronously in the Step, with the time the Step set as now, and a spec that Steps sees them once it returns. A fake
+// The timer fires through the clock's AfterFunc, so on a fake clock the deadlines a Step passes expire synchronously in
+// the Step, with the time the Step set as now, and a spec that Steps sees them once it returns. A fake
 // clock runs an AfterFunc under its own lock, so the clock can't be called while it fires: arming the timer at the
 // next deadline after it fires, and any re-arm a write makes while a timer fires anywhere, such as a Derive's commit
-// that a lapse notifies, run on a goroutine instead.
+// that an expiry notifies, run on a goroutine instead.
 type expiry[K comparable] struct {
 	heap deadlines
-	// at is each key's intent deadlines, by the index of the intent handle whose field lapses.
-	at map[K]map[int]*deadline
-	// due is the heap's head, when the timer is to fire, or zero once nothing lapses or the store closed.
+	// due is the heap's head, when the timer is to fire, or zero once nothing expires or the store closed.
 	due time.Time
 	// rearm is whether a write under the lock moved due, so that unlock arms the timer at it after releasing the lock.
 	rearm bool
-	// stopped is whether the store closed, after which nothing lapses.
+	// stopped is whether the store closed, after which nothing expires.
 	stopped bool
 
 	// timerMu guards timer and timerAt, the timer armed and when it fires. arm takes it, then the store's lock to read
@@ -56,10 +51,10 @@ type expiry[K comparable] struct {
 	timerAt time.Time
 }
 
-// deadline is when one intent field of one key lapses, or one hold expires.
+// deadline is when one hold expires.
 type deadline struct {
 	until time.Time
-	// fire lapses the field or expires the hold, under the store's lock.
+	// fire expires the hold, under the store's lock.
 	fire func()
 	// index is the deadline's index in the heap, or -1 once it left it.
 	index int
@@ -93,7 +88,7 @@ func (d *deadlines) Pop() any {
 var firing atomic.Int32
 
 // scheduleLocked adds a deadline that runs fire, under the store's lock, once until passes.
-func (c *core[K, O, D, I]) scheduleLocked(until time.Time, fire func()) *deadline {
+func (c *core[K, O, D]) scheduleLocked(until time.Time, fire func()) *deadline {
 	dl := &deadline{until: until, fire: fire}
 	heap.Push(&c.expiry.heap, dl)
 	c.dueLocked()
@@ -101,7 +96,7 @@ func (c *core[K, O, D, I]) scheduleLocked(until time.Time, fire func()) *deadlin
 }
 
 // unscheduleLocked drops a deadline, if it's still in the heap.
-func (c *core[K, O, D, I]) unscheduleLocked(dl *deadline) {
+func (c *core[K, O, D]) unscheduleLocked(dl *deadline) {
 	if dl == nil || dl.index < 0 {
 		return
 	}
@@ -110,7 +105,7 @@ func (c *core[K, O, D, I]) unscheduleLocked(dl *deadline) {
 }
 
 // dueLocked moves due to the heap's head, and has unlock re-arm the timer if it moved.
-func (c *core[K, O, D, I]) dueLocked() {
+func (c *core[K, O, D]) dueLocked() {
 	e := &c.expiry
 	var due time.Time
 	if !e.stopped && len(e.heap) > 0 {
@@ -121,50 +116,9 @@ func (c *core[K, O, D, I]) dueLocked() {
 	}
 }
 
-// lapseLocked makes the field of the store's id-th intent handle under key lapse at until, replacing its deadline, or
-// never for a zero until.
-func (c *core[K, O, D, I]) lapseLocked(key K, id int, until time.Time) {
-	e := &c.expiry
-	dl, ok := e.at[key][id]
-	switch {
-	case ok && until.IsZero():
-		c.unscheduleLocked(dl)
-		if delete(e.at[key], id); len(e.at[key]) == 0 {
-			delete(e.at, key)
-		}
-	case ok:
-		dl.until = until
-		heap.Fix(&e.heap, dl.index)
-		c.dueLocked()
-	case !until.IsZero():
-		if e.at == nil {
-			e.at = map[K]map[int]*deadline{}
-		}
-		if e.at[key] == nil {
-			e.at[key] = map[int]*deadline{}
-		}
-		e.at[key][id] = c.scheduleLocked(until, func() {
-			if delete(e.at[key], id); len(e.at[key]) == 0 {
-				delete(e.at, key)
-			}
-			f := c.intentFields[id]
-			c.intentLocked(key, id, func(i I) I { f.clear(&i); return i })
-		})
-	}
-}
-
-// dropDeadlinesLocked drops the deadlines of key's intent, for an entry that dropped with it.
-func (c *core[K, O, D, I]) dropDeadlinesLocked(key K) {
-	e := &c.expiry
-	for _, dl := range e.at[key] {
-		c.unscheduleLocked(dl)
-	}
-	delete(e.at, key)
-}
-
-// arm arms the timer at due, or stops it once nothing lapses, unless it's armed at due already. It runs without the
+// arm arms the timer at due, or stops it once nothing expires, unless it's armed at due already. It runs without the
 // store's lock, on a goroutine while a timer fires (see firing).
-func (c *core[K, O, D, I]) arm() {
+func (c *core[K, O, D]) arm() {
 	if firing.Load() > 0 {
 		go c.armNow()
 		return
@@ -172,7 +126,7 @@ func (c *core[K, O, D, I]) arm() {
 	c.armNow()
 }
 
-func (c *core[K, O, D, I]) armNow() {
+func (c *core[K, O, D]) armNow() {
 	e := &c.expiry
 	e.timerMu.Lock()
 	c.mu.Lock()
@@ -205,11 +159,11 @@ func (c *core[K, O, D, I]) armNow() {
 	e.timerMu.Unlock()
 }
 
-// fire lapses every value and expires every hold whose deadline has passed at at, the deadline the timer was armed
+// fire expires every hold whose deadline has passed at at, the deadline the timer was armed
 // for, or the time a fake clock's Step set, which the timer's channel holds, if it's later; which notifies their
 // entries, and re-arms the timer at the next deadline. A timer whose deadline is no longer due, as a write moved it,
 // does nothing.
-func (c *core[K, O, D, I]) fire(at time.Time, timer *clock.Timer) {
+func (c *core[K, O, D]) fire(at time.Time, timer *clock.Timer) {
 	firing.Add(1)
 	defer firing.Add(-1)
 	now := at
@@ -236,7 +190,7 @@ func (c *core[K, O, D, I]) fire(at time.Time, timer *clock.Timer) {
 }
 
 // stopExpiry stops the timer for good, for a store that closed.
-func (c *core[K, O, D, I]) stopExpiry() {
+func (c *core[K, O, D]) stopExpiry() {
 	c.mu.Lock()
 	c.expiry.stopped = true
 	c.dueLocked()

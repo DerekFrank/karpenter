@@ -109,16 +109,16 @@ func nodePoolRequirements(nodePool *v1.NodePool) scheduling.Requirements {
 }
 
 // NodeOverlayEntry is a NodeOverlay's entry.
-type NodeOverlayEntry = state.Entry[*v1alpha1.NodeOverlay, struct{}, struct{}]
+type NodeOverlayEntry = state.Entry[*v1alpha1.NodeOverlay, struct{}]
 
 // NodeOverlays are the NodeOverlays, an object store by name, which follows them with the NodeOverlay feature gate.
 type NodeOverlays struct {
-	state.Reader[string, *v1alpha1.NodeOverlay, struct{}, struct{}]
-	store *state.Store[string, *v1alpha1.NodeOverlay, struct{}, struct{}]
+	state.Reader[string, *v1alpha1.NodeOverlay, struct{}]
+	store *state.Store[string, *v1alpha1.NodeOverlay, struct{}]
 }
 
 func newNodeOverlays(from state.Newest) *NodeOverlays {
-	store := state.NewObjectStore[string, *v1alpha1.NodeOverlay, struct{}, struct{}](from)
+	store := state.NewObjectStore[string, *v1alpha1.NodeOverlay, struct{}](from)
 	return &NodeOverlays{Reader: store.Reader, store: store}
 }
 
@@ -127,26 +127,26 @@ func newNodeOverlays(from state.Newest) *NodeOverlays {
 // stores keyed as the instance types and offerings are, by NodeClass and name, which one-key Derives carry onto those
 // entries' CapacityOverlays and PriceOverlays.
 type Adjustments struct {
-	capacity    *state.Store[InstanceTypeKey, CapacityOverlays, struct{}, struct{}]
-	price       *state.Store[OfferingKey, PriceOverlays, struct{}, struct{}]
+	capacity    *state.Store[InstanceTypeKey, CapacityOverlays, struct{}]
+	price       *state.Store[OfferingKey, PriceOverlays, struct{}]
 	nodeClasses *NodeClasses
 }
 
 func newAdjustments(instanceTypes *InstanceTypes, nodeClasses *NodeClasses) *Adjustments {
 	a := &Adjustments{
-		capacity:    state.NewStore[InstanceTypeKey, CapacityOverlays, struct{}, struct{}](),
-		price:       state.NewStore[OfferingKey, PriceOverlays, struct{}, struct{}](),
+		capacity:    state.NewStore[InstanceTypeKey, CapacityOverlays, struct{}](),
+		price:       state.NewStore[OfferingKey, PriceOverlays, struct{}](),
 		nodeClasses: nodeClasses,
 	}
 	state.Derive(a.capacity.Reader, instanceTypes.store,
-		func(k InstanceTypeKey, _ state.Entry[CapacityOverlays, struct{}, struct{}]) InstanceTypeKey { return k },
-		func(_ InstanceTypeKey, e state.Entry[CapacityOverlays, struct{}, struct{}]) state.Value[CapacityOverlays] {
+		func(k InstanceTypeKey, _ state.Entry[CapacityOverlays, struct{}]) InstanceTypeKey { return k },
+		func(_ InstanceTypeKey, e state.Entry[CapacityOverlays, struct{}]) state.Value[CapacityOverlays] {
 			return state.Value[CapacityOverlays]{V: e.Object}
 		},
 		func(f *InstanceTypeDerived) *CapacityOverlays { return &f.CapacityOverlays })
 	state.Derive(a.price.Reader, instanceTypes.offerings,
-		func(k OfferingKey, _ state.Entry[PriceOverlays, struct{}, struct{}]) OfferingKey { return k },
-		func(_ OfferingKey, e state.Entry[PriceOverlays, struct{}, struct{}]) state.Value[PriceOverlays] {
+		func(k OfferingKey, _ state.Entry[PriceOverlays, struct{}]) OfferingKey { return k },
+		func(_ OfferingKey, e state.Entry[PriceOverlays, struct{}]) state.Value[PriceOverlays] {
 			return state.Value[PriceOverlays]{V: e.Object}
 		},
 		func(f *OfferingDerived) *PriceOverlays { return &f.PriceOverlays })

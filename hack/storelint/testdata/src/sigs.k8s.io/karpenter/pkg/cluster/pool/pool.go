@@ -32,14 +32,14 @@ type Fields struct {
 
 // Store is the kind's store, which pkg/cluster wires and State.Register adds to the manager.
 type Store struct {
-	state.Reader[string, string, Fields, struct{}]
-	store *state.Store[string, string, Fields, struct{}]
-	Raw   *state.Store[string, string, int, struct{}] // want `Store.Raw exports a raw store`
+	state.Reader[string, string, Fields]
+	store *state.Store[string, string, Fields]
+	Raw   *state.Store[string, string, int] // want `Store.Raw exports a raw store`
 }
 
 // New builds the kind's store, so it carries the builds fact.
 func New() *Store { // want New:"builds"
-	store := state.NewStore[string, string, Fields, struct{}]()
+	store := state.NewStore[string, string, Fields]()
 	return &Store{Reader: store.Reader, store: store}
 }
 
@@ -52,7 +52,7 @@ func (s *Store) DeriveHealth(unhealthy func(string) bool) { // want DeriveHealth
 func (s *Store) Start(ctx context.Context) error { return s.store.Start(ctx) }
 
 // Inner returns the raw store.
-func (s *Store) Inner() *state.Store[string, string, Fields, struct{}] { return s.store } // want `Inner returns a raw store`
+func (s *Store) Inner() *state.Store[string, string, Fields] { return s.store } // want `Inner returns a raw store`
 
 // Healthy reads the store, and builds nothing.
 func (s *Store) Healthy() bool {

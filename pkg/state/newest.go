@@ -45,8 +45,8 @@ type Newest interface {
 	Holds(key types.NamespacedName, uid types.UID) bool
 }
 
-type newestOf[K comparable, S client.Object, D, I any] struct {
-	core  *core[K, S, D, I]
+type newestOf[K comparable, S client.Object, D any] struct {
+	core  *core[K, S, D]
 	from  Newest
 	key   func(types.NamespacedName) K
 	in    func(S) bool
@@ -55,11 +55,11 @@ type newestOf[K comparable, S client.Object, D, I any] struct {
 	unsubscribe func()
 }
 
-func (n *newestOf[K, S, D, I]) synced() bool { return n.swept.Load() && n.from.HasSynced() }
+func (n *newestOf[K, S, D]) synced() bool { return n.swept.Load() && n.from.HasSynced() }
 
 // start waits for from to sync, then applies every key it holds. Notifications meanwhile apply the newest version too,
 // which is idempotent.
-func (n *newestOf[K, S, D, I]) start(ctx context.Context) error {
+func (n *newestOf[K, S, D]) start(ctx context.Context) error {
 	if !n.swept.Load() && toolscache.WaitForCacheSync(ctx.Done(), n.from.HasSynced) {
 		n.sweep()
 	}
@@ -67,14 +67,14 @@ func (n *newestOf[K, S, D, I]) start(ctx context.Context) error {
 	return nil
 }
 
-func (n *newestOf[K, S, D, I]) stop() { n.unsubscribe() }
+func (n *newestOf[K, S, D]) stop() { n.unsubscribe() }
 
 // sweep applies every key from holds, then delivers each one's entry to the store's subscribers on its own goroutine
 // before it reports the store swept. A notification can commit a key on another goroutine before the sweep reads it, and
 // notifies that goroutine's subscribers only after its unlock, so the sweep's own apply of the key, which then commits
 // nothing, would otherwise let the store report synced before the Derives from it have run for an object the source held
 // when it synced. Subscribers are level-based, so the extra delivery is a recompute that compares equal.
-func (n *newestOf[K, S, D, I]) sweep() {
+func (n *newestOf[K, S, D]) sweep() {
 	for _, name := range n.from.Keys() {
 		n.apply(name)
 		n.core.touch(n.key(name))
@@ -86,7 +86,7 @@ func (n *newestOf[K, S, D, I]) sweep() {
 // it's newer than the entry's, so an older read loses to a newer one. A removal has no version, so a read from before a
 // removal can commit after it once from has dropped the object's UID; apply reads again after each commit, and repeats
 // while what it reads isn't what it committed, so the last commit is from a read after every earlier one.
-func (n *newestOf[K, S, D, I]) apply(name types.NamespacedName) {
+func (n *newestOf[K, S, D]) apply(name types.NamespacedName) {
 	k := n.key(name)
 	obj, ok := n.read(name)
 	for {
@@ -100,7 +100,7 @@ func (n *newestOf[K, S, D, I]) apply(name types.NamespacedName) {
 }
 
 // read returns the newest version of the object named name that the store holds, if from holds one it accepts.
-func (n *newestOf[K, S, D, I]) read(name types.NamespacedName) (S, bool) {
+func (n *newestOf[K, S, D]) read(name types.NamespacedName) (S, bool) {
 	var obj S
 	o, ok := n.from.Get(name)
 	if ok {
@@ -113,9 +113,9 @@ func (n *newestOf[K, S, D, I]) read(name types.NamespacedName) (S, bool) {
 // commit holds obj under k, or removes k's object when ok is false. Within one object, an older resourceVersion loses,
 // and one as new as the object held replaces it, so the store converges on the copy the source serves last for a version,
 // such as the cache's copy of an overlay write. A removed object, and one another UID replaced, joins the slot's gone set while from still
-// holds its UID, so a stale read of it loses, and the next object under the name is a new object, which drops the
-// entry's intent.
-func (n *newestOf[K, S, D, I]) commit(name types.NamespacedName, k K, obj S, ok bool) {
+// holds its UID, so a stale read of it loses, and the next object under the name is a new object, which ends the
+// holds on the entry.
+func (n *newestOf[K, S, D]) commit(name types.NamespacedName, k K, obj S, ok bool) {
 	c := n.core
 	c.mu.Lock()
 	defer c.unlock()
@@ -142,21 +142,19 @@ func (n *newestOf[K, S, D, I]) commit(name types.NamespacedName, k K, obj S, ok 
 }
 
 // serves returns whether from serves obj, by its UID, under name now, as an object the store accepts.
-func (n *newestOf[K, S, D, I]) serves(name types.NamespacedName, obj S) bool {
+func (n *newestOf[K, S, D]) serves(name types.NamespacedName, obj S) bool {
 	o, ok := n.read(name)
 	return ok && o.GetUID() == obj.GetUID()
 }
 
-// buryLocked removes k's object, which drops the entry's intent, and records its UID as gone while from still holds it,
-// so that a stale read of it is dropped. Once from doesn't hold the UID no event of it can arrive, which is what
-// pruneLocked drops a record on, so recording one then would only be undone.
-func (n *newestOf[K, S, D, I]) buryLocked(name types.NamespacedName, k K, cur *slot[S, D, I]) {
+// buryLocked removes k's object, and records its UID as gone while from still holds it, so that a stale read of it is
+// dropped. Once from doesn't hold the UID no event of it can arrive, which is what pruneLocked drops a record on, so
+// recording one then would only be undone.
+func (n *newestOf[K, S, D]) buryLocked(name types.NamespacedName, k K, cur *slot[S, D]) {
 	next := *cur
 	next.exists = false
 	var none S
-	var zero I
-	next.entry.Object, next.entry.Intent, next.entry.version = none, zero, n.core.objectVersionLocked()
-	n.core.dropDeadlinesLocked(k)
+	next.entry.Object = none
 	if uid := cur.entry.Object.GetUID(); n.from.Holds(name, uid) {
 		next.gone = append(slices.Clip(cur.gone), uid)
 	}
@@ -166,7 +164,7 @@ func (n *newestOf[K, S, D, I]) buryLocked(name types.NamespacedName, k K, cur *s
 
 // pruneLocked drops the UIDs gone under k that from no longer holds: from has dropped them, so no read can return them
 // again.
-func (n *newestOf[K, S, D, I]) pruneLocked(name types.NamespacedName, k K) {
+func (n *newestOf[K, S, D]) pruneLocked(name types.NamespacedName, k K) {
 	cur, ok := n.core.load(k)
 	if !ok || len(cur.gone) == 0 {
 		return

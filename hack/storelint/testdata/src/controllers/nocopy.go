@@ -145,10 +145,3 @@ func writeSources(pools *cluster.Fleets, view cluster.NodeView, passed cluster.F
 	view.NodeClaim().DeepCopy().Status.ProviderID = "a"
 	passed.Object.Conditions = nil // want `passed.Object.Conditions writes through an object a store holds`
 }
-
-// writeIntent writes the Intent of an entry read without a copy, whose maps are the store's, outside a test, where
-// writing an intent at all is the intent rule's too.
-func writeIntent(pools *cluster.Fleets) {
-	shared, _ := pools.Get("a", client.UnsafeDisableDeepCopy)
-	shared.Intent.Pods.Value["a"] = true // want `shared.Intent.Pods.Value\["a"\] writes through an object a store holds` `writes the intent cluster.FleetIntent.Pods in a package that holds no handle of it`
-}

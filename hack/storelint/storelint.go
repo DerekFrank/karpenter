@@ -16,7 +16,7 @@ limitations under the License.
 
 // Package storelint checks the state rules pkg/state/AGENTS.md lays out:
 //
-//   - Stores, Derives, indexes and intent handles are built in pkg/state itself, in pkg/cluster, or in a test.
+//   - Stores, Derives and indexes are built in pkg/state itself, in pkg/cluster, or in a test.
 //     A pkg/cluster function or method that builds one, itself or through its package, carries the builds fact,
 //     cluster.New aside, and outside pkg/state and pkg/cluster is called only from a controller's
 //     Register(context.Context, manager.Manager) error method, or a test: a controller passes its policy to a
@@ -25,39 +25,30 @@ limitations under the License.
 //   - A store pkg/cluster builds is shared, and is added to a manager only by cluster.State.Register; outside
 //     pkg/cluster no store can be reached to add, since pkg/cluster exports only Readers.
 //   - An object a store holds is the informer cache's, so it's never passed to a client write, nor read through
-//     StatusConditions() without options, and an entry read without a copy is never passed to an intent's Update.
+//     StatusConditions() without options.
 //   - A controller that reads stores requeues after a wall-clock deadline only, on a line that says so with
 //     //storelint:deadline <reason>, or polls what no store holds, on a line that says so with
 //     //storelint:poll <what it polls>.
 //   - Every Contribution has a statetest.ExpectContribution test in the package that declares it, the shared ones in
 //     pkg/state and pkg/utils/resources too.
-//   - A map or slice field of a store's Derived or Intent fields says what bounds it with a // bounded: comment.
-//   - pkg/cluster exports no raw *state.Store, only Readers and intent handles.
+//   - A map or slice field of a store's Derived fields says what bounds it with a // bounded: comment.
+//   - pkg/cluster exports no raw *state.Store, only Readers.
 //   - A Derive's target has a reader besides a source: waking a controller on part of an entry is Source's job.
 //   - A Derive's field func returns the address of one field of the Derived it's given (&d.X), never its parameter,
 //     the whole Derived, in tests too: one Derive writes one field.
 //   - A Derive's key and value read no store's entries, outside tests: nothing recomputes them on another store's
 //     change, so a Derive from that store carries what they need onto the source's own entry.
-//   - Each intent field of a store type has one handle, built in one place outside tests: one state.NewIntent, or one
-//     call of a function that passes its own store and field func on to one, such as pkg/cluster/internal/intent's New.
 //   - An object a store holds is written by nobody but its informer: outside pkg/state, tests included, nothing assigns,
-//     increments, stores an element of, deletes from or calls a Set* method of a part of one, nor of the Intent of an
-//     entry read without a copy; checkHeldWrites says what it follows.
+//     increments, stores an element of, deletes from or calls a Set* method of a part of one; checkHeldWrites says what
+//     it follows.
 //   - Only Derives write Derived: outside pkg/state, tests included, nothing assigns an entry's Derived or a part of
 //     it.
-//   - Only an intent's handle writes it: outside tests, an assignment to an entry's intent field is in a package that
-//     holds the field's handle, and is followed, in the innermost function it's in, by an Update of that handle.
 //   - Every hold is handled: outside pkg/state and tests, every path from a Reserve* that returns holds releases
 //     them, returns them, stores them on a field or passes them on, such as to a write that releases them if it
 //     definitely fails, before it returns or loops back to the Reserve*. The check is approximate; checkReservation
 //     says how.
 //   - A test outside pkg/state and pkg/cluster builds cluster state over the env's Sources: its cluster.New passes
 //     cluster.WithSources, as expectations.NewClusterState, which a suite uses, does.
-//   - An intent handle's Update(key, &e) Updates an entry a Get of the same key returned in the same function: outside
-//     pkg/state and tests, the last assignment of e before the Update is a Get of a pkg/state or pkg/cluster Reader,
-//     or a handle that embeds one, by the same key expression, or an earlier Update of the same key wrote e back. A
-//     function that Updates the entry it's passed, at a key computed from its parameters, carries the updatesEntry
-//     fact, and its calls are checked in its place, one level up; checkUpdatedEntries says how.
 package storelint
 
 import (
@@ -84,9 +75,9 @@ const (
 	clientPkg  = "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// builders are the pkg/state functions that build a store, a Derive or an intent handle.
+// builders are the pkg/state functions that build a store, a Derive or an index.
 var builders = map[string]bool{
-	"NewObjectStore": true, "NewStore": true, "Derive": true, "DeriveFrom": true, "NewIntent": true, "NewIndex": true,
+	"NewObjectStore": true, "NewStore": true, "Derive": true, "DeriveFrom": true, "NewIndex": true,
 }
 
 // derives are the builders whose second argument is the target they write.
@@ -104,10 +95,10 @@ var Analyzer = &analysis.Analyzer{
 	Doc:       "checks where state stores are built and started, that the objects they hold aren't written, and the rules of pkg/state/AGENTS.md",
 	Requires:  []*analysis.Analyzer{inspect.Analyzer, buildssa.Analyzer},
 	Run:       run,
-	FactTypes: []analysis.Fact{new(builds), new(intentConstructor), new(handles), new(intentHandles), new(getsKey), new(updatesEntry)},
+	FactTypes: []analysis.Fact{new(builds)},
 }
 
-// builds is the fact of a pkg/cluster function or method that builds a store, a Derive, an index or an intent handle,
+// builds is the fact of a pkg/cluster function or method that builds a store, a Derive or an index,
 // itself or through a function of its package, such as Clusters.DeriveNodeHealth: a builder, which a controller calls
 // from its Register with its policy. cluster.New, which builds the state every controller is given, carries none.
 type builds struct{ Builder bool }
@@ -149,7 +140,6 @@ func run(pass *analysis.Pass) (any, error) {
 	checkNodeEntryFields(pass, in)
 	checkFieldFuncs(pass, in)
 	checkPureValues(pass, in)
-	checkIntents(pass, h)
 	checkDerivedWrites(pass, h, in)
 	checkHeldWrites(pass, h, in)
 	checkClaims(pass)
@@ -181,32 +171,6 @@ func checkCall(pass *analysis.Pass, h *held, call *ast.CallExpr, stack []ast.Nod
 	if obj, ok := conditionsOfHeldObject(pass, h, call); ok {
 		pass.Reportf(call.Pos(), "%s is the informer cache's object, which StatusConditions() writes: pass status.WithObservedOnly()", types.ExprString(obj))
 	}
-	if e, ok := updatedSharedEntry(pass, h, call); ok {
-		pass.Reportf(call.Pos(), "%s was read without a copy, so its Intent is the store's own: Update an entry a read that copies returned", types.ExprString(e))
-	}
-}
-
-// updatedSharedEntry returns the entry an intent handle's Update, or a pkg/cluster handle's Update method such as
-// DriftWindows.Update, is passed the address of, Update(key, &e), if it's an entry a read returned without a copy: a change to
-// its Intent before the Update changes the store's.
-func updatedSharedEntry(pass *analysis.Pass, h *held, call *ast.CallExpr) (ast.Expr, bool) {
-	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
-	if !ok || !strings.HasPrefix(fn.Name(), "Update") || fn.Pkg() == nil || (fn.Pkg().Path() != statePkg && !inCluster(fn.Pkg().Path())) {
-		return nil, false
-	}
-	if sig := fn.Type().(*types.Signature); sig.Recv() == nil {
-		return nil, false
-	}
-	for _, arg := range call.Args {
-		u, ok := ast.Unparen(arg).(*ast.UnaryExpr)
-		if !ok || u.Op != token.AND || !named(pass.TypesInfo.TypeOf(u.X), statePkg, "Entry") {
-			continue
-		}
-		if h.sharedEntry(u.X, 0) {
-			return ast.Unparen(u.X), true
-		}
-	}
-	return nil, false
 }
 
 // builder returns the name of the pkg/state builder call calls, if it calls one.
@@ -253,8 +217,8 @@ func clusterBuilder(pass *analysis.Pass, call *ast.CallExpr) (string, bool) {
 	return types.ExprString(call.Fun), true
 }
 
-// exportBuilders exports the builds fact of each function and method of the package that builds a store, a Derive, an
-// index or an intent handle, itself or through a function or method of the package, or of another package,
+// exportBuilders exports the builds fact of each function and method of the package that builds a store, a Derive or
+// an index, itself or through a function or method of the package, or of another package,
 // that does. cluster.New builds the state a controller is given, once, where the operator is wired, and carries no
 // fact.
 func exportBuilders(pass *analysis.Pass) {
@@ -528,7 +492,7 @@ func contribution(tn *types.TypeName) bool {
 }
 
 // checkBounded reports a map or slice field, declared in the package, of a type the package uses as a store's Derived
-// or Intent fields, without a // bounded: comment, and of the structs those fields nest.
+// fields, without a // bounded: comment, and of the structs those fields nest.
 func checkBounded(pass *analysis.Pass) {
 	fields := map[*types.Var]*ast.Field{}
 	for _, f := range pass.Files {
@@ -556,7 +520,7 @@ func checkBounded(pass *analysis.Pass) {
 			return
 		}
 		if n.Obj().Pkg().Path() == statePkg {
-			// An Intended[V] holds V.
+			// A pkg/state type, such as a Value[V], holds its type arguments.
 			for i := range n.TypeArgs().Len() {
 				check(n.TypeArgs().At(i))
 			}
@@ -587,10 +551,9 @@ func checkBounded(pass *analysis.Pass) {
 		default:
 			continue
 		}
-		args := n.TypeArgs()
-		// Store and Reader are [K, O, D, I]; Entry is [O, D, I].
-		for i := args.Len() - 2; i >= 0 && i < args.Len(); i++ {
-			check(args.At(i))
+		// Store and Reader are [K, O, D]; Entry is [O, D].
+		if args := n.TypeArgs(); args.Len() > 0 {
+			check(args.At(args.Len() - 1))
 		}
 	}
 }

@@ -57,7 +57,7 @@ type Contribution[F, C any] interface {
 
 // Derivation keeps the Derived fields of a store's entries up to date from the entries of another store. Make one with
 // Derive.
-type Derivation[K1, K2 comparable, O2, D2, I2, C any] struct {
+type Derivation[K1, K2 comparable, O2, D2, C any] struct {
 	// update writes next in place of prev to the field the Derive names.
 	update func(fields *D2, next, prev C)
 	// equal is the contribution's Equal: whether next would leave the field as prev did.
@@ -73,7 +73,7 @@ type Derivation[K1, K2 comparable, O2, D2, I2, C any] struct {
 	// object, and whether the source exists.
 	uidOf      func(slot any) (types.UID, bool)
 	fromSynced func() bool
-	to         *core[K2, O2, D2, I2]
+	to         *core[K2, O2, D2]
 
 	// slots are what each source key contributes, under to's lock: its real record, and what Reserve holds for it.
 	slots map[K1]sourceSlot[K2, C]
@@ -158,24 +158,24 @@ func (r record[K, C]) has(k K) bool {
 	return k != zero && r.key == k
 }
 
-func (c *core[K, O, D, I]) lock() { c.mu.Lock() }
+func (c *core[K, O, D]) lock() { c.mu.Lock() }
 
-func (c *core[K, O, D, I]) now() time.Time { return c.clock.Now() }
+func (c *core[K, O, D]) now() time.Time { return c.clock.Now() }
 
-func (c *core[K, O, D, I]) derivedOfLocked(key K) D {
+func (c *core[K, O, D]) derivedOfLocked(key K) D {
 	sl, _ := c.load(key)
 	return sl.entry.Derived
 }
 
 // entryLocked returns key's entry as the store holds it, without copying it.
-func (c *core[K, O, D, I]) entryLocked(key K) Entry[O, D, I] {
+func (c *core[K, O, D]) entryLocked(key K) Entry[O, D] {
 	sl, _ := c.load(key)
 	return sl.entry
 }
 
 // addSourceLocked records what feeds the store: synced, which the store's Synced waits on, stop, which Close calls,
 // and gone, if it isn't nil, which is called under the lock with each key whose object goes.
-func (c *core[K, O, D, I]) addSourceLocked(id any, synced func() bool, stop func(), gone func(K)) {
+func (c *core[K, O, D]) addSourceLocked(id any, synced func() bool, stop func(), gone func(K)) {
 	c.sources[id] = synced
 	c.stops[id] = stop
 	if gone != nil {
@@ -183,7 +183,7 @@ func (c *core[K, O, D, I]) addSourceLocked(id any, synced func() bool, stop func
 	}
 }
 
-func (c *core[K, O, D, I]) removeSourceLocked(id any) {
+func (c *core[K, O, D]) removeSourceLocked(id any) {
 	delete(c.sources, id)
 	delete(c.stops, id)
 	delete(c.gones, id)
@@ -192,7 +192,7 @@ func (c *core[K, O, D, I]) removeSourceLocked(id any) {
 // goneLocked tells each source of the store that key's object went: an object store's object removed or replaced
 // under another UID, or the object a feed reports for a store from NewStore removed. It's called once the slot without
 // the object is stored, so what a source writes to key's Derived lands on it.
-func (c *core[K, O, D, I]) goneLocked(key K) {
+func (c *core[K, O, D]) goneLocked(key K) {
 	for _, gone := range c.gones {
 		gone(key)
 	}
@@ -207,20 +207,20 @@ func (fromObject) deriveOption() {}
 
 // FromObject is the option of a Derive whose key and value read only the source entry's object, such as a Node's
 // NodePool label: it recomputes an entry's contribution only when its object changes, so a change of the entry's
-// Derived or Intent, such as a pod binding to a Node, costs a comparison. The source's object type is comparable, as a
+// Derived, such as a pod binding to a Node, costs a comparison. The source's object type is comparable, as a
 // pointer to an API object is, or the Derive panics. A DeriveFrom reads the object through ObjectTile instead.
 func FromObject() DeriveOption { return fromObject{} }
 
 // Keys is a Derive's key: the one key in to that a source entry contributes to, the zero key for none, the set of
 // keys it contributes to, each once, empty for none, or a GenericSelector of them, nil for none.
-type Keys[K1 comparable, O1, D1, I1 any, K2 comparable] interface {
-	func(K1, Entry[O1, D1, I1]) K2 | func(K1, Entry[O1, D1, I1]) []K2 | func(K1, Entry[O1, D1, I1]) GenericSelector[K2]
+type Keys[K1 comparable, O1, D1 any, K2 comparable] interface {
+	func(K1, Entry[O1, D1]) K2 | func(K1, Entry[O1, D1]) []K2 | func(K1, Entry[O1, D1]) GenericSelector[K2]
 }
 
 // Derive keeps one field of the Derived fields of to's entries up to date from from's entries, such as each NodeClaim's
 // capacity summed onto its NodePool's Usage. Each entry of from contributes value(key, entry) to the field that field
 // points to in the Derived fields under each key that key returns in to, dispatched to the contribution's Update as
-// Contribution describes. field returns the address of one field of the fields it's given, as NewIntent's does, such
+// Contribution describes. field returns the address of one field of the fields it's given, such
 // as func(f *NodePoolFields) *int { return &f.Drifted }, never the fields themselves: a Derived that is the field alone
 // is a one-field struct. A join is a Derive onto an entry, such as a Node onto its NodeClaim's entry.
 //
@@ -238,41 +238,41 @@ type Keys[K1 comparable, O1, D1, I1 any, K2 comparable] interface {
 // Derive is DeriveFrom of the tile of from's entries that is the whole entry, which a change of the entry always moves,
 // or, with FromObject, only one of its object: Derive applies from's entries before it returns, and each change of from
 // after from's lock is released, so to can briefly lag from. to is synced once from is.
-func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, C], KS Keys[K1, O1, D1, I1, K2]](from Reader[K1, O1, D1, I1], to *Store[K2, O2, D2, I2],
-	key KS, value func(K1, Entry[O1, D1, I1]) C, field func(*D2) *F, opts ...DeriveOption) *Derivation[K1, K2, O2, D2, I2, C] {
+func Derive[K1, K2 comparable, O1, D1, O2, D2, F any, C Contribution[F, C], KS Keys[K1, O1, D1, K2]](from Reader[K1, O1, D1], to *Store[K2, O2, D2],
+	key KS, value func(K1, Entry[O1, D1]) C, field func(*D2) *F, opts ...DeriveOption) *Derivation[K1, K2, O2, D2, C] {
 	cfg := deriveConfigOf[O1](opts)
 	if cfg.fromObject && !reflect.TypeFor[O1]().Comparable() {
 		panic(fmt.Sprintf("FromObject of a store of %s, which isn't comparable", reflect.TypeFor[O1]()))
 	}
 	byObject := cfg.fromObject
-	tile := TileOf(from, func(_ K1, e Entry[O1, D1, I1]) entryTile[O1, D1, I1] {
-		return entryTile[O1, D1, I1]{entry: e, byObject: byObject}
+	tile := TileOf(from, func(_ K1, e Entry[O1, D1]) entryTile[O1, D1] {
+		return entryTile[O1, D1]{entry: e, byObject: byObject}
 	})
-	keyOf, selOf, set := recordKeys[K1, Entry[O1, D1, I1], K2, C](any(key))
-	var tileKey func(K1, entryTile[O1, D1, I1]) record[K2, C]
-	var tileSel func(K1, entryTile[O1, D1, I1]) GenericSelector[K2]
+	keyOf, selOf, set := recordKeys[K1, Entry[O1, D1], K2, C](any(key))
+	var tileKey func(K1, entryTile[O1, D1]) record[K2, C]
+	var tileSel func(K1, entryTile[O1, D1]) GenericSelector[K2]
 	if keyOf != nil {
-		tileKey = func(k K1, t entryTile[O1, D1, I1]) record[K2, C] { return keyOf(k, t.entry) }
+		tileKey = func(k K1, t entryTile[O1, D1]) record[K2, C] { return keyOf(k, t.entry) }
 	}
 	if selOf != nil {
-		tileSel = func(k K1, t entryTile[O1, D1, I1]) GenericSelector[K2] { return selOf(k, t.entry) }
+		tileSel = func(k K1, t entryTile[O1, D1]) GenericSelector[K2] { return selOf(k, t.entry) }
 	}
 	how := never
 	if byObject {
 		how = onChange
 	}
-	return derive(tile, how, to, tileKey, tileSel, set, func(k K1, t entryTile[O1, D1, I1]) C { return value(k, t.entry) }, field, cfg)
+	return derive(tile, how, to, tileKey, tileSel, set, func(k K1, t entryTile[O1, D1]) C { return value(k, t.entry) }, field, cfg)
 }
 
 // entryTile is a Derive's tile of a source entry: the entry itself. Two compare equal only for a Derive FromObject,
 // and only when they hold the same object, so a plain Derive recomputes on every change of the entry.
-type entryTile[O, D, I any] struct {
-	entry    Entry[O, D, I]
+type entryTile[O, D any] struct {
+	entry    Entry[O, D]
 	byObject bool
 }
 
 // Equal returns whether the entries hold the same object, for a Derive FromObject, and false otherwise.
-func (e entryTile[O, D, I]) Equal(o entryTile[O, D, I]) bool {
+func (e entryTile[O, D]) Equal(o entryTile[O, D]) bool {
 	return e.byObject && any(e.entry.Object) == any(o.entry.Object)
 }
 
@@ -331,7 +331,7 @@ func recordOf[K1, K2 comparable, A, C any](k K1, a A, keyOf func(K1, A) record[K
 
 // addToTargetLocked registers d as a source of its target, and, keyed by selectors, as a listener of the Terms each
 // target write touches.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) addToTargetLocked() {
+func (d *Derivation[K1, K2, O2, D2, C]) addToTargetLocked() {
 	d.to.addSourceLocked(d, d.synced, d.stop, d.targetGoneLocked)
 	if d.selected != nil {
 		d.to.addListenerLocked(d)
@@ -339,11 +339,11 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) addToTargetLocked() {
 }
 
 // synced returns whether the target holds what from held once from synced.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) synced() bool { return d.swept.Load() && d.fromSynced() }
+func (d *Derivation[K1, K2, O2, D2, C]) synced() bool { return d.swept.Load() && d.fromSynced() }
 
 // stop stops following from, leaving what it contributed, and stops the expiry of its holds,
 // which then hold until they're covered or released.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) stop() {
+func (d *Derivation[K1, K2, O2, D2, C]) stop() {
 	d.unsubscribe()
 	d.to.lock()
 	defer d.to.unlock()
@@ -362,7 +362,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) stop() {
 // Remove stops following from and takes back everything the Derivation contributed, ending its holds, for a Derivation
 // whose configuration is replaced. The target forgets the Derivation, so a Derivation built and removed leaves nothing
 // behind. A removed Derivation grants nothing.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) Remove() {
+func (d *Derivation[K1, K2, O2, D2, C]) Remove() {
 	d.unsubscribe()
 	d.to.lock()
 	d.removed = true
@@ -390,7 +390,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) Remove() {
 }
 
 // apply applies k's latest entry (derive).
-func (d *Derivation[K1, K2, O2, D2, I2, C]) apply(k K1) { d.applyFrom(k) }
+func (d *Derivation[K1, K2, O2, D2, C]) apply(k K1) { d.applyFrom(k) }
 
 // commitLocked takes next, computed from the source slot read, as source k's real record. While k holds, the field
 // counts the hold, and a real record that changes underneath it moves nothing; one that covers the hold ends it in the
@@ -401,7 +401,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) apply(k K1) { d.applyFrom(k) }
 //
 // A Derive keyed by selectors resolves sel, the source's selector, here, under the lock, so the keys are the target's
 // as of this commit, and registers it on sel's Terms; a hold moves with the keys it resolves to.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) commitLocked(k K1, read any, next record[K2, C], sel GenericSelector[K2], contributes bool) {
+func (d *Derivation[K1, K2, O2, D2, C]) commitLocked(k K1, read any, next record[K2, C], sel GenericSelector[K2], contributes bool) {
 	s := d.slots[k]
 	if d.selected != nil {
 		if contributes {
@@ -441,13 +441,13 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) commitLocked(k K1, read any, next re
 }
 
 // remove takes c out of fields, with the zero C's Update.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) remove(fields *D2, c C) {
+func (d *Derivation[K1, K2, O2, D2, C]) remove(fields *D2, c C) {
 	var zero C
 	d.update(fields, zero, c)
 }
 
 // moveSetLocked moves a source's contribution from the keys of prev to those of next, many, through a set.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) moveSetLocked(prev, next record[K2, C], same bool) {
+func (d *Derivation[K1, K2, O2, D2, C]) moveSetLocked(prev, next record[K2, C], same bool) {
 	removed, added := diffSets(prev.keys, next.keys)
 	for _, k := range removed {
 		d.to.derivedLocked(k, func(f *D2) { d.remove(f, prev.value) }, -1)
@@ -525,7 +525,7 @@ func lookupOf[K comparable](s keySet[K]) func(K) bool {
 
 // moveLocked moves a source's contribution from prev to next, dispatching to Update as Contribution describes: a key
 // in both takes next in place of prev, a key prev alone holds takes prev out, and a key next alone holds takes next in.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) moveLocked(prev record[K2, C], had bool, next record[K2, C], contributes bool) {
+func (d *Derivation[K1, K2, O2, D2, C]) moveLocked(prev record[K2, C], had bool, next record[K2, C], contributes bool) {
 	if !next.set && had && contributes && prev.key == next.key {
 		if d.equal(prev.value, next.value) {
 			return

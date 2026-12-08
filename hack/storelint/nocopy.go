@@ -32,14 +32,13 @@ const controllerutilPkg = "sigs.k8s.io/controller-runtime/pkg/controller/control
 // mutatingFuncs are the controllerutil functions that change the object they're passed first.
 var mutatingFuncs = map[string]bool{"AddFinalizer": true, "RemoveFinalizer": true}
 
-// checkHeldWrites reports, outside pkg/state, tests included, a write through an object a store holds, which changes
-// it for every reader: an assignment or ++/-- to a part of it, a map or slice element store, delete or clear of a map
-// it holds, a pointer-receiver Set* method of it, such as SetConditions or SetLabels, a Set* on its StatusConditions(),
-// or controllerutil's AddFinalizer or RemoveFinalizer. The object is one held.object identifies, or the Intent of an
-// entry read without a copy, whose maps, slices and pointers are the store's own; the write may be through a local or
-// a pointer to a part of it; a local is what its last assignment before the write, by position, holds. In pkg/cluster,
-// whose values they are, the fields of its own types aren't a store's objects, but the objects its reads without a
-// copy return are. A write of an entry's Derived is checkDerivedWrites', and isn't reported again.
+// checkHeldWrites reports, outside pkg/state, tests included, a write through an object a store holds, which changes it
+// for every reader: an assignment or ++/-- to a part of it, a map or slice element store, delete or clear of a map it
+// holds, a pointer-receiver Set* method of it, such as SetConditions or SetLabels, a Set* on its StatusConditions(), or
+// controllerutil's AddFinalizer or RemoveFinalizer. The object is one held.object identifies; the write may be through
+// a local or a pointer to a part of it; a local is what its last assignment before the write, by position, holds. In
+// pkg/cluster, whose values they are, the fields of its own types aren't a store's objects, but the objects its reads
+// without a copy return are. A write of an entry's Derived is checkDerivedWrites', and isn't reported again.
 func checkHeldWrites(pass *analysis.Pass, h *held, in *inspector.Inspector) {
 	if pass.Pkg.Path() == statePkg || strings.HasPrefix(pass.Pkg.Path(), statePkg+"/") {
 		return
@@ -115,18 +114,13 @@ func (h *held) mutatedByCall(call *ast.CallExpr) (ast.Expr, bool) {
 	return nil, false
 }
 
-// value returns whether e's value reaches an object a store holds: it's one held.object identifies, the Intent of an
-// entry read without a copy, or a part of, an element of, the address of a part of, or a local defined as, one of
-// those. A DeepCopy, or any other call, is the caller's own.
+// value returns whether e's value reaches an object a store holds: it's one held.object identifies, or a part of, an
+// element of, the address of a part of, or a local defined as, one. A DeepCopy, or any other call, is the caller's own.
 func (h *held) value(e ast.Expr, depth int) bool {
 	if depth > 16 {
 		return false
 	}
 	e = ast.Unparen(e)
-	if entry, ok := intentOf(h.pass, e); ok {
-		// An Intent is the store's only when its entry was read without a copy, whatever type declares its fields.
-		return h.sharedEntry(entry, 0)
-	}
 	// A local is what its last assignment before e holds, which held.object, reading its first, doesn't see.
 	if _, local := e.(*ast.Ident); !local && h.objectDepth(e, 0) {
 		return true
@@ -272,30 +266,4 @@ func (h *held) lastAssign(v *types.Var, pos token.Pos) (definition, bool) {
 		return definition{}, false
 	}
 	return last.definition, true
-}
-
-// intentOf returns the entry whose Intent e is a part of, reached through fields, elements and dereferences: e.Intent,
-// e.Intent.X.Value or e.Intent.X.Value[k].
-func intentOf(pass *analysis.Pass, e ast.Expr) (ast.Expr, bool) {
-	for {
-		switch x := ast.Unparen(e).(type) {
-		case *ast.SelectorExpr:
-			s, ok := pass.TypesInfo.Selections[x]
-			if !ok || s.Kind() != types.FieldVal {
-				return nil, false
-			}
-			if s.Obj().Name() == "Intent" && named(s.Recv(), statePkg, "Entry") {
-				return x.X, true
-			}
-			e = x.X
-		case *ast.IndexExpr:
-			e = x.X
-		case *ast.SliceExpr:
-			e = x.X
-		case *ast.StarExpr:
-			e = x.X
-		default:
-			return nil, false
-		}
-	}
 }

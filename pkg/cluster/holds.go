@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package intent
+package cluster
 
 import (
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
@@ -22,35 +22,6 @@ import (
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"sigs.k8s.io/karpenter/pkg/metrics"
-)
-
-// ConflictsTotal counts the conflicts an intent handle's Update returned: the entry's object, or the intent field
-// the Update writes, changed between the read the write was computed from and the write. A conflict at a call site
-// that retries is retried, which RetriesTotal counts too, unless it's the last of an exhausted RetryOnConflict;
-// one at a call site that requeues is returned to its controller.
-var ConflictsTotal = opmetrics.NewPrometheusCounter(
-	crmetrics.Registry,
-	prometheus.CounterOpts{
-		Namespace: metrics.Namespace,
-		Subsystem: "cluster_state",
-		Name:      "intent_conflicts_total",
-		Help:      "Number of conflicts a conditional intent write returned because the entry's object or the intent field it writes changed since it was read. Labeled by store and field.",
-	},
-	[]opmetrics.Label{metrics.IntentStore, metrics.IntentField},
-	opmetrics.Alpha,
-)
-
-// RetriesTotal counts the conditional intent writes RetryOnConflict read and wrote again after a conflict.
-var RetriesTotal = opmetrics.NewPrometheusCounter(
-	crmetrics.Registry,
-	prometheus.CounterOpts{
-		Namespace: metrics.Namespace,
-		Subsystem: "cluster_state",
-		Name:      "intent_retries_total",
-		Help:      "Number of times a conditional intent write was read and written again after a conflict. Labeled by store and field.",
-	},
-	[]opmetrics.Label{metrics.IntentStore, metrics.IntentField},
-	opmetrics.Alpha,
 )
 
 // ClaimsExpiredTotal counts holds that expired: what they were reserved for never counted itself in their place, nor
@@ -68,7 +39,7 @@ var ClaimsExpiredTotal = opmetrics.NewPrometheusCounter(
 	opmetrics.Alpha,
 )
 
-// CountHoldExpiry returns a state.OnExpire func that counts each hold that expires against store.
-func CountHoldExpiry(store opmetrics.Value) func() {
+// countHoldExpiry returns a state.OnExpire func that counts each hold that expires against store.
+func countHoldExpiry(store opmetrics.Value) func() {
 	return func() { ClaimsExpiredTotal.Inc(map[string]string{metrics.ClaimStoreLabel: store.Name}) }
 }

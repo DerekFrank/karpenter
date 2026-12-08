@@ -36,7 +36,7 @@ import (
 )
 
 // NodeClassEntry is a NodeClass's entry: the provider's NodeClass, and the instance type feed's progress on it.
-type NodeClassEntry = state.Entry[status.Object, NodeClassDerived, struct{}]
+type NodeClassEntry = state.Entry[status.Object, NodeClassDerived]
 
 // NodeClassDerived are the fields derived about a NodeClass.
 type NodeClassDerived struct {
@@ -76,9 +76,9 @@ func ProgressOf(e NodeClassEntry) FeedProgress {
 	return e.Derived.Progress
 }
 
-type nodeClassStore = state.Store[string, status.Object, NodeClassDerived, struct{}]
+type nodeClassStore = state.Store[string, status.Object, NodeClassDerived]
 
-type feedProgressEntry = state.Entry[FeedProgress, struct{}, struct{}]
+type feedProgressEntry = state.Entry[FeedProgress, struct{}]
 
 // NodeClasses are the provider's NodeClasses: an object store for each kind GetSupportedNodeClasses returns, keyed by
 // name within its kind, and read by the NodeClassReference a NodePool's nodeClassRef holds. The NodeClass objects are
@@ -96,7 +96,7 @@ type nodeClassKind struct {
 	// record two writers share, the instance type feed through InstanceTypePublisher and the nodeoverlay controller
 	// through Adjustments, and the drop of a gone NodeClass's record, so mu serializes them.
 	mu       sync.Mutex
-	progress *state.Store[string, FeedProgress, struct{}, struct{}]
+	progress *state.Store[string, FeedProgress, struct{}]
 }
 
 // newNodeClasses returns a store for each of the provider's NodeClass kinds, following sources, and the store of the
@@ -106,8 +106,8 @@ func newNodeClasses(clk clock.Clock, sources Sources, kinds []status.Object) *No
 	for _, example := range kinds {
 		k := &nodeClassKind{
 			gk:       object.GVK(example).GroupKind(),
-			store:    state.NewObjectStore[string, status.Object, NodeClassDerived, struct{}](sources(example), state.WithClock(clk)),
-			progress: state.NewStore[string, FeedProgress, struct{}, struct{}](),
+			store:    state.NewObjectStore[string, status.Object, NodeClassDerived](sources(example), state.WithClock(clk)),
+			progress: state.NewStore[string, FeedProgress, struct{}](),
 		}
 		state.Derive(k.progress.Reader, k.store,
 			func(name string, _ feedProgressEntry) string { return name },
@@ -116,7 +116,7 @@ func newNodeClasses(clk clock.Clock, sources Sources, kinds []status.Object) *No
 			},
 			func(f *NodeClassDerived) *FeedProgress { return &f.Progress })
 		// A NodeClass that's gone, or whose name another took, takes its record with it.
-		k.store.Subscribe(func(c state.Change[string, status.Object, NodeClassDerived, struct{}]) {
+		k.store.Subscribe(func(c state.Change[string, status.Object, NodeClassDerived]) {
 			if c.Exists {
 				return
 			}

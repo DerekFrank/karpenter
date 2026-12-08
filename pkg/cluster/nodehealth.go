@@ -112,7 +112,7 @@ func (c *Clusters) DeriveNodeHealth(nodes *node.Store, unhealthy func(*corev1.No
 			return []Cluster{TheCluster}
 		}),
 		subscribe: func(changed func(Cluster)) func() {
-			return c.store.Subscribe(func(ch state.Change[Cluster, struct{}, ClusterDerived, struct{}]) {
+			return c.store.Subscribe(func(ch state.Change[Cluster, struct{}, ClusterDerived]) {
 				if ch.Old.Derived.NodeHealth != ch.New.Derived.NodeHealth {
 					changed(ch.Key)
 				}
@@ -142,7 +142,7 @@ func (n *NodePools) DeriveLegacyNodeHealth(nodes *node.Store, unhealthy func(*co
 			return []string{np}
 		}),
 		subscribe: func(changed func(string)) func() {
-			return n.store.Subscribe(func(ch state.Change[string, *v1.NodePool, NodePoolFields, NodePoolIntent]) {
+			return n.store.Subscribe(func(ch state.Change[string, *v1.NodePool, NodePoolFields]) {
 				if ch.Old.Derived.LegacyNodeHealth != ch.New.Derived.LegacyNodeHealth {
 					changed(ch.Key)
 				}
