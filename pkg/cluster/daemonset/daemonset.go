@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package daemonset holds the DaemonSet store, whose DaemonSets the scheduler counts as overhead on every node they
-// schedule to, each DaemonSet's Latest pod, and the store of every DaemonSet's Template. See pkg/state/AGENTS.md.
+// schedule to, each DaemonSet's Latest pod, and the Tile of each one's Template. See pkg/state/AGENTS.md.
 package daemonset
 
 import (
@@ -47,41 +47,19 @@ type Pods = state.Reader[types.NamespacedName, *corev1.Pod, struct{}, struct{}]
 // TemplateTile is the Tile of each DaemonSet's Template.
 type TemplateTile = state.Tile[types.NamespacedName, *appsv1.DaemonSet, Derived, struct{}, Template]
 
-// AllEntry is the entry of every DaemonSet's Template, under AllKey.
-type AllEntry = state.Entry[struct{}, AllDerived, struct{}]
-
-// Store is the DaemonSets, by namespaced name: an object store, with each one's Latest pod, and the store of every
-// DaemonSet's Template, under one key.
+// Store is the DaemonSets, by namespaced name: an object store, with each one's Latest pod, and the Tile of each one's
+// Template.
 type Store struct {
 	state.Reader[types.NamespacedName, *appsv1.DaemonSet, Derived, struct{}]
 	store *state.Store[types.NamespacedName, *appsv1.DaemonSet, Derived, struct{}]
 	// templates is the Tile of each DaemonSet's Template.
 	templates *TemplateTile
-	// all is every DaemonSet's Template, under AllKey.
-	all *state.Store[string, struct{}, AllDerived, struct{}]
-	// allTile is the Tile of all's entry.
-	allTile *state.Tile[string, struct{}, AllDerived, struct{}, AllTile]
 }
 
-// New returns the DaemonSet store, which follows from, the newest version of each DaemonSet, and the store of every
-// DaemonSet's Template, which a DeriveFrom of the Templates keeps.
+// New returns the DaemonSet store, which follows from, the newest version of each DaemonSet.
 func New(from state.Newest) *Store {
 	store := state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived, struct{}](from)
-	all := state.NewStore[string, struct{}, AllDerived, struct{}]()
-	d := &Store{
-		Reader:    store.Reader,
-		store:     store,
-		templates: state.TileOf(store.Reader, templateOf),
-		all:       all,
-		allTile:   state.TileOf(all.Reader, func(_ string, e AllEntry) AllTile { return AllTile{Templates: e.Derived.Templates} }),
-	}
-	state.DeriveFrom(d.templates, all,
-		func(types.NamespacedName, Template) string { return AllKey },
-		func(k types.NamespacedName, m state.Mosaic[types.NamespacedName, Template]) templateEntry {
-			return templateEntry{key: k, template: m.Source(), ok: true}
-		},
-		func(f *AllDerived) **Templates { return &f.Templates })
-	return d
+	return &Store{Reader: store.Reader, store: store, templates: state.TileOf(store.Reader, templateOf)}
 }
 
 // DeriveLatest derives each DaemonSet's Latest pod from pods, keyed by each pod's controlling DaemonSet.
@@ -97,19 +75,12 @@ func ownerOf(_ types.NamespacedName, e PodEntry) types.NamespacedName {
 	return types.NamespacedName{}
 }
 
-// Templates is the Tile of each DaemonSet's Template.
+// Templates is the Tile of each DaemonSet's Template, which a Node's daemon overhead reads from the DaemonSet's side:
+// each DaemonSet's selector resolves the Nodes it schedules to.
 func (d *Store) Templates() *TemplateTile { return d.templates }
-
-// All is the Tile of every DaemonSet's Template, under AllKey. A reader of every DaemonSet, such as a Node's daemon
-// overhead, reads it through a With of AllKey alone: a With's keys come from its source's tile, which can't name a
-// DaemonSet before it exists, so a With of the DaemonSets' own keys would never see one added.
-func (d *Store) All() *state.Tile[string, struct{}, AllDerived, struct{}, AllTile] { return d.allTile }
 
 // Start follows the store's source once the manager's caches sync, as a manager runnable that State.Register adds.
 func (d *Store) Start(ctx context.Context) error { return d.store.Start(ctx) }
 
-// Close stops the store, and the store of every Template.
-func (d *Store) Close() {
-	d.store.Close()
-	d.all.Close()
-}
+// Close stops the store.
+func (d *Store) Close() { d.store.Close() }

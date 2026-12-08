@@ -17,7 +17,6 @@ limitations under the License.
 package daemonset
 
 import (
-	"maps"
 	"sync"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -103,6 +102,25 @@ func (t Template) Requests() corev1.ResourceList { return t.computed().requests 
 
 // DRA returns whether the DaemonSet's pods have DRA requirements.
 func (t Template) DRA() bool { return t.computed().dra }
+
+// Requirements are the DaemonSet's pods' strict requirements for each of their required node affinity terms, ORed, as
+// the package's Requirements builds them. They're shared: read-only.
+func (t Template) Requirements() []scheduling.Requirements { return t.computed().requirements }
+
+// SchedulesLike returns whether t's pods schedule to the same nodes as o's: they have the same tolerations, node
+// selector and required node affinity, so Schedules answers alike for every node.
+func (t Template) SchedulesLike(o Template) bool {
+	if t.sampled != o.sampled {
+		return false
+	}
+	if t.daemonSet == o.daemonSet || t.uid == o.uid && t.generation != 0 && t.generation == o.generation {
+		return true
+	}
+	a, b := &t.daemonSet.Spec.Template.Spec, &o.daemonSet.Spec.Template.Spec
+	return a.HostNetwork == b.HostNetwork &&
+		equality.Semantic.DeepEqual(a.Tolerations, b.Tolerations) && equality.Semantic.DeepEqual(a.NodeSelector, b.NodeSelector) &&
+		equality.Semantic.DeepEqual(a.Affinity, b.Affinity)
+}
 
 // Schedules returns whether the DaemonSet's pods schedule to a node of taints and labels: whether they tolerate the
 // taints, and one of their requirements is compatible with the labels, as the requirements of the labels would be. It
@@ -194,62 +212,3 @@ func Requirements(nodeSelector map[string]string, affinity *corev1.Affinity) []s
 	}
 	return requirements
 }
-
-// AllKey is the one key of the store of every DaemonSet's Template.
-const AllKey = "daemonsets"
-
-// AllDerived is every DaemonSet's Template.
-type AllDerived struct {
-	// Templates are every DaemonSet's Template, contributed by the DaemonSet store's Templates onto AllKey: nil without
-	// a DaemonSet, and a new value on each change, never changed once stored.
-	Templates *Templates
-}
-
-// Templates are every DaemonSet's Template, by its key.
-type Templates struct {
-	ByKey map[types.NamespacedName]Template // bounded: DaemonSets
-}
-
-// AllTile is the Tile of the entry of every DaemonSet's Template, compared by identity: a Templates is a new one on
-// each change.
-type AllTile struct{ Templates *Templates }
-
-// Equal returns whether a and o hold the same Templates.
-func (a AllTile) Equal(o AllTile) bool { return a.Templates == o.Templates }
-
-// templateEntry is one DaemonSet's contribution to every DaemonSet's Templates: its Template under its key. A custom
-// fold: no shared contribution folds many sources into one map.
-type templateEntry struct {
-	key      types.NamespacedName
-	template Template
-	ok       bool
-}
-
-// Update returns a new Templates with e in place of prev, nil once it holds none.
-func (e templateEntry) Update(f *Templates, prev templateEntry) *Templates {
-	var m map[types.NamespacedName]Template
-	if f != nil {
-		m = maps.Clone(f.ByKey)
-	}
-	if prev.ok {
-		delete(m, prev.key)
-	}
-	if e.ok {
-		if m == nil {
-			m = map[types.NamespacedName]Template{}
-		}
-		m[e.key] = e.template
-	}
-	if len(m) == 0 {
-		return nil
-	}
-	return &Templates{ByKey: m}
-}
-
-// Equal compares the key and the Template.
-func (e templateEntry) Equal(o templateEntry) bool {
-	return e.ok == o.ok && e.key == o.key && (!e.ok || e.template.Equal(o.template))
-}
-
-// Covers returns whether e is a DaemonSet's. Templates are never held.
-func (e templateEntry) Covers(templateEntry) bool { return e.ok }

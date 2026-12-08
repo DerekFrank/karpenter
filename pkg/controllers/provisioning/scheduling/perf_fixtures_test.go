@@ -137,8 +137,8 @@ func benchNodeViews(count int, nodePools []*v1.NodePool, srcs *statetest.Sources
 		node.Labels[v1.NodeInitializedLabelKey] = "true"
 		srcs.Put(node)
 		e, _ := cs.Nodes.Get(node.Name, client.UnsafeDisableDeepCopy)
-		if o := e.Derived.DaemonOverhead; o == nil || o.Requests.Pods().Value() != int64(len(daemonSetPods)) {
-			panic(fmt.Sprintf("Node %s's derived daemon overhead %v counts other than its %d DaemonSets", node.Name, o, len(daemonSetPods)))
+		if pods := e.Derived.DaemonOverhead.For(false)[corev1.ResourcePods]; pods.Value() != int64(len(daemonSetPods)) {
+			panic(fmt.Sprintf("Node %s's derived daemon overhead counts %d pods, not its %d DaemonSets", node.Name, pods.Value(), len(daemonSetPods)))
 		}
 		sn = append(sn, karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nc, Derived: karpentercluster.NodeClaimDerived{
 			Linked: karpentercluster.LinkedNode{Node: node, DaemonOverhead: e.Derived.DaemonOverhead}}}))

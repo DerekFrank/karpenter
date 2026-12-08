@@ -28,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 )
 
 var _ = ginkgo.Describe("Template", func() {
@@ -43,28 +42,21 @@ var _ = ginkgo.Describe("Template", func() {
 	templateOfDaemonSet := func(ds *appsv1.DaemonSet, latest Latest) Template {
 		return templateOf(types.NamespacedName{Namespace: ds.Namespace, Name: ds.Name}, Entry{Object: ds, Derived: Derived{Latest: latest}})
 	}
-	ginkgo.It("should keep the contribution laws for a DaemonSet's Template", func() {
-		equal := func(a, b *Templates) bool {
-			if a == nil || b == nil {
-				return a == nil && b == nil
-			}
-			if len(a.ByKey) != len(b.ByKey) {
-				return false
-			}
-			for k, t := range a.ByKey {
-				if o, ok := b.ByKey[k]; !ok || !t.Equal(o) {
-					return false
-				}
-			}
-			return true
-		}
-		entry := func(ds *appsv1.DaemonSet) templateEntry {
-			return templateEntry{key: types.NamespacedName{Namespace: ds.Namespace, Name: ds.Name}, template: templateOfDaemonSet(ds, Latest{}), ok: true}
-		}
-		other := entry(daemonSet("other", 1, "1"))
-		base := other.Update(nil, templateEntry{})
-		statetest.ExpectContributionWith(ginkgo.GinkgoT(), equal, nil, entry(daemonSet("a", 1, "1")), entry(daemonSet("a", 2, "2")))
-		statetest.ExpectContributionWith(ginkgo.GinkgoT(), equal, base, entry(daemonSet("a", 1, "1")), entry(daemonSet("b", 1, "1")))
+	ginkgo.It("should schedule like another Template only with the same tolerations, node selector and affinity", func() {
+		ds := daemonSet("a", 1, "1")
+		Expect(templateOfDaemonSet(ds, Latest{}).SchedulesLike(templateOfDaemonSet(daemonSet("a", 1, "2"), Latest{}))).To(BeTrue(),
+			"one generation: the same spec")
+		requests := daemonSet("b", 2, "2")
+		Expect(templateOfDaemonSet(ds, Latest{}).SchedulesLike(templateOfDaemonSet(requests, Latest{}))).To(BeTrue(), "another DaemonSet, compared semantically: only the requests differ")
+		selector := daemonSet("a", 2, "1")
+		selector.Spec.Template.Spec.NodeSelector = map[string]string{"zone": "a"}
+		Expect(templateOfDaemonSet(ds, Latest{}).SchedulesLike(templateOfDaemonSet(selector, Latest{}))).To(BeFalse(), "a new node selector")
+		tolerations := daemonSet("a", 2, "1")
+		tolerations.Spec.Template.Spec.Tolerations = []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}}
+		Expect(templateOfDaemonSet(ds, Latest{}).SchedulesLike(templateOfDaemonSet(tolerations, Latest{}))).To(BeFalse(), "new tolerations")
+		sampled := Latest{Pod: types.NamespacedName{Namespace: "default", Name: "p"}, Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}
+		Expect(templateOfDaemonSet(ds, Latest{}).SchedulesLike(templateOfDaemonSet(ds, sampled))).To(BeFalse(),
+			"a sampled pod tolerates what the DaemonSet controller adds")
 	})
 	ginkgo.It("should compare Templates by their template and Latest's requests, not their status", func() {
 		ds := daemonSet("a", 1, "1")

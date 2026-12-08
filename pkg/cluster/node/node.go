@@ -56,9 +56,10 @@ type Derived struct {
 	// reads them through NodeView.Requirements, and clones them to change them.
 	Requirements scheduling.SharedRequirements
 	// DaemonOverhead is what the DaemonSets that schedule to the Node, by its own labels and taints, request of it,
-	// contributed by the Node store itself, reading every DaemonSet's Template, so it's recomputed when the Node's labels
-	// or taints change, or a DaemonSet is added, removed or changes its Template, never as pods bind to the Node. It's a
-	// new value on each change, never changed once stored, and nil until it's derived.
+	// contributed by each DaemonSet whose selector resolves to the Node, so it moves when the Node's labels or taints
+	// change, in the Node's own write, or a DaemonSet that schedules to it is added, removed or changes its Template,
+	// never as pods bind to the Node. It's a new value on each change, never changed once stored, and nil while no
+	// DaemonSet schedules to the Node.
 	DaemonOverhead *DaemonOverhead
 }
 

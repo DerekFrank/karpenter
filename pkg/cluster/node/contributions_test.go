@@ -61,6 +61,21 @@ var _ = ginkgo.Describe("Contributions", func() {
 		Expect(value(kernel).Equal(value(kernel))).To(BeTrue())
 		Expect(value(kernel).Equal(value(other))).To(BeFalse())
 	})
+	ginkgo.It("should keep the contribution laws for a DaemonSet's requests", func() {
+		requests := func(cpu string, dra bool) daemonRequests {
+			return daemonRequests{requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourcePods: resource.MustParse("1")}, dra: dra}
+		}
+		equal := func(a, b *DaemonOverhead) bool { return a.Equal(b) }
+		statetest.ExpectContributionWith(ginkgo.GinkgoT(), equal, nil, requests("1", false), requests("2", true))
+		base := requests("3", false).Update(requests("1", true).Update(nil, daemonRequests{}), daemonRequests{})
+		statetest.ExpectContributionWith(ginkgo.GinkgoT(), equal, base, requests("1", true), requests("2", false))
+		all, withoutDRA := base.For(false), base.For(true)
+		Expect(all.Pods().Value()).To(Equal(int64(2)), "two DaemonSets' pods")
+		Expect(withoutDRA.Cpu().String()).To(Equal("3"), "without the DRA DaemonSet's")
+		var none *DaemonOverhead
+		zero := none.For(false)
+		Expect(zero.Pods().Value()).To(BeZero(), "no DaemonSet: zero pods")
+	})
 	ginkgo.It("should keep the contribution laws for pod contributions", func() {
 		newPod := func(name, cpu string, opts ...func(*corev1.Pod)) *corev1.Pod {
 			p := &corev1.Pod{

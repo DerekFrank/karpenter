@@ -306,7 +306,7 @@ func (v NodeView) DaemonSetRequests() corev1.ResourceList {
 // and Taints then return. Before, Taints leave out the taints the Node is yet to clear, so a reader computes the
 // overhead from them itself.
 func (v NodeView) DaemonOverhead(ignoreDRA bool) (corev1.ResourceList, bool) {
-	if v.daemonOverhead == nil || !v.Complete() || v.Managed() && (!v.Initialized() || v.RebootInProgress()) {
+	if !v.Complete() || v.Managed() && (!v.Initialized() || v.RebootInProgress()) {
 		return nil, false
 	}
 	return resources.Merge(v.daemonOverhead.For(ignoreDRA)), true

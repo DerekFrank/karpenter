@@ -52,7 +52,7 @@ func startState(t interface {
 	Fatal(args ...any)
 }, ctx context.Context, s State, srcs *statetest.Sources) {
 	t.Helper()
-	for _, store := range []interface{ Start(context.Context) error }{s.NodeClaims.store, s.Nodes, s.Pods, s.csiNodes, s.NodePools.store} {
+	for _, store := range []interface{ Start(context.Context) error }{s.NodeClaims.store, s.Nodes, s.Pods, s.csiNodes, s.NodePools.store, s.DaemonSets} {
 		go func() { _ = store.Start(ctx) }()
 	}
 	srcs.SetSynced()

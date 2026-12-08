@@ -55,11 +55,10 @@ See [Holds](#holds).
   mutex serializes, and `SchedulingFields`, and the pod metrics'
   `Progresses`), `csinode` (`Store`), `daemonset` (`Store`, the
   DaemonSets the provisioner counts as daemon overhead, each one's `Latest` pod,
-  its `Templates` tile, and `All`, the tile of every DaemonSet's `Template`
-  under one key) and `node` (`Store` with
+  and its `Templates` tile) and `node` (`Store` with
   `Unmanaged`, `Objects`, `RepairMatches`, `RepairSource` and `ForPodsWithAntiAffinity`, `Derived`, its
   `Usage` from the pods bound to the Node and its CSINode's drivers, its
-  `DaemonOverhead` from every DaemonSet's `Template`,
+  `DaemonOverhead` from each DaemonSet whose `Template` schedules to it,
   `Tracked`, `Unmanaged`, `OwnerNodeClaim` and `OwnerReference`, and
   `NewIndex`, for a builder whose index is on the Nodes). They import each
   other in one direction, `pvc`, `pod`, `csinode` and `daemonset`, then `node`, and never
@@ -391,10 +390,9 @@ always has.
   keys a source reads, of its tile alone. A dep's Tile is a dep once. A dep
   key no source has named is invisible: its change touches nothing, so a
   source can't read a dep entry that appears after it last recomputed, such as
-  a DaemonSet created after a Node. A reader of every entry of a store reads
-  one key of a synthetic store whose field holds them all instead, as a Node's
-  `DaemonOverhead` reads `daemonset.Store.All`, every DaemonSet's `Template`
-  under `daemonset.AllKey`, which a `DeriveFrom` of the `Templates` keeps.
+  a DaemonSet created after a Node. A relation of a source to entries it can't
+  name is a `GenericSelector` from the other side instead, as each DaemonSet
+  contributes to the Nodes it schedules to.
 - **A source change runs the source tile.** A change of an entry that existed
   and still does, whose tile before and after is equal, is skipped from the
   change alone, as `FromObject` skips one that leaves the object as it was. Any
@@ -1039,18 +1037,20 @@ type Derived struct {
   no NodeClaim. It's the source of each NodeClaim entry's `Derived.Linked`, and
   only the scheduler, the metrics, disruption's repair and the controllers
   keyed by Node, such as termination and node health, read it.
-- **A Node's daemon overhead is derived from its labels and taints.**
-  `node.Derived.DaemonOverhead` is a `DeriveFrom` of the Node store onto each
-  Node's own entry, of a tile of the Node's labels and taints, reading
-  `daemonset.Store.All`: what each DaemonSet whose `Template` schedules to the
-  Node requests, its `Latest` pod's requests while it has one and its
-  template's otherwise, and without the DaemonSets with DRA requirements. A
-  pod binding to the Node and a DaemonSet's status change recompute nothing; a
-  DaemonSet's add, removal or `Template` change recomputes every Node. Each
-  recompute is compared by quantity, so one that leaves a Node's overhead as it
-  was writes neither the Node's entry nor its NodeClaim's, and the NodeClaim
-  entry carries it in `Linked.DaemonOverhead`. A `Template` matches a Node's
-  labels with its requirements, built once, without allocating. `NodeView.DaemonOverhead` and
+- **A Node's daemon overhead is contributed by the DaemonSets that schedule
+  to it.** `node.Derived.DaemonOverhead` is a `DeriveFrom` of the DaemonSets'
+  `Templates` onto the Node store, keyed by a `MatchingLabels` selector of each
+  `Template`'s requirements through a `LabelIndex` of the Nodes, post-filtered
+  by `Template.Schedules`, which registers the `AnyTerm` of an index of the
+  Nodes' taints: each DaemonSet contributes what it requests, its `Latest`
+  pod's requests while it has one and its template's otherwise, summed, and
+  apart from those with DRA requirements. A Node no DaemonSet schedules to holds
+  nil, which `For` reads as zero pods. A pod binding to the Node and a
+  DaemonSet's status change recompute nothing; a `Template` change recomputes
+  only the Nodes it scheduled to or schedules to now, and a Node's relabel or
+  taint re-checks that Node alone, in its own write. The NodeClaim entry carries
+  the overhead in `Linked.DaemonOverhead`. A `Template` matches a Node's labels
+  with its requirements, built once, without allocating. `NodeView.DaemonOverhead` and
   `NodeView.DaemonSetRemaining`, less the DaemonSet pods bound to the Node,
   computed on each read, read it while the view's labels and taints are the
   Node's own, an unmanaged Node's or an initialized managed Node's that isn't
@@ -1577,11 +1577,7 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   pass steps the clock before the `Eventually`. An assertion that reads only
   the object just written needs no `Eventually`.
 - **Production code carries no test-only hooks**: no interface, setter or
-  method exists only so a spec can swap or fail a dependency. The one
-  exception is `node.Store.deriveDaemonOverhead`'s unexported `overheadOf`,
-  which the node package's "DaemonOverhead" specs wrap to count recomputes,
-  since the overhead compares by quantity and an unequal write no longer shows
-  one.
+  method exists only so a spec can swap or fail a dependency.
 - **`env.APIServer`** reads back a controller's write to a kind the overlay
   doesn't record.
 - **`NewClusterState` runs the instance type feed**, the production
@@ -1646,12 +1642,11 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
     `pkg/cluster`, whose CapacityQuota source reports unsynced until the spec
     opens it, over the envtest overlay's, and "doesn't back off when the
     CapacityQuotas haven't synced" in disruption's queue;
-  - recompute counts in `pkg/cluster/node`, which wrap an unexported
-    function the envtest suite can't reach: "DaemonOverhead should recompute
-    no Node's overhead on a DaemonSet's status change", "DaemonOverhead should
+  - the Node entry change counts in `pkg/cluster/node`, which subscribe to
+    the Node store with no overlay between: "DaemonOverhead should recompute no
+    Node's overhead on a DaemonSet's status change", "DaemonOverhead should
     recompute no Node's overhead as a pod binds to it" and "DaemonOverhead
-    should write no Node entry on a template change that doesn't change the
-    Node's overhead";
+    should recompute only the compatible Nodes on a template change";
   - the benchmarks in `pkg/cluster` (`*_benchmark_test.go`, and the store
     memory benchmark in `nodestate_test.go`), the provisioning scheduling
     benchmarks that build cluster state through `emptyState`

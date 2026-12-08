@@ -62,10 +62,10 @@ var _ = Describe("DaemonSet overhead", func() {
 		GinkgoHelper()
 		for _, n := range nodes {
 			Eventually(func(g Gomega) {
-				o := overheadOf(n)
-				g.Expect(o).ToNot(BeNil())
-				g.Expect(o.Requests.Cpu().Cmp(resource.MustParse(cpu))).To(BeZero(), "Node %s overhead %v, want cpu %s", n.Name, o.Requests, cpu)
-				g.Expect(o.Requests.Pods().Value()).To(Equal(pods), "Node %s overhead %v, want %d pods", n.Name, o.Requests, pods)
+				// A Node no DaemonSet schedules to holds none, which For reads as zero pods.
+				o := overheadOf(n).For(false)
+				g.Expect(o.Cpu().Cmp(resource.MustParse(cpu))).To(BeZero(), "Node %s overhead %v, want cpu %s", n.Name, o, cpu)
+				g.Expect(o.Pods().Value()).To(Equal(pods), "Node %s overhead %v, want %d pods", n.Name, o, pods)
 			}).Should(Succeed())
 		}
 	}
