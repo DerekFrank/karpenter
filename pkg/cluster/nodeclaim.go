@@ -76,6 +76,8 @@ type LinkedNode struct {
 	Usage node.Usage
 	// Requirements are the Node's labels as requirements, from its entry. They're empty while Node is nil.
 	Requirements scheduling.SharedRequirements
+	// DaemonOverhead is the Node's daemon overhead, from its entry. It's nil while Node is nil.
+	DaemonOverhead *node.DaemonOverhead
 }
 
 // NodeClaimIntent is what Karpenter decided about a NodeClaim's node. It drops with the NodeClaim.
@@ -219,7 +221,8 @@ func (n *NodeClaims) linkedNodeKey(_ string, e node.Entry) string {
 // NodeClaim has one such Node, as a Value needs; were two to name it, the last to change would be its Node, and the
 // first to leave would zero it.
 func linkedNodeOf(_ string, e node.Entry) state.Value[LinkedNode] {
-	return state.Value[LinkedNode]{V: LinkedNode{Node: e.Object, Usage: e.Derived.Usage, Requirements: e.Derived.Requirements}}
+	return state.Value[LinkedNode]{V: LinkedNode{Node: e.Object, Usage: e.Derived.Usage, Requirements: e.Derived.Requirements,
+		DaemonOverhead: e.Derived.DaemonOverhead}}
 }
 
 func linkedField(f *NodeClaimDerived) *LinkedNode { return &f.Linked }
@@ -228,7 +231,8 @@ func linkedField(f *NodeClaimDerived) *LinkedNode { return &f.Linked }
 // Node and the same usage maps are the same fields; equal fields in new maps compare unequal, which costs a write. It's
 // the Value's comparison on every change of a Node's entry, so it compares by reference rather than reflection.
 func (n LinkedNode) Equal(o LinkedNode) bool {
-	return n.Node == o.Node && sameUsage(n.Usage, o.Usage) && n.Requirements.Same(o.Requirements)
+	return n.Node == o.Node && sameUsage(n.Usage, o.Usage) && n.Requirements.Same(o.Requirements) &&
+		n.DaemonOverhead == o.DaemonOverhead
 }
 
 // sameUsage returns whether a and b are the same usage: equal counts, and the same maps and slices.

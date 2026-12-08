@@ -54,9 +54,12 @@ See [Holds](#holds).
   pod's record once the pod is gone, the `Scheduling` handle, whose writes a
   mutex serializes, and `SchedulingFields`, and the pod metrics'
   `Progresses`), `csinode` (`Store`), `daemonset` (`Store`, the
-  DaemonSets the provisioner counts as daemon overhead) and `node` (`Store` with
+  DaemonSets the provisioner counts as daemon overhead, each one's `Latest` pod,
+  its `Templates` tile, and `All`, the tile of every DaemonSet's `Template`
+  under one key) and `node` (`Store` with
   `Unmanaged`, `Objects`, `RepairMatches`, `RepairSource` and `ForPodsWithAntiAffinity`, `Derived`, its
-  `Usage` from the pods bound to the Node and its CSINode's drivers,
+  `Usage` from the pods bound to the Node and its CSINode's drivers, its
+  `DaemonOverhead` from every DaemonSet's `Template`,
   `Tracked`, `Unmanaged`, `OwnerNodeClaim` and `OwnerReference`, and
   `NewIndex`, for a builder whose index is on the Nodes). They import each
   other in one direction, `pvc`, `pod`, `csinode` and `daemonset`, then `node`, and never
@@ -380,7 +383,13 @@ always has.
   store holds no entry under. `In` of a Tile that isn't one of the
   `DeriveFrom`'s deps panics. Everything the Derive commits follows from tiles.
 - **Each dep is a `state.With(of, depTile)`**: `of(k, tile)` returns the dep
-  keys a source reads, of its tile alone. A dep's Tile is a dep once.
+  keys a source reads, of its tile alone. A dep's Tile is a dep once. A dep
+  key no source has named is invisible: its change touches nothing, so a
+  source can't read a dep entry that appears after it last recomputed, such as
+  a DaemonSet created after a Node. A reader of every entry of a store reads
+  one key of a synthetic store whose field holds them all instead, as a Node's
+  `DaemonOverhead` reads `daemonset.Store.All`, every DaemonSet's `Template`
+  under `daemonset.AllKey`, which a `DeriveFrom` of the `Templates` keeps.
 - **A source change runs the source tile.** A change of an entry that existed
   and still does, whose tile before and after is equal, is skipped from the
   change alone, as `FromObject` skips one that leaves the object as it was. Any
@@ -488,8 +497,13 @@ contribution's arithmetic is written and tested once:
   `pkg/utils/resources`; a named contribution is checked in its package over
   its field's type.
 - **A sample is chosen at read time from an index**, such as a DaemonSet's
-  newest pod (`pod.DaemonSetPod` over `PodsByDaemonSet`), rather than kept
-  in a field, which would have to choose it again whenever it leaves.
+  newest pod for a NodePool's daemon overhead (`pod.DaemonSetPod` over
+  `PodsByDaemonSet`), rather than kept in a field, which would have to choose
+  it again whenever it leaves, unless a field that depends on history fits:
+  `daemonset.Latest` keeps a DaemonSet's newest pod, which a newer pod
+  replaces and whose deletion keeps it until one arrives, so each Update is
+  O(1). It breaks the recount law, so its doc comment says so, and its own law
+  spec stands in place of the recount.
 - **A contribution returns a new field and leaves the one it gets intact.** It
   copies a map or slice before changing it, as `resources.Resources` copies
   its list once. `Update` runs under the target's lock, so it never blocks and
@@ -946,6 +960,8 @@ type Entry = state.Entry[*corev1.Node, Derived, struct{}]
 type Derived struct {
     Usage               Usage
     RepairPolicyMatches []repair.Match
+    Requirements        scheduling.SharedRequirements
+    DaemonOverhead      *DaemonOverhead
 }
 ```
 
@@ -978,6 +994,20 @@ type Derived struct {
   no NodeClaim. It's the source of each NodeClaim entry's `Derived.Linked`, and
   only the scheduler, the metrics, disruption's repair and the controllers
   keyed by Node, such as termination and node health, read it.
+- **A Node's daemon overhead is derived from its labels and taints.**
+  `node.Derived.DaemonOverhead` is a `DeriveFrom` of the Node store onto each
+  Node's own entry, of a tile of the Node's labels and taints, reading
+  `daemonset.Store.All`: what each DaemonSet whose `Template` schedules to the
+  Node requests, its `Latest` pod's requests while it has one and its
+  template's otherwise, and without the DaemonSets with DRA requirements. A
+  pod binding to the Node and a DaemonSet's status change recompute nothing; a
+  DaemonSet's add, removal or `Template` change recomputes every Node. Each
+  recompute is a new value, compared by identity, and the NodeClaim entry
+  carries it in `Linked.DaemonOverhead`. `NodeView.DaemonOverhead` and
+  `NodeView.DaemonSetRemaining`, less the DaemonSet pods bound to the Node,
+  computed on each read, read it while the view's labels and taints are the
+  Node's own, an unmanaged Node's or an initialized managed Node's that isn't
+  rebooting; the scheduler computes the rest from the pass's DaemonSet pods.
 - **Repair follows the link to the Node.** Disruption's repair takes the
   NodeClaim entry's linked Node's name (`ViewOfNodeClaim(e).NodeName()`),
   `Get`s it from the Node store with `client.UnsafeDisableDeepCopy`, and reads its

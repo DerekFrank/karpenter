@@ -53,6 +53,8 @@ type NodeView struct {
 	usage     *node.Usage
 	// requirements are the Node's derived requirements, the zero SharedRequirements without a Node.
 	requirements scheduling.SharedRequirements
+	// daemonOverhead is the Node's derived daemon overhead, nil without a Node.
+	daemonOverhead *node.DaemonOverhead
 	// deleting is the NodeClaim entry's Derived.Deleting: whether the disruption queue holds the managed node marked
 	// for deletion, or the self-Derive saw its NodeClaim deleted.
 	deleting bool
@@ -63,7 +65,8 @@ type NodeView struct {
 // spelling, but Go defines no methods on an alias of another package's instantiated generic type.)
 func ViewOfNodeClaim(e NodeClaimEntry) NodeView {
 	return NodeView{nodeClaim: e.Object, node: e.Derived.Linked.Node, usage: &e.Derived.Linked.Usage, requirements: e.Derived.Linked.Requirements,
-		deleting: e.Derived.Deleting}
+		daemonOverhead: e.Derived.Linked.DaemonOverhead,
+		deleting:       e.Derived.Deleting}
 }
 
 // ViewOfNode returns the view of a Node from its own entry, with the usage of its pods: an unmanaged Node, or a managed
@@ -71,7 +74,7 @@ func ViewOfNodeClaim(e NodeClaimEntry) NodeView {
 // NodeClaim and no deletion mark, so its facts are the Node's own; read the managed node's NodeClaim-backed facts, and
 // address it, through its NodeClaim's entry (ViewOfNodeClaim).
 func ViewOfNode(e node.Entry) NodeView {
-	return NodeView{node: e.Object, usage: &e.Derived.Usage, requirements: e.Derived.Requirements}
+	return NodeView{node: e.Object, usage: &e.Derived.Usage, requirements: e.Derived.Requirements, daemonOverhead: e.Derived.DaemonOverhead}
 }
 
 // Key is the node's identity: its NodeClaim's name for a view of a managed node's NodeClaim, and the Node's name for a
@@ -295,6 +298,43 @@ func (v NodeView) PodLimits() corev1.ResourceList { return resources.Merge(v.usa
 // are expected to consume, in a new list.
 func (v NodeView) DaemonSetRequests() corev1.ResourceList {
 	return resources.Merge(v.usage.DaemonSetRequests)
+}
+
+// DaemonOverhead is what the DaemonSets that schedule to the node request of it, without those with DRA requirements
+// if ignoreDRA, in a new list, derived onto its Node's entry, and whether the node has it: only while its labels and
+// taints are its Node's own, an unmanaged Node's, or an initialized managed Node's that isn't rebooting, which Labels
+// and Taints then return. Before, Taints leave out the taints the Node is yet to clear, so a reader computes the
+// overhead from them itself.
+func (v NodeView) DaemonOverhead(ignoreDRA bool) (corev1.ResourceList, bool) {
+	if v.daemonOverhead == nil || !v.Complete() || v.Managed() && (!v.Initialized() || v.RebootInProgress()) {
+		return nil, false
+	}
+	return resources.Merge(v.daemonOverhead.For(ignoreDRA)), true
+}
+
+// DaemonSetRemaining is the part of the daemon overhead that the DaemonSet pods bound to the node don't request yet,
+// none of a resource they request more of, in a new list, and whether the node has its DaemonOverhead. It's computed
+// on each read, as the pods bound to the node change.
+func (v NodeView) DaemonSetRemaining(ignoreDRA bool) (corev1.ResourceList, bool) {
+	overhead, ok := v.DaemonOverhead(ignoreDRA)
+	if !ok {
+		return nil, false
+	}
+	return DaemonSetRemaining(overhead, v.DaemonSetRequests()), true
+}
+
+// DaemonSetRemaining returns overhead less what the DaemonSet pods bound to a node request, none of a resource they
+// request more of: DaemonSet pods may schedule that the overhead doesn't count, such as once labels the DaemonSets
+// select appear on the node. It changes overhead in place, and returns it.
+func DaemonSetRemaining(overhead, bound corev1.ResourceList) corev1.ResourceList {
+	resources.SubtractFrom(overhead, bound)
+	for k, q := range overhead {
+		if q.AsApproximateFloat64() < 0 {
+			q.Set(0)
+			overhead[k] = q
+		}
+	}
+	return overhead
 }
 
 // DaemonSetLimits are the part of PodLimits from DaemonSet pods, in a new list.
