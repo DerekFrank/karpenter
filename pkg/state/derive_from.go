@@ -395,14 +395,14 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 			return tiledSkipped
 		}
 		if d.slots[k].held == nil {
-			d.mayHold.Delete(k)
+			d.clearMayHold(k)
 			if committed.unchanged(k, v, t, exists, current) {
 				return tiledSkipped
 			}
 		}
 		d.commitLocked(k, v, next, contributes)
 		if d.slots[k].held == nil {
-			d.mayHold.Delete(k)
+			d.clearMayHold(k)
 		}
 		for i, f := range follows {
 			f.settleLocked(k, reads[i], exists)
@@ -413,7 +413,7 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 	d.applyFrom = func(k K1) {
 		for {
 			v, t, exists := src.load(k)
-			if _, held := d.mayHold.Load(k); !held && committed.unchanged(k, v, t, exists, current) {
+			if !d.mayHoldFor(k) && committed.unchanged(k, v, t, exists, current) {
 				return
 			}
 			next := record[K2, C]{set: set}
