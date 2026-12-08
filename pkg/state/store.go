@@ -519,8 +519,22 @@ func (c *core[K, O, D, I]) storeLocked(key K, cur, next *slot[O, D, I]) {
 	if next.exists {
 		change.New = next.entry
 	}
-	c.pending = append(c.pending, change)
+	c.appendPendingLocked(change)
 	c.touchedLocked(key, touched)
+}
+
+// appendPendingLocked adds change to what the unlock notifies, merged into the change before it when that's of the same
+// key, which it left existing, and change keeps it existing: one write and what the selector Derives contribute to it
+// in the same commit (touchedLocked) notify as one change, so that a subscriber never sees the entry without them. A
+// change that deletes the entry, or one after it, isn't merged, so that every deletion is notified.
+func (c *core[K, O, D, I]) appendPendingLocked(change Change[K, O, D, I]) {
+	if n := len(c.pending); n > 0 {
+		if last := &c.pending[n-1]; last.Key == change.Key && last.Exists && change.Existed && change.Exists {
+			last.New = change.New
+			return
+		}
+	}
+	c.pending = append(c.pending, change)
 }
 
 // touchedLocked tells each selector Derive onto the store of the Terms a write of key touched.

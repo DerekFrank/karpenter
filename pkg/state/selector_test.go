@@ -106,7 +106,7 @@ var _ = ginkgo.Describe("GenericSelector", func() {
 		put(targets, target("n2", 1, "zone=a"))
 		stop()
 		Expect(usageAt(targets, "n2")).To(Equal(poolUsage{CPU: 2, Count: 1}), "a new target the selector matches")
-		Expect(seen).To(ContainElement(poolUsage{CPU: 2, Count: 1}), "the contribution in the commit of the target's own write")
+		Expect(seen).To(Equal([]poolUsage{{CPU: 2, Count: 1}}), "one change, with the contribution, in the commit of the target's own write")
 		put(targets, target("n3", 1, "zone=b"))
 		Expect(usageAt(targets, "n3")).To(Equal(poolUsage{}), "a new target the selector doesn't match")
 	})
