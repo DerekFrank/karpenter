@@ -45,10 +45,12 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	rebootevents "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/reboot/events"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
+	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 )
@@ -72,6 +74,9 @@ type Controller struct {
 	cloudProvider cloudprovider.CloudProvider
 	terminator    *terminator.Terminator
 	recorder      events.Recorder
+	// nodes and nodesByProviderID find a NodeClaim's Nodes by its providerID.
+	nodes             *clusternode.Store
+	nodesByProviderID *clusternode.Index[string]
 
 	// Tracks when each NodeClaim's provider-accept retry window started.
 	// Process-local; a restart re-seeds the timeout in reconcileRequested.
@@ -79,14 +84,17 @@ type Controller struct {
 	issuanceStarted   map[types.UID]time.Time
 }
 
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, t *terminator.Terminator, recorder events.Recorder) *Controller {
+func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, t *terminator.Terminator, recorder events.Recorder,
+	nodes *clusternode.Store, nodesByProviderID *clusternode.Index[string]) *Controller {
 	return &Controller{
-		clock:           clk,
-		kubeClient:      kubeClient,
-		cloudProvider:   cloudProvider,
-		terminator:      t,
-		recorder:        recorder,
-		issuanceStarted: map[types.UID]time.Time{},
+		clock:             clk,
+		kubeClient:        kubeClient,
+		cloudProvider:     cloudProvider,
+		terminator:        t,
+		recorder:          recorder,
+		nodes:             nodes,
+		nodesByProviderID: nodesByProviderID,
+		issuanceStarted:   map[types.UID]time.Time{},
 	}
 }
 
@@ -102,6 +110,9 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 			// Predicates get the shared cached object; WithObservedOnly keeps StatusConditions() from initializing conditions on it
 			return ok && nc.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeRebooting) != nil
 		}))).
+		// A NodeClaim's Node is read from the Node store, and the pods a drain evicts from the pod store, so the
+		// controller acts only once they're whole: a Node missing from a store still filling would read as gone.
+		WatchesRawSource(karpenterstate.Requires(c.nodes, c.terminator)).
 		WithOptions(controller.Options{RateLimiter: reasonable.RateLimiter(), MaxConcurrentReconciles: 10}).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
 }
@@ -123,7 +134,7 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 		return reconcile.Result{}, nil
 	}
 
-	node, err := nodeclaimutils.NodeForNodeClaim(ctx, c.kubeClient, nodeClaim)
+	node, err := nodeclaimutils.NodeForNodeClaimFrom(c.nodesByProviderID, nodeClaim)
 	if err != nil {
 		if !nodeclaimutils.IsNodeNotFoundError(err) {
 			return reconcile.Result{}, err
@@ -138,7 +149,7 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 			result, msg := deadlineResult(nodeClaim)
 			return c.transitionToFailed(ctx, nodeClaim, nil, result, msg)
 		}
-		return reconcile.Result{RequeueAfter: pollInterval}, nil
+		return reconcile.Result{RequeueAfter: pollInterval}, nil //storelint:poll the Node coming back, which the controller does not wake on, until the reboot deadline
 	}
 
 	// Fail reboots that exceed their phase deadline instead of retrying indefinitely.
@@ -232,7 +243,7 @@ func (c *Controller) reconcileIssued(ctx context.Context, nodeClaim *v1.NodeClai
 		return c.transitionToSucceeded(ctx, nodeClaim, node)
 	}
 	// Timeout is enforced by Reconcile.
-	return reconcile.Result{RequeueAfter: pollInterval}, nil
+	return reconcile.Result{RequeueAfter: pollInterval}, nil //storelint:poll the Node's new boot and Ready status, which the controller does not wake on
 }
 
 // drain evicts pods before reboot, with residual pods allowed to ride the reboot post deadline.
@@ -257,16 +268,16 @@ func (c *Controller) drain(ctx context.Context, nodeClaim *v1.NodeClaim, node *c
 		}
 		// Keep polling while pods are still draining.
 		if deadline == nil {
-			return false, reconcile.Result{RequeueAfter: pollInterval}, nil
+			return false, reconcile.Result{RequeueAfter: pollInterval}, nil //storelint:poll the pods still draining, which the controller does not wake on
 		}
 		if remaining := deadline.Sub(c.clock.Now()); remaining > 0 {
-			return false, reconcile.Result{RequeueAfter: min(pollInterval, remaining)}, nil
+			return false, reconcile.Result{RequeueAfter: min(pollInterval, remaining)}, nil //storelint:poll the pods still draining, which the controller does not wake on, until the drain deadline
 		}
 		return true, reconcile.Result{}, nil // deadline elapsed (always at or past the floor): residual pods ride the reboot
 	}
 	// Hold through the minimum drain window to catch late bindings.
 	if remaining := floor.Sub(c.clock.Now()); remaining > 0 {
-		return false, reconcile.Result{RequeueAfter: remaining}, nil
+		return false, reconcile.Result{RequeueAfter: remaining}, nil //storelint:deadline the minimum drain window
 	}
 	return true, reconcile.Result{}, nil
 }
@@ -327,7 +338,7 @@ func (c *Controller) transitionToIssued(ctx context.Context, nodeClaim *v1.NodeC
 	if err := c.removeInitializedLabel(ctx, node); err != nil {
 		return reconcile.Result{}, err
 	}
-	return reconcile.Result{RequeueAfter: pollInterval}, nil
+	return reconcile.Result{RequeueAfter: pollInterval}, nil //storelint:poll the Node's new boot and Ready status, which the controller does not wake on
 }
 
 func (c *Controller) transitionToSucceeded(ctx context.Context, nodeClaim *v1.NodeClaim, node *corev1.Node) (reconcile.Result, error) {

@@ -94,6 +94,10 @@ type State struct {
 	// without its owner reference: termination, legacy repair, pod events, the eviction queue's reason, and the Node and
 	// ResourceSlice event mapping of the NodeClaim lifecycle and consistency controllers.
 	NodeClaimsByProviderID *NodeClaimIndex[string]
+	// NodesByProviderID indexes the Nodes by providerID, for code that matches a NodeClaim to its Nodes by providerID,
+	// whether or not they're linked, and every one of them: the NodeClaim garbage collection, consistency and reboot
+	// controllers.
+	NodesByProviderID *node.Index[string]
 	// PodsByNode indexes the pods by spec.nodeName.
 	PodsByNode *pod.Index[string]
 	// PodsByNamespacedNode indexes the pods bound to a Node by their namespace and Node, which the scheduler's topology
@@ -264,6 +268,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		NodeOverlays:             nodeOverlays,
 		RepairPolicyMatcher:      o.repairPolicyMatcher,
 		NodeClaimsByProviderID:   nodeClaims.byProviderID,
+		NodesByProviderID:        nodes.ByProviderID(),
 		PodsByNode:               pods.ByNode(),
 		PodsByNamespacedNode:     pods.ByNamespacedNode(),
 		PodsByDaemonSet:          pods.ByDaemonSet(),

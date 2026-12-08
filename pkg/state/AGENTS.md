@@ -239,7 +239,7 @@ There are two kinds of store. They differ only in where the object comes from:
   it.
 - **An index relates many objects to one key.** `pkg/cluster` exports its
   indexes on `cluster.State` as `<Store>By<Thing>`:
-  `NodeClaimsByProviderID` (the providerID is never a key), `PodsByNode` (`pod.BoundTo`), `PodsByNamespacedNode` (the scheduler's topology groups), `PodsByDaemonSet`
+  `NodeClaimsByProviderID` (the providerID is never a key), `NodesByProviderID` (`nodeclaimutils.NodeForNodeClaimFrom`, which finds every Node with a NodeClaim's providerID, linked or not), `PodsByNode` (`pod.BoundTo`), `PodsByNamespacedNode` (the scheduler's topology groups), `PodsByDaemonSet`
   (`pod.DaemonSetPod` picks a DaemonSet's newest pod from it) and
   `PodsBySimulatedNodeClaim`. An index only `pkg/cluster` reads stays
   unexported: `NodePools.LaunchedNodes` and `UnlaunchedNodeClaims` read the

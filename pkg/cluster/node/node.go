@@ -73,12 +73,14 @@ type nodeStore = state.Store[string, *corev1.Node, Derived, struct{}]
 // Store is the Nodes, by name: an object store of every Node. It's the source of each NodeClaim entry's Derived, and
 // only the scheduler, the metrics and the controllers keyed by Node read it. A managed Node is read through its
 // NodeClaim's entry, which carries it; an unmanaged Node has no owning NodeClaim and no karpenter.sh/nodepool label, and
-// is read from this store, through Unmanaged.
+// is read from this store, through Unmanaged. A controller that matches a NodeClaim to its Nodes by providerID, and so
+// needs every Node with it, linked or not, reads them through ByProviderID.
 type Store struct {
 	state.Reader[string, *corev1.Node, Derived, struct{}]
 	store *nodeStore
-	// unmanaged indexes the unmanaged Nodes under true.
-	unmanaged *Index[bool]
+	// unmanaged indexes the unmanaged Nodes under true, and byProviderID every Node by its providerID.
+	unmanaged    *Index[bool]
+	byProviderID *Index[string]
 	// objects and repairMatches are Objects and RepairMatches.
 	objects       *ObjectTile
 	repairMatches *state.Tile[string, *corev1.Node, Derived, struct{}, repairMatches]
@@ -101,10 +103,18 @@ func New(from state.Newest) *Store {
 		unmanaged: state.NewIndex(store, func(_ string, e Entry) []bool {
 			return lo.Ternary(Unmanaged(e.Object), []bool{true}, nil)
 		}),
+		byProviderID: state.NewIndex(store, func(_ string, e Entry) []string {
+			return lo.Ternary(e.Object.Spec.ProviderID != "", []string{e.Object.Spec.ProviderID}, nil)
+		}),
 		objects:       state.ObjectTile(store.Reader),
 		repairMatches: state.TileOf(store.Reader, repairMatchesOf),
 	}
 }
+
+// ByProviderID indexes every Node by its providerID, for code that matches a NodeClaim to its Nodes by providerID, as
+// nodeclaimutils.NodeForNodeClaim does, rather than through the owner reference its entry's Linked follows, so that it
+// sees a Node before registration links it, and every Node with the providerID, not one.
+func (n *Store) ByProviderID() *Index[string] { return n.byProviderID }
 
 // Unmanaged returns the entries of the unmanaged Nodes, those with neither a NodeClaim owner reference nor the
 // karpenter.sh/nodepool label, that opts select, as List does. A registering Node, labeled and without its owner

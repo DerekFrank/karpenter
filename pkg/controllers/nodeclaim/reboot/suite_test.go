@@ -36,6 +36,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/reboot"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -69,7 +70,6 @@ var _ = BeforeSuite(func() {
 	recorder = test.NewEventRecorder()
 	// Each spec replaces the queue in place with one over its own cluster state.
 	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, nil)
-	rebootController = reboot.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder), recorder)
 })
 
 // nodeClaimDeleteErrorClient fails every NodeClaim delete with err.
@@ -89,9 +89,13 @@ var _ = AfterSuite(func() {
 	Expect(env.Stop()).To(Succeed(), "Failed to stop environment")
 })
 
+var cs cluster.State
+
 var _ = BeforeEach(func() {
-	cs := NewClusterState(options.ToContext(ctx, test.Options()), env, cloudProvider)
+	cs = NewClusterState(options.ToContext(ctx, test.Options()), env, cloudProvider)
 	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, cs.NodeClaimsByProviderID))
+	rebootController = reboot.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, cs.Pods, queue, recorder), recorder,
+		cs.Nodes, cs.NodesByProviderID)
 })
 
 var _ = Describe("Reboot Lifecycle", func() {
@@ -610,7 +614,8 @@ var _ = Describe("Reboot Lifecycle", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 
 			failingClient := &nodeClaimDeleteErrorClient{Client: env.Overlay, err: fmt.Errorf("injected delete failure")}
-			failing := reboot.NewController(env.Clock, failingClient, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder), recorder)
+			failing := reboot.NewController(env.Clock, failingClient, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, cs.Pods, queue, recorder), recorder,
+				cs.Nodes, cs.NodesByProviderID)
 			_ = ExpectObjectReconcileFailed(ctx, env.Client, failing, nodeClaim)
 
 			// Failed delete leaves the reboot active so replacement can be retried.

@@ -286,6 +286,40 @@ func AllNodesForNodeClaim(ctx context.Context, c client.Client, nodeClaim *v1.No
 	return lo.ToSlicePtr(nodeList.Items), nil
 }
 
+// NodeProviderIDIndex is an index of the Nodes by providerID, such as cluster.State's NodesByProviderID.
+type NodeProviderIDIndex[D, I any] = state.Index[string, *corev1.Node, D, I, string]
+
+// NodeForNodeClaimFrom returns a copy of the Node with the NodeClaim's providerID, read through byProviderID, such as
+// cluster.State's NodesByProviderID. It returns the errors NodeForNodeClaim does: a NodeNotFoundError when no Node has
+// the providerID, or the NodeClaim has none, and a DuplicateNodeError when more than one does.
+func NodeForNodeClaimFrom[D, I any](byProviderID *NodeProviderIDIndex[D, I], nodeClaim *v1.NodeClaim) (*corev1.Node, error) {
+	nodes := AllNodesForNodeClaimFrom(byProviderID, nodeClaim)
+	if len(nodes) > 1 {
+		return nil, &DuplicateNodeError{ProviderID: nodeClaim.Status.ProviderID}
+	}
+	if len(nodes) == 0 {
+		return nil, &NodeNotFoundError{ProviderID: nodeClaim.Status.ProviderID}
+	}
+	return nodes[0], nil
+}
+
+// AllNodesForNodeClaimFrom returns copies of every Node with the NodeClaim's providerID, read through byProviderID, or
+// none for a NodeClaim with no providerID, as AllNodesForNodeClaim does. It re-checks each Node's providerID, since an
+// entry read after the index may have changed.
+func AllNodesForNodeClaimFrom[D, I any](byProviderID *NodeProviderIDIndex[D, I], nodeClaim *v1.NodeClaim) []*corev1.Node {
+	providerID := nodeClaim.Status.ProviderID
+	if providerID == "" {
+		return nil
+	}
+	var nodes []*corev1.Node
+	for _, e := range byProviderID.List(providerID) {
+		if e.Object.Spec.ProviderID == providerID {
+			nodes = append(nodes, e.Object)
+		}
+	}
+	return nodes
+}
+
 func UpdateNodeOwnerReferences(nodeClaim *v1.NodeClaim, node *corev1.Node) *corev1.Node {
 	gvk := object.GVK(nodeClaim)
 	if lo.ContainsBy(node.OwnerReferences, func(o metav1.OwnerReference) bool {

@@ -133,15 +133,15 @@ func NewControllers(
 		nodepoolhash.NewController(kubeClient, cloudProvider),
 		expiration.NewController(clock, kubeClient, cloudProvider),
 		pvcdriver.NewController(kubeClient, s.PVCs),
-		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, evictionQueue, recorder), recorder, s.Nodes, s.NodeClaims, s.NodeClaimsByProviderID),
+		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, s.Pods, evictionQueue, recorder), recorder, s.Nodes, s.PodsByNode, s.NodeClaims, s.NodeClaimsByProviderID),
 		nodepoolreadiness.NewController(clock, kubeClient, cloudProvider),
 		nodepoolregistrationhealth.NewController(clock, kubeClient, cloudProvider, s.NodePools),
 		nodepoolcounter.NewController(kubeClient, cloudProvider, s.NodePools),
 		nodepoolvalidation.NewController(clock, kubeClient, cloudProvider),
 		podevents.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.NodeClaimsByProviderID),
-		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder, s.NodeClaimsByProviderID),
+		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder, s.NodeClaimsByProviderID, s.Nodes, s.NodesByProviderID),
 		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.PodsBySimulatedNodeClaim, s.NodeClaimsByProviderID, s.Registrations, o.registrationHooks),
-		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider),
+		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Nodes, s.NodesByProviderID),
 		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider, s.InstanceTypes),
 		instancetypes.NewController(cloudProvider, s.NodeClasses, s.InstanceTypePublisher),
 		nodeclaimhydration.NewController(kubeClient, cloudProvider),
@@ -178,7 +178,7 @@ func NewControllers(
 
 	// The reboot controller only acts on NodeClaims with a committed reboot, so it always runs: a reboot already in flight
 	// finishes even if node repair is disabled or the provider stops selecting reboot.
-	controllers = append(controllers, nodeclaimreboot.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, evictionQueue, recorder), recorder))
+	controllers = append(controllers, nodeclaimreboot.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, s.Pods, evictionQueue, recorder), recorder, s.Nodes, s.NodesByProviderID))
 	// The repair disruption method is registered in the disruption controller. --legacy-node-repair instead runs the
 	// legacy node.health controller.
 	if len(cloudProvider.RepairPolicies()) != 0 && options.FromContext(ctx).FeatureGates.NodeRepair && options.FromContext(ctx).LegacyNodeRepair {

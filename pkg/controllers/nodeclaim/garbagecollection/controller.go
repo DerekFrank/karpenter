@@ -23,6 +23,7 @@ import (
 	"github.com/awslabs/operatorpkg/reconciler"
 
 	"github.com/awslabs/operatorpkg/singleton"
+	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	"go.uber.org/multierr"
 	corev1 "k8s.io/api/core/v1"
@@ -37,8 +38,11 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
+	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 )
@@ -47,13 +51,22 @@ type Controller struct {
 	clock         clock.Clock
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
+	// nodeClaims are the managed NodeClaims, and nodes and nodesByProviderID the Nodes, which find a suspect NodeClaim's
+	// Nodes by its providerID.
+	nodeClaims        *karpentercluster.NodeClaims
+	nodes             *clusternode.Store
+	nodesByProviderID *clusternode.Index[string]
 }
 
-func NewController(c clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider) *Controller {
+func NewController(c clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodeClaims *karpentercluster.NodeClaims,
+	nodes *clusternode.Store, nodesByProviderID *clusternode.Index[string]) *Controller {
 	return &Controller{
-		clock:         c,
-		kubeClient:    kubeClient,
-		cloudProvider: cloudProvider,
+		clock:             c,
+		kubeClient:        kubeClient,
+		cloudProvider:     cloudProvider,
+		nodeClaims:        nodeClaims,
+		nodes:             nodes,
+		nodesByProviderID: nodesByProviderID,
 	}
 }
 
@@ -64,9 +77,11 @@ func (c *Controller) Name() string {
 func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
 
-	nodeClaims, err := nodeclaimutils.ListManaged(ctx, c.kubeClient, c.cloudProvider)
-	if err != nil {
-		return reconciler.Result{}, err
+	// The NodeClaims are read before the cloud provider's instances, so that a NodeClaim launched after the cloud
+	// provider listed its instances isn't a suspect. They're the store's own: a suspect is copied before it's deleted.
+	var nodeClaims []*v1.NodeClaim
+	for _, e := range c.nodeClaims.List(client.UnsafeDisableDeepCopy) {
+		nodeClaims = append(nodeClaims, e.Object)
 	}
 	cloudProviderNodeClaims, err := c.cloudProvider.List(ctx)
 	if err != nil {
@@ -80,15 +95,16 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	})...)
 	// Only consider NodeClaims that are Registered since we don't want to fully rely on the CloudProvider
 	// API to trigger deletion of the Node. Instead, we'll wait for our registration timeout to trigger
-	nodeClaims = lo.Filter(nodeClaims, func(n *v1.NodeClaim, _ int) bool {
-		return n.StatusConditions().Get(v1.ConditionTypeRegistered).IsTrue() &&
+	nodeClaims = lo.FilterMap(nodeClaims, func(n *v1.NodeClaim, _ int) (*v1.NodeClaim, bool) {
+		suspect := n.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeRegistered).IsTrue() &&
 			n.DeletionTimestamp.IsZero() &&
 			!cloudProviderProviderIDs.Has(n.Status.ProviderID)
+		return lo.Ternary(suspect, n.DeepCopy(), nil), suspect
 	})
 
 	errs := make([]error, len(nodeClaims))
 	workqueue.ParallelizeUntil(ctx, 20, len(nodeClaims), func(i int) {
-		node, err := nodeclaimutils.NodeForNodeClaim(ctx, c.kubeClient, nodeClaims[i])
+		node, err := nodeclaimutils.NodeForNodeClaimFrom(c.nodesByProviderID, nodeClaims[i])
 		// Ignore these errors since a registered NodeClaim should only have a NotFound node when
 		// the Node was deleted out from under us and a Duplicate Node is an invalid state
 		if nodeclaimutils.IgnoreDuplicateNodeError(nodeclaimutils.IgnoreNodeNotFoundError(err)) != nil {
@@ -129,12 +145,15 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	if err = multierr.Combine(errs...); err != nil {
 		return reconciler.Result{}, err
 	}
-	return reconciler.Result{RequeueAfter: time.Minute * 2}, nil
+	return reconciler.Result{RequeueAfter: time.Minute * 2}, nil //storelint:poll the cloud provider's instances
 }
 
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(singleton.Source()).
+		// The NodeClaims and their Nodes are read from the stores, so the controller runs only once they're whole: a
+		// Node missing from a store that's still filling would leave its NodeClaim unprotected by its Ready condition.
+		WatchesRawSource(karpenterstate.Requires(c.nodeClaims, c.nodes)).
 		Complete(singleton.AsReconciler(c))
 }

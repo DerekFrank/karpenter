@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -74,9 +75,11 @@ var _ = AfterSuite(func() {
 	Expect(env.Stop()).To(Succeed(), "Failed to stop environment")
 })
 
+var cs cluster.State
+
 var _ = BeforeEach(func() {
 	recorder.Reset() // Reset the events that we captured during the run
-	cs := NewClusterState(ctx, env, fake.NewCloudProvider())
+	cs = NewClusterState(ctx, env, fake.NewCloudProvider())
 	// Shut down the queue and restart it to ensure no races
 	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, cs.NodeClaimsByProviderID))
 })
@@ -384,7 +387,7 @@ var _ = Describe("Drain", func() {
 	}
 	BeforeEach(func() {
 		env.Clock.SetTime(time.Now())
-		t = terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder)
+		t = terminator.NewTerminator(env.Clock, env.Overlay, cs.Pods, queue, recorder)
 		node = test.Node(test.NodeOptions{ProviderID: "my-provider"})
 	})
 	It("should retry once a terminating pod is stuck terminating", func() {

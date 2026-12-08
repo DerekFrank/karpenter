@@ -51,6 +51,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	terminatorevents "sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator/events"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -82,6 +83,8 @@ type Controller struct {
 	terminator    *terminator.Terminator
 	recorder      events.Recorder
 	nodes         *clusternode.Store
+	// podsByNode finds the pods bound to a deleting Node, whose volumes are left attached.
+	podsByNode *clusterpod.Index[string]
 	// nodeClaims and nodeClaimsByProviderID find a deleting Node's NodeClaim by its providerID.
 	nodeClaims             *karpentercluster.NodeClaims
 	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
@@ -92,7 +95,7 @@ type Controller struct {
 // NewController constructs a controller instance. It reconciles a deleting Node when it changes, when a pod binds to it
 // or leaves it, as the node state's pod store sees them, and when a VolumeAttachment of it changes.
 func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, terminator *terminator.Terminator, recorder events.Recorder, nodes *clusternode.Store,
-	nodeClaims *karpentercluster.NodeClaims, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]) *Controller {
+	podsByNode *clusterpod.Index[string], nodeClaims *karpentercluster.NodeClaims, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]) *Controller {
 	return &Controller{
 		clock:                  clk,
 		kubeClient:             kubeClient,
@@ -100,6 +103,7 @@ func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider clou
 		terminator:             terminator,
 		recorder:               recorder,
 		nodes:                  nodes,
+		podsByNode:             podsByNode,
 		nodeClaims:             nodeClaims,
 		nodeClaimsByProviderID: nodeClaimsByProviderID,
 	}
@@ -353,7 +357,7 @@ func (c *Controller) pendingVolumeAttachments(ctx context.Context, node *corev1.
 		return nil, err
 	}
 	// Filter out VolumeAttachments associated with not drain-able Pods
-	filteredVolumeAttachments, err := filterVolumeAttachments(ctx, c.kubeClient, node, volumeAttachments, c.clock)
+	filteredVolumeAttachments, err := filterVolumeAttachments(ctx, c.kubeClient, c.podsByNode, node, volumeAttachments, c.clock)
 	if err != nil {
 		return nil, err
 	}
@@ -362,16 +366,13 @@ func (c *Controller) pendingVolumeAttachments(ctx context.Context, node *corev1.
 
 // filterVolumeAttachments filters out storagev1.VolumeAttachments that should not block the termination
 // of the passed corev1.Node
-func filterVolumeAttachments(ctx context.Context, kubeClient client.Client, node *corev1.Node, volumeAttachments []*storagev1.VolumeAttachment, clk clock.Clock) ([]*storagev1.VolumeAttachment, error) {
+func filterVolumeAttachments(ctx context.Context, kubeClient client.Client, podsByNode *clusterpod.Index[string], node *corev1.Node, volumeAttachments []*storagev1.VolumeAttachment, clk clock.Clock) ([]*storagev1.VolumeAttachment, error) {
 	// No need to filter empty VolumeAttachments list
 	if len(volumeAttachments) == 0 {
 		return volumeAttachments, nil
 	}
 	// Create list of non-drain-able Pods associated with Node
-	pods, err := nodeutils.GetPods(ctx, kubeClient, node.Name)
-	if err != nil {
-		return nil, err
-	}
+	pods := clusterpod.BoundTo(podsByNode, node.Name)
 	unDrainablePods := lo.Reject(pods, func(p *corev1.Pod, _ int) bool {
 		return pod.IsDrainable(p, clk)
 	})
@@ -470,8 +471,9 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(c.draining).
-		// A deleting Node's NodeClaim is found in the NodeClaim store, so it's read only once the store is whole.
-		WatchesRawSource(karpenterstate.Requires(c.nodeClaims)).
+		// A deleting Node's NodeClaim is found in the NodeClaim store, and its pods in the pod store, so they're read only
+		// once the stores are whole.
+		WatchesRawSource(karpenterstate.Requires(c.nodeClaims, c.terminator)).
 		Watches(&storagev1.VolumeAttachment{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
 			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: o.(*storagev1.VolumeAttachment).Spec.NodeName}}}
 		})).

@@ -68,7 +68,7 @@ var _ = AfterSuite(func() {
 var _ = BeforeEach(func() {
 	recorder.Reset()
 	cs := NewClusterState(ctx, env, cp)
-	nodeClaimConsistencyController = consistency.NewController(env.Clock, env.Overlay, cp, recorder, cs.NodeClaimsByProviderID)
+	nodeClaimConsistencyController = consistency.NewController(env.Clock, env.Overlay, cp, recorder, cs.NodeClaimsByProviderID, cs.Nodes, cs.NodesByProviderID)
 })
 
 var _ = AfterEach(func() {

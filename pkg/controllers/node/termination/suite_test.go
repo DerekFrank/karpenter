@@ -92,8 +92,8 @@ var _ = BeforeEach(func() {
 	clusterState = NewClusterState(ctx, env, cloudProvider)
 	nodeState = clusterState.Nodes
 	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, clusterState.NodeClaimsByProviderID)
-	terminationController = termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder), recorder, nodeState,
-		clusterState.NodeClaims, clusterState.NodeClaimsByProviderID)
+	terminationController = termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, clusterState.Pods, queue, recorder), recorder, nodeState,
+		clusterState.PodsByNode, clusterState.NodeClaims, clusterState.NodeClaimsByProviderID)
 })
 
 var _ = AfterSuite(func() {
@@ -1113,8 +1113,8 @@ var _ = Describe("Termination Wakes", func() {
 	BeforeEach(func() {
 		ctx := options.ToContext(ctx, test.Options())
 		nodes = nodeState
-		c := termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder), recorder, nodes,
-			clusterState.NodeClaims, clusterState.NodeClaimsByProviderID)
+		c := termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, clusterState.Pods, queue, recorder), recorder, nodes,
+			clusterState.PodsByNode, clusterState.NodeClaims, clusterState.NodeClaimsByProviderID)
 		m, err := controllerruntime.NewManager(env.Config, controllerruntime.Options{
 			Scheme:     scheme.Scheme,
 			Metrics:    metricsserver.Options{BindAddress: "0"},

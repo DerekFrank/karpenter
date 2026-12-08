@@ -28,12 +28,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -202,6 +204,37 @@ var _ = Describe("NodeClaimUtils", func() {
 			Expect(err).To(BeNil())
 			Expect(len(res)).To(Equal(1))
 			Expect(res[0].Name).To(Equal(managed.Name))
+		})
+	})
+	Context("NodeForNodeClaimFrom", func() {
+		It("should find the Node with the NodeClaim's providerID, and report none and duplicates as NodeForNodeClaim does", func() {
+			cs := NewClusterState(options.ToContext(ctx, test.Options()), env, cloudProvider)
+			nodeClaim := test.NodeClaim(v1.NodeClaim{Status: v1.NodeClaimStatus{ProviderID: node.Spec.ProviderID}})
+
+			_, err := nodeclaimutils.NodeForNodeClaimFrom(cs.NodesByProviderID, nodeClaim)
+			Expect(nodeclaimutils.IsNodeNotFoundError(err)).To(BeTrue(), "want NotFound with no Node")
+			_, err = nodeclaimutils.NodeForNodeClaimFrom(cs.NodesByProviderID, test.NodeClaim())
+			Expect(nodeclaimutils.IsNodeNotFoundError(err)).To(BeTrue(), "want NotFound for a NodeClaim with no providerID")
+
+			ExpectApplied(ctx, env.Client, node)
+			found, err := nodeclaimutils.NodeForNodeClaimFrom(cs.NodesByProviderID, nodeClaim)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(found.Name).To(Equal(node.Name))
+			// The Node is a copy, not the store's own.
+			found.Labels["changed"] = "true"
+			e, _ := cs.Nodes.Get(node.Name, client.UnsafeDisableDeepCopy)
+			Expect(e.Object.Labels).ToNot(HaveKey("changed"))
+
+			duplicate := test.Node(test.NodeOptions{ProviderID: node.Spec.ProviderID})
+			ExpectApplied(ctx, env.Client, duplicate)
+			_, err = nodeclaimutils.NodeForNodeClaimFrom(cs.NodesByProviderID, nodeClaim)
+			Expect(nodeclaimutils.IsDuplicateNodeError(err)).To(BeTrue(), "want Duplicate with two Nodes")
+			Expect(nodeclaimutils.AllNodesForNodeClaimFrom(cs.NodesByProviderID, nodeClaim)).To(HaveLen(2))
+
+			ExpectDeleted(ctx, env.Client, duplicate)
+			found, err = nodeclaimutils.NodeForNodeClaimFrom(cs.NodesByProviderID, nodeClaim)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(found.Name).To(Equal(node.Name))
 		})
 	})
 })

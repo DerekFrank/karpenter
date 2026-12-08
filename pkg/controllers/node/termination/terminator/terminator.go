@@ -28,26 +28,33 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/events"
-	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	podutil "sigs.k8s.io/karpenter/pkg/utils/pod"
 )
 
 type Terminator struct {
-	clock         clock.Clock
-	kubeClient    client.Client
+	clock      clock.Clock
+	kubeClient client.Client
+	// pods are the pods a drain reads, by the Node they're bound to.
+	pods          *clusterpod.Store
 	evictionQueue *Queue
 	recorder      events.Recorder
 }
 
-func NewTerminator(clk clock.Clock, kubeClient client.Client, eq *Queue, recorder events.Recorder) *Terminator {
+func NewTerminator(clk clock.Clock, kubeClient client.Client, pods *clusterpod.Store, eq *Queue, recorder events.Recorder) *Terminator {
 	return &Terminator{
 		clock:         clk,
 		kubeClient:    kubeClient,
+		pods:          pods,
 		evictionQueue: eq,
 		recorder:      recorder,
 	}
 }
+
+// Synced reports whether the pod store a drain reads is synced, for a controller that drains to hold its workers on,
+// with state.Requires.
+func (t *Terminator) Synced() bool { return t.pods.Synced() }
 
 // Taint idempotently adds a given taint to a node with a NodeClaim
 func (t *Terminator) Taint(ctx context.Context, node *corev1.Node, taint corev1.Taint) error {
@@ -116,10 +123,7 @@ func (t *Terminator) Drain(ctx context.Context, node *corev1.Node, nodeGracePeri
 		opt(o)
 	}
 	timeout := o.leaveResidualPods && nodeGracePeriodExpirationTime != nil
-	pods, err := nodeutils.GetPods(ctx, t.kubeClient, node.Name)
-	if err != nil {
-		return fmt.Errorf("listing pods on node, %w", err)
-	}
+	pods := clusterpod.BoundTo(t.pods.ByNode(), node.Name)
 	waiting := lo.Filter(pods, func(p *corev1.Pod, _ int) bool {
 		return podutil.IsWaitingEviction(p, t.clock) && (!o.skipDaemonSets || !podutil.IsOwnedByDaemonSet(p))
 	})

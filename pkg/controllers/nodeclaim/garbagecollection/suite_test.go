@@ -57,7 +57,11 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(v1alpha1.CRDs...), test.WithFieldIndexers(test.NodeProviderIDFieldIndexer(ctx)))
 	ctx = options.ToContext(ctx, test.Options())
 	cloudProvider = fake.NewCloudProvider()
-	garbageCollectionController = nodeclaimgarbagecollection.NewController(env.Clock, env.Overlay, cloudProvider)
+})
+
+var _ = BeforeEach(func() {
+	cs := NewClusterState(ctx, env, cloudProvider)
+	garbageCollectionController = nodeclaimgarbagecollection.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Nodes, cs.NodesByProviderID)
 })
 
 var _ = AfterSuite(func() {
