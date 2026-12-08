@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
@@ -63,7 +64,7 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	cluster = NewClusterState(ctx, env, cloudProvider)
 	podController = pod.NewController(cluster.Pods, cluster.Nodes)
-	Expect(podController.Register(ctx, nil)).To(Succeed())
+	Expect(crmetrics.Registry.Register(podController.Collector())).To(Succeed())
 	DeferCleanup(func() { crmetrics.Registry.Unregister(podController.Collector()) })
 })
 
@@ -79,7 +80,7 @@ var _ = AfterSuite(func() {
 var _ = Describe("Pod Metrics", func() {
 	It("should update the pod state metrics", func() {
 		p := test.Pod()
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 
 		_, found := FindMetricWithLabelValues("karpenter_pods_state", map[string]string{
 			"name":      p.GetName(),
@@ -97,7 +98,7 @@ var _ = Describe("Pod Metrics", func() {
 		unmanagedNode := test.Node()
 		unmanagedPod := test.Pod(test.PodOptions{NodeName: unmanagedNode.Name})
 
-		ExpectApplied(ctx, env.Client, managedNode, managedPod, unmanagedNode, unmanagedPod)
+		expectApplied(managedNode, managedPod, unmanagedNode, unmanagedPod)
 
 		_, found := FindMetricWithLabelValues("karpenter_pods_state", map[string]string{
 			"name":      managedPod.GetName(),
@@ -115,7 +116,7 @@ var _ = Describe("Pod Metrics", func() {
 	})
 	It("should update the pod state metrics with pod phase", func() {
 		p := test.Pod()
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 
 		_, found := FindMetricWithLabelValues("karpenter_pods_state", map[string]string{
 			"name":      p.GetName(),
@@ -124,7 +125,7 @@ var _ = Describe("Pod Metrics", func() {
 		Expect(found).To(BeTrue())
 
 		p.Status.Phase = corev1.PodRunning
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 
 		_, found = FindMetricWithLabelValues("karpenter_pods_state", map[string]string{
 			"name":      p.GetName(),
@@ -138,11 +139,11 @@ var _ = Describe("Pod Metrics", func() {
 		p.Status.Phase = corev1.PodPending
 
 		env.Clock.Step(1 * time.Hour)
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
 
 		// PodScheduled condition does not exist, emit pods_unbound_time_seconds metric
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		_, found := FindMetricWithLabelValues("karpenter_pods_unbound_time_seconds", map[string]string{
 			"name":      p.GetName(),
 			"namespace": p.GetNamespace(),
@@ -155,7 +156,7 @@ var _ = Describe("Pod Metrics", func() {
 		Expect(found).To(BeTrue())
 
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionUnknown, LastTransitionTime: metav1.Now()}}
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		_, found = FindMetricWithLabelValues("karpenter_pods_unbound_time_seconds", map[string]string{
 			"name":      p.GetName(),
 			"namespace": p.GetNamespace(),
@@ -170,7 +171,7 @@ var _ = Describe("Pod Metrics", func() {
 		// Pod is still pending but has bound. At this step pods_unbound_duration holds at the time the pod took to bind.
 		p.Status.Phase = corev1.PodPending
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		metric, found := FindMetricWithLabelValues("karpenter_pods_unbound_time_seconds", map[string]string{
 			"name":      p.GetName(),
 			"namespace": p.GetNamespace(),
@@ -193,7 +194,7 @@ var _ = Describe("Pod Metrics", func() {
 
 		// Pod is still running and has bound. At this step pods_bound_duration should be fired and pods_unbound_time_seconds should be deleted
 		p.Status.Phase = corev1.PodRunning
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		_, found = FindMetricWithLabelValues("karpenter_pods_unbound_time_seconds", map[string]string{
 			"name":      p.GetName(),
 			"namespace": p.GetNamespace(),
@@ -219,11 +220,11 @@ var _ = Describe("Pod Metrics", func() {
 			pod.Status.Phase = corev1.PodPending
 
 			env.Clock.Step(1 * time.Hour)
-			ExpectApplied(ctx, env.Client, pod)
+			expectApplied(pod)
 			cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
 
 			// PodScheduled condition does not exist yet, so the unbound metrics are emitted labeled by dynamic_resources.
-			ExpectApplied(ctx, env.Client, pod)
+			expectApplied(pod)
 			_, found := FindMetricWithLabelValues("karpenter_pods_unbound_time_seconds", map[string]string{
 				"name":              pod.GetName(),
 				"namespace":         pod.GetNamespace(),
@@ -240,7 +241,7 @@ var _ = Describe("Pod Metrics", func() {
 			// Pod becomes scheduled and running, firing the bound duration metrics labeled by dynamic_resources.
 			pod.Status.Phase = corev1.PodRunning
 			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
-			ExpectApplied(ctx, env.Client, pod)
+			expectApplied(pod)
 			_, found = FindMetricWithLabelValues("karpenter_pods_bound_duration_seconds", map[string]string{
 				"dynamic_resources": expected,
 			})
@@ -259,9 +260,9 @@ var _ = Describe("Pod Metrics", func() {
 		p.Status.Phase = corev1.PodPending
 
 		env.Clock.Step(1 * time.Hour)
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		_, found := FindMetricWithLabelValues("karpenter_pods_unstarted_time_seconds", map[string]string{
 			"name":      p.GetName(),
 			"namespace": p.GetNamespace(),
@@ -275,7 +276,7 @@ var _ = Describe("Pod Metrics", func() {
 
 		// Pod is now running but readiness condition is not set
 		p.Status.Phase = corev1.PodRunning
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		_, found = FindMetricWithLabelValues("karpenter_pods_unstarted_time_seconds", map[string]string{
 			"name":      p.GetName(),
 			"namespace": p.GetNamespace(),
@@ -289,7 +290,7 @@ var _ = Describe("Pod Metrics", func() {
 
 		// Pod is now running but readiness is unknown
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionUnknown, LastTransitionTime: metav1.Now()}}
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		_, found = FindMetricWithLabelValues("karpenter_pods_unstarted_time_seconds", map[string]string{
 			"name":      p.GetName(),
 			"namespace": p.GetNamespace(),
@@ -304,7 +305,7 @@ var _ = Describe("Pod Metrics", func() {
 		// Pod is now running and ready. At this step pods_startup_duration should be fired and pods_unstarted_time should be deleted
 		p.Status.Phase = corev1.PodRunning
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		_, found = FindMetricWithLabelValues("karpenter_pods_unstarted_time_seconds", map[string]string{
 			"name":      p.GetName(),
 			"namespace": p.GetNamespace(),
@@ -326,9 +327,9 @@ var _ = Describe("Pod Metrics", func() {
 		p.Status.Phase = corev1.PodPending
 
 		env.Clock.Step(1 * time.Hour)
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		_, found := FindMetricWithLabelValues("karpenter_pods_unstarted_time_seconds", map[string]string{
 			"name":      p.GetName(),
 			"namespace": p.GetNamespace(),
@@ -346,7 +347,7 @@ var _ = Describe("Pod Metrics", func() {
 			{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.Now()},
 			{Type: corev1.PodScheduled, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()},
 		}
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		_, found = FindMetricWithLabelValues("karpenter_pods_unstarted_time_seconds", map[string]string{
 			"name":      p.GetName(),
 			"namespace": p.GetNamespace(),
@@ -368,9 +369,9 @@ var _ = Describe("Pod Metrics", func() {
 		p.Status.Phase = corev1.PodPending
 
 		env.Clock.Step(1 * time.Hour)
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		_, found := FindMetricWithLabelValues("karpenter_pods_unstarted_time_seconds", map[string]string{
 			"name":      p.GetName(),
 			"namespace": p.GetNamespace(),
@@ -388,7 +389,7 @@ var _ = Describe("Pod Metrics", func() {
 			{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.Now()},
 			{Type: corev1.PodScheduled, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()},
 		}
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 		_, found = FindMetricWithLabelValues("karpenter_pods_unstarted_time_seconds", map[string]string{
 			"name":      p.GetName(),
 			"namespace": p.GetNamespace(),
@@ -408,7 +409,7 @@ var _ = Describe("Pod Metrics", func() {
 	It("should create and delete provisioning undecided metrics based on scheduling simulatinos", func() {
 		p := test.Pod()
 		p.Status.Phase = corev1.PodPending
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 
 		env.Clock.Step(1 * time.Hour)
 		_, found := FindMetricWithLabelValues("karpenter_pods_provisioning_scheduling_undecided_time_seconds", map[string]string{
@@ -438,7 +439,7 @@ var _ = Describe("Pod Metrics", func() {
 	It("should delete provisioning undecided metrics based on pod deletes", func() {
 		p := test.Pod()
 		p.Status.Phase = corev1.PodPending
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 
 		env.Clock.Step(1 * time.Hour)
 		_, found := FindMetricWithLabelValues("karpenter_pods_provisioning_scheduling_undecided_time_seconds", map[string]string{
@@ -468,7 +469,7 @@ var _ = Describe("Pod Metrics", func() {
 	It("should delete provisioning undecided metrics when the pod is already bound", func() {
 		p := test.Pod()
 		p.Status.Phase = corev1.PodPending
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 
 		cluster.PodScheduling.Ack(p)
 		env.Clock.Step(1 * time.Hour)
@@ -480,7 +481,7 @@ var _ = Describe("Pod Metrics", func() {
 		Expect(found).To(BeTrue())
 
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 
 		_, found = FindMetricWithLabelValues("karpenter_pods_provisioning_scheduling_undecided_time_seconds", map[string]string{
 			"name":      p.GetName(),
@@ -491,7 +492,7 @@ var _ = Describe("Pod Metrics", func() {
 	It("should delete pod unbound and unstarted time metrics on pod delete", func() {
 		p := test.Pod()
 		p.Status.Phase = corev1.PodPending
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 
 		cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
 
@@ -541,7 +542,7 @@ var _ = Describe("Pod Metrics", func() {
 	It("should delete pod unbound and unstarted time metrics when pod schedulable time is zero", func() {
 		p := test.Pod()
 		p.Status.Phase = corev1.PodPending
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 
 		cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
 		_, found := FindMetricWithLabelValues("karpenter_pods_provisioning_unbound_time_seconds", map[string]string{
@@ -571,7 +572,7 @@ var _ = Describe("Pod Metrics", func() {
 		p := test.Pod()
 		p.Status.Phase = corev1.PodPending
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", LastTransitionTime: metav1.Now()}}
-		ExpectApplied(ctx, env.Client, node, p)
+		expectApplied(node, p)
 
 		cluster.PodScheduling.Ack(p)
 
@@ -593,7 +594,7 @@ var _ = Describe("Pod Metrics", func() {
 	It("should delete provisioning undecided metrics when the pod is terminal without PodScheduled condition being True", func() {
 		p := test.Pod()
 		p.Status.Phase = corev1.PodPending
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 
 		cluster.PodScheduling.Ack(p)
 
@@ -606,7 +607,7 @@ var _ = Describe("Pod Metrics", func() {
 		// Pod goes directly to Failed phase without PodScheduled condition being True
 		p.Status.Phase = corev1.PodFailed
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", LastTransitionTime: metav1.Now()}}
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 
 		_, found = FindMetricWithLabelValues("karpenter_pods_provisioning_scheduling_undecided_time_seconds", map[string]string{
 			"name":      p.GetName(),
@@ -616,7 +617,7 @@ var _ = Describe("Pod Metrics", func() {
 	})
 	It("should delete the pod state metric on pod delete", func() {
 		p := test.Pod()
-		ExpectApplied(ctx, env.Client, p)
+		expectApplied(p)
 
 		ExpectDeleted(ctx, env.Client, p)
 
@@ -627,3 +628,14 @@ var _ = Describe("Pod Metrics", func() {
 		Expect(found).To(BeFalse())
 	})
 })
+
+// expectApplied applies the objects, then reconciles each pod among them, as the controller's Source enqueues it.
+func expectApplied(objects ...client.Object) {
+	GinkgoHelper()
+	ExpectApplied(ctx, env.Client, objects...)
+	for _, o := range objects {
+		if p, ok := o.(*corev1.Pod); ok {
+			ExpectReconcileSucceeded(ctx, podController, client.ObjectKeyFromObject(p))
+		}
+	}
+}

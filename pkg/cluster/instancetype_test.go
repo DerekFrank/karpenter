@@ -116,7 +116,6 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 		publish()
 		nc, _ = cs.NodeClasses.Get(ref)
 		Expect(karpentercluster.Published(nc)).To(BeTrue())
-		Expect(karpentercluster.ProgressOf(nc).UID).To(Equal(nc.Object.GetUID()))
 	})
 	It("should keep the published set while the provider hasn't observed the NodeClass's generation", func() {
 		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("a")})

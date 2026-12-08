@@ -21,6 +21,7 @@ import (
 	"slices"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -40,7 +41,9 @@ type provisional[K2 comparable, C any] struct {
 	// Derivation stopped.
 	expiry *deadline
 	// uid is the UID of the source object the hold is for, once bound: the source's at Reserve, or, for a source that
-	// didn't exist yet, the first that appears. The hold ends once the source no longer holds an object of it.
+	// didn't exist yet, the first that appears. The hold ends once the source no longer holds an object of it. What Set
+	// holds is bound at once, to the source as it is, so that for a source that doesn't exist it's the empty UID and its
+	// absence: any object that appears ends it.
 	uid   types.UID
 	bound bool
 	done  bool
@@ -120,23 +123,26 @@ func (d *Derivation[K1, K2, O2, D2, C]) Reserve(source K1, keys []K2, value func
 	expires := d.expiresAt(ttl)
 	store.lock()
 	defer store.unlock()
-	return d.reserveLocked(source, keys, value, expires, replacing, admit)
+	return d.reserveLocked(source, keys, value, expires, replacing, false, admit)
 }
 
 // Set holds value as source's contribution to every one of keys, all or none, under the target store's lock, as Reserve
 // does, for a held-only field: one no source's real contribution ever covers, so that only what's Set sets it, such as
 // a NodePool's drift back-off. It returns no Hold: what Set holds ends by Release(source), at ttl on the store's clock
 // (never, for a ttl that isn't positive), with the source object or another UID replacing it, or with the target
-// entry of a key, so a writer whose values replace each other needn't keep each one's Hold. admit sees each key's entry
-// with value counted in place of what source held, and one refusal holds nothing, leaves what source held as it was,
-// and returns the key that refused. A Set for a source that holds already replaces what it holds, and one that holds
-// what it holds, to the same keys, only moves its expiry to ttl from now, writing and notifying nothing.
+// entry of a key, so a writer whose values replace each other needn't keep each one's Hold. It's bound to the source
+// object Set sees, never a later one: what's Set for a source that doesn't exist ends once an object appears for it,
+// so that a value written about an object never outlives the object, nor passes to one recreated under its key. admit
+// sees each key's entry with value counted in place of what source held, and one refusal holds nothing, leaves what
+// source held as it was, and returns the key that refused. A Set for a source that holds already replaces what it
+// holds, and one that holds what it holds, to the same keys, only moves its expiry to ttl from now, writing and
+// notifying nothing.
 func (d *Derivation[K1, K2, O2, D2, C]) Set(source K1, keys []K2, value C, ttl time.Duration, admit func(key K2, e Entry[O2, D2]) bool) (K2, bool) {
 	store := d.to
 	expires := d.expiresAt(ttl)
 	store.lock()
 	defer store.unlock()
-	_, refused, ok := d.reserveLocked(source, keys, func(C, bool) C { return value }, expires, nil, admit)
+	_, refused, ok := d.reserveLocked(source, keys, func(C, bool) C { return value }, expires, nil, true, admit)
 	return refused, ok
 }
 
@@ -153,7 +159,7 @@ func (d *Derivation[K1, K2, O2, D2, C]) ReserveEach(sources iter.Seq[K1], keys [
 	defer store.unlock()
 	var holds []*Hold
 	for source := range sources {
-		hold, _, ok := d.reserveLocked(source, keys, value, expires, replacing, admit)
+		hold, _, ok := d.reserveLocked(source, keys, value, expires, replacing, false, admit)
 		if !ok {
 			break
 		}
@@ -170,8 +176,11 @@ func (d *Derivation[K1, K2, O2, D2, C]) expiresAt(ttl time.Duration) time.Time {
 	return d.to.now().Add(ttl)
 }
 
+// reserveLocked holds value for source, as Reserve and Set do. A pinned hold is bound to the source object as it is now,
+// or to its absence: it ends once another object, or any for a source that doesn't exist, takes the source's key. An
+// unpinned one, for a source that doesn't exist yet, binds to the first object that appears.
 func (d *Derivation[K1, K2, O2, D2, C]) reserveLocked(source K1, keys []K2, value func(real C, exists bool) C, expires time.Time,
-	replacing []K1, admit func(key K2, e Entry[O2, D2]) bool) (*Hold, K2, bool) {
+	replacing []K1, pinned bool, admit func(key K2, e Entry[O2, D2]) bool) (*Hold, K2, bool) {
 	var none K2
 	if d.removed {
 		return nil, none, false
@@ -219,6 +228,7 @@ func (d *Derivation[K1, K2, O2, D2, C]) reserveLocked(source K1, keys []K2, valu
 	held := &provisional[K2, C]{record: next}
 	d.markMayHold(source)
 	held.uid, held.bound = d.uidOf(d.current(source))
+	held.bound = held.bound || pinned
 	same := s.held != nil && d.sameRecord(s.held.record, next)
 	if same {
 		// The hold holds this already, for the object it's bound to: only its expiry moves.
@@ -374,4 +384,30 @@ func (d *Derivation[K1, K2, O2, D2, C]) mayHoldFor(source K1) bool {
 	}
 	_, ok := d.mayHold.Load(source)
 	return ok
+}
+
+// HeldField builds a held-only field of store's entries: a DeriveFrom of the store onto itself that no entry
+// contributes to, so that only what's Set for an entry, under its own key, sets it. It's how a record about an object,
+// such as a NodePool's drift back-off or what the pod metrics have seen of a pod, lives on the object's entry rather
+// than in a store of its own: what's Set is bound to the object Set sees, so it goes with the entry, or once another
+// UID replaces it, and nothing has to drop it. The field wakes only as an entry's object appears, goes, or is replaced
+// under another UID, so a change of the object, or of the entry's other Derived fields, recomputes nothing.
+func HeldField[K comparable, O, D, V any](store *Store[K, O, D], field func(*D) *V) *Derivation[K, K, O, D, Value[V]] {
+	return DeriveFrom(TileOf(store.Reader, identityOf[K, O, D]), store, func(K, identity) K {
+		var none K
+		return none
+	}, func(K, identity) Value[V] { return Value[V]{} }, field)
+}
+
+// identity is the tile of an entry that is its object's UID, the empty UID for an object that isn't an API object.
+type identity struct{ uid types.UID }
+
+// Equal reports whether the UIDs are the same.
+func (i identity) Equal(o identity) bool { return i == o }
+
+func identityOf[K comparable, O, D any](_ K, e Entry[O, D]) identity {
+	if o, ok := any(e.Object).(metav1.Object); ok {
+		return identity{uid: o.GetUID()}
+	}
+	return identity{}
 }

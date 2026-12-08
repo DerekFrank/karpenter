@@ -257,6 +257,28 @@ var _ = ginkgo.Describe("Hold", func() {
 			Expect(fields(s, "x")).To(cpuAndCount(2, 1))
 			Expect(fields(s, "y")).To(cpuAndCount(40, 2))
 		})
+		ginkgo.It("should end with the source object it was Set for, never passing to one that appears or replaces it", func() {
+			_, ok := d.Set(key("a"), []string{"x"}, held(5), 0, fitsHold)
+			Expect(ok).To(BeTrue())
+			put(nodeClaims, nodeClaim("a", "x", 1, "0"))
+			Expect(fields(s, "x")).To(cpuAndCount(0, 1), "what was Set for a source that didn't exist passed to the object that appeared")
+
+			_, ok = d.Set(key("a"), []string{"x"}, held(5), 0, fitsHold)
+			Expect(ok).To(BeTrue())
+			put(nodeClaims, nodeClaim("a", "x", 2, "0"))
+			Expect(fields(s, "x")).To(cpuAndCount(5, 1), "an update of its object ended what was Set")
+			replaced := nodeClaim("a", "x", 3, "0")
+			replaced.UID = "a-2"
+			put(nodeClaims, replaced)
+			Expect(fields(s, "x")).To(cpuAndCount(0, 1), "what was Set outlived its object, recreated under another UID")
+
+			_, ok = d.Set(key("a"), []string{"x"}, held(5), 0, fitsHold)
+			Expect(ok).To(BeTrue())
+			remove(nodeClaims, types.NamespacedName{Name: "a"})
+			Expect(fields(s, "x")).To(cpuAndCount(0, 0), "what was Set outlived its object")
+			put(nodeClaims, replaced)
+			Expect(fields(s, "x")).To(cpuAndCount(0, 1), "what was Set came back with an object recreated under its key")
+		})
 		ginkgo.It("should refuse what admit refuses, holding nothing and keeping what the source held", func() {
 			_, ok := d.Set(key("h"), []string{"x"}, held(10), time.Minute, fitsHold)
 			Expect(ok).To(BeTrue())

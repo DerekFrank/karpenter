@@ -46,6 +46,9 @@ type Derived struct {
 	// Volumes are the CSI drivers of the PVCs the pod mounts, by PVC, from the PVC store (DeriveVolumes): a PVC the store
 	// doesn't hold, one not resolved yet, has none. A pod's contribution to its Node's usage reads its drivers from here.
 	Volumes state.Map[types.NamespacedName, pvc.Driver]
+	// Progress is what the pod metrics have seen of the pod, if it was pending, held on its entry through Progresses: it
+	// goes with the pod.
+	Progress Progress
 }
 
 // SchedulingFields are what Karpenter decides about a pod as it schedules it. Each time is set once, the first time.
@@ -77,8 +80,8 @@ type SchedulingEntry = state.Entry[SchedulingRecord, struct{}]
 type SchedulingIndex[V comparable] = state.Index[types.NamespacedName, SchedulingRecord, struct{}, V]
 
 // Schedulings is what the provisioner decided about each pod as it scheduled it, by the pod's namespaced name: a plain
-// store, pod-local as Progresses is, that the Scheduling handle feeds. A pod's record drops once the pod is gone, or
-// another pod takes its name. Read a pod's with Of.
+// store that the Scheduling handle feeds. A pod's record drops once the pod is gone, or another pod takes its name.
+// Read a pod's with Of.
 type Schedulings struct {
 	state.Reader[types.NamespacedName, SchedulingRecord, struct{}]
 	store *state.Store[types.NamespacedName, SchedulingRecord, struct{}]
@@ -148,24 +151,25 @@ type Progress struct {
 	Binding  bool
 }
 
-// Progresses are the pods seen pending since this process started, with the Progress of each, which the pod
-// metrics feed from their subscriber to the pod store and alone read. It's a stand-in until the pod store delivers to
-// its subscribers in order: then the pod metrics observe each change's edges, counting only pods created after the pod
-// store synced, with no state of their own, and this goes.
+// Equal reports whether the progress is the same.
+func (p Progress) Equal(o Progress) bool { return p == o }
+
+// Progresses is the handle of what the pod metrics have seen of each pod, for the pod metrics, its one writer: a
+// held-only field of the pod's entry (state.HeldField), read as Derived.Progress, so that it goes with the pod, or once
+// a pod of another UID takes its name.
 type Progresses struct {
-	state.Reader[types.NamespacedName, Progress, struct{}]
-	store *state.Store[types.NamespacedName, Progress, struct{}]
+	held *state.Derivation[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, state.Value[Progress]]
 }
 
-// NewProgress builds the pod metrics' Progresses. It builds a store, so a controller calls it from its Register.
-func (p *Store) NewProgress() *Progresses {
-	s := state.NewStore[types.NamespacedName, Progress, struct{}]()
-	return &Progresses{Reader: s.Reader, store: s}
-}
-
-// Feed records a pod's progress. The zero Progress drops it.
-func (p *Progresses) Feed(key types.NamespacedName, progress Progress) {
-	p.store.Feed(key, progress)
+// Record holds progress on the pod's entry, the zero Progress ending what it held. It records nothing for a pod the
+// store doesn't hold.
+func (p *Progresses) Record(key types.NamespacedName, progress Progress) {
+	if progress == (Progress{}) {
+		p.held.Release(key)
+		return
+	}
+	p.held.Set(key, []types.NamespacedName{key}, state.Value[Progress]{V: progress}, 0,
+		func(_ types.NamespacedName, e Entry) bool { return e.Object != nil })
 }
 
 // Store is the pods, by namespaced name: an object store, and the Schedulings of what the provisioner decided about
@@ -181,6 +185,8 @@ type Store struct {
 	byClaim *Index[types.NamespacedName]
 	// schedulings is what the provisioner decided about each pod.
 	schedulings *Schedulings
+	// progresses is the pod metrics' handle of Derived.Progress.
+	progresses *Progresses
 }
 
 // New returns the pod store, which follows from, the newest version of each pod, and its Schedulings.
@@ -205,7 +211,8 @@ func New(clk clock.Clock, from *overlay.Source) *Store {
 			}
 			return nil
 		}),
-		byClaim: state.NewIndex(store, MountedClaims),
+		byClaim:    state.NewIndex(store, MountedClaims),
+		progresses: &Progresses{held: state.HeldField(store, func(d *Derived) *Progress { return &d.Progress })},
 	}
 }
 
@@ -236,6 +243,9 @@ func (p *Store) DeriveVolumes(pvcs *pvc.Store) {
 
 // Schedulings is what the provisioner decided about each pod.
 func (p *Store) Schedulings() *Schedulings { return p.schedulings }
+
+// Progresses is the pod metrics' handle of what they've seen of each pod.
+func (p *Store) Progresses() *Progresses { return p.progresses }
 
 // ByNode indexes the pods by spec.nodeName.
 func (p *Store) ByNode() *Index[string] { return p.byNode }

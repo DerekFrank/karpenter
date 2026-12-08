@@ -155,7 +155,7 @@ func newAdjustments(instanceTypes *InstanceTypes, nodeClasses *NodeClasses) *Adj
 }
 
 // Publish makes capacity and price the adjustments of every instance type and offering, entry by entry: it feeds each
-// adjustment that changed, then drops each it no longer has. It then records, in the feed's progress on each NodeClass,
+// adjustment that changed, then drops each it no longer has. It then records, on each NodeClass's entry,
 // the published generation evaluated holds for it, the one whose instance types the controller matched the overlays
 // against, or zero for one it didn't evaluate. A NodeClass's overlays are evaluated while that's its published
 // generation, so a republish reads as unevaluated until the controller evaluates it.
@@ -190,12 +190,9 @@ func (a *Adjustments) Publish(capacity map[InstanceTypeKey]CapacityOverlays, pri
 // evaluate records done as the published generation whose instance types the overlays were evaluated against for the
 // NodeClass named name, if the store still holds it.
 func (k *nodeClassKind) evaluate(name string, done int64) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if _, ok := k.store.Get(name, client.UnsafeDisableDeepCopy); !ok {
+	if done == 0 {
+		k.overlays.Release(name)
 		return
 	}
-	progress, _ := k.current(name)
-	progress.OverlaysEvaluated = done
-	k.progress.Feed(name, progress)
+	k.overlays.Set(name, []string{name}, state.Value[int64]{V: done}, 0, func(_ string, e NodeClassEntry) bool { return e.Object != nil })
 }

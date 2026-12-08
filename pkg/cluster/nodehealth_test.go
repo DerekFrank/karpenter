@@ -163,7 +163,13 @@ var _ = Describe("NodeHealth", func() {
 			}
 			return names
 		}
-		Expect(drain()).To(BeEmpty(), "want nothing until the counts change")
+		// The Source enqueues the unhealthy Nodes of each key's counts once as it starts, as a store's Source does.
+		var started []string
+		Eventually(func() []string {
+			started = append(started, drain()...)
+			return lo.Uniq(started)
+		}).Should(ConsistOf("a-1", "a-2", "b-1"))
+		Consistently(drain).Should(BeEmpty(), "want nothing more until the counts change")
 
 		// a-1 recovering changes NodePool a's counts and the cluster's: the unhealthy Nodes of each are enqueued.
 		apply(suiteNode("a-1", "a", false))
@@ -225,6 +231,16 @@ var _ = Describe("NodeHealth", func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		DeferCleanup(cancel)
 		h.start(ctx, queue, nil)
+		// The Source enqueues the unhealthy Nodes of each key's counts once as it starts, as a store's Source does.
+		var started []string
+		Eventually(func() []string {
+			for queue.Len() > 0 {
+				req, _ := queue.Get()
+				started = append(started, req.Name)
+				queue.Done(req)
+			}
+			return lo.Uniq(started)
+		}).Should(ConsistOf("a-1", "a-2", "b-1", "c-1"))
 		mu.Lock()
 		read = nil
 		mu.Unlock()

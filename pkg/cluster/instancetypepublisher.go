@@ -25,6 +25,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 // InstanceTypePublisher is the handle of the instance type and offering stores, and of each NodeClass's published and
@@ -39,11 +40,12 @@ func newInstanceTypePublisher(instanceTypes *InstanceTypes, nodeClasses *NodeCla
 }
 
 // Publish makes set the instance types and offerings of the NodeClass ref names, entry by entry (see publish), then
-// records set's generation as the NodeClass's published and attempted generations, conditioned on e, the NodeClass's
-// entry as the caller read it before it asked the provider. A NodeClass that changed since, by UID or
-// resourceVersion, conflicts the published generation's write, as does another write of it: Publish returns a
-// Conflict, or a NotFound for a NodeClass that's gone, and records nothing, and the caller requeues, recomputing from
-// the NodeClass as it is now. The entries are published either way.
+// records set's generation as the NodeClass's published generation, conditioned on e, the NodeClass's entry as the
+// caller read it before it asked the provider, and then as its attempted one. A NodeClass that changed since, by UID
+// or resourceVersion, conflicts the published generation's write: Publish returns a Conflict, or a NotFound for a
+// NodeClass that's gone, and records nothing, and the caller requeues, recomputing from the NodeClass as it is now. The
+// entries are published either way. A reader between the two writes sees the generation published, whatever it
+// attempted.
 func (p *InstanceTypePublisher) Publish(ref v1.NodeClassReference, e *NodeClassEntry, set cloudprovider.InstanceTypeSet) error {
 	p.instanceTypes.publish(ref, set)
 	k := p.nodeClasses.kind(ref)
@@ -54,19 +56,19 @@ func (p *InstanceTypePublisher) Publish(ref v1.NodeClassReference, e *NodeClassE
 		p.Attempt(ref, set.ObservedGeneration)
 		return nil
 	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	cur, ok := k.store.Get(ref.Name, client.UnsafeDisableDeepCopy)
-	if !ok {
+	var gone bool
+	if _, ok := k.published.Set(ref.Name, []string{ref.Name}, state.Value[int64]{V: set.ObservedGeneration}, 0,
+		func(_ string, cur NodeClassEntry) bool {
+			gone = cur.Object == nil
+			return !gone && sameVersion(cur.Object, e.Object)
+		}); ok {
+		p.Attempt(ref, set.ObservedGeneration)
+		return nil
+	}
+	if gone {
 		return apierrors.NewNotFound(nodeClassResource(k.gk), ref.Name)
 	}
-	progress, _ := k.current(ref.Name)
-	if !sameVersion(cur.Object, e.Object) || progress.Published != ProgressOf(*e).Published {
-		return apierrors.NewConflict(nodeClassResource(k.gk), ref.Name, errors.New("the NodeClass or its published generation changed since it was read"))
-	}
-	progress.Published, progress.Attempted = set.ObservedGeneration, set.ObservedGeneration
-	k.progress.Feed(ref.Name, progress)
-	return nil
+	return apierrors.NewConflict(nodeClassResource(k.gk), ref.Name, errors.New("the NodeClass changed since it was read"))
 }
 
 // sameVersion returns whether a and b are one version of one NodeClass, by UID and resourceVersion.
@@ -83,26 +85,12 @@ func (p *InstanceTypePublisher) Attempt(ref v1.NodeClassReference, generation in
 	if k == nil {
 		return
 	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if _, ok := k.store.Get(ref.Name, client.UnsafeDisableDeepCopy); !ok {
-		return
-	}
-	progress, _ := k.current(ref.Name)
-	progress.Attempted = generation
-	k.progress.Feed(ref.Name, progress)
+	k.attempted.Set(ref.Name, []string{ref.Name}, state.Value[int64]{V: generation}, 0,
+		func(_ string, cur NodeClassEntry) bool { return cur.Object != nil })
 }
 
-// Drop drops the feed's progress on a NodeClass that's gone, then its instance types and offerings, so that no reader
-// sees its published generation without its entries. A NodeClass the store holds again keeps its own progress.
+// Drop drops the instance types and offerings of a NodeClass that's gone. Its published generation went with it.
 func (p *InstanceTypePublisher) Drop(ref v1.NodeClassReference) {
-	if k := p.nodeClasses.kind(ref); k != nil {
-		k.mu.Lock()
-		if _, own := k.current(ref.Name); !own {
-			k.progress.Feed(ref.Name, FeedProgress{})
-		}
-		k.mu.Unlock()
-	}
 	p.instanceTypes.publish(ref, cloudprovider.InstanceTypeSet{})
 }
 

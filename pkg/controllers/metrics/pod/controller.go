@@ -28,9 +28,13 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
@@ -148,7 +152,7 @@ var (
 	)
 )
 
-// The durations are transitions, observed once each by the subscriber Register subscribes to the pod store.
+// The durations are transitions, observed once each by the reconcile of the pod that sees each end.
 var (
 	PodStartupDurationSeconds = opmetrics.NewPrometheusSummary(
 		crmetrics.Registry,
@@ -220,20 +224,17 @@ func labelNames() []opmetrics.Label {
 	}
 }
 
-// progress is what the pod metrics have seen of a pod that was pending. A duration is observed only for a pod seen
-// pending, so that a restart doesn't observe the pods already running.
+// progress is what the pod metrics have seen of a pod that was pending, held on its entry. A duration is observed only
+// for a pod seen pending, so that a restart doesn't observe the pods already running.
 type progress = clusterpod.Progress
 
 type Controller struct {
 	pods  *clusterpod.Store
 	nodes *node.Store
-	// progress is fed by the subscriber, by pod: a synthetic store this controller alone reads, whose entry drops once
-	// the pod has started and bound, or is gone.
-	progress *clusterpod.Progresses
 }
 
 // NewController returns the pod metrics: gauges built at scrape time from the pod store, with what the provisioner
-// decided about each pod on its entry, and the Node store, and durations observed by a subscriber to the pod store.
+// decided about each pod on its entry, and the Node store, and durations a reconcile of each pod observes.
 func NewController(pods *clusterpod.Store, nodes *node.Store) *Controller {
 	return &Controller{pods: pods, nodes: nodes}
 }
@@ -242,11 +243,36 @@ func (c *Controller) Name() string {
 	return "metrics.pod"
 }
 
-// Register subscribes to the pod store and registers the Collector. Nothing reconciles.
-func (c *Controller) Register(_ context.Context, _ manager.Manager) error {
-	c.progress = c.pods.NewProgress()
-	c.pods.Subscribe(c.observe)
-	return crmetrics.Registry.Register(c.collector())
+// Register registers the Collector, and reconciles each pod as what its durations read of it changes.
+func (c *Controller) Register(_ context.Context, m manager.Manager) error {
+	if err := crmetrics.Registry.Register(c.collector()); err != nil {
+		return err
+	}
+	return controllerruntime.NewControllerManagedBy(m).
+		Named("metrics.pod").
+		WatchesRawSource(c.Source()).
+		WithOptions(controller.Options{MaxConcurrentReconciles: 10}).
+		Complete(c)
+}
+
+// Source enqueues each pod as what a reconcile reads of it to follow it changes.
+func (c *Controller) Source() source.SyncingSource {
+	return c.pods.Source(state.TileOf(c.pods.Reader, observedOf))
+}
+
+// observed is what a reconcile reads of a pod to follow it: its phase, and whether it's ready and scheduled.
+type observed struct {
+	phase            corev1.PodPhase
+	ready, scheduled bool
+}
+
+// Equal reports whether the pods read the same.
+func (o observed) Equal(other observed) bool { return o == other }
+
+func observedOf(_ types.NamespacedName, e clusterpod.Entry) observed {
+	_, ready := condition(e.Object, corev1.PodReady)
+	_, scheduled := condition(e.Object, corev1.PodScheduled)
+	return observed{phase: e.Object.Status.Phase, ready: ready, scheduled: scheduled}
 }
 
 // collector builds the pod gauges at scrape time, once the pod and Node stores are synced.
@@ -258,24 +284,23 @@ func (c *Controller) collector() *metrics.Collector {
 	)
 }
 
-// observe follows each pod that was pending until it starts and binds, and observes each duration once, on the change
-// that ends it. It's a subscriber: it reads stores, updates histograms and feeds its own store, and never blocks. It
-// reads what the provisioner decided about the pod from the pod store's Schedulings as they are at the change.
-func (c *Controller) observe(change state.Change[types.NamespacedName, *corev1.Pod, clusterpod.Derived]) {
-	if !change.Exists {
-		c.feed(change.Key, progress{})
-		return
-	}
-	pod := change.New.Object
-	if pod.Status.Phase == corev1.PodPending {
-		c.feed(change.Key, progress{Starting: true, Binding: true})
-		return
-	}
-	e, ok := c.progress.Get(change.Key)
+// Reconcile follows a pod that was pending until it starts and binds, and observes each duration once, on the reconcile
+// that sees it end. What it has seen of the pod it holds on the pod's entry, so it goes with the pod. It reads what the
+// provisioner decided about the pod from the pod store's Schedulings as they are now.
+func (c *Controller) Reconcile(_ context.Context, req reconcile.Request) (reconcile.Result, error) {
+	e, ok := c.pods.Get(req.NamespacedName, client.UnsafeDisableDeepCopy)
 	if !ok {
-		return
+		return reconcile.Result{}, nil
 	}
-	p := e.Object
+	pod := e.Object
+	if pod.Status.Phase == corev1.PodPending {
+		c.pods.Progresses().Record(req.NamespacedName, progress{Starting: true, Binding: true})
+		return reconcile.Result{}, nil
+	}
+	p := e.Derived.Progress
+	if p == (progress{}) {
+		return reconcile.Result{}, nil
+	}
 	schedulableTime := c.pods.Schedulings().Of(pod).SchedulableAt
 	if p.Starting && observeStarted(pod, schedulableTime) {
 		p.Starting = false
@@ -283,7 +308,8 @@ func (c *Controller) observe(change state.Change[types.NamespacedName, *corev1.P
 	if p.Binding && observeBound(pod, schedulableTime) {
 		p.Binding = false
 	}
-	c.feed(change.Key, p)
+	c.pods.Progresses().Record(req.NamespacedName, p)
+	return reconcile.Result{}, nil
 }
 
 // observeStarted observes a starting pod's startup durations once it's ready, and returns whether it's no longer
@@ -314,23 +340,18 @@ func observeBound(pod *corev1.Pod, schedulableTime time.Time) bool {
 	return true
 }
 
-// feed records a pod's progress. The zero progress drops it.
-func (c *Controller) feed(key types.NamespacedName, p progress) {
-	c.progress.Feed(key, p)
-}
-
 // collect emits each pod's gauges from the stores' own objects, copying none.
 func (c *Controller) collect(emit metrics.Emit) {
 	now := time.Now()
 	values := make([]string, 0, len(labelNames()))
-	for key, e := range c.pods.List(client.UnsafeDisableDeepCopy) {
-		c.collectPod(emit, now, key, e, values[:0])
+	for _, e := range c.pods.List(client.UnsafeDisableDeepCopy) {
+		c.collectPod(emit, now, e, values[:0])
 	}
 }
 
-// collectPod emits a pod's gauges from its entry: the pod, and what the provisioner decided about it. values is room
-// for its pod_state label values.
-func (c *Controller) collectPod(emit metrics.Emit, now time.Time, key types.NamespacedName, e clusterpod.Entry, values []string) {
+// collectPod emits a pod's gauges from its entry: the pod, what the pod metrics have seen of it, and what the
+// provisioner decided about it. values is room for its pod_state label values.
+func (c *Controller) collectPod(emit metrics.Emit, now time.Time, e clusterpod.Entry, values []string) {
 	pod := e.Object
 	emit.Gauge(PodState, 1, c.podLabelValues(values, pod)...)
 
@@ -348,7 +369,7 @@ func (c *Controller) collectPod(emit metrics.Emit, now time.Time, key types.Name
 			emit.Gauge(PodProvisioningUnboundTimeSeconds, until.Sub(sched.SchedulableAt).Seconds(), pod.Name, pod.Namespace, dynamicResources)
 		}
 	}
-	if p, ok := c.progress.Get(key, client.UnsafeDisableDeepCopy); ok && p.Object.Starting {
+	if e.Derived.Progress.Starting {
 		emit.Gauge(PodUnstartedTimeSeconds, now.Sub(pod.CreationTimestamp.Time).Seconds(), pod.Name, pod.Namespace)
 		if !sched.SchedulableAt.IsZero() {
 			emit.Gauge(PodProvisioningUnstartedTimeSeconds, now.Sub(sched.SchedulableAt).Seconds(), pod.Name, pod.Namespace)

@@ -76,15 +76,14 @@ func DriftBackoffAt(e NodePoolEntry, now time.Time) (level int, until time.Time,
 // nodePoolReader is the NodePool store's Reader.
 type nodePoolReader = state.Reader[string, *v1.NodePool, NodePoolFields]
 
-// driftHold is the Derivation of a NodePool's held-only drift field: a Derive of the NodePool store onto itself that no
-// NodePool contributes to, so that only its holds, at most one per NodePool, held for the NodePool by its name, set it.
+// driftHold is the Derivation of a NodePool's held-only drift field (state.HeldField), at most one hold per NodePool,
+// held for the NodePool by its name.
 type driftHold[V any] = state.Derivation[string, string, *v1.NodePool, NodePoolFields, state.Value[V]]
 
 // deriveDriftHold builds a held-only drift field of the NodePool store. No NodePool contributes to it, so nothing
 // covers its holds: each ends on its release, at its TTL, with its NodePool, or once another UID replaces it.
 func deriveDriftHold[V any](store *nodePoolStore, field func(*NodePoolFields) *V) *driftHold[V] {
-	return state.DeriveFrom(state.ObjectTile(store.Reader), store, func(string, state.Object[*v1.NodePool]) string { return "" },
-		func(string, state.Object[*v1.NodePool]) state.Value[V] { return state.Value[V]{} }, field)
+	return state.HeldField(store, field)
 }
 
 // DriftBackoffs holds the drift back-off of the NodePools, for disruption, its one writer: each NodePool's back-off,

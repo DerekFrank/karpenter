@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -35,6 +36,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
+	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
@@ -216,11 +218,29 @@ func (n *Store) DeriveCSIDrivers(csiNodes *csinode.Store) {
 		func(f *Derived) *[]storagev1.CSINodeDriver { return &f.Usage.CSIDrivers })
 }
 
-// DerivePodUsage carries the usage of the pods bound to each Node to its entry, reading only each pod's entry: the
-// drivers of the PVCs a pod mounts are on its Volumes (pod.Store.DeriveVolumes), so that a PVC's change recomputes the
-// pods that mount it one hop later. ctx carries the options that decide a pod's disruption cost.
+// DerivePodUsage carries the usage of the pods bound to each Node to its entry, reading only each pod's tile of
+// podUsageInputs: the drivers of the PVCs a pod mounts are on its Volumes (pod.Store.DeriveVolumes), so that a PVC's
+// change recomputes the pods that mount it one hop later. ctx carries the options that decide a pod's disruption cost.
 func (n *Store) DerivePodUsage(ctx context.Context, pods *pod.Store) {
-	state.Derive(pods.Reader, n.store, podNodeKey, podContributionOf(ctx), usageField)
+	contribution := podContributionOf(ctx)
+	state.DeriveFrom(state.TileOf(pods.Reader, podUsageInputsOf), n.store,
+		func(key types.NamespacedName, t podUsageInputs) string { return podNodeKey(key, t.entry) },
+		func(key types.NamespacedName, t podUsageInputs) podContribution { return contribution(key, t.entry) },
+		usageField)
+}
+
+// podUsageInputs is the tile of a pod's entry its usage reads: the pod, by identity, and the drivers of the PVCs it
+// mounts, so that a write of the pod's other Derived fields, such as what the pod metrics have seen of it, recomputes
+// nothing.
+type podUsageInputs struct{ entry pod.Entry }
+
+// Equal reports whether the pod is the same object, mounting PVCs of the same drivers.
+func (t podUsageInputs) Equal(o podUsageInputs) bool {
+	return t.entry.Object == o.entry.Object && t.entry.Derived.Volumes.Equal(o.entry.Derived.Volumes, pvc.Driver.Equal)
+}
+
+func podUsageInputsOf(_ types.NamespacedName, e pod.Entry) podUsageInputs {
+	return podUsageInputs{entry: e}
 }
 
 // NewIndex indexes the Node store by values, for a builder in pkg/cluster whose index is on the Nodes, such as the

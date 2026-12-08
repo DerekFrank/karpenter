@@ -29,7 +29,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
-	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
@@ -39,6 +38,9 @@ type NodeCounts struct {
 	Nodes     int
 	Unhealthy int
 }
+
+// Equal reports whether the counts are the same.
+func (n NodeCounts) Equal(o NodeCounts) bool { return n == o }
 
 // nodeCount is a Node's contribution to its counts: one node, and one unhealthy node if it's unhealthy. The zero
 // nodeCount contributes nothing, so its Update takes prev out.
@@ -69,10 +71,11 @@ func (n nodeCount) Equal(o nodeCount) bool { return n == o }
 type UnhealthyNodes[K comparable] struct {
 	// byKey indexes each unhealthy Node under the key whose counts count it.
 	byKey *node.Index[K]
-	// subscribe calls its func with the key of each change of the counts, until the func it returns is called.
-	subscribe func(func(K)) func()
-	// counts is the store the counts are on.
-	counts state.Synced
+	// counts is the Source of the store the counts are on, narrowed to the counts: it enqueues a request for the key
+	// whose counts changed, which keyOf reads back.
+	counts source.SyncingSource
+	// keyOf is the key of the counts a request of counts names.
+	keyOf func(reconcile.Request) K
 }
 
 // builtOnce records that a builder built its field's Derive, so that a second call, a second controller counting the
@@ -111,14 +114,12 @@ func (c *Clusters) DeriveNodeHealth(nodes *node.Store, unhealthy func(*corev1.No
 			}
 			return []Cluster{TheCluster}
 		}),
-		subscribe: func(changed func(Cluster)) func() {
-			return c.store.Subscribe(func(ch state.Change[Cluster, struct{}, ClusterDerived]) {
-				if ch.Old.Derived.NodeHealth != ch.New.Derived.NodeHealth {
-					changed(ch.Key)
-				}
-			})
-		},
-		counts: c.store,
+		// The cluster's store is keyed by the synthetic Cluster{}, a Source only under Wake, whose one empty request is
+		// the cluster's.
+		counts: state.Wake(nil, c.store.Source(state.TileOf(c.store.Reader, func(_ Cluster, e ClusterEntry) NodeCounts {
+			return e.Derived.NodeHealth
+		}))),
+		keyOf: func(reconcile.Request) Cluster { return TheCluster },
 	}
 }
 
@@ -141,23 +142,18 @@ func (n *NodePools) DeriveLegacyNodeHealth(nodes *node.Store, unhealthy func(*co
 			}
 			return []string{np}
 		}),
-		subscribe: func(changed func(string)) func() {
-			return n.store.Subscribe(func(ch state.Change[string, *v1.NodePool, NodePoolFields]) {
-				if ch.Old.Derived.LegacyNodeHealth != ch.New.Derived.LegacyNodeHealth {
-					changed(ch.Key)
-				}
-			})
-		},
-		counts: n.store,
+		counts: n.store.Source(state.TileOf(n.store.Reader, func(_ string, e NodePoolEntry) NodeCounts {
+			return e.Derived.LegacyNodeHealth
+		})),
+		keyOf: func(r reconcile.Request) string { return r.Name },
 	}
 }
 
-// Source enqueues, by name, the unhealthy Nodes counted under a key whenever that key's counts change. It reads them
-// from the index of unhealthy Nodes under the key whose counts changed, so a change reads no other Node. Reader.Source
-// and state.Wake can't express it: a Source enqueues the keys of the store that changed, and the counts are keyed by
-// the cluster or a NodePool, not by the Nodes it enqueues, while Wake enqueues one empty request. It enqueues only the
-// Nodes enqueue accepts, such as a cloud provider's own, while the counts stay over every Node; a nil enqueue accepts
-// every Node. A NodePool's counts notify only while its NodePool exists.
+// Source enqueues, by name, the unhealthy Nodes counted under a key whenever that key's counts change, and once each
+// as it starts. It's the Source of the counts' store narrowed to the counts, on a queue that turns the request for a
+// key whose counts changed into the unhealthy Nodes the index holds under the key, so a change reads no other Node.
+// It enqueues only the Nodes enqueue accepts, such as a cloud provider's own, while the counts stay over every Node; a
+// nil enqueue accepts every Node.
 func (u *UnhealthyNodes[K]) Source(enqueue func(*corev1.Node) bool) source.SyncingSource {
 	return unhealthySource[K]{u: u, enqueue: enqueue}
 }
@@ -168,18 +164,26 @@ type unhealthySource[K comparable] struct {
 }
 
 func (src unhealthySource[K]) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
-	context.AfterFunc(ctx, src.u.subscribe(func(key K) {
-		for name, e := range src.u.byKey.List(key, client.UnsafeDisableDeepCopy) {
-			if src.enqueue != nil && !src.enqueue(e.Object) {
-				continue
-			}
-			queue.Add(reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
-		}
-	}))
-	return nil
+	return src.u.counts.Start(ctx, unhealthyQueue[K]{TypedRateLimitingInterface: queue, src: src})
 }
 
-// WaitForSync returns once the counts are synced, as state.Requires waits.
+// WaitForSync returns once the counts are synced.
 func (src unhealthySource[K]) WaitForSync(ctx context.Context) error {
-	return state.Requires(src.u.counts).WaitForSync(ctx)
+	return src.u.counts.WaitForSync(ctx)
+}
+
+// unhealthyQueue is a controller's queue that the counts' Source enqueues on: a request for a key is a request for each
+// unhealthy Node under it that enqueue accepts.
+type unhealthyQueue[K comparable] struct {
+	workqueue.TypedRateLimitingInterface[reconcile.Request]
+	src unhealthySource[K]
+}
+
+func (q unhealthyQueue[K]) Add(r reconcile.Request) {
+	for name, e := range q.src.u.byKey.List(q.src.u.keyOf(r), client.UnsafeDisableDeepCopy) {
+		if q.src.enqueue != nil && !q.src.enqueue(e.Object) {
+			continue
+		}
+		q.TypedRateLimitingInterface.Add(reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+	}
 }

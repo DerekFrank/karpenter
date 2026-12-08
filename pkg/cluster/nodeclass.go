@@ -19,12 +19,10 @@ package cluster
 import (
 	"context"
 	"iter"
-	"sync"
 
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/status"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,19 +37,21 @@ import (
 // NodeClassEntry is a NodeClass's entry: the provider's NodeClass, and the instance type feed's progress on it.
 type NodeClassEntry = state.Entry[status.Object, NodeClassDerived]
 
-// NodeClassDerived are the fields derived about a NodeClass.
+// NodeClassDerived are the fields derived about a NodeClass: the instance type feed's progress on it (FeedProgress).
+// Each is a held-only field of the NodeClass's entry (state.HeldField), written by its one writer with a write that
+// reads no other: it goes with the NodeClass, so a NodeClass recreated under the name never reads its predecessor's.
+// Read them with ProgressOf.
 type NodeClassDerived struct {
-	// Progress is the instance type feed's progress record of the NodeClass's name, carried from its kind's progress
-	// store. It's the NodeClass's own only while its UID is the NodeClass's: read it with ProgressOf.
-	Progress FeedProgress
+	// Published is FeedProgress.Published, held by InstanceTypePublisher.
+	Published int64
+	// Attempted is FeedProgress.Attempted, held by InstanceTypePublisher.
+	Attempted int64
+	// OverlaysEvaluated is FeedProgress.OverlaysEvaluated, held by the nodeoverlay controller through Adjustments.
+	OverlaysEvaluated int64
 }
 
-// FeedProgress is the instance type feed's progress on a NodeClass, a plain store's object keyed by the NodeClass's
-// name within its kind. It carries the UID of the NodeClass it's of, so a NodeClass recreated under the name never reads
-// its predecessor's generations as its own. It's dropped once the NodeClass is gone.
+// FeedProgress is the instance type feed's progress on a NodeClass, read from its entry with ProgressOf.
 type FeedProgress struct {
-	// UID is that of the NodeClass the record is of.
-	UID types.UID
 	// Published is the NodeClass generation whose instance types the feed last published, recorded by
 	// InstanceTypePublisher once every instance type and offering of the set is fed, even an empty set. The NodeClass is
 	// synced while it's the NodeClass's generation (Published).
@@ -68,18 +68,15 @@ type FeedProgress struct {
 	OverlaysEvaluated int64
 }
 
-// ProgressOf returns the feed's progress on the NodeClass of e: the record of its name if it's of the NodeClass's UID,
-// and none otherwise.
+// ProgressOf returns the feed's progress on the NodeClass of e.
 func ProgressOf(e NodeClassEntry) FeedProgress {
-	if e.Object == nil || e.Derived.Progress.UID != e.Object.GetUID() {
-		return FeedProgress{}
-	}
-	return e.Derived.Progress
+	return FeedProgress{Published: e.Derived.Published, Attempted: e.Derived.Attempted, OverlaysEvaluated: e.Derived.OverlaysEvaluated}
 }
 
 type nodeClassStore = state.Store[string, status.Object, NodeClassDerived]
 
-type feedProgressEntry = state.Entry[FeedProgress, struct{}]
+// nodeClassHold is a held-only field of a NodeClass's entry, held for the NodeClass by its name.
+type nodeClassHold[V any] = state.Derivation[string, string, status.Object, NodeClassDerived, state.Value[V]]
 
 // NodeClasses are the provider's NodeClasses: an object store for each kind GetSupportedNodeClasses returns, keyed by
 // name within its kind, and read by the NodeClassReference a NodePool's nodeClassRef holds. The NodeClass objects are
@@ -88,63 +85,30 @@ type NodeClasses struct {
 	kinds []*nodeClassKind // bounded: the kinds the provider supports
 }
 
-// nodeClassKind is one kind of NodeClass, its store, and the store of the feed's progress on each, which a Derive
-// carries onto the NodeClass's entry.
+// nodeClassKind is one kind of NodeClass, its store, and the held-only fields of the feed's progress on each.
 type nodeClassKind struct {
 	gk    schema.GroupKind
 	store *nodeClassStore
-	// progress is the feed's progress on each NodeClass of the kind, by name. Its writes are read-modify-writes of a
-	// record two writers share, the instance type feed through InstanceTypePublisher and the nodeoverlay controller
-	// through Adjustments, and the drop of a gone NodeClass's record, so mu serializes them.
-	mu       sync.Mutex
-	progress *state.Store[string, FeedProgress, struct{}]
+	// published and attempted hold NodeClassDerived's, for InstanceTypePublisher, and overlays its OverlaysEvaluated, for
+	// Adjustments.
+	published, attempted, overlays *nodeClassHold[int64]
 }
 
-// newNodeClasses returns a store for each of the provider's NodeClass kinds, following sources, and the store of the
-// feed's progress on each, carried onto the NodeClass's entry.
+// newNodeClasses returns a store for each of the provider's NodeClass kinds, following sources, with the held-only
+// fields of the feed's progress on each.
 func newNodeClasses(clk clock.Clock, sources func(client.Object) *overlay.Source, kinds []status.Object) *NodeClasses {
 	n := &NodeClasses{}
 	for _, example := range kinds {
-		k := &nodeClassKind{
-			gk:       object.GVK(example).GroupKind(),
-			store:    state.NewObjectStore[string, status.Object, NodeClassDerived](sources(example), state.WithClock(clk)),
-			progress: state.NewStore[string, FeedProgress, struct{}](),
-		}
-		state.Derive(k.progress.Reader, k.store,
-			func(name string, _ feedProgressEntry) string { return name },
-			func(_ string, e feedProgressEntry) state.Value[FeedProgress] {
-				return state.Value[FeedProgress]{V: e.Object}
-			},
-			func(f *NodeClassDerived) *FeedProgress { return &f.Progress })
-		// A NodeClass that's gone, or whose name another took, takes its record with it.
-		k.store.Subscribe(func(c state.Change[string, status.Object, NodeClassDerived]) {
-			if c.Exists {
-				return
-			}
-			k.mu.Lock()
-			defer k.mu.Unlock()
-			if _, own := k.current(c.Key); !own {
-				k.progress.Feed(c.Key, FeedProgress{})
-			}
+		store := state.NewObjectStore[string, status.Object, NodeClassDerived](sources(example), state.WithClock(clk))
+		n.kinds = append(n.kinds, &nodeClassKind{
+			gk:        object.GVK(example).GroupKind(),
+			store:     store,
+			published: state.HeldField(store, func(d *NodeClassDerived) *int64 { return &d.Published }),
+			attempted: state.HeldField(store, func(d *NodeClassDerived) *int64 { return &d.Attempted }),
+			overlays:  state.HeldField(store, func(d *NodeClassDerived) *int64 { return &d.OverlaysEvaluated }),
 		})
-		n.kinds = append(n.kinds, k)
 	}
 	return n
-}
-
-// current returns the progress record of the NodeClass named name, and whether it's the NodeClass's own: the store
-// holds the NodeClass, and the record is of its UID. Another record reads as the zero FeedProgress, with the UID of
-// the NodeClass the store holds, from which a write starts. Call it with mu held.
-func (k *nodeClassKind) current(name string) (FeedProgress, bool) {
-	nc, held := k.store.Get(name, client.UnsafeDisableDeepCopy)
-	if !held {
-		return FeedProgress{}, false
-	}
-	p, _ := k.progress.Get(name, client.UnsafeDisableDeepCopy)
-	if p.Object.UID != nc.Object.GetUID() {
-		return FeedProgress{UID: nc.Object.GetUID()}, false
-	}
-	return p.Object, true
 }
 
 // nodeClassResource names a kind of NodeClass in the errors of a write of the feed's progress. Core knows the
