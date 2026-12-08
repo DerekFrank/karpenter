@@ -43,7 +43,9 @@ type Index[K comparable, O, D, I any, V comparable] struct {
 
 // indexer is an Index of a store, whatever its value type, which the store keeps under its lock.
 type indexer[K comparable, O, D, I any] interface {
-	updateLocked(key K, next *slot[O, D, I])
+	// updateLocked moves key to next's values, and appends to touched, unless it's nil, the Term of each value key moved
+	// into or out of.
+	updateLocked(key K, next *slot[O, D, I], touched *[]Term)
 }
 
 // NewIndex indexes s's entries by the values values returns of each, such as the pods by each Node they're bound to,
@@ -67,7 +69,7 @@ func newIndex[K comparable, O, D, I any, V comparable](c *core[K, O, D, I], valu
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.slots.Range(func(k, v any) bool {
-		x.updateLocked(k.(K), v.(*slot[O, D, I]))
+		x.updateLocked(k.(K), v.(*slot[O, D, I]), nil)
 		return true
 	})
 	c.indexes = append(slices.Clip(c.indexes), x)
@@ -163,15 +165,27 @@ func (x *Index[K, O, D, I, V]) lookup(v V) []K {
 	return ks
 }
 
-// indexLocked moves key in each index to the values of next, the slot about to be stored under it.
-func (c *core[K, O, D, I]) indexLocked(key K, next *slot[O, D, I]) {
-	for _, x := range c.indexes {
-		x.updateLocked(key, next)
+// indexLocked moves key in each index to the values of next, the slot about to be stored under it from cur, and returns
+// the Terms the move touched, for the store's selector Derives: none while it has none.
+func (c *core[K, O, D, I]) indexLocked(key K, cur, next *slot[O, D, I]) []Term {
+	if len(c.listeners) == 0 {
+		for _, x := range c.indexes {
+			x.updateLocked(key, next, nil)
+		}
+		return nil
 	}
+	var touched []Term
+	if cur.exists != next.exists {
+		touched = append(touched, Term{Index: c, Value: key})
+	}
+	for _, x := range c.indexes {
+		x.updateLocked(key, next, &touched)
+	}
+	return touched
 }
 
 // updateLocked moves key from the values it's indexed under to next's: none if next's entry doesn't exist.
-func (x *Index[K, O, D, I, V]) updateLocked(key K, next *slot[O, D, I]) {
+func (x *Index[K, O, D, I, V]) updateLocked(key K, next *slot[O, D, I], touched *[]Term) {
 	var values []V
 	if next.exists {
 		values = unique(x.values(key, next.entry))
@@ -186,6 +200,15 @@ func (x *Index[K, O, D, I, V]) updateLocked(key K, next *slot[O, D, I]) {
 	}
 	for _, v := range added {
 		x.addLocked(v, key)
+	}
+	if touched != nil && len(removed)+len(added) != 0 {
+		*touched = append(*touched, Term{Index: x, Value: anyValue{}})
+		for _, v := range removed {
+			*touched = append(*touched, Term{Index: x, Value: v})
+		}
+		for _, v := range added {
+			*touched = append(*touched, Term{Index: x, Value: v})
+		}
 	}
 	if len(values) == 0 {
 		delete(x.of, key)

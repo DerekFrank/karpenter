@@ -188,7 +188,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) reserveLocked(source K1, keys []K2, 
 		}
 		return &Hold{}, none, true
 	}
-	next := d.recordOf(keys, v)
+	next := d.recordOf(d.heldKeysLocked(source, keys), v)
 	credited := make([]record[K2, C], 0, len(replacing))
 	for i, r := range replacing {
 		if r == source || slices.Contains(replacing[:i], r) {

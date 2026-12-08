@@ -29,7 +29,7 @@ import (
 // KeysOf is a DeriveFrom's key, of the source tile: the one key in to that a source contributes to, the zero key for
 // none, or the set of keys it contributes to, each once, empty for none, as Keys is a Derive's.
 type KeysOf[K1 comparable, T any, K2 comparable] interface {
-	func(K1, T) K2 | func(K1, T) []K2
+	func(K1, T) K2 | func(K1, T) []K2 | func(K1, T) GenericSelector[K2]
 }
 
 // Dep is a dep of a DeriveFrom: the keys of a dep store each source reads, and the Tile of the dep store it reads
@@ -370,8 +370,11 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 		// A Derive from a store onto itself is synced once its sweep is, as Derive's is.
 		d.fromSynced = func() bool { return true }
 	}
-	keyOf, set := recordKeys[K1, T, K2, C](any(key))
+	keyOf, selOf, set := recordKeys[K1, T, K2, C](any(key))
 	d.set = set
+	if selOf != nil {
+		d.selected = newSelection[K1, K2]()
+	}
 	committed := &committedTiles[K1, O1, D1, I1, T]{source: src, bySlot: len(deps) == 0}
 	follows := make([]depFollower[K1, T], len(deps))
 	// current returns whether each dep tile reads read is still the one held.
@@ -386,7 +389,7 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 	// commit commits a recompute of k from the source slot v under to's lock, if v and the dep tiles it read are still
 	// current, and, with compare, k holds a hold or its tiles aren't unchanged. Without it, a recompute of a change that
 	// moved the tile commits what may be committed already, which moves no field and notifies no one.
-	commit := func(k K1, v any, t T, exists bool, reads []depRead, next record[K2, C], contributes, compare bool) int {
+	commit := func(k K1, v any, t T, exists bool, reads []depRead, next record[K2, C], sel GenericSelector[K2], contributes, compare bool) int {
 		d.to.lock()
 		defer d.to.unlock()
 		if d.current(k) != v || exists && !current(reads) {
@@ -402,7 +405,7 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 				return tiledSkipped
 			}
 		}
-		d.commitLocked(k, v, next, contributes)
+		d.commitLocked(k, v, next, sel, contributes)
 		if d.slots[k].held == nil {
 			d.clearMayHold(k)
 		}
@@ -421,18 +424,18 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 				return
 			}
 			next := record[K2, C]{set: set}
+			var sel GenericSelector[K2]
 			contributes := false
 			reads := make([]depRead, len(follows))
 			if exists {
 				for i, f := range follows {
 					reads[i] = f.read(k, t)
 				}
-				next = keyOf(k, t)
-				if contributes = next.len() != 0; contributes {
+				if next, sel, contributes = recordOf(k, t, keyOf, selOf); contributes {
 					next.value = contribution(k, Mosaic[K1, T]{deps: deps, tile: t, reads: reads})
 				}
 			}
-			switch commit(k, v, t, exists, reads, next, contributes, compare) {
+			switch commit(k, v, t, exists, reads, next, sel, contributes, compare) {
 			case tiledRefused:
 				continue
 			case tiledSkipped:
@@ -450,7 +453,7 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 		follows[i] = dep.follow(d.apply)
 	}
 	d.to.lock()
-	d.to.addSourceLocked(d, d.synced, d.stop, d.targetGoneLocked)
+	d.addToTargetLocked()
 	d.to.unlock()
 	for _, f := range follows {
 		d.follows = append(d.follows, f.stop)

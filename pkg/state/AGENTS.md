@@ -433,6 +433,46 @@ always has.
 - **It takes no `DeriveOption`.** A Derive that needs `OnExpire` stays a
   `Derive`.
 
+### GenericSelector
+
+A **GenericSelector** is a source's reference to target entries resolved
+through the target store's indexes, for a relation decided by a predicate
+rather than by a key, such as a DaemonSet's Nodes:
+`Resolve(Lookup[K]) iter.Seq[K]`, `Terms() []Term` and `Equal`. A Derive's or
+DeriveFrom's key may return one, `func(K1, Entry) GenericSelector[K2]` or
+`func(K1, T) GenericSelector[K2]`; a nil selector contributes nothing. A key
+or a key set stays the fast path, with no registry.
+
+- **A `Term{Index, Value}`** is one value of one index of the target store:
+  `IndexTerm(idx, v)` and `AnyTerm(idx)` of an `Index`, `KeyTerm(store, k)` of
+  the store's own map (k while its entry exists), and a `LabelIndex`'s
+  `LabelKeyTerm`, `LabelTerm` and `EveryTerm`.
+- **The selector resolves at commit**, under the target's lock, and the
+  Derivation registers the source on its Terms (`Term → sources`). A source
+  whose selector stays `Equal` keeps its keys; one that changes resolves anew,
+  and its old and new keys are dispatched as a set key's are.
+- **A target write that moves an entry into or out of a Term** re-resolves the
+  sources registered on it, in the same commit as the write, so a new target
+  is counted the moment it's stored. A `KeyMatcher` (`Matches(l, key)`)
+  re-checks the written key alone, O(1) per source; any other selector resolves
+  anew.
+- **Constructors:** `Exact(k)` (no Terms; its contribution waits for an entry,
+  as a key's does), `Tiered(tiers...)` (the first tier holding a key wins;
+  every tier registered), `Containing(idx, v)` (the reverse lookup: entries
+  whose values in idx include v) and `MatchingLabels(labelIndex, filter,
+  selectors...)` (ORed `labels.Selector`s through a `LabelIndex`'s postings, an
+  In value's key=value Term, any other requirement's key Term, `EveryTerm` for
+  one an entry without its keys may match, and a `LabelFilter`'s own Terms and
+  post-filter, such as tolerations against taints).
+- **`NewLabelIndex(store, labelsOf)`** keeps postings only for the label keys
+  a registered selector references, built on the first reference and dropped
+  with the last.
+- **A hold follows its source's selector**: a source edit or a target write
+  that changes what a held source resolves to moves the hold from the keys it
+  leaves to those it joins, without admitting it again. A hold for a source
+  not yet in its store keeps the keys `Reserve` was given until the source
+  appears, when its selector takes over.
+
 ### Shared contributions
 
 A field is written through a shared contribution wherever one fits, so a

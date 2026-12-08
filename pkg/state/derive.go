@@ -66,7 +66,7 @@ type Derivation[K1, K2 comparable, O2, D2, I2, C any] struct {
 	// equal is the contribution's Equal: whether next would leave the field as prev did.
 	equal func(prev, next C) bool
 	// read computes a source key's contribution, and returns the slot it computed it from, for a Derive.
-	read func(K1) (slot any, next record[K2, C], contributes bool)
+	read func(K1) (slot any, next record[K2, C], sel GenericSelector[K2], contributes bool)
 	// applyFrom applies a source key's latest entry for a DeriveFrom, in place of read: it recomputes the contribution
 	// only once the entry's tile, or a dep tile it reads, changes.
 	applyFrom func(K1)
@@ -81,6 +81,8 @@ type Derivation[K1, K2 comparable, O2, D2, I2, C any] struct {
 	slots map[K1]sourceSlot[K2, C]
 	// set is whether the Derive is keyed by a set, as a hold's record is then.
 	set bool
+	// selected is the state of a Derive keyed by GenericSelectors, nil for one keyed by keys.
+	selected *selections[K1, K2]
 	// covers is C's Covers.
 	covers func(real, held C) bool
 	// onExpire, if set, is called under to's lock for each hold that expires.
@@ -243,7 +245,7 @@ func (r reads[K1, O1, D1, I1, K3, O3, D3, I3]) index(src *core[K1, O1, D1, I1]) 
 // Keys is a Derive's key: the one key in to that a source entry contributes to, the zero key for none, or the set of
 // keys it contributes to, each once, empty for none.
 type Keys[K1 comparable, O1, D1, I1 any, K2 comparable] interface {
-	func(K1, Entry[O1, D1, I1]) K2 | func(K1, Entry[O1, D1, I1]) []K2
+	func(K1, Entry[O1, D1, I1]) K2 | func(K1, Entry[O1, D1, I1]) []K2 | func(K1, Entry[O1, D1, I1]) GenericSelector[K2]
 }
 
 // affector is an Affects of a source store keyed by K1.
@@ -313,23 +315,26 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribution[F, 
 	cfg.checkFromObject()
 	d := newDerivation[K1, K2, O1, D1, I1, O2, D2, I2, F, C](from, to, field, cfg)
 	src := from.s
-	keyOf, set := recordKeys[K1, Entry[O1, D1, I1], K2, C](any(key))
+	keyOf, selOf, set := recordKeys[K1, Entry[O1, D1, I1], K2, C](any(key))
 	d.set = set
-	d.read = func(k K1) (any, record[K2, C], bool) {
+	if selOf != nil {
+		d.selected = newSelection[K1, K2]()
+	}
+	d.read = func(k K1) (any, record[K2, C], GenericSelector[K2], bool) {
 		v, ok := src.slots.Load(k)
 		if !ok {
-			return nil, record[K2, C]{set: set}, false
+			return nil, record[K2, C]{set: set}, nil, false
 		}
 		sl := v.(*slot[O1, D1, I1])
 		if !sl.exists {
-			return v, record[K2, C]{set: set}, false
+			return v, record[K2, C]{set: set}, nil, false
 		}
-		next := keyOf(k, sl.entry)
-		if next.len() == 0 {
-			return v, next, false
+		next, sel, contributes := recordOf(k, sl.entry, keyOf, selOf)
+		if !contributes {
+			return v, next, nil, false
 		}
 		next.value = value(k, sl.entry)
-		return v, next, true
+		return v, next, sel, true
 	}
 	startDerivation(d, from, cfg, unchanged)
 	return d
@@ -414,15 +419,32 @@ func newDerivation[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribut
 
 // recordKeys returns the func that computes a source's record, without its value, from a Derive's key, of the source
 // entry, or a DeriveFrom's, of its source tile, and whether the record is keyed by a set.
-func recordKeys[K1 comparable, A any, K2 comparable, C any](key any) (func(K1, A) record[K2, C], bool) {
+//
+// A key that returns a GenericSelector returns no record func, and the func that returns the selector, whose keys the
+// commit resolves under the target's lock.
+func recordKeys[K1 comparable, A any, K2 comparable, C any](key any) (func(K1, A) record[K2, C], func(K1, A) GenericSelector[K2], bool) {
 	switch k := key.(type) {
 	case func(K1, A) K2:
-		return func(source K1, a A) record[K2, C] { return record[K2, C]{key: k(source, a)} }, false
+		return func(source K1, a A) record[K2, C] { return record[K2, C]{key: k(source, a)} }, nil, false
 	case func(K1, A) []K2:
-		return func(source K1, a A) record[K2, C] { return record[K2, C]{keys: unique(k(source, a)), set: true} }, true
+		return func(source K1, a A) record[K2, C] { return record[K2, C]{keys: unique(k(source, a)), set: true} }, nil, true
+	case func(K1, A) GenericSelector[K2]:
+		return nil, k, true
 	default:
 		panic(fmt.Sprintf("%T isn't the key of a Derive", key))
 	}
+}
+
+// recordOf returns the record of source k of a, without its value, from recordKeys' funcs: keyOf's record, or, for a
+// Derive keyed by selectors, a set record whose keys the commit resolves and selOf's selector. It returns whether the
+// source contributes: a record of keys, or a selector that isn't nil.
+func recordOf[K1, K2 comparable, A, C any](k K1, a A, keyOf func(K1, A) record[K2, C], selOf func(K1, A) GenericSelector[K2]) (record[K2, C], GenericSelector[K2], bool) {
+	if selOf != nil {
+		sel := selOf(k, a)
+		return record[K2, C]{set: true}, sel, sel != nil
+	}
+	next := keyOf(k, a)
+	return next, nil, next.len() != 0
 }
 
 // startDerivation registers d as a source of its target, follows the stores its options name, then follows from and
@@ -432,7 +454,7 @@ func startDerivation[K1, K2 comparable, O1, D1, I1, O2, D2, I2, C any](d *Deriva
 	cfg deriveConfig[K1, O1, D1, I1], unchanged func(Change[K1, O1, D1, I1]) bool) {
 	src := from.s
 	d.to.lock()
-	d.to.addSourceLocked(d, d.synced, d.stop, d.targetGoneLocked)
+	d.addToTargetLocked()
 	d.to.unlock()
 	// Every Reads' index is built before any follows, so that each touch re-runs the of of each: of may read the stores
 	// the Derive Reads.
@@ -460,6 +482,15 @@ func startDerivation[K1, K2 comparable, O1, D1, I1, O2, D2, I2, C any](d *Deriva
 	d.swept.Store(true)
 }
 
+// addToTargetLocked registers d as a source of its target, and, keyed by selectors, as a listener of the Terms each
+// target write touches.
+func (d *Derivation[K1, K2, O2, D2, I2, C]) addToTargetLocked() {
+	d.to.addSourceLocked(d, d.synced, d.stop, d.targetGoneLocked)
+	if d.selected != nil {
+		d.to.addListenerLocked(d)
+	}
+}
+
 // synced returns whether the target holds what from held once from synced.
 func (d *Derivation[K1, K2, O2, D2, I2, C]) synced() bool { return d.swept.Load() && d.fromSynced() }
 
@@ -473,6 +504,9 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) stop() {
 	d.to.lock()
 	defer d.to.unlock()
 	d.stopped = true
+	if d.selected != nil {
+		d.to.removeListenerLocked(d)
+	}
 	for _, s := range d.slots {
 		if s.held != nil {
 			d.to.unscheduleLocked(s.held.expiry)
@@ -504,6 +538,12 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) Remove() {
 		}
 	}
 	d.slots = map[K1]sourceSlot[K2, C]{}
+	if d.selected != nil {
+		for source := range d.selected.of {
+			d.unregisterLocked(source)
+		}
+		d.to.removeListenerLocked(d)
+	}
 	d.to.removeSourceLocked(d)
 	d.to.unlock()
 }
@@ -517,8 +557,8 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) apply(k K1) {
 		return
 	}
 	for {
-		read, next, contributes := d.read(k)
-		if d.commit(k, read, next, contributes) {
+		read, next, sel, contributes := d.read(k)
+		if d.commit(k, read, next, sel, contributes) {
 			return
 		}
 	}
@@ -526,19 +566,19 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) apply(k K1) {
 
 // commit commits a contribution of k computed from the slot read, and returns false, committing nothing, if read is no
 // longer from's slot for k.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) commit(k K1, read any, next record[K2, C], contributes bool) bool {
-	return d.commitWith(k, read, next, contributes, nil)
+func (d *Derivation[K1, K2, O2, D2, I2, C]) commit(k K1, read any, next record[K2, C], sel GenericSelector[K2], contributes bool) bool {
+	return d.commitWith(k, read, next, sel, contributes, nil)
 }
 
 // commitWith commits as commit does, and calls committed, if it isn't nil, under to's lock once it commits.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) commitWith(k K1, read any, next record[K2, C], contributes bool, committed func()) bool {
+func (d *Derivation[K1, K2, O2, D2, I2, C]) commitWith(k K1, read any, next record[K2, C], sel GenericSelector[K2], contributes bool, committed func()) bool {
 	d.to.lock()
 	defer d.to.unlock()
 	if d.current(k) != read {
 		return false
 	}
 	if !d.removed {
-		d.commitLocked(k, read, next, contributes)
+		d.commitLocked(k, read, next, sel, contributes)
 		if committed != nil {
 			committed()
 		}
@@ -552,9 +592,25 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) commitWith(k K1, read any, next reco
 // does the source object the hold is for going, or another UID replacing it; a hold reserved before its source existed
 // is for the first object that appears. Without a hold, the move compares next with the real record before it, so an
 // equal one moves nothing.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) commitLocked(k K1, read any, next record[K2, C], contributes bool) {
+//
+// A Derive keyed by selectors resolves sel, the source's selector, here, under the lock, so the keys are the target's
+// as of this commit, and registers it on sel's Terms; a hold moves with the keys it resolves to.
+func (d *Derivation[K1, K2, O2, D2, I2, C]) commitLocked(k K1, read any, next record[K2, C], sel GenericSelector[K2], contributes bool) {
 	s := d.slots[k]
+	if d.selected != nil {
+		if contributes {
+			next.keys = d.resolveLocked(k, sel, s)
+			if s.held != nil {
+				d.moveHoldLocked(&s, next.keys)
+			}
+		} else {
+			d.unregisterLocked(k)
+		}
+	}
 	before, had := s.counted()
+	if d.selected != nil && (!contributes || !sameSlice(s.real.keys, next.keys)) {
+		d.selected.placeLocked(k, next.keys, contributes)
+	}
 	if contributes {
 		s.real, s.hasReal = next, true
 	} else {
@@ -584,6 +640,34 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) remove(fields *D2, c C) {
 	d.update(fields, zero, c)
 }
 
+// moveSetLocked moves a source's contribution from the keys of prev to those of next, many, through a set.
+func (d *Derivation[K1, K2, O2, D2, I2, C]) moveSetLocked(prev, next record[K2, C], same bool) {
+	removed, added := diff(prev.keys, next.keys)
+	for _, k := range removed {
+		d.to.derivedLocked(k, func(f *D2) { d.remove(f, prev.value) }, -1)
+	}
+	if !same {
+		gone := make(map[K2]struct{}, len(removed)+len(added))
+		for _, k := range added {
+			gone[k] = struct{}{}
+		}
+		for _, k := range next.keys {
+			if _, ok := gone[k]; !ok {
+				d.to.derivedLocked(k, func(f *D2) { d.update(f, next.value, prev.value) }, 0)
+			}
+		}
+	}
+	var zero C
+	for _, k := range added {
+		d.to.derivedLocked(k, func(f *D2) { d.update(f, next.value, zero) }, 1)
+	}
+}
+
+// sameSlice returns whether a and b are one slice.
+func sameSlice[K any](a, b []K) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
+}
+
 // moveLocked moves a source's contribution from prev to next, dispatching to Update as Contribution describes: a key
 // in both takes next in place of prev, a key prev alone holds takes prev out, and a key next alone holds takes next in.
 func (d *Derivation[K1, K2, O2, D2, I2, C]) moveLocked(prev record[K2, C], had bool, next record[K2, C], contributes bool) {
@@ -595,6 +679,19 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) moveLocked(prev record[K2, C], had b
 		return
 	}
 	same := !had || !contributes || d.equal(prev.value, next.value)
+	if had && contributes && prev.set && next.set && sameSlice(prev.keys, next.keys) {
+		// The same keys, as a selector that resolves as it did keeps them: each takes next in place of prev.
+		if !same {
+			for _, k := range next.keys {
+				d.to.derivedLocked(k, func(f *D2) { d.update(f, next.value, prev.value) }, 0)
+			}
+		}
+		return
+	}
+	if had && contributes && prev.set && next.set && (len(prev.keys) > linearMax || len(next.keys) > linearMax) {
+		d.moveSetLocked(prev, next, same)
+		return
+	}
 	if had {
 		for i := range prev.len() {
 			k := prev.at(i)

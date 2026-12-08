@@ -128,6 +128,8 @@ type core[K comparable, O, D, I any] struct {
 	closed bool
 	// indexes are the store's Indexes, kept under mu.
 	indexes []indexer[K, O, D, I]
+	// listeners are the Derives keyed by selectors onto the store, told under mu of the Terms each write touches.
+	listeners []termListener[K]
 	// writes counts the changes of the store's underived data, under mu: each object or intent field change takes the
 	// next count as its version.
 	writes uint64
@@ -326,7 +328,7 @@ func (c *core[K, O, D, I]) touch(key K, reindex []indexer[K, O, D, I]) {
 	}
 	next := *cur
 	for _, x := range reindex {
-		x.updateLocked(key, &next)
+		x.updateLocked(key, &next, nil)
 	}
 	c.slots.Store(key, &next)
 	c.pending = append(c.pending, Change[K, O, D, I]{Key: key, Old: cur.entry, New: next.entry, Existed: true, Exists: true})
@@ -495,9 +497,13 @@ func (c *core[K, O, D, I]) intentLocked(key K, id int, update func(I) I) bool {
 // and records the change of an entry that existed before or after. It indexes next before storing it, so a reader that
 // reads the new slot finds it in the indexes.
 func (c *core[K, O, D, I]) storeLocked(key K, cur, next *slot[O, D, I]) {
+	var touched []Term
 	if cur.exists || next.exists {
-		c.indexLocked(key, next)
+		touched = c.indexLocked(key, cur, next)
 	}
+	// The selector Derives re-resolve the sources on the Terms the write touched once it's stored, in the same commit,
+	// so that what they contribute to key lands on the slot stored, and is notified after the write: a write that
+	// stores no entry touches nothing.
 	if next.exists || c.refs[key] != 0 || len(next.gone) != 0 {
 		c.slots.Store(key, next)
 	} else {
@@ -514,6 +520,17 @@ func (c *core[K, O, D, I]) storeLocked(key K, cur, next *slot[O, D, I]) {
 		change.New = next.entry
 	}
 	c.pending = append(c.pending, change)
+	c.touchedLocked(key, touched)
+}
+
+// touchedLocked tells each selector Derive onto the store of the Terms a write of key touched.
+func (c *core[K, O, D, I]) touchedLocked(key K, touched []Term) {
+	if len(touched) == 0 {
+		return
+	}
+	for _, l := range c.listeners {
+		l.touchedLocked(key, touched)
+	}
 }
 
 func notify[K comparable, O, D, I any](subscribers []*func(Change[K, O, D, I]), changed []Change[K, O, D, I]) {

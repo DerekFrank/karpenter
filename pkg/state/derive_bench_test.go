@@ -216,3 +216,37 @@ func BenchmarkTiledReads(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkSelectorRelabel relabels one of 5000 targets that 20 label selectors select among, moving it between pools:
+// the registry re-checks the target alone against the selectors on the label keys it moved.
+func BenchmarkSelectorRelabel(b *testing.B) {
+	sources, targets, idx := newSelected()
+	Derive(sources.Reader, targets, labelSelected(idx), selectingUsage, usageField)
+	for i := range 20 {
+		var sel string
+		switch i % 4 {
+		case 0:
+			sel = fmt.Sprintf("pool=p%d", i%10)
+		case 1:
+			sel = fmt.Sprintf("zone=z%d,pool in (p%d,p%d)", i%3, i%10, (i+1)%10)
+		case 2:
+			sel = "!gpu"
+		default:
+			sel = fmt.Sprintf("pool notin (p%d)", i%10)
+		}
+		sources.Feed(fmt.Sprintf("ds-%d", i), selecting{Selectors: []string{sel}, CPU: 1})
+	}
+	const n = 5000
+	versions := make([]int, n)
+	for i := range n {
+		put(targets, target(fmt.Sprintf("n-%d", i), 1, fmt.Sprintf("zone=z%d,arch=amd64,pool=p%d", i%3, i%10)))
+		versions[i] = 1
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		k := i % n
+		versions[k]++
+		put(targets, target(fmt.Sprintf("n-%d", k), versions[k], fmt.Sprintf("zone=z%d,arch=amd64,pool=p%d", k%3, (k+versions[k])%10)))
+	}
+}
