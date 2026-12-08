@@ -249,7 +249,7 @@ func (e *EmptinessValidator) validateCandidates(ctx context.Context, candidates 
 	}
 
 	if valid := lo.Filter(validatedCandidates, func(cn *Candidate, _ int) bool {
-		if nominated(e.nodeClaims, cn.NodeClaim.Name, e.clock.Now()) {
+		if nominated(e.nodeClaims, cn.NodeClaim.Name) {
 			FailedValidationsTotal.Inc(map[string]string{ConsolidationTypeLabel: e.validationType})
 			return false
 		}
@@ -298,7 +298,7 @@ func (c *ConsolidationValidator) validateCandidates(ctx context.Context, candida
 	//  a. A pod was nominated to the candidate
 	//  b. Disrupting the candidate would violate node disruption budgets
 	for _, vc := range validatedCandidates {
-		if nominated(c.nodeClaims, vc.NodeClaim.Name, c.clock.Now()) {
+		if nominated(c.nodeClaims, vc.NodeClaim.Name) {
 			FailedValidationsTotal.Add(float64(len(candidates)), map[string]string{ConsolidationTypeLabel: c.validationType})
 			return nil, NewBudgetValidationError(fmt.Errorf("a candidate was nominated during validation"))
 		}

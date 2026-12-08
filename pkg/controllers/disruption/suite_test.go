@@ -1849,7 +1849,7 @@ var _ = Describe("Candidate Filtering", func() {
 		})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
-		Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name)).To(Succeed())
+		ExpectNominated(ctx, cs, nodeClaim.Name)
 
 		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
 		Expect(err).To(HaveOccurred())

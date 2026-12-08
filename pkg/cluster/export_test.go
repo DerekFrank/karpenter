@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -46,6 +47,15 @@ func markForDeletion(s State, nodeClaimName string) *DisruptionHold {
 	Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaimName)
 	Expect(hold.Mark(true)).To(BeTrue(), "expected to mark NodeClaim %s for deletion", nodeClaimName)
 	return hold
+}
+
+// nominate nominates the NodeClaim's node for a pending pod, as a scheduling pass does, for the nomination window of
+// ctx's options, and returns the nomination's hold. The pod is a name no pod has, so only the TTL ends the nomination.
+func nominate(s State, ctx context.Context, nodeClaimName string) *state.Hold {
+	GinkgoHelper()
+	holds := s.Nomination.Nominate(ctx, nodeClaimName, types.NamespacedName{Namespace: "nominations", Name: "pending-for-" + nodeClaimName})
+	Expect(holds).To(HaveLen(1), "expected to nominate NodeClaim %s", nodeClaimName)
+	return holds[0]
 }
 
 // testFinalizer holds an object a spec deletes as being deleted.

@@ -333,13 +333,15 @@ type Results struct {
 // Record sends eventing and log messages back for the results that were produced from a scheduling run
 // It also nominates nodes in the cluster state based on the scheduling run to signal to other components
 // leveraging the cluster state that a previous scheduling run that was recorded is relying on these nodes
-// nominate nominates the existing node for a pending pod. Nomination is intent kept with the NodeClaim, so an unmanaged
-// node has none to nominate.
-func nominate(ctx context.Context, nomination *karpentercluster.Nomination, existing *ExistingNode) {
-	if existing.Managed() {
-		if err := nomination.Nominate(ctx, existing.Key().NodeClaim); err != nil {
-			log.FromContext(ctx).Error(err, "failed nominating node", "NodeClaim", klog.KRef("", existing.Key().NodeClaim))
-		}
+// nominate nominates the existing node for the pending pods placed on it. A nomination is held on the NodeClaim, so an
+// unmanaged node has none to nominate.
+func nominate(ctx context.Context, nomination *karpentercluster.Nomination, existing *ExistingNode, pods []*corev1.Pod) {
+	if !existing.Managed() {
+		return
+	}
+	keys := lo.Map(pods, func(p *corev1.Pod, _ int) types.NamespacedName { return client.ObjectKeyFromObject(p) })
+	if len(nomination.Nominate(ctx, existing.Key().NodeClaim, keys...)) == 0 {
+		log.FromContext(ctx).V(1).Info("skipped nominating node, its NodeClaim refused the nomination", "NodeClaim", klog.KRef("", existing.Key().NodeClaim))
 	}
 }
 
@@ -368,7 +370,7 @@ func (r Results) Record(ctx context.Context, recorder events.Recorder, nominatio
 			return !isVirtualBufferPod(p)
 		})
 		if len(realPods) > 0 {
-			nominate(ctx, nomination, existing)
+			nominate(ctx, nomination, existing, realPods)
 		}
 		for _, p := range realPods {
 			recorder.Publish(NominatePodEvent(p, existing.Node(), existing.NodeClaim()))

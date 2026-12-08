@@ -185,7 +185,7 @@ var _ = Describe("Queue", func() {
 			Expect(disrupting()).To(Equal(1))
 		})
 		It("should refuse a candidate nominated since the command was computed, and free its budget", func() {
-			Expect(cs.Nomination.Nominate(ctx, nodeClaim1.Name)).To(Succeed())
+			ExpectNominated(ctx, cs, nodeClaim1.Name)
 			cmd := command(nodeClaim1)
 			cmd.Replacements = nil
 			err := queue.StartCommand(ctx, cmd)

@@ -34,6 +34,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
+	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -59,6 +60,9 @@ type NodeClaimDerived struct {
 	// first covers. It's held, so read it only through ViewOfNodeClaim(e).Deleting, which combines it with deleted, so a
 	// reader never sees the one commit before the self-Derive catches up with the object.
 	Deleting bool
+	// Nominations counts the pending pods a recent scheduling pass placed on the node, each a hold the pod holds for
+	// NominationWindow (Nomination), which nothing else covers. Read it through Nominated.
+	Nominations int
 }
 
 // LinkedNode is the tracked Node whose owner reference names a NodeClaim, and the usage on that Node's entry. The
@@ -76,9 +80,6 @@ type LinkedNode struct {
 
 // NodeClaimIntent is what Karpenter decided about a NodeClaim's node. It drops with the NodeClaim.
 type NodeClaimIntent struct {
-	// Nomination marks the node as the target of a pending pod in a recent scheduling pass, until it lapses.
-	// Provisioning holds its handle.
-	Nomination state.Intended[bool]
 }
 
 // NodeClaimEntry is a NodeClaim's entry, a managed node's: the NodeClaim, the Node it links with that Node's usage, and
@@ -107,8 +108,22 @@ type NodeClaims struct {
 	// bufferPods are the buffer pod counts of the provisioner's last scheduling pass, by NodeClaim name, which the
 	// BufferPods handle feeds and HasBufferPods reads.
 	bufferPods *state.Store[string, BufferPodCount, struct{}, struct{}]
-	// deleting is the self-Derive of Derived.Deleting, which holds the deletion marks.
-	deleting *deletingDerivation
+	// deleting is the self-Derive of Derived.Deleting, which holds the deletion marks, and nominations the Derive of
+	// Derived.Nominations from the pods, which holds the nominations.
+	deleting    *deletingDerivation
+	nominations *nominationDerivation
+}
+
+type nominationDerivation = state.Derivation[types.NamespacedName, string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, state.Count]
+
+// deriveNominations derives Derived.Nominations from the pods, which only nominations' holds move: a pod's own
+// contribution is to no NodeClaim, since a nomination is held until its TTL and never covered, and its holds are keyed
+// by the NodeClaim the scheduling pass placed the pod on, an in-flight one among them, which no key from the pod could
+// find. The pod is the holds' source, so a pod that goes, or is recreated, ends its nomination.
+func (n *NodeClaims) deriveNominations(pods *pod.Store) {
+	n.nominations = state.Derive(pods.Reader, n.store, func(types.NamespacedName, pod.Entry) string { return "" },
+		func(types.NamespacedName, pod.Entry) state.Count { return 0 },
+		func(f *NodeClaimDerived) *int { return &f.Nominations }, state.FromObject())
 }
 
 type deletingDerivation = state.Derivation[string, string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, state.Value[bool]]
@@ -155,11 +170,9 @@ func Registered(e NodeClaimEntry) bool { return registered(e.Object, e.Derived.L
 // InFlight returns whether the managed node has no Node yet: it's launching, or its Node is registering.
 func InFlight(e NodeClaimEntry) bool { return e.Derived.Linked.Node == nil }
 
-// Nominated returns whether the managed node was the target of a pending pod in a recent scheduling pass, at now.
-func Nominated(e NodeClaimEntry, now time.Time) bool {
-	nominated, holds := e.Intent.Nomination.At(now)
-	return nominated && holds
-}
+// Nominated returns whether the managed node was the target of a pending pod in a recent scheduling pass, within
+// NominationWindow.
+func Nominated(e NodeClaimEntry) bool { return e.Derived.Nominations > 0 }
 
 // HasBufferPods returns whether the provisioner's last scheduling pass placed a virtual buffer pod on the managed node
 // of e, the NodeClaim's entry.
@@ -290,11 +303,10 @@ func (d *Deletion) Reserve(nodeClaimName string, ttl time.Duration, allows func(
 // caller that disrupts nominated nodes on purpose, as repair does an uninitialized node pods wait for, passes false. A
 // node that's being deleted already is marked, and holds nothing more.
 func (h *DisruptionHold) Mark(refuseNominated bool) bool {
-	now := h.deletion.clock.Now()
 	// A refused Reserve returns a nil hold.
 	mark, _, _ := h.deletion.nodeClaims.deleting.Reserve(h.nodeClaimName, []string{h.nodeClaimName}, markedForDeletion, h.ttl, nil,
 		func(_ string, e NodeClaimEntry) bool {
-			return e.Object != nil && (!refuseNominated || !Nominated(e, now))
+			return e.Object != nil && (!refuseNominated || !Nominated(e))
 		})
 	if mark == nil {
 		h.Release()
@@ -316,13 +328,11 @@ func (h *DisruptionHold) Release() {
 	h.budget.Release()
 }
 
-// Nomination is the handle of the nomination of a NodeClaim's node for a pending pod, which the provisioner holds. A
-// nomination lapses NominationWindow after it's written, its Until, and the entry notifies the lapse; readers read it
-// with Intended.At, as Nominated does.
+// Nomination is the handle of the nominations of NodeClaims' nodes for pending pods, which the provisioner holds. Each
+// pod a scheduling pass places on a node holds one nomination of it, which lapses NominationWindow after it's
+// reserved, and notifies the lapse; readers read them with Nominated.
 type Nomination struct {
 	nodeClaims *NodeClaims
-	intent     *nodeClaimIntent[bool]
-	clock      clock.Clock
 }
 
 // minNominationWindow is the shortest a nomination holds.
@@ -333,23 +343,18 @@ func NominationWindow(ctx context.Context) time.Duration {
 	return max(2*options.FromContext(ctx).BatchMaxDuration, minNominationWindow)
 }
 
-func newNomination(clk clock.Clock, n *NodeClaims) *Nomination {
-	return &Nomination{
-		nodeClaims: n,
-		intent:     intent.New(n.store, intent.NodeClaimResource, metrics.NodeClaimIntentStore, metrics.NominationIntentField, nominationOf),
-		clock:      clk,
-	}
-}
+func newNomination(n *NodeClaims) *Nomination { return &Nomination{nodeClaims: n} }
 
-func nominationOf(i *NodeClaimIntent) *state.Intended[bool] { return &i.Nomination }
+func oneNomination(state.Count, bool) state.Count { return 1 }
 
-// Nominate records that the NodeClaim's node was the target of a pending pod in a scheduling pass, for the
-// NominationWindow of ctx's options, extending a nomination that holds: it writes the nomination with its Until with a
-// Get and an Update, again on a conflict, since the scheduler can't requeue. A NodeClaim cluster state doesn't hold is
-// skipped. It returns a Conflict error once its retries run out.
-func (n *Nomination) Nominate(ctx context.Context, nodeClaimName string) error {
-	return intent.Write(n.nodeClaims.Reader, n.intent, nominationOf, metrics.NodeClaimIntentStore, metrics.NominationIntentField,
-		nodeClaimName, state.Intended[bool]{Value: true, Until: n.clock.Now().Add(NominationWindow(ctx))})
+// Nominate records that a scheduling pass placed the pending pods on the NodeClaim's node, each for the
+// NominationWindow of ctx's options from now: a pod nominated again for the same node extends its nomination, without
+// notifying, and one nominated for another node moves its nomination there. It nominates none of them for a NodeClaim
+// cluster state doesn't hold, under the NodeClaim store's lock. It returns the nominations' holds, which end on their
+// own; a caller may Release one to end it sooner.
+func (n *Nomination) Nominate(ctx context.Context, nodeClaimName string, pods ...types.NamespacedName) []*state.Hold {
+	return n.nodeClaims.nominations.ReserveEach(slices.Values(pods), []string{nodeClaimName}, oneNomination, NominationWindow(ctx), nil,
+		func(_ string, e NodeClaimEntry) bool { return e.Object != nil })
 }
 
 // BufferPodCount is the count of the virtual CapacityBuffer pods the provisioner's last scheduling pass placed on a

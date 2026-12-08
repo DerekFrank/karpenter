@@ -102,7 +102,7 @@ var _ = Describe("Wakes", func() {
 
 		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 		Expect(env.Client.Status().Update(ctx, pod)).To(Succeed())
-		Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name)).To(Succeed())
+		ExpectNominated(ctx, cs, nodeClaim.Name)
 		Consistently(drain, 200*time.Millisecond).Should(BeFalse(), "want nothing for the pod's status or the node's nomination")
 
 		pod.Annotations = map[string]string{v1.DoNotDisruptAnnotationKey: "true"}

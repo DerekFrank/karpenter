@@ -248,7 +248,7 @@ func ValidateNodeDisruptable(e karpentercluster.NodeClaimEntry, clk clock.Clock)
 		return NewNodeUninitializedError(fmt.Errorf("node isn't initialized"))
 	}
 	// skip the node if it is nominated by a recent provisioning pass to be the target of a pending pod.
-	if karpentercluster.Nominated(e, clk.Now()) {
+	if karpentercluster.Nominated(e) {
 		return fmt.Errorf("node is nominated for a pending pod")
 	}
 	if in.Annotations()[v1.DoNotDisruptAnnotationKey] == "true" {

@@ -766,14 +766,14 @@ var _ = Describe("Node Resource Level", func() {
 		})
 		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 
-		Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name)).To(Succeed())
+		ExpectNominated(ctx, cs, nodeClaim.Name)
 
 		// Expect that the node is now nominated
-		Expect(karpentercluster.Nominated(nodeClaimEntryOf(node), env.Clock.Now())).To(BeTrue())
+		Expect(karpentercluster.Nominated(nodeClaimEntryOf(node))).To(BeTrue())
 		env.Clock.Step(time.Second * 10) // nomination window is 20s so it should still be nominated
-		Expect(karpentercluster.Nominated(nodeClaimEntryOf(node), env.Clock.Now())).To(BeTrue())
+		Expect(karpentercluster.Nominated(nodeClaimEntryOf(node))).To(BeTrue())
 		env.Clock.Step(time.Second * 11) // past 20s, node should no longer be nominated
-		Expect(karpentercluster.Nominated(nodeClaimEntryOf(node), env.Clock.Now())).To(BeFalse())
+		Expect(karpentercluster.Nominated(nodeClaimEntryOf(node))).To(BeFalse())
 	})
 	It("should handle a node changing from no providerID to registering a providerID", func() {
 		node := test.Node()

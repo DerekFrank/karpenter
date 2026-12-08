@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 )
@@ -46,12 +47,12 @@ var _ = Describe("Suite Clock Wiring", func() {
 
 		// nominationWindow is max(2*BatchMaxDuration, 10s), so 20s at the suite's
 		// default BatchMaxDuration of 10s.
-		Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name)).To(Succeed())
+		ExpectNominated(ctx, cs, nodeClaim.Name)
 		// nominated reads the nomination as the entry holds it, without a clock of the spec's own: it holds until the
 		// cluster's clock lapses it.
 		nominated := func() bool {
 			e, _ := cs.NodeClaims.Get(nodeClaim.Name, client.UnsafeDisableDeepCopy)
-			return e.Intent.Nomination.Value
+			return karpentercluster.Nominated(e)
 		}
 
 		Expect(nominated()).To(BeTrue())

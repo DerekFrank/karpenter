@@ -74,9 +74,9 @@ func launchedNodeClaims(nodeClaims *karpentercluster.NodeClaims) []karpenterclus
 }
 
 // nominated returns whether the NodeClaim's node is nominated for a pending pod now, read from the store as it is now.
-func nominated(nodeClaims *karpentercluster.NodeClaims, nodeClaimName string, now time.Time) bool {
+func nominated(nodeClaims *karpentercluster.NodeClaims, nodeClaimName string) bool {
 	e, ok := nodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
-	return ok && karpentercluster.Nominated(e, now)
+	return ok && karpentercluster.Nominated(e)
 }
 
 // hasBufferPods returns whether the provisioner's last pass placed a virtual buffer pod on the NodeClaim's node, read

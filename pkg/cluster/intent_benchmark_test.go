@@ -139,9 +139,6 @@ func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 		"Registrations.Record": {field: fieldKey(metrics.NodePoolIntentStore, metrics.RegistrationIntentField), write: func(w, i int) {
 			_ = st.Registrations.Record(nodePools[(w+i)%numNodePools], 1, karpentercluster.RegistrationOutcome{Registered: i%3 != 0, Reason: "Failed"})
 		}},
-		"Nomination.Nominate": {field: fieldKey(metrics.NodeClaimIntentStore, metrics.NominationIntentField), write: func(w, i int) {
-			_ = st.Nomination.Nominate(ctx, f.nodeClaims[(w*31+i)%numNodes].Name)
-		}},
 	}
 
 	// Churn: pending pods' conditions, NodeClaims drifting and undrifting, Nodes' conditions, and the clock, which lapses

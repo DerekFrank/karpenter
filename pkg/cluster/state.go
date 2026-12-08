@@ -230,6 +230,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	// entry on its NodeClaim's.
 	nodes.DerivePodUsage(ctx, pods, pvcs)
 	nodeClaims.deriveNodes(nodes)
+	nodeClaims.deriveNominations(pods)
 	clusters.deriveNodeClaims(nodeClaims)
 	clusters.deriveUnmanagedNodes(nodes)
 	nodeClasses := newNodeClasses(clk, sources, cloudProvider.GetSupportedNodeClasses())
@@ -265,7 +266,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		PodsByDaemonSet:          pods.ByDaemonSet(),
 		PodsBySimulatedNodeClaim: pods.Schedulings().BySimulatedNodeClaim(),
 		Deletion:                 newDeletion(clk, nodeClaims, nodePools),
-		Nomination:               newNomination(clk, nodeClaims),
+		Nomination:               newNomination(nodeClaims),
 		BufferPods:               newBufferPods(nodeClaims),
 		PodScheduling:            pod.NewScheduling(clk, pods),
 		Registrations:            newRegistrations(nodePools),

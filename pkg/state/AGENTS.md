@@ -592,8 +592,7 @@ err = s.DriftBackoffs.Update(name, &e)          // from the entry the last write
   counts every conflict `Update` returns, by store and field, and
   `karpenter_cluster_state_intent_retries_total` each retry.
 - **`pkg/cluster` wraps each handle in a type its one writer holds**:
-  `Nomination`
-  (`Nominate`) and `BufferPods` (`Replace`) for the provisioner,
+  `BufferPods` (`Replace`) for the provisioner,
   `pod.Scheduling` (`Ack`, `MarkDecisions`, `MapToNodeClaims`, on the pods'
   entries) for the provisioner and the pod controller that acks the pods it
   triggers it for, `Registrations` (`Record`) for the NodeClaim lifecycle
@@ -949,8 +948,11 @@ type Derived struct {
   keyed by name. A NodeClaim's `Derived.Linked` is the Node its owner
   reference links and that Node's entry's usage, and `Derived.Deleting`, a
   self-`Derive` of its deletion timestamp or terminating instance that holds
-  the disruption queue's deletion marks; its `Intent` is the nomination and
-  the buffer pods. `Deletion.Reserve` holds a candidate's disruption against
+  the disruption queue's deletion marks, and `Derived.Nominations`, a count
+  only holds move: `Nomination.Nominate` holds one per pending pod a
+  scheduling pass placed on the node, sourced by the pod and keyed by the
+  NodeClaim it names, an in-flight one among them, for `NominationWindow`;
+  its `Intent` is the buffer pods. `Deletion.Reserve` holds a candidate's disruption against
   its NodePool's budget (`NodePools.ReserveDisruption`, which admits under the
   NodePool store's lock and which a reboot takes too), and the
   `DisruptionHold` it returns `Mark`s the node, a covered hold on `Deleting`
@@ -1089,7 +1091,7 @@ type Derived struct {
   treats changes after admission.
 - **What only a managed node has are functions of its `NodeClaimEntry`:**
   `Launched`, `Registered`, `InFlight` (`Derived.Linked.Node == nil`),
-  `Nominated(e, now)` and `HasBufferPods`. They do no I/O and carry no policy.
+  `Nominated(e)` and `HasBufferPods`. They do no I/O and carry no policy.
   Anything that addresses a node, such as a nomination, the deletion mark or a
   disruption candidate, uses the managed node's entry: Karpenter holds no
   intent on unmanaged nodes.

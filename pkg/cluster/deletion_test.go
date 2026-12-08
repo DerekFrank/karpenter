@@ -96,7 +96,7 @@ var _ = Describe("Deletion", func() {
 		}
 	})
 	It("should release the budget of a candidate refused its mark for a nomination", func() {
-		Expect(s.Nomination.Nominate(testContext(), "nc-0")).To(Succeed())
+		nominate(s, testContext(), "nc-0")
 		hold, ok := s.Deletion.Reserve("nc-0", time.Hour, withinOne)
 		Expect(ok).To(BeTrue())
 		Expect(disruption().Disrupting).To(Equal(1), "the budget held for the candidate")

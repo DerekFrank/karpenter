@@ -430,7 +430,7 @@ var _ = Describe("Node model", func() {
 		Eventually(viewCount).Should(BeZero())
 
 		markForDeletion(s, "nc")
-		Expect(s.Nomination.Nominate(ctx, "nc")).To(Succeed())
+		nominate(s, ctx, "nc")
 		s.BufferPods.Replace(map[string]int{"nc": 2})
 
 		apply(nodeClaim("nc", "fake://p1"), registeredNode("n1", "fake://p1", "nc"))
@@ -438,7 +438,7 @@ var _ = Describe("Node model", func() {
 		Eventually(viewCount).Should(Equal(1))
 		e := entry("nc")
 		Expect(ViewOfNodeClaim(e).Deleting()).To(BeTrue())
-		Expect(Nominated(e, env.Clock.Now())).To(BeTrue())
+		Expect(Nominated(e)).To(BeTrue())
 		Expect(s.NodeClaims.BufferPodCount(e)).To(Equal(2))
 	})
 	It("should count an initialized NodeClaim whose Node is missing as NotReady for disruption budgets", func() {
