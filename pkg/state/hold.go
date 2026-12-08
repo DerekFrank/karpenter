@@ -359,6 +359,9 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) markMayHold(source K1) {
 
 // clearMayHold drops source from those that may hold, under to's lock.
 func (d *Derivation[K1, K2, O2, D2, I2, C]) clearMayHold(source K1) {
+	if d.mayHolds.Load() == 0 {
+		return
+	}
 	if _, ok := d.mayHold.LoadAndDelete(source); ok {
 		d.mayHolds.Add(-1)
 	}

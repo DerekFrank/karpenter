@@ -384,8 +384,9 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 		return true
 	}
 	// commit commits a recompute of k from the source slot v under to's lock, if v and the dep tiles it read are still
-	// current, and k holds a hold or its tiles aren't unchanged.
-	commit := func(k K1, v any, t T, exists bool, reads []depRead, next record[K2, C], contributes bool) int {
+	// current, and, with compare, k holds a hold or its tiles aren't unchanged. Without it, a recompute of a change that
+	// moved the tile commits what may be committed already, which moves no field and notifies no one.
+	commit := func(k K1, v any, t T, exists bool, reads []depRead, next record[K2, C], contributes, compare bool) int {
 		d.to.lock()
 		defer d.to.unlock()
 		if d.current(k) != v || exists && !current(reads) {
@@ -397,7 +398,7 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 		}
 		if d.slots[k].held == nil {
 			d.clearMayHold(k)
-			if committed.unchanged(k, v, t, exists, current) {
+			if compare && committed.unchanged(k, v, t, exists, current) {
 				return tiledSkipped
 			}
 		}
@@ -411,10 +412,12 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 		committed.store(k, v, t, exists, reads)
 		return tiledCommitted
 	}
-	d.applyFrom = func(k K1) {
-		for {
+	// applyTiled applies k's latest entry. compare is whether to compare its tiles with the committed record's first,
+	// without the lock, which a change that moved the tile has no need of: the commit compares them again under it.
+	applyTiled := func(k K1, compare bool) {
+		for ; ; compare = true {
 			v, t, exists := src.load(k)
-			if !d.mayHoldFor(k) && committed.unchanged(k, v, t, exists, current) {
+			if compare && !d.mayHoldFor(k) && committed.unchanged(k, v, t, exists, current) {
 				return
 			}
 			next := record[K2, C]{set: set}
@@ -429,7 +432,7 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 					next.value = contribution(k, Mosaic[K1, T]{deps: deps, tile: t, reads: reads})
 				}
 			}
-			switch commit(k, v, t, exists, reads, next, contributes) {
+			switch commit(k, v, t, exists, reads, next, contributes, compare) {
 			case tiledRefused:
 				continue
 			case tiledSkipped:
@@ -442,6 +445,7 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 			}
 		}
 	}
+	d.applyFrom = func(k K1) { applyTiled(k, true) }
 	for i, dep := range deps {
 		follows[i] = dep.follow(d.apply)
 	}
@@ -453,13 +457,14 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 	}
 	// A change of an entry that existed and still does, with its tile equal before and after, is skipped from the change
 	// alone, as FromObject skips one that leaves the object as it was: any change that moves the tile is applied, and
-	// reads the slot as it is then. A hold needs no change skipped here: a store replaces an object under another UID,
-	// which ends the hold, as a removal and an add, neither skipped, and their apply checks the hold.
+	// reads the slot as it is then, without comparing it with the committed record first. A hold needs no change skipped
+	// here: a store replaces an object under another UID, which ends the hold, as a removal and an add, neither skipped,
+	// and their apply checks the hold.
 	d.unsubscribe = src.store.Subscribe(func(c Change[K1, O1, D1, I1]) {
 		if c.Existed && c.Exists && src.same(c) {
 			return
 		}
-		d.apply(c.Key)
+		applyTiled(c.Key, false)
 	})
 	for k := range src.keys() {
 		d.apply(k)

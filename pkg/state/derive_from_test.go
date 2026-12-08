@@ -192,6 +192,29 @@ var _ = ginkgo.Describe("DeriveFrom", func() {
 		Expect(computes.Load()).To(Equal(int64(2)))
 		Expect(pooled(pools)).To(Equal(map[string]poolFields{"y": {poolUsage: poolUsage{Count: 1}}}))
 	})
+	ginkgo.It("should recompute on an apply that finds a slot of another tile than the one committed, before its change is applied", func() {
+		// An apply that reads a slot the DeriveFrom's own subscription hasn't applied yet, as a retry or a dep's apply
+		// may: a subscriber ahead of the DeriveFrom's applies it during the change's notify.
+		nodeClaims, pools := newNodeClaims(), newPools()
+		var d *Derivation[types.NamespacedName, string, string, poolFields, struct{}, launchUsage]
+		var seen []map[string]poolFields
+		nodeClaims.Subscribe(func(c Change[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent]) {
+			if d != nil {
+				d.apply(c.Key)
+				seen = append(seen, pooled(pools))
+			}
+		})
+		d = DeriveFrom(TileOf(nodeClaims.Reader, func(_ types.NamespacedName, e nodeClaimEntry) Object[string] {
+			return Object[string]{Object: e.Object.Labels[v1.NodePoolLabelKey]}
+		}), pools, func(_ types.NamespacedName, p Object[string]) string { return p.Object },
+			func(types.NamespacedName, Mosaic[types.NamespacedName, Object[string]]) launchUsage {
+				return launchUsage{usage: usage{Count: 1}}
+			}, usageField)
+		put(nodeClaims, nodeClaim("a", "x", 1, "0"))
+		put(nodeClaims, nodeClaim("a", "y", 2, "0"))
+		Expect(seen).To(HaveLen(2))
+		Expect(seen[1]).To(Equal(map[string]poolFields{"y": {poolUsage: poolUsage{Count: 1}}}), "kept the committed record of another tile")
+	})
 	ginkgo.It("should recompute, commit and notify on a change of the source tile", func() {
 		v := newTiledVolumes()
 		v.volumes.Feed(pvc("x"), testVolume{Size: 2})
@@ -355,6 +378,9 @@ var _ = ginkgo.Describe("DeriveFrom", func() {
 		v.pods.Feed(pod("a"), testPod{Node: "n", PVCs: []string{"x", "x"}})
 		v.volumes.Feed(pvc("x"), testVolume{Seen: 2})
 		Expect(fields(v.nodes, "n")).To(cpuAndCount(4, 1), "the hold, over changes that leave the tiles equal")
+		held := v.work(pod("a"))
+		v.d.apply(pod("a"))
+		Expect(v.work(pod("a"))).To(Equal([2]int64{held[0] + 1, held[1] + 1}), "skipped the comparison's work for a source that holds")
 		v.volumes.Feed(pvc("x"), testVolume{Size: 3})
 		Expect(fields(v.nodes, "n")).To(cpuAndCount(3, 1), "the real contribution that covers the hold, in its place")
 		hold.Release()
