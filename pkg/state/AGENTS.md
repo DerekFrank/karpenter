@@ -55,8 +55,9 @@ as the buffer pods a scheduling pass placed, is the object of a plain
   `BoundTo`, `Schedulings`, the pod-local store of what the provisioner
   decided about each pod, with `Of` and `BySimulatedNodeClaim`, which drops a
   pod's record once the pod is gone, the `Scheduling` handle, whose writes a
-  mutex serializes, and `SchedulingFields`, and the pod metrics'
-  `Progresses`), `csinode` (`Store`), `daemonset` (`Store`, the
+  mutex serializes, and `SchedulingFields`, and `Progresses`, the pod metrics'
+  handle of `Derived.Progress`, a held-only field of the pod's entry),
+  `csinode` (`Store`), `daemonset` (`Store`, the
   DaemonSets the provisioner counts as daemon overhead, each one's `Latest` pod,
   and its `Templates` tile) and `node` (`Store` with
   `Unmanaged`, `Objects`, `RepairMatches`, `RepairSource` and `ForPodsWithAntiAffinity`, `Derived`, its
@@ -192,15 +193,23 @@ There are two kinds of store. They differ only in where the object comes from:
   reflection mustn't walk, such as one holding `scheduling.Requirements`, whose
   `String` caches itself, takes `WithEqual`. `Feed` of an object store panics:
   its source feeds it.
-- **`Reader`** is a store's read-only handle: `Get`, `List`, `Subscribe`,
-  `Synced` and `Source`. `pkg/cluster` exports Readers. See
-  [Reading](#reading).
+- **`Reader`** is a store's read-only handle: `Get`, `List`, `Synced` and
+  `Source`, a controller's one way to follow a store. `pkg/cluster` exports
+  Readers. See [Reading](#reading) and [Reacting](#reacting).
 - **`Synced`** is true once an object store's source has synced and it has
   applied every key the source held then, and every `Derive` into a store has
   applied its source. A `NewStore` store no `Derive` writes is synced from the
   start.
 - **`Subscribe(fn)`** calls `fn` with each `Change{Key, Old, New, Existed,
-  Exists}` after the lock is released, and returns a func that stops it.
+  Exists}` after the lock is released, and returns a func that stops it. It's
+  what `Derive`, `DeriveFrom`, an object store and `Source` follow a store
+  with, not a controller's: a controller wakes on a `Source`, and a record
+  about an object is a held-only field of its entry (`HeldField`), which goes
+  with the entry, not a store of its own that a subscriber drops. Two plain
+  stores still drop their records from a subscriber, `pod.Schedulings` and
+  the NodePools' registrations, whose writers read-modify-write a record
+  under concurrent writers, which a `Set` can't serialize (see
+  [Handles](#handles)).
 - **`Close`** stops what keeps a store current or holds a timer on it, and
   everything that follows it: an object store stops following its source, each
   `Derive` into the store stops following its source, after which the holds
@@ -433,10 +442,29 @@ tiles. `opts` are a `Derive`'s; the Tile of the object alone is
   back-off: it admits and holds as `Reserve` does, all or none, but returns no
   `Hold`. What it holds ends by `Release(source)`, at its TTL (never, for a TTL
   that isn't positive), or with the source object, a new UID, or the target
-  entry. A `Set` replaces what the source holds, and one of an equal value to
-  the same keys only extends its TTL, notifying nothing. It's not a `Reserve*`,
-  since there's no `Hold` for storelint's hold check to follow: its writer
-  ends it by its source, so values that replace each other need no handles.
+  entry. It's bound to the source object `Set` sees, never a later one: what's
+  `Set` for a source that doesn't exist ends once an object appears for it, so
+  a value written about an object never outlives it, nor passes to one
+  recreated under its key ("Hold Set should end with the source object it was
+  Set for, never passing to one that appears or replaces it"). A `Reserve` for
+  a source that doesn't exist yet binds to the first object that appears,
+  since it's for an object on its way. A `Set` replaces what the source holds,
+  and one of an equal value to the same keys only extends its TTL, notifying
+  nothing. It's not a `Reserve*`, since there's no `Hold` for storelint's hold
+  check to follow: its writer ends it by its source, so values that replace
+  each other need no handles.
+- **`HeldField(store, field)` is a held-only field of a store's own entries**:
+  a `DeriveFrom` of the store onto itself that no entry contributes to, which
+  only a `Set` under the entry's own key sets. It's where a record about an
+  object lives, such as a NodePool's drift back-off, what the pod metrics have
+  seen of a pod (`pod.Derived.Progress`), or a NodeClass's published,
+  attempted and evaluated generations: it goes with the entry, or once another
+  UID replaces the object, with no subscriber, mutex or UID check of its
+  writer's, and reads as the zero value. Its tile is the object's UID, so a
+  change of the object, or of the entry's other `Derived` fields, recomputes
+  nothing. Each `Set` is one write: a writer whose next value reads the
+  current one must be the field's one writer, serialized per key, such as a
+  reconcile of the object, or the write isn't a `Set`.
 
 ### GenericSelector
 
@@ -636,11 +664,19 @@ holds. A controller without the handle can't write it.
   depends on, as `DriftBackoffs` admits a write only while what it was computed
   from is still held, so of two writers deciding from the same read only one
   holds. See [Holds](#holds).
-- **A record nothing admits against is a plain `NewStore` store's object**,
-  keyed as the entry it's about, which its handle feeds and a `Derive` carries
-  where readers read it, if they read it off another entry. A handle whose
-  writes read the record first serializes them under a mutex of its own, as a
-  `Feed` replaces the object whole.
+- **A record nothing admits against is a held-only field of the entry it's
+  about** (`HeldField`), which its handle `Set`s and `Release`s, so it goes
+  with the entry, and a pod or NodeClass recreated under the name never reads
+  its predecessor's. A writer `Set`s values that read no other field, or is
+  the field's one writer per key: values with different writers, or that a
+  writer writes apart, go in different fields, as a NodeClass's `Published`,
+  `Attempted` and `OverlaysEvaluated` do. A record whose writers
+  read-modify-write it concurrently is still a plain `NewStore` store's object,
+  keyed as the entry it's about, written under its handle's mutex, and dropped
+  by a subscriber once its object is gone: `pod.Schedulings`, whose
+  `DecidedAt` the provisioner's pass and disruption's simulation both set once,
+  observing the decision latency once, and the NodePools' registrations, to
+  which concurrent NodeClaim registrations each append an outcome.
 - **The handles and their writers:**
   - `Deletion` (`Reserve`, then `DisruptionHold.Mark` and `Release`) for the
     disruption queue: a node's disruption held against its NodePool's budget,
@@ -660,11 +696,14 @@ holds. A controller without the handle can't write it.
     store of each NodePool's launch outcomes, written under its mutex, which
     the registration health controller reads to set `NodeRegistrationHealthy`.
   - `Adjustments` (`Publish`) for the nodeoverlay controller: the overlays'
-    adjustments, plain stores, and the published generation it matched them
-    against, in each NodeClass's feed progress.
+    adjustments, plain stores, and a `Set` on each NodeClass's
+    `OverlaysEvaluated`, the published generation it matched them against.
   - `InstanceTypePublisher` (`Publish`, `Attempt`, `Drop`) for the instance
-    type feed: the instance type and offering stores, and each NodeClass's
-    published and attempted generations, in its feed progress.
+    type feed: the instance type and offering stores, and `Set`s on each
+    NodeClass's `Published`, admitted only while the NodeClass is the version
+    the feed read, and `Attempted`.
+  - `pod.Progresses` (`Record`) for the pod metrics: a `Set` on each pod's
+    `Derived.Progress`, which the zero `Progress` releases.
 - **A write for an entry the store doesn't hold writes nothing**, since a
   decision about an object the store doesn't hold would outlive it: a hold's
   `admit` refuses it, and a plain store's handle skips it, or returns
@@ -879,14 +918,18 @@ controllerruntime.NewControllerManagedBy(m).
 - **Metrics are built at scrape time, not reconciled.** A metrics controller
   registers a `metrics.Collector` whose collect reads its stores with
   `client.UnsafeDisableDeepCopy` on each scrape, and never polls; a duration
-  is observed by a subscriber on the change that ends it.
+  is observed by a reconcile that sees it end, woken by a `Source` narrowed to
+  what ends it, holding what it has seen of the object on the object's entry,
+  as the pod metrics hold `pod.Derived.Progress`.
 - **`RequeueAfter` is for wall-clock deadlines only,** such as a TTL or a
   timeout, marked `//storelint:deadline <reason>`. A controller reacting to
   state wakes through a source. A controller that must poll something no
   store holds marks it `//storelint:poll <what it polls>`.
-- **A subscriber is cheap and non-blocking.** It updates a counter or enqueues.
-  Work a change triggers runs in a controller that watches a
-  source.
+- **A controller never subscribes.** Work a change triggers runs in a
+  controller that watches a source, and a `Source` that must enqueue other
+  keys than the store's, such as `UnhealthyNodes.Source`, which enqueues the
+  unhealthy Nodes under the counts that changed, starts the store's `Source`
+  on a queue that maps each request.
 
 ## Startup
 
@@ -1245,7 +1288,7 @@ type InstanceTypeKey struct { NodeClass v1.NodeClassReference; Name string }
 type OfferingKey struct { NodeClass v1.NodeClassReference; InstanceType, Offering string } // Offering: its requirements' string
 type InstanceType struct { *cloudprovider.InstanceType; Generation int64 }                // the provider's, shared and immutable
 type Offering struct { *cloudprovider.Offering; Generation int64 }
-type NodeClassEntry = state.Entry[status.Object, NodeClassDerived] // Derived.Progress, read with ProgressOf
+type NodeClassEntry = state.Entry[status.Object, NodeClassDerived] // the feed's progress, read with ProgressOf
 type InstanceTypeEntry = state.Entry[InstanceType, InstanceTypeDerived]
 type OfferingEntry = state.Entry[Offering, OfferingDerived]
 ```
@@ -1254,19 +1297,18 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived]
   each under its own key. `NodeClasses` is an object store per kind
   `GetSupportedNodeClasses` returns, keyed by name, read by the
   `NodeClassReference` a NodePool holds. The feed's progress on each
-  NodeClass is a plain store per kind, keyed by name, of `FeedProgress`: the
-  NodeClass's UID and three generations, `Published`, the generation whose
-  instance types are published, and `Attempted`, the generation the feed last
-  asked the provider about, which the feed records through
-  `InstanceTypePublisher`, and `OverlaysEvaluated`, the published generation
-  the nodeoverlay controller matched the overlays against, which it records
-  through `Adjustments`. A mutex per kind serializes the two writers'
-  read-modify-writes. A one-key `Derive` carries the record onto the
-  NodeClass's `Derived.Progress`, so a reader and a `Source` read the
-  NodeClass and its progress off one entry; `ProgressOf` reads it only while
-  its UID is the NodeClass's, so a NodeClass recreated under a name never
-  reads its predecessor's generations, and a NodeClass that's gone drops its
-  record. The instance
+  NodeClass, `FeedProgress`, is three held-only fields of its entry
+  (`HeldField`): `Published`, the generation whose instance types are
+  published, and `Attempted`, the generation the feed last asked the provider
+  about, which the feed `Set`s through `InstanceTypePublisher`, and
+  `OverlaysEvaluated`, the published generation the nodeoverlay controller
+  matched the overlays against, which it `Set`s through `Adjustments`. Each
+  field has one writer, which writes it without reading another, so no mutex
+  serializes them. A reader and a `Source` read the NodeClass and its progress
+  off one entry, with `ProgressOf`, and the progress goes with the NodeClass,
+  so a NodeClass recreated under a name never reads its predecessor's
+  generations. `Publish` sets `Published` before `Attempted`, so a reader
+  between the two sees the generation published. The instance
   types and offerings are `NewStore` stores. The instance types are indexed,
   unexported, by NodeClass; an instance type's offerings are found through
   its stored object's `Offerings`, which are the offering entries the feed
@@ -1292,10 +1334,10 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived]
   reports for the NodeClass's current generation. A provider behind that
   generation, an error, or a timeout keeps the set the stores hold and
   requeues. Every outcome records the generation as `Attempted`.
-- **Only the NodeClass going drops it:** `Drop` drops its progress first,
-  then its entries, so no reader sees a published
-  generation without its entries, and drift never reads an instance type as
-  gone from a NodeClass that reads as published. A NodePool that stops
+- **Only the NodeClass going drops it:** its progress goes with its entry,
+  and then `Drop` drops its instance types and offerings, so no reader sees a
+  published generation without its entries, and drift never reads an instance
+  type as gone from a NodeClass that reads as published. A NodePool that stops
   referencing a NodeClass leaves it published.
 - **A publish is entry by entry, like an informer's relist:** it `Feed`s each
   instance type and offering the set adds or changes, each at the set's
