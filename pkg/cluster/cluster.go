@@ -69,25 +69,29 @@ func newClusters() *Clusters {
 // deriveNodeClaims keeps the cluster's NodeClaim counts from the NodeClaim store: each NodeClaim counts one toward
 // UnlaunchedNodeClaims until it launches, and toward LaunchedNodeClaims from then on.
 func (c *Clusters) deriveNodeClaims(nodeClaims *NodeClaims) {
-	state.Derive(nodeClaims.Reader, c.store,
-		func(_ string, e NodeClaimEntry) Cluster { return lo.Ternary(Launched(e), Cluster{}, TheCluster) },
-		func(string, NodeClaimEntry) state.Count { return 1 },
-		func(d *ClusterDerived) *int { return &d.UnlaunchedNodeClaims }, state.FromObject())
-	state.Derive(nodeClaims.Reader, c.store,
-		func(_ string, e NodeClaimEntry) Cluster { return lo.Ternary(Launched(e), TheCluster, Cluster{}) },
-		func(string, NodeClaimEntry) state.Count { return 1 },
-		func(d *ClusterDerived) *int { return &d.LaunchedNodeClaims }, state.FromObject())
+	launched := func(o nodeClaimObject) bool { return Launched(NodeClaimEntry{Object: o.Object}) }
+	state.DeriveFrom(nodeClaims.objects, c.store,
+		func(_ string, o nodeClaimObject) Cluster { return lo.Ternary(launched(o), Cluster{}, TheCluster) },
+		countOne[nodeClaimObject],
+		func(d *ClusterDerived) *int { return &d.UnlaunchedNodeClaims })
+	state.DeriveFrom(nodeClaims.objects, c.store,
+		func(_ string, o nodeClaimObject) Cluster { return lo.Ternary(launched(o), TheCluster, Cluster{}) },
+		countOne[nodeClaimObject],
+		func(d *ClusterDerived) *int { return &d.LaunchedNodeClaims })
 }
 
 // deriveUnmanagedNodes keeps UnmanagedNodes from the Node store: each unmanaged Node counts one.
 func (c *Clusters) deriveUnmanagedNodes(nodes *node.Store) {
-	state.Derive(nodes.Reader, c.store,
-		func(_ string, e node.Entry) Cluster {
-			return lo.Ternary(node.Unmanaged(e.Object), TheCluster, Cluster{})
+	state.DeriveFrom(nodes.Objects(), c.store,
+		func(_ string, o nodeObject) Cluster {
+			return lo.Ternary(node.Unmanaged(o.Object), TheCluster, Cluster{})
 		},
-		func(string, node.Entry) state.Count { return 1 },
-		func(d *ClusterDerived) *int { return &d.UnmanagedNodes }, state.FromObject())
+		countOne[nodeObject],
+		func(d *ClusterDerived) *int { return &d.UnmanagedNodes })
 }
+
+// countOne is a DeriveFrom's contribution of one, whatever its source.
+func countOne[T any](string, state.Mosaic[string, T]) state.Count { return 1 }
 
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,
 // which waits until none is launching since an unlaunched NodeClaim has no capacity yet. A controller calling it

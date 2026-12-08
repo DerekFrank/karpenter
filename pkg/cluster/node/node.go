@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"iter"
+	"maps"
 	"strings"
 
 	"github.com/samber/lo"
@@ -151,40 +152,52 @@ func Unmanaged(node *corev1.Node) bool {
 // deriveRequirements keeps each Node's Requirements from its labels, onto its own entry: one contributor per key, the
 // Node itself.
 func deriveRequirements(store *nodeStore) {
-	state.Derive(store.Reader, store,
-		func(name string, _ Entry) string { return name },
-		func(_ string, e Entry) state.Value[scheduling.SharedRequirements] {
-			return state.Value[scheduling.SharedRequirements]{V: scheduling.Share(scheduling.NewLabelRequirements(e.Object.Labels))}
+	state.DeriveFrom(state.TileOf(store.Reader, labelsOf), store,
+		func(name string, _ labels) string { return name },
+		func(_ string, m state.Mosaic[string, labels]) state.Value[scheduling.SharedRequirements] {
+			return state.Value[scheduling.SharedRequirements]{V: scheduling.Share(scheduling.NewLabelRequirements(m.Source().labels))}
 		},
-		func(f *Derived) *scheduling.SharedRequirements { return &f.Requirements }, state.FromObject())
+		func(f *Derived) *scheduling.SharedRequirements { return &f.Requirements })
 }
+
+// labels is the tile of a Node its Requirements read: its labels, so a change of the Node that leaves them as they
+// were, such as its status on each heartbeat, builds no requirements.
+type labels struct {
+	// labels are the Node's, the store's own, read-only.
+	labels map[string]string
+}
+
+func labelsOf(_ string, e Entry) labels { return labels{labels: e.Object.Labels} }
+
+// Equal compares the labels, which costs less than building the requirements of them.
+func (l labels) Equal(o labels) bool { return maps.Equal(l.labels, o.labels) }
 
 // DeriveRepairMatches matches each tracked Node against the repair policies as it changes, onto its own entry's
 // RepairPolicyMatches: one contributor per key, the Node itself. Matching only runs for a Node with a condition a
 // policy covers.
 func (n *Store) DeriveRepairMatches(matcher *repair.PolicyMatcher) {
-	state.Derive(n.Reader, n.store,
-		func(name string, e Entry) string {
-			if !Tracked(e.Object) || !matcher.MatchesAny(e.Object) {
+	state.DeriveFrom(n.objects, n.store,
+		func(name string, o state.Object[*corev1.Node]) string {
+			if !Tracked(o.Object) || !matcher.MatchesAny(o.Object) {
 				return ""
 			}
 			return name
 		},
-		func(_ string, e Entry) state.Value[[]repair.Match] {
-			return state.Value[[]repair.Match]{V: matcher.Match(e.Object)}
+		func(_ string, m state.Mosaic[string, state.Object[*corev1.Node]]) state.Value[[]repair.Match] {
+			return state.Value[[]repair.Match]{V: matcher.Match(m.Source().Object)}
 		},
-		func(f *Derived) *[]repair.Match { return &f.RepairPolicyMatches }, state.FromObject())
+		func(f *Derived) *[]repair.Match { return &f.RepairPolicyMatches })
 }
 
 // DeriveCSIDrivers carries each CSINode's drivers to its Node's entry: one contributor per key, the CSINode of the
 // Node's name.
 func (n *Store) DeriveCSIDrivers(csiNodes *csinode.Store) {
-	state.Derive(csiNodes.Reader, n.store,
-		func(name string, _ csinode.Entry) string { return name },
-		func(_ string, e csinode.Entry) state.Value[[]storagev1.CSINodeDriver] {
-			return state.Value[[]storagev1.CSINodeDriver]{V: e.Object.Spec.Drivers}
+	state.DeriveFrom(state.ObjectTile(csiNodes.Reader), n.store,
+		func(name string, _ state.Object[*storagev1.CSINode]) string { return name },
+		func(_ string, m state.Mosaic[string, state.Object[*storagev1.CSINode]]) state.Value[[]storagev1.CSINodeDriver] {
+			return state.Value[[]storagev1.CSINodeDriver]{V: m.Source().Object.Spec.Drivers}
 		},
-		func(f *Derived) *[]storagev1.CSINodeDriver { return &f.Usage.CSIDrivers }, state.FromObject())
+		func(f *Derived) *[]storagev1.CSINodeDriver { return &f.Usage.CSIDrivers })
 }
 
 // DerivePodUsage carries the usage of the pods bound to each Node to its entry, reading the drivers of the PVCs they

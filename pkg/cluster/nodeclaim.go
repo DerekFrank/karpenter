@@ -114,6 +114,8 @@ type NodeClaims struct {
 	nominations *nominationDerivation
 	// disruptionInputs is DisruptionInputs.
 	disruptionInputs *state.Tile[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, disruptionInputs]
+	// objects is the Tile of each NodeClaim's entry that is the NodeClaim, for a DeriveFrom that reads it alone.
+	objects *state.Tile[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, nodeClaimObject]
 }
 
 type nominationDerivation = state.Derivation[types.NamespacedName, string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, state.Count]
@@ -150,6 +152,7 @@ func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKin
 		}),
 		bufferPods:       state.NewStore[string, BufferPodCount, struct{}, struct{}](),
 		disruptionInputs: state.TileOf(store.Reader, disruptionInputsOf),
+		objects:          state.ObjectTile(store.Reader),
 	}
 }
 

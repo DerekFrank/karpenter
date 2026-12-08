@@ -98,10 +98,12 @@ func (b *builtOnce) build(field string) {
 // unhealthy must be pure: it runs on every change of a Node.
 func (c *Clusters) DeriveNodeHealth(nodes *node.Store, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[Cluster] {
 	c.nodeHealth.build("ClusterDerived.NodeHealth")
-	state.Derive(nodes.Reader, c.store,
-		func(_ string, e node.Entry) Cluster { return lo.Ternary(node.Tracked(e.Object), TheCluster, Cluster{}) },
-		func(_ string, e node.Entry) nodeCount { return newNodeCount(unhealthy(e.Object)) },
-		func(d *ClusterDerived) *NodeCounts { return &d.NodeHealth }, state.FromObject())
+	state.DeriveFrom(nodes.Objects(), c.store,
+		func(_ string, o nodeObject) Cluster { return lo.Ternary(node.Tracked(o.Object), TheCluster, Cluster{}) },
+		func(_ string, m state.Mosaic[string, nodeObject]) nodeCount {
+			return newNodeCount(unhealthy(m.Source().Object))
+		},
+		func(d *ClusterDerived) *NodeCounts { return &d.NodeHealth })
 	return &UnhealthyNodes[Cluster]{
 		byKey: node.NewIndex(nodes, func(_ string, e node.Entry) []Cluster {
 			if !node.Tracked(e.Object) || !unhealthy(e.Object) {
@@ -126,10 +128,11 @@ func (c *Clusters) DeriveNodeHealth(nodes *node.Store, unhealthy func(*corev1.No
 // once per State: a second call panics. unhealthy must be pure: it runs on every change of a Node.
 func (n *NodePools) DeriveLegacyNodeHealth(nodes *node.Store, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[string] {
 	n.legacyNodeHealth.build("NodePoolFields.LegacyNodeHealth")
-	state.Derive(nodes.Reader, n.store,
-		func(name string, e node.Entry) string { return nodePoolOfNode(name, e.Object) },
-		func(_ string, e node.Entry) nodeCount { return newNodeCount(unhealthy(e.Object)) },
-		func(f *NodePoolFields) *NodeCounts { return &f.LegacyNodeHealth }, state.FromObject())
+	state.DeriveFrom(nodes.Objects(), n.store, nodePoolOfNodeObject,
+		func(_ string, m state.Mosaic[string, nodeObject]) nodeCount {
+			return newNodeCount(unhealthy(m.Source().Object))
+		},
+		func(f *NodePoolFields) *NodeCounts { return &f.LegacyNodeHealth })
 	return &UnhealthyNodes[string]{
 		byKey: node.NewIndex(nodes, func(name string, e node.Entry) []string {
 			np := nodePoolOfNode(name, e.Object)

@@ -138,10 +138,13 @@ func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, no
 		func(f *NodePoolFields) *corev1.ResourceList { return &f.StatusUsage }, state.FromObject())
 	counts := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimCountOf,
 		func(f *NodePoolFields) *NodeClaimCounts { return &f.NodeClaims }, state.FromObject(), expired)
-	state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimCountOf,
-		func(f *NodePoolFields) *NodeClaimCounts { return &f.CreatedNodeClaims }, state.FromObject())
-	state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimDrifted,
-		func(f *NodePoolFields) *int { return &f.Drifted }, state.FromObject())
+	state.DeriveFrom(nodeClaims.objects, store, nodePoolOfNodeClaimObject,
+		func(_ string, m state.Mosaic[string, nodeClaimObject]) nodeClaimCount {
+			return countOfNodeClaim(m.Source().Object)
+		},
+		func(f *NodePoolFields) *NodeClaimCounts { return &f.CreatedNodeClaims })
+	state.DeriveFrom(nodeClaims.objects, store, nodePoolOfNodeClaimObject, nodeClaimDrifted,
+		func(f *NodePoolFields) *int { return &f.Drifted })
 	// A NodeClaim's disruption counts read its linked Node and its deletion mark, and its cost its own Derived.Cost, so
 	// they recompute on every change of its entry.
 	disruption := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimDisruptionOf,
@@ -149,11 +152,11 @@ func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, no
 	state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim,
 		func(_ string, e NodeClaimEntry) costSum { return costSum(CostOf(e.Derived.Cost)) },
 		func(f *NodePoolFields) *Cost { return &f.Cost })
-	state.Derive(nodes.Reader, store, func(name string, e node.Entry) string { return nodePoolOfNode(name, e.Object) },
-		func(_ string, e node.Entry) nodeCount {
-			return newNodeCount(matcher != nil && matcher.MatchesAny(e.Object))
+	state.DeriveFrom(nodes.Objects(), store, nodePoolOfNodeObject,
+		func(_ string, m state.Mosaic[string, nodeObject]) nodeCount {
+			return newNodeCount(matcher != nil && matcher.MatchesAny(m.Source().Object))
 		},
-		func(f *NodePoolFields) *NodeCounts { return &f.NodeHealth }, state.FromObject())
+		func(f *NodePoolFields) *NodeCounts { return &f.NodeHealth })
 	return &NodePools{Reader: store.Reader, store: store, usage: usage, counts: counts, disruption: disruption, nodeClaims: nodeClaims,
 		registrations: newRegistrationStore(store)}
 }
@@ -163,6 +166,21 @@ func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, no
 func nodePoolOfNodeClaim(_ string, e NodeClaimEntry) string {
 	return e.Object.Labels[v1.NodePoolLabelKey]
 }
+
+// nodePoolOfNodeClaimObject is nodePoolOfNodeClaim, of the NodeClaim's object tile.
+func nodePoolOfNodeClaimObject(_ string, o nodeClaimObject) string {
+	return o.Object.Labels[v1.NodePoolLabelKey]
+}
+
+// nodeClaimObject and nodeObject are the object tiles of a NodeClaim's and a Node's entry, for a DeriveFrom whose key
+// and contribution read the object alone.
+type (
+	nodeClaimObject = state.Object[*v1.NodeClaim]
+	nodeObject      = state.Object[*corev1.Node]
+)
+
+// nodePoolOfNodeObject is nodePoolOfNode, of the Node's object tile.
+func nodePoolOfNodeObject(name string, o nodeObject) string { return nodePoolOfNode(name, o.Object) }
 
 // nodePoolOfNode is the NodePool a tracked Node with a NodePool label counts toward.
 func nodePoolOfNode(_ string, n *corev1.Node) string {
@@ -288,8 +306,10 @@ type nodeClaimCount struct {
 	deleting state.Count
 }
 
-func nodeClaimCountOf(_ string, e NodeClaimEntry) nodeClaimCount {
-	if nodeClaimDeleting(e.Object) {
+func nodeClaimCountOf(_ string, e NodeClaimEntry) nodeClaimCount { return countOfNodeClaim(e.Object) }
+
+func countOfNodeClaim(nodeClaim *v1.NodeClaim) nodeClaimCount {
+	if nodeClaimDeleting(nodeClaim) {
 		return nodeClaimCount{deleting: 1}
 	}
 	return nodeClaimCount{active: 1}
@@ -309,8 +329,8 @@ func (nodeClaimCount) Covers(nodeClaimCount) bool { return true }
 
 // nodeClaimDrifted is a NodeClaim's contribution to its NodePool's Drifted count: one while its Drifted condition is
 // true and it isn't deleting.
-func nodeClaimDrifted(_ string, e NodeClaimEntry) state.Count {
-	if !deleted(e.Object) && conditionTrue(e.Object, v1.ConditionTypeDrifted) {
+func nodeClaimDrifted(_ string, m state.Mosaic[string, nodeClaimObject]) state.Count {
+	if nc := m.Source().Object; !deleted(nc) && conditionTrue(nc, v1.ConditionTypeDrifted) {
 		return 1
 	}
 	return 0

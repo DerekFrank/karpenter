@@ -136,8 +136,8 @@ func SelectorError(capacityQuota *autoscalingv1beta1.CapacityQuota) error {
 // enforcedQuota is a CapacityQuota's contribution to its own entry's Enforced: the quota built from its spec, at its
 // UID and generation, or nil for a selector SelectorError rejects, which the CapacityQuota's SelectorValid condition
 // reports.
-func enforcedQuota(_ string, e CapacityQuotaEntry) state.Value[*Quota] {
-	capacityQuota := e.Object
+func enforcedQuota(_ string, m state.Mosaic[string, state.Object[*autoscalingv1beta1.CapacityQuota]]) state.Value[*Quota] {
+	capacityQuota := m.Source().Object
 	if SelectorError(capacityQuota) != nil {
 		return state.Value[*Quota]{}
 	}
@@ -163,7 +163,7 @@ func enforcedQuota(_ string, e CapacityQuotaEntry) state.Value[*Quota] {
 }
 
 // ownQuota keys a CapacityQuota's enforced quota to its own entry.
-func ownQuota(name string, _ CapacityQuotaEntry) string { return name }
+func ownQuota(name string, _ state.Object[*autoscalingv1beta1.CapacityQuota]) string { return name }
 
 // selects returns whether q, nil for a quota that isn't enforced, selects the node.
 func selects(q *Quota, view NodeView) bool { return q != nil && q.Selects(view) }
@@ -277,7 +277,7 @@ func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeCla
 	// sweep. The CapacityQuota store reports synced once its source has, its sweep has applied every key, and with each
 	// key this Derive, a subscriber of the store, has derived its quota and the Affects have swept it, all on the
 	// goroutine that applied the key, so no quota the store holds once synced is unenforced.
-	state.Derive(quotas.Reader, quotas, ownQuota, enforcedQuota, enforcedField, state.FromObject())
+	state.DeriveFrom(state.ObjectTile(quotas.Reader), quotas, ownQuota, enforcedQuota, enforcedField)
 	return s
 }
 
