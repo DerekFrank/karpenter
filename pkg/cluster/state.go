@@ -226,6 +226,8 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		nodes.DeriveRepairMatches(o.repairPolicyMatcher)
 	}
 	nodes.DeriveCSIDrivers(csiNodes)
+	// Each DaemonSet's newest pod.
+	daemonSets.DeriveLatest(pods.Reader)
 	// The pods' usage on the Node they're bound to, reading the drivers of the PVCs they mount, then each tracked Node's
 	// entry on its NodeClaim's.
 	nodes.DerivePodUsage(ctx, pods, pvcs)
