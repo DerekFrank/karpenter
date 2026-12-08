@@ -592,7 +592,7 @@ err = s.DriftBackoffs.Update(name, &e)          // from the entry the last write
   counts every conflict `Update` returns, by store and field, and
   `karpenter_cluster_state_intent_retries_total` each retry.
 - **`pkg/cluster` wraps each handle in a type its one writer holds**:
-  `Deletion` (`Mark`, `Unmark`) for the disruption queue, `Nomination`
+  `Nomination`
   (`Nominate`) and `BufferPods` (`Replace`) for the provisioner,
   `pod.Scheduling` (`Ack`, `MarkDecisions`, `MapToNodeClaims`, on the pods'
   entries) for the provisioner and the pod controller that acks the pods it
@@ -947,8 +947,15 @@ type Derived struct {
   key: `NodeClaimsByProviderID` indexes it.
 - **NodeClaims are the managed nodes, launched or in flight:** an object store
   keyed by name. A NodeClaim's `Derived.Linked` is the Node its owner
-  reference links and that Node's entry's usage; its `Intent` is the deletion
-  mark, the nomination and the buffer pods. Disruption, static provisioning,
+  reference links and that Node's entry's usage, and `Derived.Deleting`, a
+  self-`Derive` of its deletion timestamp or terminating instance that holds
+  the disruption queue's deletion marks; its `Intent` is the nomination and
+  the buffer pods. `Deletion.Reserve` holds a candidate's disruption against
+  its NodePool's budget (`NodePools.ReserveDisruption`, which admits under the
+  NodePool store's lock and which a reboot takes too), and the
+  `DisruptionHold` it returns `Mark`s the node, a covered hold on `Deleting`
+  that refuses a nominated node; `Release` ends both, and each expires at its
+  TTL. Disruption, static provisioning,
   limits and nominations read no other node store, but for repair; a node's
   pods they read from `PodsByNode`.
 - **Nodes are every Node:** an object store keyed by name. A Node's `Derived`
@@ -984,7 +991,7 @@ type Derived struct {
   (`nodeutils.NodeClaimForNodeFrom`, `nodeclaimutils.WithProviderID`), and
   `Requires` the NodeClaim store where nothing else enqueues every key.
 - **`NodeView` is how a reader sees a node's facts:** a concrete struct of
-  three pointers (NodeClaim, Node, usage) and the deletion mark, passed by
+  three pointers (NodeClaim, Node, usage) and `Derived.Deleting`, passed by
   value, from `cluster.ViewOfNodeClaim(entry)` or `cluster.ViewOfNode(entry)`,
   since Go defines no methods on an alias of another package's instantiated
   generic type. `ViewOfNode` views a Node from its own entry, unmanaged or

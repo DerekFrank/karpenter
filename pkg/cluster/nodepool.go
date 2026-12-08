@@ -111,9 +111,11 @@ type NodePools struct {
 	state.Reader[string, *v1.NodePool, NodePoolFields, NodePoolIntent]
 	// store is the NodePool object store, which the NodeClaim and Node Derives feed.
 	store *nodePoolStore
-	// usage and counts are the Derives of Usage and NodeClaims, which hold for NodeClaims about to be created.
+	// usage and counts are the Derives of Usage and NodeClaims, which hold for NodeClaims about to be created, and
+	// disruption the Derive of Disruption, which holds for NodeClaims about to be disrupted in place.
 	usage      *state.Derivation[string, string, *v1.NodePool, NodePoolFields, NodePoolIntent, nodeClaimUsage]
 	counts     *state.Derivation[string, string, *v1.NodePool, NodePoolFields, NodePoolIntent, nodeClaimCount]
+	disruption *state.Derivation[string, string, *v1.NodePool, NodePoolFields, NodePoolIntent, nodeClaimDisruptionCount]
 	nodeClaims *NodeClaims
 	// legacyNodeHealth records that DeriveLegacyNodeHealth built LegacyNodeHealth's Derive.
 	legacyNodeHealth builtOnce
@@ -142,8 +144,8 @@ func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, no
 		func(f *NodePoolFields) *int { return &f.Drifted }, state.FromObject())
 	// A NodeClaim's disruption counts read its linked Node and its deletion mark, and its cost its own Derived.Cost, so
 	// they recompute on every change of its entry.
-	state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimDisruptionOf,
-		func(f *NodePoolFields) *NodePoolDisruption { return &f.Disruption })
+	disruption := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimDisruptionOf,
+		func(f *NodePoolFields) *NodePoolDisruption { return &f.Disruption }, expired)
 	state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim,
 		func(_ string, e NodeClaimEntry) costSum { return costSum(CostOf(e.Derived.Cost)) },
 		func(f *NodePoolFields) *Cost { return &f.Cost })
@@ -152,7 +154,7 @@ func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, no
 			return newNodeCount(matcher != nil && matcher.MatchesAny(e.Object))
 		},
 		func(f *NodePoolFields) *NodeCounts { return &f.NodeHealth }, state.FromObject())
-	return &NodePools{Reader: store.Reader, store: store, usage: usage, counts: counts, nodeClaims: nodeClaims,
+	return &NodePools{Reader: store.Reader, store: store, usage: usage, counts: counts, disruption: disruption, nodeClaims: nodeClaims,
 		registrations: newRegistrationStore(store)}
 }
 

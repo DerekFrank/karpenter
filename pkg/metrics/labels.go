@@ -113,19 +113,21 @@ const (
 const (
 	nodePoolClaimStore      = "nodepool"
 	capacityQuotaClaimStore = "capacityquota"
+	nodeClaimClaimStore     = "nodeclaim"
 )
 
 // Shared core metric dimensions. Provider packages and core controllers should
 // reference these rather than redeclaring the same dimension.
 var (
-	// NodePoolClaimStore and CapacityQuotaClaimStore are the values of the ClaimStore dimension.
-	NodePoolClaimStore      = opmetrics.Value{Name: nodePoolClaimStore, Help: "NodePool limits: static node counts and resource limits."}
+	// NodePoolClaimStore, CapacityQuotaClaimStore and NodeClaimClaimStore are the values of the ClaimStore dimension.
+	NodePoolClaimStore      = opmetrics.Value{Name: nodePoolClaimStore, Help: "NodePool limits and disruption budgets: static node counts, resource limits and the disruptions held against each budget."}
 	CapacityQuotaClaimStore = opmetrics.Value{Name: capacityQuotaClaimStore, Help: "CapacityQuota limits."}
+	NodeClaimClaimStore     = opmetrics.Value{Name: nodeClaimClaimStore, Help: "NodeClaims: their nodes' deletion marks."}
 	// ClaimStore is the cluster state store a claim was held in.
 	ClaimStore = opmetrics.Label{
 		Name:   ClaimStoreLabel,
 		Help:   "The cluster state store the claim was held in.",
-		Values: []opmetrics.Value{NodePoolClaimStore, CapacityQuotaClaimStore},
+		Values: []opmetrics.Value{NodePoolClaimStore, CapacityQuotaClaimStore, NodeClaimClaimStore},
 	}
 	// NodeClaimIntentStore, NodePoolIntentStore, PodIntentStore and NodeClassIntentStore are the values of the
 	// IntentStore dimension.

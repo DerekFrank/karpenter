@@ -429,7 +429,7 @@ var _ = Describe("Node model", func() {
 		apply(unlaunched("nc"))
 		Eventually(viewCount).Should(BeZero())
 
-		Expect(s.Deletion.Mark("nc")).To(Succeed())
+		markForDeletion(s, "nc")
 		Expect(s.Nomination.Nominate(ctx, "nc")).To(Succeed())
 		s.BufferPods.Replace(map[string]int{"nc": 2})
 
@@ -459,14 +459,14 @@ var _ = Describe("Node model", func() {
 		Eventually(disruption).Should(Equal(NodePoolDisruption{Nodes: 1, NotReady: 1}))
 
 		// A disrupting NodeClaim counts as Disrupting, not NotReady.
-		Expect(s.Deletion.Mark("nc")).To(Succeed())
+		markForDeletion(s, "nc")
 		Expect(derivedOf(s.NodePools.Reader, "default").Disruption).To(Equal(NodePoolDisruption{Nodes: 1, Disrupting: 1}))
 	})
 	It("should drop the intent kept about a NodeClaim once it's gone", func() {
 		nc := nodeClaim("nc", "fake://p1")
 		apply(nc)
 		apply(registeredNode("n1", "fake://p1", "nc"))
-		Expect(s.Deletion.Mark("nc")).To(Succeed())
+		markForDeletion(s, "nc")
 		remove(nc)
 
 		apply(nodeClaim("nc", "fake://p2"))

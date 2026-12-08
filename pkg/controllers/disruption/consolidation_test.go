@@ -4899,7 +4899,7 @@ var _ = Describe("Consolidation", func() {
 
 			// Mark the node for deletion and re-trigger reconciliation
 			oldNodeName := nodes[0].Name
-			Expect(cs.Deletion.Mark(nodeClaims[0].Name)).To(Succeed())
+			ExpectMarkedForDeletion(cs, nodeClaims[0].Name)
 			ExpectProvisionedNoBinding(ctx, env.Client, cloudProvider, prov, lo.Map(pods, func(p *corev1.Pod, _ int) *corev1.Pod { return p.DeepCopy() })...)
 
 			nodes = ExpectNodes(ctx, env.Client)

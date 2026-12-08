@@ -20,6 +20,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -428,6 +429,22 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 		return nil
 	}
 
+	// Hold each candidate's disruption against its NodePool's budget before writing anything, so two decisions can't both
+	// spend a budget's last disruption, and a refusal leaves nothing to unwind. The holds are the queue's until the
+	// command completes; every way out of StartCommand that doesn't queue a candidate releases its hold.
+	reserved, err := q.reserveDisruptions(cmd)
+	if err != nil {
+		return serrors.Wrap(err, "command-id", cmd.ID)
+	}
+	queued := false
+	defer func() {
+		for _, c := range reserved {
+			if !queued || !slices.Contains(cmd.Candidates, c) {
+				c.disruption.Release()
+			}
+		}
+	}()
+
 	// Reserve the replacements' place against their NodePools' limits before marking the candidates, so a replacement
 	// that doesn't fit leaves nothing to unwind. The candidates count until they're marked, and stop counting before
 	// the replacements launch, so they're credited.
@@ -470,15 +487,20 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 	// If we MarkForDeletion before we create replacements, it's possible for the provisioner
 	// to recognize that it needs to launch capacity for terminating pods, causing us to launch
 	// capacity for these pods twice instead of just once
-	if err := q.deletion.Mark(candidateNodeClaims(cmd)...); err != nil {
-		// A candidate left unmarked would count as active against its NodePool's budget while the command disrupts it, so
-		// the command fails. Mark retries conflicts, and fails only once its retries run out, which IntentConflictsTotal
-		// counts. The replacements are launched and stay; the candidates' marks, taints and conditions are cleared here
-		// or, failing that, by the disruption controller's next pass, since no command in the queue holds them. No command
-		// tracks the replacements, so they're logged for an operator to find.
-		log.FromContext(ctx).Error(err, "launched replacements for a command that failed to mark its candidates for deletion", "command-id", cmd.ID,
-			"NodeClaims", lo.Map(cmd.Replacements, func(r *Replacement, _ int) klog.ObjectRef { return klog.KRef("", r.Name) }))
-		return serrors.Wrap(fmt.Errorf("marking candidates for deletion, %w", multierr.Combine(err, q.deletion.Unmark(candidateNodeClaims(cmd)...))), "command-id", cmd.ID)
+	// A candidate nominated for a pending pod since the command was computed is refused its mark, under the NodeClaim
+	// store's lock, and releases its budget, unless the candidate was never checked for a nomination: repair disrupts an
+	// uninitialized node pods wait for (Candidate.nominationUnchecked). A command with replacements fails, since the replacements were
+	// launched for every candidate's pods; the replacements stay, and no command tracks them, so they're logged for an
+	// operator to find. One without replacements goes on without the refused candidates. Either way, the disruption
+	// controller's next pass clears the taint and condition of each candidate no command holds.
+	marked := lo.Filter(cmd.Candidates, func(c *Candidate, _ int) bool { return c.disruption.Mark(!c.nominationUnchecked) })
+	if len(marked) < len(cmd.Candidates) {
+		if len(cmd.Replacements) > 0 || len(marked) == 0 {
+			log.FromContext(ctx).Error(fmt.Errorf("candidate refused its deletion mark"), "launched replacements for a command that failed to mark its candidates for deletion", "command-id", cmd.ID,
+				"NodeClaims", lo.Map(cmd.Replacements, func(r *Replacement, _ int) klog.ObjectRef { return klog.KRef("", r.Name) }))
+			return serrors.Wrap(fmt.Errorf("marking candidates for deletion, a candidate was nominated for a pending pod"), "command-id", cmd.ID)
+		}
+		cmd.Candidates = marked
 	}
 
 	// Nominate each node for scheduling and emit pod nomination events
@@ -502,9 +524,29 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 	q.source <- event.TypedGenericEvent[*v1.NodeClaim]{Object: cmd.Candidates[0].NodeClaim}
 	q.Unlock()
 
+	queued = true
 	// An action is only performed and pods/nodes are only disrupted after a successful add to the queue
 	q.recordDecisionPerformed(cmd)
 	return nil
+}
+
+// reserveDisruptions holds each of the command's candidates' disruption against its NodePool's budget for the command's
+// reason, in turn, and returns the candidates it holds for. If one is refused, it releases what it held and returns an
+// error. A hold lasts at most maxRetryDuration, the longest a command waits for its replacements.
+func (q *Queue) reserveDisruptions(cmd *Command) ([]*Candidate, error) {
+	allows := budgetAllows(q.clock, cmd.Reason())
+	for i, c := range cmd.Candidates {
+		hold, ok := q.deletion.Reserve(c.NodeClaim.Name, maxRetryDuration, allows)
+		if !ok {
+			for _, held := range cmd.Candidates[:i] {
+				held.disruption.Release()
+			}
+			return nil, serrors.Wrap(fmt.Errorf("holding candidate's disruption, its nodepool's disruption budget is exhausted or the nodeclaim is gone"),
+				"NodeClaim", klog.KObj(c.NodeClaim), "NodePool", klog.KObj(c.NodePool))
+		}
+		c.disruption = hold
+	}
+	return slices.Clone(cmd.Candidates), nil
 }
 
 func (q *Queue) recordDecisionPerformed(cmd *Command) {
@@ -570,9 +612,9 @@ func (q *Queue) HasAny(nodeClaimNames ...string) bool {
 // CompleteCommand fully clears the queue of all references of a hash/command
 func (q *Queue) CompleteCommand(cmd *Command) {
 	if !cmd.Succeeded {
-		// Unmark retries conflicts, and fails only once its retries run out, which IntentConflictsTotal counts; the
-		// disruption controller's next pass unmarks a NodeClaim no command in the queue holds (unmarkUnqueued).
-		_ = q.deletion.Unmark(candidateNodeClaims(cmd)...)
+		for _, c := range cmd.Candidates {
+			c.disruption.Release()
+		}
 	}
 	// Remove all candidates linked to the command
 	q.Lock()
@@ -580,20 +622,6 @@ func (q *Queue) CompleteCommand(cmd *Command) {
 	for _, c := range cmd.Candidates {
 		delete(q.NodeClaimToCommand, c.NodeClaim.Name)
 	}
-}
-
-// unmarkUnqueued clears the deletion mark of each of the NodeClaims that's marked, not being deleted, and held by no
-// command in the queue, such as one whose command failed and whose Unmark's retries ran out, or one a command marked
-// before it failed to start. The disruption controller calls it from its pass, which starts every command, so no command
-// is between marking its candidates and entering the queue meanwhile.
-func (q *Queue) unmarkUnqueued(nodeClaims []karpentercluster.NodeClaimEntry) error {
-	var names []string
-	for _, e := range nodeClaims {
-		if e.Intent.Deletion.Value && e.Object.DeletionTimestamp.IsZero() && !q.HasNode(e) {
-			names = append(names, e.Object.Name)
-		}
-	}
-	return q.deletion.Unmark(names...)
 }
 
 func (q *Queue) IsEmpty() bool {

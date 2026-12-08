@@ -94,8 +94,13 @@ func (c nodeClaimDisruptionCount) Update(f NodePoolDisruption, prev nodeClaimDis
 	return f
 }
 
-// Covers returns false: nothing reserves against the field, and a hold of it ends only by Release or expiry.
-func (nodeClaimDisruptionCount) Covers(nodeClaimDisruptionCount) bool { return false }
+// Covers returns whether the NodeClaim counts as disrupting itself, as it does once its deletion mark or its reboot's
+// Rebooting condition reaches cluster state, or counts toward no budget at all, such as once its instance is
+// terminating: what ReserveDisruption holds for it ends in the commit that counts it so, and a NodeClaim that stopped
+// counting toward its budget doesn't keep spending it.
+func (c nodeClaimDisruptionCount) Covers(nodeClaimDisruptionCount) bool {
+	return c.disrupting != 0 || c.nodes == 0
+}
 
 // Equal compares the counts directly, so an unchanged contribution costs a comparison and no reflection.
 func (c nodeClaimDisruptionCount) Equal(o nodeClaimDisruptionCount) bool { return c == o }

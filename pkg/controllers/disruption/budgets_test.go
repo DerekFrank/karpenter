@@ -108,6 +108,7 @@ var _ = Describe("NodePoolStats", func() {
 			}
 			return nodes
 		}
+		marks := map[string]*karpentercluster.DisruptionHold{}
 		for i := range 2000 {
 			id := r.IntN(30)
 			name, providerID := fmt.Sprintf("node-%d", id), fmt.Sprintf("fake:///node-%d", id)
@@ -118,9 +119,12 @@ var _ = Describe("NodePoolStats", func() {
 			case op == 1:
 				remove(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
 			case op == 2:
-				Expect(cs.Deletion.Mark(name)).To(Succeed())
+				if hold, ok := cs.Deletion.Reserve(name, 0, func(karpentercluster.NodePoolEntry) bool { return true }); ok && hold.Mark(true) {
+					marks[name] = hold
+				}
 			case op == 3:
-				Expect(cs.Deletion.Unmark(name)).To(Succeed())
+				marks[name].Release()
+				delete(marks, name)
 			case op < 7:
 				nc := test.NodeClaim(v1.NodeClaim{
 					ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{v1.NodePoolLabelKey: nodePool}},

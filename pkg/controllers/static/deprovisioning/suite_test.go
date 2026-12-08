@@ -701,7 +701,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 					// nodes[0] and nodes[1] are empty, but nodes[0] is already marked for deletion.
 					ExpectApplied(ctx, env.Client, test.Pod(test.PodOptions{NodeName: nodes[2].Name}))
 					ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
-					Expect(cs.Deletion.Mark(nodeClaims[0].Name)).To(Succeed())
+					ExpectMarkedForDeletion(cs, nodeClaims[0].Name)
 
 					ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
 

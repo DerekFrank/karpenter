@@ -89,6 +89,13 @@ type Candidate struct {
 	NodeClaim *v1.NodeClaim
 	Node      *corev1.Node
 
+	// disruption is what the queue holds for the candidate while its command disrupts it: its disruption against its
+	// NodePool's budget, and then its deletion mark.
+	disruption *karpentercluster.DisruptionHold
+	// nominationUnchecked is whether NewCandidate made the candidate without checking that it isn't nominated for a
+	// pending pod, as repair makes an uninitialized one pods wait for, so the queue marks it though it's nominated.
+	nominationUnchecked bool
+
 	instanceType      *cloudprovider.InstanceType
 	NodePool          *v1.NodePool
 	zone              string
@@ -170,6 +177,9 @@ func NewCandidate(ctx context.Context, podsByNode *clusterpod.Index[string], rec
 	}
 
 	err := ValidateNodeDisruptable(entry, clk)
+	// ValidateNodeDisruptable checks the node's nomination last, so a candidate whose validation error was ignored, an
+	// uninitialized one repair disrupts, was never checked for a nomination.
+	nominationUnchecked := err != nil
 	if err != nil {
 		// Repair is voluntary but is NOT discretionary: do-not-disrupt was never intended to strand a broken node.
 		// Nor is a node that never initializes left stranded, since nothing else replaces it.
@@ -221,16 +231,17 @@ func NewCandidate(ctx context.Context, podsByNode *clusterpod.Index[string], rec
 	reschedulable := lo.Filter(pods, func(p *corev1.Pod, _ int) bool { return pod.IsReschedulable(p) })
 	price, _ := cloudprovider.PriceNodeClaim(ctx, node.NodeClaim, instanceType)
 	return &Candidate{
-		NodeView:          node.NodeView,
-		Entry:             node.Entry,
-		NodeClaim:         node.NodeClaim,
-		Node:              node.Node,
-		instanceType:      instanceType,
-		NodePool:          nodePool,
-		capacityType:      node.Labels()[v1.CapacityTypeLabelKey],
-		zone:              node.Labels()[corev1.LabelTopologyZone],
-		reschedulablePods: reschedulable,
-		hasPodBlockers:    hasPodBlockers,
+		NodeView:            node.NodeView,
+		Entry:               node.Entry,
+		NodeClaim:           node.NodeClaim,
+		Node:                node.Node,
+		instanceType:        instanceType,
+		NodePool:            nodePool,
+		capacityType:        node.Labels()[v1.CapacityTypeLabelKey],
+		zone:                node.Labels()[corev1.LabelTopologyZone],
+		reschedulablePods:   reschedulable,
+		hasPodBlockers:      hasPodBlockers,
+		nominationUnchecked: nominationUnchecked,
 		// We get the disruption cost from all pods in the candidate, not just the reschedulable pods
 		DisruptionCost:           disruptionutils.ReschedulingCost(ctx, pods) * disruptionutils.LifetimeRemaining(clk, nodePool, node.NodeClaim),
 		Price:                    price,

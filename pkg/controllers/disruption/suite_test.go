@@ -259,10 +259,10 @@ var _ = Describe("Simulate Scheduling", func() {
 		Expect(err).To(Succeed())
 
 		// Mark all nodeclaims as marked for deletion
-		for i := range nodeClaims {
-			Expect(cs.Deletion.Mark(nodeClaims[i].Name)).To(Succeed())
-		}
-		Expect(cs.Deletion.Unmark(nodeClaims[0].Name)).To(Succeed())
+		marks := lo.Map(nodeClaims, func(nc *v1.NodeClaim, _ int) *karpentercluster.DisruptionHold {
+			return ExpectMarkedForDeletion(cs, nc.Name)
+		})
+		marks[0].Release()
 
 		pdbs, err := pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).To(Succeed())
@@ -640,19 +640,27 @@ var _ = Describe("Disruption Taints", func() {
 		Expect(nodeClaims).To(HaveLen(1))
 		Expect(nodeClaims[0].StatusConditions().Get(v1.ConditionTypeDisruptionReason)).To(BeNil())
 	})
-	It("should unmark and untaint a NodeClaim left marked for deletion by a command no longer in the queue", func() {
+	It("should untaint a NodeClaim left marked for deletion by a command no longer in the queue once its mark expires", func() {
 		nodePool.Spec.Disruption.ConsolidateAfter = v1.MustParseNillableDuration("Never")
 		node.Spec.Taints = append(node.Spec.Taints, v1.DisruptedNoScheduleTaint)
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
-		// A command marked the NodeClaim and completed without clearing the mark, as an Unmark whose retries ran out does.
-		Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
-
-		ExpectSingletonReconciled(ctx, disruptionController)
-		e, ok := cs.NodeClaims.Get(nodeClaim.Name)
+		// A command marked the NodeClaim, as the queue does, and never released its hold.
+		hold, ok := cs.Deletion.Reserve(nodeClaim.Name, time.Hour, func(karpentercluster.NodePoolEntry) bool { return true })
 		Expect(ok).To(BeTrue())
-		Expect(e.Intent.Deletion.Value).To(BeFalse())
+		Expect(hold.Mark(true)).To(BeTrue())
+
+		// The node is deleting while its mark holds, so its taint stays.
+		ExpectSingletonReconciled(ctx, disruptionController)
+		Expect(ExpectNodeExists(ctx, env.Client, node.Name).Spec.Taints).To(ContainElement(v1.DisruptedNoScheduleTaint))
+
+		env.Clock.Step(time.Hour + time.Second)
+		Eventually(func() bool {
+			e, ok := cs.NodeClaims.Get(nodeClaim.Name)
+			return ok && karpentercluster.ViewOfNodeClaim(e).Deleting()
+		}).Should(BeFalse())
+		ExpectSingletonReconciled(ctx, disruptionController)
 		Expect(ExpectNodeExists(ctx, env.Client, node.Name).Spec.Taints).ToNot(ContainElement(v1.DisruptedNoScheduleTaint))
 		Expect(ExpectExists(ctx, env.Client, nodeClaim).StatusConditions().Get(v1.ConditionTypeDisruptionReason)).To(BeNil())
 	})
@@ -837,7 +845,7 @@ var _ = Describe("BuildDisruptionBudgetMapping", func() {
 		// Delete one node and nodeclaim
 		Expect(env.Client.Delete(ctx, nodeClaims[0])).To(Succeed())
 		Expect(env.Client.Delete(ctx, nodes[0])).To(Succeed())
-		Expect(cs.Deletion.Mark(nodeClaims[1].Name)).To(Succeed())
+		ExpectMarkedForDeletion(cs, nodeClaims[1].Name)
 
 		for _, reason := range allKnownDisruptionReasons {
 			budgets, err := disruption.BuildDisruptionBudgetMapping(ctx, cs.NodePools, env.Clock, env.Overlay, cloudProvider, recorder, reason)
@@ -1882,7 +1890,7 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
-		Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
+		ExpectMarkedForDeletion(cs, nodeClaim.Name)
 
 		_, err := disruption.NewCandidate(ctx, cs.PodsByNode, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
 		Expect(err).To(HaveOccurred())

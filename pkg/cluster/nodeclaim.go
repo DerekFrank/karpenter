@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/samber/lo"
-	"go.uber.org/multierr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -55,6 +54,11 @@ type NodeClaimDerived struct {
 	// whose NodeClass's instance types aren't published, with its NodeOverlays evaluated, for its current generation,
 	// or one nothing prices. Derived from the NodeClaim's own entry (deriveCost).
 	Cost float64
+	// Deleting is whether the NodeClaim is being deleted or its instance is terminating (deleted), derived from its own
+	// object, or the disruption queue holds its node marked for deletion, a hold on this field (Deletion) that the
+	// first covers. It's held, so read it only through ViewOfNodeClaim(e).Deleting, which combines it with deleted, so a
+	// reader never sees the one commit before the self-Derive catches up with the object.
+	Deleting bool
 }
 
 // LinkedNode is the tracked Node whose owner reference names a NodeClaim, and the usage on that Node's entry. The
@@ -72,8 +76,6 @@ type LinkedNode struct {
 
 // NodeClaimIntent is what Karpenter decided about a NodeClaim's node. It drops with the NodeClaim.
 type NodeClaimIntent struct {
-	// Deletion marks the node while a disruption command disrupts it. Disruption holds its handle.
-	Deletion state.Intended[bool]
 	// Nomination marks the node as the target of a pending pod in a recent scheduling pass, until it lapses.
 	// Provisioning holds its handle.
 	Nomination state.Intended[bool]
@@ -105,7 +107,11 @@ type NodeClaims struct {
 	// bufferPods are the buffer pod counts of the provisioner's last scheduling pass, by NodeClaim name, which the
 	// BufferPods handle feeds and HasBufferPods reads.
 	bufferPods *state.Store[string, BufferPodCount, struct{}, struct{}]
+	// deleting is the self-Derive of Derived.Deleting, which holds the deletion marks.
+	deleting *deletingDerivation
 }
+
+type deletingDerivation = state.Derivation[string, string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, state.Value[bool]]
 
 func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKind) *NodeClaims {
 	store := state.NewObjectStore[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent](from, state.WithClock(clk),
@@ -115,6 +121,10 @@ func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKin
 	return &NodeClaims{
 		Reader: store.Reader,
 		store:  store,
+		deleting: state.Derive(store.Reader, store, func(name string, _ NodeClaimEntry) string { return name },
+			func(_ string, e NodeClaimEntry) state.Value[bool] { return state.Value[bool]{V: deleted(e.Object)} },
+			func(f *NodeClaimDerived) *bool { return &f.Deleting }, state.FromObject(),
+			state.OnExpire(intent.CountHoldExpiry(metrics.NodeClaimClaimStore))),
 		byProviderID: state.NewIndex(store, func(_ string, e NodeClaimEntry) []string {
 			return lo.Ternary(e.Object.Status.ProviderID != "", []string{e.Object.Status.ProviderID}, nil)
 		}),
@@ -238,37 +248,72 @@ func conditionTrue(nodeClaim *v1.NodeClaim, conditionType string) bool {
 
 type nodeClaimIntent[V any] = state.Intent[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, V]
 
-// Deletion is the handle of the deletion mark on a NodeClaim's node, which the disruption queue holds while a command
-// disrupts the node. Each mark is a Get and an Update of the NodeClaim's entry, again on a conflict, since the queue
-// marks and unmarks a command's candidates once.
+// Deletion is the handle of the deletion marks on NodeClaims' nodes, which the disruption queue holds while a command
+// disrupts the nodes. A mark is a hold on the NodeClaim's Derived.Deleting, covered once the NodeClaim is being deleted or
+// its instance is terminating, and taken only with a hold of the node's disruption against its NodePool's disruption
+// budget (DisruptionHold).
 type Deletion struct {
 	nodeClaims *NodeClaims
-	intent     *nodeClaimIntent[bool]
+	nodePools  *NodePools
+	clock      clock.Clock
 }
 
-func newDeletion(n *NodeClaims) *Deletion {
-	return &Deletion{nodeClaims: n, intent: intent.New(n.store, intent.NodeClaimResource, metrics.NodeClaimIntentStore, metrics.DeletionIntentField, deletionOf)}
+func newDeletion(clk clock.Clock, n *NodeClaims, nodePools *NodePools) *Deletion {
+	return &Deletion{nodeClaims: n, nodePools: nodePools, clock: clk}
 }
 
-func deletionOf(i *NodeClaimIntent) *state.Intended[bool] { return &i.Deletion }
-
-// Mark marks the NodeClaims' nodes for deletion. A NodeClaim cluster state doesn't hold is skipped. It returns the
-// Conflict errors of the marks whose retries ran out.
-func (d *Deletion) Mark(nodeClaimNames ...string) error {
-	return d.write(true, nodeClaimNames)
+// DisruptionHold is what's held for one node a disruption command disrupts: its disruption against its NodePool's
+// disruption budget, from Reserve, and then its deletion mark, from Mark. Release ends both.
+type DisruptionHold struct {
+	deletion      *Deletion
+	nodeClaimName string
+	ttl           time.Duration
+	budget        *state.Hold
+	mark          *state.Hold
 }
 
-// Unmark clears the NodeClaims' deletion marks, as Mark marks them.
-func (d *Deletion) Unmark(nodeClaimNames ...string) error {
-	return d.write(false, nodeClaimNames)
-}
-
-func (d *Deletion) write(marked bool, nodeClaimNames []string) error {
-	var errs error
-	for _, name := range nodeClaimNames {
-		errs = multierr.Append(errs, intent.Write(d.nodeClaims.Reader, d.intent, deletionOf, metrics.NodeClaimIntentStore, metrics.DeletionIntentField, name, state.Intended[bool]{Value: marked}))
+// Reserve holds the NodeClaim's node as one disrupting in its NodePool's Disruption counts while allows accepts the
+// NodePool's entry with it counted, as NodePools.ReserveDisruption does, for ttl, for a command about to disrupt the
+// node, which Marks it once its replacements launch. It returns false, holding nothing, if allows refused or cluster
+// state doesn't hold the NodeClaim.
+func (d *Deletion) Reserve(nodeClaimName string, ttl time.Duration, allows func(NodePoolEntry) bool) (*DisruptionHold, bool) {
+	budget := d.nodePools.ReserveDisruption(nodeClaimName, ttl, allows)
+	if budget == nil {
+		return nil, false
 	}
-	return errs
+	return &DisruptionHold{deletion: d, nodeClaimName: nodeClaimName, ttl: ttl, budget: budget}, true
+}
+
+// Mark marks the node for deletion, for the hold's ttl from now, so it reads as Deleting and its pods as reschedulable.
+// It refuses one cluster state no longer holds, and, with refuseNominated, a node nominated for a pending pod, under the
+// NodeClaim store's lock, and then releases the budget the hold held, so the hold holds nothing, and returns false. A
+// caller that disrupts nominated nodes on purpose, as repair does an uninitialized node pods wait for, passes false. A
+// node that's being deleted already is marked, and holds nothing more.
+func (h *DisruptionHold) Mark(refuseNominated bool) bool {
+	now := h.deletion.clock.Now()
+	// A refused Reserve returns a nil hold.
+	mark, _, _ := h.deletion.nodeClaims.deleting.Reserve(h.nodeClaimName, []string{h.nodeClaimName}, markedForDeletion, h.ttl, nil,
+		func(_ string, e NodeClaimEntry) bool {
+			return e.Object != nil && (!refuseNominated || !Nominated(e, now))
+		})
+	if mark == nil {
+		h.Release()
+		return false
+	}
+	h.mark = mark
+	return true
+}
+
+func markedForDeletion(state.Value[bool], bool) state.Value[bool] { return state.Value[bool]{V: true} }
+
+// Release ends the node's deletion mark and its budget hold, for a command that won't disrupt the node. Release of a
+// nil DisruptionHold does nothing.
+func (h *DisruptionHold) Release() {
+	if h == nil {
+		return
+	}
+	h.mark.Release()
+	h.budget.Release()
 }
 
 // Nomination is the handle of the nomination of a NodeClaim's node for a pending pod, which the provisioner holds. A

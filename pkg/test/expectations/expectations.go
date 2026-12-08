@@ -1143,6 +1143,16 @@ func ExpectNodeViewExists(cluster karpentercluster.State, node *corev1.Node) kar
 	return view
 }
 
+// ExpectMarkedForDeletion marks the NodeClaim's node for deletion as the disruption queue marks a command's candidate,
+// outside its NodePool's disruption budget and with no TTL, and returns the hold, which Release unmarks.
+func ExpectMarkedForDeletion(cluster karpentercluster.State, nodeClaimName string) *karpentercluster.DisruptionHold {
+	GinkgoHelper()
+	hold, ok := cluster.Deletion.Reserve(nodeClaimName, 0, func(karpentercluster.NodePoolEntry) bool { return true })
+	Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaimName)
+	Expect(hold.Mark(true)).To(BeTrue(), "expected to mark NodeClaim %s for deletion", nodeClaimName)
+	return hold
+}
+
 // ExpectNodeClaimEntryExists returns the entry of the NodeClaim named nodeClaim's name in the NodeClaim store. Its
 // object is a copy.
 func ExpectNodeClaimEntryExists(cluster karpentercluster.State, nodeClaim *v1.NodeClaim) karpentercluster.NodeClaimEntry {

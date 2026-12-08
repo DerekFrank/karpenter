@@ -53,8 +53,9 @@ type NodeView struct {
 	usage     *node.Usage
 	// requirements are the Node's derived requirements, the zero SharedRequirements without a Node.
 	requirements scheduling.SharedRequirements
-	// marked is whether the disruption queue marked the managed node for deletion, the NodeClaim entry's intent.
-	marked bool
+	// deleting is the NodeClaim entry's Derived.Deleting: whether the disruption queue holds the managed node marked
+	// for deletion, or the self-Derive saw its NodeClaim deleted.
+	deleting bool
 }
 
 // ViewOfNodeClaim returns the view of a managed node: its NodeClaim, its deletion mark, and the Node and usage its
@@ -62,7 +63,7 @@ type NodeView struct {
 // spelling, but Go defines no methods on an alias of another package's instantiated generic type.)
 func ViewOfNodeClaim(e NodeClaimEntry) NodeView {
 	return NodeView{nodeClaim: e.Object, node: e.Derived.Linked.Node, usage: &e.Derived.Linked.Usage, requirements: e.Derived.Linked.Requirements,
-		marked: e.Intent.Deletion.Value}
+		deleting: e.Derived.Deleting}
 }
 
 // ViewOfNode returns the view of a Node from its own entry, with the usage of its pods: an unmanaged Node, or a managed
@@ -93,7 +94,7 @@ func (v NodeView) Managed() bool { return v.nodeClaim != nil || !node.Unmanaged(
 // managed node's deletion through ViewOfNodeClaim.
 func (v NodeView) Deleting() bool {
 	if v.nodeClaim != nil {
-		return v.marked || deleted(v.nodeClaim)
+		return v.deleting || deleted(v.nodeClaim)
 	}
 	return v.node != nil && node.Unmanaged(v.node) && !v.node.DeletionTimestamp.IsZero()
 }

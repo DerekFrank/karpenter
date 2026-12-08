@@ -264,7 +264,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		PodsByNamespacedNode:     pods.ByNamespacedNode(),
 		PodsByDaemonSet:          pods.ByDaemonSet(),
 		PodsBySimulatedNodeClaim: pods.Schedulings().BySimulatedNodeClaim(),
-		Deletion:                 newDeletion(nodeClaims),
+		Deletion:                 newDeletion(clk, nodeClaims, nodePools),
 		Nomination:               newNomination(clk, nodeClaims),
 		BufferPods:               newBufferPods(nodeClaims),
 		PodScheduling:            pod.NewScheduling(clk, pods),

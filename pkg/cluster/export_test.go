@@ -38,6 +38,16 @@ func derivedOf[K comparable, O, D, I any](r state.Reader[K, O, D, I], key K) D {
 	return e.Derived
 }
 
+// markForDeletion marks the NodeClaim's node for deletion as the disruption queue marks a command's candidate, outside
+// its NodePool's disruption budget and with no TTL, and returns the hold, which Release unmarks.
+func markForDeletion(s State, nodeClaimName string) *DisruptionHold {
+	GinkgoHelper()
+	hold, ok := s.Deletion.Reserve(nodeClaimName, 0, func(NodePoolEntry) bool { return true })
+	Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaimName)
+	Expect(hold.Mark(true)).To(BeTrue(), "expected to mark NodeClaim %s for deletion", nodeClaimName)
+	return hold
+}
+
 // testFinalizer holds an object a spec deletes as being deleted.
 const testFinalizer = "karpenter.sh/test-finalizer"
 

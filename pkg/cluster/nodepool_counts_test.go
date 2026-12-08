@@ -77,7 +77,7 @@ var _ = Describe("NodePoolState", func() {
 		It("should account for deleting NodeClaims", func() {
 			ExpectApplied(ctx, env.Client, nodeClaim)
 			ExpectNodePoolCounts(cs.NodePools, np.Name, 1, 0, 0)
-			Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
+			ExpectMarkedForDeletion(cs, nodeClaim.Name)
 
 			Expect(cs.NodePools.ReserveReplicas(np.Name, 10, 5)).To(HaveLen(4))
 			Expect(cs.NodePools.ReserveReplicas(np.Name, 10, 5)).To(BeEmpty())
@@ -325,7 +325,7 @@ var _ = Describe("NodePoolState Tracking", func() {
 
 			It("should not change the counts when a node is marked for deletion", func() {
 				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
-				Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
+				ExpectMarkedForDeletion(cs, nodeClaim.Name)
 				ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 			})
 

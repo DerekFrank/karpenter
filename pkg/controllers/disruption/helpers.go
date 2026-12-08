@@ -368,9 +368,37 @@ func BuildNodePoolMap(ctx context.Context, kubeClient client.Client, cloudProvid
 // says which nodes count.
 func NodePoolStats(nodePools *karpentercluster.NodePools, nodePool string, reason v1.DisruptionReason) (numNodes, disrupting int) {
 	e, _ := nodePools.Get(nodePool, client.UnsafeDisableDeepCopy)
-	d := e.Derived.Disruption
+	return budgetStats(e.Derived.Disruption, reason)
+}
+
+// budgetStats returns the nodes d counts toward a NodePool's disruption budgets, and how many of them consume the
+// budget for reason, as NodePoolStats says.
+func budgetStats(d karpentercluster.NodePoolDisruption, reason v1.DisruptionReason) (numNodes, disrupting int) {
 	return d.Nodes, d.Disrupting + lo.Ternary(reason == v1.DisruptionReasonUnhealthy, 0, d.NotReady)
 }
+
+// budgetAllows returns the admit of a disruption held against a NodePool's budget for reason
+// (karpentercluster.NodePools.ReserveDisruption): it accepts the NodePool's entry while the nodes it counts as consuming
+// the budget, the held one among them, are within what the NodePool's budgets allow. It reads each budget's schedule at
+// the time it's made, so that it never reads the clock under the store's lock.
+func budgetAllows(clk clock.Clock, reason v1.DisruptionReason) func(karpentercluster.NodePoolEntry) bool {
+	at := frozenClock{Clock: clk, now: clk.Now()}
+	return func(e karpentercluster.NodePoolEntry) bool {
+		if e.Object == nil {
+			return false
+		}
+		numNodes, disrupting := budgetStats(e.Derived.Disruption, reason)
+		return disrupting <= e.Object.MustGetAllowedDisruptions(at, numNodes, reason)
+	}
+}
+
+// frozenClock is a clock whose Now is fixed.
+type frozenClock struct {
+	clock.Clock
+	now time.Time
+}
+
+func (c frozenClock) Now() time.Time { return c.now }
 
 // NodePoolBudgetMap returns the disruptions each NodePool still allows for reason, clamped to zero.
 func NodePoolBudgetMap(ctx context.Context, clk clock.Clock, nodePools *karpentercluster.NodePools, managed map[string]*v1.NodePool, reason v1.DisruptionReason) map[string]int {

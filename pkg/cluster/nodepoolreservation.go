@@ -22,6 +22,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
@@ -128,6 +129,38 @@ func (n *NodePools) ReserveResources(nodeClaimName, nodePoolName string, limits,
 	hold, _, _ := n.usage.Reserve(nodeClaimName, []string{nodePoolName},
 		func(nodeClaimUsage, bool) nodeClaimUsage { return nodeClaimUsage{usage: resources.Resources(value)} },
 		ReservationTTL, replacing, func(_ string, e NodePoolEntry) bool { return withinLimits(limits, e.Derived.Usage) })
+	return hold
+}
+
+// disrupting is what's held for a NodeClaim about to be disrupted against its NodePool's Disruption counts: one node,
+// disrupting, as the NodeClaim counts once cluster state sees its deletion mark or its reboot.
+func disrupting(nodeClaimDisruptionCount, bool) nodeClaimDisruptionCount {
+	return nodeClaimDisruptionCount{nodes: 1, disrupting: 1}
+}
+
+// ReserveDisruption holds the NodeClaim nodeClaimName as one node disrupting in its NodePool's Disruption counts, for
+// ttl, for a caller about to disrupt it: to mark it for deletion (Deletion.Reserve), or to write a reboot's Rebooting
+// condition. allows accepts the NodePool's entry with it counted, under the store's lock, so two decisions can't both
+// spend a budget's last disruption; it's pure, cheap and never blocks, and sees the NodePool's object, nil if cluster
+// state doesn't hold it. It returns the hold, or nil if allows refused or cluster state doesn't hold the NodeClaim.
+//
+// A NodeClaim that counts toward no budget (countsForDisruption), such as one that hasn't initialized, holds nothing
+// and isn't admitted, nor is one that counts as disrupting already, nor one without a NodePool: each is granted an
+// empty hold. Its own contribution says so under the store's lock (nodeClaimDisruptionCount.Covers). Once the NodeClaim
+// counts as disrupting, its own contribution replaces the hold in the commit that counts it. The caller Releases the
+// hold if its write definitely failed, and otherwise leaves it to ttl.
+func (n *NodePools) ReserveDisruption(nodeClaimName string, ttl time.Duration, allows func(NodePoolEntry) bool) *state.Hold {
+	e, ok := n.nodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
+	if !ok {
+		return nil
+	}
+	nodePoolName := nodePoolOfNodeClaim(nodeClaimName, e)
+	if nodePoolName == "" {
+		return &state.Hold{}
+	}
+	// A refused Reserve returns a nil hold.
+	hold, _, _ := n.disruption.Reserve(nodeClaimName, []string{nodePoolName}, disrupting, ttl, nil,
+		func(_ string, e NodePoolEntry) bool { return allows(e) })
 	return hold
 }
 

@@ -110,7 +110,9 @@ var _ = Describe("Wakes", func() {
 		Eventually(drain).Should(BeTrue(), "want a wake for the pod's do-not-disrupt annotation")
 		ExpectQuiet(wakes)
 
-		Expect(cs.Deletion.Mark(nodeClaim.Name)).To(Succeed())
+		// A nominated node is refused its deletion mark, so the nomination lapses first.
+		env.Clock.Step(karpentercluster.NominationWindow(ctx) + time.Second)
+		ExpectMarkedForDeletion(cs, nodeClaim.Name)
 		Expect(drain()).To(BeTrue(), "want a wake for the node's deletion mark")
 	})
 	It("should wake when a NodePool's drift back-off window arms, read it as ended at its end, and wake when the store lapses it", func() {

@@ -139,14 +139,6 @@ func BenchmarkIntentConflictsUnderChurn(b *testing.B) {
 		"Registrations.Record": {field: fieldKey(metrics.NodePoolIntentStore, metrics.RegistrationIntentField), write: func(w, i int) {
 			_ = st.Registrations.Record(nodePools[(w+i)%numNodePools], 1, karpentercluster.RegistrationOutcome{Registered: i%3 != 0, Reason: "Failed"})
 		}},
-		"Deletion.Mark/Unmark": {field: fieldKey(metrics.NodeClaimIntentStore, metrics.DeletionIntentField), write: func(w, i int) {
-			name := f.nodeClaims[(w*31+i)%numNodes].Name
-			if i%2 == 0 {
-				_ = st.Deletion.Mark(name)
-			} else {
-				_ = st.Deletion.Unmark(name)
-			}
-		}},
 		"Nomination.Nominate": {field: fieldKey(metrics.NodeClaimIntentStore, metrics.NominationIntentField), write: func(w, i int) {
 			_ = st.Nomination.Nominate(ctx, f.nodeClaims[(w*31+i)%numNodes].Name)
 		}},

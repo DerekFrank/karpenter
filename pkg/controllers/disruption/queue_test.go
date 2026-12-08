@@ -143,6 +143,70 @@ var _ = Describe("Queue", func() {
 			Expect(karpentercluster.Held(DerivedOf(cs.NodePools.Reader, nodePool.Name))).To(BeEmpty())
 		})
 	})
+	Context("Budgets", func() {
+		var command func(*v1.NodeClaim) *disruption.Command
+		disrupting := func() int { return DerivedOf(cs.NodePools.Reader, nodePool.Name).Disruption.Disrupting }
+		BeforeEach(func() {
+			node1.Spec.Taints, node2.Spec.Taints = nil, nil
+			nodePool.Spec.Disruption.Budgets = []v1.Budget{{Nodes: "1"}}
+			ExpectApplied(ctx, env.Client, nodeClaim1, node1, nodeClaim2, node2, nodePool)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node1, node2}, []*v1.NodeClaim{nodeClaim1, nodeClaim2})
+			command = func(nodeClaim *v1.NodeClaim) *disruption.Command {
+				nct := scheduling.NewNodeClaimTemplate(nodePool)
+				nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypeList()...)
+				return &disruption.Command{
+					Method:            disruption.NewDrift(env.Overlay, prov, recorder, env.Clock, driftBackoff),
+					CreationTimestamp: env.Clock.Now(),
+					ID:                uuid.New(),
+					Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeClaimEntryOf(nodeClaim), nodePool)},
+					Replacements:      []*disruption.Replacement{{NodeClaim: &scheduling.NodeClaim{NodeClaimTemplate: *nct}}},
+				}
+			}
+		})
+		It("should refuse a command whose NodePool's budget was spent since it was computed, before writing anything", func() {
+			ExpectMarkedForDeletion(cs, nodeClaim2.Name)
+			err := queue.StartCommand(ctx, command(nodeClaim1))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("disruption budget"))
+			Expect(ExpectNodeExists(ctx, env.Client, node1.Name).Spec.Taints).ToNot(ContainElement(v1.DisruptedNoScheduleTaint))
+			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
+			Expect(disrupting()).To(Equal(1))
+		})
+		It("should free its candidates' budget when its replacement fails to launch", func() {
+			failing := &nodeClaimCreateErrorClient{Client: env.Overlay}
+			p := provisioning.NewProvisioner(failing, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(failing), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+			q := disruption.NewQueue(failing, recorder, cs.NodeClaims, env.Clock, p, cs.Deletion, driftBackoff)
+			err := q.StartCommand(ctx, command(nodeClaim1))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("launching replacement nodeclaim"))
+			Expect(disrupting()).To(BeZero(), "the failed command kept its candidate's budget")
+			Expect(karpentercluster.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeFalse())
+			Expect(queue.StartCommand(ctx, command(nodeClaim2))).To(Succeed())
+			Expect(disrupting()).To(Equal(1))
+		})
+		It("should refuse a candidate nominated since the command was computed, and free its budget", func() {
+			Expect(cs.Nomination.Nominate(ctx, nodeClaim1.Name)).To(Succeed())
+			cmd := command(nodeClaim1)
+			cmd.Replacements = nil
+			err := queue.StartCommand(ctx, cmd)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("nominated"))
+			Expect(disrupting()).To(BeZero(), "the refused candidate kept its budget")
+			Expect(karpentercluster.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeFalse())
+			Expect(queue.HasAny(nodeClaim1.Name)).To(BeFalse())
+		})
+		It("should free its candidates' budget when it fails", func() {
+			cmd := command(nodeClaim1)
+			Expect(queue.StartCommand(ctx, cmd)).To(Succeed())
+			Expect(disrupting()).To(Equal(1))
+			Expect(karpentercluster.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeTrue())
+			// The replacement never initializes, so the command times out.
+			env.Clock.Step(11 * time.Minute)
+			ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
+			Expect(disrupting()).To(BeZero(), "the failed command kept its candidate's budget")
+			Expect(karpentercluster.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeFalse())
+		})
+	})
 	Context("Reconcile", func() {
 		It("should delete a candidate's NodeClaim without writing the NodeClaim cluster state holds", func() {
 			// The finalizer keeps the NodeClaim in storage after the delete, so the client decodes the server's response
@@ -502,6 +566,8 @@ var _ = Describe("Queue", func() {
 				", terminating it before its replacement because its NodePool is at its node limit"),
 		)
 		It("should finish two commands in order as replacements are initialized", func() {
+			// Each command's candidate spends the budget as the command starts, so the budget allows both.
+			nodePool.Spec.Disruption.Budgets = []v1.Budget{{Nodes: "100%"}}
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim1, node1, nodeClaim2, node2)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node1, node2}, []*v1.NodeClaim{nodeClaim1, nodeClaim2})
 			nodeEntry := nodeClaimEntryOf(nodeClaim1)

@@ -96,12 +96,13 @@ var _ = Describe("NodePool", func() {
 		func(seed uint64) {
 			s := newState(options.ToContext(context.Background(), test.Options()), clock.RealClock{}, fake.NewCloudProvider(), WithRepairPolicyMatcher(testMatcher()))
 			publishCostInstanceTypes(s)
+			marks := &deletionMarks{holds: map[string]*DisruptionHold{}}
 			var wg sync.WaitGroup
 			for w := range 8 {
 				wg.Go(func() {
 					r := rand.New(rand.NewPCG(seed, uint64(w))) //nolint:gosec // a seeded source makes failures reproducible
 					for i := range 400 {
-						changeAtRandom(r, s, fmt.Sprint(w*10000+i+1))
+						changeAtRandom(r, s, marks, fmt.Sprint(w*10000+i+1))
 					}
 				})
 			}
@@ -138,8 +139,14 @@ func contributionBase() NodePoolFields {
 	}
 }
 
+// deletionMarks are the deletion marks changeAtRandom holds, by NodeClaim name.
+type deletionMarks struct {
+	sync.Mutex
+	holds map[string]*DisruptionHold
+}
+
 // changeAtRandom makes one random change to a NodeClaim, its Node or its deletion mark.
-func changeAtRandom(r *rand.Rand, s State, rv string) {
+func changeAtRandom(r *rand.Rand, s State, marks *deletionMarks, rv string) {
 	// Each NodeClaim keeps one NodePool label; the NodePool members spec covers NodeClaims that move. Its Node sometimes
 	// carries another, which moves the node's health but not its NodeClaim's counts.
 	pools := []string{"a", "b", "c"}
@@ -151,9 +158,17 @@ func changeAtRandom(r *rand.Rand, s State, rv string) {
 	case 1:
 		removeNode(s.Nodes, "node-"+name)
 	case 2:
-		Expect(s.Deletion.Mark(name)).To(Succeed())
+		if hold, ok := s.Deletion.Reserve(name, 0, func(NodePoolEntry) bool { return true }); ok && hold.Mark(true) {
+			marks.Lock()
+			marks.holds[name] = hold
+			marks.Unlock()
+		}
 	case 3:
-		Expect(s.Deletion.Unmark(name)).To(Succeed())
+		marks.Lock()
+		hold := marks.holds[name]
+		delete(marks.holds, name)
+		marks.Unlock()
+		hold.Release()
 	case 4, 5, 6:
 		nc := &v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), ResourceVersion: rv, Labels: map[string]string{v1.NodePoolLabelKey: pool, corev1.LabelInstanceTypeStable: "small",
@@ -257,7 +272,7 @@ func recountNodePools(s State) map[string]NodePoolFields {
 		update(pool, func(n NodePoolFields) NodePoolFields {
 			n.Disruption.Nodes++
 			switch {
-			case f.Intent.Deletion.Value || deleted(nc) || rebooting(nc):
+			case ViewOfNodeClaim(f).Deleting() || rebooting(nc):
 				n.Disruption.Disrupting++
 			case node == nil || nodeutils.GetCondition(node, corev1.NodeReady).Status != corev1.ConditionTrue:
 				n.Disruption.NotReady++

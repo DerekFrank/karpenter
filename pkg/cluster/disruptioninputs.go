@@ -42,14 +42,13 @@ func (n *NodeClaims) DisruptionSource() source.SyncingSource {
 // them. A pod counts on its Node until it's terminal or gone, so a pod's status, its other labels and annotations, and
 // pods waiting to schedule change nothing; nor does the Node's status heartbeat.
 type disruptionInputs struct {
-	Launched          bool
-	Linked            bool
-	Deleting          bool
-	MarkedForDeletion bool
-	Drifted           bool
-	Consolidatable    bool
-	Rebooting         bool
-	DoNotDisrupt      bool
+	Launched       bool
+	Linked         bool
+	Deleting       bool
+	Drifted        bool
+	Consolidatable bool
+	Rebooting      bool
+	DoNotDisrupt   bool
 
 	Initialized      bool
 	NodeDoNotDisrupt bool
@@ -61,14 +60,13 @@ type disruptionInputs struct {
 func disruptionInputsOf(_ string, e NodeClaimEntry) any {
 	nc := e.Object
 	in := disruptionInputs{
-		Launched:          nc.Status.ProviderID != "",
-		Linked:            e.Derived.Linked.Node != nil,
-		Deleting:          ViewOfNodeClaim(e).Deleting(),
-		MarkedForDeletion: e.Intent.Deletion.Value,
-		Drifted:           conditionTrue(nc, v1.ConditionTypeDrifted),
-		Consolidatable:    conditionTrue(nc, v1.ConditionTypeConsolidatable),
-		Rebooting:         conditionTrue(nc, v1.ConditionTypeRebooting),
-		DoNotDisrupt:      nc.Annotations[v1.DoNotDisruptAnnotationKey] == "true",
+		Launched:       nc.Status.ProviderID != "",
+		Linked:         e.Derived.Linked.Node != nil,
+		Deleting:       ViewOfNodeClaim(e).Deleting(),
+		Drifted:        conditionTrue(nc, v1.ConditionTypeDrifted),
+		Consolidatable: conditionTrue(nc, v1.ConditionTypeConsolidatable),
+		Rebooting:      conditionTrue(nc, v1.ConditionTypeRebooting),
+		DoNotDisrupt:   nc.Annotations[v1.DoNotDisruptAnnotationKey] == "true",
 	}
 	if node := e.Derived.Linked.Node; node != nil {
 		u := e.Derived.Linked.Usage
