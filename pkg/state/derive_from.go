@@ -336,7 +336,8 @@ func distinctDeps[K1 comparable, T, O1 any](deps []Dep[K1, T]) {
 //
 // A change of a source entry runs the source tile, and only a tile unequal to the one the source's committed record was
 // computed from recomputes key and contribution and commits them, dispatched to the contribution's Update as Derive
-// does; an equal one, which the Derive compares without the target's lock, commits nothing and notifies no one. A
+// does; an equal one, which the Derive compares without the target's lock, commits nothing and notifies no one. A change
+// whose entry's tile is equal before and after it is skipped from the change alone. A
 // source that holds a hold Reserve granted skips the comparison and commits on every change, so the hold ends when its
 // object goes.
 //
@@ -450,7 +451,16 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 	for _, f := range follows {
 		d.follows = append(d.follows, f.stop)
 	}
-	d.unsubscribe = src.subscribe(d.apply)
+	// A change of an entry that existed and still does, with its tile equal before and after, is skipped from the change
+	// alone, as FromObject skips one that leaves the object as it was: any change that moves the tile is applied, and
+	// reads the slot as it is then. A hold needs no change skipped here: a store replaces an object under another UID,
+	// which ends the hold, as a removal and an add, neither skipped, and their apply checks the hold.
+	d.unsubscribe = src.store.Subscribe(func(c Change[K1, O1, D1, I1]) {
+		if c.Existed && c.Exists && src.same(c) {
+			return
+		}
+		d.apply(c.Key)
+	})
 	for k := range src.keys() {
 		d.apply(k)
 	}

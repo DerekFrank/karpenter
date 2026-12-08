@@ -120,10 +120,6 @@ func (t *Tile[K, O, D, I, T]) current(k K) any {
 	return v
 }
 
-func (t *Tile[K, O, D, I, T]) subscribe(fn func(K)) func() {
-	return t.store.Subscribe(func(c Change[K, O, D, I]) { fn(c.Key) })
-}
-
 func (t *Tile[K, O, D, I, T]) keys() iter.Seq[K] {
 	return func(yield func(K) bool) {
 		for k := range t.store.list() {

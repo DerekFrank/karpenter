@@ -157,10 +157,40 @@ var _ = ginkgo.Describe("DeriveFrom", func() {
 		tiles, work := tallied(&v.tiles, pod("a")), v.work(pod("a"))
 
 		v.pods.Feed(pod("a"), testPod{Node: "n", PVCs: []string{"y", "x"}})
-		Expect(tallied(&v.tiles, pod("a"))).To(Equal(tiles+1), "want the changed pod's tile run once")
+		Expect(tallied(&v.tiles, pod("a"))).To(Equal(tiles+2), "want the changed pod's tile run on the change alone, before and after it")
 		Expect(v.work(pod("a"))).To(Equal(work), "ran the key or the contribution of a pod whose tile is equal")
 		Expect(changes()).To(BeEmpty(), "notified a change that leaves the tile equal")
 		Expect(pooled(v.nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 5, Count: 1}}}))
+	})
+	ginkgo.It("should run neither the key nor the contribution on an apply that finds the tiles the committed record was computed from", func() {
+		// An apply that reads a slot whose tiles are those committed: as after a change and its reverse, or a dep's
+		// apply, which the change alone can't skip.
+		v := newTiledVolumes()
+		v.volumes.Feed(pvc("x"), testVolume{Size: 2})
+		v.pods.Feed(pod("a"), testPod{Node: "n", PVCs: []string{"x"}})
+		v.pods.Feed(pod("a"), testPod{Node: "n", PVCs: []string{"x", "x"}})
+		work := v.work(pod("a"))
+		v.d.apply(pod("a"))
+		Expect(v.work(pod("a"))).To(Equal(work), "recomputed a source whose tiles are those committed")
+
+		// Without deps, the committed record is the source's slot: another slot, of an equal tile, is unchanged too.
+		nodeClaims, pools := newNodeClaims(), newPools()
+		var computes atomic.Int64
+		d := DeriveFrom(TileOf(nodeClaims.Reader, func(_ types.NamespacedName, e nodeClaimEntry) Object[string] {
+			return Object[string]{Object: e.Object.Labels[v1.NodePoolLabelKey]}
+		}), pools, func(_ types.NamespacedName, p Object[string]) string { return p.Object },
+			func(types.NamespacedName, Mosaic[types.NamespacedName, Object[string]]) launchUsage {
+				computes.Add(1)
+				return launchUsage{usage: usage{Count: 1}}
+			}, usageField)
+		put(nodeClaims, nodeClaim("a", "x", 1, "0"))
+		put(nodeClaims, nodeClaim("a", "x", 2, "4"))
+		Expect(computes.Load()).To(Equal(int64(1)), "recomputed a change that leaves the tile equal")
+		d.apply(types.NamespacedName{Name: "a"})
+		Expect(computes.Load()).To(Equal(int64(1)), "recomputed a source whose slot isn't the one committed, of an equal tile")
+		put(nodeClaims, nodeClaim("a", "y", 3, "4"))
+		Expect(computes.Load()).To(Equal(int64(2)))
+		Expect(pooled(pools)).To(Equal(map[string]poolFields{"y": {poolUsage: poolUsage{Count: 1}}}))
 	})
 	ginkgo.It("should recompute, commit and notify on a change of the source tile", func() {
 		v := newTiledVolumes()

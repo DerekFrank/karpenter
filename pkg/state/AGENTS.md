@@ -381,14 +381,18 @@ always has.
   `DeriveFrom`'s deps panics. Everything the Derive commits follows from tiles.
 - **Each dep is a `state.With(of, depTile)`**: `of(k, tile)` returns the dep
   keys a source reads, of its tile alone. A dep's Tile is a dep once.
-- **A source change runs the source tile once.** A tile equal to the one the
-  committed contribution was computed from runs no key and no contribution,
-  commits nothing and notifies no one, and the comparison takes no lock; a
-  commit is refused unless the source's slot is still the one it read, and a
-  commit rechecks the slot once it has stored what it compared against, so a
-  change that compared against the record before it is applied again. An
-  unequal tile recomputes the key and contribution and commits them as a
-  `Derive` does, comparing the contribution with its own `Equal`.
+- **A source change runs the source tile.** A change of an entry that existed
+  and still does, whose tile before and after is equal, is skipped from the
+  change alone, as `FromObject` skips one that leaves the object as it was. Any
+  other compares the tile of the slot it reads with the one the committed
+  contribution was computed from, without a lock: an equal one runs no key and
+  no contribution, commits nothing and notifies no one. A commit is refused
+  unless the source's slot is still the one it read, and a commit rechecks the
+  slot once it has stored what it compared against, so a change that compared
+  against the record before it is applied again. Without deps the committed
+  record is the source's slot itself, so a commit allocates nothing. An unequal
+  tile recomputes the key and contribution and commits them as a `Derive`
+  does, comparing the contribution with its own `Equal`.
 - **A dep change runs the dep tile once**, for the changed key, and only if a
   source reads it. The Derive holds each dep key's tile once, however many
   sources read it. An equal tile touches nothing; an unequal one recomputes
