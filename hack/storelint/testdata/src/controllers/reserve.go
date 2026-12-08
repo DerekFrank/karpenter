@@ -19,11 +19,10 @@ package controllers
 import (
 	"errors"
 
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/karpenter/pkg/cluster"
 )
 
-// reserver reserves nodes, and binds, releases, returns, stores or passes on what it reserved on every path, or doesn't.
+// reserver reserves nodes, and releases, returns, stores or passes on what it reserved on every path, or doesn't.
 type reserver struct {
 	pools *cluster.Pools
 	held  cluster.Reservations
@@ -31,7 +30,7 @@ type reserver struct {
 	queue []cluster.Reservation
 }
 
-// released releases the claims on the path that drops them, and stores them on the other.
+// released releases the holds on the path that drops them, and stores them on the other.
 func (r *reserver) released(fail bool) error {
 	reservations := r.pools.ReserveNodes("a", 3, 2)
 	if fail {
@@ -44,7 +43,7 @@ func (r *reserver) released(fail bool) error {
 
 // leaked returns early without releasing what it reserved.
 func (r *reserver) leaked(fail bool) error {
-	reservations := r.pools.ReserveNodes("a", 3, 2) // want `the claims ReserveNodes returns are dropped on a path to the return at line 49: release or bind them, return them, store them or pass them on, on every path`
+	reservations := r.pools.ReserveNodes("a", 3, 2) // want `the holds ReserveNodes returns are dropped on a path to the return at line 48: release them, return them, store them or pass them on, on every path`
 	if fail {
 		return errors.New("failed")
 	}
@@ -53,22 +52,22 @@ func (r *reserver) leaked(fail bool) error {
 
 // discarded never looks at what it reserved.
 func (r *reserver) discarded() {
-	r.pools.ReserveNodes("a", 3, 2) // want `the claims ReserveNodes returns are dropped on a path to the end of the function`
+	r.pools.ReserveNodes("a", 3, 2) // want `the holds ReserveNodes returns are dropped on a path to the end of the function`
 }
 
-// guarded returns early only when it reserved nothing, and binds each claim otherwise.
+// guarded returns early only when it reserved nothing, and stores each hold otherwise.
 func (r *reserver) guarded() {
 	reservations := r.pools.ReserveNodes("a", 3, 1)
 	if len(reservations) == 0 {
 		return
 	}
 	for _, c := range reservations {
-		c.Bind("a")
+		r.queue = append(r.queue, c)
 	}
 }
 
-// counted returns early when it counted none, and stores each claim otherwise.
-func (r *reserver) counted(names []string) { // want counted:"reserveCount"
+// counted returns early when it counted none, and stores each hold otherwise.
+func (r *reserver) counted(names []string) {
 	reservations := r.pools.ReserveNodes("a", 3, len(names))
 	n := len(reservations)
 	if n <= 0 {
@@ -91,7 +90,7 @@ func (r *reserver) nilGuard() {
 // looped skips a pool over its replicas without releasing what it reserved for it.
 func (r *reserver) looped(names []string) {
 	for _, name := range names {
-		reservations, over := r.pools.ReserveSome(name, 1) // want `the claims ReserveSome returns are dropped on a path back to the call, in a loop`
+		reservations, over := r.pools.ReserveSome(name, 1) // want `the holds ReserveSome returns are dropped on a path back to the call, in a loop`
 		if over {
 			continue
 		}
@@ -130,17 +129,6 @@ func (r *reserver) panics(fail bool) {
 		panic("failed")
 	}
 	r.held = reservations
-}
-
-// shortfall reserves what a store read says the pool lacks, which is stale by the time Reserve admits.
-func (r *reserver) shortfall(want int) { // want shortfall:"reserveCount"
-	e, _ := r.pools.Get("a")
-	r.held = r.pools.ReserveNodes("a", 3, want-e.Derived) // want `the n of ReserveNodes is computed from a store read \(the Get at line 137\): pass the most the caller wants, and let admit check what the store holds under its lock`
-	for _, e := range r.pools.List(client.UnsafeDisableDeepCopy) {
-		r.held, _ = r.pools.ReserveSome("a", e.Derived) // want `the n of ReserveSome is computed from a store read \(the List at line 139\)`
-	}
-	// A limit read from the store isn't n, and admit checks it again.
-	r.held = r.pools.ReserveNodes("a", e.Derived, want)
 }
 
 func use(cluster.Reservations) error { return nil }

@@ -16,7 +16,7 @@ limitations under the License.
 
 // Package storelint checks the state rules pkg/state/AGENTS.md lays out:
 //
-//   - Stores, Derives, indexes, Earmark and intent handles are built in pkg/state itself, in pkg/cluster, or in a test.
+//   - Stores, Derives, indexes and intent handles are built in pkg/state itself, in pkg/cluster, or in a test.
 //     A pkg/cluster function or method that builds one, itself or through its package, carries the builds fact,
 //     cluster.New aside, and outside pkg/state and pkg/cluster is called only from a controller's
 //     Register(context.Context, manager.Manager) error method, or a test: a controller passes its policy to a
@@ -34,24 +34,21 @@ limitations under the License.
 //   - A map or slice field of a store's Derived or Intent fields says what bounds it with a // bounded: comment.
 //   - pkg/cluster exports no raw *state.Store, only Readers and intent handles.
 //   - A Derive's target has a reader besides a source: waking a controller on part of an entry is Source's job.
-//   - A Derive's or NewEarmark' field func returns the address of one field of the Derived it's given (&d.X), never its
-//     parameter, the whole Derived, in tests too: one Derive writes one field.
+//   - A Derive's field func returns the address of one field of the Derived it's given (&d.X), never its parameter,
+//     the whole Derived, in tests too: one Derive writes one field.
 //   - Each intent field of a store type has one handle, built in one place outside tests: one state.NewIntent, or one
 //     call of a function that passes its own store and field func on to one, such as pkg/cluster/internal/intent's New.
 //   - An object a store holds is written by nobody but its informer: outside pkg/state, tests included, nothing assigns,
 //     increments, stores an element of, deletes from or calls a Set* method of a part of one, nor of the Intent of an
 //     entry read without a copy; checkHeldWrites says what it follows.
-//   - Only Derives and Earmark write Derived: outside pkg/state, tests included, nothing assigns an entry's Derived or a
-//     part of it.
+//   - Only Derives write Derived: outside pkg/state, tests included, nothing assigns an entry's Derived or a part of
+//     it.
 //   - Only an intent's handle writes it: outside tests, an assignment to an entry's intent field is in a package that
 //     holds the field's handle, and is followed, in the innermost function it's in, by an Update of that handle.
-//   - Every claim ends exactly once: outside pkg/state and tests, every path from a Reserve* that returns claims
-//     releases or binds them, returns them, stores them on a field or passes them on, before it returns or loops back
-//     to the Reserve*. The check is approximate; checkReservation says how.
-//   - A Reserve's n is the most the caller wants, never a count computed from a store read outside Reserve: outside
-//     pkg/state and tests, no state.Earmark.Reserve, nor a function that passes its parameter on as one's n (the
-//     reserveCount fact), such as cluster.NodePools.ReserveReplacements, is passed an n computed from a Get or a List
-//     of a store in the same function.
+//   - Every hold is handled: outside pkg/state and tests, every path from a Reserve* that returns holds releases
+//     them, returns them, stores them on a field or passes them on, such as to a write that releases them if it
+//     definitely fails, before it returns or loops back to the Reserve*. The check is approximate; checkReservation
+//     says how.
 //   - A test outside pkg/state and pkg/cluster builds cluster state over the env's Sources: its cluster.New passes
 //     cluster.WithSources, as expectations.NewClusterState, which a suite uses, does.
 //   - An intent handle's Update(key, &e) Updates an entry a Get of the same key returned in the same function: outside
@@ -85,9 +82,9 @@ const (
 	clientPkg  = "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// builders are the pkg/state functions that build a store, a Derive, Earmark or an intent handle.
+// builders are the pkg/state functions that build a store, a Derive or an intent handle.
 var builders = map[string]bool{
-	"NewObjectStore": true, "NewStore": true, "Derive": true, "DeriveFrom": true, "NewEarmark": true, "NewIntent": true, "NewIndex": true,
+	"NewObjectStore": true, "NewStore": true, "Derive": true, "DeriveFrom": true, "NewIntent": true, "NewIndex": true,
 }
 
 // derives are the builders whose second argument is the target they write.
@@ -105,12 +102,12 @@ var Analyzer = &analysis.Analyzer{
 	Doc:       "checks where state stores are built and started, that the objects they hold aren't written, and the rules of pkg/state/AGENTS.md",
 	Requires:  []*analysis.Analyzer{inspect.Analyzer, buildssa.Analyzer},
 	Run:       run,
-	FactTypes: []analysis.Fact{new(builds), new(intentConstructor), new(handles), new(intentHandles), new(reserveCount), new(getsKey), new(updatesEntry)},
+	FactTypes: []analysis.Fact{new(builds), new(intentConstructor), new(handles), new(intentHandles), new(getsKey), new(updatesEntry)},
 }
 
-// builds is the fact of a pkg/cluster function or method that builds a store, a Derive, an index, an intent handle or
-// Earmark, itself or through a function of its package, such as Clusters.DeriveNodeHealth: a builder, which a controller
-// calls from its Register with its policy. cluster.New, which builds the state every controller is given, carries none.
+// builds is the fact of a pkg/cluster function or method that builds a store, a Derive, an index or an intent handle,
+// itself or through a function of its package, such as Clusters.DeriveNodeHealth: a builder, which a controller calls
+// from its Register with its policy. cluster.New, which builds the state every controller is given, carries none.
 type builds struct{ Builder bool }
 
 func (*builds) AFact()         {}
@@ -254,7 +251,7 @@ func clusterBuilder(pass *analysis.Pass, call *ast.CallExpr) (string, bool) {
 }
 
 // exportBuilders exports the builds fact of each function and method of the package that builds a store, a Derive, an
-// index, an intent handle or Earmark, itself or through a function or method of the package, or of another package,
+// index or an intent handle, itself or through a function or method of the package, or of another package,
 // that does. cluster.New builds the state a controller is given, once, where the operator is wired, and carries no
 // fact.
 func exportBuilders(pass *analysis.Pass) {
@@ -662,7 +659,7 @@ func checkWakeFilters(pass *analysis.Pass, in *inspector.Inspector) {
 		}
 		if obj := objectOf(pass, call.Args[1]); obj != nil && obj.Pkg() == pass.Pkg {
 			targets[obj] = call
-			// A Derivation whose result is kept is kept for its Earmark or its Remove, which read the target.
+			// A Derivation whose result is kept is kept for its Reserve or its Remove, which read the target.
 			if len(stack) > 1 {
 				if _, ok := stack[len(stack)-2].(*ast.ExprStmt); !ok {
 					derivations[call] = true

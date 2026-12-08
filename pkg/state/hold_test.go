@@ -33,6 +33,8 @@ import (
 
 const holdLimit = 40
 
+func key(name string) types.NamespacedName { return types.NamespacedName{Name: name} }
+
 // launchUsage is a NodeClaim's usage of a NodePool, which covers what's held for the NodeClaim once it has launched.
 type launchUsage struct {
 	usage

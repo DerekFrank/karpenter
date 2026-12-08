@@ -86,12 +86,6 @@ type Derivation[K1, K2 comparable, O2, D2, I2, C any] struct {
 	onExpire func()
 	// stopped is whether the Derivation stopped, after which no hold expires, under to's lock.
 	stopped bool
-	// settles hand each change of a source key's contribution to each Earmark against the Derivation, under to's lock.
-	settles []func(source K1, next record[K2, C], contributes bool)
-	// removes end each Earmark against the Derivation when it's removed, under to's lock.
-	removes []func()
-	// stops stop each Claims' expiry when the Derivation stops or is removed, under to's lock.
-	stops []func()
 	// removed is whether Remove took back what the Derivation contributed, under to's lock.
 	removed bool
 
@@ -466,8 +460,8 @@ func startDerivation[K1, K2 comparable, O1, D1, I1, O2, D2, I2, C any](d *Deriva
 // synced returns whether the target holds what from held once from synced.
 func (d *Derivation[K1, K2, O2, D2, I2, C]) synced() bool { return d.swept.Load() && d.fromSynced() }
 
-// stop stops following from and the stores it Reads, leaving what it contributed, and stops the expiry of its holds and
-// of the Earmark against it, which then hold until they're covered, bound and settled, or released.
+// stop stops following from and the stores it Reads, leaving what it contributed, and stops the expiry of its holds,
+// which then hold until they're covered or released.
 func (d *Derivation[K1, K2, O2, D2, I2, C]) stop() {
 	d.unsubscribe()
 	for _, stop := range d.follows {
@@ -482,14 +476,11 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) stop() {
 			s.held.expiry = nil
 		}
 	}
-	for _, stop := range d.stops {
-		stop()
-	}
 }
 
-// Remove stops following from and takes back everything the Derivation contributed, ending its holds and the claims
-// against it, for a Derivation whose configuration is replaced. The target forgets the Derivation and its Earmark, so a
-// Derivation built and removed leaves nothing behind. A removed Derivation, and an Earmark against it, grant nothing.
+// Remove stops following from and takes back everything the Derivation contributed, ending its holds, for a Derivation
+// whose configuration is replaced. The target forgets the Derivation, so a Derivation built and removed leaves nothing
+// behind. A removed Derivation grants nothing.
 func (d *Derivation[K1, K2, O2, D2, I2, C]) Remove() {
 	d.unsubscribe()
 	for _, stop := range d.follows {
@@ -497,12 +488,6 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) Remove() {
 	}
 	d.to.lock()
 	d.removed = true
-	for _, remove := range d.removes {
-		remove()
-	}
-	for _, stop := range d.stops {
-		stop()
-	}
 	for _, s := range d.slots {
 		r, ok := s.counted()
 		if s.held != nil {
@@ -588,9 +573,6 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) commitLocked(k K1, read any, next re
 		d.moveLocked(before, had, next, true)
 	}
 	d.storeSlotLocked(k, s)
-	for _, settle := range d.settles {
-		settle(k, next, contributes)
-	}
 }
 
 // remove takes c out of fields, with the zero C's Update.

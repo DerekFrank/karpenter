@@ -25,11 +25,11 @@ import (
 	"k8s.io/utils/clock"
 )
 
-// expiry lapses a store's intent values at their Until and expires the claims against it at their TTL, as ttlcache
+// expiry lapses a store's intent values at their Until and expires the holds against it at their TTL, as ttlcache
 // expires its items: each is a deadline in a min-heap, and one timer, on the store's clock, fires at the heap's head.
 // A lapse zeroes the value with a write of its field, which takes a new version of the field, so an Update read before
-// it conflicts, and an expiry releases the claim; either notifies the entry once the store's lock is released. Writing
-// a value replaces its deadline, an entry dropping drops its deadlines, and a claim that ends or no longer expires
+// it conflicts, and an expiry ends the hold; either notifies the entry once the store's lock is released. Writing
+// a value replaces its deadline, an entry dropping drops its deadlines, and a hold that ends or no longer expires
 // drops its own. Readers read a value through Intended.At, so a value that lapsed reads as lapsed before the timer
 // fires. The heap is kept under the store's lock, and the timer outside it: nothing calls the clock under the lock.
 //
@@ -56,10 +56,10 @@ type expiry[K comparable] struct {
 	timerAt time.Time
 }
 
-// deadline is when one intent field of one key lapses, or one claim expires.
+// deadline is when one intent field of one key lapses, or one hold expires.
 type deadline struct {
 	until time.Time
-	// fire lapses the field or expires the claim, under the store's lock.
+	// fire lapses the field or expires the hold, under the store's lock.
 	fire func()
 	// index is the deadline's index in the heap, or -1 once it left it.
 	index int
@@ -205,7 +205,7 @@ func (c *core[K, O, D, I]) armNow() {
 	e.timerMu.Unlock()
 }
 
-// fire lapses every value and expires every claim whose deadline has passed at at, the deadline the timer was armed
+// fire lapses every value and expires every hold whose deadline has passed at at, the deadline the timer was armed
 // for, or the time a fake clock's Step set, which the timer's channel holds, if it's later; which notifies their
 // entries, and re-arms the timer at the next deadline. A timer whose deadline is no longer due, as a write moved it,
 // does nothing.

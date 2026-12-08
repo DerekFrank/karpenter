@@ -38,9 +38,8 @@ type Controller struct {
 	// wakes is a Derive target read only as a source.
 	wakes *state.Store[string, string, int, struct{}]
 	// read is a Derive target the controller reads.
-	read   *state.Store[string, string, int, struct{}]
-	index  *state.Index[string, string, int, struct{}, string]
-	claims *state.Earmark[int]
+	read  *state.Store[string, string, int, struct{}]
+	index *state.Index[string, string, int, struct{}, string]
 }
 
 func newLocal() *state.Store[string, string, int, struct{}] {
@@ -55,10 +54,9 @@ func NewController(usage *cluster.NodePoolUsage, pools *pool.Store) *Controller 
 	usage.DeriveHealth(func(string) bool { return true }) // want `usage.DeriveHealth builds a store: call it from a controller's Register`
 	_ = usage.Healthy()
 	return &Controller{
-		usage:  usage,
-		local:  state.NewStore[string, string, int, struct{}](),                                                     // want `state.NewStore builds a store`
-		index:  state.NewIndex(usage.Raw, func(string, state.Entry[string, int, struct{}]) []string { return nil }), // want `state.NewIndex builds a store`
-		claims: state.NewEarmark[int](nil),                                                                          // want `state.NewEarmark builds a store`
+		usage: usage,
+		local: state.NewStore[string, string, int, struct{}](),                                                     // want `state.NewStore builds a store`
+		index: state.NewIndex(usage.Raw, func(string, state.Entry[string, int, struct{}]) []string { return nil }), // want `state.NewIndex builds a store`
 	}
 }
 
@@ -119,7 +117,6 @@ func wire() {
 func helper(store *state.Store[string, string, int, struct{}]) {
 	_ = state.NewStore[string, int, struct{}, struct{}]()                                               // want `state.NewStore builds a store`
 	_ = state.NewIndex(store, func(string, state.Entry[string, int, struct{}]) []string { return nil }) // want `state.NewIndex builds a store`
-	_ = state.NewEarmark[int](nil)                                                                      // want `state.NewEarmark builds a store`
 }
 
 var _ = state.NewObjectStore[string, string, struct{}, struct{}]() // want `state.NewObjectStore builds a store`

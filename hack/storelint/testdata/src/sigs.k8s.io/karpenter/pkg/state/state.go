@@ -61,6 +61,16 @@ type Derivation struct{}
 
 func (Derivation) Remove() {}
 
+// Reserve holds value for source against keys while admit accepts.
+func (*Derivation) Reserve(source string, keys []string, value any, ttl any, replacing []string, admit func(string, any) bool) (*Hold, string, bool) {
+	return nil, "", false
+}
+
+// Hold is what Reserve holds.
+type Hold struct{}
+
+func (*Hold) Release() {}
+
 func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any](Reader[K1, O1, D1, I1], *Store[K2, O2, D2, I2], ...any) *Derivation {
 	return &Derivation{}
 }
@@ -80,18 +90,3 @@ func (*Intent[K, O, D, I, V]) Update(K, *Entry[O, D, I]) error { return nil }
 func NewIndex[K comparable, O, D, I any, V comparable](*Store[K, O, D, I], func(K, Entry[O, D, I]) []V) *Index[K, O, D, I, V] {
 	return &Index[K, O, D, I, V]{}
 }
-
-type Earmark[H any] struct{}
-
-func NewEarmark[H any](*Derivation, ...any) *Earmark[H] { return &Earmark[H]{} }
-
-// Reserve grants up to n claims while admit accepts.
-func (*Earmark[H]) Reserve(key string, n int, value H, replacing []string, admit func(any) bool) []*Claim[H] {
-	return nil
-}
-
-// Claim is a claim Reserve granted.
-type Claim[H any] struct{}
-
-func (*Claim[H]) Bind(string) {}
-func (*Claim[H]) Release()    {}

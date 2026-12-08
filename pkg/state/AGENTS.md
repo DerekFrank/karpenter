@@ -14,14 +14,15 @@ type Entry[O, D, I any] struct {
 | | Object | Derived | Intent |
 |---|---|---|---|
 | What | an API object, or a Go type Karpenter or the provider defines | values computed from other stores: a NodePool's NodeClaim usage, the pod requests on a Node | what Karpenter decided and is still doing: a node marked for deletion, a nomination |
-| Written by | the informer and the overlay; a feed; nothing, for an entry of a key alone | `Derive`s and `Earmark` | the intent's handle, held by its one writer |
+| Written by | the informer and the overlay; a feed; nothing, for an entry of a key alone | `Derive`s, and the holds `Reserve` makes on them | the intent's handle, held by its one writer |
 | Consistency | an entry reads as one version | each field may lag the object and other stores, and converges | each write is atomic with the entry it's on |
 
 A decision that completes with one write, such as a NodeClaim's
 `karpenter.sh/disrupted` taint, is a fact: it's written to the object, and
 the overlay serves it as soon as the write returns. A decision that takes a
-while to come true, and that other decisions count meanwhile, is a claim held
-in `Derived`. See [Claims](#earmark).
+while to come true, and that other decisions count meanwhile, is a hold: a
+provisional contribution in `Derived`, in place of the one its object will make.
+See [Holds](#holds).
 
 ## Layout
 
@@ -31,7 +32,7 @@ in `Derived`. See [Claims](#earmark).
   and the options `FromObject`, `Reads` and `Affects`), `DeriveFrom`
   (`Projection`, `KeysOf`, `Deps`, `Dep`, `ObjectOf` and `ProjectObject`), the shared contributions `Count`, `Sum`
   and `Value`, `NewIndex` (`Index`), `NewIntent` (`Intent`, `Intended`),
-  `NewEarmark` (`Earmark`, `Claim`), and the sources `Reader.Source`, `Requires`
+  `Derivation.Reserve` and `ReserveEach` (`Hold`, `OnExpire`), and the sources `Reader.Source`, `Requires`
   and `Wake`. The shared contribution to a `corev1.ResourceList` field is
   `resources.Resources`, in `pkg/utils/resources`, so `pkg/state` knows no
   resource lists.
@@ -57,8 +58,8 @@ in `Derived`. See [Claims](#earmark).
   other in one direction, `pvc`, `pod`, `csinode` and `daemonset`, then `node`, and never
   `pkg/cluster`. **`pkg/cluster/internal/intent`** holds what every kind's
   handles share: `New`, which counts every handle's conflicts,
-  `RetryOnConflict`, `Write`, `CountExpiry`, and the intent conflict, intent
-  retry and claim expiry counters, which `pkg/cluster` re-exports as
+  `RetryOnConflict`, `Write`, `CountHoldExpiry`, and the intent conflict, intent
+  retry and hold expiry counters, which `pkg/cluster` re-exports as
   `IntentConflictsTotal`, `IntentRetriesTotal`, `ClaimsExpiredTotal` and
   `RetryOnConflict`.
 - **`pkg/cluster`** wires them into `State`, and holds the kinds not yet in a
@@ -82,7 +83,7 @@ in `Derived`. See [Claims](#earmark).
   policy and return its `UnhealthyNodes`), `disruptioninputs.go`
   (`DisruptionSource`), `capacityquota.go`
   (`CapacityQuotas`, the enforced quota derived onto each one's entry, their
-  Derives from the NodeClaim and Node stores and their one claims set), `nodeclass.go`
+  Derives from the NodeClaim and Node stores, which hold for NodeClaims about to be created), `nodeclass.go`
   (`NodeClasses`, an object store per kind of NodeClass the provider supports,
   `Published` and `FeedStatusOf`), `instancetype.go` (`InstanceTypes`, the
   instance type and offering stores and their reads), `instancetypepublisher.go`
@@ -107,7 +108,7 @@ in `Derived`. See [Claims](#earmark).
   client. `State.Close` stops the stores once the manager stops. See
   [Startup](#startup).
 - **No store exists outside `pkg/cluster` and its subpackages.** A controller builds no store,
-  `Derive`, index, intent handle or claim. A field whose value needs a
+  `Derive`, index, intent handle or hold of its own. A field whose value needs a
   controller's policy is built by a `pkg/cluster` builder the controller calls
   from its `Register` with that policy, such as legacy repair's
   `Clusters.DeriveNodeHealth(nodes, unhealthy)`; while no controller calls it,
@@ -125,12 +126,12 @@ There are two kinds of store. They differ only in where the object comes from:
 | Store | Made with | Object | Written by |
 |---|---|---|---|
 | object store | `NewObjectStore[K, S, D, I](from, opts...)`, with `WithFilter(func(S) bool)` and `WithClock(clk)` | the newest version of each object of kind `S` that `from` holds, keyed by its name for a `string` `K`, and by its namespaced name for a `types.NamespacedName` `K`; any other `K` panics | `from`: the overlay client's `Source` for the kind, or `statetest.Objects` in a `pkg/state` primitive spec, a benchmark or the scheduling properties harness |
-| store | `NewStore[K, O, D, I](opts...)`, with `WithClock(clk)` and `WithEqual(func(a, b O) bool)` | a Go type a feed reports, or the zero `O` for an entry that exists only by its contributions | `Feed`, and `Derive`s and `Earmark`, whose contributions keep an entry |
+| store | `NewStore[K, O, D, I](opts...)`, with `WithClock(clk)` and `WithEqual(func(a, b O) bool)` | a Go type a feed reports, or the zero `O` for an entry that exists only by its contributions | `Feed`, and `Derive`s, whose contributions, holds among them, keep an entry |
 
 - **An entry exists while it has an object, or, in a `NewStore` store, a
   contribution.** An object store's entry drops when the informer deletes the
   object, or a new UID replaces it under the same name. A `NewStore` store's
-  entry exists while a feed reports its object or a `Derive` or a claim
+  entry exists while a feed reports its object or a `Derive` or a hold
   contributes to it, and drops once neither does. An entry of a key alone,
   such as the `Cluster{}` entry, has the zero object, so its store's `O` is `struct{}` and its readers read its key.
 - **Intent drops with its entry.** A new object under an old name starts with
@@ -197,7 +198,7 @@ There are two kinds of store. They differ only in where the object comes from:
 - **`Close`** stops what keeps a store current or holds a timer on it, and
   everything that follows it: an object store stops following its source, each
   `Derive` into the store stops following its source and the stores it
-  `Reads`, after which the `Earmark`s against it don't expire, and the
+  `Reads`, after which the holds against it don't expire, and the
   store's expiry timer stops. It drops every subscriber, so each `Derive` from
   the store, each `Reads` of it and each other `Subscribe`, such as a
   controller's `Source`, sees no change from it again, wherever it was built,
@@ -254,8 +255,8 @@ Each part of an entry has one kind of writer:
 
 - **`Object`**: the informer and the overlay, for object stores; the feed, for
   `NewStore` stores.
-- **`Derived`**: `Derive`s and `Earmark`, and nothing else. A `Derive`'s target
-  is written only by its `Derive`s and `Earmark`.
+- **`Derived`**: `Derive`s, and the holds `Reserve` makes through them, and
+  nothing else. A `Derive`'s target is written only by its `Derive`s.
 - **`Intent`**: the intent's handle. Its holder is the only writer; the store
   only zeroes a value that lapsed.
 
@@ -277,7 +278,7 @@ fields of each key `key(k, entry)` returns in `to`. `field` is a
 
 **One field per `Derive`.** `field` returns the address of one field of the
 `Derived` fields it's given, never the fields themselves: each field has its
-own `Derive`, so each recomputes, compares and settles claims on its own, and
+own `Derive`, so each recomputes, compares and ends holds on its own, and
 one that reads only the object takes `FromObject` though another field of the
 same source doesn't. A single cluster-wide value is a named field of
 `ClusterDerived`, on the `Cluster{}` entry, and never a store of its own. Values one
@@ -391,7 +392,7 @@ value sees the whole entry, as it always has.
   them, which recompute a source whose object is the same, it skips nothing,
   and `P`'s comparison does the work.
 - **Holds work as they do on a `Derive`.** It returns a `*Derivation`, so
-  `Reserve`, `ReserveEach`, `NewEarmark` and `Remove` take it, a hold's value
+  `Reserve`, `ReserveEach` and `Remove` take it, a hold's value
   being a contribution `C`. A source that holds a hold commits on every change,
   whatever its `P`, so the hold ends when its real contribution covers it or
   its object goes.
@@ -440,9 +441,9 @@ contribution's arithmetic is written and tested once:
   `field` names. Its `Update` writes each field of the struct through a
   shared contribution: `f.Requests = p.requests.Update(f.Requests,
   prev.requests)`, so its zero value removes `prev` part by part. A
-  contribution can carry what isn't in its field for the claims settling on
-  it: `nodeClaimUsage` carries whether a NodeClaim's capacity counts, and
-  whether it's deleting, beside the usage it writes. It stays
+  contribution can carry what isn't in its field for its `Covers`:
+  `nodeClaimUsage` carries whether a NodeClaim's capacity counts, and whether
+  it's deleting, beside the usage it writes. It stays
   small, since `Derive` keeps one per source in a
   map, which holds a record over 128 bytes in an allocation of its own:
   `podContribution` keeps flags it turns into a `state.Count` as it writes
@@ -603,16 +604,16 @@ err = s.DriftBackoffs.Update(name, &e)          // from the entry the last write
   about an object the store doesn't hold would outlive it.
 - **A value lapses at its `Until`**, or never for a zero `Until`. The store
   lapses values on its clock (`state.WithClock`): each `Until` is a deadline
-  in the store's expiry heap, which holds the expiries of the claims against
+  in the store's expiry heap, which holds the expiries of the holds against
   the store too, and one timer per store fires at the heap's head. A lapse
   zeroes the value, takes a new version of its field, so an `Update` read
   before it conflicts, and notifies the entry. Writing a new `Until` replaces
   the deadline, an entry that drops drops its deadlines, and `Close` stops the
   timer. Readers read a value with `Intended.At(now)`, which reads it as
   lapsed from its `Until` on, however late the store zeroes it.
-- **A suite steps its fake clock to lapse intent and expire claims.** The
+- **A suite steps its fake clock to lapse intent and expire holds.** The
   timer fires through the clock's `AfterFunc`, which a fake clock runs in the
-  `Step` that passes it, so once `Step` returns, the values and claims due
+  `Step` that passes it, so once `Step` returns, the values and holds due
   have lapsed and expired and their notifications have run. A fake clock runs
   an `AfterFunc` under its own lock, so nothing calls the clock under a
   store's lock, and the timer re-arms at the next deadline after it fires on a
@@ -623,82 +624,105 @@ err = s.DriftBackoffs.Update(name, &e)          // from the entry the last write
   until it's reset so that the next failure escalates, and its window, which
   lapses at its end.
 
-## Earmark
+## Holds
 
-A claim holds a value in an entry's `Derived` fields for an object a caller is
-about to create, such as a node against a static NodePool's node limit or a
-NodeClaim's largest capacity against a NodePool's resource limits, so a
-decision against a limit counts what is already on its way. Admission and the
-handoff to the counted object happen under the store's one lock.
+A hold is a provisional contribution a `Derivation` counts for a source in
+place of its real one, for a decision whose object will record it, such as a
+NodeClaim about to be created against its NodePool's limits, so a decision
+counts what is already on its way. Each source's record in a `Derivation` is a
+slot: its real record and an optional hold. The field counts the hold while
+there is one, and the real record otherwise, so the field moves from one to the
+other in one commit: never both, never neither. Admission and the handoff
+happen under the target store's one lock.
 
 ```go
-reservations, _ := r.nodePools.ReserveReplacements(np.Name, replicas, nodeLimit, 1) // admits atomically against counted + held
-nodeClaim.Reservation = reservations[0]                                             // the provisioner binds or releases it
+reservations := r.nodePools.ReserveReplicas(np.Name, replicas, nodeLimit) // admits atomically, holds counted
+nct.Name = reservations[0].NodeClaimName                                    // the NodeClaim is named before it's created
 ```
 
-- **`state.NewEarmark[H](derivation, field, counts, ttl, onExpire)`** makes
-  claims against the keys a `Derivation` feeds, which expire on the clock of
-  the `Derivation`'s target. A held value `H` is a `state.Contribution[F, H]`
-  to the field `field` points to, as a `Derive`'s does: `Update` from zero
-  holds it, and the zero `H`'s `Update` in place of it releases it. A NodePool's node reservations hold a
-  `state.Count` in `Reserved`, and its resource reservations a
-  `resources.Resources` in `ReservedResources`, each against the `Derive`
-  whose contribution settles it: the node reservations against the NodeClaim
-  counts' (`NodeClaims`), the resource reservations against `Usage`'s, whose
-  `nodeClaimUsage` says whether it counts a NodeClaim's launched capacity or
-  the NodeClaim is deleting. `H` is named when `onExpire`
-  is nil, since nothing else infers it. `counts` returns whether a source's
-  contribution counts what its claim held. Several `Earmark`s can hold against
-  one `Derivation`, each settled by its own `counts`.
-- **`Earmark.Reserve(key, n, value, replacing, admit)`** grants up to `n`
-  claims, one at a time while `admit` accepts the entry's whole `Derived`
-  fields, not only the claims' field, with the claim held.
-  `admit` checks every condition the decision depends on. `n` is the most the
-  caller wants, never a shortfall computed from a read outside `Reserve`.
-  `replacing` are the sources the new objects replace, such as a disruption's
-  candidates, or nil: `admit` sees the fields as if they had stopped
-  contributing, under the same lock.
-- **Every claim ends exactly once.** `Bind` it to its source key once created;
-  the `Derivation` releases it when it counts that source at the claim's own
-  key, one of the set a `Derive` keyed by a set counts it at, at once if it
-  already has, or when the source stops contributing or goes away first, or
-  leaves the claim's key after the `Derivation` saw it there. A source
-  contributing to other keys alone, never seen at the claim's, settles
-  nothing: it counts nothing the claim holds. A source holds at most one claim
-  per key of one `Earmark`, so a NodeClaim holds one per CapacityQuota.
-  `Release` it when the caller drops the create. Otherwise it expires.
-- **Expiry is an event.** A claim not bound, or bound to a source the
-  `Derivation` hasn't seen contributing to the claim's key, expires at its TTL
-  (`ReservationTTL` for NodePools and CapacityQuotas): each such claim is a deadline in its
-  store's expiry heap, with the store's intent lapses, and the store's timer
-  expires the claims due when it fires and notifies the key. A suite steps
-  its fake clock to expire claims, as it does to lapse intent. `onExpire`
-  counts expiries (`karpenter_cluster_state_claims_expired_total`).
+- **`Derivation.Reserve(source, keys, value, ttl, replacing, admit)`** holds
+  `value(real, exists)` as `source`'s contribution to every one of `keys`, all or
+  none: one key for a `Derive` keyed by one, a set for one keyed by a set.
+  `admit(key, e)` sees each key's entry with the hold counted in `e.Derived`:
+  the source's current contribution and what `replacing` contribute, each
+  credited once, taken out, and `value` put in. A refusal holds nothing, leaves a
+  hold the source had as it was, and returns the key that refused. `admit` reads
+  the entry's object too, under the lock; it's pure, cheap and never blocks.
+  `ReserveEach` reserves for each source an iterator yields, under one hold of
+  the lock, until one is refused, for a decision for several objects at once,
+  such as a static NodePool's replicas.
+- **A source is named before its object exists.** A NodeClaim's name is chosen
+  on the client (`cluster.NodeClaimName`, `<nodepool>-<5 random>`, the shape
+  `generateName` gives), so the hold is for the source it will be; a create
+  that returns `AlreadyExists` releases its holds and fails.
+- **`Contribution.Covers(provisional)`** says whether a real record counts what
+  the hold counted, so the commit that counts it ends the hold. The shared
+  contributions cover once the real one contributes anything: a `Count` or a
+  `Sum` that isn't zero, a `Value` that isn't the zero `V`, and
+  `resources.Resources` once it counts a capacity, a resource besides
+  `resources.Node`. A field whose holds need more has its own type:
+  `nodeClaimUsage` covers once the NodeClaim counts a capacity or is deleting,
+  and `nodeClaimCount` always. A real record that doesn't cover the hold
+  changes nothing the field counts.
+- **A real record counts what its hold counted, as soon as it can,** so the
+  commit that counts the object ends the hold. A NodeClaim counts against its
+  NodePool's `Usage` and its CapacityQuotas' `Used` its launch capacity
+  (`launchCapacity`): its `status.capacity` once it has launched, and before
+  then the largest capacity among the instance types its requirements name,
+  read from the instance type store with `Reads`, which is what its hold
+  holds, so it covers the hold once it's created. It counts its
+  `resources.Node` alone, and its hold holds, while the store doesn't hold
+  every one of them.
+- **A source whose real record already covers `value`** is counted already, so
+  `Reserve` holds nothing and succeeds with an empty `Hold`.
+- **A `Reserve` for a source that holds replaces its hold**, all or none, as
+  one move of the field. One that holds what the hold holds, to the same keys,
+  only moves its expiry, and writes and notifies nothing. The hold it replaced
+  is ended, so its stale `Release` does nothing.
+- **Every hold ends**, at the first of: its source's real record covering it;
+  `Release`, for a write that definitely failed (an ambiguous failure leaves it
+  to expire); its TTL (`ReservationTTL`) on the store's clock, a deadline in
+  the store's expiry heap with its intent lapses, counted by `OnExpire`
+  (`karpenter_cluster_state_claims_expired_total`); the source object it's for
+  going, or another UID replacing it, the object being the one the source held
+  at `Reserve`, or the first to appear for a source that didn't exist yet; and
+  a target entry's object going, which ends the hold on that key, and the hold
+  once it holds no key. A TTL that isn't positive never expires, nor does any
+  hold once its `Derivation` stops. `Remove` ends every hold. `Release` is
+  idempotent, and safe on a nil or empty `Hold`.
+- **A suite steps its fake clock to expire holds**, as it does to lapse intent.
 - **Cluster state's timers wait on the clock it was given.** A spec that waits
   for the code under test to block on a shared fake clock gives that code a
   `test.NewClockView(env.Clock)` and waits on the view's `HasWaiters`, which
   counts only the code's own waiters, not cluster state's lapse and expiry
   timers on the same clock.
-- **Each object counts at least once.** An object may count twice for a moment,
-  while it counts before its claim is bound; that only refuses a later
-  admission.
-- **A claim travels with its work**, such as `scheduling.NodeClaim.Reservation`
-  on the NodeClaim a command creates. Every path that drops the work releases
-  it.
+- **A field a decision admits against counts holds; one that's published
+  doesn't.** A NodePool's `Usage` and `NodeClaims` count holds, and its
+  `StatusUsage` and `CreatedNodeClaims` are plain `Derive`s, which
+  `status.resources` and the controllers that act on existing NodeClaims read:
+  `StatusUsage` counts each NodeClaim's `status.capacity` alone. A
+  CapacityQuota's `Used` counts holds, and its `Counted` counts each
+  NodeClaim's and Node's `status.capacity` alone, so the scheduler spends in
+  advance what's held and what in-flight NodeClaims could launch with
+  (`Held`, `QuotaHeld`), and each existing node itself.
+- **A hold travels with its work**, such as `scheduling.NodeClaim.Reservation`
+  on the NodeClaim a command creates. Every path that drops the work before its
+  write releases it.
 - **Fields an `admit` reads share an entry.** Fields share a store only when a
-  consumer, a claim's `admit` above all, needs them consistent.
-- **All-or-nothing across keys** reserves each key in sorted key order and
-  releases everything on a refusal, as `Provisioner.ReserveLimits` does for a
-  NodePool and its CapacityQuotas.
+  consumer, an `admit` above all, needs them consistent.
+- **All-or-nothing across keys is one `Reserve`**, such as a NodeClaim's hold
+  against every CapacityQuota it may match. Holds in different stores, such as
+  a NodePool's and its CapacityQuotas', are reserved one store at a time, and a
+  refusal releases what the others hold, as `Provisioner.ReserveLimits` does.
 - **A `Derive` whose configuration is another store's entries reads them**,
   and is built once with the shared stores. CapacityQuotas are one `Derive`
-  from the NodeClaim store and one from the Node store, keyed by the set of the
-  quotas whose enforced selector selects the source, with `Affects` on the
-  CapacityQuota store, and one claims set against the NodeClaims' `Derive`. The
-  enforced quota is a derived field of the CapacityQuota's own entry, from its
-  spec; a change of it is a sweep, and a claim against a quota whose sweep
-  hasn't applied is refused as not synced (see the quota text in
-  [The node layout](#the-node-layout)). Claims outlive a quota's change of
+  from the NodeClaim store and one from the Node store into `Used`, and two
+  more into `Counted`, keyed by the set of the quotas whose enforced selector
+  selects the source, with `Affects` on the CapacityQuota store. The enforced
+  quota is a derived field of the CapacityQuota's own entry, from its spec; a
+  change of it is a sweep, and a hold against a quota whose sweep hasn't
+  applied is refused as not synced (see the quota text in
+  [The node layout](#the-node-layout)). Holds outlive a quota's change of
   limits or selector: the NodeClaim they hold for is still coming.
 
 ## Reading
@@ -806,7 +830,7 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
 
 1. **`cluster.New` constructs the shared stores,** their `Derive`s and their
    intent handles, the CapacityQuotas' Derives, their enforced quota among them,
-   and claims set among them, whatever the CapacityQuota feature gate: without
+   and holds through them, whatever the CapacityQuota feature gate: without
    it the CapacityQuota store is never started, holds nothing, and its Derives
    count nothing. It reads the gate once, to decide whether `State.Register`
    starts that store. With it, the enforced quota is derived as the store
@@ -1217,8 +1241,8 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   function's result, which would let its caller write the store: it exports
   the store's `Reader`;
 - a `Subscribe` in a `New*` function outside `pkg/state` and `pkg/cluster`;
-- a store, `Derive`, index, intent handle or `Earmark` (`NewObjectStore`,
-  `NewStore`, `Derive`, `DeriveFrom`, `NewIndex`, `NewIntent`, `NewEarmark`) built anywhere
+- a store, `Derive`, index or intent handle (`NewObjectStore`, `NewStore`,
+  `Derive`, `DeriveFrom`, `NewIndex`, `NewIntent`) built anywhere
   but `pkg/state` itself, `pkg/cluster` or a test;
 - outside `pkg/state` and `pkg/cluster`, a call of a `pkg/cluster` builder
   anywhere but a `Register(context.Context, manager.Manager) error` method or a
@@ -1227,8 +1251,8 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   builds one of the above, itself or through a function or method it calls,
   such as `Clusters.DeriveNodeHealth`, or a subpackage's `New`; `cluster.New`,
   which builds the state every controller is given, carries none. There's no
-  exception: the CapacityQuotas' Derives, the enforced quota among them, and
-  claims are built in `cluster.New`;
+  exception: the CapacityQuotas' Derives, the enforced quota among them, are
+  built in `cluster.New`;
 - a `Derive` whose target, a variable or field of the package, is read only as
   a source (`Source`, `Subscribe`, `Synced`, `Close`): wake on the source
   store's narrowed `Source` instead;
@@ -1237,7 +1261,7 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   which runs as a manager runnable;
 - a `RequeueAfter` in a controller that reads stores, unless the line carries
   `//storelint:deadline <reason>` or `//storelint:poll <what it polls>`;
-- a `Derive`'s, a `DeriveFrom`'s or a `NewEarmark`'s `field` that returns its parameter, the
+- a `Derive`'s or a `DeriveFrom`'s `field` that returns its parameter, the
   whole `Derived`, rather than the address of one field (`&d.X`): a func
   literal, a function the package declares, or a variable assigned one;
 - a `Contribution` type without a `statetest.ExpectContribution` test in the
@@ -1298,7 +1322,7 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
 - outside `pkg/state`, tests included, an assignment to an entry's `Derived` or
   a part of it (`e.Derived`, `e.Derived.X`, `p.Derived.X` through a pointer to
   the entry, or through a local defined as `&e.Derived` or `&e.Derived.X`):
-  only `Derive`s and `Earmark` write `Derived`;
+  only `Derive`s, and the holds reserved through them, write `Derived`;
 - outside tests, an assignment to an entry's intent field (`e.Intent.X`,
   `e.Intent.X.Value`, `p.Intent.X` through a pointer to the entry, or through a
   local defined as `&e.Intent` or `&e.Intent.X`) in a package that holds no
@@ -1316,34 +1340,24 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   passed to a func, as `pod.Scheduling`'s `change` does; an `Update` reached
   only in a loop's next iteration; and an `Update` of an entry other than the
   one written;
-- outside `pkg/state` and tests, a `Reserve*` call returning claims (a
-  `*state.Claim`, or a slice of them, such as `cluster.Reservations`) from
-  which a path reaches a return, or the call again around a loop, without the
-  claims being released or bound, returned, stored on a field or passed on.
-  It's a flow check on the function's SSA, and approximate: the claims are
+- outside `pkg/state` and tests, a `Reserve*` call returning holds (a
+  `*state.Hold`, a slice of them, or a struct holding one, such as
+  `cluster.Reservation`) from which a path reaches a return, or the call again
+  around a loop, without the holds being released, returned, stored on a field
+  or passed on. It's a flow check on the function's SSA, and approximate: the holds are
   followed through locals, conversions, slicing and indexing; any call they're
   passed to, `append` among them, takes them over, and isn't followed further;
   a branch on whether there are none (`c == nil`, `len(c) == 0`, `n <= 0` for
   an `n := len(c)`) holds none on its empty side; a branch on how many there
   are, such as a loop over them or over a slice cut to their length, counts as
-  handling them; a path that panics drops nothing. So it misses claims dropped
+  handling them; a path that panics drops nothing. So it misses holds dropped
   inside a loop that handles only some of them, or by whatever they're passed
   to, and it can't see that a refusal (`overReplicas`, a `QuotaRefusal`) means
   nothing was granted: such a path releases what it was given all the same.
-  It checks only functions named `Reserve*`;
-- outside `pkg/state` and tests, a `state.Earmark.Reserve`, or a call of a
-  function that passes one of its parameters on as a `Reserve`'s `n` (the
-  `reserveCount` fact, such as `ReserveReplicas`' `replicas` or
-  `ReserveReplacements`' `wanted`), whose `n` is computed from a `Get` or a
-  `List` of a store's `Reader` or `Index`, or of a `pkg/cluster` type, in the
-  same function: `n` is the most the caller wants, never a shortfall computed
-  from a read outside `Reserve`. It follows `n` back through arithmetic,
-  conversions, loads, fields, elements, phis, a range over a `List`, and the
-  arguments of any call. It doesn't check the wider check-then-act, a store
-  read that gates a `Reserve` whose `admit` doesn't check it again: that needs
-  knowing what `admit` checks, and the static provisioning controller's gate
-  on its read shortfall, which `ReserveReplicas`' `admit` re-checks, is the
-  correct form of it;
+  It checks only functions named `Reserve*`. A hold is reserved for a named
+  source, so there's no count for a caller to compute from a read: a check
+  that a read gates a `Reserve` whose `admit` doesn't check it again would need
+  knowing what `admit` checks, and isn't made;
 - in the tests of a package outside `pkg/state` and `pkg/cluster`, a
   `cluster.New` with no `cluster.WithSources` among its options, which would
   build cluster state over the overlay client rather than the env's Sources: a
@@ -1414,7 +1428,7 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   `expectations.NewClusterState(ctx, env, cloudProvider, opts...)`, which
   builds it over `env.Sources` and closes it when the spec ends, and builds
   there the controllers under test that take it. A new State reads what the API
-  server holds, so no spec sees another's intent, claims or derived fields.
+  server holds, so no spec sees another's intent, holds or derived fields.
   `env.Sources` is the overlay's Source of each kind, which `env.Client`
   observes; `pkg/cluster`'s own package-internal specs, which can't import
   `expectations`, pass `WithSources(env.Sources)` to `New` in `export_test.go`.
@@ -1429,7 +1443,7 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   while it was built. It never notifies a store itself. A spec reconciles only the controller under test, and asserts on
   what the stores show.
 - **What follows from a write settles asynchronously**: derived fields,
-  indexes, counts, wakes and claim settles. A spec asserts it with
+  indexes, counts, wakes and the ends of holds. A spec asserts it with
   `Eventually(func(g Gomega) {...}).Should(Succeed())` or
   `Eventually(...).Should(matcher)`. Every `Eventually` asserts. `Eventually`
   polls real time and never steps `env.Clock`, so a spec that needs time to
@@ -1539,10 +1553,10 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   should enqueue only keys that appear, disappear, or whose narrowed fields
   change" does, and as each controller's Wakes spec does for its narrowed
   `Source` (disruption's "Wakes", "Termination Wakes" and "Hydration Wakes").
-- Test claims as `claims_test.go` does: race reservers that create and delete
-  objects against a recount of what objects count and live claims hold, and
-  check that what objects count stays within the limit ("Earmark should never
-  exceed the limit or count an object zero times"). Collect a goroutine's
+- Test holds as `hold_test.go` does: race reservers that create and delete
+  objects against a recount of what objects and live holds count, and check
+  that what the field counts stays within the limit and counts each source
+  once. Collect a goroutine's
   failures and assert on them after it joins; a Gomega failure inside a
   goroutine holding a lock can hang the spec.
 - Drive a Node's registration window as "Registering window" in

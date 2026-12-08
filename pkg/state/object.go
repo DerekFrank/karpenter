@@ -32,7 +32,7 @@ type clockOption struct{ clock clock.WithDelayedExecution }
 
 func (clockOption) storeOption() {}
 
-// WithClock makes the store's intent values lapse at their Until, and its claims expire, on clk, rather than on the
+// WithClock makes the store's intent values lapse at their Until, and its holds expire, on clk, rather than on the
 // real clock, such as the operator's clock, which a suite steps. clk has AfterFunc, as the real and fake clocks do, or
 // WithClock panics.
 func WithClock(clk clock.Clock) StoreOption {

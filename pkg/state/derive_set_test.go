@@ -22,12 +22,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	ginkgo "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/types"
-	clocktesting "k8s.io/utils/clock/testing"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 )
@@ -142,25 +140,6 @@ var _ = ginkgo.Describe("Derive keyed by a set", func() {
 		for _, k := range keys {
 			Expect(fields(s, k).poolUsage).To(Equal(want[k]), "%s against a recount of the sources' last sets", k)
 		}
-	})
-	ginkgo.It("should settle a claim at one key of its source's set, release one whose source left its key, and keep one never seen at its key", func() {
-		nodeClaims, s := newNodeClaims(), NewStore[string, string, poolFields, struct{}](WithClock(clocktesting.NewFakeClock(time.Now())))
-		d := Derive(nodeClaims.Reader, s, poolsOf, usageOf, usageField)
-		claims := NewEarmark[heldCPU](d, reserved, func(u usage) bool { return u.CPU > 0 }, time.Minute, nil)
-		for _, k := range []string{"x", "y", "z"} {
-			claims.Reserve(k, 1, 4, nil, fitsCPU)[0].Bind(key("a"))
-		}
-		put(nodeClaims, pooledNodeClaim("a", "x,y", 1, "0"))
-		Expect(fields(s, "x").Reserved).To(Equal(4), "x's claim, before its source counts it")
-		Expect(fields(s, "y").Reserved).To(Equal(4), "y's claim, before its source counts it")
-		Expect(fields(s, "z").Reserved).To(Equal(4), "z's claim, whose source isn't seen there")
-		Expect(claims.Reserve("x", 1, 1, []types.NamespacedName{key("a")}, func(f poolFields) bool { return f.Count == 0 })).To(HaveLen(1),
-			"a replacement at one key of a set, crediting the source it replaces there")
-
-		put(nodeClaims, pooledNodeClaim("a", "x", 2, "2"))
-		Expect(fields(s, "x")).To(And(cpuAndCount(2, 1), HaveField("Reserved", 1)), "x, settled by its source counting there")
-		Expect(fields(s, "y").Reserved).To(BeZero(), "y, whose source left it")
-		Expect(fields(s, "z").Reserved).To(Equal(4), "z, whose source was never seen there")
 	})
 })
 

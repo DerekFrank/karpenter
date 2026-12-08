@@ -33,13 +33,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Entry describes one object: the object itself, the fields Derives and Earmark compute about it from other stores,
+// Entry describes one object: the object itself, the fields Derives compute about it from other stores, holds among them,
 // and the intent Karpenter keeps about it.
 type Entry[O, D, I any] struct {
 	// Object is what the entry is about: an API object in an object store, a Go type a feed reports in a store from
 	// NewStore, or the zero O for an entry of such a store that exists only by its contributions.
 	Object O
-	// Derived are the fields computed from other stores, written only by Derives and Earmark.
+	// Derived are the fields computed from other stores, written only by Derives, and the holds Reserve makes on them.
 	Derived D
 	// Intent is what Karpenter decided about the object, written only through intent handles.
 	Intent I
@@ -107,7 +107,7 @@ type core[K comparable, O, D, I any] struct {
 	slots sync.Map // K -> *slot[O, D, I]
 
 	mu sync.Mutex
-	// refs counts each key's contributions and claims, under mu.
+	// refs counts each key's contributions, holds among them, under mu.
 	refs        map[K]int
 	subscribers []*func(Change[K, O, D, I])
 	// pending are the changes made under mu, notified once it's released.
@@ -139,7 +139,7 @@ type core[K comparable, O, D, I any] struct {
 	// equal is whether Feed's object equals the one held, which Feed then doesn't set: WithEqual's, or
 	// reflect.DeepEqual.
 	equal func(a, b O) bool
-	// clock is what intent values lapse and claims expire on, through expiry.
+	// clock is what intent values lapse and holds expire on, through expiry.
 	clock  clock.WithDelayedExecution
 	expiry expiry[K]
 }
@@ -155,7 +155,7 @@ type intentField[I any] struct {
 type Reader[K comparable, O, D, I any] struct{ s *core[K, O, D, I] }
 
 // Store is a store and its writes: Feed, of a store from NewStore. A Derive's target, an intent handle's and an Index's
-// take a Store; Earmark take the *Derivation they hold against.
+// take a Store; a hold is reserved through the *Derivation it holds against.
 type Store[K comparable, O, D, I any] struct{ Reader[K, O, D, I] }
 
 func newCore[K comparable, O, D, I any](clk clock.WithDelayedExecution) *core[K, O, D, I] {
@@ -167,8 +167,8 @@ func newCore[K comparable, O, D, I any](clk clock.WithDelayedExecution) *core[K,
 
 // NewStore returns a store of Go types a feed reports, such as a PVC's resolved driver, or of keys alone, such as the
 // singleton Cluster{} or a NodePool's unhealthy Node counts: an entry exists while a feed reports its object (Feed) or something
-// contributes to it, a Derive or a claim. An entry that exists only by its contributions holds the zero O, so its
-// reader reads its key. Its intent lapses, and its claims expire, on the clock WithClock gives, or on the real clock;
+// contributes to it, a Derive or a hold. An entry that exists only by its contributions holds the zero O, so its
+// reader reads its key. Its intent lapses, and its holds expire, on the clock WithClock gives, or on the real clock;
 // Feed compares objects by WithEqual's func, or by reflect.DeepEqual. It takes no other option, and panics naming one. An O that's a client.Object panics: an API object's store is an
 // object store, and a NewStore object never reaches a client write.
 func NewStore[K comparable, O, D, I any](opts ...StoreOption) *Store[K, O, D, I] {
@@ -335,8 +335,8 @@ func (c *core[K, O, D, I]) touch(key K, reindex []indexer[K, O, D, I]) {
 
 // Close stops everything that keeps the store current or holds a timer on it, and everything that follows it: an
 // object store stops following its source, each Derive into it stops following its source and the stores it Reads,
-// after which the claims of the Earmarks against it don't expire, and its expiry timer stops, after which no value lapses and no
-// claim expires. It drops every subscriber, so each Derive from it, each Reads of it and each other Subscribe, such as
+// after which the holds against it don't expire, and its expiry timer stops, after which no value lapses and no
+// hold expires. It drops every subscriber, so each Derive from it, each Reads of it and each other Subscribe, such as
 // a controller's source, sees no change from it again, and Subscribe to it adds none. The entries stay as they were.
 // It's idempotent.
 func (s *Store[K, O, D, I]) Close() {

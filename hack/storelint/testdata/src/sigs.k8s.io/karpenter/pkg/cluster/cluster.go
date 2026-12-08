@@ -182,20 +182,13 @@ func wholeField(c *Counts) *Counts { return c }
 func deriveFields(nodeClaims *state.Store[string, string, Fields, struct{}]) { // want deriveFields:"builds"
 	counts := state.NewStore[string, struct{}, Counts, struct{}]()
 	key := func(string, state.Entry[string, Fields, struct{}]) string { return "" }
-	d := state.Derive(nodeClaims.Reader, counts, key, nil, func(c *Counts) *int { return &c.Active })
+	state.Derive(nodeClaims.Reader, counts, key, nil, func(c *Counts) *int { return &c.Active })
 	state.Derive(nodeClaims.Reader, counts, key, nil, func(c *Counts) *map[string]int { return &c.Usage.Resources })
 	state.Derive(nodeClaims.Reader, counts, key, nil, usageField)
 	state.Derive(nodeClaims.Reader, counts, key, nil, func(c *Counts) *Counts { return c }) // want `the field func of state.Derive returns its parameter, the whole Derived`
 	state.Derive(nodeClaims.Reader, counts, key, nil, wholeField)                           // want `the field func of state.Derive returns its parameter, the whole Derived`
 	whole := func(c *Counts) *Counts { return c }
 	state.Derive(nodeClaims.Reader, counts, key, nil, whole) // want `the field func of state.Derive returns its parameter, the whole Derived`
-	_ = state.NewEarmark[int](d, func(c *Counts) *int { return &c.Active })
-	_ = state.NewEarmark[int](d, whole) // want `the field func of state.NewEarmark returns its parameter, the whole Derived`
-	var field func(*Counts) *int
-	if key("", state.Entry[string, Fields, struct{}]{}) == "" {
-		field = func(c *Counts) *int { return &c.Active }
-	}
-	_ = state.NewEarmark[int](d, field)
 }
 
 // FleetIntent is the intent on a Fleet's entry, whose maps are the store's own in an entry read without a copy.

@@ -727,7 +727,9 @@ var _ = ginkgo.Describe("Derive", func() {
 		nodeClaims, s, _ := newStores()
 		for range 10 {
 			d := Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
-			NewEarmark[heldCPU](d, reserved, func(usage) bool { return true }, time.Minute, nil)
+			_, _, ok := d.Reserve(types.NamespacedName{Name: "h"}, []string{"x"}, func(usage, bool) usage { return usage{CPU: 1, Count: 1} },
+				time.Minute, nil, func(string, Entry[string, poolFields, struct{}]) bool { return true })
+			Expect(ok).To(BeTrue())
 			d.Remove()
 		}
 		s.s.mu.Lock()
@@ -762,13 +764,17 @@ var _ = ginkgo.Describe("Close", func() {
 		nodeClaims := objectStore[types.NamespacedName, *v1.NodeClaim, struct{}, nodeClaimIntent](WithClock(clk))
 		s := NewStore[string, string, poolFields, struct{}](WithClock(clk))
 		derivation := Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
-		claims := NewEarmark[heldCPU](derivation, reserved, func(u usage) bool { return u.CPU > 0 },
-			time.Minute, nil)
+		hold := func() {
+			ginkgo.GinkgoHelper()
+			_, _, ok := derivation.Reserve(types.NamespacedName{Name: "h"}, []string{"x"}, func(usage, bool) usage { return usage{CPU: 1, Count: 1} },
+				time.Minute, nil, func(string, Entry[string, poolFields, struct{}]) bool { return true })
+			Expect(ok).To(BeTrue())
+		}
 		nomination := testIntent(nodeClaims, nominationOf)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		Expect(write(nodeClaims, nomination, nominationOf, types.NamespacedName{Name: "a"}, Intended[bool]{Value: true, Until: clk.Now().Add(time.Minute)})).To(Succeed())
-		claims.Reserve("x", 1, 1, nil, fitsCPU)
-		Expect(clk.Waiters()).To(Equal(2), "want the lapse timer and the claims' expiry timer")
+		hold()
+		Expect(clk.Waiters()).To(Equal(2), "want the lapse timer and the hold's expiry timer")
 
 		nodeClaims.Close()
 		s.Close()
@@ -776,9 +782,9 @@ var _ = ginkgo.Describe("Close", func() {
 		put(nodeClaims, nodeClaim("b", "x", 2, "4"))
 		_, ok := nodeClaims.Get(types.NamespacedName{Name: "b"})
 		Expect(ok).To(BeFalse(), "followed its source once closed")
-		Expect(fields(s, "x")).To(countedAndHeld(2, 1), "want what the Derive and the claim held when it closed")
+		Expect(fields(s, "x")).To(cpuAndCount(3, 2), "want what the Derive and the hold counted when it closed")
 		Expect(write(nodeClaims, nomination, nominationOf, types.NamespacedName{Name: "a"}, Intended[bool]{Value: true, Until: clk.Now().Add(time.Minute)})).To(Succeed())
-		claims.Reserve("x", 1, 1, nil, fitsCPU)
+		hold()
 		Expect(clk.HasWaiters()).To(BeFalse(), "armed a timer once closed")
 		nodeClaims.Close()
 		s.Close()

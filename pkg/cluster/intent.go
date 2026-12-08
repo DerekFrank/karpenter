@@ -28,7 +28,7 @@ var (
 	IntentConflictsTotal = intent.ConflictsTotal
 	// IntentRetriesTotal counts the conditional intent writes RetryOnConflict read and wrote again after a conflict.
 	IntentRetriesTotal = intent.RetriesTotal
-	// ClaimsExpiredTotal counts claims that expired before the caller that reserved them bound or released them.
+	// ClaimsExpiredTotal counts holds that expired before what they were reserved for counted itself or was released.
 	ClaimsExpiredTotal = intent.ClaimsExpiredTotal
 )
 

@@ -53,16 +53,16 @@ var RetriesTotal = opmetrics.NewPrometheusCounter(
 	opmetrics.Alpha,
 )
 
-// ClaimsExpiredTotal counts claims that expired: the caller that reserved them never bound them to an object cluster
-// state saw, or released them, such as after an ambiguous create failure. A steady rate means a caller drops
-// reservations it should release.
+// ClaimsExpiredTotal counts holds that expired: what they were reserved for never counted itself in their place, nor
+// did the caller release them, such as after an ambiguous write failure, or a NodeClaim that never counted a capacity.
+// A steady rate means a caller drops holds it should release.
 var ClaimsExpiredTotal = opmetrics.NewPrometheusCounter(
 	crmetrics.Registry,
 	prometheus.CounterOpts{
 		Namespace: metrics.Namespace,
 		Subsystem: "cluster_state",
 		Name:      "claims_expired_total",
-		Help:      "Number of claims against limits that expired because the caller that reserved them never bound them to an object cluster state saw, or released them. Labeled by store.",
+		Help:      "Number of holds against limits that expired because what they were reserved for never counted itself in their place, and the caller didn't release them. Labeled by store.",
 	},
 	[]opmetrics.Label{metrics.ClaimStore},
 	opmetrics.Alpha,

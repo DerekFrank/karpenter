@@ -108,7 +108,7 @@ func ProjectObject[K1 comparable, O1 comparable, D1, I1 any](_ K1, e Entry[O1, D
 // was, as FromObject does.
 //
 // project, key and contribution are pure and cheap and never block or do I/O, as a Derive's key and value are.
-// The Derivation is a Derive's: Reserve, ReserveEach, NewEarmark, Remove and Close treat it as they do one, a hold's
+// The Derivation is a Derive's: Reserve, ReserveEach, Remove and Close treat it as they do one, a hold's
 // value being a contribution, a C.
 func DeriveFrom[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, P Projection[P], C Contribution[F, C], KS KeysOf[K1, P, K2]](
 	from Reader[K1, O1, D1, I1], to *Store[K2, O2, D2, I2], key KS, project func(K1, Entry[O1, D1, I1], Deps[K1, O1, D1, I1]) P,

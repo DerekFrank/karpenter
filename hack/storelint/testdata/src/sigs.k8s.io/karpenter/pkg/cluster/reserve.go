@@ -19,7 +19,7 @@ package cluster
 import "sigs.k8s.io/karpenter/pkg/state"
 
 // Reservation holds one node against a pool's limit.
-type Reservation = *state.Claim[int]
+type Reservation = *state.Hold
 
 // Reservations are the Reservations one ReserveNodes granted.
 type Reservations []Reservation
@@ -34,34 +34,29 @@ func (r Reservations) Release() {
 // Pools reserves nodes against each pool's limit.
 type Pools struct {
 	state.Reader[string, string, int, struct{}]
-	claims *state.Earmark[int]
+	nodes *state.Derivation
 }
 
-// ReserveNodes reserves up to wanted nodes, within limit: wanted is its n.
-func (p *Pools) ReserveNodes(name string, limit, wanted int) Reservations { // want ReserveNodes:"reserveCount"
-	return p.claims.Reserve(name, max(0, wanted), 1, nil, func(any) bool { return limit > 0 })
+// ReserveNodes reserves up to wanted nodes, within limit.
+func (p *Pools) ReserveNodes(name string, limit, wanted int) Reservations {
+	var reservations Reservations
+	for range max(0, wanted) {
+		hold, _, _ := p.nodes.Reserve(name, []string{"pool"}, 1, nil, nil, func(string, any) bool { return limit > 0 })
+		if hold == nil {
+			break
+		}
+		reservations = append(reservations, hold)
+	}
+	return reservations
 }
 
 // ReserveSome reserves up to wanted nodes, and returns whether a refusal was over the pool's replicas.
-func (p *Pools) ReserveSome(name string, wanted int) (Reservations, bool) { // want ReserveSome:"reserveCount"
+func (p *Pools) ReserveSome(name string, wanted int) (Reservations, bool) {
 	return p.ReserveNodes(name, 10, wanted), false
 }
 
 // ReserveOne reserves one node, or returns nil.
 func (p *Pools) ReserveOne(name string) Reservation {
-	claims := p.claims.Reserve(name, 1, 1, nil, nil)
-	if len(claims) == 0 {
-		return nil
-	}
-	return claims[0]
-}
-
-// reserveShortfall reserves what the pool lacks of wanted, by a read outside Reserve.
-func (p *Pools) reserveShortfall(name string, wanted int) Reservation { // want reserveShortfall:"reserveCount"
-	e, _ := p.Get(name)
-	claims := p.claims.Reserve(name, wanted-e.Derived, 1, nil, nil) // want `the n of Reserve is computed from a store read \(the Get at line 61\)`
-	if len(claims) == 0 {
-		return nil
-	}
-	return claims[0]
+	hold, _, _ := p.nodes.Reserve(name, []string{"pool"}, 1, nil, nil, nil)
+	return hold
 }
