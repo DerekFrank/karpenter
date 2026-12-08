@@ -17,6 +17,8 @@ limitations under the License.
 package daemonset
 
 import (
+	"testing"
+
 	"github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -83,8 +85,8 @@ var _ = ginkgo.Describe("Template", func() {
 		ds := daemonSet("a", 1, "1")
 		ds.Spec.Template.Spec.NodeSelector = map[string]string{"zone": "a"}
 		unschedulable := []corev1.Taint{{Key: corev1.TaintNodeUnschedulable, Effect: corev1.TaintEffectNoSchedule}}
-		zoneA := scheduling.Share(scheduling.NewLabelRequirements(map[string]string{"zone": "a"}))
-		zoneB := scheduling.Share(scheduling.NewLabelRequirements(map[string]string{"zone": "b"}))
+		zoneA := map[string]string{"zone": "a"}
+		zoneB := map[string]string{"zone": "b"}
 
 		template := templateOfDaemonSet(ds, Latest{})
 		requests := template.Requests()
@@ -100,5 +102,42 @@ var _ = ginkgo.Describe("Template", func() {
 		Expect(sampled.Schedules(unschedulable, zoneA)).To(BeTrue(), "the DaemonSet controller's pods tolerate a cordoned node")
 		Expect(sampled.Schedules(nil, zoneB)).To(BeFalse())
 		Expect(ds.Spec.Template.Spec.Tolerations).To(BeEmpty(), "the template is the store's, unchanged")
+	})
+	ginkgo.It("should match labels as the requirements of the labels are compatible, without allocating", func() {
+		labelSets := []map[string]string{
+			nil,
+			{"zone": "a"},
+			{"zone": "b", "arch": "amd64"},
+			{"zone": "a", "arch": "arm64", "size": "5"},
+		}
+		requirement := func(key string, op corev1.NodeSelectorOperator, values ...string) corev1.NodeSelectorRequirement {
+			return corev1.NodeSelectorRequirement{Key: key, Operator: op, Values: values}
+		}
+		requirementSets := [][]corev1.NodeSelectorRequirement{
+			nil,
+			{requirement("zone", corev1.NodeSelectorOpIn, "a")},
+			{requirement("zone", corev1.NodeSelectorOpNotIn, "a")},
+			{requirement("zone", corev1.NodeSelectorOpExists)},
+			{requirement("zone", corev1.NodeSelectorOpDoesNotExist)},
+			{requirement("arch", corev1.NodeSelectorOpIn, "amd64", "arm64"), requirement("zone", corev1.NodeSelectorOpIn, "a")},
+			{requirement("missing", corev1.NodeSelectorOpNotIn, "x")},
+			{requirement("missing", corev1.NodeSelectorOpIn, "x")},
+			{requirement("size", corev1.NodeSelectorOpGt, "3")},
+			{requirement("size", corev1.NodeSelectorOpLt, "3")},
+		}
+		for _, labels := range labelSets {
+			for _, rs := range requirementSets {
+				r := scheduling.NewNodeSelectorRequirements(rs...)
+				want := scheduling.NewLabelRequirements(labels).Compatible(r) == nil
+				Expect(LabelsCompatible(labels, r)).To(Equal(want), "labels %v, requirements %v", labels, r)
+			}
+		}
+		ds := daemonSet("a", 1, "1")
+		ds.Spec.Template.Spec.NodeSelector = map[string]string{"zone": "a"}
+		template := templateOfDaemonSet(ds, Latest{})
+		labels := map[string]string{"zone": "a", "arch": "amd64"}
+		taints := []corev1.Taint{{Key: "dedicated", Effect: corev1.TaintEffectPreferNoSchedule}}
+		Expect(template.Schedules(taints, labels)).To(BeTrue())
+		Expect(testing.AllocsPerRun(100, func() { template.Schedules(taints, labels) })).To(BeZero())
 	})
 })

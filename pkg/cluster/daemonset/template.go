@@ -20,7 +20,6 @@ import (
 	"maps"
 	"sync"
 
-	"github.com/samber/lo"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -105,13 +104,39 @@ func (t Template) Requests() corev1.ResourceList { return t.computed().requests 
 // DRA returns whether the DaemonSet's pods have DRA requirements.
 func (t Template) DRA() bool { return t.computed().dra }
 
-// Schedules returns whether the DaemonSet's pods schedule to a node of taints and of the requirements of its labels:
-// whether they tolerate the taints and are compatible with the requirements.
-func (t Template) Schedules(taints []corev1.Taint, labels scheduling.SharedRequirements) bool {
+// Schedules returns whether the DaemonSet's pods schedule to a node of taints and labels: whether they tolerate the
+// taints, and one of their requirements is compatible with the labels, as the requirements of the labels would be. It
+// allocates nothing: the requirements are the Template's, built once, and the labels are matched as they are.
+func (t Template) Schedules(taints []corev1.Taint, labels map[string]string) bool {
 	f := t.computed()
-	return ToleratesTaints(taints, f.tolerations) && lo.ContainsBy(f.requirements, func(r scheduling.Requirements) bool {
-		return labels.Compatible(r) == nil
-	})
+	if !ToleratesTaints(taints, f.tolerations) {
+		return false
+	}
+	for _, r := range f.requirements {
+		if LabelsCompatible(labels, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// LabelsCompatible returns whether requirements are compatible with a node of labels, as
+// scheduling.NewLabelRequirements(labels).Compatible(requirements) is nil, without building the labels' requirements:
+// each requirement of a key the labels lack is NotIn or DoesNotExist, and each of a key they have allows its value.
+func LabelsCompatible(labels map[string]string, requirements scheduling.Requirements) bool {
+	for key, r := range requirements {
+		value, ok := labels[key]
+		if !ok {
+			if op := r.Operator(); op != corev1.NodeSelectorOpNotIn && op != corev1.NodeSelectorOpDoesNotExist {
+				return false
+			}
+			continue
+		}
+		if !r.Has(value) {
+			return false
+		}
+	}
+	return true
 }
 
 // controllerTolerations are the tolerations the DaemonSet controller adds to each pod it creates
@@ -138,7 +163,13 @@ func ToleratesTaints(taints []corev1.Taint, tolerations []corev1.Toleration) boo
 		if taints[i].Effect == corev1.TaintEffectPreferNoSchedule {
 			continue
 		}
-		if !lo.ContainsBy(tolerations, func(t corev1.Toleration) bool { return t.ToleratesTaint(logging.NopLogger, &taints[i], true) }) {
+		tolerated := false
+		for j := range tolerations {
+			if tolerated = tolerations[j].ToleratesTaint(logging.NopLogger, &taints[i], true); tolerated {
+				break
+			}
+		}
+		if !tolerated {
 			return false
 		}
 	}

@@ -1002,8 +1002,10 @@ type Derived struct {
   template's otherwise, and without the DaemonSets with DRA requirements. A
   pod binding to the Node and a DaemonSet's status change recompute nothing; a
   DaemonSet's add, removal or `Template` change recomputes every Node. Each
-  recompute is a new value, compared by identity, and the NodeClaim entry
-  carries it in `Linked.DaemonOverhead`. `NodeView.DaemonOverhead` and
+  recompute is compared by quantity, so one that leaves a Node's overhead as it
+  was writes neither the Node's entry nor its NodeClaim's, and the NodeClaim
+  entry carries it in `Linked.DaemonOverhead`. A `Template` matches a Node's
+  labels with its requirements, built once, without allocating. `NodeView.DaemonOverhead` and
   `NodeView.DaemonSetRemaining`, less the DaemonSet pods bound to the Node,
   computed on each read, read it while the view's labels and taints are the
   Node's own, an unmanaged Node's or an initialized managed Node's that isn't
@@ -1530,7 +1532,11 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   pass steps the clock before the `Eventually`. An assertion that reads only
   the object just written needs no `Eventually`.
 - **Production code carries no test-only hooks**: no interface, setter or
-  method exists only so a spec can swap or fail a dependency.
+  method exists only so a spec can swap or fail a dependency. The one
+  exception is `node.Store.deriveDaemonOverhead`'s unexported `overheadOf`,
+  which the node package's "DaemonOverhead" specs wrap to count recomputes,
+  since the overhead compares by quantity and an unequal write no longer shows
+  one.
 - **`env.APIServer`** reads back a controller's write to a kind the overlay
   doesn't record.
 - **`NewClusterState` runs the instance type feed**, the production
@@ -1595,6 +1601,12 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
     `pkg/cluster`, whose CapacityQuota source reports unsynced until the spec
     opens it, over the envtest overlay's, and "doesn't back off when the
     CapacityQuotas haven't synced" in disruption's queue;
+  - recompute counts in `pkg/cluster/node`, which wrap an unexported
+    function the envtest suite can't reach: "DaemonOverhead should recompute
+    no Node's overhead on a DaemonSet's status change", "DaemonOverhead should
+    recompute no Node's overhead as a pod binds to it" and "DaemonOverhead
+    should write no Node entry on a template change that doesn't change the
+    Node's overhead";
   - the benchmarks in `pkg/cluster` (`*_benchmark_test.go`, and the store
     memory benchmark in `nodestate_test.go`), the provisioning scheduling
     benchmarks that build cluster state through `emptyState`

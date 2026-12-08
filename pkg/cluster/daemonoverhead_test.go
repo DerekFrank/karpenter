@@ -69,12 +69,12 @@ var _ = Describe("DaemonSet overhead", func() {
 			}).Should(Succeed())
 		}
 	}
-	// expectKept expects each Node's overhead to stay the one it holds: identity, as each recompute is a new one.
+	// expectKept expects each Node's overhead to stay the one it holds, unwritten: the node package's specs count recomputes.
 	expectKept := func(was map[string]*node.DaemonOverhead, nodes ...*corev1.Node) {
 		GinkgoHelper()
 		Consistently(func(g Gomega) {
 			for _, n := range nodes {
-				g.Expect(overheadOf(n)).To(BeIdenticalTo(was[n.Name]), "Node %s's overhead was recomputed", n.Name)
+				g.Expect(overheadOf(n)).To(BeIdenticalTo(was[n.Name]), "Node %s's overhead was written", n.Name)
 			}
 		}, 500*time.Millisecond).Should(Succeed())
 	}
@@ -134,7 +134,7 @@ var _ = Describe("DaemonSet overhead", func() {
 		ExpectDeleted(ctx, env.Client, ds)
 		expectOverhead("0", 0, gpu, plain, tainted)
 	})
-	It("should recompute no Node's overhead on a DaemonSet's status change", func() {
+	It("should keep every Node's overhead on a DaemonSet's status change", func() {
 		ds := daemonSet("1", nil)
 		ExpectApplied(ctx, env.Client, ds)
 		expectOverhead("1", 1, gpu, plain)
@@ -146,7 +146,7 @@ var _ = Describe("DaemonSet overhead", func() {
 		Expect(e.Object.Status.NumberReady).To(BeNumerically("==", 1), "the store holds the status change")
 		expectKept(was, gpu, plain, tainted)
 	})
-	It("should recompute no Node's overhead as a pod binds to it", func() {
+	It("should keep every Node's overhead as a pod binds to it", func() {
 		ds := daemonSet("1", nil)
 		ExpectApplied(ctx, env.Client, ds)
 		first := daemonPod(ds, "a", "1")
