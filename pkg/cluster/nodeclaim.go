@@ -107,6 +107,8 @@ type NodeClaims struct {
 	// byProviderID is NodeClaimsByProviderID, and byNodePool indexes the NodeClaims by their NodePool label.
 	byProviderID *NodeClaimIndex[string]
 	byNodePool   *NodeClaimIndex[string]
+	// byUID indexes the NodeClaims by UID, which a tracked Node's owner reference resolves to (deriveNodes).
+	byUID *NodeClaimIndex[types.UID]
 	// bufferPods are the buffer pod counts of the provisioner's last scheduling pass, by NodeClaim name, which the
 	// BufferPods handle feeds and HasBufferPods reads.
 	bufferPods *state.Store[string, BufferPodCount, struct{}, struct{}]
@@ -149,6 +151,9 @@ func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKin
 		byProviderID: state.NewIndex(store, func(_ string, e NodeClaimEntry) []string {
 			return lo.Ternary(e.Object.Status.ProviderID != "", []string{e.Object.Status.ProviderID}, nil)
 		}),
+		byUID: state.NewIndex(store, func(_ string, e NodeClaimEntry) []types.UID {
+			return lo.Ternary(e.Object.UID != "", []types.UID{e.Object.UID}, nil)
+		}),
 		byNodePool: state.NewIndex(store, func(_ string, e NodeClaimEntry) []string {
 			return lo.Ternary(e.Object.Labels[v1.NodePoolLabelKey] != "", []string{e.Object.Labels[v1.NodePoolLabelKey]}, nil)
 		}),
@@ -159,14 +164,11 @@ func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKin
 }
 
 // deriveNodes carries each tracked Node and its usage to the Linked field of the entry of the NodeClaim its
-// owner reference names, by name and UID. It reads the Node's whole entry, so a pod bound to the Node changes the
-// NodeClaim's entry too, and Reads the NodeClaim it names, so a NodeClaim that appears, or is recreated under the
-// name, is joined again.
+// owner reference names, by its UID (linkedNodeKey). It reads the Node's whole entry, so a pod bound to the Node
+// changes the NodeClaim's entry too, and its selector resolves through the NodeClaims' UIDs, so a NodeClaim that
+// appears, or is recreated under the name, is joined in its own write.
 func (n *NodeClaims) deriveNodes(nodes *node.Store) {
-	state.Derive(nodes.Reader, n.store, n.linkedNodeKey, linkedNodeOf, linkedField,
-		state.Reads(n.Reader, func(_ string, e node.Entry) []string {
-			return lo.Ternary(node.OwnerNodeClaim(e.Object) != "", []string{node.OwnerNodeClaim(e.Object)}, nil)
-		}))
+	state.Derive(nodes.Reader, n.store, n.linkedNodeKey, linkedNodeOf, linkedField)
 }
 
 // Launched returns whether the NodeClaim has a providerID: its instance exists.
@@ -199,22 +201,18 @@ func (n *NodeClaims) BufferPodCount(e NodeClaimEntry) int {
 	return b.Object.Count
 }
 
-// linkedNodeKey is the NodeClaim a tracked Node links to: the one its owner reference names, by name and UID. A Node
+// linkedNodeKey is the NodeClaim a tracked Node links to: the one whose UID its owner reference names. A Node
 // whose owner reference names another UID, such as one left from an earlier NodeClaim of the same name, links to
 // nothing.
-func (n *NodeClaims) linkedNodeKey(_ string, e node.Entry) string {
+func (n *NodeClaims) linkedNodeKey(_ string, e node.Entry) state.GenericSelector[string] {
 	if !node.Tracked(e.Object) {
-		return ""
+		return nil
 	}
 	owner, ok := node.OwnerReference(e.Object)
 	if !ok {
-		return ""
+		return nil
 	}
-	nodeClaim, ok := n.Get(owner.Name, client.UnsafeDisableDeepCopy)
-	if !ok || nodeClaim.Object.UID != owner.UID {
-		return ""
-	}
-	return owner.Name
+	return state.Containing(n.byUID, owner.UID)
 }
 
 // linkedNodeOf is a tracked Node's contribution to the NodeClaim its owner reference names: the Node and its usage. A

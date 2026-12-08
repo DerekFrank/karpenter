@@ -148,6 +148,39 @@ var _ = Describe("Node stores", func() {
 			}()
 		}
 	})
+	It("should link a Node to the NodeClaim its owner reference names once that NodeClaim appears, in the NodeClaim's own write", func() {
+		ctx, cancel := context.WithCancel(options.ToContext(context.Background(), test.Options()))
+		defer cancel()
+		s, srcs := unsyncedState(ctx, cpfake.NewCloudProvider())
+		startState(GinkgoT(), ctx, s, srcs)
+		var linked []bool
+		DeferCleanup(s.NodeClaims.Subscribe(func(c state.Change[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]) {
+			if c.Exists {
+				linked = append(linked, c.New.Derived.Linked.Node != nil)
+			}
+		}))
+		owned := func(uid types.UID) *corev1.Node {
+			n := test.Node(test.NodeOptions{ObjectMeta: metav1.ObjectMeta{Name: "n", UID: "n", ResourceVersion: map[types.UID]string{"first": "1", "second": "2"}[uid]}, ProviderID: "fake://p"})
+			n.OwnerReferences = []metav1.OwnerReference{{APIVersion: "karpenter.sh/v1", Kind: "NodeClaim", Name: "nc", UID: uid}}
+			return n
+		}
+		srcs.Put(owned("first"))
+		nodeClaim := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "nc", UID: "first", ResourceVersion: "1"}})
+		nodeClaim.Status.ProviderID = "fake://p"
+		srcs.Put(nodeClaim)
+		Expect(linked).To(And(Not(BeEmpty()), HaveEach(true)), "the NodeClaim's first write, and each after, carries the Node that came before it")
+
+		// Recreated under its name, the NodeClaim isn't the one the Node names, until the Node names it.
+		srcs.Remove(nodeClaim)
+		recreated := nodeClaim.DeepCopy()
+		recreated.UID, recreated.ResourceVersion = "second", "2"
+		linked = nil
+		srcs.Put(recreated)
+		Expect(linked).To(And(Not(BeEmpty()), HaveEach(false)), "the Node names the old UID")
+		linked = nil
+		srcs.Put(owned("second"))
+		Expect(linked).To(Equal([]bool{true}), "the Node names the new UID")
+	})
 })
 
 func heapInUse() float64 {
