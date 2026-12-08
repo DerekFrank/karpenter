@@ -4,36 +4,37 @@ Karpenter keeps the cluster in stores. A store is a map from a key to an
 entry, and an entry describes one object:
 
 ```go
-type Entry[O, D, I any] struct {
+type Entry[O, D any] struct {
     Object  O // what the entry is about
-    Derived D // fields computed from other stores
-    Intent  I // what Karpenter decided about the object
+    Derived D // fields computed from other stores, and the holds among them
 }
 ```
 
-| | Object | Derived | Intent |
-|---|---|---|---|
-| What | an API object, or a Go type Karpenter or the provider defines | values computed from other stores: a NodePool's NodeClaim usage, the pod requests on a Node | what Karpenter decided and is still doing: a node marked for deletion, a nomination |
-| Written by | the informer and the overlay; a feed; nothing, for an entry of a key alone | `Derive`s, and the holds `Reserve` makes on them | the intent's handle, held by its one writer |
-| Consistency | an entry reads as one version | each field may lag the object and other stores, and converges | each write is atomic with the entry it's on |
+| | Object | Derived |
+|---|---|---|
+| What | an API object, or a Go type Karpenter or the provider defines | values computed from other stores: a NodePool's NodeClaim usage, the pod requests on a Node; and what Karpenter decided and is still doing, held on them: a node marked for deletion, a nomination |
+| Written by | the informer and the overlay; a feed; nothing, for an entry of a key alone | `Derive`s, and the holds `Reserve` and `Set` make on them |
+| Consistency | an entry reads as one version | each field may lag the object and other stores, and converges |
 
 A decision that completes with one write, such as a NodeClaim's
 `karpenter.sh/disrupted` taint, is a fact: it's written to the object, and
 the overlay serves it as soon as the write returns. A decision that takes a
 while to come true, and that other decisions count meanwhile, is a hold: a
 provisional contribution in `Derived`, in place of the one its object will make.
-See [Holds](#holds).
+See [Holds](#holds). A record of a decision that nothing admits against, such
+as the buffer pods a scheduling pass placed, is the object of a plain
+`NewStore` store, fed by its one writer's handle. See [Handles](#handles).
 
 ## Layout
 
 - **`pkg/state`** holds the primitives, which know no object kinds: `Entry`,
   `Store` and `Reader` (`NewObjectStore`, `NewStore`, with `WithClock`,
-  `WithEqual` and `WithFilter`), `Derive` (`Derivation`, `Contribution`, `Keys`,
-  and the option `FromObject`), `Tile` (`TileOf`,
+  `WithEqual` and `WithFilter`), `Derive` (`Derivation`, `Contribution`, `Keys`),
+  `Tile` (`TileOf`,
   `ObjectTile` and `Object`, `SemanticTileOf` and `Semantic`, `Equaler`),
   `DeriveFrom` (`KeysOf`), the shared contributions `Count`, `Sum`
-  and `Value`, and `Keyed`, one source's key of a persistent `Map` field, `NewIndex` and `NewOrderedIndex` (`Index`), `NewIntent` (`Intent`, `Intended`),
-  `Derivation.Reserve` and `ReserveEach` (`Hold`, `OnExpire`), and the sources `Reader.Source`, `Requires`
+  and `Value`, and `Keyed`, one source's key of a persistent `Map` field, `NewIndex` and `NewOrderedIndex` (`Index`),
+  `Derivation.Reserve`, `ReserveEach`, `Set` and `Release` (`Hold`, `OnExpire`), and the sources `Reader.Source`, `Requires`
   and `Wake`. The shared contribution to a `corev1.ResourceList` field is
   `resources.Resources`, in `pkg/utils/resources`, so `pkg/state` knows no
   resource lists.
@@ -43,10 +44,10 @@ See [Holds](#holds).
   its reads include its own writes before the informer delivers them.
 - **`pkg/cluster/<kind>`** holds one kind's store, built from those
   primitives: its entry types, its derived fields and the `Derive`s that
-  compute them, its indexes and its intent handles. Inside a subpackage, names
+  compute them, its indexes and its handles. Inside a subpackage, names
   drop the kind the package name carries: `Store` (the kind's store, its
   `Reader` embedded, which `State.Register` adds as a manager runnable),
-  `Entry`, `Derived`, `Intent`, `Index[V]` and `New`. The subpackages so far
+  `Entry`, `Derived`, `Index[V]` and `New`. The subpackages so far
   are `pvc` (`Store`, the PVCs' resolved `Driver`s), `pod` (`Store`, with
   `ByNode`, `ByNamespacedNode` and `ByDaemonSet`, `Derived`, its `Volumes`, the
   drivers of the PVCs it mounts (`MountedClaims`), from `DeriveVolumes`, `DaemonSetPod`,
@@ -64,12 +65,7 @@ See [Holds](#holds).
   `NewIndex`, for a builder whose index is on the Nodes). They import each
   other in one direction, `pvc`, then `pod`, whose `Volumes` read the PVCs' drivers, then `csinode` and
   `daemonset`, then `node`, and never
-  `pkg/cluster`. **`pkg/cluster/internal/intent`** holds what every kind's
-  handles share: `New`, which counts every handle's conflicts,
-  `RetryOnConflict`, `Write`, `CountHoldExpiry`, and the intent conflict, intent
-  retry and hold expiry counters, which `pkg/cluster` re-exports as
-  `IntentConflictsTotal`, `IntentRetriesTotal`, `ClaimsExpiredTotal` and
-  `RetryOnConflict`.
+  `pkg/cluster`.
 - **`pkg/cluster`** wires them into `State`, and holds the kinds not yet in a
   subpackage, one file and one type per object or synthetic object: `nodeclaim.go`
   (`NodeClaims`, the managed nodes, with `NodeClaimsByProviderID` and an
@@ -97,13 +93,14 @@ See [Holds](#holds).
   instance type and offering stores and their reads), `instancetypepublisher.go`
   (the `InstanceTypePublisher` handle of those stores and of each NodeClass's
   published generation), `nodeoverlay.go` (`NodeOverlays`, and the `Adjustments`
-  handle of their adjustments) and `intent.go` (the re-exports of
-  `pkg/cluster/internal/intent`). `state.go` composes them.
+  handle of their adjustments) and `holds.go` (`ClaimsExpiredTotal`, the
+  counter of the holds that expire, which each Derive that holds counts
+  through `OnExpire`). `state.go` composes them.
   See [The instance type layout](#the-instance-type-layout).
   `pkg/cluster/prediction` and `pkg/cluster/virtualpods` hold the prediction
   store and the CapacityBuffer virtual pods.
 - **`cluster.State`** holds every store's Reader, the indexes on them and the
-  intent handles. `cluster.New` builds it once, where the operator is wired
+  handles. `cluster.New` builds it once, where the operator is wired
   (`kwok/main.go`), and passes it to `controllers.NewControllers`, which gives
   each controller the Readers it reads and the handles it writes: the
   disruption queue gets `Deletion`, the provisioner gets `Nomination`,
@@ -116,7 +113,7 @@ See [Holds](#holds).
   client. `State.Close` stops the stores once the manager stops. See
   [Startup](#startup).
 - **No store exists outside `pkg/cluster` and its subpackages.** A controller builds no store,
-  `Derive`, index, intent handle or hold of its own. A field whose value needs a
+  `Derive`, index, handle or hold of its own. A field whose value needs a
   controller's policy is built by a `pkg/cluster` builder the controller calls
   from its `Register` with that policy, such as legacy repair's
   `Clusters.DeriveNodeHealth(nodes, unhealthy)`; while no controller calls it,
@@ -133,8 +130,8 @@ There are two kinds of store. They differ only in where the object comes from:
 
 | Store | Made with | Object | Written by |
 |---|---|---|---|
-| object store | `NewObjectStore[K, S, D, I](from, opts...)`, with `WithFilter(func(S) bool)` and `WithClock(clk)` | the newest version of each object of kind `S` that `from` holds, keyed by its name for a `string` `K`, and by its namespaced name for a `types.NamespacedName` `K`; any other `K` panics | `from`: the overlay client's `Source` for the kind, or `statetest.Objects` in a `pkg/state` primitive spec, a benchmark or the scheduling properties harness |
-| store | `NewStore[K, O, D, I](opts...)`, with `WithClock(clk)` and `WithEqual(func(a, b O) bool)` | a Go type a feed reports, or the zero `O` for an entry that exists only by its contributions | `Feed`, and `Derive`s, whose contributions, holds among them, keep an entry |
+| object store | `NewObjectStore[K, S, D](from, opts...)`, with `WithFilter(func(S) bool)` and `WithClock(clk)` | the newest version of each object of kind `S` that `from` holds, keyed by its name for a `string` `K`, and by its namespaced name for a `types.NamespacedName` `K`; any other `K` panics | `from`: the overlay client's `Source` for the kind, or `statetest.Objects` in a `pkg/state` primitive spec, a benchmark or the scheduling properties harness |
+| store | `NewStore[K, O, D](opts...)`, with `WithClock(clk)` and `WithEqual(func(a, b O) bool)` | a Go type a feed reports, or the zero `O` for an entry that exists only by its contributions | `Feed`, and `Derive`s, whose contributions, holds among them, keep an entry |
 
 - **An entry exists while it has an object, or, in a `NewStore` store, a
   contribution.** An object store's entry drops when the informer deletes the
@@ -142,8 +139,8 @@ There are two kinds of store. They differ only in where the object comes from:
   entry exists while a feed reports its object or a `Derive` or a hold
   contributes to it, and drops once neither does. An entry of a key alone,
   such as the `Cluster{}` entry, has the zero object, so its store's `O` is `struct{}` and its readers read its key.
-- **Intent drops with its entry.** A new object under an old name starts with
-  no intent.
+- **Holds drop with their target entry.** A new object under an old name
+  starts with no holds. See [Holds](#holds).
 - **`Derived` waits for its object.** Contributions to a key whose entry
   doesn't exist, such as the pods bound to a Node the store hasn't seen yet,
   are kept, and the entry has them once its object arrives. `Get` returns
@@ -286,10 +283,8 @@ Each part of an entry has one kind of writer:
 
 - **`Object`**: the informer and the overlay, for object stores; the feed, for
   `NewStore` stores.
-- **`Derived`**: `Derive`s, and the holds `Reserve` makes through them, and
-  nothing else. A `Derive`'s target is written only by its `Derive`s.
-- **`Intent`**: the intent's handle. Its holder is the only writer; the store
-  only zeroes a value that lapsed.
+- **`Derived`**: `Derive`s, and the holds `Reserve` and `Set` make through
+  them, and nothing else. A `Derive`'s target is written only by its `Derive`s.
 
 Data Karpenter reads with I/O lives in its own store, keyed by its own
 object, and drops with that object: a CSINode in the CSINode object store, a
@@ -304,14 +299,13 @@ use it.
 `Derived` fields up to date from `from`'s entries: each entry of `from`
 contributes `value(k, entry)` to the field `field` points to in the `Derived`
 fields of each key `key(k, entry)` returns in `to`. `field` is a
-`func(*D) *F`, as `NewIntent`'s is: `func(f *NodePoolFields) *int { return
-&f.Drifted }`.
+`func(*D) *F`: `func(f *NodePoolFields) *int { return &f.Drifted }`.
 
 **One field per `Derive`.** `field` returns the address of one field of the
 `Derived` fields it's given, never the fields themselves: each field has its
 own `Derive`, so each recomputes, compares and ends holds on its own, and
-one that reads only the object takes `FromObject` though another field of the
-same source doesn't. A single cluster-wide value is a named field of
+one that reads only the object is a `DeriveFrom` of `state.ObjectTile` though
+another field of the same source isn't. A single cluster-wide value is a named field of
 `ClusterDerived`, on the `Cluster{}` entry, and never a store of its own. Values one
 contribution computes together stay one struct field, such as
 `NodeClaimDerived.Linked`, `node.Derived.Usage` and `NodePoolFields.NodeHealth`.
@@ -358,19 +352,17 @@ its source filled sees everything. `Remove` takes back
 everything the `Derivation` contributed and leaves nothing behind in its
 target, for a `Derive` whose configuration is replaced.
 
-**`FromObject()`** is the option of a `Derive` whose key and value read only
-the source's object, such as a Node's NodePool label: it recomputes only when
-the object changes, so a change of the entry's `Derived`, such as a pod binding
-to the Node, costs a comparison. The source's object type is comparable, as a
-pointer to an API object is. A `DeriveFrom` reads the object through
-`state.ObjectTile` instead, and panics with `FromObject`.
+**A `Derive` whose key and value read only the source's object is a
+`DeriveFrom` of `state.ObjectTile(store)`**, such as a Node's NodePool label:
+it recomputes only when the object changes, so a change of the entry's
+`Derived`, such as a pod binding to the Node, costs a comparison. The source's
+object type is comparable, as a pointer to an API object is.
 
 **A `Derive` is a `DeriveFrom` of the whole entry.** It's one implementation:
 `Derive` runs the `DeriveFrom` of a Tile that is the source entry, which no
-change leaves equal, or, with `FromObject`, the entry's object compared by
-identity. A plain `Derive` recomputes on every change of its source entry;
-the committed record is the source's slot, so a commit allocates nothing more
-than it did.
+change leaves equal. A `Derive` recomputes on every change of its source
+entry; the committed record is the source's slot, so a commit allocates
+nothing more than it did.
 
 ### DeriveFrom
 
@@ -401,7 +393,7 @@ state.DeriveFrom(pods, nodes,
 ```
 
 `DeriveFrom(source, to, key, contribution, field, opts...)` is a `Derive` of
-tiles. `opts` are a `Derive`'s, but `FromObject`: the Tile of the object is
+tiles. `opts` are a `Derive`'s; the Tile of the object alone is
 `ObjectTile`.
 
 - **`key(k, tile)` and `contribution(k, tile)` see only the source tile**:
@@ -416,7 +408,7 @@ tiles. `opts` are a `Derive`'s, but `FromObject`: the Tile of the object is
   contributes to the Nodes it schedules to.
 - **A source change runs the source tile.** A change of an entry that existed
   and still does, whose tile before and after is equal, is skipped from the
-  change alone, as `FromObject` skips one that leaves the object as it was. Any
+  change alone, as an `ObjectTile` skips one that leaves the object as it was. Any
   other compares the tile of the slot it reads with the one the committed
   contribution was computed from, without a lock: an equal one runs no key and
   no contribution, commits nothing and notifies no one. A commit is refused
@@ -428,8 +420,8 @@ tiles. `opts` are a `Derive`'s, but `FromObject`: the Tile of the object is
   comparing the contribution with its own `Equal`.
 - **`state.ObjectTile(store)` is the Tile that is the object**,
   `state.Object[O]`, compared by identity, so a change of the entry's
-  `Derived` or `Intent`, or a touch a sweep makes, is equal.
-  It's `FromObject` as a Tile.
+  `Derived`, or a touch a sweep makes, is equal. A `Derive` that reads only
+  the object is a `DeriveFrom` of it.
 - **Holds work as they do on a `Derive`.** It returns a `*Derivation`, so
   `Reserve`, `ReserveEach`, `Set`, `Release` and `Remove` take it, a hold's
   value being a contribution `C`. A source that holds a hold skips the tile
@@ -442,10 +434,8 @@ tiles. `opts` are a `Derive`'s, but `FromObject`: the Tile of the object is
   that isn't positive), or with the source object, a new UID, or the target
   entry. A `Set` replaces what the source holds, and one of an equal value to
   the same keys only extends its TTL, notifying nothing. It's not a `Reserve*`,
-  since there's no `Hold` for storelint's claims check to follow: its writer
+  since there's no `Hold` for storelint's hold check to follow: its writer
   ends it by its source, so values that replace each other need no handles.
-- **It takes no `DeriveOption`.** A Derive that needs `OnExpire` stays a
-  `Derive`.
 
 ### GenericSelector
 
@@ -625,88 +615,59 @@ request behind them.
   CapacityQuota Derives' `quotaSelector` does with each quota's enforced
   selector.
 
-## Intent
+## Handles
 
 ```go
-e, ok := s.NodePools.Get(name)              // the NodePool and its Intent are deep copies
-e.Intent.DriftWindow = state.Intended[int]{Value: 1, Until: now.Add(time.Minute)} // lapses at Until
-err := s.DriftWindows.Update(name, &e)          // apierrors.IsConflict, IsNotFound
-e.Intent.DriftBackoff.Value.Level++             // change the handle's field
-err = s.DriftBackoffs.Update(name, &e)          // from the entry the last write wrote back
+hold, ok := s.Deletion.Reserve(name, ttl, allows) // the node's disruption, held against its NodePool's budget
+ok = hold.Mark(true)                              // its deletion mark, a hold on the NodeClaim's Derived.Deleting
+s.BufferPods.Replace(counts)                      // the buffer pod counts, a plain store's objects, fed
 ```
 
-- **Intent is a field group on the object's entry**, read with the object, and
-  each field is a `state.Intended[V]{Value, Until}`.
-- **Each intent has a typed handle**,
-  `state.NewIntent(store, field, resource, name, conflicted)`, whose only
-  method is `Update`. It mirrors controller-runtime's `client.Update` with the
-  optimistic lock on: `Get` the entry from the store's `Reader`, change
-  `e.Intent.<field>`, then `handle.Update(key, &e) error`. It writes only the
-  handle's field, as `Status().Update` writes only status. Clearing a field is
-  writing its zero value. A reader reads the field from the entry with
-  `Intended.At(now)`. The errors `Update` returns name `resource`, the key and
-  the intent's `name`, and `Update` calls `conflicted`, if it isn't nil, on
-  each conflict: `pkg/cluster/internal/intent`'s `New`, which every handle goes through,
-  counts them.
-- **An `Update` conflicts when the entry's underived data changed since the
-  read**: the object (a new resourceVersion or UID in an object store, a new
-  object fed to a `NewStore` store, or the object or the entry going and
-  coming back), or the handle's own field (another write of it, or its value
-  lapsing). A `Derived` change never conflicts, nor does a write to
-  another intent field. Each entry carries the version of its object and of
-  each intent field, which every copy keeps. A conflict returns an error for
-  which `apierrors.IsConflict` is true, and an entry that's gone one for which
-  `apierrors.IsNotFound` is; on success `Update` writes the committed entry,
-  at its new version, back into `e`.
-- **A writer that can requeue returns a conflict to its controller**, as the
-  undrifted reset does. One that can't, inside a
-  scheduling pass or as a command completes, reads and writes again with
-  `cluster.RetryOnConflict`. `karpenter_cluster_state_intent_conflicts_total`
-  counts every conflict `Update` returns, by store and field, and
-  `karpenter_cluster_state_intent_retries_total` each retry.
-- **`pkg/cluster` wraps each handle in a type its one writer holds**:
-  `BufferPods` (`Replace`) for the provisioner,
-  `pod.Scheduling` (`Ack`, `MarkDecisions`, `MapToNodeClaims`, on the pods'
-  entries) for the provisioner and the pod controller that acks the pods it
-  triggers it for, `Registrations` (`Record`) for the NodeClaim lifecycle
-  controller, whose recorded launch outcomes the registration health
-  controller reads to set `NodeRegistrationHealthy`, `DriftBackoffs` and
-  `DriftWindows` (`Update`, `Reset`, one per field, each reading the
-  NodePools' entries it writes) for disruption, and `Adjustments`
-  (`Publish`) for the nodeoverlay controller, which records on each
-  NodeClass's entry the published generation it matched the overlays
-  against, and `InstanceTypePublisher` (`Publish`, `Attempt`, `Drop`) for the
-  instance type feed, which writes a NodeClass's published generation after
-  its instance types, and its attempted generation after every ask of the
-  provider. A controller without the handle can't write the intent.
-- **A handle whose writer can't be handed the entry reads its own store**, as
-  controller-runtime's client does: `DriftBackoffs` and `DriftWindows` embed
-  the NodePool Reader, so the disruption wrapper Gets, changes and Updates
-  through the one handle. A writer that already holds the entry, as the
-  provisioner does a NodeClaim's, is handed a handle with `Update` alone.
-- **An `Update` of an entry that doesn't exist writes nothing**, since intent
-  about an object the store doesn't hold would outlive it.
-- **A value lapses at its `Until`**, or never for a zero `Until`. The store
-  lapses values on its clock (`state.WithClock`): each `Until` is a deadline
-  in the store's expiry heap, which holds the expiries of the holds against
-  the store too, and one timer per store fires at the heap's head. A lapse
-  zeroes the value, takes a new version of its field, so an `Update` read
-  before it conflicts, and notifies the entry. Writing a new `Until` replaces
-  the deadline, an entry that drops drops its deadlines, and `Close` stops the
-  timer. Readers read a value with `Intended.At(now)`, which reads it as
-  lapsed from its `Until` on, however late the store zeroes it.
-- **A suite steps its fake clock to lapse intent and expire holds.** The
-  timer fires through the clock's `AfterFunc`, which a fake clock runs in the
-  `Step` that passes it, so once `Step` returns, the values and holds due
-  have lapsed and expired and their notifications have run. A fake clock runs
-  an `AfterFunc` under its own lock, so nothing calls the clock under a
-  store's lock, and the timer re-arms at the next deadline after it fires on a
-  goroutine: a spec that steps past one deadline and then another waits for
-  the clock to hold the re-armed timer before the second `Step`.
-- **A field has one lifetime: values that lapse at different times go in
-  different fields**, such as a NodePool's drift back-off level, which holds
-  until it's reset so that the next failure escalates, and its window, which
-  lapses at its end.
+What Karpenter decided and is still doing is either a hold or a plain store's
+object, and each has a handle, a type in `pkg/cluster` that its one writer
+holds. A controller without the handle can't write it.
+
+- **A decision other decisions count, or that a reader admits against, is a
+  hold** on a field of the entry it's about: a self-derived field its object
+  covers, such as a NodeClaim's `Deleting`, or a held-only field nothing else
+  sets, such as a NodeClaim's `Nominations` or a NodePool's `DriftBackoff` and
+  `DriftWindow`. Its `admit` checks, under the target's lock, what the decision
+  depends on, as `DriftBackoffs` admits a write only while what it was computed
+  from is still held, so of two writers deciding from the same read only one
+  holds. See [Holds](#holds).
+- **A record nothing admits against is a plain `NewStore` store's object**,
+  keyed as the entry it's about, which its handle feeds and a `Derive` carries
+  where readers read it, if they read it off another entry. A handle whose
+  writes read the record first serializes them under a mutex of its own, as a
+  `Feed` replaces the object whole.
+- **The handles and their writers:**
+  - `Deletion` (`Reserve`, then `DisruptionHold.Mark` and `Release`) for the
+    disruption queue: a node's disruption held against its NodePool's budget,
+    and its deletion mark, a hold on `Derived.Deleting`.
+  - `Nomination` (`Nominate`) for the provisioner: a `Set` on
+    `Derived.Nominations` per pod a pass placed on the node.
+  - `DriftBackoffs` (`Arm`, `Record`, `Reset`) for disruption: `Set`s on the
+    NodePool's `DriftBackoff` and `DriftWindow`, each admitted only while what
+    it was computed from is still held, a compare-and-swap. It embeds the
+    NodePool Reader, so disruption reads and writes through the one handle.
+  - `BufferPods` (`Replace`) for the provisioner: a plain store of each
+    NodeClaim's buffer pod count, replaced whole by each pass.
+  - `pod.Scheduling` (`Ack`, `MarkDecisions`, `MapToNodeClaims`) for the
+    provisioner and the pod controller that acks the pods it triggers it for:
+    the pods' `Schedulings`, a plain store, written under its mutex.
+  - `Registrations` (`Record`) for the NodeClaim lifecycle controller: a plain
+    store of each NodePool's launch outcomes, written under its mutex, which
+    the registration health controller reads to set `NodeRegistrationHealthy`.
+  - `Adjustments` (`Publish`) for the nodeoverlay controller: the overlays'
+    adjustments, plain stores, and the published generation it matched them
+    against, in each NodeClass's feed progress.
+  - `InstanceTypePublisher` (`Publish`, `Attempt`, `Drop`) for the instance
+    type feed: the instance type and offering stores, and each NodeClass's
+    published and attempted generations, in its feed progress.
+- **A write for an entry the store doesn't hold writes nothing**, since a
+  decision about an object the store doesn't hold would outlive it: a hold's
+  `admit` refuses it, and a plain store's handle skips it, or returns
+  `NotFound`, as `Registrations.Record` does.
 
 ## Holds
 
@@ -770,7 +731,7 @@ nct.Name = reservations[0].NodeClaimName                                    // t
 - **Every hold ends**, at the first of: its source's real record covering it;
   `Release`, for a write that definitely failed (an ambiguous failure leaves it
   to expire); its TTL (`ReservationTTL`) on the store's clock, a deadline in
-  the store's expiry heap with its intent lapses, counted by `OnExpire`
+  the store's expiry heap, counted by `OnExpire`
   (`karpenter_cluster_state_claims_expired_total`); the source object it's for
   going, or another UID replacing it, the object being the one the source held
   at `Reserve`, or the first to appear for a source that didn't exist yet; and
@@ -778,15 +739,30 @@ nct.Name = reservations[0].NodeClaimName                                    // t
   once it holds no key. A TTL that isn't positive never expires, nor does any
   hold once its `Derivation` stops. `Remove` ends every hold. `Release` is
   idempotent, and safe on a nil or empty `Hold`.
-- **A suite steps its fake clock to expire holds**, as it does to lapse intent.
+- **A store expires holds on its clock** (`state.WithClock`): one timer per
+  store fires at the head of its expiry heap. An expiry ends the hold and
+  notifies the entry. A hold that ends or is replaced drops its deadline, and
+  `Close` stops the timer.
+- **A suite steps its fake clock to expire holds.** The timer fires through the
+  clock's `AfterFunc`, which a fake clock runs in the `Step` that passes it, so
+  once `Step` returns, the holds due have expired and their notifications have
+  run. A fake clock runs an `AfterFunc` under its own lock, so nothing calls the
+  clock under a store's lock, and the timer re-arms at the next deadline after
+  it fires on a goroutine: a spec that steps past one deadline and then another
+  waits for the clock to hold the re-armed timer before the second `Step`.
 - **Cluster state's timers wait on the clock it was given.** A spec that waits
   for the code under test to block on a shared fake clock gives that code a
   `test.NewClockView(env.Clock)` and waits on the view's `HasWaiters`, which
-  counts only the code's own waiters, not cluster state's lapse and expiry
-  timers on the same clock.
+  counts only the code's own waiters, not cluster state's expiry timers on the
+  same clock.
+- **A held-only field has one lifetime: values that end at different times go
+  in different fields**, such as a NodePool's drift back-off level, held until
+  it's reset so that the next failure escalates, and its window, held until its
+  end.
 - **A field a decision admits against counts holds; one that's published
   doesn't.** A NodePool's `Usage` and `NodeClaims` count holds, and its
-  `StatusUsage` and `CreatedNodeClaims` are plain `Derive`s, which
+  `StatusUsage` and `CreatedNodeClaims` are `DeriveFrom`s of the NodeClaims'
+  object tile that hold nothing, which
   `status.resources` and the controllers that act on existing NodeClaims read:
   `StatusUsage` counts each NodeClaim's `status.capacity` alone. A
   CapacityQuota's `Used` counts holds, and its `Counted` counts each
@@ -832,15 +808,13 @@ for _, nc := range s.NodeClaims.List(client.UnsafeDisableDeepCopy) { // the stor
 - **A `Reader` returns entries.** `Get(key, opts...)` returns the `Entry` and
   whether it exists; `List(opts...)` returns every entry that exists, as an
   `iter.Seq2` of key and entry.
-- **`Get` and `List` deep-copy the object and the `Intent`**, so a caller can
-  change and write them: the object with its `DeepCopy`, as every API object
-  has; a synthetic object without one is a value or never changed by its
-  readers, and is returned as is. The `Intent` is copied through each map,
-  slice and pointer its exported fields hold, and not at all when it holds
-  none. `client.UnsafeDisableDeepCopy` returns the store's own object and
-  `Intent` instead, for a hot read that only reads, such as a metrics scrape,
-  a scheduling snapshot or a disruption candidate list. `Derived` is never
-  copied: it's shared and never changes.
+- **`Get` and `List` deep-copy the object**, so a caller can change and write
+  it: with its `DeepCopy`, as every API object has; a synthetic object without
+  one is a value or never changed by its readers, and is returned as is.
+  `client.UnsafeDisableDeepCopy` returns the store's own object instead, for a
+  hot read that only reads, such as a metrics scrape, a scheduling snapshot or
+  a disruption candidate list. `Derived` is never copied: it's shared and
+  never changes.
 - **Options are controller-runtime's.** A `List` takes exactly
   `client.UnsafeDisableDeepCopy` and a label selector (`client.MatchingLabels`,
   `client.MatchingLabelsSelector`), a scan, on a store of `metav1.Object`s; a
@@ -923,7 +897,7 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
 ```
 
 1. **`cluster.New` constructs the shared stores,** their `Derive`s and their
-   intent handles, the CapacityQuotas' Derives, their enforced quota among them,
+   handles, the CapacityQuotas' Derives, their enforced quota among them,
    and holds through them, whatever the CapacityQuota feature gate: without
    it the CapacityQuota store is never started, holds nothing, and its Derives
    count nothing. It reads the gate once, to decide whether `State.Register`
@@ -946,8 +920,8 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
    No constructor outside `pkg/state` and `pkg/cluster` calls a builder or
    registers a subscriber.
 6. **`State.Close` runs once the manager's `Start` returns.** Every store
-   `cluster.New` built stops following the overlay, and every lapse and expiry
-   timer stops.
+   `cluster.New` built stops following the overlay, and every expiry timer
+   stops.
 
 - **A controller declares the stores it reads with `state.Requires` in
   `Register`.** A store's sync is one-way and bounded by its first List, so
@@ -981,13 +955,14 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
 - **Cluster-wide values live on the `Cluster{}` entry,** whoever reads them,
   each a named field of `ClusterDerived` written by its own conditional-count
   `Derive`, a zero key not counting. There's no other single-number store.
-- **A controller that only writes intent lives in `pkg/controllers`,** with the
-  handle `pkg/cluster` gives it, as the nodeoverlay controller writes
-  `Adjustments`; the Derives that read the intent are built with the shared
-  stores. No controller lives in `pkg/cluster`.
-- **What follows from an object alone is derived, not intent**, so the store's
-  sync covers it: the enforced quota is a `FromObject` `Derive` of each
-  CapacityQuota onto its own entry, and the quota status controller only
+- **A controller that only writes through a handle lives in
+  `pkg/controllers`,** with the handle `pkg/cluster` gives it, as the
+  nodeoverlay controller writes `Adjustments`; the Derives that read what it
+  writes are built with the shared stores. No controller lives in
+  `pkg/cluster`.
+- **What follows from an object alone is derived, not held or fed**, so the
+  store's sync covers it: the enforced quota is a `DeriveFrom` of each
+  CapacityQuota's `ObjectTile` onto its own entry, and the quota status controller only
   reports it, as the CapacityQuota's `SelectorValid` condition.
 - **Policy lives with its owner:** repair matching in `node/health`,
   disruptability and budgets in `disruption`. A field whose value needs a
@@ -999,13 +974,12 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
 - **`pkg/state` holds the kind-free primitives,** `pkg/cluster/<kind>` holds
   one subpackage per object kind, which import each other in one direction,
   and `pkg/cluster` wires them into `State`, with one file per object or
-  synthetic object not yet in a subpackage. What several kinds' handles
-  share is in `pkg/cluster/internal/intent`.
+  synthetic object not yet in a subpackage.
 
 ## The node layout
 
 ```go
-type NodeClaimEntry = state.Entry[*v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]
+type NodeClaimEntry = state.Entry[*v1.NodeClaim, NodeClaimDerived]
 type NodeClaimDerived struct {
     Linked LinkedNode // a state.Value from the Node store; zero while in flight
     Cost   float64    // a state.Value from its own entry, reading its NodeClass, instance type and offering
@@ -1015,7 +989,7 @@ type LinkedNode struct {
     Usage node.Usage   // that Node's entry's usage
 }
 // package node
-type Entry = state.Entry[*corev1.Node, Derived, struct{}]
+type Entry = state.Entry[*corev1.Node, Derived]
 type Derived struct {
     Usage               Usage
     RepairPolicyMatches []repair.Match
@@ -1032,13 +1006,14 @@ type Derived struct {
 - **NodeClaims are the managed nodes, launched or in flight:** an object store
   keyed by name. A NodeClaim's `Derived.Linked` is the Node its owner
   reference links and that Node's entry's usage, and `Derived.Deleting`, a
-  self-`Derive` of its deletion timestamp or terminating instance that holds
-  the disruption queue's deletion marks, and `Derived.Nominations`, a count
-  only `Set` moves: `Nomination.Nominate` `Set`s one per pending pod a
+  self-`DeriveFrom` over the NodeClaims' `ObjectTile` of its deletion
+  timestamp or terminating instance that holds the disruption queue's
+  deletion marks, and `Derived.Nominations`, a held-only count only `Set`
+  moves, a `DeriveFrom` over the pods' `ObjectTile` that contributes nothing:
+  `Nomination.Nominate` `Set`s one per pending pod a
   scheduling pass placed on the node, keeping no `Hold`, sourced by the pod and keyed by the
   NodeClaim it names, an in-flight one among them, for `NominationWindow`,
-  refusing a `Deleting` node;
-  its `Intent` is empty. `Deletion.Reserve` holds a candidate's disruption against
+  refusing a `Deleting` node. `Deletion.Reserve` holds a candidate's disruption against
   its NodePool's budget (`NodePools.ReserveDisruption`, which admits under the
   NodePool store's lock and which a reboot takes too), and the
   `DisruptionHold` it returns `Mark`s the node, a covered hold on `Deleting`
@@ -1123,9 +1098,9 @@ type Derived struct {
   and allocatable from the NodeClaim, in place of the Node's zero quantities,
   until it initializes.
 - **A node's requirements are derived once from its Node's labels.**
-  `node.Derived.Requirements` is a `FromObject` `Derive` of the Node store onto
-  each Node's own entry, so it recomputes when the Node changes, never as pods
-  bind to it, and the NodeClaim's entry carries it in `Linked.Requirements`.
+  `node.Derived.Requirements` is a `DeriveFrom` of the Nodes' labels tile onto
+  each Node's own entry, so it recomputes when the Node's labels change, never
+  as pods bind to it or its status changes, and the NodeClaim's entry carries it in `Linked.Requirements`.
   It's a `scheduling.SharedRequirements`, a read-only wrapper in
   `pkg/scheduling`, which alone can copy a `Requirement`'s values: it exposes
   `Compatible`, `IsCompatible`, `Intersects`, `Has`, `Keys`, `Len`, `Equal`,
@@ -1153,13 +1128,13 @@ type Derived struct {
   Node by its own; `Quota.MayMatch` matches a solve's launch requirements as
   the incomplete case does.
 - **The enforced quota is derived.** `CapacityQuotaFields.Enforced` is a
-  `FromObject` `Derive` of the CapacityQuota store onto each CapacityQuota's
+  `DeriveFrom` of the CapacityQuotas' `ObjectTile` onto each CapacityQuota's
   own entry: a `state.Value` of the `*Quota` built from its spec, or nil for
   a selector `cluster.SelectorError` rejects, versioned by the CapacityQuota's
   UID and `Generation`. The CapacityQuota's status is a subresource, so its
   generation moves with its spec alone, and `Quota.Equal` compares by UID and
   generation: a status patch keeps the derived quota and re-checks nothing.
-  Karpenter keeps no intent about a CapacityQuota, and no controller enforces
+  Karpenter decides nothing about a CapacityQuota itself, and no controller enforces
   one: applying it is enough. An invalid selector is reported, not logged, as
   the CapacityQuota's `SelectorValid` condition, which the quota status
   controller (`pkg/controllers/capacityquota`) writes, woken on the
@@ -1198,8 +1173,8 @@ type Derived struct {
   `Launched`, `Registered`, `InFlight` (`Derived.Linked.Node == nil`),
   `Nominated(e)` and `HasBufferPods`. They do no I/O and carry no policy.
   Anything that addresses a node, such as a nomination, the deletion mark or a
-  disruption candidate, uses the managed node's entry: Karpenter holds no
-  intent on unmanaged nodes.
+  disruption candidate, uses the managed node's entry: Karpenter holds
+  nothing on unmanaged nodes.
 - **An unmanaged Node has no owning NodeClaim and no `karpenter.sh/nodepool`
   label**, and is read from the Node store through `node.Store.Unmanaged(opts...)`,
   a typed index of the Node store.
@@ -1240,21 +1215,23 @@ type Derived struct {
   generation. An offering the instance type stores don't have then prices it
   at 0, logged once per offering.
 - **A NodePool's entry sums its NodeClaims**, one `Derive` per field of
-  `NodePoolFields`, each keyed by the NodeClaim's NodePool label: `Usage` and
-  the `NodeClaims` counts (`FromObject`), `Drifted` (`FromObject`, a
-  `state.Count`), `Disruption`, which reads the NodeClaim's linked Node and
+  `NodePoolFields`, each keyed by the NodeClaim's NodePool label: `Usage`, which
+  reads the NodeClaim's launch capacity off its entry, the `NodeClaims` counts
+  and `Drifted` (a `state.Count`), each a `DeriveFrom` of the NodeClaims'
+  `ObjectTile`, `Disruption`, which reads the NodeClaim's linked Node and
   deletion mark, and `Cost`, a `cluster.Cost` summing each NodeClaim's
   `Derived.Cost` in millionths, so that the sum returns exactly to zero once
   its NodeClaims are gone, which the NodePool metrics and balanced
   consolidation read through `Cost.PerHour`.
   A NodePool's `Cost` goes with its entry.
 - **A NodePool's drift back-off is held only.** `DriftBackoff` and
-  `DriftWindow` are each a `Derive` of the NodePool store onto itself that no
-  NodePool contributes to, so only disruption's holds set them, through
+  `DriftWindow` are each a `DeriveFrom` of the NodePools' `ObjectTile` onto the
+  NodePool store that no NodePool contributes to, so only disruption's holds set them, through
   `DriftBackoffs`: the back-off with no TTL, until a successful replacement or
   `ResetUndrifted` releases it by the NodePool's name (`Derivation.Release`),
   and the window until its end, whose expiry notifies the entry and wakes
-  disruption. Each failure re-reserves both at the next level, the window
+  disruption. Each failure `Set`s both at the next level (`Arm`, then
+  `Record`), the window
   admitted only while the back-off is the one read and the level only while
   the window is the one just held, a compare-and-swap in `admit`. Both end
   with the NodePool or a new UID. Readers read them through
@@ -1267,9 +1244,9 @@ type InstanceTypeKey struct { NodeClass v1.NodeClassReference; Name string }
 type OfferingKey struct { NodeClass v1.NodeClassReference; InstanceType, Offering string } // Offering: its requirements' string
 type InstanceType struct { *cloudprovider.InstanceType; Generation int64 }                // the provider's, shared and immutable
 type Offering struct { *cloudprovider.Offering; Generation int64 }
-type NodeClassEntry = state.Entry[status.Object, NodeClassDerived, struct{}] // Derived.Progress, read with ProgressOf
-type InstanceTypeEntry = state.Entry[InstanceType, InstanceTypeDerived, struct{}]
-type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
+type NodeClassEntry = state.Entry[status.Object, NodeClassDerived] // Derived.Progress, read with ProgressOf
+type InstanceTypeEntry = state.Entry[InstanceType, InstanceTypeDerived]
+type OfferingEntry = state.Entry[Offering, OfferingDerived]
 ```
 
 - **The stores are flat, NodePool → NodeClass → instance type → offering**,
@@ -1385,8 +1362,8 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   function's result, which would let its caller write the store: it exports
   the store's `Reader`;
 - a `Subscribe` in a `New*` function outside `pkg/state` and `pkg/cluster`;
-- a store, `Derive`, index or intent handle (`NewObjectStore`, `NewStore`,
-  `Derive`, `DeriveFrom`, `NewIndex`, `NewIntent`) built anywhere
+- a store, `Derive` or index (`NewObjectStore`, `NewStore`,
+  `Derive`, `DeriveFrom`, `NewIndex`) built anywhere
   but `pkg/state` itself, `pkg/cluster` or a test;
 - outside `pkg/state` and `pkg/cluster`, a call of a `pkg/cluster` builder
   anywhere but a `Register(context.Context, manager.Manager) error` method or a
@@ -1432,10 +1409,8 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   pointer-receiver `Set*` method of it (`SetConditions`, `SetLabels`), a
   `Set*` on its `StatusConditions(...)`, or controllerutil's `AddFinalizer`
   or `RemoveFinalizer` of it. The object is one the client-write rule above
-  names, or the `Intent` of an entry read without a copy, whose maps, slices
-  and pointers are the store's own (its own fields are the caller's copy). The
-  write may be through a local, which is what its last assignment before the
-  write, by position, holds, or through a pointer to a part of it
+  names. The write may be through a local, which is what its last assignment
+  before the write, by position, holds, or through a pointer to a part of it
   (`p := &e.Object.Spec`); a local copy of a struct shares its maps, slices
   and pointers but not its own fields. A write of a `DeepCopy` isn't one. In
   `pkg/cluster`, the fields of its own types aren't a store's objects, but what
@@ -1446,8 +1421,6 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   but controllerutil's two, and any method but `Set*`), an `append` whose
   result isn't assigned back, which can still write the store's backing array,
   and an object a local was reassigned on another branch than the write's;
-- an entry read without a copy passed to an intent handle's `Update`
-  (`Update(key, &e)`), whose `Intent` is the store's own;
 - a `client.MatchingFields` passed to a store's or an index's `List`, which
   panics on it;
 - outside `pkg/cluster`, a node fact `NodeView` owns read straight from a node
@@ -1456,39 +1429,10 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   `NodeClaimEntry`'s or `node.Entry`'s `Object`. A NodeClaim's own spec and
   status, such as its `NodeClassRef` or conditions, are read from the entry's
   `Object`;
-- a second handle of one intent field of one store type built outside tests:
-  each field has one `state.NewIntent`, or one call of a function that passes
-  its own store and field func on to one, such as
-  `pkg/cluster/internal/intent`'s `New` (the `intentConstructor` fact). The
-  field is what the field func returns the address of (`&i.X`); a field func
-  storelint can't resolve to a func literal or a declared func names no field,
-  and isn't counted. A call in a loop, as `newNodeClasses` builds each
-  NodeClass kind's handles, is one place. Each package exports where it built
-  its handles (the `intentHandles` fact), and a package checks its own against
-  those of the packages it imports, so two packages that don't import each
-  other aren't compared; only the package holding a store's raw `*state.Store`
-  can build a handle on it, so in practice that's one package;
 - outside `pkg/state`, tests included, an assignment to an entry's `Derived` or
   a part of it (`e.Derived`, `e.Derived.X`, `p.Derived.X` through a pointer to
   the entry, or through a local defined as `&e.Derived` or `&e.Derived.X`):
   only `Derive`s, and the holds reserved through them, write `Derived`;
-- outside tests, an assignment to an entry's intent field (`e.Intent.X`,
-  `e.Intent.X.Value`, `p.Intent.X` through a pointer to the entry, or through a
-  local defined as `&e.Intent` or `&e.Intent.X`) in a package that holds no
-  handle of `X`, or with no `Update` of `X`'s handle after it, by position, in
-  the innermost function or func literal it's in. A package holds a handle of
-  `X` if it builds one, or declares a variable, field or parameter of a type
-  that holds one, such as `*cluster.DriftWindows` (the `handles` fact, on each
-  type a field of which a handle is stored in). An `Update` of `X`'s handle is
-  `state.Intent`'s `Update` on a variable or field the package stored that
-  handle in, or an `Update*` method of a type that holds it. A write through an
-  entry its function is passed, with no `Update` after it, makes the function a
-  helper, and each call of the helper in the package is then a write of `X`,
-  checked the same way. It misses a write through a func that returns the
-  field, as `intent.Write` does with its field func, or through a pointer to it
-  passed to a func, as `pod.Scheduling`'s `change` does; an `Update` reached
-  only in a loop's next iteration; and an `Update` of an entry other than the
-  one written;
 - outside `pkg/state` and tests, a `Reserve*` call returning holds (a
   `*state.Hold`, a slice of them, or a struct holding one, such as
   `cluster.Reservation`) from which a path reaches a return, or the call again
@@ -1513,36 +1457,7 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   suite builds it with `expectations.NewClusterState`, and a test over
   `statetest.Objects` passes `WithSources`. A `New(opts...)` whose options it
   can't see into isn't reported. `pkg/cluster`'s own specs, which build their
-  state in `export_test.go`, are outside it;
-- outside `pkg/state` and tests, an intent handle's `Update(key, &e)` (a
-  `state.Intent`'s `Update`, or an `Update*` method of a type with the
-  `handles` fact) whose `e` didn't come from a `Get` of the same key in the
-  innermost function or func literal it's in: the check-then-act of intent,
-  whose optimistic lock guards only what was read for that key. `e` is `&e`, a
-  pointer variable, or a local defined as `&e`. The last assignment of `e`
-  before the `Update`, by position, must be a `Get` of a `pkg/state` or
-  `pkg/cluster` type, such as a Reader or a handle that embeds one
-  (`DriftBackoffs`, `DriftWindows`), whose key is the same expression, by its
-  text, as the `Update`'s; or an earlier `Update` of the same key since then
-  wrote `e` back. A `pkg/cluster` `Get` that returns a Reader's `Get` of a key
-  computed from its parameters carries the `getsKey` fact, and its key is that
-  one: `NodeClasses.Get(ref)` reads `ref.Name`. It reports an entry passed in
-  as a parameter, read under a different key, taken from a range over a `List`
-  or an index, built fresh, returned by anything else, or read outside the
-  func literal the `Update` is in. A function that `Update`s the entry it's
-  passed, at a key that's a parameter or a field of one, carries the
-  `updatesEntry` fact instead, and each of its calls, in its package or
-  another, is checked as that `Update`, one level up and no further, as
-  `InstanceTypePublisher.Publish`'s are, which the instance type feed passes
-  the entry it read before asking the provider. An `Update*` method of a type
-  that holds a handle, which passes its own entry on, is the handle's `Update`,
-  and its calls are checked instead. It misses an entry reassigned on another
-  branch than the one the `Update` follows, or in a loop's earlier iteration;
-  keys that are equal but written differently, which it reports, and ones
-  written the same but bound to different values by shadowing, which it
-  accepts; a function with the `updatesEntry` fact that nothing calls; and
-  entries reached through fields or a slice rather than a variable, which it
-  reports.
+  state in `export_test.go`, are outside it.
 
 depguard (`.golangci.yaml`, run by `make verify`'s golangci-lint) keeps
 `pkg/state` kind-free: outside its `_test` files, `pkg/state` and its
@@ -1577,7 +1492,7 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   `expectations.NewClusterState(ctx, env, cloudProvider, opts...)`, which
   builds it over `env.Sources` and closes it when the spec ends, and builds
   there the controllers under test that take it. A new State reads what the API
-  server holds, so no spec sees another's intent, holds or derived fields.
+  server holds, so no spec sees another's holds, plain stores or derived fields.
   `env.Sources` is the overlay's Source of each kind, which `env.Client`
   observes; `pkg/cluster`'s own package-internal specs, which can't import
   `expectations`, pass `WithSources(env.Sources)` to `New` in `export_test.go`.
@@ -1695,14 +1610,11 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   subscriber, so a Derive from it into another store stops updating"; "Close
   should leave no
   subscribers on the overlay and no timers on the clock" in `pkg/cluster`).
-- Test intent as "Intent should write with Update, clear with the zero value,
-  and drop with its entry", the "Intent Update" specs and "Intent should lapse
-  a value at its Until on the store's clock, zero it and notify the lapse" do,
-  and a `NewStore` store as "Store should hold an entry while it's fed or
-  contributed to" does.
+- Test a held-only field as the "Hold Set" specs do, such as "Hold Set should
+  expire at its TTL, notifying the target's subscribers", and a `NewStore`
+  store as "Store should hold an entry while it's fed or contributed to" does.
 - Test reads as "Reader should deep-copy the object unless
-  UnsafeDisableDeepCopy" and "Reader should deep-copy the Intent unless
-  UnsafeDisableDeepCopy" do.
+  UnsafeDisableDeepCopy" does.
 - Start a source on a workqueue and assert on what it queues, as "Store Source
   should enqueue only keys that appear, disappear, or whose narrowed fields
   change" does, and as each controller's Wakes spec does for its narrowed
