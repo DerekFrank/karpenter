@@ -31,7 +31,13 @@ import (
 // store, which wakes it as a count changes. It's a state.Wake, which enqueues one empty request and folds into another
 // Wake, as each of its controllers folds it.
 func (n *NodeClaims) DisruptionSource() source.SyncingSource {
-	return state.Wake(nil, n.Source(disruptionInputsOf), n.bufferPods.Source(nil))
+	return state.Wake(nil, n.Source(n.disruptionInputs), n.bufferPods.Source(nil))
+}
+
+// DisruptionInputs is the Tile of what disruption decides on about each NodeClaim's entry, which DisruptionSource wakes
+// on.
+func (n *NodeClaims) DisruptionInputs() *state.Tile[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, disruptionInputs] {
+	return n.disruptionInputs
 }
 
 // disruptionInputs are what disruption decides on about each NodeClaim's entry: whether it's a node yet and linked to
@@ -57,7 +63,10 @@ type disruptionInputs struct {
 	DoNotDisruptPods int
 }
 
-func disruptionInputsOf(_ string, e NodeClaimEntry) any {
+// Equal compares the inputs field by field.
+func (in disruptionInputs) Equal(o disruptionInputs) bool { return in == o }
+
+func disruptionInputsOf(_ string, e NodeClaimEntry) disruptionInputs {
 	nc := e.Object
 	in := disruptionInputs{
 		Launched:       nc.Status.ProviderID != "",

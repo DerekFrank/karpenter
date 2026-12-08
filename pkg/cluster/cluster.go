@@ -101,5 +101,5 @@ func (c *Clusters) NodeClaimsLaunched() bool {
 // wakes once the counts hold the change, so a pass it wakes reads NodeClaimsLaunched as the change left it, which a
 // wake on the NodeClaim store, delivered before the counts' Derive applies the change, doesn't promise.
 func (c *Clusters) LaunchedSource() source.SyncingSource {
-	return c.Source(func(_ Cluster, e ClusterEntry) any { return e.Derived.UnlaunchedNodeClaims == 0 })
+	return c.Source(state.SemanticTileOf(c.Reader, func(_ Cluster, e ClusterEntry) any { return e.Derived.UnlaunchedNodeClaims == 0 }))
 }

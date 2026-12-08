@@ -114,7 +114,7 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 // each change of which counts.
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(c.countChange, c.nodeClaims.DisruptionSource(), disruption.NodePoolSpecSource(c.nodePools, c.cloudProvider),
-		c.instanceTypes.Source(karpentercluster.ShapeOf), c.instanceTypes.Offerings.Source(karpentercluster.TermsOf))
+		c.instanceTypes.Source(c.instanceTypes.Shapes), c.instanceTypes.Offerings.Source(c.instanceTypes.Terms))
 }
 
 func (c *Controller) countChange() { c.changes.Add(1) }

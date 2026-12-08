@@ -112,6 +112,8 @@ type NodeClaims struct {
 	// Derived.Nominations from the pods, which holds the nominations.
 	deleting    *deletingDerivation
 	nominations *nominationDerivation
+	// disruptionInputs is DisruptionInputs.
+	disruptionInputs *state.Tile[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, disruptionInputs]
 }
 
 type nominationDerivation = state.Derivation[types.NamespacedName, string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent, state.Count]
@@ -146,7 +148,8 @@ func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKin
 		byNodePool: state.NewIndex(store, func(_ string, e NodeClaimEntry) []string {
 			return lo.Ternary(e.Object.Labels[v1.NodePoolLabelKey] != "", []string{e.Object.Labels[v1.NodePoolLabelKey]}, nil)
 		}),
-		bufferPods: state.NewStore[string, BufferPodCount, struct{}, struct{}](),
+		bufferPods:       state.NewStore[string, BufferPodCount, struct{}, struct{}](),
+		disruptionInputs: state.TileOf(store.Reader, disruptionInputsOf),
 	}
 }
 

@@ -18,163 +18,396 @@ package state
 
 import (
 	"fmt"
+	"iter"
+	"maps"
 	"reflect"
 	"slices"
+	"sync"
 )
 
-// Projection is what a DeriveFrom's contribution reads of a source entry, and of the dep entries it reads: everything
-// the contribution and the key read, and nothing else. Equal reports whether two projections would contribute the
-// same, so that a change of the entry or of a dep it reads that leaves the projection equal recomputes nothing. A
-// false equal loses an update; a false unequal costs a recompute and a comparison of the contributions. It runs under
-// the target store's lock, so it's pure and cheap and never blocks.
-type Projection[P any] interface {
-	Equal(P) bool
-}
-
-// KeysOf is a DeriveFrom's key, of the projection: the one key in to that a source contributes to, the zero key for
+// KeysOf is a DeriveFrom's key, of the source tile: the one key in to that a source contributes to, the zero key for
 // none, or the set of keys it contributes to, each once, empty for none, as Keys is a Derive's.
-type KeysOf[K1 comparable, P any, K2 comparable] interface {
-	func(K1, P) K2 | func(K1, P) []K2
+type KeysOf[K1 comparable, T any, K2 comparable] interface {
+	func(K1, T) K2 | func(K1, T) []K2
 }
 
-// Deps is what a DeriveFrom's project reads the entries of the stores the DeriveFrom Reads or Affects through, with
-// Dep. It's the source entry project is given, and is only good for the call it's given to.
-type Deps[K1 comparable, O1, D1, I1 any] struct {
-	key   K1
-	entry Entry[O1, D1, I1]
-	deps  []DeriveOption
+// Dep is a dep of a DeriveFrom: the keys of a dep store each source reads, and the Tile of the dep store it reads
+// under them. Make one with With.
+type Dep[K1 comparable, T any] struct {
+	// tile is the dep's Tile.
+	tile any
+	// follow returns the dep's state for one Derivation, which applies each source a change of the dep's tile under a
+	// key it reads changes with apply.
+	follow func(apply func(K1)) depFollower[K1, T]
 }
 
-// Dep returns dep's entry under key, as a read with client.UnsafeDisableDeepCopy does, the store's own, which project
-// only reads, and whether it exists. dep is a store the DeriveFrom Reads with an of that returns key for the source
-// entry deps holds, or one it Affects, any of whose keys project may read: a dep change recomputes only the sources
-// that declare they read it, so Dep panics on any other read, naming the source, the dep and the key, rather than
-// read a dep whose change would leave the contribution stale.
-func Dep[K1 comparable, O1, D1, I1 any, K3 comparable, O3, D3, I3 any](deps Deps[K1, O1, D1, I1], dep Reader[K3, O3, D3, I3], key K3) (Entry[O3, D3, I3], bool) {
-	for _, o := range deps.deps {
-		switch r := o.(type) {
-		case reads[K1, O1, D1, I1, K3, O3, D3, I3]:
-			if r.dep.s == dep.s && slices.Contains(r.of(deps.key, deps.entry), key) {
-				return dep.get(key)
-			}
-		case affects[K1, K3, O3, D3, I3]:
-			if r.dep.s == dep.s {
-				return dep.get(key)
+// With is a dep of a DeriveFrom: of(key, tile) returns the keys of dep's store a source reads, of its tile alone, and the
+// source's contribution reads dep's tile under each through dep.In.
+func With[K1, K3 comparable, T, O3, D3, I3 any, U Equaler[U]](of func(K1, T) []K3, dep *Tile[K3, O3, D3, I3, U]) Dep[K1, T] {
+	return Dep[K1, T]{tile: dep, follow: func(apply func(K1)) depFollower[K1, T] {
+		t := &tiles[K1, K3, T, O3, D3, I3, U]{of: of, dep: dep, apply: apply, readers: map[K3]map[K1]struct{}{}, reads: map[K1][]K3{}}
+		t.unsubscribe = dep.store.Subscribe(func(c Change[K3, O3, D3, I3]) { t.changed(c.Key) })
+		return t
+	}}
+}
+
+// Mosaic is what one source entry's contribution reads: the entry's tile, and the tiles of the dep entries it reads,
+// with Source and a dep Tile's In.
+type Mosaic[K1 comparable, T any] struct {
+	deps  []Dep[K1, T]
+	tile  T
+	reads []depRead
+}
+
+// Source returns the source entry's tile.
+func (m Mosaic[K1, T]) Source() T { return m.tile }
+
+// readOf returns what the Mosaic read of dep, or panics for a Tile that isn't a dep of its DeriveFrom.
+func (m Mosaic[K1, T]) readOf(dep any) depRead {
+	for i, d := range m.deps {
+		if d.tile == dep {
+			return m.reads[i]
+		}
+	}
+	panic(fmt.Sprintf("In of a Tile that isn't a dep of the DeriveFrom of a source tile of %s", reflect.TypeFor[T]()))
+}
+
+// AnyMosaic is a Mosaic, of whatever source, as a dep Tile's In takes.
+type AnyMosaic interface {
+	readOf(dep any) depRead
+}
+
+// In returns the tile of each entry of t's store that m's source reads, by key, in the order its With's of returned
+// them, skipping each key the store holds no entry under. It panics for a Mosaic of a DeriveFrom t isn't a dep of.
+func (t *Tile[K, O, D, I, T]) In(m AnyMosaic) iter.Seq2[K, T] {
+	r := m.readOf(t).(*tileRead[K, T])
+	return func(yield func(K, T) bool) {
+		for i, k := range r.keys {
+			if v := r.values[i]; v.exists && !yield(k, v.tile) {
+				return
 			}
 		}
 	}
-	panic(fmt.Sprintf("the projection of %v read %v of a store of %s, which neither a Reads of the store returns for it nor an Affects of the store names",
-		deps.key, key, reflect.TypeFor[O3]()))
 }
 
-// ObjectOf is the projection of a source entry to its object, which ProjectObject returns. It compares objects by
-// identity, as FromObject does, so a pointer to an API object projects anew on each version the store applies, and a
-// change of the entry's Derived or Intent, or a recompute a Reads of another Derive triggers, projects the same.
-type ObjectOf[O comparable] struct{ Object O }
+// depRead is what one recompute read of one dep: a *tileRead.
+type depRead any
 
-// Equal reports whether o and other project the same object.
-func (o ObjectOf[O]) Equal(other ObjectOf[O]) bool { return o.Object == other.Object }
-
-// ProjectObject is the projection of a DeriveFrom whose key and contribution read only the source's object: the
-// projection FromObject is, as DeriveFrom(from, to, key, ProjectObject, contribution, field).
-func ProjectObject[K1 comparable, O1 comparable, D1, I1 any](_ K1, e Entry[O1, D1, I1], _ Deps[K1, O1, D1, I1]) ObjectOf[O1] {
-	return ObjectOf[O1]{Object: e.Object}
+// depFollower is a dep's state for one Derivation: the tile of each dep key a source reads, once per key, and the
+// sources that read each.
+type depFollower[K1 comparable, T any] interface {
+	// read registers source k as a reader of the dep keys of its tile t, and returns their tiles.
+	read(k K1, t T) depRead
+	// current returns whether each tile r read is still the one held.
+	current(r depRead) bool
+	// settleLocked registers source k as a reader of exactly the keys r read, or of none once it's gone, under the
+	// target's lock, for the read the Derivation committed.
+	settleLocked(k K1, r depRead, exists bool)
+	stop()
 }
 
-// DeriveFrom keeps one field of the Derived fields of to's entries up to date from a projection of from's entries, as
-// Derive does from the entries themselves. project(key, entry, deps) picks out of a source entry, and of the dep
-// entries it reads through Dep, everything its key and contribution read, a P; key(key, p) returns the keys in to it
-// contributes to, as a Derive's key does; and contribution(key, p) is its contribution there. Neither key nor
-// contribution sees the entry: they read only what P holds. field is a Derive's.
-//
-// Each change of a source entry re-runs project, and only a P unequal to the one its committed contribution was
-// computed from, by P's Equal, recomputes key and contribution and commits them, dispatched to the contribution's
-// Update as Derive does; an equal one commits nothing and notifies no one. A source that holds a hold Reserve granted
-// commits on every change, so the hold ends when its object goes. So a source whose entry changes in what its
-// contribution doesn't read, such as a pod's status for a contribution of its requests, or whose dep changes in what
-// the projection leaves out, costs a projection and a comparison under the target's lock, and no contribution.
-//
-// With Reads(dep, of), project reads dep's entries under the keys of returns of the source entry, through Dep, and
-// folds what it reads of them into P: a change of dep's entry under a key re-runs project for each source of returns
-// the key for, which recomputes and commits only those whose P changed. With Affects(dep, affected), project reads any
-// of dep's entries through Dep, and the change re-runs project for the sources affected returns. Dep panics on a read
-// of any other store or key, since its change would recompute nothing. A recompute that read a dep before it changed is
-// refused at commit, as a Derive's is.
-//
-// FromObject is accepted: it skips a change of the source entry that leaves its object as it was without projecting
-// it, so project reads only the object and its deps. With Reads or Affects, which change the dep and leave the
-// object as it was, it skips nothing, and P's comparison does the work. ProjectObject is the projection to the object,
-// for a DeriveFrom that reads the object alone: P's comparison then stops every change that leaves the object as it
-// was, as FromObject does.
-//
-// project, key and contribution are pure and cheap and never block or do I/O, as a Derive's key and value are.
-// The Derivation is a Derive's: Reserve, ReserveEach, Remove and Close treat it as they do one, a hold's
-// value being a contribution, a C.
-func DeriveFrom[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, P Projection[P], C Contribution[F, C], KS KeysOf[K1, P, K2]](
-	from Reader[K1, O1, D1, I1], to *Store[K2, O2, D2, I2], key KS, project func(K1, Entry[O1, D1, I1], Deps[K1, O1, D1, I1]) P,
-	contribution func(K1, P) C, field func(*D2) *F, opts ...DeriveOption) *Derivation[K1, K2, O2, D2, I2, C] {
-	cfg := deriveConfigOf[K1, O1, D1, I1](opts)
-	var unchanged func(Change[K1, O1, D1, I1]) bool
-	if cfg.fromObject && len(cfg.follows)+len(cfg.affected) == 0 {
-		unchanged = sameObject[K1, O1, D1, I1]
+// tileValue is a dep's tile under a key, which a Derivation holds once for every source that reads it. A value never
+// changes once held: a change of the tile holds a new one, so a read is current while the value it read is held.
+type tileValue[U any] struct {
+	tile   U
+	exists bool
+}
+
+// tileRead is what one recompute read of a dep: the dep keys of the source's tile, and the value held under each.
+type tileRead[K3 comparable, U any] struct {
+	keys   []K3
+	values []*tileValue[U]
+}
+
+// tiles is one Derivation's state of one dep.
+type tiles[K1, K3 comparable, T, O3, D3, I3 any, U Equaler[U]] struct {
+	of    func(K1, T) []K3
+	dep   *Tile[K3, O3, D3, I3, U]
+	apply func(K1)
+	// values are the dep's tile under each key a source reads, written under mu and read without it.
+	values sync.Map // K3 -> *tileValue[U]
+	mu     sync.Mutex
+	// readers are the sources that read each key, under mu: a key has a value while it has a reader.
+	readers map[K3]map[K1]struct{}
+	// reads are the keys each source is a reader of, under mu.
+	reads       map[K1][]K3
+	unsubscribe func()
+}
+
+// changed runs the dep's tile of key's entry once, and, if it isn't equal to the one held, holds it and applies each
+// source that reads key. A key no source reads runs nothing.
+func (t *tiles[K1, K3, T, O3, D3, I3, U]) changed(key K3) {
+	t.mu.Lock()
+	readers := t.readers[key]
+	if len(readers) == 0 {
+		t.mu.Unlock()
+		return
 	}
-	cfg.checkFromObject()
-	d := newDerivation[K1, K2, O1, D1, I1, O2, D2, I2, F, C](from, to, field, cfg)
-	src := from.s
-	keyOf, set := recordKeys[K1, P, K2, C](any(key))
+	next := t.tileOf(key)
+	if v, ok := t.values.Load(key); ok {
+		if held := v.(*tileValue[U]); held.exists == next.exists && (!next.exists || held.tile.Equal(next.tile)) {
+			t.mu.Unlock()
+			return
+		}
+	}
+	t.values.Store(key, next)
+	sources := slices.Collect(maps.Keys(readers))
+	t.mu.Unlock()
+	for _, k := range sources {
+		t.apply(k)
+	}
+}
+
+// tileOf returns a new value of the dep's tile of key's entry as the store holds it.
+func (t *tiles[K1, K3, T, O3, D3, I3, U]) tileOf(key K3) *tileValue[U] {
+	u, ok := t.dep.value(key)
+	return &tileValue[U]{tile: u, exists: ok}
+}
+
+func (t *tiles[K1, K3, T, O3, D3, I3, U]) read(k K1, tile T) depRead {
+	keys := unique(t.of(k, tile))
+	r := &tileRead[K3, U]{keys: keys, values: make([]*tileValue[U], len(keys))}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i, key := range keys {
+		t.addLocked(key, k)
+		v, ok := t.values.Load(key)
+		if !ok {
+			v = t.tileOf(key)
+			t.values.Store(key, v)
+		}
+		r.values[i] = v.(*tileValue[U])
+	}
+	return r
+}
+
+func (t *tiles[K1, K3, T, O3, D3, I3, U]) current(r depRead) bool {
+	read := r.(*tileRead[K3, U])
+	for i, key := range read.keys {
+		if v, ok := t.values.Load(key); !ok || v.(*tileValue[U]) != read.values[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *tiles[K1, K3, T, O3, D3, I3, U]) settleLocked(k K1, r depRead, exists bool) {
+	var keys []K3
+	if exists {
+		keys = r.(*tileRead[K3, U]).keys
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, key := range t.reads[k] {
+		if !slices.Contains(keys, key) {
+			t.removeLocked(key, k)
+		}
+	}
+	for _, key := range keys {
+		t.addLocked(key, k)
+	}
+	if len(keys) == 0 {
+		delete(t.reads, k)
+		return
+	}
+	t.reads[k] = slices.Clone(keys)
+}
+
+func (t *tiles[K1, K3, T, O3, D3, I3, U]) addLocked(key K3, k K1) {
+	readers, ok := t.readers[key]
+	if !ok {
+		readers = map[K1]struct{}{}
+		t.readers[key] = readers
+	}
+	if _, ok := readers[k]; ok {
+		return
+	}
+	readers[k] = struct{}{}
+	t.reads[k] = append(t.reads[k], key)
+}
+
+// removeLocked drops k as a reader of key, and key's value once nothing reads it.
+func (t *tiles[K1, K3, T, O3, D3, I3, U]) removeLocked(key K3, k K1) {
+	readers := t.readers[key]
+	delete(readers, k)
+	if len(readers) == 0 {
+		delete(t.readers, key)
+		t.values.Delete(key)
+	}
+}
+
+func (t *tiles[K1, K3, T, O3, D3, I3, U]) stop() { t.unsubscribe() }
+
+// tiled is what a source's committed record was computed from: its tile, whether it existed, and what it read of each
+// dep. A source's tiled never changes once stored.
+type tiled[T any] struct {
+	tile   T
+	exists bool
+	reads  []depRead
+}
+
+// DeriveFrom keeps one field of the Derived fields of to's entries up to date from the tiles of source's entries, and
+// of the dep entries each reads, as Derive does from a store's entries. key(key, tile) returns the keys in to a source
+// contributes to, of its tile alone, as a Derive's key does, and contribution(key, mosaic) is its contribution there: it
+// reads the source's tile, mosaic.Source(), and the tile of each dep entry the source reads, dep.In(mosaic), and
+// nothing else of either store. field is a Derive's. Each of deps, a With, names the dep keys a source reads, of its
+// tile, and the dep store's Tile; a dep's Tile is a dep once. Everything the Derive commits follows from tiles.
+//
+// A change of a source entry runs the source tile, and only a tile unequal to the one the source's committed record was
+// computed from recomputes key and contribution and commits them, dispatched to the contribution's Update as Derive
+// does; an equal one, which the Derive compares without the target's lock, commits nothing and notifies no one. A
+// source that holds a hold Reserve granted skips the comparison and commits on every change, so the hold ends when its
+// object goes.
+//
+// A change of a dep entry under a key some source reads runs the dep's tile once, and the Derive holds the value once
+// for every source that reads it: an equal one touches nothing, and an unequal one recomputes only the sources that
+// read the key. A recompute that read a source or a dep tile before it changed is refused at commit, as a Derive's is.
+//
+// key, contribution and the tiles are pure and cheap and never block or do I/O, as a Derive's key and value are. The
+// Derivation is a Derive's: Reserve, ReserveEach, Set, Release, Remove and Close treat it as they do one, a hold's
+// value being a contribution, a C.
+func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F any, C Contribution[F, C], KS KeysOf[K1, T, K2]](
+	source *Tile[K1, O1, D1, I1, T], to *Store[K2, O2, D2, I2], key KS, contribution func(K1, Mosaic[K1, T]) C, field func(*D2) *F,
+	deps ...Dep[K1, T]) *Derivation[K1, K2, O2, D2, I2, C] {
+	for i, dep := range deps {
+		if slices.ContainsFunc(deps[:i], func(o Dep[K1, T]) bool { return o.tile == dep.tile }) {
+			panic(fmt.Sprintf("a DeriveFrom of a store of %s with a dep Tile twice", reflect.TypeFor[O1]()))
+		}
+	}
+	src := source
+	d := &Derivation[K1, K2, O2, D2, I2, C]{
+		uidOf: src.uidOf,
+		update: func(fields *D2, next, prev C) {
+			f := field(fields)
+			*f = next.Update(*f, prev)
+		},
+		equal:      func(prev, next C) bool { return next.Equal(prev) },
+		current:    src.current,
+		fromSynced: src.synced,
+		to:         to.s,
+		slots:      map[K1]sourceSlot[K2, C]{},
+		covers:     func(real, held C) bool { return real.Covers(held) },
+	}
+	if src.core() == any(to.s) {
+		// A Derive from a store onto itself is synced once its sweep is, as Derive's is.
+		d.fromSynced = func() bool { return true }
+	}
+	keyOf, set := recordKeys[K1, T, K2, C](any(key))
 	d.set = set
-	// projected is the projection each source's committed record was computed from, under to's lock.
-	projected := map[K1]P{}
+	// committed is the tiled each source's committed record was computed from, written under to's lock, read without.
+	var committed sync.Map // K1 -> *tiled[T]
+	follows := make([]depFollower[K1, T], len(deps))
+	// unchanged returns whether a source's tile and the dep tiles it read are those of its committed record.
+	unchanged := func(k K1, t T, exists bool) bool {
+		v, ok := committed.Load(k)
+		if !ok {
+			return !exists
+		}
+		last := v.(*tiled[T])
+		if last.exists != exists || exists && !last.tile.Equal(t) {
+			return false
+		}
+		for i, f := range follows {
+			if !f.current(last.reads[i]) {
+				return false
+			}
+		}
+		return true
+	}
 	d.applyFrom = func(k K1) {
 		for {
-			v, _ := src.slots.Load(k)
-			sl, _ := v.(*slot[O1, D1, I1])
-			exists := sl != nil && sl.exists
-			var p P
-			if exists {
-				p = project(k, sl.entry, Deps[K1, O1, D1, I1]{key: k, entry: sl.entry, deps: cfg.deps})
-			}
-			if !d.projectionChanged(k, v, func() bool {
-				prev, had := projected[k]
-				return had != exists || exists && !p.Equal(prev)
-			}) {
+			v, t, exists := src.load(k)
+			if _, held := d.mayHold.Load(k); !held && unchanged(k, t, exists) {
 				return
 			}
 			next := record[K2, C]{set: set}
 			contributes := false
+			reads := make([]depRead, len(follows))
 			if exists {
-				next = keyOf(k, p)
+				for i, f := range follows {
+					reads[i] = f.read(k, t)
+				}
+				next = keyOf(k, t)
 				if contributes = next.len() != 0; contributes {
-					next.value = contribution(k, p)
+					next.value = contribution(k, Mosaic[K1, T]{deps: deps, tile: t, reads: reads})
 				}
 			}
-			if d.commitWith(k, v, next, contributes, func() {
+			switch d.commitTiled(k, v, func() bool {
 				if exists {
-					projected[k] = p
+					for i, f := range follows {
+						if !f.current(reads[i]) {
+							return false
+						}
+					}
+				}
+				return true
+			}, func() bool { return unchanged(k, t, exists) }, func() {
+				d.commitLocked(k, v, next, contributes)
+				if d.slots[k].held == nil {
+					d.mayHold.Delete(k)
+				}
+				for i, f := range follows {
+					f.settleLocked(k, reads[i], exists)
+				}
+				if exists {
+					committed.Store(k, &tiled[T]{tile: t, exists: true, reads: reads})
 				} else {
-					delete(projected, k)
+					committed.Delete(k)
 				}
 			}) {
-				return
+			case tiledRefused:
+				continue
+			case tiledCommitted:
+				// A change of k stored while the commit ran may have compared its tile with the record before this
+				// one and skipped: the commit stands only while its slot is current.
+				if src.current(k) != v {
+					continue
+				}
 			}
+			return
 		}
 	}
-	startDerivation(d, from, cfg, unchanged)
+	for i, dep := range deps {
+		follows[i] = dep.follow(d.apply)
+	}
+	d.to.lock()
+	d.to.addSourceLocked(d, d.synced, d.stop, d.targetGoneLocked)
+	d.to.unlock()
+	for _, f := range follows {
+		d.follows = append(d.follows, f.stop)
+	}
+	d.unsubscribe = src.subscribe(d.apply)
+	for k := range src.keys() {
+		d.apply(k)
+	}
+	d.swept.Store(true)
 	return d
 }
 
-// projectionChanged returns whether source k's projection from the slot read changed from the one its committed
-// record was computed from, by changed, under to's lock, or k holds a hold, whose end a commit decides: only then does
-// a DeriveFrom recompute and commit. It returns true for a read that's no longer current, whose commit is refused and
-// recomputed, and false once the Derivation is removed.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) projectionChanged(k K1, read any, changed func() bool) bool {
+const (
+	tiledRefused = iota
+	tiledSkipped
+	tiledCommitted
+)
+
+// commitTiled commits a DeriveFrom's recompute of k from the source slot read under to's lock, with commit, if read
+// and the dep tiles it read, by current, are still current, and k holds a hold or its tiles aren't unchanged. It
+// returns whether it committed, skipped an unchanged recompute or one after Remove, or refused a read no longer current.
+func (d *Derivation[K1, K2, O2, D2, I2, C]) commitTiled(k K1, read any, current, unchanged func() bool, commit func()) int {
 	d.to.lock()
 	defer d.to.unlock()
-	if d.current(k) != read {
-		return true
+	if d.current(k) != read || !current() {
+		return tiledRefused
 	}
 	if d.removed {
-		return false
+		return tiledSkipped
 	}
-	return d.slots[k].held != nil || changed()
+	if d.slots[k].held == nil {
+		d.mayHold.Delete(k)
+		if unchanged() {
+			return tiledSkipped
+		}
+	}
+	commit()
+	return tiledCommitted
 }

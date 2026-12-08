@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
+	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 )
 
@@ -92,9 +93,9 @@ func (c *Controller) Name() string {
 // entry names and its NodeClass. It reconciles a NodeClaim once its Node links to it, such as after both at startup,
 // and not on the NodeClaim's every status update.
 func (c *Controller) nodeClasses() source.SyncingSource {
-	return c.nodeClaims.Source(func(_ string, e karpentercluster.NodeClaimEntry) any {
+	return c.nodeClaims.Source(karpenterstate.SemanticTileOf(c.nodeClaims.Reader, func(_ string, e karpentercluster.NodeClaimEntry) any {
 		return nodeClassOf{Node: karpentercluster.ViewOfNodeClaim(e).NodeName(), NodeClass: e.Object.Spec.NodeClassRef}
-	})
+	}))
 }
 
 // nodeClassOf is what this controller reads of a NodeClaim's entry.

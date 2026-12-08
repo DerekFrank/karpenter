@@ -48,7 +48,7 @@ func (c *changes) count() uint64 { return c.n.Load() }
 type changeTracker interface{ trackChanges(*changes) }
 
 // wakes are the sources the controller wakes on. Each change of the NodeClaim and Node stores' inputs, of an
-// offering's terms (karpentercluster.TermsOf), of an instance type's shape (karpentercluster.ShapeOf), and of a
+// offering's terms (InstanceTypes.Terms), of an instance type's shape (InstanceTypes.Shapes), and of a
 // NodeClass's feed status (karpentercluster.FeedInputs), which ends the wait on pending instance types, counts, as the sources enqueue it, so the run it wakes sees it, and so
 // does a managed NodePool's spec changing, through its generation. The cluster's counts changing NodeClaimsLaunched,
 // which ends the wait on it once the counts hold the change, doesn't count, since a launch also changes the NodeClaim's
@@ -56,23 +56,23 @@ type changeTracker interface{ trackChanges(*changes) }
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
 		c.clusters.LaunchedSource(),
-		c.nodePools.Source(func(_ string, e karpentercluster.NodePoolEntry) any {
+		c.nodePools.Source(karpenterstate.SemanticTileOf(c.nodePools.Reader, func(_ string, e karpentercluster.NodePoolEntry) any {
 			// The window's level and end, as values the semantic comparison can compare.
 			w := karpentercluster.DriftWindowOf(e)
 			return [2]int64{int64(w.Level), lo.Ternary(w.Until.IsZero(), 0, w.Until.UnixNano())}
-		}),
+		})),
 		karpenterstate.Wake(c.changes.add, c.nodeClaims.DisruptionSource(), c.nodes.RepairSource(), NodePoolSpecSource(c.nodePools, c.cloudProvider),
-			c.instanceTypes.Offerings.Source(karpentercluster.TermsOf), c.instanceTypes.Source(karpentercluster.ShapeOf), c.nodeClasses.Source(karpentercluster.FeedInputs)),
+			c.instanceTypes.Offerings.Source(c.instanceTypes.Terms), c.instanceTypes.Source(c.instanceTypes.Shapes), c.nodeClasses.Source(karpentercluster.FeedInputs)),
 	)
 }
 
 // NodePoolSpecSource is the NodePool store narrowed to each managed NodePool's generation, which changes with its spec,
 // for the controllers that decide on the NodePools' specs as disruption does.
 func NodePoolSpecSource(nodePools *karpentercluster.NodePools, cp cloudprovider.CloudProvider) source.SyncingSource {
-	return nodePools.Source(func(_ string, e karpentercluster.NodePoolEntry) any {
+	return nodePools.Source(karpenterstate.SemanticTileOf(nodePools.Reader, func(_ string, e karpentercluster.NodePoolEntry) any {
 		if !nodepoolutils.IsManaged(e.Object, cp) {
 			return nil
 		}
 		return e.Object.Generation
-	})
+	}))
 }

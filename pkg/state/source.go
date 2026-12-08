@@ -19,28 +19,32 @@ package state
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
-// Source is the store as a controller-runtime source narrowed to what on returns of an entry: it enqueues a request
-// for every entry the store holds, then for each key that appears, disappears, or whose on(Old) and on(New) differ,
-// compared semantically. A nil on is every change of an entry. on is pure and cheap; it runs twice on every change of
-// the store. The request names the object the key is: a key is a name, or a types.NamespacedName. A store keyed by
-// anything else, such as the synthetic Cluster{}, is a source only under Wake, which enqueues one empty request.
-func (r Reader[K, O, D, I]) Source(on func(K, Entry[O, D, I]) any) source.SyncingSource {
-	return storeSource[K, O, D, I]{store: r, on: on}
+// Source is the store as a controller-runtime source narrowed to a Tile of its entries: it enqueues a request for every
+// entry the store holds, then for each key that appears, disappears, or whose tile of Old and of New differ, by the
+// tile's Equal. A nil tile is every change of an entry. The tile runs twice on every change of the store, and is a Tile
+// of this store, or Source panics, so a controller's wake and a DeriveFrom can share one. The request names the object
+// the key is: a key is a name, or a types.NamespacedName. A store keyed by anything else, such as the synthetic
+// Cluster{}, is a source only under Wake, which enqueues one empty request.
+func (r Reader[K, O, D, I]) Source(tile StoreTile[K, O, D, I]) source.SyncingSource {
+	if tile != nil && tile.reader().s != r.s {
+		panic(fmt.Sprintf("Source of a store of %s narrowed to a Tile of another", reflect.TypeFor[O]()))
+	}
+	return storeSource[K, O, D, I]{store: r, tile: tile}
 }
 
 type storeSource[K comparable, O, D, I any] struct {
 	store Reader[K, O, D, I]
-	// on, if set, narrows the source to the changes of what it returns.
-	on func(K, Entry[O, D, I]) any
+	// tile, if set, narrows the source to the changes of its tile.
+	tile StoreTile[K, O, D, I]
 }
 
 func (src storeSource[K, O, D, I]) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
@@ -74,10 +78,10 @@ func (src storeSource[K, O, D, I]) wake(ctx context.Context, fn func()) {
 }
 
 func (src storeSource[K, O, D, I]) changed(c Change[K, O, D, I]) bool {
-	if src.on == nil || c.Existed != c.Exists {
+	if src.tile == nil || c.Existed != c.Exists {
 		return true
 	}
-	return !equality.Semantic.DeepEqual(src.on(c.Key, c.Old), src.on(c.Key, c.New))
+	return !src.tile.same(c)
 }
 
 func request(key any) (reconcile.Request, bool) {

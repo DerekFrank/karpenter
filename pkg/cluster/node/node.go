@@ -73,7 +73,16 @@ type Store struct {
 	store *nodeStore
 	// unmanaged indexes the unmanaged Nodes under true.
 	unmanaged *Index[bool]
+	// objects and repairMatches are Objects and RepairMatches.
+	objects       *ObjectTile
+	repairMatches *state.Tile[string, *corev1.Node, Derived, struct{}, repairMatches]
 }
+
+// ObjectTile is the Tile of each Node's entry that is the Node.
+type ObjectTile = state.Tile[string, *corev1.Node, Derived, struct{}, state.Object[*corev1.Node]]
+
+// Objects is the Tile of each Node's entry that is the Node, for a reader of the Node alone.
+func (n *Store) Objects() *ObjectTile { return n.objects }
 
 // New returns the Node store, which follows from, the newest version of each Node. A Node is cluster-scoped, so its
 // name is its key.
@@ -86,6 +95,8 @@ func New(from state.Newest) *Store {
 		unmanaged: state.NewIndex(store, func(_ string, e Entry) []bool {
 			return lo.Ternary(Unmanaged(e.Object), []bool{true}, nil)
 		}),
+		objects:       state.ObjectTile(store.Reader),
+		repairMatches: state.TileOf(store.Reader, repairMatchesOf),
 	}
 }
 
@@ -195,13 +206,23 @@ func (n *Store) Start(ctx context.Context) error { return n.store.Start(ctx) }
 // Close stops the store, and each Derive into it.
 func (n *Store) Close() { n.store.Close() }
 
-// RepairSource is the Node store narrowed to how many repair policies each managed Node's conditions match, which
-// disruption's repair reads from the Node's entry by following its NodeClaim's link. It enqueues every Node it holds,
-// by name, then each managed one whose count of matches changes.
-func (n *Store) RepairSource() source.SyncingSource {
-	return n.Source(func(_ string, e Entry) any {
-		return lo.Ternary(OwnerNodeClaim(e.Object) == "", 0, len(e.Derived.RepairPolicyMatches))
-	})
+// RepairSource is the Node store narrowed to RepairMatches. It enqueues every Node it holds, by name, then each managed
+// one whose count of matches changes.
+func (n *Store) RepairSource() source.SyncingSource { return n.Source(n.repairMatches) }
+
+// RepairMatches is the Tile of how many repair policies each managed Node's conditions match, which disruption's repair
+// reads from the Node's entry by following its NodeClaim's link, and 0 for an unmanaged Node.
+func (n *Store) RepairMatches() *state.Tile[string, *corev1.Node, Derived, struct{}, repairMatches] {
+	return n.repairMatches
+}
+
+// repairMatches is how many repair policies a managed Node's conditions match.
+type repairMatches int
+
+func (r repairMatches) Equal(o repairMatches) bool { return r == o }
+
+func repairMatchesOf(_ string, e Entry) repairMatches {
+	return repairMatches(lo.Ternary(OwnerNodeClaim(e.Object) == "", 0, len(e.Derived.RepairPolicyMatches)))
 }
 
 // ForPodsWithAntiAffinity calls fn with each pod with required anti-affinity terms bound to a tracked Node, and the

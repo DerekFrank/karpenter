@@ -228,7 +228,7 @@ func (n *NodeClasses) NamedSource(on func(v1.NodeClassReference, NodeClassEntry)
 func (n *NodeClasses) sources(on func(v1.NodeClassReference, NodeClassEntry) any) []source.SyncingSource {
 	sources := make([]source.SyncingSource, len(n.kinds))
 	for i, k := range n.kinds {
-		sources[i] = k.store.Source(func(name string, e NodeClassEntry) any { return on(k.ref(name), e) })
+		sources[i] = k.store.Source(state.SemanticTileOf(k.store.Reader, func(name string, e NodeClassEntry) any { return on(k.ref(name), e) }))
 	}
 	return sources
 }

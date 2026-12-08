@@ -114,6 +114,12 @@ type InstanceTypes struct {
 	state.Reader[InstanceTypeKey, InstanceType, InstanceTypeDerived, struct{}]
 	// Offerings reads the offerings.
 	Offerings state.Reader[OfferingKey, Offering, OfferingDerived, struct{}]
+	// Shapes is the Tile of each instance type's shape, for a source that wakes on what a NodePool's read of it reads,
+	// such as the provisioner's and deletion cost's. Its offerings' terms are Terms.
+	Shapes *state.Tile[InstanceTypeKey, InstanceType, InstanceTypeDerived, struct{}, state.Semantic]
+	// Terms is the Tile of each offering's terms, its price, availability, reservation capacity and the NodeOverlays
+	// pricing it, for a source that wakes on them, such as consolidation's.
+	Terms *state.Tile[OfferingKey, Offering, OfferingDerived, struct{}, state.Semantic]
 
 	store     *instanceTypeStore
 	offerings *offeringStore
@@ -136,6 +142,8 @@ func newInstanceTypes(ctx context.Context, nodeClasses *NodeClasses) *InstanceTy
 	i := &InstanceTypes{
 		Reader:    store.Reader,
 		Offerings: offerings.Reader,
+		Shapes:    state.SemanticTileOf(store.Reader, shapeOf),
+		Terms:     state.SemanticTileOf(offerings.Reader, termsOf),
 		store:     store,
 		offerings: offerings,
 		// An entry the adjustments' Derives keep without an object, for an instance type the provider no longer reports,
@@ -320,9 +328,8 @@ type instanceTypeShape struct {
 	CapacityOverlays CapacityOverlays
 }
 
-// ShapeOf narrows an instance type's entry to its shape, for a source that wakes on what a NodePool's read of it reads,
-// such as the provisioner's and deletion cost's. Its offerings' terms are TermsOf's.
-func ShapeOf(_ InstanceTypeKey, e InstanceTypeEntry) any {
+// shapeOf narrows an instance type's entry to its shape, the Shapes tile. Its offerings' terms are termsOf's.
+func shapeOf(_ InstanceTypeKey, e InstanceTypeEntry) any {
 	if e.Object.InstanceType == nil {
 		return nil
 	}
@@ -338,8 +345,8 @@ type offeringTerms struct {
 	PriceOverlays       PriceOverlays
 }
 
-// TermsOf narrows an offering's entry to its offeringTerms, for a source that wakes on them, such as consolidation's.
-func TermsOf(_ OfferingKey, e OfferingEntry) any {
+// termsOf narrows an offering's entry to its offeringTerms, the Terms tile.
+func termsOf(_ OfferingKey, e OfferingEntry) any {
 	if e.Object.Offering == nil {
 		return nil
 	}

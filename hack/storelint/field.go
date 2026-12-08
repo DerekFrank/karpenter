@@ -25,7 +25,7 @@ import (
 )
 
 // fieldArgs are the builders that take a field func, and the index of the argument it is.
-var fieldArgs = map[string]int{"Derive": 4, "DeriveFrom": 5}
+var fieldArgs = map[string]int{"Derive": 4, "DeriveFrom": 4}
 
 // checkFieldFuncs reports a Derive's or DeriveFrom's field func that returns its parameter, the whole Derived, rather
 // than the address of one of its fields: one Derive writes one field. It checks tests too. A field func it can't

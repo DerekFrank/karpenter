@@ -75,7 +75,13 @@ func Derive[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any](Reader[K1, O1, D1, I1
 	return &Derivation{}
 }
 
-func DeriveFrom[K1, K2 comparable, O1, D1, I1, O2, D2, I2 any](Reader[K1, O1, D1, I1], *Store[K2, O2, D2, I2], ...any) *Derivation {
+type Tile[K comparable, O, D, I, T any] struct{}
+
+func TileOf[K comparable, O, D, I, T any](Reader[K, O, D, I], func(K, Entry[O, D, I]) T) *Tile[K, O, D, I, T] {
+	return &Tile[K, O, D, I, T]{}
+}
+
+func DeriveFrom[K1, K2 comparable, O1, D1, I1, T, O2, D2, I2 any](*Tile[K1, O1, D1, I1, T], *Store[K2, O2, D2, I2], ...any) *Derivation {
 	return &Derivation{}
 }
 

@@ -164,10 +164,10 @@ func (n *NodePools) RegistrationSource() source.SyncingSource {
 		Health RegistrationHealth
 	}
 	return multiSource{
-		n.Source(func(_ string, e NodePoolEntry) any { return e.Object.Generation }),
-		n.registrations.store.Source(func(_ string, e state.Entry[Registration, struct{}, struct{}]) any {
+		n.Source(state.SemanticTileOf(n.Reader, func(_ string, e NodePoolEntry) any { return e.Object.Generation })),
+		n.registrations.store.Source(state.SemanticTileOf(n.registrations.store.Reader, func(_ string, e state.Entry[Registration, struct{}, struct{}]) any {
 			return inputs{Key: e.Object.RegistrationKey, Health: e.Object.Health()}
-		}),
+		})),
 	}
 }
 

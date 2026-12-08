@@ -217,6 +217,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) reserveLocked(source K1, keys []K2, 
 		}
 	}
 	held := &provisional[K2, C]{record: next}
+	d.mayHold.Store(source, struct{}{})
 	held.uid, held.bound = d.uidOf(d.current(source))
 	same := s.held != nil && d.sameRecord(s.held.record, next)
 	if same {
@@ -273,6 +274,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) targetGoneLocked(key K2) {
 			continue
 		}
 		d.endLocked(&s)
+		d.mayHold.Delete(source)
 		after, has := s.counted()
 		d.moveLocked(before, true, after, has)
 		d.storeSlotLocked(source, s)
@@ -328,6 +330,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) releaseLocked(source K1, held *provi
 	}
 	before, had := s.counted()
 	d.endLocked(&s)
+	d.mayHold.Delete(source)
 	after, has := s.counted()
 	d.moveLocked(before, had, after, has)
 	d.storeSlotLocked(source, s)

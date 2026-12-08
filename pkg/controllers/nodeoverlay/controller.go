@@ -243,19 +243,19 @@ type published struct {
 
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
-		c.overlays.Source(func(_ string, e cluster.NodeOverlayEntry) any { return e.Object.Generation }),
-		c.nodePools.Source(func(_ string, e cluster.NodePoolEntry) any {
+		c.overlays.Source(karpenterstate.SemanticTileOf(c.overlays.Reader, func(_ string, e cluster.NodeOverlayEntry) any { return e.Object.Generation })),
+		c.nodePools.Source(karpenterstate.SemanticTileOf(c.nodePools.Reader, func(_ string, e cluster.NodePoolEntry) any {
 			return nodePoolInputs{Labels: e.Object.Spec.Template.Labels, NodeClass: e.Object.Spec.Template.Spec.NodeClassRef}
-		}),
+		})),
 		c.nodeClasses.Source(func(_ v1.NodeClassReference, e cluster.NodeClassEntry) any {
 			return [2]int64{e.Object.GetGeneration(), cluster.ProgressOf(e).Published}
 		}),
-		c.instanceTypes.Source(func(_ cluster.InstanceTypeKey, e cluster.InstanceTypeEntry) any {
+		c.instanceTypes.Source(karpenterstate.SemanticTileOf(c.instanceTypes.Reader, func(_ cluster.InstanceTypeKey, e cluster.InstanceTypeEntry) any {
 			return published{Object: reflect.ValueOf(e.Object.InstanceType).Pointer(), Generation: e.Object.Generation}
-		}),
-		c.instanceTypes.Offerings.Source(func(_ cluster.OfferingKey, e cluster.OfferingEntry) any {
+		})),
+		c.instanceTypes.Offerings.Source(karpenterstate.SemanticTileOf(c.instanceTypes.Offerings, func(_ cluster.OfferingKey, e cluster.OfferingEntry) any {
 			return published{Object: reflect.ValueOf(e.Object.Offering).Pointer(), Generation: e.Object.Generation}
-		}),
+		})),
 	)
 }
 

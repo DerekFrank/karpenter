@@ -209,7 +209,7 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 func (p *Provisioner) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil, p.clusters.LaunchedSource(), p.nodeClasses.Source(karpentercluster.FeedInputs),
 		karpenterstate.Wake(func() { p.capacityChanged.Store(true) },
-			p.instanceTypes.Offerings.Source(karpentercluster.TermsOf), p.instanceTypes.Source(karpentercluster.ShapeOf)))
+			p.instanceTypes.Offerings.Source(p.instanceTypes.Terms), p.instanceTypes.Source(p.instanceTypes.Shapes)))
 }
 
 func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, err error) {

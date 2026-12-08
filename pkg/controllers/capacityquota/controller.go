@@ -35,6 +35,7 @@ import (
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
+	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 )
 
 // Reasons of the SelectorValid condition.
@@ -99,9 +100,9 @@ type validity struct {
 // change, and once its enforced quota is derived or dropped, and not on its status patches. A CapacityQuota that's gone
 // needs no condition.
 func (c *Controller) validities() source.SyncingSource {
-	return c.quotas.Source(func(_ string, e cluster.CapacityQuotaEntry) any {
+	return c.quotas.Source(karpenterstate.SemanticTileOf(c.quotas.Reader, func(_ string, e cluster.CapacityQuotaEntry) any {
 		return validity{Generation: e.Object.Generation, Valid: e.Derived.Enforced != nil}
-	})
+	}))
 }
 
 // Register wakes the controller on each CapacityQuota whose generation or validity changes.

@@ -151,7 +151,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	// managed: the status and transition time, and the reason for a policy with a ReasonRegex. So a Node becoming
 	// managed, one of those conditions transitioning, or a reason a policy matches on changing wakes the controller, and
 	// a heartbeat doesn't.
-	c.conditions = c.nodes.Source(func(_ string, e clusternode.Entry) any {
+	c.conditions = c.nodes.Source(karpenterstate.SemanticTileOf(c.nodes.Reader, func(_ string, e clusternode.Entry) any {
 		if !nodeutils.IsManaged(e.Object, c.cloudProvider) {
 			return nil
 		}
@@ -160,7 +160,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 			return policyCondition{Type: p.ConditionType, Status: cond.Status, LastTransitionTime: cond.LastTransitionTime,
 				Reason: lo.Ternary(p.reasonRegex != nil, cond.Reason, "")}
 		})
-	})
+	}))
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(c.conditions).

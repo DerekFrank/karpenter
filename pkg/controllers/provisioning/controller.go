@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
+	"sigs.k8s.io/karpenter/pkg/state"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	"sigs.k8s.io/karpenter/pkg/utils/pod"
 )
@@ -132,8 +133,8 @@ func (c *NodeController) Register(ctx context.Context, m manager.Manager) error 
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		// A Node gaining or losing the disrupted taint, which is all Reconcile reads of it.
-		WatchesRawSource(c.nodes.Source(
-			func(_ string, e node.Entry) any { return disrupted(e.Object) })).
+		WatchesRawSource(c.nodes.Source(state.SemanticTileOf(c.nodes.Reader,
+			func(_ string, e node.Entry) any { return disrupted(e.Object) }))).
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), minReconciles, maxReconciles)}).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
 }

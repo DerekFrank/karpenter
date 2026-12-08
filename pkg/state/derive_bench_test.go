@@ -80,7 +80,7 @@ func BenchmarkFeedIndexed(b *testing.B) {
 	}
 }
 
-// benchPod is a pod of BenchmarkProjectedReads: the node it's bound to, the PVC it mounts, its CPU request, and a
+// benchPod is a pod of BenchmarkTiledReads: the node it's bound to, the PVC it mounts, its CPU request, and a
 // generation its contribution doesn't read.
 type benchPod struct {
 	Node       string
@@ -128,15 +128,15 @@ func (r benchRequests) Equal(o benchRequests) bool {
 
 func (benchRequests) Covers(benchRequests) bool { return false }
 
-// benchProjection is what a benchPod's contribution reads: its node, its CPU and its PVC's size, and not its
-// generation or how often its PVC was seen.
-type benchProjection struct {
+// benchPodTile is what a benchPod's contribution reads of it: its node, its CPU and the PVC it mounts, and not its
+// generation.
+type benchPodTile struct {
 	Node string
+	PVC  string
 	CPU  int64
-	Size int64
 }
 
-func (p benchProjection) Equal(o benchProjection) bool { return p == o }
+func (p benchPodTile) Equal(o benchPodTile) bool { return p == o }
 
 func benchRequestsOf(cpu, size int64) benchRequests {
 	return benchRequests{requests: map[string]int64{"cpu": cpu, "storage": size}, pods: 1}
@@ -148,25 +148,36 @@ func benchMounts(k types.NamespacedName, e benchPodEntry) []types.NamespacedName
 	return []types.NamespacedName{{Namespace: k.Namespace, Name: e.Object.PVC}}
 }
 
-// BenchmarkProjectedReads changes one of 1000 pods on 100 nodes in a way its contribution doesn't read, and the PVC it
+// BenchmarkTiledReads changes one of 1000 pods on 100 nodes in a way its contribution doesn't read, and the PVC it
 // mounts, which 10 pods mount, in a way none of theirs does: pods onto nodes with Reads of the PVCs, as a Derive whose
-// value reads the PVC, and as a DeriveFrom whose projection does and leaves out what changed. Each event recomputes 11
-// contributions with Derive, all equal, and projects 11 pods with DeriveFrom, and recomputes none.
-func BenchmarkProjectedReads(b *testing.B) {
-	for _, projected := range []bool{false, true} {
-		b.Run(fmt.Sprintf("projected=%t", projected), func(b *testing.B) {
+// value reads the PVC, and as a DeriveFrom of the pod's tile with the PVC's, which leave out what changed.
+// Each event recomputes 11 contributions with Derive, all equal, and runs one pod tile and one PVC tile with
+// DeriveFrom, and recomputes none.
+func BenchmarkTiledReads(b *testing.B) {
+	for _, tiled := range []bool{false, true} {
+		b.Run(fmt.Sprintf("tiled=%t", tiled), func(b *testing.B) {
 			pods := NewStore[types.NamespacedName, benchPod, struct{}, struct{}]()
 			volumes := NewStore[types.NamespacedName, testVolume, struct{}, struct{}]()
 			nodes := NewStore[string, struct{}, benchNodeFields, struct{}]()
 			nodeOf := func(_ types.NamespacedName, e benchPodEntry) string { return e.Object.Node }
-			if projected {
-				DeriveFrom(pods.Reader, nodes, func(_ types.NamespacedName, p benchProjection) string { return p.Node },
-					func(k types.NamespacedName, e benchPodEntry, deps Deps[types.NamespacedName, benchPod, struct{}, struct{}]) benchProjection {
-						v, _ := Dep(deps, volumes.Reader, types.NamespacedName{Namespace: k.Namespace, Name: e.Object.PVC})
-						return benchProjection{Node: e.Object.Node, CPU: e.Object.CPU, Size: v.Object.Size}
-					},
-					func(_ types.NamespacedName, p benchProjection) benchRequests { return benchRequestsOf(p.CPU, p.Size) },
-					benchUsageField, Reads(volumes.Reader, benchMounts))
+			if tiled {
+				podTiles := TileOf(pods.Reader, func(_ types.NamespacedName, e benchPodEntry) benchPodTile {
+					return benchPodTile{Node: e.Object.Node, PVC: e.Object.PVC, CPU: e.Object.CPU}
+				})
+				volumeTiles := TileOf(volumes.Reader, func(_ types.NamespacedName, e Entry[testVolume, struct{}, struct{}]) volumeTile {
+					return volumeTile{Size: e.Object.Size}
+				})
+				mounts := func(k types.NamespacedName, p benchPodTile) []types.NamespacedName {
+					return []types.NamespacedName{{Namespace: k.Namespace, Name: p.PVC}}
+				}
+				DeriveFrom(podTiles, nodes, func(_ types.NamespacedName, p benchPodTile) string { return p.Node },
+					func(_ types.NamespacedName, m Mosaic[types.NamespacedName, benchPodTile]) benchRequests {
+						var size int64
+						for _, v := range volumeTiles.In(m) {
+							size += v.Size
+						}
+						return benchRequestsOf(m.Source().CPU, size)
+					}, benchUsageField, With(mounts, volumeTiles))
 			} else {
 				Derive(pods.Reader, nodes, nodeOf, func(k types.NamespacedName, e benchPodEntry) benchRequests {
 					v, _ := volumes.Get(types.NamespacedName{Namespace: k.Namespace, Name: e.Object.PVC}, client.UnsafeDisableDeepCopy)

@@ -457,7 +457,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	// binding to or leaving any other Node, or a pod's status changing, doesn't wake the controller. A Node starting to
 	// delete or becoming managed wakes it, as does its Ready status changing, which decides whether finalize asks the
 	// cloud provider if the instance is gone.
-	c.draining = c.nodes.Source(func(_ string, e clusternode.Entry) any {
+	c.draining = c.nodes.Source(karpenterstate.SemanticTileOf(c.nodes.Reader, func(_ string, e clusternode.Entry) any {
 		// The Node's own deletion timestamp is what termination finalizes; IsManaged is the provider's check of which
 		// Nodes are its own, which needs no NodeClaim entry.
 		if e.Object.DeletionTimestamp.IsZero() || !nodeutils.IsManaged(e.Object, c.cloudProvider) {
@@ -465,7 +465,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 		}
 		return drainingView{Pods: karpentercluster.ViewOfNode(e).Pods(), Ready: nodeutils.GetCondition(e.Object, corev1.NodeReady).Status}
 
-	})
+	}))
 
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).

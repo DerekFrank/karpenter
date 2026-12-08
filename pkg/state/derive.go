@@ -21,6 +21,7 @@ import (
 	"iter"
 	"reflect"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -67,7 +68,7 @@ type Derivation[K1, K2 comparable, O2, D2, I2, C any] struct {
 	// read computes a source key's contribution, and returns the slot it computed it from, for a Derive.
 	read func(K1) (slot any, next record[K2, C], contributes bool)
 	// applyFrom applies a source key's latest entry for a DeriveFrom, in place of read: it recomputes the contribution
-	// only once the entry's projection changes.
+	// only once the entry's tile, or a dep tile it reads, changes.
 	applyFrom func(K1)
 	current   func(K1) any
 	// uidOf returns the UID of the source object a slot read holds, the empty UID for a source that isn't an API
@@ -88,6 +89,10 @@ type Derivation[K1, K2 comparable, O2, D2, I2, C any] struct {
 	stopped bool
 	// removed is whether Remove took back what the Derivation contributed, under to's lock.
 	removed bool
+	// mayHold are the sources Reserve held for, stored under to's lock before the hold binds to the source's slot, so that
+	// a DeriveFrom that reads it without the lock skips no change of a source that holds. A hold that ends drops its source,
+	// as a Remove or a refused Reserve may not, until a DeriveFrom's commit finds it without one.
+	mayHold sync.Map // K1 -> struct{}
 
 	swept       atomic.Bool
 	unsubscribe func()
@@ -184,8 +189,8 @@ func (fromObject) deriveOption() {}
 // NodePool label: it recomputes an entry's contribution only when its object changes, so a change of the entry's
 // Derived or Intent, such as a pod binding to a Node, costs a comparison. The source's object type is comparable, as a
 // pointer to an API object is, or the Derive panics, as a Derive does with Reads or Affects too, since a change of a
-// store it Reads recomputes the source entry while leaving its object as it is. A DeriveFrom takes it with either: see
-// DeriveFrom, and ProjectObject, the projection FromObject is.
+// store it Reads recomputes the source entry while leaving its object as it is. A DeriveFrom reads the object through
+// ObjectTile instead.
 func FromObject() DeriveOption { return fromObject{} }
 
 // follower is a Reads of a source store keyed by K1.
@@ -334,8 +339,6 @@ type deriveConfig[K1 comparable, O1, D1, I1 any] struct {
 	follows    []follower[K1, O1, D1, I1]
 	affected   []affector[K1]
 	expired    func()
-	// deps are the Reads and Affects among the options: the stores a DeriveFrom's project may read through Dep.
-	deps []DeriveOption
 }
 
 func deriveConfigOf[K1 comparable, O1, D1, I1 any](opts []DeriveOption) deriveConfig[K1, O1, D1, I1] {
@@ -348,10 +351,8 @@ func deriveConfigOf[K1 comparable, O1, D1, I1 any](opts []DeriveOption) deriveCo
 			cfg.fromObject = true
 		case follower[K1, O1, D1, I1]:
 			cfg.follows = append(cfg.follows, o)
-			cfg.deps = append(cfg.deps, o)
 		case affector[K1]:
 			cfg.affected = append(cfg.affected, o)
-			cfg.deps = append(cfg.deps, o)
 		default:
 			panic(fmt.Sprintf("%T doesn't configure a Derive from a store of %s keyed by %s", opt, reflect.TypeFor[O1](), reflect.TypeFor[K1]()))
 		}
@@ -410,7 +411,7 @@ func newDerivation[K1, K2 comparable, O1, D1, I1, O2, D2, I2, F any, C Contribut
 }
 
 // recordKeys returns the func that computes a source's record, without its value, from a Derive's key, of the source
-// entry, or a DeriveFrom's, of its projection, and whether the record is keyed by a set.
+// entry, or a DeriveFrom's, of its source tile, and whether the record is keyed by a set.
 func recordKeys[K1 comparable, A any, K2 comparable, C any](key any) (func(K1, A) record[K2, C], bool) {
 	switch k := key.(type) {
 	case func(K1, A) K2:
