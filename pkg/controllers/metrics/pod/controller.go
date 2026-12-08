@@ -224,19 +224,28 @@ func labelNames() []opmetrics.Label {
 	}
 }
 
-// progress is what the pod metrics have seen of a pod that was pending, held on its entry. A duration is observed only
-// for a pod seen pending, so that a restart doesn't observe the pods already running.
+// progress is what the pod metrics have seen of a pod, held on its entry.
 type progress = clusterpod.Progress
 
 type Controller struct {
 	pods  *clusterpod.Store
 	nodes *node.Store
+	// started is when the controller was built, to the second, as a pod's creationTimestamp is.
+	started time.Time
 }
 
 // NewController returns the pod metrics: gauges built at scrape time from the pod store, with what the provisioner
 // decided about each pod on its entry, and the Node store, and durations a reconcile of each pod observes.
 func NewController(pods *clusterpod.Store, nodes *node.Store) *Controller {
-	return &Controller{pods: pods, nodes: nodes}
+	return &Controller{pods: pods, nodes: nodes, started: time.Now().Truncate(time.Second)}
+}
+
+// followed returns whether the pod's durations are observed: it was created since the controller started, or the
+// controller saw it pending, so that a restart doesn't observe the pods already running. A pod created since is
+// followed whenever a reconcile first sees it, so a reconcile that sees it only after it started and bound observes
+// what one that saw it pending would: each duration reads only the pod's own timestamps.
+func (c *Controller) followed(pod *corev1.Pod, p progress) bool {
+	return p.Pending || !pod.CreationTimestamp.Time.Before(c.started)
 }
 
 func (c *Controller) Name() string {
@@ -284,31 +293,33 @@ func (c *Controller) collector() *metrics.Collector {
 	)
 }
 
-// Reconcile follows a pod that was pending until it starts and binds, and observes each duration once, on the reconcile
-// that sees it end. What it has seen of the pod it holds on the pod's entry, so it goes with the pod. It reads what the
-// provisioner decided about the pod from the pod store's Schedulings as they are now.
+// Reconcile follows a pod until it starts and binds, and observes each of its durations once, on the first reconcile
+// that sees it end, once the pod is no longer pending. Each duration is measured from the pod's own timestamps, so a
+// reconcile that coalesces several changes of the pod observes what one per change would. What it has seen of the pod
+// it holds on the pod's entry, so it goes with the pod. It reads what the provisioner decided about the pod from the
+// pod store's Schedulings as they are now.
 func (c *Controller) Reconcile(_ context.Context, req reconcile.Request) (reconcile.Result, error) {
 	e, ok := c.pods.Get(req.NamespacedName, client.UnsafeDisableDeepCopy)
 	if !ok {
 		return reconcile.Result{}, nil
 	}
-	pod := e.Object
-	if pod.Status.Phase == corev1.PodPending {
-		c.pods.Progresses().Record(req.NamespacedName, progress{Starting: true, Binding: true})
-		return reconcile.Result{}, nil
+	pod, p := e.Object, e.Derived.Progress
+	next := p
+	switch {
+	case pod.Status.Phase == corev1.PodPending:
+		next.Pending = true
+	case c.followed(pod, p):
+		schedulableTime := c.pods.Schedulings().Of(pod).SchedulableAt
+		if !p.Started && observeStarted(pod, schedulableTime) {
+			next.Started = true
+		}
+		if !p.Bound && observeBound(pod, schedulableTime) {
+			next.Bound = true
+		}
 	}
-	p := e.Derived.Progress
-	if p == (progress{}) {
-		return reconcile.Result{}, nil
+	if next != p {
+		c.pods.Progresses().Record(req.NamespacedName, next)
 	}
-	schedulableTime := c.pods.Schedulings().Of(pod).SchedulableAt
-	if p.Starting && observeStarted(pod, schedulableTime) {
-		p.Starting = false
-	}
-	if p.Binding && observeBound(pod, schedulableTime) {
-		p.Binding = false
-	}
-	c.pods.Progresses().Record(req.NamespacedName, p)
 	return reconcile.Result{}, nil
 }
 
@@ -369,7 +380,7 @@ func (c *Controller) collectPod(emit metrics.Emit, now time.Time, e clusterpod.E
 			emit.Gauge(PodProvisioningUnboundTimeSeconds, until.Sub(sched.SchedulableAt).Seconds(), pod.Name, pod.Namespace, dynamicResources)
 		}
 	}
-	if e.Derived.Progress.Starting {
+	if _, ready := condition(pod, corev1.PodReady); c.followed(pod, e.Derived.Progress) && !e.Derived.Progress.Started && !ready && !podutils.IsTerminal(pod) {
 		emit.Gauge(PodUnstartedTimeSeconds, now.Sub(pod.CreationTimestamp.Time).Seconds(), pod.Name, pod.Namespace)
 		if !sched.SchedulableAt.IsZero() {
 			emit.Gauge(PodProvisioningUnstartedTimeSeconds, now.Sub(sched.SchedulableAt).Seconds(), pod.Name, pod.Namespace)

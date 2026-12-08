@@ -46,8 +46,7 @@ type Derived struct {
 	// Volumes are the CSI drivers of the PVCs the pod mounts, by PVC, from the PVC store (DeriveVolumes): a PVC the store
 	// doesn't hold, one not resolved yet, has none. A pod's contribution to its Node's usage reads its drivers from here.
 	Volumes state.Map[types.NamespacedName, pvc.Driver]
-	// Progress is what the pod metrics have seen of the pod, if it was pending, held on its entry through Progresses: it
-	// goes with the pod.
+	// Progress is what the pod metrics have seen of the pod, held on its entry through Progresses: it goes with the pod.
 	Progress Progress
 }
 
@@ -145,10 +144,12 @@ func (s *Schedulings) Of(pod *corev1.Pod) SchedulingFields {
 // placed them on.
 func (s *Schedulings) BySimulatedNodeClaim() *SchedulingIndex[string] { return s.bySimulatedNodeClaim }
 
-// Progress is what the pod metrics have seen of a pod that was pending: whether it's still to start and to bind.
+// Progress is what the pod metrics have seen of a pod: whether they saw it pending, and whether they've observed its
+// startup and its bound durations, each observed once.
 type Progress struct {
-	Starting bool
-	Binding  bool
+	Pending bool
+	Started bool
+	Bound   bool
 }
 
 // Equal reports whether the progress is the same.

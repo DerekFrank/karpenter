@@ -918,9 +918,12 @@ controllerruntime.NewControllerManagedBy(m).
 - **Metrics are built at scrape time, not reconciled.** A metrics controller
   registers a `metrics.Collector` whose collect reads its stores with
   `client.UnsafeDisableDeepCopy` on each scrape, and never polls; a duration
-  is observed by a reconcile that sees it end, woken by a `Source` narrowed to
-  what ends it, holding what it has seen of the object on the object's entry,
-  as the pod metrics hold `pod.Derived.Progress`.
+  is observed once by the first reconcile that sees it end, woken by a
+  `Source` narrowed to what ends it, and measured from the object's own
+  timestamps, so a reconcile that coalesces changes observes what one per
+  change would. What it has seen of the object, such as the durations it
+  observed, is held on the object's entry, as the pod metrics hold
+  `pod.Derived.Progress`.
 - **`RequeueAfter` is for wall-clock deadlines only,** such as a TTL or a
   timeout, marked `//storelint:deadline <reason>`. A controller reacting to
   state wakes through a source. A controller that must poll something no

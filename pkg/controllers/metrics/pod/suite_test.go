@@ -255,6 +255,41 @@ var _ = Describe("Pod Metrics", func() {
 		Entry("when the pod requests dynamic resources via a pod-level resource claim",
 			test.Pod(test.PodOptions{ResourceClaims: []corev1.PodResourceClaim{test.PodResourceClaimReference("gpu", "gpu-claim")}}), "true"),
 	)
+	It("should observe a pod that went from Pending to Running between two reconciles once, from its own timestamps", func() {
+		count := func(name string) (uint64, float64) {
+			m, found := FindMetricWithLabelValues(name, nil)
+			if !found {
+				return 0, 0
+			}
+			if s := m.GetSummary(); s != nil {
+				return s.GetSampleCount(), s.GetSampleSum()
+			}
+			return m.GetHistogram().GetSampleCount(), m.GetHistogram().GetSampleSum()
+		}
+		p := test.Pod()
+		p.Status.Phase = corev1.PodPending
+		// Applied pending, and not reconciled until it's running: a reconcile that coalesced its changes.
+		ExpectApplied(ctx, env.Client, p)
+		boundCount, boundSum := count("karpenter_pods_bound_duration_seconds")
+		created := p.CreationTimestamp.Time
+		p.Status.Phase = corev1.PodRunning
+		p.Status.Conditions = []corev1.PodCondition{
+			{Type: corev1.PodScheduled, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(created.Add(20 * time.Second))},
+			{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(created.Add(30 * time.Second))},
+		}
+		ExpectApplied(ctx, env.Client, p)
+		ExpectReconcileSucceeded(ctx, podController, client.ObjectKeyFromObject(p))
+		ExpectReconcileSucceeded(ctx, podController, client.ObjectKeyFromObject(p))
+
+		n, sum := count("karpenter_pods_startup_duration_seconds")
+		Expect(n).To(Equal(uint64(1)), "startup observed other than once")
+		Expect(sum).To(BeNumerically("~", 30, 0.001))
+		n, sum = count("karpenter_pods_bound_duration_seconds")
+		Expect(n - boundCount).To(Equal(uint64(1)), "bound observed other than once")
+		Expect(sum - boundSum).To(BeNumerically("~", 20, 0.001))
+		_, found := FindMetricWithLabelValues("karpenter_pods_unstarted_time_seconds", map[string]string{"name": p.GetName(), "namespace": p.GetNamespace()})
+		Expect(found).To(BeFalse())
+	})
 	It("should update the pod startup and unstarted time metrics", func() {
 		p := test.Pod()
 		p.Status.Phase = corev1.PodPending
