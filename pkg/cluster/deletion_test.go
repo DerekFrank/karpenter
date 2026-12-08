@@ -168,3 +168,34 @@ func disruptableNodeClaim(name string, initialized bool) *v1.NodeClaim {
 	}
 	return nc
 }
+
+var _ = Describe("Reboot disruption", func() {
+	var s State
+	withinOne := func(e NodePoolEntry) bool { return e.Derived.Disruption.Disrupting <= 1 }
+	disruption := func() NodePoolDisruption { return derivedOf(s.NodePools.Reader, "np").Disruption }
+	BeforeEach(func() {
+		s = newSuiteState(testContext())
+		apply(disruptableNodeClaim("a", true), disruptableNodeClaim("b", true))
+		Eventually(func() int { return disruption().Nodes }).Should(Equal(2))
+	})
+	It("should count a held reboot against the budget until its Rebooting condition covers it", func() {
+		hold := s.NodePools.ReserveDisruption("a", ReservationTTL, withinOne)
+		Expect(hold).ToNot(BeNil())
+		Expect(disruption().Disrupting).To(Equal(1))
+		Expect(s.NodePools.ReserveDisruption("b", ReservationTTL, withinOne)).To(BeNil(), "spent the budget's last disruption twice")
+
+		nc := disruptableNodeClaim("a", true)
+		nc.StatusConditions().SetTrueWithReason(v1.ConditionTypeRebooting, v1.RebootReasonRequested, "rebooting")
+		apply(nc)
+		// The Rebooting condition covered the hold, so releasing it changes nothing.
+		hold.Release()
+		Expect(disruption().Disrupting).To(Equal(1))
+	})
+	It("should free a held reboot's budget on Release", func() {
+		hold := s.NodePools.ReserveDisruption("a", ReservationTTL, withinOne)
+		Expect(hold).ToNot(BeNil())
+		hold.Release()
+		Expect(disruption().Disrupting).To(BeZero())
+		Expect(s.NodePools.ReserveDisruption("b", ReservationTTL, withinOne)).ToNot(BeNil())
+	})
+})

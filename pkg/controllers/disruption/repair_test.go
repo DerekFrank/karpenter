@@ -29,8 +29,10 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -57,6 +59,28 @@ type terminationTimestampPatchErrorClient struct {
 type nodePoolListErrorClient struct {
 	client.Client
 	err error
+}
+
+// rebootStatusPatchErrorClient fails every status patch that writes a NodeClaim's Rebooting condition with err.
+type rebootStatusPatchErrorClient struct {
+	client.Client
+	err error
+}
+
+func (c *rebootStatusPatchErrorClient) Status() client.SubResourceWriter {
+	return rebootStatusPatchErrorWriter{SubResourceWriter: c.Client.Status(), err: c.err}
+}
+
+type rebootStatusPatchErrorWriter struct {
+	client.SubResourceWriter
+	err error
+}
+
+func (w rebootStatusPatchErrorWriter) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+	if nodeClaim, ok := obj.(*v1.NodeClaim); ok && nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting).IsTrue() {
+		return w.err
+	}
+	return w.SubResourceWriter.Patch(ctx, obj, patch, opts...)
 }
 
 func (c *nodePoolListErrorClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
@@ -265,6 +289,29 @@ var _ = Describe("Repair", func() {
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDisruptionReason).IsTrue()).To(BeTrue())
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting).Reason).To(Equal(v1.RebootReasonRequested))
 	})
+
+	DescribeTable("should hold a reboot's budget only while its status patch may have landed",
+		func(err error, held bool) {
+			useRepairPolicies([]cloudprovider.RepairPolicy{
+				{ConditionType: "BadNode", ConditionStatus: corev1.ConditionFalse, ReasonRegex: "RebootMe", TolerationDuration: 10 * time.Minute, Action: cloudprovider.RebootNode},
+				{ConditionType: "BadNode", ConditionStatus: corev1.ConditionFalse, TolerationDuration: 30 * time.Minute, Action: cloudprovider.ReplaceNode},
+			})
+			failingClient := &rebootStatusPatchErrorClient{Client: env.Overlay, err: err}
+			failingRepair := disruption.NewRepair(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, failingClient, prov, cloudProvider, recorder, queue), cs.RepairPolicyMatcher)
+			failingController := disruption.NewController(ctx, env.Clock, failingClient, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue,
+				disruption.WithMethods(failingRepair))
+			initNode(nodeClaim, node)
+			markUnhealthyWithReason(node, "BadNode", "RebootMe")
+			env.Clock.Step(11 * time.Minute)
+			Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).Disruption.Disrupting).To(BeZero())
+
+			_, _ = failingController.Reconcile(ctx)
+			Expect(ExpectExists(ctx, env.Client, nodeClaim).StatusConditions().Get(v1.ConditionTypeRebooting).IsTrue()).To(BeFalse())
+			Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).Disruption.Disrupting).To(Equal(lo.Ternary(held, 1, 0)))
+		},
+		Entry("releasing it once the patch definitely failed", apierrors.NewConflict(schema.GroupResource{Group: "karpenter.sh", Resource: "nodeclaims"}, "nodeclaim", errors.New("conflict")), false),
+		Entry("keeping it while the patch may have landed", apierrors.NewTimeoutError("patch timed out", 1), true),
+	)
 
 	It("should leave the reboot TGP annotation unset (unbounded) when neither policy nor NodeClaim sets one", func() {
 		useRepairPolicies([]cloudprovider.RepairPolicy{

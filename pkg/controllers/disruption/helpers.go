@@ -18,6 +18,7 @@ package disruption
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
@@ -33,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"sigs.k8s.io/karpenter/pkg/operator/options"
+	"sigs.k8s.io/karpenter/pkg/state"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -390,6 +393,22 @@ func budgetAllows(clk clock.Clock, reason v1.DisruptionReason) func(karpenterclu
 		numNodes, disrupting := budgetStats(e.Derived.Disruption, reason)
 		return disrupting <= e.Object.MustGetAllowedDisruptions(at, numNodes, reason)
 	}
+}
+
+// writeHeld runs write, which records the decision hold holds for, such as a reboot's status patch, and releases the
+// hold if write definitely failed. Otherwise the record write made covers the hold once cluster state sees it, or the
+// hold expires, for a write that may or may not have landed.
+func writeHeld(hold *state.Hold, write func() error) error {
+	err := write()
+	if err != nil && !mayHaveWritten(err) {
+		hold.Release()
+	}
+	return err
+}
+
+// mayHaveWritten returns whether a write that returned err may have succeeded.
+func mayHaveWritten(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || apierrors.IsUnexpectedServerError(err)
 }
 
 // frozenClock is a clock whose Now is fixed.

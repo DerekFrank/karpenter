@@ -487,18 +487,19 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 	// If we MarkForDeletion before we create replacements, it's possible for the provisioner
 	// to recognize that it needs to launch capacity for terminating pods, causing us to launch
 	// capacity for these pods twice instead of just once
-	// A candidate nominated for a pending pod since the command was computed is refused its mark, under the NodeClaim
-	// store's lock, and releases its budget, unless the candidate was never checked for a nomination: repair disrupts an
-	// uninitialized node pods wait for (Candidate.nominationUnchecked). A command with replacements fails, since the replacements were
-	// launched for every candidate's pods; the replacements stay, and no command tracks them, so they're logged for an
-	// operator to find. One without replacements goes on without the refused candidates. Either way, the disruption
-	// controller's next pass clears the taint and condition of each candidate no command holds.
+	// A candidate nominated for a pending pod since the command was computed, or gone, is refused its mark, under the
+	// NodeClaim store's lock, and releases its budget, unless the candidate was never checked for a nomination: repair
+	// disrupts an uninitialized node pods wait for (Candidate.nominationUnchecked). A command with replacements fails,
+	// since the replacements were launched for every candidate's pods; the replacements stay, and no command tracks
+	// them, so they're logged for an operator to find. One without replacements goes on without the refused candidates.
+	// Either way, the disruption controller's next pass clears the taint and condition of each candidate no command
+	// holds.
 	marked := lo.Filter(cmd.Candidates, func(c *Candidate, _ int) bool { return c.disruption.Mark(!c.nominationUnchecked) })
 	if len(marked) < len(cmd.Candidates) {
 		if len(cmd.Replacements) > 0 || len(marked) == 0 {
 			log.FromContext(ctx).Error(fmt.Errorf("candidate refused its deletion mark"), "launched replacements for a command that failed to mark its candidates for deletion", "command-id", cmd.ID,
 				"NodeClaims", lo.Map(cmd.Replacements, func(r *Replacement, _ int) klog.ObjectRef { return klog.KRef("", r.Name) }))
-			return serrors.Wrap(fmt.Errorf("marking candidates for deletion, a candidate was nominated for a pending pod"), "command-id", cmd.ID)
+			return serrors.Wrap(fmt.Errorf("marking candidates for deletion, a candidate was nominated for a pending pod or is gone"), "command-id", cmd.ID)
 		}
 		cmd.Candidates = marked
 	}

@@ -275,7 +275,10 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 	return []Command{}, nil
 }
 
-// commitReboot hands the candidate to the reboot controller and returns false if it is already rebooting or deleting.
+// commitReboot hands the candidate to the reboot controller and returns false if it is already rebooting or deleting,
+// or if its NodePool's budget no longer allows it. It holds the reboot against the budget before it writes anything, so
+// two decisions can't both spend the budget's last disruption, and releases the hold if no patch may have written the
+// Rebooting condition.
 func (r *Repair) commitReboot(ctx context.Context, candidate *Candidate) (bool, error) {
 	// Re-read in case cluster state lags the API server.
 	nodeClaim := &v1.NodeClaim{}
@@ -283,6 +286,11 @@ func (r *Repair) commitReboot(ctx context.Context, candidate *Candidate) (bool, 
 		return false, client.IgnoreNotFound(err)
 	}
 	if nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting).IsTrue() || !nodeClaim.DeletionTimestamp.IsZero() {
+		return false, nil
+	}
+	// A node that counts toward no budget, such as one that hasn't initialized, holds nothing and is always admitted.
+	hold := r.nodePools.ReserveDisruption(nodeClaim.Name, karpentercluster.ReservationTTL, budgetAllows(r.clock, r.Reason()))
+	if hold == nil {
 		return false, nil
 	}
 	// Fall back to the NodeClaim TGP; no TGP means an unbounded drain.
@@ -301,6 +309,8 @@ func (r *Repair) commitReboot(ctx context.Context, candidate *Candidate) (bool, 
 	}
 	if !equality.Semantic.DeepEqual(stored.Annotations, nodeClaim.Annotations) {
 		if err := r.kubeClient.Patch(ctx, nodeClaim, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})); err != nil {
+			// The reboot isn't written however the annotation patch failed.
+			hold.Release()
 			return false, err
 		}
 	}
@@ -309,7 +319,9 @@ func (r *Repair) commitReboot(ctx context.Context, candidate *Candidate) (bool, 
 	nodeClaim.StatusConditions(status.WithClock(r.clock)).SetTrueWithReason(v1.ConditionTypeDisruptionReason, string(r.Reason()), string(r.Reason()))
 	nodeClaim.StatusConditions(status.WithClock(r.clock)).SetTrueWithReason(v1.ConditionTypeRebooting, v1.RebootReasonRequested,
 		fmt.Sprintf("rebooting for %s/%s", candidate.RepairPolicyResult.Condition, candidate.RepairPolicyResult.Reason))
-	if err := r.kubeClient.Status().Patch(ctx, nodeClaim, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})); err != nil {
+	if err := writeHeld(hold, func() error {
+		return r.kubeClient.Status().Patch(ctx, nodeClaim, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{}))
+	}); err != nil {
 		return false, err
 	}
 	r.rebootHistory.RecordCommittedReboot(nodeClaim.UID)
