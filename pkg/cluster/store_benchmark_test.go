@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	fakecp "sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
@@ -424,5 +425,24 @@ func BenchmarkClusterNodeClaimLaunchOptions(b *testing.B) {
 		f.version(nc)
 		f.srcs.Put(nc)
 		f.srcs.Remove(nc)
+	}
+}
+
+// BenchmarkPodsBoundTo reads the pods bound to a Node through PodsByNode, copying each, as a disruption candidate's
+// validation does: 30 pods, whose keys an index holds in a slice, and 100, which it holds in a persistent set.
+func BenchmarkPodsBoundTo(b *testing.B) {
+	for _, pods := range []int{30, 100} {
+		b.Run(fmt.Sprintf("pods=%d", pods), func(b *testing.B) {
+			f := newStoreFixture(100, pods)
+			f.ingest()
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				if got := len(clusterpod.BoundTo(f.cs.PodsByNode, f.nodes[i%len(f.nodes)].Name)); got != pods {
+					b.Fatalf("got %d pods, want %d", got, pods)
+				}
+				i++
+			}
+		})
 	}
 }

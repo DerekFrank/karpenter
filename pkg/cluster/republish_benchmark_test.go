@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -132,6 +133,56 @@ func BenchmarkClusterNodeClaimStatusPatch(b *testing.B) {
 		f.version(nc)
 		f.srcs.Put(nc)
 		inFlight[i%nodeClaims] = nc
+		i++
+	}
+}
+
+// BenchmarkClusterNodeClaimCreatePublished creates an in-flight NodeClaim naming every one of a NodeClass's 600
+// published instance types as a launch option, among 450 others that do too, as a scale-out's parallel creates do, and
+// removes it: the create contributes each instance type's LaunchOption to the NodeClaim, one write of its entry each,
+// none of which moves its launch options.
+func BenchmarkClusterNodeClaimCreatePublished(b *testing.B) {
+	const instanceTypes, nodeClaims = 600, 450
+	names := make([]string, instanceTypes)
+	for i := range names {
+		names[i] = fmt.Sprintf("instance-type-%d", i)
+	}
+	f := newStoreFixture(0, 0)
+	ref := *test.NodeClaim().Spec.NodeClassRef
+	f.srcs.Put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
+	for i := range 10 {
+		np := test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pool-%d", i)}})
+		f.version(np)
+		f.srcs.Put(np)
+	}
+	e, _ := f.cs.NodeClasses.Get(ref)
+	if err := f.cs.InstanceTypePublisher.Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: instanceTypeSet(instanceTypes, 12, 1), ObservedGeneration: 1}); err != nil {
+		b.Fatal(err)
+	}
+	inFlight := func(i int) *v1.NodeClaim {
+		return &v1.NodeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("in-flight-%d", i), UID: types.UID(fmt.Sprintf("in-flight-uid-%d", i)),
+				Labels: map[string]string{v1.NodePoolLabelKey: fmt.Sprintf("pool-%d", i%10)}},
+			Spec: v1.NodeClaimSpec{NodeClassRef: &ref, Requirements: []v1.NodeSelectorRequirementWithMinValues{
+				{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: slices.Clone(names)},
+			}},
+		}
+	}
+	for i := range nodeClaims {
+		nc := inFlight(i)
+		f.version(nc)
+		f.srcs.Put(nc)
+	}
+	b.ReportAllocs()
+	i := nodeClaims
+	for b.Loop() {
+		nc := inFlight(i)
+		f.version(nc)
+		f.srcs.Put(nc)
+		if e, _ := f.cs.NodeClaims.Get(nc.Name, client.UnsafeDisableDeepCopy); e.Derived.InstanceTypes.Len() != instanceTypes {
+			b.Fatalf("NodeClaim holds %d instance types, want %d", e.Derived.InstanceTypes.Len(), instanceTypes)
+		}
+		f.srcs.Remove(nc)
 		i++
 	}
 }
