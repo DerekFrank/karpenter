@@ -118,7 +118,7 @@ func BenchmarkClusterDaemonSetChurn(b *testing.B) {
 			ds := f.daemonSets[d].DeepCopy()
 			ds.Generation++
 			ds.Spec.Template.Spec.Containers = []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceCPU: *resource.NewMilliQuantity(int64(100+i%2), resource.DecimalSI)},
+				Requests: corev1.ResourceList{corev1.ResourceCPU: *resource.NewMilliQuantity(int64(100+(i/len(f.daemonSets))%2), resource.DecimalSI)},
 			}}}
 			f.version(ds)
 			f.srcs.Put(ds)
