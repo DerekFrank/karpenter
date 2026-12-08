@@ -50,12 +50,11 @@ func markForDeletion(s State, nodeClaimName string) *DisruptionHold {
 }
 
 // nominate nominates the NodeClaim's node for a pending pod, as a scheduling pass does, for the nomination window of
-// ctx's options, and returns the nomination's hold. The pod is a name no pod has, so only the TTL ends the nomination.
-func nominate(s State, ctx context.Context, nodeClaimName string) *state.Hold {
+// ctx's options. The pod is a name no pod has, so only the TTL ends the nomination.
+func nominate(s State, ctx context.Context, nodeClaimName string) {
 	GinkgoHelper()
-	holds := s.Nomination.Nominate(ctx, nodeClaimName, types.NamespacedName{Namespace: "nominations", Name: "pending-for-" + nodeClaimName})
-	Expect(holds).To(HaveLen(1), "expected to nominate NodeClaim %s", nodeClaimName)
-	return holds[0]
+	Expect(s.Nomination.Nominate(ctx, nodeClaimName, types.NamespacedName{Namespace: "nominations", Name: "pending-for-" + nodeClaimName})).
+		To(BeTrue(), "expected to nominate NodeClaim %s", nodeClaimName)
 }
 
 // testFinalizer holds an object a spec deletes as being deleted.

@@ -340,7 +340,7 @@ func nominate(ctx context.Context, nomination *karpentercluster.Nomination, exis
 		return
 	}
 	keys := lo.Map(pods, func(p *corev1.Pod, _ int) types.NamespacedName { return client.ObjectKeyFromObject(p) })
-	if len(nomination.Nominate(ctx, existing.Key().NodeClaim, keys...)) == 0 {
+	if !nomination.Nominate(ctx, existing.Key().NodeClaim, keys...) {
 		log.FromContext(ctx).V(1).Info("skipped nominating node, its NodeClaim refused the nomination", "NodeClaim", klog.KRef("", existing.Key().NodeClaim))
 	}
 }

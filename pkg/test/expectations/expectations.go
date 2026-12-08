@@ -74,7 +74,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	pscheduling "sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/state"
 	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
@@ -1155,13 +1154,11 @@ func ExpectMarkedForDeletion(cluster karpentercluster.State, nodeClaimName strin
 }
 
 // ExpectNominated nominates the NodeClaim's node for a pending pod, as a scheduling pass does, for the nomination window
-// of ctx's options, and returns the nomination's hold. The pod is a name no pod has, so only the TTL ends the
-// nomination.
-func ExpectNominated(ctx context.Context, cluster karpentercluster.State, nodeClaimName string) *state.Hold {
+// of ctx's options. The pod is a name no pod has, so only the TTL ends the nomination.
+func ExpectNominated(ctx context.Context, cluster karpentercluster.State, nodeClaimName string) {
 	GinkgoHelper()
-	holds := cluster.Nomination.Nominate(ctx, nodeClaimName, types.NamespacedName{Namespace: "nominations", Name: "pending-for-" + nodeClaimName})
-	Expect(holds).To(HaveLen(1), "expected to nominate NodeClaim %s", nodeClaimName)
-	return holds[0]
+	Expect(cluster.Nomination.Nominate(ctx, nodeClaimName, types.NamespacedName{Namespace: "nominations", Name: "pending-for-" + nodeClaimName})).
+		To(BeTrue(), "expected to nominate NodeClaim %s", nodeClaimName)
 }
 
 // ExpectNodeClaimEntryExists returns the entry of the NodeClaim named nodeClaim's name in the NodeClaim store. Its

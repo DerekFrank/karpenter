@@ -48,7 +48,7 @@ var _ = Describe("Nomination", func() {
 
 	It("should count each pod a pass nominates a node for, until the nomination window lapses", func() {
 		ctx := testContext()
-		Expect(s.Nomination.Nominate(ctx, "a", types.NamespacedName{Namespace: "default", Name: "p1"}, types.NamespacedName{Namespace: "default", Name: "p2"})).To(HaveLen(2))
+		Expect(s.Nomination.Nominate(ctx, "a", types.NamespacedName{Namespace: "default", Name: "p1"}, types.NamespacedName{Namespace: "default", Name: "p2"})).To(BeTrue())
 		Expect(nominations("a")).To(Equal(2))
 		env.Clock.Step(NominationWindow(ctx) / 2)
 		Expect(nominated("a")).To(BeTrue())
@@ -58,12 +58,12 @@ var _ = Describe("Nomination", func() {
 	It("should extend a pod's nomination of the same node without notifying", func() {
 		ctx := testContext()
 		pod := types.NamespacedName{Namespace: "default", Name: "p1"}
-		Expect(s.Nomination.Nominate(ctx, "a", pod)).To(HaveLen(1))
+		Expect(s.Nomination.Nominate(ctx, "a", pod)).To(BeTrue())
 		var changes atomic.Int64
 		stop := s.NodeClaims.Subscribe(func(state.Change[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]) { changes.Add(1) })
 		defer stop()
 		env.Clock.Step(NominationWindow(ctx) / 2)
-		Expect(s.Nomination.Nominate(ctx, "a", pod)).To(HaveLen(1))
+		Expect(s.Nomination.Nominate(ctx, "a", pod)).To(BeTrue())
 		Expect(changes.Load()).To(BeZero(), "re-nominating notified")
 		// The second nomination holds a whole window from when it was made.
 		env.Clock.Step(NominationWindow(ctx)/2 + 1)
@@ -74,8 +74,8 @@ var _ = Describe("Nomination", func() {
 	It("should move a pod's nomination to the node a later pass places it on", func() {
 		ctx := testContext()
 		pod := types.NamespacedName{Namespace: "default", Name: "p1"}
-		Expect(s.Nomination.Nominate(ctx, "a", pod)).To(HaveLen(1))
-		Expect(s.Nomination.Nominate(ctx, "b", pod)).To(HaveLen(1))
+		Expect(s.Nomination.Nominate(ctx, "a", pod)).To(BeTrue())
+		Expect(s.Nomination.Nominate(ctx, "b", pod)).To(BeTrue())
 		Expect(nominated("a")).To(BeFalse())
 		Expect(nominated("b")).To(BeTrue())
 	})
@@ -86,7 +86,7 @@ var _ = Describe("Nomination", func() {
 		Eventually(func() bool { _, ok := s.NodeClaims.Get("in-flight", client.UnsafeDisableDeepCopy); return ok }).Should(BeTrue())
 		e, _ := s.NodeClaims.Get("in-flight", client.UnsafeDisableDeepCopy)
 		Expect(InFlight(e)).To(BeTrue())
-		Expect(s.Nomination.Nominate(testContext(), "in-flight", types.NamespacedName{Namespace: "default", Name: "p1"})).To(HaveLen(1))
+		Expect(s.Nomination.Nominate(testContext(), "in-flight", types.NamespacedName{Namespace: "default", Name: "p1"})).To(BeTrue())
 		Expect(nominated("in-flight")).To(BeTrue())
 	})
 	It("should end a pod's nomination once the pod is gone", func() {
@@ -96,12 +96,12 @@ var _ = Describe("Nomination", func() {
 			_, ok := s.Pods.Get(client.ObjectKeyFromObject(pod), client.UnsafeDisableDeepCopy)
 			return ok
 		}).Should(BeTrue())
-		Expect(s.Nomination.Nominate(testContext(), "a", client.ObjectKeyFromObject(pod))).To(HaveLen(1))
+		Expect(s.Nomination.Nominate(testContext(), "a", client.ObjectKeyFromObject(pod))).To(BeTrue())
 		Expect(nominated("a")).To(BeTrue())
 		remove(pod)
 		Eventually(func() bool { return nominated("a") }).Should(BeFalse())
 	})
 	It("should nominate nothing for a NodeClaim cluster state doesn't hold", func() {
-		Expect(s.Nomination.Nominate(testContext(), "missing", types.NamespacedName{Namespace: "default", Name: "p1"})).To(BeEmpty())
+		Expect(s.Nomination.Nominate(testContext(), "missing", types.NamespacedName{Namespace: "default", Name: "p1"})).To(BeFalse())
 	})
 })

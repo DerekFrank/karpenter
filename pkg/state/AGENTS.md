@@ -949,11 +949,11 @@ type Derived struct {
   reference links and that Node's entry's usage, and `Derived.Deleting`, a
   self-`Derive` of its deletion timestamp or terminating instance that holds
   the disruption queue's deletion marks, and `Derived.Nominations`, a count
-  only holds move: `Nomination.Nominate` holds one per pending pod a
-  scheduling pass placed on the node, sourced by the pod and keyed by the
+  only `Set` moves: `Nomination.Nominate` `Set`s one per pending pod a
+  scheduling pass placed on the node, keeping no `Hold`, sourced by the pod and keyed by the
   NodeClaim it names, an in-flight one among them, for `NominationWindow`,
   refusing a `Deleting` node;
-  its `Intent` is the buffer pods. `Deletion.Reserve` holds a candidate's disruption against
+  its `Intent` is empty. `Deletion.Reserve` holds a candidate's disruption against
   its NodePool's budget (`NodePools.ReserveDisruption`, which admits under the
   NodePool store's lock and which a reboot takes too), and the
   `DisruptionHold` it returns `Mark`s the node, a covered hold on `Deleting`
