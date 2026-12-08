@@ -243,11 +243,12 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	clusters.deriveUnmanagedNodes(nodes)
 	nodeClasses := newNodeClasses(clk, sources, cloudProvider.GetSupportedNodeClasses())
 	instanceTypes := newInstanceTypes(ctx, nodeClasses)
-	nodePools := newNodePools(clk, sources(&v1.NodePool{}), nodeClaims, nodes, instanceTypes, o.repairPolicyMatcher)
-	quotaState := newCapacityQuotas(options.FromContext(ctx).FeatureGates.CapacityQuota, clk, quotas, nodeClaims, nodes, instanceTypes)
+	nodeClaims.deriveInstanceTypes(instanceTypes)
+	nodePools := newNodePools(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher)
+	quotaState := newCapacityQuotas(options.FromContext(ctx).FeatureGates.CapacityQuota, clk, quotas, nodeClaims, nodes)
 	nodeOverlays := newNodeOverlays(overlays)
 	adjustments := newAdjustments(instanceTypes, nodeClasses)
-	nodeClaims.deriveCost(ctx, instanceTypes)
+	nodeClaims.deriveCost(ctx)
 	stores := []interface{ Close() }{nodeClaims.store, nodeClaims.bufferPods, nodes, pods, csiNodes, daemonSets, pvcs, clusters.store,
 		nodePools.store, nodePools.registrations.store, quotaState.quotas, instanceTypes.store, instanceTypes.offerings,
 		nodeOverlays.store, adjustments.capacity, adjustments.price}

@@ -23,7 +23,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
@@ -126,16 +125,15 @@ type NodePools struct {
 	registrations *registrationStore
 }
 
-// newNodePools returns the NodePools' entries, derived from the NodeClaim and Node stores, and the instance types an
-// in-flight NodeClaim could launch as. Its NodePool store follows from, the newest version of each NodePool. A matcher
-// counts the Nodes whose conditions match a repair policy.
-func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *node.Store, instanceTypes *InstanceTypes,
-	matcher *repair.PolicyMatcher) *NodePools {
+// newNodePools returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store follows
+// from, the newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy.
+func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *node.Store, matcher *repair.PolicyMatcher) *NodePools {
 	store := state.NewObjectStore[string, *v1.NodePool, NodePoolFields, NodePoolIntent](from, state.WithClock(clk))
 	expired := state.OnExpire(intent.CountHoldExpiry(metrics.NodePoolClaimStore))
-	// Usage reads the instance types an in-flight NodeClaim could launch as, so that a publish of one recounts it.
-	usage := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, instanceTypes.nodeClaimUsageOf,
-		func(f *NodePoolFields) *corev1.ResourceList { return &f.Usage }, state.Reads(instanceTypes.Reader, launchOptionsOf), expired)
+	// Usage reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
+	// that moves them recounts it one hop later.
+	usage := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimUsageOf,
+		func(f *NodePoolFields) *corev1.ResourceList { return &f.Usage }, expired)
 	state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimStatusUsageOf,
 		func(f *NodePoolFields) *corev1.ResourceList { return &f.StatusUsage }, state.FromObject())
 	counts := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimCountOf,
@@ -218,11 +216,11 @@ func newNodeClaimUsage(capacity corev1.ResourceList) nodeClaimUsage {
 
 // nodeClaimUsageOf is a NodeClaim's contribution to its NodePool's Usage: its launch capacity (launchCapacity) and one
 // resources.Node, while it isn't deleting.
-func (i *InstanceTypes) nodeClaimUsageOf(name string, e NodeClaimEntry) nodeClaimUsage {
+func nodeClaimUsageOf(_ string, e NodeClaimEntry) nodeClaimUsage {
 	if nodeClaimDeleting(e.Object) {
 		return nodeClaimUsage{deleting: true}
 	}
-	return newNodeClaimUsage(i.launchCapacity(name, e))
+	return newNodeClaimUsage(launchCapacity(e))
 }
 
 // nodeClaimStatusUsageOf is a NodeClaim's contribution to its NodePool's StatusUsage: its status.capacity and one
@@ -257,40 +255,6 @@ func launchOptionsOf(_ string, e NodeClaimEntry) []InstanceTypeKey {
 	return lo.Map(names, func(name string, _ int) InstanceTypeKey {
 		return InstanceTypeKey{NodeClass: *nodeClaim.Spec.NodeClassRef, Name: name}
 	})
-}
-
-// launchCapacity returns the capacity a NodeClaim counts against limits: its status.capacity once it has launched,
-// and before then the largest capacity of each resource among the instance types it could launch as
-// (launchOptionsOf), each with the capacity adjustments of the NodeOverlays its own labels meet applied, which carry
-// its NodePool's name and template labels. It's nil while the instance type store doesn't hold every one of them, or
-// the NodeClaim names none, so that the NodeClaim counts its resources.Node alone, and what's held for it holds.
-func (i *InstanceTypes) launchCapacity(name string, e NodeClaimEntry) corev1.ResourceList {
-	if capacity := e.Object.Status.Capacity; len(capacity) > 0 {
-		return capacity
-	}
-	keys := launchOptionsOf(name, e)
-	if len(keys) == 0 {
-		return nil
-	}
-	var labels scheduling.Requirements
-	capacities := make([]corev1.ResourceList, 0, len(keys))
-	for _, key := range keys {
-		it, ok := i.Get(key, client.UnsafeDisableDeepCopy)
-		if !ok || it.Object.InstanceType == nil {
-			return nil
-		}
-		capacity := it.Object.Capacity
-		if len(it.Derived.CapacityOverlays) > 0 {
-			if labels == nil {
-				labels = scheduling.NewLabelRequirements(e.Object.Labels)
-			}
-			if adjusted := it.Derived.CapacityOverlays.For(labels); len(adjusted) > 0 {
-				capacity = lo.Assign(capacity, adjusted)
-			}
-		}
-		capacities = append(capacities, capacity)
-	}
-	return resources.MaxResources(capacities...)
 }
 
 func (c nodeClaimUsage) Update(f corev1.ResourceList, prev nodeClaimUsage) corev1.ResourceList {

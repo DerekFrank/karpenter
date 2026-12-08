@@ -172,8 +172,8 @@ func selects(q *Quota, view NodeView) bool { return q != nil && q.Selects(view) 
 // resources.Node. It covers what's held for the NodeClaim once it counts a capacity (resources.Resources.Covers), the
 // largest it could launch with or its launched capacity; until then what's held, the most it could launch with,
 // counts in its place, and a NodeClaim that goes before it counts one ends the hold.
-func (i *InstanceTypes) nodeClaimQuotaUsage(name string, e NodeClaimEntry) resources.Resources {
-	return quotaUsage(i.launchCapacity(name, e))
+func nodeClaimQuotaUsage(_ string, e NodeClaimEntry) resources.Resources {
+	return quotaUsage(launchCapacity(e))
 }
 
 // nodeClaimCountedUsage is a NodeClaim's contribution to a quota's Counted: its status.capacity and one
@@ -240,8 +240,7 @@ type CapacityQuotas struct {
 // newCapacityQuotas returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores, and the instance
 // types an in-flight NodeClaim could launch as. Its CapacityQuota store follows from, the newest version of each
 // CapacityQuota, only with the CapacityQuota feature gate.
-func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *node.Store,
-	instanceTypes *InstanceTypes) *CapacityQuotas {
+func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *node.Store) *CapacityQuotas {
 	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, struct{}](from, state.WithClock(clk))
 	s := &CapacityQuotas{Reader: quotas.Reader, quotas: quotas, follows: follows}
 	for i := range s.applied {
@@ -261,10 +260,10 @@ func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeCla
 			}
 		}
 	}
-	// Used reads the instance types an in-flight NodeClaim could launch as, so that a publish of one recounts it.
-	s.used = state.Derive(nodeClaims.Reader, quotas, s.nodeClaimQuotas, instanceTypes.nodeClaimQuotaUsage, usedField,
+	// Used reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
+	// that moves them recounts it one hop later.
+	s.used = state.Derive(nodeClaims.Reader, quotas, s.nodeClaimQuotas, nodeClaimQuotaUsage, usedField,
 		state.Affects(quotas.Reader, s.affected(nodeClaimSource, nodeClaimViews)),
-		state.Reads(instanceTypes.Reader, launchOptionsOf),
 		state.OnExpire(intent.CountHoldExpiry(metrics.CapacityQuotaClaimStore)))
 	state.Derive(nodes.Reader, quotas, s.nodeQuotas, nodeQuotaUsage, usedField,
 		state.Affects(quotas.Reader, s.affected(nodeSource, nodeViews)))

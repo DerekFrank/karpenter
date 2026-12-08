@@ -255,12 +255,17 @@ There are two kinds of store. They differ only in where the object comes from:
   of unhealthy Nodes by the counts they count toward, so a change of a
   NodePool's counts, or the cluster's, enqueues those unhealthy Nodes without
   listing every Node.
-- **Index by a value that holds few keys**, such as a PVC or a NodeClaim. A
-  write that moves a key into or out of a value copies that value's keys, so
-  indexing many keys under one value, such as pods by namespace, makes every
-  create and delete under it cost the size of the value. Index by a finer
-  value and read each, as `PodsByNamespacedNode` indexes the bound pods by
-  namespace and Node, and a topology group reads its namespaces Node by Node.
+- **Index by a value that holds few keys where you can**, such as a PVC or a
+  NodeClaim. A value's keys are a slice up to 64 keys, which a write that moves
+  a key into or out of it copies, and a persistent `Map` beyond, which a write
+  copies O(log n) of, so a value many keys share, such as an instance type
+  every NodeClaim in flight could launch as, costs each write O(log n) rather
+  than the size of the value, but a read of it ranges a trie rather than a
+  slice. An ordered index (`NewOrderedIndex`) keeps every value's keys in a
+  slice, in order, so its writes cost the size of the value. Where a reader
+  reads a finer value anyway, index by it, as `PodsByNamespacedNode` indexes
+  the bound pods by namespace and Node, and a topology group reads its
+  namespaces Node by Node.
 
 ## Writers
 
@@ -583,13 +588,21 @@ request behind them.
   to the sources that read it, carries them. A pod's volume usage reads its
   PVCs' drivers from its own `Derived.Volumes`, which `pod.Store.DeriveVolumes`
   carries from the `pvc.Store` to the pods whose mounted claims contain each
-  PVC (`Containing`), one hop before the pod's usage reaches its Node. A value
+  PVC (`Containing`), one hop before the pod's usage reaches its Node. A
+  NodeClaim's limits and cost read its own `InstanceTypes` (a `Keyed` `Map` of
+  the `LaunchOption`s its launch options name), `PricedInstanceType`,
+  `PriceOverlays` and `NodeClassEvaluated`, which `deriveInstanceTypes` carries
+  from the instance type, offering and NodeClass stores, each through one
+  index of the NodeClaims; each field's value `Equal` stops a republish that
+  moves nothing it reads, such as a new price on an in-flight NodeClaim's
+  options, from writing it. The cost reads no NodePool: an overlay's condition
+  is on the NodePool's name and template labels, which the NodeClaim carries
+  as labels from its creation. A value
   that reads what another store contributes to its own entry needs nothing more: a NodeClaim's contribution to its
   NodePool's disruption counts reads its own entry's `Derived.Linked.Node`, so the
   Node's change reaches it as a change of the NodeClaim's entry.
 - **`Reads(dep, of)`** keeps it current: `of(k, entry)` returns the keys of
-  `dep` a source entry reads, such as
-  a NodeClaim's cost `Reads` the instance type its labels name.
+  `dep` a source entry reads.
   The `Derive` indexes its source store by `of`, and on each change of `dep`'s
   entry under a key, including one that appears or drops, touches each source
   key indexed under it: the `Derive`s from the source recompute it, and one
@@ -600,12 +613,7 @@ request behind them.
 - **`of` may read the stores the `Derive` `Reads`**, as a touch re-runs the
   `of` of each of the `Derive`'s `Reads` on the source entry, so the entry
   moves to the keys it reads now. It re-runs no other index of the source
-  store: those read the entry alone, which a touch leaves as it was. A
-  NodeClaim's cost `Reads` its NodeClass, by its own `NodeClassRef`; its
-  instance type, by its labels; its offering, found through that instance
-  type, while an overlay prices one of the instance type's offerings. It
-  Reads no NodePool: an overlay's condition is on the NodePool's name and
-  template labels, which the NodeClaim carries as labels from its creation.
+  store: those read the entry alone, which a touch leaves as it was.
 - **`Affects(dep, affected)`** keeps current a `Derive` whose key or value
   reads `dep` where no index of the sources finds those a change of `dep`
   moves: on each change of `dep`'s entry, including one that appears or goes,
@@ -749,10 +757,11 @@ nct.Name = reservations[0].NodeClaimName                                    // t
   NodePool's `Usage` and its CapacityQuotas' `Used` its launch capacity
   (`launchCapacity`): its `status.capacity` once it has launched, and before
   then the largest capacity among the instance types its requirements name,
-  read from the instance type store with `Reads`, which is what its hold
+  read from its own entry's `InstanceTypes`, which is what its hold
   holds, so it covers the hold once it's created. It counts its
-  `resources.Node` alone, and its hold holds, while the store doesn't hold
-  every one of them.
+  `resources.Node` alone, and its hold holds, while its `InstanceTypes` don't
+  hold every one of them, which their count tells, so only the write that
+  completes them computes the largest.
 - **A source whose real record already covers `value`** is counted already, so
   `Reserve` holds nothing and succeeds with an empty `Hold`.
 - **A `Reserve` for a source that holds replaces its hold**, all or none, as

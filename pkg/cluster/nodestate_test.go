@@ -45,14 +45,18 @@ import (
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 )
 
-// startState starts the state's node and NodePool object stores, as State.Register does under the manager, marks srcs
+// startState starts the state's node, NodeClass and NodePool object stores, as State.Register does under the manager, marks srcs
 // synced, as the informers sync, and returns once the stores are synced. t is a spec's GinkgoT() or a benchmark's *testing.B.
 func startState(t interface {
 	Helper()
 	Fatal(args ...any)
 }, ctx context.Context, s State, srcs *statetest.Sources) {
 	t.Helper()
-	for _, store := range []interface{ Start(context.Context) error }{s.NodeClaims.store, s.Nodes, s.Pods, s.csiNodes, s.NodePools.store, s.DaemonSets} {
+	stores := []interface{ Start(context.Context) error }{s.NodeClaims.store, s.Nodes, s.Pods, s.csiNodes, s.NodePools.store, s.DaemonSets}
+	for _, k := range s.NodeClasses.kinds {
+		stores = append(stores, k.store)
+	}
+	for _, store := range stores {
 		go func() { _ = store.Start(ctx) }()
 	}
 	srcs.SetSynced()

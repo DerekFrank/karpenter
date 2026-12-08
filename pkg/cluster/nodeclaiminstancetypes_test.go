@@ -1,0 +1,130 @@
+/*
+Copyright The Kubernetes Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package cluster
+
+import (
+	"context"
+	"strconv"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	cpfake "sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	"sigs.k8s.io/karpenter/pkg/operator/options"
+	"sigs.k8s.io/karpenter/pkg/scheduling"
+	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/statetest"
+	"sigs.k8s.io/karpenter/pkg/test"
+	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
+)
+
+var _ = Describe("NodeClaim instance types", func() {
+	var (
+		s      State
+		srcs   *statetest.Sources
+		ref    v1.NodeClassReference
+		rv     int
+		writes int
+	)
+	put := func(obj client.Object) {
+		rv++
+		obj.SetResourceVersion(strconv.Itoa(rv))
+		srcs.Put(obj)
+	}
+	// publish publishes instance types a and b with cpu, each with one on-demand offering in zone-a at price.
+	publish := func(cpu string, price float64) {
+		GinkgoHelper()
+		offering := cloudprovider.Offering{
+			Requirements: scheduling.NewLabelRequirements(map[string]string{corev1.LabelTopologyZone: "zone-a", v1.CapacityTypeLabelKey: v1.CapacityTypeOnDemand}),
+			Price:        price, Available: true, Compatible: true,
+		}
+		var its cloudprovider.InstanceTypes
+		for _, name := range []string{"a", "b"} {
+			its = append(its, cpfake.NewInstanceType(name, cpfake.WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu)}),
+				cpfake.WithOfferings(offering)))
+		}
+		e, _ := s.NodeClasses.Get(ref)
+		Expect(s.InstanceTypePublisher.Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: its, ObservedGeneration: 1})).To(Succeed())
+	}
+	cpuOf := func(l corev1.ResourceList) string {
+		q := l[corev1.ResourceCPU]
+		return q.String()
+	}
+	entry := func(name string) NodeClaimEntry {
+		GinkgoHelper()
+		e, ok := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
+		Expect(ok).To(BeTrue())
+		return e
+	}
+	BeforeEach(func() {
+		ctx, cancel := context.WithCancel(options.ToContext(context.Background(), test.Options()))
+		DeferCleanup(cancel)
+		st, ss := unsyncedState(ctx, cpfake.NewCloudProvider())
+		s, srcs, rv, writes = st, ss, 0, 0
+		startState(GinkgoT(), ctx, s, ss)
+		ref = *test.NodeClaim().Spec.NodeClassRef
+		put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
+		Eventually(func() bool { _, ok := s.NodeClasses.Get(ref); return ok }).Should(BeTrue())
+		DeferCleanup(s.NodeClaims.Subscribe(func(c state.Change[string, *v1.NodeClaim, NodeClaimDerived, NodeClaimIntent]) {
+			if c.Existed && c.Exists {
+				writes++
+			}
+		}))
+	})
+	It("should write no in-flight NodeClaim on a republish that moves only prices, and recount it on one that moves a capacity", func() {
+		publish("2", 1)
+		nc := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "in-flight", UID: "in-flight"},
+			Spec: v1.NodeClaimSpec{NodeClassRef: &ref, Requirements: []v1.NodeSelectorRequirementWithMinValues{
+				{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"a", "b", "c"}},
+			}}}
+		put(nc)
+		Expect(entry("in-flight").Derived.InstanceTypes.Len()).To(Equal(2), "the instance types it names that are published")
+		Expect(launchCapacity(entry("in-flight"))).To(BeNil(), "c isn't published")
+		nc = nc.DeepCopy()
+		nc.Spec.Requirements[0].Values = []string{"a", "b"}
+		put(nc)
+		Expect(cpuOf(launchCapacity(entry("in-flight")))).To(Equal("2"), "every launch option it names is published")
+
+		writes = 0
+		publish("2", 3)
+		Expect(writes).To(Equal(0), "a republish of new prices, and the capacities unchanged")
+		publish("4", 3)
+		Expect(writes).To(BeNumerically(">", 0))
+		Expect(cpuOf(launchCapacity(entry("in-flight")))).To(Equal("4"))
+	})
+	It("should price a launched NodeClaim from its own entry once its NodeClass is evaluated, and reprice it on its offering's price", func() {
+		nc := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "launched", UID: "launched", Labels: map[string]string{
+			corev1.LabelInstanceTypeStable: "a", corev1.LabelTopologyZone: "zone-a", v1.CapacityTypeLabelKey: v1.CapacityTypeOnDemand,
+			v1.NodePoolLabelKey: "default"}},
+			Spec:   v1.NodeClaimSpec{NodeClassRef: &ref},
+			Status: v1.NodeClaimStatus{ProviderID: "fake://launched", Capacity: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}}}
+		put(nc)
+		Expect(entry("launched").Derived.Cost).To(BeZero(), "nothing's published")
+		publish("2", 1)
+		Expect(entry("launched").Derived.NodeClassEvaluated).To(BeTrue())
+		Expect(entry("launched").Derived.PricedInstanceType.InstanceType).ToNot(BeNil(), "a, published")
+		Expect(entry("launched").Derived.Cost).To(Equal(1.0))
+		publish("2", 3)
+		Expect(entry("launched").Derived.Cost).To(Equal(3.0))
+	})
+})
