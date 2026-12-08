@@ -18,6 +18,7 @@ package state
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -107,6 +108,46 @@ func recomputed(recomputes *sync.Map, k types.NamespacedName) int64 {
 }
 
 var _ = ginkgo.Describe("Index", func() {
+	ginkgo.It("should list what a recount holds as a value's keys grow past a slice's and shrink back, leaving each earlier read as it was", func() {
+		r := rand.New(rand.NewPCG(5, 5)) //nolint:gosec // a seeded source makes failures reproducible
+		pods := NewStore[types.NamespacedName, testPod, struct{}, struct{}]()
+		byPVC := NewIndex(pods, mountsPVC)
+		want := sets.New[string]()
+		type read struct {
+			keys keySet[types.NamespacedName]
+			want sets.Set[string]
+		}
+		var reads []read
+		for i := range 4000 {
+			// The number of pods mounting "shared" climbs past keySetMax, falls below keySetMin, and climbs again.
+			bound := 10 + 150*((i/500)%2)
+			name := fmt.Sprint("p", r.IntN(bound+20))
+			if r.IntN(2) == 0 && want.Len() < bound {
+				pods.Feed(pod(name), testPod{PVCs: []string{"shared"}})
+				want.Insert(name)
+			} else {
+				pods.Feed(pod(name), testPod{})
+				want.Delete(name)
+			}
+			if i%101 == 0 {
+				reads = append(reads, read{keys: byPVC.lookup(pod("shared")), want: want.Clone()})
+			}
+		}
+		got := sets.New[string]()
+		for k := range byPVC.List(pod("shared")) {
+			Expect(got.Has(k.Name)).To(BeFalse(), "listed once")
+			got.Insert(k.Name)
+		}
+		Expect(got).To(Equal(want))
+		Expect(byPVC.lookup(pod("shared")).len()).To(Equal(want.Len()))
+		for _, rd := range reads {
+			held := sets.New[string]()
+			for k := range rd.keys.all() {
+				held.Insert(k.Name)
+			}
+			Expect(held).To(Equal(rd.want), "a later write changed keys a reader held")
+		}
+	})
 	ginkgo.It("should follow Feed, an entry moving between values, and its removal", func() {
 		pods, mounts := newTestPods()
 		pods.Feed(pod("a"), testPod{PVCs: []string{"x", "y"}})

@@ -156,13 +156,15 @@ func AnyTerm[K comparable, O, D, I any, V comparable](idx *Index[K, O, D, I, V])
 func (x *Index[K, O, D, I, V]) owner() any { return x.s }
 
 func (x *Index[K, O, D, I, V]) postingsLocked(value any) iter.Seq[K] {
-	return slices.Values(x.lookup(value.(V)))
+	return x.lookup(value.(V)).all()
 }
 
-func (x *Index[K, O, D, I, V]) countLocked(value any) int { return len(x.lookup(value.(V))) }
+func (x *Index[K, O, D, I, V]) countLocked(value any) int { return x.lookup(value.(V)).len() }
 
+// holdsLocked reads the value's keys rather than the key's values, which can be many, such as a NodeClaim's launch
+// options, where a value's keys are a keySet.
 func (x *Index[K, O, D, I, V]) holdsLocked(value any, key K) bool {
-	return slices.Contains(x.of[key], value.(V))
+	return x.lookup(value.(V)).has(key)
 }
 
 // exact is the selector of one key.

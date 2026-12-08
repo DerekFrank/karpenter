@@ -231,7 +231,7 @@ func (r reads[K1, O1, D1, I1, K3, O3, D3, I3]) index(src *core[K1, O1, D1, I1]) 
 	idx := newIndex(src, r.of, nil)
 	return idx, func(reindex []indexer[K1, O1, D1, I1]) func() {
 		unsubscribe := r.dep.Subscribe(func(c Change[K3, O3, D3, I3]) {
-			for _, key := range idx.lookup(c.Key) {
+			for key := range idx.lookup(c.Key).all() {
 				src.touch(key, reindex)
 			}
 		})

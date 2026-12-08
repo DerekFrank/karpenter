@@ -35,8 +35,8 @@ type Index[K comparable, O, D, I any, V comparable] struct {
 	values func(K, Entry[O, D, I]) []V
 	// of are each indexed key's values, unique, under the store's lock.
 	of map[K][]V
-	// keys are each value's keys, a []K replaced, never changed, on each change, so that List reads without a lock.
-	keys sync.Map // V -> []K
+	// keys are each value's keys, a keySet replaced, never changed, on each change, so that List reads without a lock.
+	keys sync.Map // V -> keySet[K]
 	// cmp orders each value's keys, for an index from NewOrderedIndex, and is nil for one whose keys are unordered.
 	cmp func(a, b K) int
 }
@@ -94,7 +94,7 @@ func (x *Index[K, O, D, I, V]) List(v V, opts ...client.ListOption) iter.Seq2[K,
 	keys := x.lookup(v)
 	r := Reader[K, O, D, I]{x.s}
 	return func(yield func(K, Entry[O, D, I]) bool) {
-		for _, k := range keys {
+		for k := range keys.all() {
 			e, ok := r.get(k)
 			if !ok || !o.matches(e.Object) {
 				continue
@@ -158,10 +158,10 @@ func (o listOptions) matches(obj any) bool {
 	return o.selector == nil || o.selector.Matches(labels.Set(obj.(metav1.Object).GetLabels()))
 }
 
-// lookup returns v's keys, which the caller doesn't change.
-func (x *Index[K, O, D, I, V]) lookup(v V) []K {
+// lookup returns v's keys.
+func (x *Index[K, O, D, I, V]) lookup(v V) keySet[K] {
 	keys, _ := x.keys.Load(v)
-	ks, _ := keys.([]K)
+	ks, _ := keys.(keySet[K])
 	return ks
 }
 
@@ -218,27 +218,18 @@ func (x *Index[K, O, D, I, V]) updateLocked(key K, next *slot[O, D, I], touched 
 }
 
 func (x *Index[K, O, D, I, V]) addLocked(v V, key K) {
-	keys := x.lookup(v)
-	if x.cmp == nil {
-		// Clip makes append copy, so a reader's keys never change.
-		x.keys.Store(v, append(slices.Clip(keys), key))
-		return
-	}
-	i, _ := slices.BinarySearchFunc(keys, key, x.cmp)
-	x.keys.Store(v, slices.Insert(slices.Clip(keys), i, key))
+	x.keys.Store(v, x.lookup(v).with(key, x.cmp))
 }
 
 func (x *Index[K, O, D, I, V]) removeLocked(v V, key K) {
-	keys := x.lookup(v)
-	i := slices.Index(keys, key)
-	if i < 0 {
-		return
-	}
-	if len(keys) == 1 {
+	keys, held := x.lookup(v).without(key)
+	switch {
+	case !held:
+	case keys.len() == 0:
 		x.keys.Delete(v)
-		return
+	default:
+		x.keys.Store(v, keys)
 	}
-	x.keys.Store(v, slices.Delete(slices.Clone(keys), i, i+1))
 }
 
 // linearMax is the most values unique and diff compare pairwise: beyond it, they compare through a set, so that an
