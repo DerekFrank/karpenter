@@ -164,6 +164,9 @@ func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKin
 		state.WithFilter(func(nodeClaim *v1.NodeClaim) bool {
 			return nodeClaim.Spec.NodeClassRef != nil && slices.Contains(managed, nodeClaim.Spec.NodeClassRef.GroupKind())
 		}))
+	// The indexes read only the object, so a Derive's write of a NodeClaim's Derived, such as each of its launch options'
+	// LaunchOption, indexes nothing.
+	objects := state.ObjectTile(store.Reader)
 	return &NodeClaims{
 		Reader: store.Reader,
 		store:  store,
@@ -171,18 +174,18 @@ func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKin
 			func(_ string, e NodeClaimEntry) state.Value[bool] { return state.Value[bool]{V: deleted(e.Object)} },
 			func(f *NodeClaimDerived) *bool { return &f.Deleting }, state.FromObject(),
 			state.OnExpire(intent.CountHoldExpiry(metrics.NodeClaimClaimStore))),
-		byProviderID: state.NewIndex(store, func(_ string, e NodeClaimEntry) []string {
-			return lo.Ternary(e.Object.Status.ProviderID != "", []string{e.Object.Status.ProviderID}, nil)
+		byProviderID: state.NewIndexFrom(store, objects, func(_ string, o state.Object[*v1.NodeClaim]) []string {
+			return lo.Ternary(o.Object.Status.ProviderID != "", []string{o.Object.Status.ProviderID}, nil)
 		}),
-		byUID: state.NewIndex(store, func(_ string, e NodeClaimEntry) []types.UID {
-			return lo.Ternary(e.Object.UID != "", []types.UID{e.Object.UID}, nil)
+		byUID: state.NewIndexFrom(store, objects, func(_ string, o state.Object[*v1.NodeClaim]) []types.UID {
+			return lo.Ternary(o.Object.UID != "", []types.UID{o.Object.UID}, nil)
 		}),
-		byNodePool: state.NewIndex(store, func(_ string, e NodeClaimEntry) []string {
-			return lo.Ternary(e.Object.Labels[v1.NodePoolLabelKey] != "", []string{e.Object.Labels[v1.NodePoolLabelKey]}, nil)
+		byNodePool: state.NewIndexFrom(store, objects, func(_ string, o state.Object[*v1.NodeClaim]) []string {
+			return lo.Ternary(o.Object.Labels[v1.NodePoolLabelKey] != "", []string{o.Object.Labels[v1.NodePoolLabelKey]}, nil)
 		}),
 		bufferPods:       state.NewStore[string, BufferPodCount, struct{}, struct{}](),
 		disruptionInputs: state.TileOf(store.Reader, disruptionInputsOf),
-		objects:          state.ObjectTile(store.Reader),
+		objects:          objects,
 	}
 }
 

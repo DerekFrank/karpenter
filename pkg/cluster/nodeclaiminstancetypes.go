@@ -88,8 +88,8 @@ func (n *NodeClaims) deriveInstanceTypes(instanceTypes *InstanceTypes) {
 		},
 		func(d *NodeClaimDerived) *state.Map[InstanceTypeKey, LaunchOption] { return &d.InstanceTypes })
 
-	byPricedInstanceType := state.NewIndex(n.store, func(_ string, e NodeClaimEntry) []InstanceTypeKey {
-		if o, ok := pricedOfferingOf(e.Object); ok {
+	byPricedInstanceType := state.NewIndexFrom(n.store, n.objects, func(_ string, nc state.Object[*v1.NodeClaim]) []InstanceTypeKey {
+		if o, ok := pricedOfferingOf(nc.Object); ok {
 			return []InstanceTypeKey{o.instanceType}
 		}
 		return nil
@@ -106,8 +106,8 @@ func (n *NodeClaims) deriveInstanceTypes(instanceTypes *InstanceTypes) {
 			return state.Value[SharedInstanceType]{V: SharedInstanceType{e.Object.InstanceType}}
 		},
 		func(d *NodeClaimDerived) *SharedInstanceType { return &d.PricedInstanceType })
-	byOffering := state.NewIndex(n.store, func(_ string, e NodeClaimEntry) []offeringSlot {
-		if o, ok := pricedOfferingOf(e.Object); ok {
+	byOffering := state.NewIndexFrom(n.store, n.objects, func(_ string, nc state.Object[*v1.NodeClaim]) []offeringSlot {
+		if o, ok := pricedOfferingOf(nc.Object); ok {
 			return []offeringSlot{o.slot()}
 		}
 		return nil
@@ -126,8 +126,8 @@ func (n *NodeClaims) deriveInstanceTypes(instanceTypes *InstanceTypes) {
 		},
 		func(d *NodeClaimDerived) *state.Map[OfferingKey, PriceOverlays] { return &d.PriceOverlays })
 
-	byNodeClass := state.NewIndex(n.store, func(_ string, e NodeClaimEntry) []v1.NodeClassReference {
-		if ref := e.Object.Spec.NodeClassRef; ref != nil {
+	byNodeClass := state.NewIndexFrom(n.store, n.objects, func(_ string, nc state.Object[*v1.NodeClaim]) []v1.NodeClassReference {
+		if ref := nc.Object.Spec.NodeClassRef; ref != nil {
 			return []v1.NodeClassReference{*ref}
 		}
 		return nil
