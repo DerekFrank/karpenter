@@ -29,9 +29,9 @@ See [Holds](#holds).
 - **`pkg/state`** holds the primitives, which know no object kinds: `Entry`,
   `Store` and `Reader` (`NewObjectStore`, `NewStore`, with `WithClock`,
   `WithEqual` and `WithFilter`), `Derive` (`Derivation`, `Contribution`, `Keys`,
-  and the options `FromObject`, `Reads` and `Affects`), `Tile` (`TileOf`,
+  and the option `FromObject`), `Tile` (`TileOf`,
   `ObjectTile` and `Object`, `SemanticTileOf` and `Semantic`, `Equaler`),
-  `DeriveFrom` (`KeysOf`, `Mosaic`, `With` and `Dep`), the shared contributions `Count`, `Sum`
+  `DeriveFrom` (`KeysOf`), the shared contributions `Count`, `Sum`
   and `Value`, and `Keyed`, one source's key of a persistent `Map` field, `NewIndex` and `NewOrderedIndex` (`Index`), `NewIntent` (`Intent`, `Intended`),
   `Derivation.Reserve` and `ReserveEach` (`Hold`, `OnExpire`), and the sources `Reader.Source`, `Requires`
   and `Wake`. The shared contribution to a `corev1.ResourceList` field is
@@ -205,16 +205,15 @@ There are two kinds of store. They differ only in where the object comes from:
   Exists}` after the lock is released, and returns a func that stops it.
 - **`Close`** stops what keeps a store current or holds a timer on it, and
   everything that follows it: an object store stops following its source, each
-  `Derive` into the store stops following its source and the stores it
-  `Reads`, after which the holds against it don't expire, and the
-  store's expiry timer stops. It drops every subscriber, so each `Derive` from
-  the store, each `Reads` of it and each other `Subscribe`, such as a
+  `Derive` into the store stops following its source, after which the holds
+  against it don't expire, and the store's expiry timer stops. It drops every
+  subscriber, so each `Derive` from the store and each other `Subscribe`, such as a
   controller's `Source`, sees no change from it again, wherever it was built,
   and a `Subscribe` to a closed store adds none. The entries stay as they were.
   It's idempotent. `cluster.State.Close` closes every store `cluster.New`
   built.
-- **A `Derive`'s `Reads` is the only way to make the `Derive`s from a store
-  recompute a key**; the recompute is internal to `pkg/state`. See
+- **Only a change of a key's entry makes the `Derive`s from a store recompute
+  it**: a value never reads another store, so nothing else moves it. See
   [Keeping values pure](#keeping-values-pure).
 
 ### Index
@@ -349,56 +348,57 @@ target, for a `Derive` whose configuration is replaced.
 the source's object, such as a Node's NodePool label: it recomputes only when
 the object changes, so a change of the entry's `Derived`, such as a pod binding
 to the Node, costs a comparison. The source's object type is comparable, as a
-pointer to an API object is, and a `Derive` with `FromObject` and `Reads` or
-`Affects` panics. A `DeriveFrom` reads the object through `state.ObjectTile`
-instead.
+pointer to an API object is. A `DeriveFrom` reads the object through
+`state.ObjectTile` instead, and panics with `FromObject`.
+
+**A `Derive` is a `DeriveFrom` of the whole entry.** It's one implementation:
+`Derive` runs the `DeriveFrom` of a Tile that is the source entry, which no
+change leaves equal, or, with `FromObject`, the entry's object compared by
+identity. A plain `Derive` recomputes on every change of its source entry;
+the committed record is the source's slot, so a commit allocates nothing more
+than it did.
 
 ### DeriveFrom
 
 A **Tile** is the part of one store's entries that a reader depends on:
 `state.TileOf(store, fn)`, whose `fn(k, entry)` returns a `T` with an
-`Equal(T) bool`. It's tied to its store by type. A **Mosaic** is what one
-source entry's contribution reads: the source entry's tile, and the tiles of
-the dep entries it reads. A sketch, of pods onto the size of the volumes their
-Nodes mount:
+`Equal(T) bool`. It's tied to its store by type. A sketch, of pods onto their
+Node's usage, reading the sizes of the PVCs they mount, which a `Derive` from
+the PVCs carries onto each pod's own entry:
 
 ```go
-type podTile struct{ Node string; PVCs []string }      // what the key, the deps and the contribution read of a pod
-func (p podTile) Equal(o podTile) bool { return p.Node == o.Node && slices.Equal(p.PVCs, o.PVCs) }
-type pvcTile struct{ Size int64 }                       // what the contribution reads of a PVC
-func (p pvcTile) Equal(o pvcTile) bool { return p == o }
+type podTile struct {                                    // what the key and the contribution read of a pod
+	Node  string
+	Sizes state.Map[types.NamespacedName, volumeSize]    // carried by the PVCs' Derive onto the pod
+}
+func (p podTile) Equal(o podTile) bool { return p.Node == o.Node && p.Sizes.Equal(o.Sizes, volumeSize.Equal) }
 
 pods := state.TileOf(podStore, func(_ types.NamespacedName, e pod.Entry) podTile { ... })
-sizes := state.TileOf(pvcStore, func(_ types.NamespacedName, e pvc.Entry) pvcTile { ... })
 state.DeriveFrom(pods, nodes,
 	func(_ types.NamespacedName, p podTile) string { return p.Node }, // key, of the source tile
-	func(_ types.NamespacedName, m state.Mosaic[types.NamespacedName, podTile]) volumeUsage {
+	func(_ types.NamespacedName, p podTile) volumeUsage {             // contribution, of the source tile
 		var u volumeUsage
-		for _, v := range sizes.In(m) { // the tile of each PVC the pod reads
-			u.size += v.Size
+		for _, size := range p.Sizes.All() {
+			u.size += int64(size)
 		}
 		return u
 	},
-	usageField,
-	state.With(func(k types.NamespacedName, p podTile) []types.NamespacedName { ... }, sizes)) // the PVCs p reads
+	usageField)
 ```
 
-`DeriveFrom(source, to, key, contribution, field, deps...)` is a `Derive` of
-tiles. It's opt-in: a plain `Derive`'s value sees the whole entry, as it
-always has.
+`DeriveFrom(source, to, key, contribution, field, opts...)` is a `Derive` of
+tiles. `opts` are a `Derive`'s, but `FromObject`: the Tile of the object is
+`ObjectTile`.
 
-- **`key(k, tile)` sees only the source tile**, and is a `state.KeysOf`, one
-  key or a set, as a `Derive`'s `Keys` is. **`contribution(k, mosaic)` sees only
-  tiles**: `mosaic.Source()`, the source's, and `dep.In(mosaic)`, the tile of
-  each entry of a dep store the source reads, by key, skipping a key the dep
-  store holds no entry under. `In` of a Tile that isn't one of the
-  `DeriveFrom`'s deps panics. Everything the Derive commits follows from tiles.
-- **Each dep is a `state.With(of, depTile)`**: `of(k, tile)` returns the dep
-  keys a source reads, of its tile alone. A dep's Tile is a dep once. A dep
-  key no source has named is invisible: its change touches nothing, so a
-  source can't read a dep entry that appears after it last recomputed, such as
-  a DaemonSet created after a Node. A relation of a source to entries it can't
-  name is a `GenericSelector` from the other side instead, as each DaemonSet
+- **`key(k, tile)` and `contribution(k, tile)` see only the source tile**:
+  `key` is a `state.KeysOf`, one key, a set or a `GenericSelector`, as a
+  `Derive`'s `Keys` is. Everything the Derive commits follows from the tile.
+- **A tile reads no other store.** What a source needs of another store's
+  entries a `Derive` from that store carries onto the source's own entry,
+  keyed by a `GenericSelector` of the sources that read it, as the PVCs'
+  sizes above, so the other store's change reaches the source as a change of
+  its own entry, one hop later. A relation of a source to entries it can't
+  name is a `GenericSelector` from the other side, as each DaemonSet
   contributes to the Nodes it schedules to.
 - **A source change runs the source tile.** A change of an entry that existed
   and still does, whose tile before and after is equal, is skipped from the
@@ -408,18 +408,13 @@ always has.
   no contribution, commits nothing and notifies no one. A commit is refused
   unless the source's slot is still the one it read, and a commit rechecks the
   slot once it has stored what it compared against, so a change that compared
-  against the record before it is applied again. Without deps the committed
-  record is the source's slot itself, so a commit allocates nothing. An unequal
-  tile recomputes the key and contribution and commits them as a `Derive`
-  does, comparing the contribution with its own `Equal`.
-- **A dep change runs the dep tile once**, for the changed key, and only if a
-  source reads it. The Derive holds each dep key's tile once, however many
-  sources read it. An equal tile touches nothing; an unequal one recomputes
-  only the sources that read the key. A recompute that read a dep tile before
-  it changed is refused at commit.
+  against the record before it is applied again. The committed record is the
+  source's slot itself, so a commit allocates nothing. An unequal tile
+  recomputes the key and contribution and commits them as a `Derive` does,
+  comparing the contribution with its own `Equal`.
 - **`state.ObjectTile(store)` is the Tile that is the object**,
   `state.Object[O]`, compared by identity, so a change of the entry's
-  `Derived` or `Intent`, or a touch another `Derive`'s `Reads` makes, is equal.
+  `Derived` or `Intent`, or a touch a sweep makes, is equal.
   It's `FromObject` as a Tile.
 - **Holds work as they do on a `Derive`.** It returns a `*Derivation`, so
   `Reserve`, `ReserveEach`, `Set`, `Release` and `Remove` take it, a hold's
@@ -601,30 +596,11 @@ request behind them.
   that reads what another store contributes to its own entry needs nothing more: a NodeClaim's contribution to its
   NodePool's disruption counts reads its own entry's `Derived.Linked.Node`, so the
   Node's change reaches it as a change of the NodeClaim's entry.
-- **`Reads(dep, of)`** keeps it current: `of(k, entry)` returns the keys of
-  `dep` a source entry reads.
-  The `Derive` indexes its source store by `of`, and on each change of `dep`'s
-  entry under a key, including one that appears or drops, touches each source
-  key indexed under it: the `Derive`s from the source recompute it, and one
-  that reads no `dep` compares its unchanged contribution away. A recompute
-  that read `dep` before it changed is refused at commit, and the one `dep`'s
-  change triggers holds. It stops with its `Derivation`, and `Remove` drops
-  its index.
-- **`of` may read the stores the `Derive` `Reads`**, as a touch re-runs the
-  `of` of each of the `Derive`'s `Reads` on the source entry, so the entry
-  moves to the keys it reads now. It re-runs no other index of the source
-  store: those read the entry alone, which a touch leaves as it was.
-- **`Affects(dep, affected)`** keeps current a `Derive` whose key or value
-  reads `dep` where no index of the sources finds those a change of `dep`
-  moves: on each change of `dep`'s entry, including one that appears or goes,
-  `affected(key, old, new)` returns the source keys to recompute, and the
-  `Derive` touches each through the same path `Reads` uses, so a recompute that
-  read `dep` before the change is refused at commit and the touched one holds.
-  Each recompute reads `dep` as it is, so changes delivered out of order still
-  converge. `affected` runs on the goroutine that changed `dep`, after its lock
-  is released, and may read stores; it never blocks. It stops with its
-  `Derivation`. Prefer a `GenericSelector`, which re-checks its sources in the
-  commit that moves `dep`, as the CapacityQuota Derives do.
+- **A key that depends on another store's entries** is a `GenericSelector`,
+  which the commit resolves under the target's lock, and a target write that
+  moves a `Term` it registered re-resolves, in the same commit, as the
+  CapacityQuota Derives' `quotaSelector` does with each quota's enforced
+  selector.
 
 ## Intent
 
@@ -1081,8 +1057,9 @@ type Derived struct {
   keyed by the Node's owner reference, once cluster state tracks the Node and
   the owner reference's UID is the NodeClaim entry's. A Node whose owner
   reference names another UID, such as one left from an earlier NodeClaim of
-  the same name, joins nothing. The join `Reads` the NodeClaim store, so a
-  NodeClaim that appears, or is recreated under the name, is joined again. A
+  the same name, joins nothing. The join is keyed by a selector of the
+  NodeClaim store's UID index, so a NodeClaim that appears, or is recreated
+  under the name, is joined in its own write. A
   pod event writes the Node entry, then its NodeClaim entry, and the `Derive`s from the
   NodeClaim store recompute on the NodeClaim's change, comparing an equal
   contribution away.
@@ -1406,6 +1383,11 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
 - a `Derive`'s or a `DeriveFrom`'s `field` that returns its parameter, the
   whole `Derived`, rather than the address of one field (`&d.X`): a func
   literal, a function the package declares, or a variable assigned one;
+- a `Derive`'s or a `DeriveFrom`'s `key` or value that calls `Get`, `List` or
+  `Keys` of a `pkg/state` store, `Reader` or `Index`, outside tests: nothing
+  recomputes it when that store changes, so a `Derive` from the store carries
+  what it needs onto the source's own entry. It resolves the funcs as `field`'s
+  check does, and doesn't follow calls out of them;
 - a `Contribution` type without a `statetest.ExpectContribution` test in the
   package that declares it, `pkg/state` included: a shared contribution is
   checked once, where it's declared, and a package that only uses one owes no

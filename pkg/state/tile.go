@@ -31,10 +31,10 @@ type Equaler[T any] interface {
 
 // Tile is the part of one store's entries that a reader depends on: fn(key, entry) picks it out of each entry, a T,
 // and T's Equal reports whether two are the same to the reader. A change of an entry that leaves its tile equal is no
-// change to what reads the tile: a Source of it enqueues nothing, and a DeriveFrom of it, or with it as a dep, recomputes
-// nothing. A false equal loses a change; a false unequal costs a recompute. fn and Equal are pure and cheap, never
-// block, and only read the entry, which is the store's own. A Tile is tied to its store by type, so a DeriveFrom, a With
-// and a Source take only a Tile of the store they read. Make one with TileOf, or ObjectTile.
+// change to what reads the tile: a Source of it enqueues nothing, and a DeriveFrom of it recomputes nothing. A false
+// equal loses a change; a false unequal costs a recompute. fn and Equal are pure and cheap, never block, and only read
+// the entry, which is the store's own. A Tile is tied to its store by type, so a DeriveFrom and a Source take only a
+// Tile of the store they read. Make one with TileOf, or ObjectTile.
 type Tile[K comparable, O, D, I any, T Equaler[T]] struct {
 	store Reader[K, O, D, I]
 	fn    func(K, Entry[O, D, I]) T
@@ -47,7 +47,7 @@ func TileOf[K comparable, O, D, I any, T Equaler[T]](store Reader[K, O, D, I], f
 
 // Object is the tile of an entry that is its object, compared by identity, which ObjectTile picks out: a pointer to an
 // API object is a new one on each version the store applies, so a change of the entry's Derived or Intent, or a touch
-// another Derive's Reads makes, leaves it equal.
+// a sweep makes, leaves it equal.
 type Object[O comparable] struct{ Object O }
 
 // Equal reports whether o and other are the same object.

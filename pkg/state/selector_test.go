@@ -203,8 +203,8 @@ var _ = ginkgo.Describe("GenericSelector", func() {
 					func(_ string, t Semantic) GenericSelector[string] {
 						return MatchingLabels(idx, Unfiltered[string, *corev1.Node, poolFields, struct{}]{}, parsed(t.V.(selecting).Selectors)...)
 					},
-					func(_ string, m Mosaic[string, Semantic]) launchUsage {
-						return launchUsage{usage: usage{CPU: m.Source().V.(selecting).CPU, Count: 1}}
+					func(_ string, t Semantic) launchUsage {
+						return launchUsage{usage: usage{CPU: t.V.(selecting).CPU, Count: 1}}
 					}, usageField)
 			}
 			srcs, tgts := map[string]selecting{}, map[string]map[string]string{}

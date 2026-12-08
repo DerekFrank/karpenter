@@ -76,13 +76,6 @@ func newIndex[K comparable, O, D, I any, V comparable](c *core[K, O, D, I], valu
 	return x
 }
 
-// removeIndex stops keeping x, for a Derive's Reads that stopped.
-func (c *core[K, O, D, I]) removeIndex(x indexer[K, O, D, I]) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.indexes = slices.DeleteFunc(slices.Clone(c.indexes), func(other indexer[K, O, D, I]) bool { return other == x })
-}
-
 // List returns the entries that exist and that return v, in no particular order, or ordered by key for an index from
 // NewOrderedIndex, such as the pods bound to a Node:
 // matching a field is the index's List, where the client's would take client.MatchingFields. It reads v's keys without

@@ -108,8 +108,7 @@ func (d daemonRequests) Equal(o daemonRequests) bool {
 func (d daemonRequests) Covers(daemonRequests) bool { return len(d.requests) != 0 }
 
 // daemonRequestsOf is a DaemonSet's contribution to each Node it schedules to.
-func daemonRequestsOf(_ types.NamespacedName, m state.Mosaic[types.NamespacedName, daemonset.Template]) daemonRequests {
-	t := m.Source()
+func daemonRequestsOf(_ types.NamespacedName, t daemonset.Template) daemonRequests {
 	return daemonRequests{requests: t.Requests(), dra: t.DRA()}
 }
 

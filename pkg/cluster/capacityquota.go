@@ -135,8 +135,8 @@ func SelectorError(capacityQuota *autoscalingv1beta1.CapacityQuota) error {
 // enforcedQuota is a CapacityQuota's contribution to its own entry's Enforced: the quota built from its spec, at its
 // UID and generation, or nil for a selector SelectorError rejects, which the CapacityQuota's SelectorValid condition
 // reports.
-func enforcedQuota(_ string, m state.Mosaic[string, state.Object[*autoscalingv1beta1.CapacityQuota]]) state.Value[*Quota] {
-	capacityQuota := m.Source().Object
+func enforcedQuota(_ string, t state.Object[*autoscalingv1beta1.CapacityQuota]) state.Value[*Quota] {
+	capacityQuota := t.Object
 	if SelectorError(capacityQuota) != nil {
 		return state.Value[*Quota]{}
 	}

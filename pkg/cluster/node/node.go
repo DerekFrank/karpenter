@@ -169,8 +169,8 @@ func Unmanaged(node *corev1.Node) bool {
 func deriveRequirements(store *nodeStore) {
 	state.DeriveFrom(state.TileOf(store.Reader, labelsOf), store,
 		func(name string, _ labels) string { return name },
-		func(_ string, m state.Mosaic[string, labels]) state.Value[scheduling.SharedRequirements] {
-			return state.Value[scheduling.SharedRequirements]{V: scheduling.Share(scheduling.NewLabelRequirements(m.Source().labels))}
+		func(_ string, t labels) state.Value[scheduling.SharedRequirements] {
+			return state.Value[scheduling.SharedRequirements]{V: scheduling.Share(scheduling.NewLabelRequirements(t.labels))}
 		},
 		func(f *Derived) *scheduling.SharedRequirements { return &f.Requirements })
 }
@@ -198,8 +198,8 @@ func (n *Store) DeriveRepairMatches(matcher *repair.PolicyMatcher) {
 			}
 			return name
 		},
-		func(_ string, m state.Mosaic[string, state.Object[*corev1.Node]]) state.Value[[]repair.Match] {
-			return state.Value[[]repair.Match]{V: matcher.Match(m.Source().Object)}
+		func(_ string, t state.Object[*corev1.Node]) state.Value[[]repair.Match] {
+			return state.Value[[]repair.Match]{V: matcher.Match(t.Object)}
 		},
 		func(f *Derived) *[]repair.Match { return &f.RepairPolicyMatches })
 }
@@ -209,8 +209,8 @@ func (n *Store) DeriveRepairMatches(matcher *repair.PolicyMatcher) {
 func (n *Store) DeriveCSIDrivers(csiNodes *csinode.Store) {
 	state.DeriveFrom(state.ObjectTile(csiNodes.Reader), n.store,
 		func(name string, _ state.Object[*storagev1.CSINode]) string { return name },
-		func(_ string, m state.Mosaic[string, state.Object[*storagev1.CSINode]]) state.Value[[]storagev1.CSINodeDriver] {
-			return state.Value[[]storagev1.CSINodeDriver]{V: m.Source().Object.Spec.Drivers}
+		func(_ string, t state.Object[*storagev1.CSINode]) state.Value[[]storagev1.CSINodeDriver] {
+			return state.Value[[]storagev1.CSINodeDriver]{V: t.Object.Spec.Drivers}
 		},
 		func(f *Derived) *[]storagev1.CSINodeDriver { return &f.Usage.CSIDrivers })
 }

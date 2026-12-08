@@ -57,9 +57,9 @@ type Entry[O, D, I any] struct {
 //   - intents[i] changes when the field of the store's i-th intent handle does: an Update that changes it, or its
 //     value lapsing.
 //
-// Nothing else moves it: a Derived change, a recompute that a change of a store a Derive Reads triggers, or a write to
-// another intent field leaves both versions an Update compares as they were. The write count only grows, so a version
-// is never reused, even by a new object under the key.
+// Nothing else moves it: a Derived change, a touch a sweep makes, or a write to another intent field leaves both
+// versions an Update compares as they were. The write count only grows, so a version is never reused, even by a new
+// object under the key.
 type version struct {
 	object  uint64
 	intents []uint64 // bounded: the store's intent handles; never modified once stored
@@ -313,13 +313,9 @@ func (r Reader[K, O, D, I]) Synced() bool {
 }
 
 // touch stores key's entry again in a new slot and notifies its subscribers, so that the Derives from the store
-// recompute key's contribution, for a contribution that reads another store's entry that changed, such as a pod's,
-// which reads the drivers of the PVCs it mounts. The new slot refuses the commit of a recompute that read the other
-// store before it changed, as a changed entry would. It indexes the entry again in reindex, the indexes of the
-// Derive's Reads, so that a Reads' of that reads the stores the Derive follows, such as a NodeClaim's offering, found
-// through its instance type, re-runs with them; the store's other indexes read the entry alone, which is as it was. A
-// Derive's Reads is its caller.
-func (c *core[K, O, D, I]) touch(key K, reindex []indexer[K, O, D, I]) {
+// recompute key's contribution: a store's sweep does, so that it reports synced only once the Derives from it ran for
+// every object it held.
+func (c *core[K, O, D, I]) touch(key K) {
 	c.mu.Lock()
 	cur, ok := c.load(key)
 	if !ok || !cur.exists {
@@ -327,18 +323,15 @@ func (c *core[K, O, D, I]) touch(key K, reindex []indexer[K, O, D, I]) {
 		return
 	}
 	next := *cur
-	for _, x := range reindex {
-		x.updateLocked(key, &next, nil)
-	}
 	c.slots.Store(key, &next)
 	c.pending = append(c.pending, Change[K, O, D, I]{Key: key, Old: cur.entry, New: next.entry, Existed: true, Exists: true})
 	c.unlock()
 }
 
 // Close stops everything that keeps the store current or holds a timer on it, and everything that follows it: an
-// object store stops following its source, each Derive into it stops following its source and the stores it Reads,
-// after which the holds against it don't expire, and its expiry timer stops, after which no value lapses and no
-// hold expires. It drops every subscriber, so each Derive from it, each Reads of it and each other Subscribe, such as
+// object store stops following its source, each Derive into it stops following its source, after which the holds
+// against it don't expire, and its expiry timer stops, after which no value lapses and no hold expires. It drops every
+// subscriber, so each Derive from it and each other Subscribe, such as
 // a controller's source, sees no change from it again, and Subscribe to it adds none. The entries stay as they were.
 // It's idempotent.
 func (s *Store[K, O, D, I]) Close() {

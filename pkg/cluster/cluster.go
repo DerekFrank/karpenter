@@ -91,7 +91,7 @@ func (c *Clusters) deriveUnmanagedNodes(nodes *node.Store) {
 }
 
 // countOne is a DeriveFrom's contribution of one, whatever its source.
-func countOne[T any](string, state.Mosaic[string, T]) state.Count { return 1 }
+func countOne[T any](string, T) state.Count { return 1 }
 
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,
 // which waits until none is launching since an unlaunched NodeClaim has no capacity yet. A controller calling it

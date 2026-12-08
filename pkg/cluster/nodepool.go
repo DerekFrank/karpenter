@@ -136,8 +136,8 @@ func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, no
 	counts := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimCountOf,
 		func(f *NodePoolFields) *NodeClaimCounts { return &f.NodeClaims }, state.FromObject(), expired)
 	state.DeriveFrom(nodeClaims.objects, store, nodePoolOfNodeClaimObject,
-		func(_ string, m state.Mosaic[string, nodeClaimObject]) nodeClaimCount {
-			return countOfNodeClaim(m.Source().Object)
+		func(_ string, t nodeClaimObject) nodeClaimCount {
+			return countOfNodeClaim(t.Object)
 		},
 		func(f *NodePoolFields) *NodeClaimCounts { return &f.CreatedNodeClaims })
 	state.DeriveFrom(nodeClaims.objects, store, nodePoolOfNodeClaimObject, nodeClaimDrifted,
@@ -150,8 +150,8 @@ func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, no
 		func(_ string, e NodeClaimEntry) costSum { return costSum(CostOf(e.Derived.Cost)) },
 		func(f *NodePoolFields) *Cost { return &f.Cost })
 	state.DeriveFrom(nodes.Objects(), store, nodePoolOfNodeObject,
-		func(_ string, m state.Mosaic[string, nodeObject]) nodeCount {
-			return newNodeCount(matcher != nil && matcher.MatchesAny(m.Source().Object))
+		func(_ string, t nodeObject) nodeCount {
+			return newNodeCount(matcher != nil && matcher.MatchesAny(t.Object))
 		},
 		func(f *NodePoolFields) *NodeCounts { return &f.NodeHealth })
 	return &NodePools{Reader: store.Reader, store: store, usage: usage, counts: counts, disruption: disruption, nodeClaims: nodeClaims,
@@ -276,8 +276,8 @@ func (nodeClaimCount) Covers(nodeClaimCount) bool { return true }
 
 // nodeClaimDrifted is a NodeClaim's contribution to its NodePool's Drifted count: one while its Drifted condition is
 // true and it isn't deleting.
-func nodeClaimDrifted(_ string, m state.Mosaic[string, nodeClaimObject]) state.Count {
-	if nc := m.Source().Object; !deleted(nc) && conditionTrue(nc, v1.ConditionTypeDrifted) {
+func nodeClaimDrifted(_ string, t nodeClaimObject) state.Count {
+	if nc := t.Object; !deleted(nc) && conditionTrue(nc, v1.ConditionTypeDrifted) {
 		return 1
 	}
 	return 0

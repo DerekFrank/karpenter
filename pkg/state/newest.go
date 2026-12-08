@@ -77,7 +77,7 @@ func (n *newestOf[K, S, D, I]) stop() { n.unsubscribe() }
 func (n *newestOf[K, S, D, I]) sweep() {
 	for _, name := range n.from.Keys() {
 		n.apply(name)
-		n.core.touch(n.key(name), nil)
+		n.core.touch(n.key(name))
 	}
 	n.swept.Store(true)
 }

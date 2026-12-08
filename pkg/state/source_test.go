@@ -85,8 +85,8 @@ var _ = ginkgo.Describe("Store Source", func() {
 		store := NewStore[string, fields, struct{}, struct{}]()
 		set(store, "held", fields{Narrow: 1})
 		queue := newQueue()
-		narrow := TileOf(store.Reader, func(_ string, e Entry[fields, struct{}, struct{}]) volumeTile {
-			return volumeTile{Size: int64(e.Object.Narrow)}
+		narrow := TileOf(store.Reader, func(_ string, e Entry[fields, struct{}, struct{}]) volumeSize {
+			return volumeSize(e.Object.Narrow)
 		})
 		Expect(func() { NewStore[string, fields, struct{}, struct{}]().Source(narrow) }).To(PanicWith(ContainSubstring("a Tile of another")))
 		Expect(store.Source(narrow).Start(ctx, queue)).To(Succeed())

@@ -29,7 +29,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 )
 
 // testVolume is a PVC's size, which a pod's contribution reads, and how often it was seen, which it leaves out.
@@ -40,71 +39,92 @@ type testVolume struct {
 
 type testVolumes = Store[types.NamespacedName, testVolume, struct{}, struct{}]
 
-// podTile is a pod's tile: its node and the PVCs it mounts, as a set, and nothing else of the pod.
-type podTile struct {
-	Node string
-	PVCs []string // sorted, each once
+// podVolumes is what a pod's entry carries of the PVCs it mounts: the size of each, by its key, which a Derive from the
+// PVCs contributes through a selector of the pods that mount it.
+type podVolumes struct {
+	Sizes Map[types.NamespacedName, volumeSize] // bounded: the PVCs a pod mounts
 }
 
-func (p podTile) Equal(o podTile) bool { return p.Node == o.Node && slices.Equal(p.PVCs, o.PVCs) }
+type volumeSize int64
 
-// volumeTile is a PVC's tile: its size, and not how often it was seen.
-type volumeTile struct{ Size int64 }
+func (v volumeSize) Equal(o volumeSize) bool { return v == o }
 
-func (v volumeTile) Equal(o volumeTile) bool { return v == o }
+type (
+	mountingPods     = Store[types.NamespacedName, testPod, podVolumes, struct{}]
+	mountingPodEntry = Entry[testPod, podVolumes, struct{}]
+)
+
+// podTile is a pod's tile: its node, the PVCs it mounts, as a set, and their sizes its entry carries, and nothing else
+// of the pod.
+type podTile struct {
+	Node  string
+	PVCs  []string // sorted, each once
+	Sizes Map[types.NamespacedName, volumeSize]
+}
+
+func (p podTile) Equal(o podTile) bool {
+	return p.Node == o.Node && slices.Equal(p.PVCs, o.PVCs) && p.Sizes.Equal(o.Sizes, volumeSize.Equal)
+}
 
 func podTileNode(_ types.NamespacedName, p podTile) string { return p.Node }
 
-func podTileMounts(k types.NamespacedName, p podTile) []types.NamespacedName {
-	keys := make([]types.NamespacedName, 0, len(p.PVCs))
-	for _, name := range p.PVCs {
+func mountsOf(k types.NamespacedName, pvcs []string) []types.NamespacedName {
+	keys := make([]types.NamespacedName, 0, len(pvcs))
+	for _, name := range pvcs {
 		keys = append(keys, types.NamespacedName{Namespace: k.Namespace, Name: name})
 	}
 	return keys
 }
 
-// tiledVolumes is pods onto nodes, each contributing the size of its PVCs through the pod's tile and the
-// tiles of the PVCs it mounts, counting each tile run and each contribution.
+// tiledVolumes is pods onto nodes, each contributing the size of its PVCs through the pod's tile, which holds the sizes
+// a Derive from the PVCs carries onto the pod's entry, counting each tile run, each PVC's contribution and each pod's.
 type tiledVolumes struct {
-	pods     *testPods
+	pods     *mountingPods
 	volumes  *testVolumes
 	nodes    *pools
-	podTiles *Tile[types.NamespacedName, testPod, struct{}, struct{}, podTile]
-	volTiles *Tile[types.NamespacedName, testVolume, struct{}, struct{}, volumeTile]
+	podTiles *Tile[types.NamespacedName, testPod, podVolumes, struct{}, podTile]
 	d        *Derivation[types.NamespacedName, string, string, poolFields, struct{}, launchUsage]
 	tiles    sync.Map // types.NamespacedName -> *atomic.Int64: source tile runs, by pod
-	volRuns  sync.Map // types.NamespacedName -> *atomic.Int64: dep tile runs, by PVC
+	volRuns  sync.Map // types.NamespacedName -> *atomic.Int64: PVC contribution runs, by PVC
 	keys     sync.Map // types.NamespacedName -> *atomic.Int64
 	computes sync.Map // types.NamespacedName -> *atomic.Int64
 }
 
 func newTiledVolumes() *tiledVolumes {
-	v := &tiledVolumes{pods: NewStore[types.NamespacedName, testPod, struct{}, struct{}](), volumes: NewStore[types.NamespacedName, testVolume, struct{}, struct{}](),
+	v := &tiledVolumes{pods: NewStore[types.NamespacedName, testPod, podVolumes, struct{}](), volumes: NewStore[types.NamespacedName, testVolume, struct{}, struct{}](),
 		nodes: newPools()}
-	v.podTiles = TileOf(v.pods.Reader, func(k types.NamespacedName, e testPodEntry) podTile {
+	byMount := NewIndex(v.pods, func(k types.NamespacedName, e mountingPodEntry) []types.NamespacedName {
+		return mountsOf(k, e.Object.PVCs)
+	})
+	Derive(v.volumes.Reader, v.pods,
+		func(k types.NamespacedName, _ Entry[testVolume, struct{}, struct{}]) GenericSelector[types.NamespacedName] {
+			return Containing(byMount, k)
+		},
+		func(k types.NamespacedName, e Entry[testVolume, struct{}, struct{}]) Keyed[types.NamespacedName, volumeSize] {
+			tally(&v.volRuns, k)
+			return Keyed[types.NamespacedName, volumeSize]{Key: k, Value: volumeSize(e.Object.Size), Set: true}
+		},
+		func(d *podVolumes) *Map[types.NamespacedName, volumeSize] { return &d.Sizes })
+	v.podTiles = TileOf(v.pods.Reader, func(k types.NamespacedName, e mountingPodEntry) podTile {
 		tally(&v.tiles, k)
 		pvcs := slices.Clone(e.Object.PVCs)
 		slices.Sort(pvcs)
-		return podTile{Node: e.Object.Node, PVCs: slices.Compact(pvcs)}
-	})
-	v.volTiles = TileOf(v.volumes.Reader, func(k types.NamespacedName, e Entry[testVolume, struct{}, struct{}]) volumeTile {
-		tally(&v.volRuns, k)
-		return volumeTile{Size: e.Object.Size}
+		return podTile{Node: e.Object.Node, PVCs: slices.Compact(pvcs), Sizes: e.Derived.Sizes}
 	})
 	v.d = DeriveFrom(v.podTiles, v.nodes,
 		func(k types.NamespacedName, p podTile) string {
 			tally(&v.keys, k)
 			return p.Node
 		},
-		func(k types.NamespacedName, m Mosaic[types.NamespacedName, podTile]) launchUsage {
+		func(k types.NamespacedName, p podTile) launchUsage {
 			tally(&v.computes, k)
 			u := launchUsage{usage: usage{Count: 1}}
-			for _, vol := range v.volTiles.In(m) {
-				u.CPU += vol.Size
+			for _, size := range p.Sizes.All() {
+				u.CPU += int64(size)
 			}
 			u.launched = u.CPU > 0
 			return u
-		}, usageField, With(podTileMounts, v.volTiles))
+		}, usageField)
 	return v
 }
 
@@ -144,9 +164,6 @@ func changesOf(s *pools) func() []string {
 }
 
 var _ = ginkgo.Describe("DeriveFrom", func() {
-	ginkgo.It("should keep the contribution laws for the benchmark's requests", func() {
-		statetest.ExpectContribution(ginkgo.GinkgoT(), benchUsage{Requests: map[string]int64{"cpu": 3}, Pods: 1}, benchRequestsOf(1, 2), benchRequestsOf(4, 0))
-	})
 	ginkgo.It("should run neither the key nor the contribution, commit nothing and notify no one on a change that leaves the source tile equal", func() {
 		v := newTiledVolumes()
 		v.volumes.Feed(pvc("x"), testVolume{Size: 2})
@@ -173,13 +190,13 @@ var _ = ginkgo.Describe("DeriveFrom", func() {
 		v.d.apply(pod("a"))
 		Expect(v.work(pod("a"))).To(Equal(work), "recomputed a source whose tiles are those committed")
 
-		// Without deps, the committed record is the source's slot: another slot, of an equal tile, is unchanged too.
+		// The committed record is the source's slot: another slot, of an equal tile, is unchanged too.
 		nodeClaims, pools := newNodeClaims(), newPools()
 		var computes atomic.Int64
 		d := DeriveFrom(TileOf(nodeClaims.Reader, func(_ types.NamespacedName, e nodeClaimEntry) Object[string] {
 			return Object[string]{Object: e.Object.Labels[v1.NodePoolLabelKey]}
 		}), pools, func(_ types.NamespacedName, p Object[string]) string { return p.Object },
-			func(types.NamespacedName, Mosaic[types.NamespacedName, Object[string]]) launchUsage {
+			func(types.NamespacedName, Object[string]) launchUsage {
 				computes.Add(1)
 				return launchUsage{usage: usage{Count: 1}}
 			}, usageField)
@@ -207,7 +224,7 @@ var _ = ginkgo.Describe("DeriveFrom", func() {
 		d = DeriveFrom(TileOf(nodeClaims.Reader, func(_ types.NamespacedName, e nodeClaimEntry) Object[string] {
 			return Object[string]{Object: e.Object.Labels[v1.NodePoolLabelKey]}
 		}), pools, func(_ types.NamespacedName, p Object[string]) string { return p.Object },
-			func(types.NamespacedName, Mosaic[types.NamespacedName, Object[string]]) launchUsage {
+			func(types.NamespacedName, Object[string]) launchUsage {
 				return launchUsage{usage: usage{Count: 1}}
 			}, usageField)
 		put(nodeClaims, nodeClaim("a", "x", 1, "0"))
@@ -242,7 +259,7 @@ var _ = ginkgo.Describe("DeriveFrom", func() {
 		Expect(changes()).To(ContainElement("m"))
 		Expect(pooled(v.nodes)).To(BeEmpty(), "once the pod went")
 	})
-	ginkgo.It("should touch no source on a dep change that leaves its tile equal", func() {
+	ginkgo.It("should write no pod and recompute no node on a PVC change that leaves its contribution equal", func() {
 		v := newTiledVolumes()
 		v.volumes.Feed(pvc("x"), testVolume{Size: 2})
 		v.pods.Feed(pod("a"), testPod{Node: "n", PVCs: []string{"x"}})
@@ -255,12 +272,12 @@ var _ = ginkgo.Describe("DeriveFrom", func() {
 			v.volumes.Feed(pvc("x"), testVolume{Size: 2, Seen: seen + 1})
 		}
 		for _, name := range []string{"a", "b"} {
-			Expect(tallied(&v.tiles, pod(name))).To(Equal(tiles[name]), "ran the tile of %s, whose dep's tile is equal", name)
-			Expect(v.work(pod(name))).To(Equal(work[name]), "recomputed %s, whose dep's tile is equal", name)
+			Expect(tallied(&v.tiles, pod(name))).To(Equal(tiles[name]), "ran the tile of %s, whose PVC's size is equal", name)
+			Expect(v.work(pod(name))).To(Equal(work[name]), "recomputed %s, whose PVC's size is equal", name)
 		}
 		Expect(changes()).To(BeEmpty())
 	})
-	ginkgo.It("should recompute only the sources that read a dep key whose tile changed", func() {
+	ginkgo.It("should recompute only the pods that mount a PVC whose contribution changed", func() {
 		v := newTiledVolumes()
 		v.volumes.Feed(pvc("x"), testVolume{Size: 2})
 		v.volumes.Feed(pvc("y"), testVolume{Size: 3})
@@ -281,7 +298,7 @@ var _ = ginkgo.Describe("DeriveFrom", func() {
 		Expect(v.work(pod("b"))).To(Equal(before["b"]), "recomputed b, which doesn't read x")
 		Expect(tallied(&v.tiles, pod("b"))).To(Equal(bTiles), "ran the tile of b, which doesn't read x")
 	})
-	ginkgo.It("should run a dep's tile once per change of its entry, however many sources read it", func() {
+	ginkgo.It("should compute a PVC's contribution once per change of it, however many pods mount it", func() {
 		v := newTiledVolumes()
 		v.volumes.Feed(pvc("x"), testVolume{Size: 2})
 		v.volumes.Feed(pvc("unread"), testVolume{Size: 2})
@@ -289,77 +306,50 @@ var _ = ginkgo.Describe("DeriveFrom", func() {
 			v.pods.Feed(pod(fmt.Sprint("p", i)), testPod{Node: fmt.Sprint("n", i%3), PVCs: []string{"x"}})
 		}
 		runs, unread := tallied(&v.volRuns, pvc("x")), tallied(&v.volRuns, pvc("unread"))
-		Expect(runs).To(Equal(int64(1)), "want x's tile run once for the 20 pods that read it")
+		Expect(runs).To(Equal(int64(1)), "want x's contribution computed once for the 20 pods that mount it")
 
 		v.volumes.Feed(pvc("x"), testVolume{Size: 2, Seen: 1})
-		Expect(tallied(&v.volRuns, pvc("x"))).To(Equal(runs+1), "want the tile run once on a change that leaves it equal")
+		Expect(tallied(&v.volRuns, pvc("x"))).To(Equal(runs+1), "want the contribution computed once on a change that leaves it equal")
 		v.volumes.Feed(pvc("x"), testVolume{Size: 3})
-		Expect(tallied(&v.volRuns, pvc("x"))).To(Equal(runs+2), "want the tile run once on a change of it")
+		Expect(tallied(&v.volRuns, pvc("x"))).To(Equal(runs+2), "want the contribution computed once on a change of it")
 		Expect(pooled(v.nodes)).To(HaveEach(HaveField("CPU", BeNumerically(">=", 18))))
 		v.volumes.Feed(pvc("unread"), testVolume{Size: 4})
-		Expect(tallied(&v.volRuns, pvc("unread"))).To(Equal(unread), "ran the tile of a key no source reads")
+		Expect(tallied(&v.volRuns, pvc("unread"))).To(Equal(unread+1), "want a PVC no pod mounts computed once on a change of it")
 	})
-	ginkgo.It("should converge on a dep tile that changes while a recompute reads it", func() {
-		pods, volumes, nodes := NewStore[types.NamespacedName, testPod, struct{}, struct{}](), NewStore[types.NamespacedName, testVolume, struct{}, struct{}](), newPools()
-		volTiles := TileOf(volumes.Reader, func(_ types.NamespacedName, e Entry[testVolume, struct{}, struct{}]) volumeTile {
-			return volumeTile{Size: e.Object.Size}
-		})
-		podTiles := TileOf(pods.Reader, func(_ types.NamespacedName, e testPodEntry) podTile {
-			return podTile{Node: e.Object.Node, PVCs: e.Object.PVCs}
-		})
-		volumes.Feed(pvc("x"), testVolume{Size: 2})
+	ginkgo.It("should converge on a PVC that changes while a pod's recompute reads its size", func() {
+		v := newTiledVolumes()
+		v.volumes.Feed(pvc("x"), testVolume{Size: 2})
 		var changed atomic.Bool
-		DeriveFrom(podTiles, nodes, podTileNode,
-			func(_ types.NamespacedName, m Mosaic[types.NamespacedName, podTile]) usage {
-				u := usage{Count: 1}
-				for _, vol := range volTiles.In(m) {
-					u.CPU += vol.Size
-				}
-				// The dep changes after this recompute read it, and before it commits.
-				if changed.CompareAndSwap(false, true) {
-					volumes.Feed(pvc("x"), testVolume{Size: 5})
-				}
-				return u
-			}, usageField, With(podTileMounts, volTiles))
-		pods.Feed(pod("a"), testPod{Node: "n", PVCs: []string{"x"}})
-		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 5, Count: 1}}}), "the node, once the dep tile the recompute read changed")
-	})
-	ginkgo.It("should panic on In of a Tile that isn't a dep of the DeriveFrom", func() {
-		pods, volumes, nodes := NewStore[types.NamespacedName, testPod, struct{}, struct{}](), NewStore[types.NamespacedName, testVolume, struct{}, struct{}](), newPools()
-		volTiles := TileOf(volumes.Reader, func(_ types.NamespacedName, e Entry[testVolume, struct{}, struct{}]) volumeTile {
-			return volumeTile{Size: e.Object.Size}
-		})
-		other := TileOf(volumes.Reader, func(_ types.NamespacedName, e Entry[testVolume, struct{}, struct{}]) volumeTile {
-			return volumeTile{Size: e.Object.Size}
-		})
-		podTiles := TileOf(pods.Reader, func(_ types.NamespacedName, e testPodEntry) podTile {
-			return podTile{Node: e.Object.Node, PVCs: e.Object.PVCs}
-		})
-		pods.Feed(pod("a"), testPod{Node: "n", PVCs: []string{"x"}})
-		Expect(func() {
-			DeriveFrom(podTiles, nodes, podTileNode,
-				func(_ types.NamespacedName, m Mosaic[types.NamespacedName, podTile]) usage {
-					for range other.In(m) {
-					}
-					return usage{Count: 1}
-				}, usageField, With(podTileMounts, volTiles))
-		}).To(PanicWith(ContainSubstring("isn't a dep of the DeriveFrom")))
+		other := newPools()
+		DeriveFrom(v.podTiles, other, podTileNode, func(_ types.NamespacedName, p podTile) usage {
+			// The PVC changes after this recompute read the pod's tile, and before it commits, which writes the pod's
+			// entry: the commit is refused, and the recompute of the pod's new entry holds.
+			if changed.CompareAndSwap(false, true) {
+				v.volumes.Feed(pvc("x"), testVolume{Size: 5})
+			}
+			u := usage{Count: 1}
+			for _, size := range p.Sizes.All() {
+				u.CPU += int64(size)
+			}
+			return u
+		}, usageField)
+		v.pods.Feed(pod("a"), testPod{Node: "n", PVCs: []string{"x"}})
+		Expect(pooled(other)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 5, Count: 1}}}), "the node, once the PVC the recompute read changed")
 	})
 	ginkgo.It("should take the object tile, which compares the object by identity", func() {
-		nodeClaims, pools, scale := newNodeClaims(), newPools(), NewStore[string, int64, struct{}, struct{}]()
-		// Another Derive from the NodeClaims that Reads scale, whose change touches every NodeClaim.
-		Derive(nodeClaims.Reader, newPools(), poolOf, usageOf, usageField, Reads(scale.Reader, func(types.NamespacedName, nodeClaimEntry) []string { return []string{"s"} }))
+		nodeClaims, pools := newNodeClaims(), newPools()
 		var computes atomic.Int64
 		DeriveFrom(ObjectTile(nodeClaims.Reader), pools, func(k types.NamespacedName, o Object[*v1.NodeClaim]) string {
 			return poolOf(k, nodeClaimEntry{Object: o.Object})
 		},
-			func(k types.NamespacedName, m Mosaic[types.NamespacedName, Object[*v1.NodeClaim]]) usage {
+			func(k types.NamespacedName, o Object[*v1.NodeClaim]) usage {
 				computes.Add(1)
-				return usageOf(k, nodeClaimEntry{Object: m.Source().Object})
+				return usageOf(k, nodeClaimEntry{Object: o.Object})
 			}, usageField)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		Expect(computes.Load()).To(Equal(int64(1)))
-		scale.Feed("s", 3)
+		// A new slot of the same object, as a sweep stores.
+		nodeClaims.s.touch(types.NamespacedName{Name: "a"})
 		Expect(computes.Load()).To(Equal(int64(1)), "recomputed a NodeClaim whose object is the same")
 		put(nodeClaims, nodeClaim("a", "x", 2, "4"))
 		Expect(computes.Load()).To(Equal(int64(2)))
@@ -403,7 +393,7 @@ var _ = ginkgo.Describe("DeriveFrom", func() {
 			return Object[string]{Object: e.Object.Labels[v1.NodePoolLabelKey]}
 		})
 		d := DeriveFrom(poolTile, nodes, func(_ types.NamespacedName, p Object[string]) string { return p.Object },
-			func(types.NamespacedName, Mosaic[types.NamespacedName, Object[string]]) launchUsage {
+			func(types.NamespacedName, Object[string]) launchUsage {
 				return launchUsage{usage: usage{Count: 1}}
 			}, usageField)
 		nodes.Feed("x", "pool-x")
@@ -416,7 +406,7 @@ var _ = ginkgo.Describe("DeriveFrom", func() {
 		put(nodeClaims, replaced)
 		Expect(fields(nodes, "x")).To(cpuAndCount(0, 1), "the real contribution, once another object replaced the one the hold is for")
 	})
-	ginkgo.It("should converge under concurrent changes of the sources and their deps", func() {
+	ginkgo.It("should converge under concurrent changes of the pods and the PVCs they mount", func() {
 		v := newTiledVolumes()
 		const writers, writes, nPods, nVolumes = 8, 300, 20, 6
 		var wg sync.WaitGroup

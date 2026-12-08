@@ -36,6 +36,8 @@ limitations under the License.
 //   - A Derive's target has a reader besides a source: waking a controller on part of an entry is Source's job.
 //   - A Derive's field func returns the address of one field of the Derived it's given (&d.X), never its parameter,
 //     the whole Derived, in tests too: one Derive writes one field.
+//   - A Derive's key and value read no store's entries, outside tests: nothing recomputes them on another store's
+//     change, so a Derive from that store carries what they need onto the source's own entry.
 //   - Each intent field of a store type has one handle, built in one place outside tests: one state.NewIntent, or one
 //     call of a function that passes its own store and field func on to one, such as pkg/cluster/internal/intent's New.
 //   - An object a store holds is written by nobody but its informer: outside pkg/state, tests included, nothing assigns,
@@ -146,6 +148,7 @@ func run(pass *analysis.Pass) (any, error) {
 	checkWakeFilters(pass, in)
 	checkNodeEntryFields(pass, in)
 	checkFieldFuncs(pass, in)
+	checkPureValues(pass, in)
 	checkIntents(pass, h)
 	checkDerivedWrites(pass, h, in)
 	checkHeldWrites(pass, h, in)

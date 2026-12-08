@@ -191,6 +191,23 @@ func deriveFields(nodeClaims *state.Store[string, string, Fields, struct{}]) { /
 	state.Derive(nodeClaims.Reader, counts, key, nil, whole) // want `the field func of state.Derive returns its parameter, the whole Derived`
 }
 
+// deriveImpure derives from the source entry alone, and reports each key or value that reads a store.
+func deriveImpure(nodeClaims *state.Store[string, string, Fields, struct{}], other *state.Store[string, int, struct{}, struct{}]) { // want deriveImpure:"builds"
+	counts := state.NewStore[string, struct{}, Counts, struct{}]()
+	key := func(string, state.Entry[string, Fields, struct{}]) string { return "" }
+	state.Derive(nodeClaims.Reader, counts, key, func(_ string, e state.Entry[string, Fields, struct{}]) int { return len(e.Object) }, usageField)
+	state.Derive(nodeClaims.Reader, counts, key, func(k string, _ state.Entry[string, Fields, struct{}]) int {
+		e, _ := other.Get(k) // want `a key or value of state.Derive reads a store through other.Get`
+		return e.Object
+	}, usageField)
+	state.Derive(nodeClaims.Reader, counts, func(string, state.Entry[string, Fields, struct{}]) string {
+		for k := range other.List() { // want `a key or value of state.Derive reads a store through other.List`
+			return k
+		}
+		return ""
+	}, nil, usageField)
+}
+
 // FleetIntent is the intent on a Fleet's entry, whose maps are the store's own in an entry read without a copy.
 type FleetIntent struct {
 	Pods state.Intended[map[string]bool]

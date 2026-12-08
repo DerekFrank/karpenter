@@ -264,8 +264,8 @@ func (n *NodeClaims) deriveLaunchCapacity() {
 			}
 			return name
 		},
-		func(_ string, m state.Mosaic[string, launchInputs]) state.Value[resources.Resources] {
-			return state.Value[resources.Resources]{V: resources.Resources(m.Source().capacity())}
+		func(_ string, t launchInputs) state.Value[resources.Resources] {
+			return state.Value[resources.Resources]{V: resources.Resources(t.capacity())}
 		},
 		func(d *NodeClaimDerived) *resources.Resources { return &d.LaunchCapacity })
 }

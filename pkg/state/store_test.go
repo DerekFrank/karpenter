@@ -684,7 +684,7 @@ var _ = ginkgo.Describe("Derive", func() {
 		Expect(total).To(Equal(50), "NodeClaims the NodePools count, want each of the 50 counted once")
 		Expect(cpu).To(Equal(int64(50)), "cpu the NodePools count, want each of the 50 counted once")
 	})
-	ginkgo.It("should recompute a contribution that reads another store on a touch", func() {
+	ginkgo.It("should recompute a contribution on a touch, as a sweep stores", func() {
 		nodeClaims, s := newNodeClaims(), newPools()
 		cpu := int64(2)
 		Derive(nodeClaims.Reader, s, poolOf, func(types.NamespacedName, nodeClaimEntry) usage { return usage{CPU: cpu, Count: 1} }, usageField)
@@ -692,7 +692,7 @@ var _ = ginkgo.Describe("Derive", func() {
 		cpu = 6
 		put(nodeClaims, nodeClaim("a", "x", 1, "0"))
 		Expect(fields(s, "x").CPU).To(Equal(int64(2)), "x's cpu after observing the version it holds")
-		nodeClaims.s.touch(types.NamespacedName{Name: "a"}, nil)
+		nodeClaims.s.touch(types.NamespacedName{Name: "a"})
 		Expect(fields(s, "x")).To(cpuAndCount(6, 1), "x after a touch, want the recomputed cpu")
 	})
 	ginkgo.It("should dispatch Update, removing with the zero contribution", func() {
@@ -788,15 +788,6 @@ var _ = ginkgo.Describe("Close", func() {
 		Expect(clk.HasWaiters()).To(BeFalse(), "armed a timer once closed")
 		nodeClaims.Close()
 		s.Close()
-	})
-	ginkgo.It("should stop the Reads of each Derive into the store", func() {
-		pods, pvcs, nodes, _, _ := volumeStores()
-		pods.Feed(pod("a"), testPod{Node: "n", PVCs: []string{"x"}})
-		pvcs.Feed(pvc("x"), 2)
-		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 2, Count: 1}}}))
-		nodes.Close()
-		pvcs.Feed(pvc("x"), 5)
-		Expect(pooled(nodes)).To(Equal(map[string]poolFields{"n": {poolUsage: poolUsage{CPU: 2, Count: 1}}}), "once closed, want no recompute")
 	})
 	ginkgo.It("should drop every subscriber, so a Derive from it into another store stops updating", func() {
 		cpus, s := NewStore[string, int64, struct{}, struct{}](), newPools()

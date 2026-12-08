@@ -100,8 +100,8 @@ func (c *Clusters) DeriveNodeHealth(nodes *node.Store, unhealthy func(*corev1.No
 	c.nodeHealth.build("ClusterDerived.NodeHealth")
 	state.DeriveFrom(nodes.Objects(), c.store,
 		func(_ string, o nodeObject) Cluster { return lo.Ternary(node.Tracked(o.Object), TheCluster, Cluster{}) },
-		func(_ string, m state.Mosaic[string, nodeObject]) nodeCount {
-			return newNodeCount(unhealthy(m.Source().Object))
+		func(_ string, t nodeObject) nodeCount {
+			return newNodeCount(unhealthy(t.Object))
 		},
 		func(d *ClusterDerived) *NodeCounts { return &d.NodeHealth })
 	return &UnhealthyNodes[Cluster]{
@@ -129,8 +129,8 @@ func (c *Clusters) DeriveNodeHealth(nodes *node.Store, unhealthy func(*corev1.No
 func (n *NodePools) DeriveLegacyNodeHealth(nodes *node.Store, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[string] {
 	n.legacyNodeHealth.build("NodePoolFields.LegacyNodeHealth")
 	state.DeriveFrom(nodes.Objects(), n.store, nodePoolOfNodeObject,
-		func(_ string, m state.Mosaic[string, nodeObject]) nodeCount {
-			return newNodeCount(unhealthy(m.Source().Object))
+		func(_ string, t nodeObject) nodeCount {
+			return newNodeCount(unhealthy(t.Object))
 		},
 		func(f *NodePoolFields) *NodeCounts { return &f.LegacyNodeHealth })
 	return &UnhealthyNodes[string]{
