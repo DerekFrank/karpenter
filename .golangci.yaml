@@ -83,8 +83,8 @@ linters:
           deny:
             - pkg: sigs.k8s.io/karpenter/pkg/controllers
               desc: pkg/cluster never depends on controllers
-        # pkg/cluster wires its subpackages, one per kind, which import each other in one direction: pvc, pod and
-        # csinode, then node. See pkg/state/AGENTS.md.
+        # pkg/cluster wires its subpackages, one per kind, which import each other in one direction: pvc, then pod,
+        # whose Derived reads the PVCs' drivers, then csinode and daemonset, then node. See pkg/state/AGENTS.md.
         cluster-subpackages:
           files:
             - "**/pkg/cluster/*/*.go"
@@ -93,24 +93,44 @@ linters:
           deny:
             - pkg: sigs.k8s.io/karpenter/pkg/cluster$
               desc: pkg/cluster wires its subpackages, which never import it
-        cluster-before-node:
+        cluster-pvc:
           files:
             - "**/pkg/cluster/pvc/*.go"
+            - "!$test"
+          deny:
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/pod
+              desc: pvc comes first, before pod, whose Volumes it feeds
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/csinode
+              desc: pvc comes first
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/daemonset
+              desc: pvc comes first
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/node
+              desc: pvc comes first
+        cluster-pod:
+          files:
             - "**/pkg/cluster/pod/*.go"
+            - "!$test"
+          deny:
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/csinode
+              desc: pod comes before csinode and daemonset, which import none of it back
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/daemonset
+              desc: pod comes before daemonset, which reads the pod store
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/node
+              desc: pod comes before node, which imports it
+        cluster-before-node:
+          files:
             - "**/pkg/cluster/csinode/*.go"
             - "**/pkg/cluster/daemonset/*.go"
             - "!$test"
           deny:
             - pkg: sigs.k8s.io/karpenter/pkg/cluster/node
-              desc: pvc, pod and csinode come before node, which imports them
-            - pkg: sigs.k8s.io/karpenter/pkg/cluster/pod
-              desc: pvc, pod and csinode import none of each other
+              desc: csinode and daemonset come before node, which imports them
             - pkg: sigs.k8s.io/karpenter/pkg/cluster/pvc
-              desc: pvc, pod and csinode import none of each other
+              desc: csinode and daemonset read no PVC
             - pkg: sigs.k8s.io/karpenter/pkg/cluster/csinode
-              desc: pvc, pod and csinode import none of each other
+              desc: csinode and daemonset import none of each other
             - pkg: sigs.k8s.io/karpenter/pkg/cluster/daemonset
-              desc: pvc, pod, csinode and daemonset import none of each other
+              desc: csinode and daemonset import none of each other
     gocyclo:
       min-complexity: 30
     goheader:

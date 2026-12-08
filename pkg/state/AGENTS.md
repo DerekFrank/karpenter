@@ -32,7 +32,7 @@ See [Holds](#holds).
   and the options `FromObject`, `Reads` and `Affects`), `Tile` (`TileOf`,
   `ObjectTile` and `Object`, `SemanticTileOf` and `Semantic`, `Equaler`),
   `DeriveFrom` (`KeysOf`, `Mosaic`, `With` and `Dep`), the shared contributions `Count`, `Sum`
-  and `Value`, `NewIndex` and `NewOrderedIndex` (`Index`), `NewIntent` (`Intent`, `Intended`),
+  and `Value`, and `Keyed`, one source's key of a persistent `Map` field, `NewIndex` and `NewOrderedIndex` (`Index`), `NewIntent` (`Intent`, `Intended`),
   `Derivation.Reserve` and `ReserveEach` (`Hold`, `OnExpire`), and the sources `Reader.Source`, `Requires`
   and `Wake`. The shared contribution to a `corev1.ResourceList` field is
   `resources.Resources`, in `pkg/utils/resources`, so `pkg/state` knows no
@@ -48,7 +48,8 @@ See [Holds](#holds).
   `Reader` embedded, which `State.Register` adds as a manager runnable),
   `Entry`, `Derived`, `Intent`, `Index[V]` and `New`. The subpackages so far
   are `pvc` (`Store`, the PVCs' resolved `Driver`s), `pod` (`Store`, with
-  `ByNode`, `ByNamespacedNode` and `ByDaemonSet`, `DaemonSetPod`,
+  `ByNode`, `ByNamespacedNode` and `ByDaemonSet`, `Derived`, its `Volumes`, the
+  drivers of the PVCs it mounts (`MountedClaims`), from `DeriveVolumes`, `DaemonSetPod`,
   `BoundTo`, `Schedulings`, the pod-local store of what the provisioner
   decided about each pod, with `Of` and `BySimulatedNodeClaim`, which drops a
   pod's record once the pod is gone, the `Scheduling` handle, whose writes a
@@ -61,7 +62,8 @@ See [Holds](#holds).
   `DaemonOverhead` from each DaemonSet whose `Template` schedules to it,
   `Tracked`, `Unmanaged`, `OwnerNodeClaim` and `OwnerReference`, and
   `NewIndex`, for a builder whose index is on the Nodes). They import each
-  other in one direction, `pvc`, `pod`, `csinode` and `daemonset`, then `node`, and never
+  other in one direction, `pvc`, then `pod`, whose `Volumes` read the PVCs' drivers, then `csinode` and
+  `daemonset`, then `node`, and never
   `pkg/cluster`. **`pkg/cluster/internal/intent`** holds what every kind's
   handles share: `New`, which counts every handle's conflicts,
   `RetryOnConflict`, `Write`, `CountHoldExpiry`, and the intent conflict, intent
@@ -576,15 +578,18 @@ request behind them.
 - **They read the source entry**, and configuration captured at construction,
   such as the options in the context `cluster.New` takes, which decide a pod's
   disruption cost.
-- **A value that depends on another store's entries** reads them, and the
-  `Derive`'s `Reads` option keeps it current. A pod's volume usage reads its
-  PVCs' drivers from the `pvc.Store` (`pvc/pvc.go`). A value that reads what another store contributes to
-  its own entry needs nothing more: a NodeClaim's contribution to its
+- **A value that depends on another store's entries** reads them from its
+  own entry, where a `Derive` from that store, keyed by a selector that resolves
+  to the sources that read it, carries them. A pod's volume usage reads its
+  PVCs' drivers from its own `Derived.Volumes`, which `pod.Store.DeriveVolumes`
+  carries from the `pvc.Store` to the pods whose mounted claims contain each
+  PVC (`Containing`), one hop before the pod's usage reaches its Node. A value
+  that reads what another store contributes to its own entry needs nothing more: a NodeClaim's contribution to its
   NodePool's disruption counts reads its own entry's `Derived.Linked.Node`, so the
   Node's change reaches it as a change of the NodeClaim's entry.
 - **`Reads(dep, of)`** keeps it current: `of(k, entry)` returns the keys of
   `dep` a source entry reads, such as
-  `Derive(pods, nodes, podNodeKey, podContributionOf(ctx, pvcs), usageField, state.Reads(pvcs, mountsPVCs))`.
+  a NodeClaim's cost `Reads` the instance type its labels name.
   The `Derive` indexes its source store by `of`, and on each change of `dep`'s
   entry under a key, including one that appears or drops, touches each source
   key indexed under it: the `Derive`s from the source recompute it, and one

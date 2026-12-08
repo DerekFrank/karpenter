@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
@@ -39,10 +40,10 @@ type Derived struct {
 type Entry = state.Entry[*appsv1.DaemonSet, Derived, struct{}]
 
 // PodEntry is a pod's entry in the pod store, which the Latest Derive reads.
-type PodEntry = state.Entry[*corev1.Pod, struct{}, struct{}]
+type PodEntry = pod.Entry
 
 // Pods is the pod store's Reader, which the Latest Derive follows.
-type Pods = state.Reader[types.NamespacedName, *corev1.Pod, struct{}, struct{}]
+type Pods = state.Reader[types.NamespacedName, *corev1.Pod, pod.Derived, struct{}]
 
 // TemplateTile is the Tile of each DaemonSet's Template.
 type TemplateTile = state.Tile[types.NamespacedName, *appsv1.DaemonSet, Derived, struct{}, Template]

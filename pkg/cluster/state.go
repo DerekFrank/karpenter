@@ -235,7 +235,8 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	nodes.DeriveDaemonOverhead(daemonSets)
 	// The pods' usage on the Node they're bound to, reading the drivers of the PVCs they mount, then each tracked Node's
 	// entry on its NodeClaim's.
-	nodes.DerivePodUsage(ctx, pods, pvcs)
+	pods.DeriveVolumes(pvcs)
+	nodes.DerivePodUsage(ctx, pods)
 	nodeClaims.deriveNodes(nodes)
 	nodeClaims.deriveNominations(pods)
 	clusters.deriveNodeClaims(nodeClaims)

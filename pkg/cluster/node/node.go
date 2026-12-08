@@ -35,7 +35,6 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
-	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
@@ -216,11 +215,11 @@ func (n *Store) DeriveCSIDrivers(csiNodes *csinode.Store) {
 		func(f *Derived) *[]storagev1.CSINodeDriver { return &f.Usage.CSIDrivers })
 }
 
-// DerivePodUsage carries the usage of the pods bound to each Node to its entry, reading the drivers of the PVCs they
-// mount, so that a PVC's change recomputes the pods that mount it. ctx carries the options that decide a pod's
-// disruption cost.
-func (n *Store) DerivePodUsage(ctx context.Context, pods *pod.Store, pvcs *pvc.Store) {
-	state.Derive(pods.Reader, n.store, podNodeKey, podContributionOf(ctx, pvcs), usageField, state.Reads(pvcs.Reader, mountsPVCs))
+// DerivePodUsage carries the usage of the pods bound to each Node to its entry, reading only each pod's entry: the
+// drivers of the PVCs a pod mounts are on its Volumes (pod.Store.DeriveVolumes), so that a PVC's change recomputes the
+// pods that mount it one hop later. ctx carries the options that decide a pod's disruption cost.
+func (n *Store) DerivePodUsage(ctx context.Context, pods *pod.Store) {
+	state.Derive(pods.Reader, n.store, podNodeKey, podContributionOf(ctx), usageField)
 }
 
 // NewIndex indexes the Node store by values, for a builder in pkg/cluster whose index is on the Nodes, such as the

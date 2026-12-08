@@ -31,12 +31,21 @@ import (
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/state"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
+	volumeutil "sigs.k8s.io/karpenter/pkg/utils/volume"
 )
 
 // Entry is a pod's entry.
-type Entry = state.Entry[*corev1.Pod, struct{}, struct{}]
+type Entry = state.Entry[*corev1.Pod, Derived, struct{}]
+
+// Derived are the fields derived about a pod.
+type Derived struct {
+	// Volumes are the CSI drivers of the PVCs the pod mounts, by PVC, from the PVC store (DeriveVolumes): a PVC the store
+	// doesn't hold, one not resolved yet, has none. A pod's contribution to its Node's usage reads its drivers from here.
+	Volumes state.Map[types.NamespacedName, pvc.Driver]
+}
 
 // SchedulingFields are what Karpenter decides about a pod as it schedules it. Each time is set once, the first time.
 type SchedulingFields struct {
@@ -51,7 +60,7 @@ type SchedulingFields struct {
 }
 
 // Index is an Index of the pods by values of type V, such as State.PodsByNode.
-type Index[V comparable] = state.Index[types.NamespacedName, *corev1.Pod, struct{}, struct{}, V]
+type Index[V comparable] = state.Index[types.NamespacedName, *corev1.Pod, Derived, struct{}, V]
 
 // SchedulingRecord is what the provisioner decided about a pod, and the UID of the pod it decided it about, so that a
 // pod recreated under the name never reads its predecessor's.
@@ -81,7 +90,7 @@ type Schedulings struct {
 
 // newSchedulings returns the Schedulings of pods, which drop each pod's record once pods no longer holds the pod, by
 // UID.
-func newSchedulings(pods *state.Store[types.NamespacedName, *corev1.Pod, struct{}, struct{}]) *Schedulings {
+func newSchedulings(pods *state.Store[types.NamespacedName, *corev1.Pod, Derived, struct{}]) *Schedulings {
 	store := state.NewStore[types.NamespacedName, SchedulingRecord, struct{}, struct{}]()
 	s := &Schedulings{
 		Reader: store.Reader,
@@ -90,7 +99,7 @@ func newSchedulings(pods *state.Store[types.NamespacedName, *corev1.Pod, struct{
 			return lo.Ternary(e.Object.NodeClaim != "", []string{e.Object.NodeClaim}, nil)
 		}),
 	}
-	pods.Subscribe(func(c state.Change[types.NamespacedName, *corev1.Pod, struct{}, struct{}]) {
+	pods.Subscribe(func(c state.Change[types.NamespacedName, *corev1.Pod, Derived, struct{}]) {
 		if c.Exists {
 			return
 		}
@@ -106,7 +115,7 @@ func newSchedulings(pods *state.Store[types.NamespacedName, *corev1.Pod, struct{
 // current returns the record of the pod pods holds under key, whether pods holds one, and whether the record is that
 // pod's own, of its UID. Another record reads as the zero SchedulingRecord with the UID of the pod pods holds, from
 // which a write starts. Call it with mu held.
-func (s *Schedulings) current(pods state.Reader[types.NamespacedName, *corev1.Pod, struct{}, struct{}], key types.NamespacedName) (rec SchedulingRecord, held, own bool) {
+func (s *Schedulings) current(pods state.Reader[types.NamespacedName, *corev1.Pod, Derived, struct{}], key types.NamespacedName) (rec SchedulingRecord, held, own bool) {
 	pod, held := pods.Get(key, client.UnsafeDisableDeepCopy)
 	if !held {
 		return SchedulingRecord{}, false, false
@@ -161,19 +170,21 @@ func (p *Progresses) Feed(key types.NamespacedName, progress Progress) {
 // Store is the pods, by namespaced name: an object store, and the Schedulings of what the provisioner decided about
 // each.
 type Store struct {
-	state.Reader[types.NamespacedName, *corev1.Pod, struct{}, struct{}]
-	store *state.Store[types.NamespacedName, *corev1.Pod, struct{}, struct{}]
+	state.Reader[types.NamespacedName, *corev1.Pod, Derived, struct{}]
+	store *state.Store[types.NamespacedName, *corev1.Pod, Derived, struct{}]
 	// byNode, byNamespacedNode and byDaemonSet are State.PodsByNode, PodsByNamespacedNode and PodsByDaemonSet.
 	byNode           *Index[string]
 	byNamespacedNode *Index[NamespacedNode]
 	byDaemonSet      *Index[types.NamespacedName]
+	// byClaim indexes the pods by the PVCs they mount (MountedClaims), which a PVC's driver resolves to (DeriveVolumes).
+	byClaim *Index[types.NamespacedName]
 	// schedulings is what the provisioner decided about each pod.
 	schedulings *Schedulings
 }
 
 // New returns the pod store, which follows from, the newest version of each pod, and its Schedulings.
 func New(clk clock.Clock, from state.Newest) *Store {
-	store := state.NewObjectStore[types.NamespacedName, *corev1.Pod, struct{}, struct{}](from, state.WithClock(clk))
+	store := state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived, struct{}](from, state.WithClock(clk))
 	return &Store{
 		schedulings: newSchedulings(store),
 		Reader:      store.Reader,
@@ -193,7 +204,33 @@ func New(clk clock.Clock, from state.Newest) *Store {
 			}
 			return nil
 		}),
+		byClaim: state.NewIndex(store, MountedClaims),
 	}
+}
+
+// MountedClaims returns the PVCs a pod mounts, by namespaced name.
+func MountedClaims(_ types.NamespacedName, e Entry) []types.NamespacedName {
+	var claims []types.NamespacedName
+	for _, v := range e.Object.Spec.Volumes {
+		if name := volumeutil.PersistentVolumeClaimName(e.Object, v); name != "" {
+			claims = append(claims, types.NamespacedName{Namespace: e.Object.Namespace, Name: name})
+		}
+	}
+	return claims
+}
+
+// DeriveVolumes carries each PVC's driver to the Volumes of the pods that mount it: the pods whose mounted claims
+// contain the PVC, a selector the PVC store's Derive resolves through byClaim, so that a pod that starts mounting a
+// PVC gets its driver in its own write, and a PVC's driver changes only the pods that mount it.
+func (p *Store) DeriveVolumes(pvcs *pvc.Store) {
+	state.Derive(pvcs.Reader, p.store,
+		func(key types.NamespacedName, _ pvc.Entry) state.GenericSelector[types.NamespacedName] {
+			return state.Containing(p.byClaim, key)
+		},
+		func(key types.NamespacedName, e pvc.Entry) state.Keyed[types.NamespacedName, pvc.Driver] {
+			return state.Keyed[types.NamespacedName, pvc.Driver]{Key: key, Value: e.Object, Set: true}
+		},
+		func(d *Derived) *state.Map[types.NamespacedName, pvc.Driver] { return &d.Volumes })
 }
 
 // Schedulings is what the provisioner decided about each pod.

@@ -30,13 +30,11 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
-	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
 	disruptionutils "sigs.k8s.io/karpenter/pkg/utils/disruption"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
-	volumeutil "sigs.k8s.io/karpenter/pkg/utils/volume"
 )
 
 // Usage is what the pods bound to a Node use of it, and the volumes its CSINode can attach, on the Node's entry and
@@ -90,9 +88,10 @@ type podContribution struct {
 	antiAffinity   bool
 }
 
-// podContributionOf returns a pod's contribution to its Node. It reads the drivers of the pod's PVCs from pvcs, and its
-// Derive's Reads recomputes the pod when one resolves. ctx carries the options that decide a pod's disruption cost.
-func podContributionOf(ctx context.Context, pvcs *pvc.Store) func(types.NamespacedName, pod.Entry) podContribution {
+// podContributionOf returns a pod's contribution to its Node. It reads the drivers of the pod's PVCs from its own
+// entry's Volumes, which change the pod's entry when one resolves. ctx carries the options that decide a pod's
+// disruption cost.
+func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.Entry) podContribution {
 	return func(_ types.NamespacedName, e pod.Entry) podContribution {
 		obj := e.Object
 		// The same as RequestsForPods and LimitsForPods, from one Ceiling.
@@ -111,11 +110,9 @@ func podContributionOf(ctx context.Context, pvcs *pvc.Store) func(types.Namespac
 			hostPorts:    scheduling.GetHostPorts(obj),
 			antiAffinity: podutils.HasRequiredPodAntiAffinity(obj),
 		}
-		for _, v := range obj.Spec.Volumes {
-			if name := volumeutil.PersistentVolumeClaimName(obj, v); name != "" {
-				pvc := types.NamespacedName{Namespace: obj.Namespace, Name: name}
-				p.volumes = append(p.volumes, Volume{PVC: pvc, Driver: pvcs.Driver(pvc)})
-			}
+		for _, claim := range pod.MountedClaims(types.NamespacedName{}, e) {
+			driver, _ := e.Derived.Volumes.Get(claim)
+			p.volumes = append(p.volumes, Volume{PVC: claim, Driver: driver.Driver})
 		}
 		if !p.daemonSet {
 			p.disruptionCost = state.Sum(max(0, disruptionutils.EvictionCost(ctx, obj)))
@@ -236,15 +233,4 @@ func (u Usage) VolumeUsage() *scheduling.VolumeUsage {
 		usage.AddLimit(driver.Name, int(*driver.Allocatable.Count))
 	}
 	return usage
-}
-
-// mountsPVCs returns the PVCs a pod mounts, whose drivers its contribution to its Node's usage reads.
-func mountsPVCs(_ types.NamespacedName, e pod.Entry) []types.NamespacedName {
-	var pvcs []types.NamespacedName
-	for _, v := range e.Object.Spec.Volumes {
-		if name := volumeutil.PersistentVolumeClaimName(e.Object, v); name != "" {
-			pvcs = append(pvcs, types.NamespacedName{Namespace: e.Object.Namespace, Name: name})
-		}
-	}
-	return pvcs
 }

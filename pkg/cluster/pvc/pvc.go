@@ -33,9 +33,15 @@ type Driver struct {
 	Resolved bool
 }
 
-// Store is the resolved CSI drivers of the PersistentVolumeClaims, by namespaced name, which a feed reports. A pod's
-// contribution to its Node's usage reads its PVCs' drivers, so the Derive of the pods' usage Reads the PVCs they
-// mount (node's mountsPVCs): a PVC's change recomputes the pods that mount it.
+// Equal compares the drivers.
+func (d Driver) Equal(o Driver) bool { return d == o }
+
+// Entry is a PVC's entry.
+type Entry = state.Entry[Driver, struct{}, struct{}]
+
+// Store is the resolved CSI drivers of the PersistentVolumeClaims, by namespaced name, which a feed reports. Each PVC's
+// driver carries to the Volumes of the pods that mount it (pod's DeriveVolumes), which a pod's contribution to its
+// Node's usage reads.
 type Store struct {
 	state.Reader[types.NamespacedName, Driver, struct{}, struct{}]
 	store *state.Store[types.NamespacedName, Driver, struct{}, struct{}]

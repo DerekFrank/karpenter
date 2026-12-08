@@ -33,7 +33,6 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
-	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
@@ -86,7 +85,7 @@ var _ = ginkgo.Describe("DaemonOverhead", func() {
 		daemonSets := daemonset.New(srcs.For(&appsv1.DaemonSet{}))
 		daemonSets.DeriveLatest(pods.Reader)
 		nodes.DeriveDaemonOverhead(daemonSets)
-		nodes.DerivePodUsage(options.ToContext(context.Background(), test.Options()), pods, pvc.New())
+		nodes.DerivePodUsage(options.ToContext(context.Background(), test.Options()), pods)
 		ginkgo.DeferCleanup(nodes.Subscribe(func(c state.Change[string, *corev1.Node, Derived, struct{}]) {
 			if !c.Existed || !c.Exists {
 				return

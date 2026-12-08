@@ -36,7 +36,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
-	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -104,7 +103,7 @@ var _ = ginkgo.Describe("Contributions", func() {
 				TopologyKey: corev1.LabelHostname, LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "a"}},
 			}}}}
 		}
-		of := podContributionOf(options.ToContext(context.Background(), test.Options()), pvc.New())
+		of := podContributionOf(options.ToContext(context.Background(), test.Options()))
 		contribution := func(p *corev1.Pod) podContribution { return of(client.ObjectKeyFromObject(p), pod.Entry{Object: p}) }
 		other := contribution(newPod("other", "1", withPVC, withHostPort, antiAffinity)).Update(Usage{CSIDrivers: []storagev1.CSINodeDriver{{Name: "a"}}}, podContribution{})
 		for _, base := range []Usage{{}, other} {
