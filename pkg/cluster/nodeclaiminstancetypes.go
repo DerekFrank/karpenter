@@ -63,7 +63,8 @@ type offeringSlot struct {
 // NodeClass is evaluated, so that its contributions to its NodePool's and its quotas' limits and its cost read its
 // entry alone:
 //   - each instance type's LaunchOption to the InstanceTypes of the NodeClaims whose launch options contain it
-//     (launchOptionsOf), one index of launch options that the limits share;
+//     (launchOptionsInputs.options), one index of launch options that the limits share, which maps a NodeClaim's
+//     options only when what decides them changes;
 //   - each instance type to the PricedInstanceType of the NodeClaims priced as it (pricedOfferingOf);
 //   - the price adjustments of each offering an overlay prices to the PriceOverlays of the NodeClaims priced in its
 //     instance type, zone and capacity type;
@@ -72,7 +73,8 @@ type offeringSlot struct {
 // Each resolves in the same commit as a NodeClaim's write that moves what it reads, so a NodeClaim is never written
 // without what it reads.
 func (n *NodeClaims) deriveInstanceTypes(instanceTypes *InstanceTypes) {
-	byLaunchOption := state.NewIndex(n.store, launchOptionsOf)
+	byLaunchOption := state.NewIndexFrom(n.store, state.TileOf(n.Reader, launchOptionsInputsOf),
+		func(_ string, l launchOptionsInputs) []InstanceTypeKey { return l.options() })
 	state.Derive(instanceTypes.Reader, n.store,
 		func(key InstanceTypeKey, e InstanceTypeEntry) state.GenericSelector[string] {
 			if e.Object.InstanceType == nil {
@@ -154,35 +156,55 @@ func launchCapacity(e NodeClaimEntry) corev1.ResourceList {
 	return corev1.ResourceList(e.Derived.LaunchCapacity)
 }
 
+// launchOptionsInputs is the tile of a NodeClaim that decides its launch options (options): whether it has launched or
+// is deleting, its NodeClass and its requirements. A NodeClaim's spec.requirements are immutable, so a write that
+// leaves its launch options, such as a status patch or a Derive's write of its Derived, compares them and maps none.
+type launchOptionsInputs struct {
+	launched, deleting bool
+	// nodeClass and requirements are the NodeClaim's, the store's own, read-only.
+	nodeClass    *v1.NodeClassReference
+	requirements []v1.NodeSelectorRequirementWithMinValues
+}
+
+func launchOptionsInputsOf(_ string, e NodeClaimEntry) launchOptionsInputs {
+	return launchOptionsInputs{
+		launched:     len(e.Object.Status.Capacity) > 0,
+		deleting:     nodeClaimDeleting(e.Object),
+		nodeClass:    e.Object.Spec.NodeClassRef,
+		requirements: e.Object.Spec.Requirements,
+	}
+}
+
+// Equal compares the inputs, the requirements by identity and then by their keys, operators and values, which costs
+// less than the options of them.
+func (l launchOptionsInputs) Equal(o launchOptionsInputs) bool {
+	return l.launched == o.launched && l.deleting == o.deleting &&
+		(l.nodeClass == o.nodeClass || (l.nodeClass != nil && o.nodeClass != nil && *l.nodeClass == *o.nodeClass)) &&
+		sameRequirements(l.requirements, o.requirements)
+}
+
 // launchInputs is the tile of a NodeClaim its LaunchCapacity reads: what decides its launch options, its labels, which
 // decide the NodeOverlays that adjust their capacities, and its InstanceTypes. A change of the NodeClaim that leaves
 // them as they were, such as a status patch of a condition, computes no capacity.
 type launchInputs struct {
-	launched, deleting bool
-	// nodeClass, requirements and labels are the NodeClaim's, the store's own, read-only.
-	nodeClass     *v1.NodeClassReference
-	requirements  []v1.NodeSelectorRequirementWithMinValues
+	launchOptionsInputs
+	// labels are the NodeClaim's, the store's own, read-only.
 	labels        map[string]string
 	instanceTypes state.Map[InstanceTypeKey, LaunchOption]
 }
 
-func launchInputsOf(_ string, e NodeClaimEntry) launchInputs {
+func launchInputsOf(name string, e NodeClaimEntry) launchInputs {
 	return launchInputs{
-		launched:      len(e.Object.Status.Capacity) > 0,
-		deleting:      nodeClaimDeleting(e.Object),
-		nodeClass:     e.Object.Spec.NodeClassRef,
-		requirements:  e.Object.Spec.Requirements,
-		labels:        e.Object.Labels,
-		instanceTypes: e.Derived.InstanceTypes,
+		launchOptionsInputs: launchOptionsInputsOf(name, e),
+		labels:              e.Object.Labels,
+		instanceTypes:       e.Derived.InstanceTypes,
 	}
 }
 
 // Equal compares the inputs, which costs less than the capacity of them: the InstanceTypes by their entries, which a
-// write that moves none keeps as they were, and the requirements by their keys, operators and values.
+// write that moves none keeps as they were.
 func (l launchInputs) Equal(o launchInputs) bool {
-	return l.launched == o.launched && l.deleting == o.deleting &&
-		(l.nodeClass == o.nodeClass || (l.nodeClass != nil && o.nodeClass != nil && *l.nodeClass == *o.nodeClass)) &&
-		sameRequirements(l.requirements, o.requirements) &&
+	return l.launchOptionsInputs.Equal(o.launchOptionsInputs) &&
 		maps.Equal(l.labels, o.labels) &&
 		l.instanceTypes.Equal(o.instanceTypes, LaunchOption.Equal)
 }
@@ -190,7 +212,7 @@ func (l launchInputs) Equal(o launchInputs) bool {
 // options returns the instance types an in-flight NodeClaim could launch as: those of its NodeClass its
 // spec.requirements name, In. It's none for a NodeClaim that has launched capacity, is deleting or has no NodeClass,
 // or whose requirements don't name its instance types, such as one whose provider picks them.
-func (l launchInputs) options() []InstanceTypeKey {
+func (l launchOptionsInputs) options() []InstanceTypeKey {
 	if l.launched || l.deleting || l.nodeClass == nil {
 		return nil
 	}
@@ -271,8 +293,12 @@ func (n *NodeClaims) deriveLaunchCapacity() {
 }
 
 // sameRequirements returns whether a NodeClaim's spec.requirements are the same as another's, by their keys,
-// operators, values and minValues, in order, which costs less than a semantic compare of many values.
+// operators, values and minValues, in order, which costs less than a semantic compare of many values: at once for the
+// same slice.
 func sameRequirements(a, b []v1.NodeSelectorRequirementWithMinValues) bool {
+	if len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0]) {
+		return true
+	}
 	return slices.EqualFunc(a, b, func(a, b v1.NodeSelectorRequirementWithMinValues) bool {
 		return a.Key == b.Key && a.Operator == b.Operator && slices.Equal(a.Values, b.Values) &&
 			(a.MinValues == b.MinValues || (a.MinValues != nil && b.MinValues != nil && *a.MinValues == *b.MinValues))

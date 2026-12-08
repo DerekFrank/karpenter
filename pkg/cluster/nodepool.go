@@ -229,11 +229,6 @@ func nodeClaimStatusUsageOf(_ string, e NodeClaimEntry) nodeClaimUsage {
 	return newNodeClaimUsage(e.Object.Status.Capacity)
 }
 
-// launchOptionsOf returns the instance types an in-flight NodeClaim could launch as (launchInputs.options).
-func launchOptionsOf(_ string, e NodeClaimEntry) []InstanceTypeKey {
-	return launchInputsOf("", e).options()
-}
-
 func (c nodeClaimUsage) Update(f corev1.ResourceList, prev nodeClaimUsage) corev1.ResourceList {
 	return c.usage.Update(f, prev.usage)
 }

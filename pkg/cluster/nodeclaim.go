@@ -56,10 +56,10 @@ type NodeClaimDerived struct {
 	// whose NodeClass's instance types aren't published, with its NodeOverlays evaluated, for its current generation,
 	// or one nothing prices. Derived from the NodeClaim's own entry (deriveCost).
 	Cost float64
-	// InstanceTypes are the instance types the NodeClaim could launch as while it's in flight (launchOptionsOf) that the
-	// instance type store holds, each its LaunchOption, contributed by the instance type store to the NodeClaims whose
-	// launch options contain it (deriveInstanceTypes). Its contributions to its NodePool's and quotas' limits read them
-	// (launchCapacity). It's empty once the NodeClaim has launched capacity.
+	// InstanceTypes are the instance types the NodeClaim could launch as while it's in flight
+	// (launchOptionsInputs.options) that the instance type store holds, each its LaunchOption, contributed by the
+	// instance type store to the NodeClaims whose launch options contain it (deriveInstanceTypes). Its contributions to
+	// its NodePool's and quotas' limits read them (launchCapacity). It's empty once the NodeClaim has launched capacity.
 	InstanceTypes state.Map[InstanceTypeKey, LaunchOption] // bounded: launch options
 	// LaunchCapacity is the largest capacity the NodeClaim could launch with while it's in flight, from its own
 	// InstanceTypes, labels and requirements (launchInputs.capacity), nil until its InstanceTypes hold every one of its
