@@ -28,10 +28,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
+	"sigs.k8s.io/karpenter/pkg/state"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
@@ -75,33 +77,75 @@ func (c *Controller) Name() string {
 
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
-	// The NodePool is a copy, which the controller writes.
-	nodePool, ok := c.nodePools.Get(req.Name)
+	// The NodePool is the store's own, which the controller only reads: it patches a copy.
+	nodePool, ok := c.nodePools.Get(req.Name, client.UnsafeDisableDeepCopy)
 	if !ok {
 		return reconcile.Result{}, nil
 	}
 	if !nodepoolutils.IsManaged(nodePool.Object, c.cloudProvider) {
 		return reconcile.Result{}, nil
 	}
-	stored := nodePool.Object.DeepCopy()
-	nodePool.Object.Status.Resources = lo.Assign(BaseResources, nodePool.Derived.StatusUsage)
-	nodes := nodePool.Object.Status.Resources[resources.Node]
-	nodePool.Object.Status.Nodes = new(nodes.Value())
-	if !equality.Semantic.DeepEqual(stored, nodePool.Object) {
-		if err := c.kubeClient.Status().Patch(ctx, nodePool.Object, client.MergeFrom(stored)); err != nil {
+	status := statusOf(nodePool)
+	if !equality.Semantic.DeepEqual(status, published{Resources: nodePool.Object.Status.Resources, Nodes: nodePool.Object.Status.Nodes}) {
+		patched := nodePool.Object.DeepCopy()
+		patched.Status.Resources = status.Resources
+		patched.Status.Nodes = status.Nodes
+		if err := c.kubeClient.Status().Patch(ctx, patched, client.MergeFrom(nodePool.Object)); err != nil {
 			return reconcile.Result{}, client.IgnoreNotFound(err)
 		}
 	}
 	return reconcile.Result{}, nil
 }
 
+// published is what the controller writes of a NodePool's status.
+type published struct {
+	Resources corev1.ResourceList
+	Nodes     *int64
+}
+
+// statusOf returns the status the controller publishes for a NodePool: its StatusUsage over BaseResources, and its node
+// count.
+func statusOf(nodePool cluster.NodePoolEntry) published {
+	res := lo.Assign(BaseResources, nodePool.Derived.StatusUsage)
+	nodes := res[resources.Node]
+	return published{Resources: res, Nodes: new(nodes.Value())}
+}
+
+// wakeTile is what Reconcile reads of a NodePool's entry: whether it's managed, its StatusUsage, and the status it
+// publishes from it. The status terms reconcile a NodePool whose status something else wrote.
+type wakeTile struct {
+	managed     bool
+	statusUsage corev1.ResourceList
+	status      published
+}
+
+// Equal compares the tiles semantically.
+func (t wakeTile) Equal(o wakeTile) bool {
+	return t.managed == o.managed &&
+		equality.Semantic.DeepEqual(t.statusUsage, o.statusUsage) &&
+		equality.Semantic.DeepEqual(t.status.Resources, o.status.Resources) &&
+		equality.Semantic.DeepEqual(t.status.Nodes, o.status.Nodes)
+}
+
+// wakes is the NodePool store narrowed to wakeTile.
+func (c *Controller) wakes() source.SyncingSource {
+	return c.nodePools.Source(state.TileOf(c.nodePools.Reader, func(_ string, e cluster.NodePoolEntry) wakeTile {
+		return wakeTile{
+			managed:     nodepoolutils.IsManaged(e.Object, c.cloudProvider),
+			statusUsage: e.Derived.StatusUsage,
+			status:      published{Resources: e.Object.Status.Resources, Nodes: e.Object.Status.Nodes},
+		}
+	}))
+}
+
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		// nodePools reconciles every NodePool it holds, then a NodePool whenever it's created or its fields change, which
-		// include its usage, and holds off reconciling until they count every NodeClaim, so that the status is never
-		// patched with a partial count. Reconcile skips the NodePools of other cloud providers.
-		WatchesRawSource(c.nodePools.Source(nil)).
+		// wakes reconciles every NodePool it holds, then a NodePool whenever it's created, its usage changes, its
+		// status as published changes, or it becomes managed or unmanaged, and holds off reconciling until the usage
+		// counts every NodeClaim, so that the status is never patched with a partial count. Reconcile skips the
+		// NodePools of other cloud providers.
+		WatchesRawSource(c.wakes()).
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000)}).
 		Complete(c)
 }

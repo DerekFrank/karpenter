@@ -227,29 +227,50 @@ var _ = Describe("Counter", func() {
 			g.Expect(nodePool.Status.Resources).To(BeComparableTo(expected))
 		})
 	})
-	It("should reconcile a NodePool whenever its usage changes", func() {
-		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-		DeferCleanup(queue.ShutDown)
-		started, stop := context.WithCancel(ctx)
-		DeferCleanup(stop)
-		Expect(nodePools.Source(nil).WaitForSync(started)).To(Succeed())
-		Expect(nodePools.Source(nil).Start(started, queue)).To(Succeed())
-		// Start enqueues each NodePool cluster state holds.
-		Expect(queue.Len()).To(Equal(1))
-		req, _ := queue.Get()
-		queue.Done(req)
+	Context("Wakes", func() {
+		var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
 		expectQueued := func() {
 			GinkgoHelper()
 			Eventually(queue.Len).Should(Equal(1))
 			req, _ := queue.Get()
 			Expect(req.Name).To(Equal(nodePool.Name))
 			queue.Done(req)
+			ExpectQuiet(queue)
 		}
-
-		ExpectApplied(ctx, env.Client, nodeClaim)
-		expectQueued()
-		ExpectDeleted(ctx, env.Client, nodeClaim)
-		expectQueued()
+		BeforeEach(func() {
+			queue = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+			DeferCleanup(queue.ShutDown)
+			started, stop := context.WithCancel(ctx)
+			DeferCleanup(stop)
+			wakes := nodePoolController.Wakes()
+			Expect(wakes.WaitForSync(started)).To(Succeed())
+			Expect(wakes.Start(started, queue)).To(Succeed())
+			// Start enqueues each NodePool cluster state holds.
+			expectQueued()
+		})
+		It("should reconcile a NodePool whenever its usage changes", func() {
+			ExpectApplied(ctx, env.Client, nodeClaim)
+			expectQueued()
+			ExpectDeleted(ctx, env.Client, nodeClaim)
+			expectQueued()
+		})
+		It("should not reconcile a NodePool on a change that leaves its usage and status equal", func() {
+			nodePool.Spec.Weight = new(int32(10))
+			nodePool.Labels = map[string]string{"test": "changed"}
+			ExpectApplied(ctx, env.Client, nodePool)
+			Eventually(func() *int32 { return ExpectExists(ctx, env.Client, nodePool).Spec.Weight }).Should(Equal(new(int32(10))))
+			Eventually(func() *int32 { e, _ := nodePools.Get(nodePool.Name); return e.Object.Spec.Weight }).Should(Equal(new(int32(10))))
+			Consistently(queue.Len, "200ms").Should(BeZero())
+		})
+		It("should reconcile a NodePool whose status something else changed", func() {
+			stored := nodePool.DeepCopy()
+			nodePool.Status.Nodes = new(int64(5))
+			Expect(env.Client.Status().Patch(ctx, nodePool, client.MergeFrom(stored))).To(Succeed())
+			expectQueued()
+			nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+				g.Expect(nodePool.Status.Nodes).To(Equal(new(int64(0))))
+			})
+		})
 	})
 	It("should zero out the counter when all NodeClaims are deleted", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim)
