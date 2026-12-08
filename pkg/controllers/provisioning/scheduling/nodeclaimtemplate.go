@@ -66,7 +66,9 @@ type NodeClaimTemplate struct {
 
 func NewNodeClaimTemplate(nodePool *v1.NodePool) *NodeClaimTemplate {
 	nct := &NodeClaimTemplate{
-		NodeClaim:         *nodePool.Spec.Template.ToNodeClaim(),
+		// A copy of the template: the NodeClaim shares its maps, slices and pointers, and the NodePool may be the NodePool
+		// store's own, which creating the NodeClaim would write, as the client decodes the response into it.
+		NodeClaim:         *nodePool.Spec.Template.DeepCopy().ToNodeClaim(),
 		NodePoolName:      nodePool.Name,
 		NodePoolUUID:      nodePool.UID,
 		NodePoolWeight:    lo.FromPtr(nodePool.Spec.Weight),

@@ -161,7 +161,7 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 	} else {
 		method = disruption.NewSingleNodeConsolidation(c)
 	}
-	candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, kubeClient, recorder, clk, cp, method.ShouldDisrupt, method.Class(), queue)
+	candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, kubeClient, recorder, clk, cp, method.ShouldDisrupt, method.Class(), queue)
 	if err != nil {
 		b.Fatal(err)
 	}

@@ -237,11 +237,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	// current generation, would be left out of every simulation, so a decision made now could replace nodes onto the
 	// other NodePools. The NodeClasses wake the controller once the feed publishes them or fails to; a NodePool whose
 	// NodeClass failed is left out, so that one broken NodeClass can't block disruption.
-	nodePools, err := nodepoolutils.ListManaged(ctx, c.kubeClient, c.cloudProvider)
-	if err != nil {
-		return reconciler.Result{}, fmt.Errorf("listing nodepools, %w", err)
-	}
-	if np, pending := c.instanceTypes.Pending(nodePools); pending {
+	if np, pending := c.instanceTypes.Pending(nodepoolutils.ManagedFrom(c.nodePools.Reader, c.cloudProvider)); pending {
 		log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("waiting for the nodepool's instance types")
 		return reconciler.Result{}, nil
 	}
@@ -324,10 +320,7 @@ func (c *Controller) disrupt(ctx context.Context, disruption Method) (bool, erro
 	if setter, ok := disruption.(NodePoolTotalsSetter); ok {
 		setter.SetNodePoolTotals(nodePoolTotals)
 	}
-	disruptionBudgetMapping, err := BuildDisruptionBudgetMapping(ctx, c.nodePools, c.clock, c.kubeClient, c.cloudProvider, c.recorder, disruption.Reason())
-	if err != nil {
-		return false, fmt.Errorf("building disruption budgets, %w", err)
-	}
+	disruptionBudgetMapping := BuildDisruptionBudgetMapping(c.nodePools, c.clock, c.cloudProvider, c.recorder, disruption.Reason())
 	// Determine the disruption action
 	cmds, err := disruption.ComputeCommands(ctx, disruptionBudgetMapping, candidates...)
 	if err != nil {
@@ -397,13 +390,8 @@ func (c *Controller) logAbnormalRuns(ctx context.Context) {
 
 // logInvalidBudgets will log if there are any invalid schedules detected
 func (c *Controller) logInvalidBudgets(ctx context.Context) {
-	nps, err := nodepoolutils.ListManaged(ctx, c.kubeClient, c.cloudProvider)
-	if err != nil {
-		log.FromContext(ctx).Error(err, "failed listing nodepools")
-		return
-	}
 	var buf bytes.Buffer
-	for _, np := range nps {
+	for _, np := range nodepoolutils.ManagedFrom(c.nodePools.Reader, c.cloudProvider) {
 		// Use a dummy value of 100 since we only care if this errors.
 		for _, method := range c.methods {
 			if _, err := np.GetAllowedDisruptionsByReason(c.clock, 100, method.Reason()); err != nil {

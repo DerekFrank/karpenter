@@ -1192,7 +1192,7 @@ var _ = Describe("Drift", func() {
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{nodes[0], nodes[1]}, []*v1.NodeClaim{nodeClaims[0], nodeClaims[1]})
 
-			candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, env.Overlay, recorder, env.Clock, cloudProvider, drift.ShouldDisrupt, drift.Class(), queue)
+			candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, env.Clock, cloudProvider, drift.ShouldDisrupt, drift.Class(), queue)
 			Expect(err).To(Succeed())
 			Expect(candidates).To(HaveLen(0))
 		})

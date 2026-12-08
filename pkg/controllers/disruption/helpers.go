@@ -240,25 +240,22 @@ func instanceTypesAreSubset(lhs []*cloudprovider.InstanceType, rhs []*cloudprovi
 // GetCandidates returns nodes that appear to be currently deprovisionable based off of their nodePool.
 // The candidates are the launched NodeClaims, with the pods bound to their Nodes, and their NodePools' instance types.
 func GetCandidates(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *pod.Index[string],
-	instanceTypes *karpentercluster.InstanceTypes, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+	instanceTypes *karpentercluster.InstanceTypes, nodePools *karpentercluster.NodePools, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
-	candidates, _, err := GetCandidatesWithTotals(ctx, nodeClaims, podsByNode, instanceTypes, kubeClient, recorder, clk, cloudProvider, shouldDisrupt, disruptionClass, queue, nil)
+	candidates, _, err := GetCandidatesWithTotals(ctx, nodeClaims, podsByNode, instanceTypes, kubeClient, recorder, clk, cloudProvider, shouldDisrupt, disruptionClass, queue, nodePools)
 	return candidates, err
 }
 
 // GetCandidatesWithTotals returns candidates and NodePoolTotals computed from all
 // candidates before filtering, so balanced scoring normalizes against the full pool.
-// When nodePools is non-nil, TotalCost is each NodePool's derived Cost rather
-// than re-summed from candidates.
+// The candidates' NodePools are read from nodePools, and TotalCost is each NodePool's
+// derived Cost rather than re-summed from candidates.
 func GetCandidatesWithTotals(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *pod.Index[string],
 	instanceTypes *karpentercluster.InstanceTypes, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, nodePools *karpentercluster.NodePools,
 ) ([]*Candidate, map[string]NodePoolTotals, error) {
-	nodePoolMap, nodePoolToInstanceTypesMap, err := BuildNodePoolMap(ctx, kubeClient, cloudProvider, instanceTypes)
-	if err != nil {
-		return nil, nil, err
-	}
+	nodePoolMap, nodePoolToInstanceTypesMap := BuildNodePoolMap(ctx, nodePools, cloudProvider, instanceTypes)
 	pdbs, err := pdb.NewLimits(ctx, kubeClient)
 	if err != nil {
 		return nil, nil, fmt.Errorf("tracking PodDisruptionBudgets, %w", err)
@@ -288,13 +285,10 @@ func GetCandidatesWithTotals(ctx context.Context, nodeClaims *karpentercluster.N
 // from the store as it is now, such as a command's candidates as it's validated, without building a candidate of every
 // other node.
 func GetCandidatesOf(ctx context.Context, names []string, nodeClaims *karpentercluster.NodeClaims, podsByNode *pod.Index[string],
-	instanceTypes *karpentercluster.InstanceTypes, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+	instanceTypes *karpentercluster.InstanceTypes, nodePools *karpentercluster.NodePools, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
-	nodePoolMap, nodePoolToInstanceTypesMap, err := BuildNodePoolMap(ctx, kubeClient, cloudProvider, instanceTypes)
-	if err != nil {
-		return nil, err
-	}
+	nodePoolMap, nodePoolToInstanceTypesMap := BuildNodePoolMap(ctx, nodePools, cloudProvider, instanceTypes)
 	pdbs, err := pdb.NewLimits(ctx, kubeClient)
 	if err != nil {
 		return nil, fmt.Errorf("tracking PodDisruptionBudgets, %w", err)
@@ -326,16 +320,12 @@ func (c fixedNowClock) Now() time.Time                  { return c.now }
 func (c fixedNowClock) Since(t time.Time) time.Duration { return c.now.Sub(t) }
 
 // BuildNodePoolMap builds a provName -> nodePool map and a provName -> instanceName -> instance type map, each
-// NodePool's instance types read from instanceTypes with its NodeOverlays applied.
-func BuildNodePoolMap(ctx context.Context, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *karpentercluster.InstanceTypes) (map[string]*v1.NodePool, map[string]map[string]*cloudprovider.InstanceType, error) {
+// NodePool's instance types read from instanceTypes with its NodeOverlays applied. The NodePools are the NodePool
+// store's own, which the candidates only read.
+func BuildNodePoolMap(ctx context.Context, nodePools *karpentercluster.NodePools, cloudProvider cloudprovider.CloudProvider, instanceTypes *karpentercluster.InstanceTypes) (map[string]*v1.NodePool, map[string]map[string]*cloudprovider.InstanceType) {
 	nodePoolMap := map[string]*v1.NodePool{}
-	nodePools, err := nodepoolutils.ListManaged(ctx, kubeClient, cloudProvider)
-	if err != nil {
-		return nil, nil, fmt.Errorf("listing node pools, %w", err)
-	}
-
 	nodePoolToInstanceTypesMap := map[string]map[string]*cloudprovider.InstanceType{}
-	for _, np := range nodePools {
+	for _, np := range nodepoolutils.ManagedFrom(nodePools.Reader, cloudProvider) {
 		nodePoolMap[np.Name] = np
 
 		nodePoolInstanceTypes, ok := instanceTypes.NodePool(np)
@@ -353,7 +343,7 @@ func BuildNodePoolMap(ctx context.Context, kubeClient client.Client, cloudProvid
 			nodePoolToInstanceTypesMap[np.Name][it.Name] = it
 		}
 	}
-	return nodePoolMap, nodePoolToInstanceTypesMap, nil
+	return nodePoolMap, nodePoolToInstanceTypesMap
 }
 
 // NodePoolStats returns the NodePool's nodes counted toward its disruption budgets, and how many of them already
@@ -442,13 +432,9 @@ func NodePoolBudgetMap(ctx context.Context, clk clock.Clock, nodePools *karpente
 
 // BuildDisruptionBudgets prepares our disruption budget mapping. The disruption budget maps each disruption reason to the number of allowed disruptions.
 // We calculate allowed disruptions by taking the max disruptions allowed by disruption reason and subtracting the number of nodes that are NotReady and already being deleted by that disruption reason.
-func BuildDisruptionBudgetMapping(ctx context.Context, nodePools *karpentercluster.NodePools, clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, reason v1.DisruptionReason) (map[string]int, error) {
+func BuildDisruptionBudgetMapping(nodePools *karpentercluster.NodePools, clk clock.Clock, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, reason v1.DisruptionReason) map[string]int {
 	disruptionBudgetMapping := map[string]int{}
-	managed, err := nodepoolutils.ListManaged(ctx, kubeClient, cloudProvider)
-	if err != nil {
-		return disruptionBudgetMapping, fmt.Errorf("listing node pools, %w", err)
-	}
-	for _, nodePool := range managed {
+	for _, nodePool := range nodepoolutils.ManagedFrom(nodePools.Reader, cloudProvider) {
 		numNodes, disrupting := NodePoolStats(nodePools, nodePool.Name, reason)
 
 		allowedDisruptions := nodePool.MustGetAllowedDisruptions(clk, numNodes, reason)
@@ -463,7 +449,7 @@ func BuildDisruptionBudgetMapping(ctx context.Context, nodePools *karpenterclust
 			recorder.Publish(disruptionevents.NodePoolBlockedForDisruptionReason(nodePool, reason))
 		}
 	}
-	return disruptionBudgetMapping, nil
+	return disruptionBudgetMapping
 }
 
 // mapCandidates maps the list of proposed candidates with the current state

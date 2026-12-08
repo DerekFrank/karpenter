@@ -235,10 +235,7 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 	}
 	// A NodePool whose NodeClass's instance types are pending would be left out of the pass. The NodeClasses wake the
 	// provisioner once the feed publishes them or fails to, and that pass schedules the batch this one consumed.
-	awaiting, err := p.awaitingInstanceTypes(ctx)
-	if err != nil {
-		return reconciler.Result{}, err
-	}
+	awaiting := p.awaitingInstanceTypes(ctx)
 	if awaiting {
 		p.awaiting.Store(true)
 		return reconciler.Result{}, nil
@@ -277,40 +274,34 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 }
 
 // schedulableNodePools returns the NodePools the provisioner schedules to: the managed ones that aren't static, are
-// ready, and aren't being deleted. logNotReady logs each it ignores for not being ready.
-func (p *Provisioner) schedulableNodePools(ctx context.Context, logNotReady bool) ([]*v1.NodePool, error) {
-	nodePools, err := nodepoolutils.ListManaged(ctx, p.kubeClient, p.cloudProvider)
-	if err != nil {
-		return nil, fmt.Errorf("listing nodepools, %w", err)
-	}
-	return lo.Filter(nodePools, func(np *v1.NodePool, _ int) bool {
+// ready, and aren't being deleted. logNotReady logs each it ignores for not being ready. They're the NodePool store's
+// own objects, which the scheduler only reads: a NodeClaim template copies what it takes of its NodePool.
+func (p *Provisioner) schedulableNodePools(ctx context.Context, logNotReady bool) []*v1.NodePool {
+	return lo.Filter(nodepoolutils.ManagedFrom(p.nodePools.Reader, p.cloudProvider), func(np *v1.NodePool, _ int) bool {
 		if nodepoolutils.IsStatic(np) {
 			return false
 		}
-		if !np.StatusConditions().IsTrue(status.ConditionReady) {
+		if !np.StatusConditions(status.WithObservedOnly()).IsTrue(status.ConditionReady) {
 			if logNotReady {
 				log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).Error(nil, "ignoring nodepool, not ready")
 			}
 			return false
 		}
 		return np.DeletionTimestamp.IsZero()
-	}), nil
+	})
 }
 
 // awaitingInstanceTypes returns whether a NodePool the provisioner schedules to has a NodeClass whose instance types
 // are pending: the feed hasn't asked the provider about its current generation yet. Scheduling now would decide
 // without that NodePool, such as on a lower weight one, so the pass waits, and the NodeClasses' source wakes it once
 // the feed publishes the NodeClass or fails to.
-func (p *Provisioner) awaitingInstanceTypes(ctx context.Context) (bool, error) {
-	nodePools, err := p.schedulableNodePools(ctx, false)
-	if err != nil {
-		return false, err
-	}
+func (p *Provisioner) awaitingInstanceTypes(ctx context.Context) bool {
+	nodePools := p.schedulableNodePools(ctx, false)
 	np, pending := p.instanceTypes.Pending(nodePools)
 	if pending {
 		log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("waiting for the nodepool's instance types")
 	}
-	return pending, nil
+	return pending
 }
 
 // CreateNodeClaims launches nodes passed into the function in parallel. It returns a slice of the successfully created node
@@ -442,10 +433,7 @@ func (p *Provisioner) NewScheduler(
 	deletingPodUIDs sets.Set[types.UID],
 	opts ...scheduler.Options,
 ) (*scheduler.Scheduler, error) {
-	nodePools, err := p.schedulableNodePools(ctx, true)
-	if err != nil {
-		return nil, err
-	}
+	nodePools := p.schedulableNodePools(ctx, true)
 	if len(nodePools) == 0 {
 		return nil, ErrNodePoolsNotFound
 	}

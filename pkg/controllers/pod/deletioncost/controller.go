@@ -143,10 +143,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	}
 
 	// Shared with consolidation so both resolve instance types identically.
-	nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, c.kubeClient, c.cloudProvider, c.instanceTypes)
-	if err != nil {
-		return reconciler.Result{}, fmt.Errorf("building node pool map, %w", err)
-	}
+	nodePoolMap, nodePoolToInstanceTypesMap := disruption.BuildNodePoolMap(ctx, c.nodePools, c.cloudProvider, c.instanceTypes)
 
 	groupA, groupBC, groupD, err := RankNodes(ctx, c.kubeClient, c.clock, c.nodeClaims, c.podsByNode, c.nodePools, nodePoolMap, nodePoolToInstanceTypesMap)
 	if err != nil {

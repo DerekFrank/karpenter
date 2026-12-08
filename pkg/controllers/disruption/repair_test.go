@@ -29,6 +29,7 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -57,7 +58,9 @@ type terminationTimestampPatchErrorClient struct {
 	failNext bool
 }
 
-type nodePoolListErrorClient struct {
+// resourceSliceListErrorClient fails every ResourceSlice list with err, which a simulation makes while DRA requests
+// aren't ignored.
+type resourceSliceListErrorClient struct {
 	client.Client
 	err error
 }
@@ -84,8 +87,8 @@ func (w rebootStatusPatchErrorWriter) Patch(ctx context.Context, obj client.Obje
 	return w.SubResourceWriter.Patch(ctx, obj, patch, opts...)
 }
 
-func (c *nodePoolListErrorClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	if _, ok := list.(*v1.NodePoolList); ok {
+func (c *resourceSliceListErrorClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*resourcev1.ResourceSliceList); ok {
 		return c.err
 	}
 	return c.Client.List(ctx, list, opts...)
@@ -766,7 +769,7 @@ var _ = Describe("Repair", func() {
 		// Wait past the 30 minute toleration, so repair can act on both.
 		env.Clock.Step(31 * time.Minute)
 
-		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, env.Overlay, recorder, env.Clock, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
+		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, env.Clock, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(candidates).To(HaveLen(2))
 		// candidates[0] has the name that sorts first, so it should win the tie.
@@ -807,7 +810,7 @@ var _ = Describe("Repair", func() {
 		// Use a clock that moves forward every time it's read, like a real clock does.
 		clk := tickingClock{FakeClock: clocktesting.NewFakeClock(env.Clock.Now())}
 
-		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, env.Overlay, recorder, clk, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
+		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, clk, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(candidates).To(HaveLen(2))
 		// Both nodes must get the same cost, even though the clock moved on between them.
@@ -1215,7 +1218,7 @@ var _ = Describe("Repair", func() {
 		}
 		markUnhealthy(nodes[0], "BadNode")
 		env.Clock.Step(31 * time.Minute)
-		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, env.Overlay, recorder, env.Clock, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
+		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, env.Clock, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(candidates).To(HaveLen(1))
 		commands, err := repair.ComputeCommands(ctx, map[string]int{nodePool.Name: 1}, candidates...)
@@ -1239,12 +1242,14 @@ var _ = Describe("Repair", func() {
 		initNode(nodeClaim, node)
 		markUnhealthy(node, "BadNode")
 		env.Clock.Step(31 * time.Minute)
-		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, env.Overlay, recorder, env.Clock, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
+		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, env.Clock, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(candidates).To(HaveLen(1))
 
-		injectedErr := errors.New("injected nodepool list failure")
-		failingClient := &nodePoolListErrorClient{Client: env.Overlay, err: injectedErr}
+		// The simulation reads its NodePools from cluster state, so the failure is injected in a list it still makes
+		// through the client.
+		injectedErr := errors.New("injected resourceslice list failure")
+		failingClient := &resourceSliceListErrorClient{Client: env.Overlay, err: injectedErr}
 		failingProvisioner := provisioning.NewProvisioner(
 			failingClient,
 			recorder,
@@ -1271,7 +1276,8 @@ var _ = Describe("Repair", func() {
 			queue,
 		), cs.RepairPolicyMatcher)
 
-		commands, err := failingRepair.ComputeCommands(ctx, map[string]int{nodePool.Name: 1}, candidates...)
+		draCtx := options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(false), FeatureGates: test.FeatureGates{NodeRepair: new(true)}}))
+		commands, err := failingRepair.ComputeCommands(draCtx, map[string]int{nodePool.Name: 1}, candidates...)
 		Expect(commands).To(BeEmpty())
 		Expect(err).To(MatchError(ContainSubstring(injectedErr.Error())))
 	})

@@ -552,8 +552,7 @@ var _ = Describe("Ranking", func() {
 			ExpectApplied(ctx, env.Client, podActive, podStatic)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{nodeActive, nodeStatic}, []*v1.NodeClaim{ncActive, ncStatic})
 
-			nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, env.Overlay, cloudProvider, cs.InstanceTypes)
-			Expect(err).ToNot(HaveOccurred())
+			nodePoolMap, nodePoolToInstanceTypesMap := disruption.BuildNodePoolMap(ctx, cs.NodePools, cloudProvider, cs.InstanceTypes)
 			staticPool := &v1.NodePool{
 				ObjectMeta: metav1.ObjectMeta{Name: staticName},
 				Spec: v1.NodePoolSpec{

@@ -234,7 +234,7 @@ func (c *ConsolidationValidator) isValid(ctx context.Context, cmd Command, valid
 
 func (e *EmptinessValidator) validateCandidates(ctx context.Context, candidates ...*Candidate) ([]*Candidate, error) {
 	// This GetCandidates call filters out nodes that were nominated
-	validatedCandidates, err := GetCandidatesOf(ctx, candidateNames(candidates), e.nodeClaims, e.podsByNode, e.instanceTypes, e.kubeClient, e.recorder, e.clock, e.cloudProvider, e.filter, GracefulDisruptionClass, e.queue)
+	validatedCandidates, err := GetCandidatesOf(ctx, candidateNames(candidates), e.nodeClaims, e.podsByNode, e.instanceTypes, e.nodePools, e.kubeClient, e.recorder, e.clock, e.cloudProvider, e.filter, GracefulDisruptionClass, e.queue)
 	if err != nil {
 		return nil, fmt.Errorf("constructing validation candidates, %w", err)
 	}
@@ -243,10 +243,7 @@ func (e *EmptinessValidator) validateCandidates(ctx context.Context, candidates 
 		FailedValidationsTotal.Add(float64(len(candidates)), map[string]string{ConsolidationTypeLabel: e.validationType})
 		return nil, NewChurnValidationError(fmt.Errorf("%d candidates are no longer valid", len(candidates)))
 	}
-	disruptionBudgetMapping, err := BuildDisruptionBudgetMapping(ctx, e.nodePools, e.clock, e.kubeClient, e.cloudProvider, e.recorder, e.reason)
-	if err != nil {
-		return nil, fmt.Errorf("building disruption budgets, %w", err)
-	}
+	disruptionBudgetMapping := BuildDisruptionBudgetMapping(e.nodePools, e.clock, e.cloudProvider, e.recorder, e.reason)
 
 	if valid := lo.Filter(validatedCandidates, func(cn *Candidate, _ int) bool {
 		if nominated(e.nodeClaims, cn.NodeClaim.Name) {
@@ -280,7 +277,7 @@ func candidateNames(candidates []*Candidate) []string {
 // If these conditions are met for all candidates, ValidateCandidates returns a slice with the updated representations.
 func (c *ConsolidationValidator) validateCandidates(ctx context.Context, candidates ...*Candidate) ([]*Candidate, error) {
 	// GracefulDisruptionClass is hardcoded here because ValidateCandidates is only used for consolidation disruption. All consolidation disruption is graceful disruption.
-	validatedCandidates, err := GetCandidatesOf(ctx, candidateNames(candidates), c.nodeClaims, c.podsByNode, c.instanceTypes, c.kubeClient, c.recorder, c.clock, c.cloudProvider, c.filter, GracefulDisruptionClass, c.queue)
+	validatedCandidates, err := GetCandidatesOf(ctx, candidateNames(candidates), c.nodeClaims, c.podsByNode, c.instanceTypes, c.nodePools, c.kubeClient, c.recorder, c.clock, c.cloudProvider, c.filter, GracefulDisruptionClass, c.queue)
 	if err != nil {
 		return nil, fmt.Errorf("constructing validation candidates, %w", err)
 	}
@@ -290,10 +287,7 @@ func (c *ConsolidationValidator) validateCandidates(ctx context.Context, candida
 		FailedValidationsTotal.Add(float64(len(candidates)), map[string]string{ConsolidationTypeLabel: c.validationType})
 		return nil, NewChurnValidationError(fmt.Errorf("%d candidates are no longer valid", len(candidates)-len(validatedCandidates)))
 	}
-	disruptionBudgetMapping, err := BuildDisruptionBudgetMapping(ctx, c.nodePools, c.clock, c.kubeClient, c.cloudProvider, c.recorder, c.reason)
-	if err != nil {
-		return nil, fmt.Errorf("building disruption budgets, %w", err)
-	}
+	disruptionBudgetMapping := BuildDisruptionBudgetMapping(c.nodePools, c.clock, c.cloudProvider, c.recorder, c.reason)
 	// Return nil if any candidate meets either of the following conditions:
 	//  a. A pod was nominated to the candidate
 	//  b. Disrupting the candidate would violate node disruption budgets

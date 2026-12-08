@@ -255,8 +255,7 @@ var _ = Describe("Simulate Scheduling", func() {
 		ExpectApplied(ctx, env.Client, pod)
 		ExpectManualBinding(ctx, env.Client, pod, nodes[0])
 
-		nodePoolMap, nodePoolToInstanceTypesMap, err := disruption.BuildNodePoolMap(ctx, env.Overlay, cloudProvider, cs.InstanceTypes)
-		Expect(err).To(Succeed())
+		nodePoolMap, nodePoolToInstanceTypesMap := disruption.BuildNodePoolMap(ctx, cs.NodePools, cloudProvider, cs.InstanceTypes)
 
 		// Mark all nodeclaims as marked for deletion
 		marks := lo.Map(nodeClaims, func(nc *v1.NodeClaim, _ int) *karpentercluster.DisruptionHold {
@@ -754,8 +753,7 @@ var _ = Describe("BuildDisruptionBudgetMapping", func() {
 		ExpectApplied(ctx, env.Client, unmanaged)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{unmanaged}, []*v1.NodeClaim{})
 		for _, reason := range allKnownDisruptionReasons {
-			budgets, err := disruption.BuildDisruptionBudgetMapping(ctx, cs.NodePools, env.Clock, env.Overlay, cloudProvider, recorder, reason)
-			Expect(err).To(Succeed())
+			budgets := disruption.BuildDisruptionBudgetMapping(cs.NodePools, env.Clock, cloudProvider, recorder, reason)
 			// This should not bring in the unmanaged node.
 			Expect(budgets[nodePool.Name]).To(Equal(10))
 		}
@@ -783,8 +781,7 @@ var _ = Describe("BuildDisruptionBudgetMapping", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim, node)
 
 		for _, reason := range allKnownDisruptionReasons {
-			budgets, err := disruption.BuildDisruptionBudgetMapping(ctx, cs.NodePools, env.Clock, env.Overlay, cloudProvider, recorder, reason)
-			Expect(err).To(Succeed())
+			budgets := disruption.BuildDisruptionBudgetMapping(cs.NodePools, env.Clock, cloudProvider, recorder, reason)
 			// This should not bring in the uninitialized node.
 			Expect(budgets[nodePool.Name]).To(Equal(10))
 		}
@@ -813,8 +810,7 @@ var _ = Describe("BuildDisruptionBudgetMapping", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim, node)
 
 		for _, reason := range allKnownDisruptionReasons {
-			budgets, err := disruption.BuildDisruptionBudgetMapping(ctx, cs.NodePools, env.Clock, env.Overlay, cloudProvider, recorder, reason)
-			Expect(err).To(Succeed())
+			budgets := disruption.BuildDisruptionBudgetMapping(cs.NodePools, env.Clock, cloudProvider, recorder, reason)
 			// This should not bring in the terminating node.
 			Expect(budgets[nodePool.Name]).To(Equal(10))
 		}
@@ -833,8 +829,7 @@ var _ = Describe("BuildDisruptionBudgetMapping", func() {
 		}
 
 		for _, reason := range allKnownDisruptionReasons {
-			budgets, err := disruption.BuildDisruptionBudgetMapping(ctx, cs.NodePools, env.Clock, env.Overlay, cloudProvider, recorder, reason)
-			Expect(err).To(Succeed())
+			budgets := disruption.BuildDisruptionBudgetMapping(cs.NodePools, env.Clock, cloudProvider, recorder, reason)
 			Expect(budgets[nodePool.Name]).To(Equal(0))
 		}
 	})
@@ -848,8 +843,7 @@ var _ = Describe("BuildDisruptionBudgetMapping", func() {
 		ExpectMarkedForDeletion(cs, nodeClaims[1].Name)
 
 		for _, reason := range allKnownDisruptionReasons {
-			budgets, err := disruption.BuildDisruptionBudgetMapping(ctx, cs.NodePools, env.Clock, env.Overlay, cloudProvider, recorder, reason)
-			Expect(err).To(Succeed())
+			budgets := disruption.BuildDisruptionBudgetMapping(cs.NodePools, env.Clock, cloudProvider, recorder, reason)
 			Expect(budgets[nodePool.Name]).To(Equal(8))
 		}
 	})
@@ -860,8 +854,7 @@ var _ = Describe("BuildDisruptionBudgetMapping", func() {
 		ExpectMakeNodesNotReady(ctx, env.Client, env.Clock, nodes[0], nodes[1])
 
 		for _, reason := range allKnownDisruptionReasons {
-			budgets, err := disruption.BuildDisruptionBudgetMapping(ctx, cs.NodePools, env.Clock, env.Overlay, cloudProvider, recorder, reason)
-			Expect(err).To(Succeed())
+			budgets := disruption.BuildDisruptionBudgetMapping(cs.NodePools, env.Clock, cloudProvider, recorder, reason)
 			Expect(budgets[nodePool.Name]).To(Equal(8))
 		}
 	})
@@ -873,12 +866,10 @@ var _ = Describe("BuildDisruptionBudgetMapping", func() {
 
 		// NotReady is repair's own trigger, so the Unhealthy budget must not count these nodes against itself —
 		// otherwise a wave of unhealthy nodes would starve the budget that repairs them.
-		budgets, err := disruption.BuildDisruptionBudgetMapping(ctx, cs.NodePools, env.Clock, env.Overlay, cloudProvider, recorder, v1.DisruptionReasonUnhealthy)
-		Expect(err).To(Succeed())
+		budgets := disruption.BuildDisruptionBudgetMapping(cs.NodePools, env.Clock, cloudProvider, recorder, v1.DisruptionReasonUnhealthy)
 		Expect(budgets[nodePool.Name]).To(Equal(10))
 		// A discretionary reason still counts NotReady nodes (kubernetes-sigs/karpenter#981 semantics preserved).
-		budgets, err = disruption.BuildDisruptionBudgetMapping(ctx, cs.NodePools, env.Clock, env.Overlay, cloudProvider, recorder, v1.DisruptionReasonDrifted)
-		Expect(err).To(Succeed())
+		budgets = disruption.BuildDisruptionBudgetMapping(cs.NodePools, env.Clock, cloudProvider, recorder, v1.DisruptionReasonDrifted)
 		Expect(budgets[nodePool.Name]).To(Equal(8))
 	})
 	It("should still consider marked-for-deletion nodes for the Unhealthy repair budget", func() {
@@ -891,8 +882,7 @@ var _ = Describe("BuildDisruptionBudgetMapping", func() {
 		Expect(env.Client.Delete(ctx, nodeClaims[1])).To(Succeed())
 		Expect(env.Client.Delete(ctx, nodes[1])).To(Succeed())
 
-		budgets, err := disruption.BuildDisruptionBudgetMapping(ctx, cs.NodePools, env.Clock, env.Overlay, cloudProvider, recorder, v1.DisruptionReasonUnhealthy)
-		Expect(err).To(Succeed())
+		budgets := disruption.BuildDisruptionBudgetMapping(cs.NodePools, env.Clock, cloudProvider, recorder, v1.DisruptionReasonUnhealthy)
 		Expect(budgets[nodePool.Name]).To(Equal(8))
 	})
 	It("should consider rebooting nodes to the disruption count for all reasons, while draining and once issued", func() {
@@ -911,8 +901,7 @@ var _ = Describe("BuildDisruptionBudgetMapping", func() {
 		ExpectMakeNodesNotReady(ctx, env.Client, env.Clock, nodes[1])
 
 		for _, reason := range allKnownDisruptionReasons {
-			budgets, err := disruption.BuildDisruptionBudgetMapping(ctx, cs.NodePools, env.Clock, env.Overlay, cloudProvider, recorder, reason)
-			Expect(err).To(Succeed())
+			budgets := disruption.BuildDisruptionBudgetMapping(cs.NodePools, env.Clock, cloudProvider, recorder, reason)
 			Expect(budgets[nodePool.Name]).To(Equal(8))
 		}
 	})
@@ -1814,7 +1803,7 @@ var _ = Describe("Candidate Filtering", func() {
 			return unmanaged
 		}).Should(ConsistOf(node.Name))
 		Expect(launchedNodeClaims()).To(BeEmpty())
-		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, env.Overlay, recorder, env.Clock, cloudProvider, func(context.Context, *disruption.Candidate) bool { return true }, disruption.GracefulDisruptionClass, queue)
+		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, env.Clock, cloudProvider, func(context.Context, *disruption.Candidate) bool { return true }, disruption.GracefulDisruptionClass, queue)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(candidates).To(BeEmpty())
 	})
@@ -2355,9 +2344,8 @@ var _ = Describe("Metrics", func() {
 
 		c := disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 		multiNodeConsolidation := disruption.NewMultiNodeConsolidation(c)
-		budgets, err := disruption.BuildDisruptionBudgetMapping(ctx, cs.NodePools, env.Clock, env.Overlay, cloudProvider, recorder, multiNodeConsolidation.Reason())
-		Expect(err).ToNot(HaveOccurred())
-		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, env.Overlay, recorder, env.Clock, cloudProvider, multiNodeConsolidation.ShouldDisrupt, multiNodeConsolidation.Class(), queue)
+		budgets := disruption.BuildDisruptionBudgetMapping(cs.NodePools, env.Clock, cloudProvider, recorder, multiNodeConsolidation.Reason())
+		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, env.Clock, cloudProvider, multiNodeConsolidation.ShouldDisrupt, multiNodeConsolidation.Class(), queue)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(candidates).To(HaveLen(3))
 

@@ -32,6 +32,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 func IsManaged(nodePool *v1.NodePool, cp cloudprovider.CloudProvider) bool {
@@ -86,6 +87,19 @@ func ListManaged(ctx context.Context, c client.Client, cloudProvider cloudprovid
 	return lo.FilterMap(nodePoolList.Items, func(np v1.NodePool, _ int) (*v1.NodePool, bool) {
 		return &np, IsManaged(&np, cloudProvider)
 	}), nil
+}
+
+// ManagedFrom returns the managed NodePools the NodePool store holds, read through nodePools, such as cluster.State's
+// NodePools. They're the store's own objects, not copies: a caller only reads them, reads their conditions with
+// status.WithObservedOnly, and copies one before changing it or writing it.
+func ManagedFrom[D, I any](nodePools state.Reader[string, *v1.NodePool, D, I], cloudProvider cloudprovider.CloudProvider) []*v1.NodePool {
+	var managed []*v1.NodePool
+	for _, e := range nodePools.List(client.UnsafeDisableDeepCopy) {
+		if IsManaged(e.Object, cloudProvider) {
+			managed = append(managed, e.Object)
+		}
+	}
+	return managed
 }
 
 type NodeClaimHandlerOption struct {
