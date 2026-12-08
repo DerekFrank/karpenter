@@ -470,6 +470,10 @@ or a key set stays the fast path, with no registry.
   is counted the moment it's stored. A `KeyMatcher` (`Matches(l, key)`)
   re-checks the written key alone, O(1) per source; any other selector resolves
   anew.
+- **A write builds the Terms of only the indexes a selector registers on.**
+  The store counts the Terms its selector Derives register, by index, so a
+  write that moves an entry under an index no selector reads, such as a pod
+  binding to a Node, touches nothing and allocates no Terms.
 - **A `Containing` source's record shares its index's keys.** Its keys are
   the index's own set under its value, never changed once stored, and a touch
   takes the index's set as of the write, moving the contribution at the written

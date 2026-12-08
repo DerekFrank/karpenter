@@ -130,6 +130,10 @@ type core[K comparable, O, D, I any] struct {
 	indexes []indexer[K, O, D, I]
 	// listeners are the Derives keyed by selectors onto the store, told under mu of the Terms each write touches.
 	listeners []termListener[K]
+	// watched counts the Terms the listeners register on, by each Term's Index, under mu: a write builds the Terms of
+	// only the indexes some selector registers on, so that one that moves an entry under an index no selector reads, such
+	// as a pod binding to a Node, touches nothing.
+	watched map[any]int
 	// writes counts the changes of the store's underived data, under mu: each object or intent field change takes the
 	// next count as its version.
 	writes uint64

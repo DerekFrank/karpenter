@@ -274,6 +274,16 @@ type termListener[K comparable] interface {
 	touchedLocked(key K, terms []Term)
 }
 
+// watchTermLocked adds delta to the Terms of t's index some listener registers on.
+func (c *core[K, O, D, I]) watchTermLocked(t Term, delta int) {
+	if c.watched == nil {
+		c.watched = map[any]int{}
+	}
+	if c.watched[t.Index] += delta; c.watched[t.Index] <= 0 {
+		delete(c.watched, t.Index)
+	}
+}
+
 // addListenerLocked has the store tell l of each write's touched Terms.
 func (c *core[K, O, D, I]) addListenerLocked(l termListener[K]) {
 	c.listeners = append(slices.Clip(c.listeners), l)
@@ -327,6 +337,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) resolveLocked(source K1, sel Generic
 		if !ok {
 			sources = map[K1]struct{}{}
 			d.selected.byTerm[t] = sources
+			d.to.watchTermLocked(t, 1)
 			if w, ok := t.Index.(watcher); ok {
 				w.watchLocked(t.Value, 1)
 			}
@@ -361,6 +372,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) unregisterLocked(source K1) {
 		delete(sources, source)
 		if len(sources) == 0 {
 			delete(d.selected.byTerm, t)
+			d.to.watchTermLocked(t, -1)
 			if w, ok := t.Index.(watcher); ok {
 				w.watchLocked(t.Value, -1)
 			}

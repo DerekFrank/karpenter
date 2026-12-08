@@ -194,20 +194,25 @@ func (x *Index[K, O, D, I, V]) lookup(v V) keySet[K] {
 }
 
 // indexLocked moves key in each index to the values of next, the slot about to be stored under it from cur, and returns
-// the Terms the move touched, for the store's selector Derives: none while it has none.
+// the Terms the move touched, for the store's selector Derives: none while it has none, and none of an index none of
+// them registers on.
 func (c *core[K, O, D, I]) indexLocked(key K, cur, next *slot[O, D, I]) []Term {
-	if len(c.listeners) == 0 {
+	if len(c.listeners) == 0 || len(c.watched) == 0 {
 		for _, x := range c.indexes {
 			x.updateLocked(key, next, nil)
 		}
 		return nil
 	}
 	var touched []Term
-	if cur.exists != next.exists {
+	if cur.exists != next.exists && c.watched[c] > 0 {
 		touched = append(touched, Term{Index: c, Value: key})
 	}
 	for _, x := range c.indexes {
-		x.updateLocked(key, next, &touched)
+		if c.watched[x] > 0 {
+			x.updateLocked(key, next, &touched)
+		} else {
+			x.updateLocked(key, next, nil)
+		}
 	}
 	return touched
 }

@@ -18,6 +18,7 @@ package state
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"strings"
 
@@ -245,6 +246,39 @@ var _ = ginkgo.Describe("GenericSelector", func() {
 				Expect(d.selected.pos).NotTo(HaveKey(v), "%s's record keeps no positions", v)
 			}
 		}
+	})
+	ginkgo.It("should build the Terms of only the indexes a selector registers on", func() {
+		sources, targets := NewStore[string, selecting, struct{}, struct{}](), objectStore[string, *corev1.Node, poolFields, struct{}]()
+		mounts := NewIndex(targets, func(_ string, e targetEntry) []string {
+			if m := e.Object.Labels["mounts"]; m != "" {
+				return strings.Split(m, ".")
+			}
+			return nil
+		})
+		zones := NewIndex(targets, func(_ string, e targetEntry) []string {
+			if z := e.Object.Labels["zone"]; z != "" {
+				return []string{z}
+			}
+			return nil
+		})
+		Derive(sources.Reader, targets, func(k string, _ Entry[selecting, struct{}, struct{}]) GenericSelector[string] {
+			return Containing(mounts, k)
+		}, selectingUsage, usageField)
+		watched := func() map[any]int {
+			targets.s.mu.Lock()
+			defer targets.s.mu.Unlock()
+			return maps.Clone(targets.s.watched)
+		}
+		Expect(watched()).To(BeEmpty(), "no selector registers on any index")
+		sources.Feed("v1", selecting{CPU: 1})
+		sources.Feed("v2", selecting{CPU: 1})
+		Expect(watched()).To(Equal(map[any]int{mounts: 2}), "each of v1's and v2's Terms, of mounts alone")
+		Expect(watched()).NotTo(HaveKey(zones))
+		put(targets, target("t", 1, "mounts=v1.v2,zone=a"))
+		Expect(usageAt(targets, "t").CPU).To(Equal(int64(2)), "a write under a watched index touches its sources")
+		sources.Feed("v1", selecting{})
+		sources.Feed("v2", selecting{})
+		Expect(watched()).To(BeEmpty(), "the selectors that registered went")
 	})
 	ginkgo.It("should match a recount over a random history of source and target writes", func() {
 		r := rand.New(rand.NewPCG(7, 11)) //nolint:gosec // a seeded source makes failures reproducible
