@@ -23,6 +23,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 // KeysOf is a DeriveFrom's key, of the source tile: the one key in to that a source contributes to, the zero key for
@@ -246,6 +247,44 @@ type tiled[T any] struct {
 	reads  []depRead
 }
 
+// committedTiles holds the tiled each source's committed record was computed from, written under the target's lock,
+// read without it. A source keeps its holder while it has a record, so that a commit stores no new map entry.
+type committedTiles[K1 comparable, T any] struct {
+	m sync.Map // K1 -> *atomic.Pointer[tiled[T]]
+}
+
+// load returns the tiled of k's committed record, nil for none.
+func (c *committedTiles[K1, T]) load(k K1) *tiled[T] {
+	if v, ok := c.m.Load(k); ok {
+		return v.(*atomic.Pointer[tiled[T]]).Load()
+	}
+	return nil
+}
+
+// store holds the tiled of k's committed record, from tile t and reads, or drops k's for a source that's gone.
+func (c *committedTiles[K1, T]) store(k K1, t T, exists bool, reads []depRead) {
+	if !exists {
+		if holder, ok := c.m.LoadAndDelete(k); ok {
+			holder.(*atomic.Pointer[tiled[T]]).Store(nil)
+		}
+		return
+	}
+	holder, ok := c.m.Load(k)
+	if !ok {
+		holder, _ = c.m.LoadOrStore(k, new(atomic.Pointer[tiled[T]]))
+	}
+	holder.(*atomic.Pointer[tiled[T]]).Store(&tiled[T]{tile: t, exists: true, reads: reads})
+}
+
+// distinctDeps panics for deps that hold a dep Tile twice.
+func distinctDeps[K1 comparable, T, O1 any](deps []Dep[K1, T]) {
+	for i, dep := range deps {
+		if slices.ContainsFunc(deps[:i], func(o Dep[K1, T]) bool { return o.tile == dep.tile }) {
+			panic(fmt.Sprintf("a DeriveFrom of a store of %s with a dep Tile twice", reflect.TypeFor[O1]()))
+		}
+	}
+}
+
 // DeriveFrom keeps one field of the Derived fields of to's entries up to date from the tiles of source's entries, and
 // of the dep entries each reads, as Derive does from a store's entries. key(key, tile) returns the keys in to a source
 // contributes to, of its tile alone, as a Derive's key does, and contribution(key, mosaic) is its contribution there: it
@@ -269,11 +308,7 @@ type tiled[T any] struct {
 func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F any, C Contribution[F, C], KS KeysOf[K1, T, K2]](
 	source *Tile[K1, O1, D1, I1, T], to *Store[K2, O2, D2, I2], key KS, contribution func(K1, Mosaic[K1, T]) C, field func(*D2) *F,
 	deps ...Dep[K1, T]) *Derivation[K1, K2, O2, D2, I2, C] {
-	for i, dep := range deps {
-		if slices.ContainsFunc(deps[:i], func(o Dep[K1, T]) bool { return o.tile == dep.tile }) {
-			panic(fmt.Sprintf("a DeriveFrom of a store of %s with a dep Tile twice", reflect.TypeFor[O1]()))
-		}
-	}
+	distinctDeps[K1, T, O1](deps)
 	src := source
 	d := &Derivation[K1, K2, O2, D2, I2, C]{
 		uidOf: src.uidOf,
@@ -294,25 +329,52 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 	}
 	keyOf, set := recordKeys[K1, T, K2, C](any(key))
 	d.set = set
-	// committed is the tiled each source's committed record was computed from, written under to's lock, read without.
-	var committed sync.Map // K1 -> *tiled[T]
+	var committed committedTiles[K1, T]
 	follows := make([]depFollower[K1, T], len(deps))
-	// unchanged returns whether a source's tile and the dep tiles it read are those of its committed record.
-	unchanged := func(k K1, t T, exists bool) bool {
-		v, ok := committed.Load(k)
-		if !ok {
-			return !exists
-		}
-		last := v.(*tiled[T])
-		if last.exists != exists || exists && !last.tile.Equal(t) {
-			return false
-		}
+	// current returns whether each dep tile reads read is still the one held.
+	current := func(reads []depRead) bool {
 		for i, f := range follows {
-			if !f.current(last.reads[i]) {
+			if !f.current(reads[i]) {
 				return false
 			}
 		}
 		return true
+	}
+	// unchanged returns whether a source's tile and the dep tiles it read are those of its committed record.
+	unchanged := func(k K1, t T, exists bool) bool {
+		last := committed.load(k)
+		if last == nil {
+			return !exists
+		}
+		return last.exists == exists && (!exists || last.tile.Equal(t)) && current(last.reads)
+	}
+	// commit commits a recompute of k from the source slot v under to's lock, if v and the dep tiles it read are still
+	// current, and k holds a hold or its tiles aren't unchanged.
+	commit := func(k K1, v any, t T, exists bool, reads []depRead, next record[K2, C], contributes bool) int {
+		d.to.lock()
+		defer d.to.unlock()
+		if d.current(k) != v || exists && !current(reads) {
+			// A recompute from a source slot or a dep tile that changed since is refused.
+			return tiledRefused
+		}
+		if d.removed {
+			return tiledSkipped
+		}
+		if d.slots[k].held == nil {
+			d.mayHold.Delete(k)
+			if unchanged(k, t, exists) {
+				return tiledSkipped
+			}
+		}
+		d.commitLocked(k, v, next, contributes)
+		if d.slots[k].held == nil {
+			d.mayHold.Delete(k)
+		}
+		for i, f := range follows {
+			f.settleLocked(k, reads[i], exists)
+		}
+		committed.store(k, t, exists, reads)
+		return tiledCommitted
 	}
 	d.applyFrom = func(k K1) {
 		for {
@@ -332,39 +394,17 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 					next.value = contribution(k, Mosaic[K1, T]{deps: deps, tile: t, reads: reads})
 				}
 			}
-			switch d.commitTiled(k, v, func() bool {
-				if exists {
-					for i, f := range follows {
-						if !f.current(reads[i]) {
-							return false
-						}
-					}
-				}
-				return true
-			}, func() bool { return unchanged(k, t, exists) }, func() {
-				d.commitLocked(k, v, next, contributes)
-				if d.slots[k].held == nil {
-					d.mayHold.Delete(k)
-				}
-				for i, f := range follows {
-					f.settleLocked(k, reads[i], exists)
-				}
-				if exists {
-					committed.Store(k, &tiled[T]{tile: t, exists: true, reads: reads})
-				} else {
-					committed.Delete(k)
-				}
-			}) {
+			switch commit(k, v, t, exists, reads, next, contributes) {
 			case tiledRefused:
 				continue
-			case tiledCommitted:
-				// A change of k stored while the commit ran may have compared its tile with the record before this
-				// one and skipped: the commit stands only while its slot is current.
-				if src.current(k) != v {
-					continue
-				}
+			case tiledSkipped:
+				return
 			}
-			return
+			// A change of k stored while the commit ran may have compared its tile with the record before this one and
+			// skipped: the commit stands only while its slot is current.
+			if src.current(k) == v {
+				return
+			}
 		}
 	}
 	for i, dep := range deps {
@@ -384,30 +424,9 @@ func DeriveFrom[K1, K2 comparable, O1, D1, I1 any, T Equaler[T], O2, D2, I2, F a
 	return d
 }
 
+// What a DeriveFrom's commit did with a recompute.
 const (
 	tiledRefused = iota
 	tiledSkipped
 	tiledCommitted
 )
-
-// commitTiled commits a DeriveFrom's recompute of k from the source slot read under to's lock, with commit, if read
-// and the dep tiles it read, by current, are still current, and k holds a hold or its tiles aren't unchanged. It
-// returns whether it committed, skipped an unchanged recompute or one after Remove, or refused a read no longer current.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) commitTiled(k K1, read any, current, unchanged func() bool, commit func()) int {
-	d.to.lock()
-	defer d.to.unlock()
-	if d.current(k) != read || !current() {
-		return tiledRefused
-	}
-	if d.removed {
-		return tiledSkipped
-	}
-	if d.slots[k].held == nil {
-		d.mayHold.Delete(k)
-		if unchanged() {
-			return tiledSkipped
-		}
-	}
-	commit()
-	return tiledCommitted
-}
