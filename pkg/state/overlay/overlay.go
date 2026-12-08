@@ -19,9 +19,9 @@ limitations under the License.
 //
 // A Delete that leaves the object in storage, such as one a finalizer holds, is a write like any other: the overlay
 // serves the terminating object it returned. Only a Delete that removes the object hides it. Telling the two apart
-// depends on the controller-runtime fork go.mod replaces controller-runtime with (DerekFrank/controller-runtime,
-// "Populate obj with the remaining object on Delete"), which writes the remaining object into the Delete's obj, until
-// upstream controller-runtime returns the delete response (a delete-response-v0.25 branch is ready for v0.25).
+// depends on client.ReturnRemainingObject, which writes the remaining object into the Delete's obj. It comes from the
+// controller-runtime fork go.mod replaces controller-runtime with (DerekFrank/controller-runtime, upstream PR
+// kubernetes-sigs/controller-runtime#3632).
 package overlay
 
 import (
@@ -254,9 +254,7 @@ func (c *Client) Patch(ctx context.Context, obj client.Object, patch client.Patc
 // client forgets its writes of the object and hides it until the informer's store drops it, by the UID of the object
 // it deleted, which a stub object naming only the key takes from the newest version the client reads. It deletes
 // through a copy of obj without its deletion state, so a response the server didn't return isn't mistaken for one.
-// Reading the response relies on the controller-runtime fork go.mod replaces controller-runtime with
-// (DerekFrank/controller-runtime, "Populate obj with the remaining object on Delete"), until upstream returns the delete
-// response.
+// It reads the response through client.ReturnRemainingObject.
 func (c *Client) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
 	o, _, err := c.overlayFor(obj)
 	if err != nil {
@@ -272,7 +270,7 @@ func (c *Client) Delete(ctx context.Context, obj client.Object, opts ...client.D
 	response.SetDeletionTimestamp(nil)
 	response.SetDeletionGracePeriodSeconds(nil)
 	response.SetFinalizers(nil)
-	if err := c.Client.Delete(ctx, response, opts...); err != nil {
+	if err := c.Client.Delete(ctx, response, append(slices.Clip(opts), client.ReturnRemainingObject)...); err != nil {
 		return err
 	}
 	remains := !removed(response) && response.GetDeletionTimestamp() != nil

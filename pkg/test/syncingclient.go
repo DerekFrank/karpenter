@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -435,10 +436,10 @@ func (c *SyncingClient) written(ctx context.Context, obj client.Object) error {
 }
 
 // Delete waits for a delete: the object as the delete left it, which the API server returns when a finalizer holds it,
-// or its removal.
+// or its removal. It reads the object the delete left through client.ReturnRemainingObject.
 func (c *SyncingClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
 	rv := obj.GetResourceVersion()
-	if err := c.writer.Delete(ctx, obj, opts...); err != nil {
+	if err := c.writer.Delete(ctx, obj, append(slices.Clip(opts), client.ReturnRemainingObject)...); err != nil {
 		return err
 	}
 	if obj.GetResourceVersion() != rv && obj.GetDeletionTimestamp() != nil && len(obj.GetFinalizers()) > 0 {
