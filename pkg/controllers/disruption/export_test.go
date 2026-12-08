@@ -26,6 +26,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 )
 
 // NewTestCandidate returns a Candidate of the NodeClaim entry, with only its node and its NodePool, for a spec that
@@ -46,8 +47,8 @@ func testCandidate(nodeClaim *v1.NodeClaim, node *corev1.Node) *Candidate {
 func (c *Controller) Wakes() source.SyncingSource { return c.wakes() }
 
 // CoalescedWakes are the wakes Register starts, coalesced to one a period, timed by clk.
-func (c *Controller) CoalescedWakes(period time.Duration, clk clock.PassiveClock) source.SyncingSource {
-	return coalesce(c.wakes(), period, clk)
+func (c *Controller) CoalescedWakes(period time.Duration, clk clock.WithDelayedExecution) source.SyncingSource {
+	return utilscontroller.Coalesce(c.wakes(), period, clk)
 }
 
 // RevalidationPeriod is revalidationPeriod, for tests.

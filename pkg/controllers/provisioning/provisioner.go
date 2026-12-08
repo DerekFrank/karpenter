@@ -65,6 +65,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
+	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	daemonsetutils "sigs.k8s.io/karpenter/pkg/utils/daemonset"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
@@ -198,19 +199,34 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 		// the wait's end wakes schedules every pending pod.
 		WatchesRawSource(p.batcher.Source(p.awaiting.Load)).
 		WatchesRawSource(p.wakes()).
+		WatchesRawSource(p.capacityWakes(capacityWakePeriod, clock.RealClock{})).
 		WatchesRawSource(karpenterstate.Requires(p.nodeClaims, p.nodes, p.pods, p.clusters, p.nodePools)).
 		Complete(singleton.AsReconciler(p))
 }
 
-// wakes are the sources the provisioner wakes on, besides its batcher's Source: the cluster's LaunchedSource, once the
-// counts NodeClaimsLaunched reads hold a change of it, which ends the wait on NodeClaimsLaunched; the NodeClasses'
-// generations and the generations the feed published and attempted, which end the wait on pending instance types; and
-// the offerings' terms and the instance types' shapes, which can make a pending pod schedulable, and which count, so
-// that the pass they wake triggers a batch while a pod is pending. It folds into the singleton's one request.
+// wakes are the sources the provisioner wakes on at once, besides its batcher's Source: the cluster's LaunchedSource,
+// once the counts NodeClaimsLaunched reads hold a change of it, which ends the wait on NodeClaimsLaunched; and the
+// NodeClasses' generations and the generations the feed published and attempted, which end the wait on pending
+// instance types. It folds into the singleton's one request.
 func (p *Provisioner) wakes() source.SyncingSource {
-	return karpenterstate.Wake(nil, p.clusters.LaunchedSource(), p.nodeClasses.Source(karpentercluster.FeedInputs),
-		karpenterstate.Wake(func() { p.capacityChanged.Store(true) },
-			p.instanceTypes.Offerings.Source(p.instanceTypes.Terms), p.instanceTypes.Source(p.instanceTypes.Shapes)))
+	return karpenterstate.Wake(nil, p.clusters.LaunchedSource(), p.nodeClasses.Source(karpentercluster.FeedInputs))
+}
+
+// capacityWakePeriod is the shortest time between two of capacityWakes' wakes. The feed publishes a NodeClass's
+// instance types entry by entry, so a republish changes an offering's terms or an instance type's shape on each of
+// hundreds, and each would run its own pass, which finds nothing to do unless a pod is pending. A second is the
+// batcher's idle duration's default, and mainline's requeue while it waited on a trigger, so a pending pod's pass
+// starts no later than it would have there.
+const capacityWakePeriod = time.Second
+
+// capacityWakes are the offerings' terms and the instance types' shapes, which can make a pending pod schedulable, and
+// which count, so that the pass they wake triggers a batch while a pod is pending, coalesced to one wake a period,
+// timed by clk: the first change after a quiet period wakes the provisioner at once, and the changes within a period
+// of it wake it once more, as the period ends. They fold into the singleton's one request, which wakes keeps apart,
+// so that a republish never delays the wake that ends a wait.
+func (p *Provisioner) capacityWakes(period time.Duration, clk clock.WithDelayedExecution) source.SyncingSource {
+	return utilscontroller.Coalesce(karpenterstate.Wake(func() { p.capacityChanged.Store(true) },
+		p.instanceTypes.Offerings.Source(p.instanceTypes.Terms), p.instanceTypes.Source(p.instanceTypes.Shapes)), period, clk)
 }
 
 func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, err error) {

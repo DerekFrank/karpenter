@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,6 +43,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/workqueue"
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -554,6 +556,50 @@ var _ = Describe("Provisioning", func() {
 			Expect(passes).To(Equal([]time.Duration{time.Second, 19500 * time.Millisecond, 21 * time.Second}))
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
 		})
+	})
+	It("should run a bounded number of reconciles for a burst of 1000 instance type changes, and one after the last", func() {
+		const period = 100 * time.Millisecond
+		wakes := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(wakes.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(prov.CapacityWakes(period, clock.RealClock{}).Start(started, wakes)).To(Succeed())
+		// Each reconcile takes the request and is done with it at once, as one with no pod pending is.
+		var reconciles, last atomic.Int64
+		go func() {
+			defer GinkgoRecover()
+			for {
+				req, shutdown := wakes.Get()
+				if shutdown {
+					return
+				}
+				reconciles.Add(1)
+				last.Store(time.Now().UnixNano())
+				wakes.Done(req)
+			}
+		}()
+		Eventually(reconciles.Load).Should(BeNumerically(">", 0), "want the wakes the sources start with")
+		time.Sleep(2 * period)
+
+		// Ten republishes of 100 instance types, each changing every instance type's shape, as the feed publishes a
+		// provider's refresh entry by entry.
+		start, before := time.Now(), reconciles.Load()
+		var changed time.Time
+		for round := range 10 {
+			instanceTypes := make([]*cloudprovider.InstanceType, 100)
+			for i := range instanceTypes {
+				instanceTypes[i] = fake.NewInstanceType(fmt.Sprintf("burst-%d", i), func(c *fake.InstanceTypeConfig) {
+					c.Resources = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(fmt.Sprint(round + 1))}
+				})
+			}
+			// The round's changes are published after this, and before the setter returns.
+			changed = time.Now()
+			cloudProvider.SetInstanceTypes(instanceTypes)
+		}
+		Eventually(last.Load).WithTimeout(5*period).Should(BeNumerically(">", changed.UnixNano()), "want a reconcile after the last change")
+		elapsed := time.Since(start)
+		Expect(elapsed).To(BeNumerically("<", 4*time.Second))
+		Expect(reconciles.Load()-before).To(BeNumerically("<=", int64(elapsed/period)+2), "want at most a reconcile a period over %s", elapsed)
 	})
 	Context("NodeClass instance types", func() {
 		// reconcile runs a pass of the provisioner, stepping the clock past the batch window a trigger opens.
