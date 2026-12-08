@@ -112,6 +112,28 @@ func (s keySet[K]) all() iter.Seq[K] {
 	}
 }
 
+// slice returns s's keys as a slice: its own, or a persistent Map's copied to one.
+func (s keySet[K]) slice() []K {
+	if s.many.Len() == 0 {
+		return s.few
+	}
+	return s.many.root.appendKeys(make([]K, 0, s.many.Len()))
+}
+
+// appendKeys appends n's keys to keys, without the closures All's iterator takes.
+func (n *mapNode[K, V]) appendKeys(keys []K) []K {
+	if n == nil {
+		return keys
+	}
+	for i := range n.entries {
+		keys = append(keys, n.entries[i].key)
+	}
+	for _, kid := range n.kids {
+		keys = kid.appendKeys(keys)
+	}
+	return keys
+}
+
 // has returns whether s holds key.
 func (s keySet[K]) has(key K) bool {
 	if s.many.Len() > 0 {

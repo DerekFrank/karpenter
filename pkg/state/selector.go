@@ -247,6 +247,22 @@ func (c containing[K, O, D, I, V]) Matches(l Lookup[K], key K) bool {
 
 func (c containing[K, O, D, I, V]) Terms() []Term { return []Term{IndexTerm(c.idx, c.v)} }
 
+// indexKeysLocked returns the keys idx holds under v, the keySet the index holds itself, which a record shares.
+func (c containing[K, O, D, I, V]) indexKeysLocked(l Lookup[K]) keySet[K] {
+	if c.idx.owner() != any(l.c) {
+		panic(fmt.Sprintf("a Containing of %T, which isn't an index of the store a selector resolves through", c.idx))
+	}
+	return c.idx.lookup(c.v)
+}
+
+// indexedSelector is a selector that resolves to the keys one index holds under one value, as Containing does: its
+// source's record shares the index's keySet, never changed once stored, rather than copying it, and a touch of one key
+// takes the index's keySet as of the write, rather than moving the key in a copy of its own, so that a value many
+// entries return, such as an instance type every NodeClaim in flight could launch as, is held once, by its index.
+type indexedSelector[K comparable] interface {
+	indexKeysLocked(l Lookup[K]) keySet[K]
+}
+
 func (c containing[K, O, D, I, V]) Equal(o GenericSelector[K]) bool {
 	other, ok := o.(containing[K, O, D, I, V])
 	return ok && other.idx == c.idx && other.v == c.v
@@ -274,7 +290,7 @@ type selections[K1, K2 comparable] struct {
 	byTerm map[Term]map[K1]struct{}
 	// pos are each source's keys by their position in its real record's keys, which a touch of one key moves in place:
 	// a record's keys are read only under the target's lock, so a selector of many entries, such as a DaemonSet's Nodes,
-	// moves one key in O(1).
+	// moves one key in O(1). A source of an indexedSelector has none: its record shares its index's keys.
 	pos map[K1]map[K2]int
 }
 
@@ -283,14 +299,14 @@ func newSelection[K1, K2 comparable]() *selections[K1, K2] {
 }
 
 // placeLocked records the positions of source's keys, a record's keys as a commit set them, or drops them once source
-// contributes nothing.
-func (s *selections[K1, K2]) placeLocked(source K1, keys []K2, contributes bool) {
-	if !contributes {
+// contributes nothing, or its record shares an index's keys.
+func (s *selections[K1, K2]) placeLocked(source K1, keys keySet[K2], contributes bool) {
+	if _, shared := s.of[source].(indexedSelector[K2]); !contributes || shared {
 		delete(s.pos, source)
 		return
 	}
-	pos := make(map[K2]int, len(keys))
-	for i, k := range keys {
+	pos := make(map[K2]int, len(keys.few))
+	for i, k := range keys.few {
 		pos[k] = i
 	}
 	s.pos[source] = pos
@@ -300,7 +316,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) lookup() Lookup[K2] { return Lookup[
 
 // resolveLocked returns the keys source's selector sel resolves to, registering source on sel's Terms in place of its
 // old selector's. A selector Equal to the one source holds keeps the keys its record holds, which touches keep current.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) resolveLocked(source K1, sel GenericSelector[K2], s sourceSlot[K2, C]) []K2 {
+func (d *Derivation[K1, K2, O2, D2, I2, C]) resolveLocked(source K1, sel GenericSelector[K2], s sourceSlot[K2, C]) keySet[K2] {
 	if old, ok := d.selected.of[source]; ok && s.hasReal && old.Equal(sel) {
 		return s.real.keys
 	}
@@ -320,11 +336,17 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) resolveLocked(source K1, sel Generic
 	return d.resolveAllLocked(sel)
 }
 
-// resolveAllLocked returns every key sel resolves to, each once.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) resolveAllLocked(sel GenericSelector[K2]) []K2 {
+// resolveAllLocked returns every key sel resolves to, each once: the index's own keySet for an indexedSelector, and a
+// slice for any other.
+func (d *Derivation[K1, K2, O2, D2, I2, C]) resolveAllLocked(sel GenericSelector[K2]) keySet[K2] {
 	var zero K2
+	if is, ok := sel.(indexedSelector[K2]); ok {
+		if keys := is.indexKeysLocked(d.lookup()); !keys.has(zero) {
+			return keys
+		}
+	}
 	keys := slices.DeleteFunc(slices.Collect(sel.Resolve(d.lookup())), func(k K2) bool { return k == zero })
-	return unique(keys)
+	return sliceKeys(unique(keys))
 }
 
 // unregisterLocked drops source's selector and its registrations.
@@ -386,9 +408,13 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) reresolveLocked(source K1, key K2) {
 	if m, ok := sel.(KeyMatcher[K2]); ok {
 		in := m.Matches(d.lookup(), key)
 		if s.held != nil {
-			d.moveHoldLocked(&s, withKey(s.held.record.keys, key, in))
+			d.moveHoldLocked(&s, sliceKeys(withKey(s.held.record.keys.few, key, in)))
 		}
-		d.placeKeyLocked(source, &s, key, in)
+		if _, ok := sel.(indexedSelector[K2]); ok {
+			d.shareKeyLocked(&s, sel, key, in)
+		} else {
+			d.placeKeyLocked(source, &s, key, in)
+		}
 		d.storeSlotLocked(source, s)
 		return
 	}
@@ -419,10 +445,10 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) placeKeyLocked(source K1, s *sourceS
 	if in == had {
 		return
 	}
-	keys := s.real.keys
+	keys := s.real.keys.few
 	if in {
 		pos[key] = len(keys)
-		s.real.keys = append(keys, key)
+		s.real.keys = sliceKeys(append(keys, key))
 		if s.held == nil {
 			var zero C
 			d.to.derivedLocked(key, func(f *D2) { d.update(f, s.real.value, zero) }, 1)
@@ -433,8 +459,40 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) placeKeyLocked(source K1, s *sourceS
 	keys[i] = keys[last]
 	pos[keys[i]] = i
 	delete(pos, key)
-	s.real.keys = keys[:last]
+	s.real.keys = sliceKeys(keys[:last])
 	if s.held == nil {
+		d.to.derivedLocked(key, func(f *D2) { d.remove(f, s.real.value) }, -1)
+	}
+}
+
+// shareKeyLocked moves key into or out of source's real record, as in says, for an indexedSelector: the record takes the
+// keys its index holds as of this write, which differ from those it held by key alone, as each write of the target
+// touches the source, and its contribution moves at key unless a hold counts in its place. Keys that differ by more,
+// which no write should leave, move the contribution through a diff of the two.
+func (d *Derivation[K1, K2, O2, D2, I2, C]) shareKeyLocked(s *sourceSlot[K2, C], sel GenericSelector[K2], key K2, in bool) {
+	prev := s.real
+	next := d.resolveAllLocked(sel)
+	s.real.keys = next
+	had := prev.keys.has(key)
+	moved := 0
+	switch {
+	case in && !had:
+		moved = 1
+	case !in && had:
+		moved = -1
+	}
+	if s.held != nil {
+		return
+	}
+	if next.len() != prev.keys.len()+moved || next.has(key) != in {
+		d.moveLocked(prev, true, s.real, true)
+		return
+	}
+	switch moved {
+	case 1:
+		var zero C
+		d.to.derivedLocked(key, func(f *D2) { d.update(f, s.real.value, zero) }, 1)
+	case -1:
 		d.to.derivedLocked(key, func(f *D2) { d.remove(f, s.real.value) }, -1)
 	}
 }
@@ -443,14 +501,14 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) placeKeyLocked(source K1, s *sourceS
 // and putting it into those it joins: a hold applies to whatever its source's selector resolves to, not to the keys
 // Reserve resolved. This is the one place a hold moves, and it isn't admitted again at its new keys, as the write that
 // moves it, such as a relabel, isn't: whether it should be is still open.
-func (d *Derivation[K1, K2, O2, D2, I2, C]) moveHoldLocked(s *sourceSlot[K2, C], keys []K2) {
+func (d *Derivation[K1, K2, O2, D2, I2, C]) moveHoldLocked(s *sourceSlot[K2, C], keys keySet[K2]) {
 	prev := s.held.record
 	if !prev.set || sameKeys(prev.keys, keys) {
 		return
 	}
 	next := prev
-	// A hold's keys never alias its real record's, which a touch moves in place.
-	next.keys = slices.Clone(keys)
+	// A hold's keys are a slice of their own, which never aliases its real record's, which a touch moves in place.
+	next.keys = sliceKeys(slices.Clone(keys.slice()))
 	d.moveLocked(prev, true, next, true)
 	s.held.record = next
 }
@@ -467,15 +525,15 @@ func withKey[K comparable](keys []K, key K, in bool) []K {
 	return keys
 }
 
-// sameKeys returns whether a and b hold the same keys, each once: at once for the same slice.
-func sameKeys[K comparable](a, b []K) bool {
-	if len(a) != len(b) {
+// sameKeys returns whether a and b hold the same keys, each once: at once for the same set.
+func sameKeys[K comparable](a, b keySet[K]) bool {
+	if a.len() != b.len() {
 		return false
 	}
-	if len(a) == 0 || &a[0] == &b[0] {
+	if a.len() == 0 || sameSet(a, b) {
 		return true
 	}
-	removed, added := diff(a, b)
+	removed, added := diffSets(a, b)
 	return len(removed) == 0 && len(added) == 0
 }
 

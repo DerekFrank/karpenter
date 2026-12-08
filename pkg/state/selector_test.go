@@ -190,6 +190,62 @@ var _ = ginkgo.Describe("GenericSelector", func() {
 		sources.Feed("v1", selecting{CPU: 5})
 		Expect(usageAt(targets, "pod1").CPU).To(Equal(int64(5)), "a source's new value, to the keys it resolves to")
 	})
+	ginkgo.It("should share a reverse lookup's keys with its index as they grow past a slice's and shrink back, matching a recount", func() {
+		r := rand.New(rand.NewPCG(3, 9)) //nolint:gosec // a seeded source makes failures reproducible
+		sources, targets := NewStore[string, selecting, struct{}, struct{}](), objectStore[string, *corev1.Node, poolFields, struct{}]()
+		mounts := NewIndex(targets, func(_ string, e targetEntry) []string {
+			if m := e.Object.Labels["mounts"]; m != "" {
+				return strings.Split(m, ".")
+			}
+			return nil
+		})
+		d := Derive(sources.Reader, targets, func(k string, _ Entry[selecting, struct{}, struct{}]) GenericSelector[string] {
+			return Containing(mounts, k)
+		}, selectingUsage, usageField)
+		values := []string{"v1", "v2", "v3"}
+		srcs, tgts := map[string]int64{}, map[string][]string{}
+		for i := range 4000 {
+			// The share of targets naming each value climbs and falls, so each one's keys cross keySetMax and keySetMin.
+			share := 2 + 6*((i/800)%2)
+			switch name := fmt.Sprint("t", r.IntN(150)); r.IntN(20) {
+			case 0:
+				v := values[r.IntN(len(values))]
+				cpu := int64(r.IntN(4))
+				if cpu == 0 {
+					delete(srcs, v)
+				} else {
+					srcs[v] = cpu
+				}
+				sources.Feed(v, selecting{CPU: cpu})
+			case 1:
+				delete(tgts, name)
+				remove(targets, types.NamespacedName{Name: name})
+			default:
+				var named []string
+				for _, v := range values {
+					if r.IntN(10) < share {
+						named = append(named, v)
+					}
+				}
+				tgts[name] = named
+				put(targets, target(name, i+1, "mounts="+strings.Join(named, ".")))
+			}
+			if i%20 != 0 {
+				continue
+			}
+			for name, named := range tgts {
+				var want int64
+				for _, v := range named {
+					want += srcs[v]
+				}
+				Expect(usageAt(targets, name).CPU).To(Equal(want), "after step %d, target %s naming %v", i, name, named)
+			}
+			for v := range srcs {
+				Expect(sameSet(d.slots[v].real.keys, mounts.lookup(v))).To(BeTrue(), "%s's record shares its index's keys, after step %d", v, i)
+				Expect(d.selected.pos).NotTo(HaveKey(v), "%s's record keeps no positions", v)
+			}
+		}
+	})
 	ginkgo.It("should match a recount over a random history of source and target writes", func() {
 		r := rand.New(rand.NewPCG(7, 11)) //nolint:gosec // a seeded source makes failures reproducible
 		selectorTexts := []string{"zone=a", "zone in (a,b)", "zone notin (a)", "zone", "!zone", "gpu", "!gpu,zone=b", ""}

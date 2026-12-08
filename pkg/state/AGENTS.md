@@ -470,6 +470,11 @@ or a key set stays the fast path, with no registry.
   is counted the moment it's stored. A `KeyMatcher` (`Matches(l, key)`)
   re-checks the written key alone, O(1) per source; any other selector resolves
   anew.
+- **A `Containing` source's record shares its index's keys.** Its keys are
+  the index's own set under its value, never changed once stored, and a touch
+  takes the index's set as of the write, moving the contribution at the written
+  key alone, so an instance type every NodeClaim in flight could launch as
+  holds its NodeClaims once, in its index, not again in each source's record.
 - **Constructors:** `Exact(k)` (no Terms; its contribution waits for an entry,
   as a key's does), `Tiered(tiers...)` (the first tier holding a key wins;
   every tier registered), `Containing(idx, v)` (the reverse lookup: entries

@@ -18,6 +18,7 @@ package cluster_test
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -185,4 +186,58 @@ func BenchmarkClusterNodeClaimCreatePublished(b *testing.B) {
 		f.srcs.Remove(nc)
 		i++
 	}
+}
+
+// BenchmarkLaunchOptionsRetained reports the heap cluster state keeps for 450 in-flight NodeClaims, each naming every
+// one of a NodeClass's 600 published instance types as a launch option, as a scale-out holds them: HeapInuse after a
+// GC, with the NodeClaims put, less HeapInuse before, with the NodeClaims built but not yet put.
+func BenchmarkLaunchOptionsRetained(b *testing.B) {
+	const instanceTypes, nodeClaims = 600, 450
+	names := make([]string, instanceTypes)
+	for i := range names {
+		names[i] = fmt.Sprintf("instance-type-%d", i)
+	}
+	ref := *test.NodeClaim().Spec.NodeClassRef
+	heapInUse := func() float64 {
+		runtime.GC()
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		return float64(stats.HeapInuse)
+	}
+	var retained float64
+	for b.Loop() {
+		f := newStoreFixture(0, 0)
+		f.srcs.Put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
+		for i := range 10 {
+			np := test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pool-%d", i)}})
+			f.version(np)
+			f.srcs.Put(np)
+		}
+		e, _ := f.cs.NodeClasses.Get(ref)
+		if err := f.cs.InstanceTypePublisher.Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: instanceTypeSet(instanceTypes, 12, 1), ObservedGeneration: 1}); err != nil {
+			b.Fatal(err)
+		}
+		inFlight := make([]*v1.NodeClaim, nodeClaims)
+		for i := range inFlight {
+			inFlight[i] = &v1.NodeClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("in-flight-%d", i), UID: types.UID(fmt.Sprintf("in-flight-uid-%d", i)),
+					Labels: map[string]string{v1.NodePoolLabelKey: fmt.Sprintf("pool-%d", i%10)}},
+				Spec: v1.NodeClaimSpec{NodeClassRef: &ref, Requirements: []v1.NodeSelectorRequirementWithMinValues{
+					{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: slices.Clone(names)},
+				}},
+			}
+			f.version(inFlight[i])
+		}
+		before := heapInUse()
+		for _, nc := range inFlight {
+			f.srcs.Put(nc)
+		}
+		retained += heapInUse() - before
+		if e, _ := f.cs.NodeClaims.Get(inFlight[0].Name, client.UnsafeDisableDeepCopy); e.Derived.InstanceTypes.Len() != instanceTypes {
+			b.Fatalf("NodeClaim holds %d instance types, want %d", e.Derived.InstanceTypes.Len(), instanceTypes)
+		}
+		runtime.KeepAlive(f)
+		f.cs.Close()
+	}
+	b.ReportMetric(retained/float64(b.N)/(1<<20), "retained-MiB/op")
 }

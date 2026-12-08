@@ -19,7 +19,6 @@ package state
 import (
 	"fmt"
 	"reflect"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -103,17 +102,23 @@ type Derivation[K1, K2 comparable, O2, D2, I2, C any] struct {
 
 // record is what a source contributes: value, to key for a Derive keyed by one, or to each of keys for a Derive keyed by
 // a set.
+//
+// A set record's keys are a slice (sliceKeys), which a selector's touch may move a key of in place, or, for a Containing
+// selector, the keys its index holds under its value, a keySet the record shares with the index rather than copies.
 type record[K comparable, C any] struct {
 	key   K
-	keys  []K // bounded: the keys one source contributes to
+	keys  keySet[K] // bounded: the keys one source contributes to
 	set   bool
 	value C
 }
 
+// sliceKeys is a set record's keys: keys, each once, as a slice of any length.
+func sliceKeys[K comparable](keys []K) keySet[K] { return keySet[K]{few: keys} }
+
 // len returns how many keys the record contributes to.
 func (r record[K, C]) len() int {
 	if r.set {
-		return len(r.keys)
+		return r.keys.len()
 	}
 	var zero K
 	if r.key == zero {
@@ -122,18 +127,32 @@ func (r record[K, C]) len() int {
 	return 1
 }
 
-// at returns the i-th key the record contributes to.
+// at returns the i-th key the record contributes to, of a record whose keys are a slice: one of a selector other than
+// Containing, a hold's, or one of linearMax keys or fewer, which a persistent Map never is.
 func (r record[K, C]) at(i int) K {
 	if r.set {
-		return r.keys[i]
+		return r.keys.few[i]
 	}
 	return r.key
+}
+
+// slice returns the keys the record contributes to: a set record's own slice, or a persistent Map's keys copied to
+// one. A record's loops range a slice rather than an iterator, whose closures would move each record to the heap.
+func (r record[K, C]) slice() []K {
+	if r.set {
+		return r.keys.slice()
+	}
+	var zero K
+	if r.key == zero {
+		return nil
+	}
+	return []K{r.key}
 }
 
 // has returns whether the record contributes to k.
 func (r record[K, C]) has(k K) bool {
 	if r.set {
-		return slices.Contains(r.keys, k)
+		return r.keys.has(k)
 	}
 	var zero K
 	return k != zero && r.key == k
@@ -288,7 +307,9 @@ func recordKeys[K1 comparable, A any, K2 comparable, C any](key any) (func(K1, A
 	case func(K1, A) K2:
 		return func(source K1, a A) record[K2, C] { return record[K2, C]{key: k(source, a)} }, nil, false
 	case func(K1, A) []K2:
-		return func(source K1, a A) record[K2, C] { return record[K2, C]{keys: unique(k(source, a)), set: true} }, nil, true
+		return func(source K1, a A) record[K2, C] {
+			return record[K2, C]{keys: sliceKeys(unique(k(source, a))), set: true}
+		}, nil, true
 	case func(K1, A) GenericSelector[K2]:
 		return nil, k, true
 	default:
@@ -353,8 +374,8 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) Remove() {
 		if !ok {
 			continue
 		}
-		for i := range r.len() {
-			d.to.derivedLocked(r.at(i), func(f *D2) { d.remove(f, r.value) }, -1)
+		for _, k := range r.slice() {
+			d.to.derivedLocked(k, func(f *D2) { d.remove(f, r.value) }, -1)
 		}
 	}
 	d.slots = map[K1]sourceSlot[K2, C]{}
@@ -393,7 +414,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) commitLocked(k K1, read any, next re
 		}
 	}
 	before, had := s.counted()
-	if d.selected != nil && (!contributes || !sameSlice(s.real.keys, next.keys)) {
+	if d.selected != nil && (!contributes || !sameSet(s.real.keys, next.keys)) {
 		d.selected.placeLocked(k, next.keys, contributes)
 	}
 	if contributes {
@@ -427,7 +448,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) remove(fields *D2, c C) {
 
 // moveSetLocked moves a source's contribution from the keys of prev to those of next, many, through a set.
 func (d *Derivation[K1, K2, O2, D2, I2, C]) moveSetLocked(prev, next record[K2, C], same bool) {
-	removed, added := diff(prev.keys, next.keys)
+	removed, added := diffSets(prev.keys, next.keys)
 	for _, k := range removed {
 		d.to.derivedLocked(k, func(f *D2) { d.remove(f, prev.value) }, -1)
 	}
@@ -436,7 +457,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) moveSetLocked(prev, next record[K2, 
 		for _, k := range added {
 			gone[k] = struct{}{}
 		}
-		for _, k := range next.keys {
+		for _, k := range next.keys.slice() {
 			if _, ok := gone[k]; !ok {
 				d.to.derivedLocked(k, func(f *D2) { d.update(f, next.value, prev.value) }, 0)
 			}
@@ -448,9 +469,58 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) moveSetLocked(prev, next record[K2, 
 	}
 }
 
+// manyKeys returns whether a move from prev to next goes through a set: either record holds more keys than linearMax
+// across a change of value or keys, or a persistent Map's keys, a Containing source's, which a record ranges only as a
+// set.
+func manyKeys[K comparable, C any](prev record[K, C], had bool, next record[K, C], contributes bool) bool {
+	if prev.keys.many.Len() > 0 || next.keys.many.Len() > 0 {
+		return true
+	}
+	return had && contributes && prev.set && next.set && (prev.keys.len() > linearMax || next.keys.len() > linearMax)
+}
+
 // sameSlice returns whether a and b are one slice.
 func sameSlice[K any](a, b []K) bool {
 	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
+}
+
+// sameSet returns whether a and b are one set of keys: one slice, or one version of a persistent Map.
+func sameSet[K comparable](a, b keySet[K]) bool {
+	if a.many.Len() != 0 || b.many.Len() != 0 {
+		return a.many.root == b.many.root
+	}
+	return sameSlice(a.few, b.few)
+}
+
+// diffSets returns the keys of prev not in next, and those of next not in prev, as diff does for slices.
+func diffSets[K comparable](prev, next keySet[K]) (removed, added []K) {
+	if prev.many.Len() == 0 && next.many.Len() == 0 {
+		return diff(prev.few, next.few)
+	}
+	prevHas, nextHas := lookupOf(prev), lookupOf(next)
+	for _, k := range prev.slice() {
+		if !nextHas(k) {
+			removed = append(removed, k)
+		}
+	}
+	for _, k := range next.slice() {
+		if !prevHas(k) {
+			added = append(added, k)
+		}
+	}
+	return removed, added
+}
+
+// lookupOf returns s's has, through a set for a long slice, so that a diff with a persistent Map's keys costs O(n).
+func lookupOf[K comparable](s keySet[K]) func(K) bool {
+	if s.many.Len() != 0 || len(s.few) <= linearMax {
+		return s.has
+	}
+	in := make(map[K]struct{}, len(s.few))
+	for _, k := range s.few {
+		in[k] = struct{}{}
+	}
+	return func(k K) bool { _, ok := in[k]; return ok }
 }
 
 // moveLocked moves a source's contribution from prev to next, dispatching to Update as Contribution describes: a key
@@ -464,16 +534,23 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) moveLocked(prev record[K2, C], had b
 		return
 	}
 	same := !had || !contributes || d.equal(prev.value, next.value)
-	if had && contributes && prev.set && next.set && sameSlice(prev.keys, next.keys) {
+	if had && contributes && prev.set && next.set && sameSet(prev.keys, next.keys) {
 		// The same keys, as a selector that resolves as it did keeps them: each takes next in place of prev.
 		if !same {
-			for _, k := range next.keys {
+			for _, k := range next.keys.slice() {
 				d.to.derivedLocked(k, func(f *D2) { d.update(f, next.value, prev.value) }, 0)
 			}
 		}
 		return
 	}
-	if had && contributes && prev.set && next.set && (len(prev.keys) > linearMax || len(next.keys) > linearMax) {
+	if manyKeys(prev, had, next, contributes) {
+		// A source that starts or stops contributing moves its keys from or to none.
+		if !had {
+			prev = record[K2, C]{set: true}
+		}
+		if !contributes {
+			next = record[K2, C]{set: true}
+		}
 		d.moveSetLocked(prev, next, same)
 		return
 	}

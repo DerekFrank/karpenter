@@ -268,7 +268,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) targetGoneLocked(key K2) {
 		before := s.held.record
 		if before.len() > 1 {
 			next := before
-			next.keys = slices.DeleteFunc(slices.Clone(before.keys), func(k K2) bool { return k == key })
+			next.keys = sliceKeys(slices.DeleteFunc(slices.Clone(before.keys.few), func(k K2) bool { return k == key }))
 			s.held.record = next
 			d.moveLocked(before, true, next, true)
 			continue
@@ -284,7 +284,7 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) targetGoneLocked(key K2) {
 // recordOf returns a hold's record of v for keys: a set for a Derive keyed by one, and the one key otherwise.
 func (d *Derivation[K1, K2, O2, D2, I2, C]) recordOf(keys []K2, v C) record[K2, C] {
 	if d.set {
-		return record[K2, C]{keys: unique(keys), set: true, value: v}
+		return record[K2, C]{keys: sliceKeys(unique(keys)), set: true, value: v}
 	}
 	switch len(keys) {
 	case 0:
