@@ -17,8 +17,11 @@ limitations under the License.
 package disruption
 
 import (
+	"time"
+
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -41,6 +44,11 @@ func testCandidate(nodeClaim *v1.NodeClaim, node *corev1.Node) *Candidate {
 
 // Wakes is the sources Register wakes the controller on, for tests to start on a queue.
 func (c *Controller) Wakes() source.SyncingSource { return c.wakes() }
+
+// CoalescedWakes are the wakes Register starts, coalesced to one a period, timed by clk.
+func (c *Controller) CoalescedWakes(period time.Duration, clk clock.PassiveClock) source.SyncingSource {
+	return coalesce(c.wakes(), period, clk)
+}
 
 // RevalidationPeriod is revalidationPeriod, for tests.
 const RevalidationPeriod = revalidationPeriod

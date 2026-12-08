@@ -19,6 +19,7 @@ package state
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -155,6 +156,20 @@ var _ = ginkgo.Describe("Index", func() {
 		for _, name := range names(0, 150) {
 			Expect(keysOf(mounts, pvc(name))).To(BeEmpty(), name+" once a is removed")
 		}
+	})
+	ginkgo.It("should List an ordered index's entries in key order as keys come, move and go", func() {
+		pods := NewStore[types.NamespacedName, testPod, struct{}, struct{}]()
+		mounts := NewOrderedIndex(pods, mountsPVC, func(a, b types.NamespacedName) int { return strings.Compare(a.Name, b.Name) })
+		for _, name := range []string{"d", "b", "e", "a", "c"} {
+			pods.Feed(pod(name), testPod{PVCs: []string{"x"}})
+		}
+		Expect(keysOf(mounts, pvc("x"))).To(Equal([]types.NamespacedName{pod("a"), pod("b"), pod("c"), pod("d"), pod("e")}))
+		pods.Feed(pod("c"), testPod{PVCs: []string{"y"}})
+		pods.Feed(pod("a"), testPod{})
+		Expect(keysOf(mounts, pvc("x"))).To(Equal([]types.NamespacedName{pod("b"), pod("d"), pod("e")}), "x once a went and c moved off it")
+		pods.Feed(pod("a"), testPod{PVCs: []string{"x"}})
+		pods.Feed(pod("c"), testPod{PVCs: []string{"x"}})
+		Expect(keysOf(mounts, pvc("x"))).To(Equal([]types.NamespacedName{pod("a"), pod("b"), pod("c"), pod("d"), pod("e")}), "x once a came back and c moved back")
 	})
 	ginkgo.It("should follow an object store's objects and their removal", func() {
 		nodeClaims := newNodeClaims()

@@ -17,10 +17,15 @@ limitations under the License.
 package disruption
 
 import (
+	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/samber/lo"
+	"k8s.io/client-go/util/workqueue"
+	"k8s.io/utils/clock"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -75,4 +80,63 @@ func NodePoolSpecSource(nodePools *karpentercluster.NodePools, cp cloudprovider.
 		}
 		return e.Object.Generation
 	}))
+}
+
+// wakePeriod is the shortest time between two wakes of the controller. A scale-out changes disruption's inputs on
+// every NodeClaim it launches, and each pass reads every candidate, so a burst of changes runs one pass a period, as
+// mainline's one-second requeue while cluster state wasn't synced did, rather than one per change.
+const wakePeriod = time.Second
+
+// coalescedWakes are the controller's wakes, enqueued at most once a wakePeriod.
+func (c *Controller) coalescedWakes() source.SyncingSource {
+	return coalesce(c.wakes(), wakePeriod, clock.RealClock{})
+}
+
+// coalesce returns src with its wakes enqueued at most once a period, timed by clk, the clock of the queue's delays:
+// the first wake after a quiet period is enqueued at once, and the wakes within a period of it are enqueued once, as
+// the period ends, so that the pass it runs sees every one of them.
+func coalesce(src source.SyncingSource, period time.Duration, clk clock.PassiveClock) source.SyncingSource {
+	return coalesced{SyncingSource: src, period: period, clock: clk}
+}
+
+type coalesced struct {
+	source.SyncingSource
+	period time.Duration
+	clock  clock.PassiveClock
+}
+
+func (c coalesced) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+	return c.SyncingSource.Start(ctx, &coalescingQueue{TypedRateLimitingInterface: queue, period: c.period, clock: c.clock})
+}
+
+// coalescingQueue is a queue whose Add enqueues at most once a period.
+type coalescingQueue struct {
+	workqueue.TypedRateLimitingInterface[reconcile.Request]
+	period time.Duration
+	clock  clock.PassiveClock
+
+	mu sync.Mutex
+	// next is when the last Add was, or is due to be, enqueued.
+	next time.Time
+}
+
+func (q *coalescingQueue) Add(item reconcile.Request) {
+	q.mu.Lock()
+	now := q.clock.Now()
+	switch {
+	case now.Before(q.next):
+		// An Add is due after this one, and the pass it runs sees this change.
+		q.mu.Unlock()
+		return
+	case now.Before(q.next.Add(q.period)):
+		q.next = q.next.Add(q.period)
+		due := q.next.Sub(now)
+		q.mu.Unlock()
+		q.AddAfter(item, due)
+		return
+	default:
+		q.next = now
+		q.mu.Unlock()
+		q.TypedRateLimitingInterface.Add(item)
+	}
 }

@@ -200,7 +200,8 @@ func (c *Controller) Name() string {
 //   - the NodePool store, narrowed to each NodePool's drift back-off window: a window arming, or lapsing, which makes
 //     the NodePool's drifted nodes candidates again. It doesn't count as a change for consolidation.
 //
-// The controller runs every revalidationPeriod, polling the inputs it names.
+// The wakes are coalesced to one a wakePeriod, so a scale-out's burst of NodeClaim changes runs a pass a period rather
+// than one per change. The controller runs every revalidationPeriod, polling the inputs it names.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	for _, method := range c.methods {
 		if t, ok := method.(changeTracker); ok {
@@ -211,8 +212,9 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 		Named(c.Name()).
 		WatchesRawSource(singleton.Source()).
 		WatchesRawSource(karpenterstate.Requires(c.nodeClaims, c.nodes, c.clusters, c.nodePools)).
-		// Every source enqueues the same empty request, so the controller runs once for each burst of changes.
-		WatchesRawSource(c.wakes()).
+		// Every source enqueues the same empty request, at most once a wakePeriod, so the controller runs once for each
+		// burst of changes.
+		WatchesRawSource(c.coalescedWakes()).
 		Complete(singleton.AsReconciler(c))
 }
 

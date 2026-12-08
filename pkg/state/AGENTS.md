@@ -32,7 +32,7 @@ See [Holds](#holds).
   and the options `FromObject`, `Reads` and `Affects`), `Tile` (`TileOf`,
   `ObjectTile` and `Object`, `SemanticTileOf` and `Semantic`, `Equaler`),
   `DeriveFrom` (`KeysOf`, `Mosaic`, `With` and `Dep`), the shared contributions `Count`, `Sum`
-  and `Value`, `NewIndex` (`Index`), `NewIntent` (`Intent`, `Intended`),
+  and `Value`, `NewIndex` and `NewOrderedIndex` (`Index`), `NewIntent` (`Intent`, `Intended`),
   `Derivation.Reserve` and `ReserveEach` (`Hold`, `OnExpire`), and the sources `Reader.Source`, `Requires`
   and `Wake`. The shared contribution to a `corev1.ResourceList` field is
   `resources.Resources`, in `pkg/utils/resources`, so `pkg/state` knows no
@@ -237,6 +237,11 @@ There are two kinds of store. They differ only in where the object comes from:
   `List` takes, and copies each object as it does. An entry that changed
   since the keys were read may no longer return `v`, so a reader re-checks
   it.
+- **An ordered index lists in key order.** `NewOrderedIndex(store, values,
+  cmp)` keeps each value's keys ordered by `cmp` as they're written, at the
+  cost of an unordered index's write, so a reader that wants an order, such as
+  `InstanceTypes` reading a NodeClass's instance types by name on every pass,
+  doesn't sort on each read.
 - **An index relates many objects to one key.** `pkg/cluster` exports its
   indexes on `cluster.State` as `<Store>By<Thing>`:
   `NodeClaimsByProviderID` (the providerID is never a key), `NodesByProviderID` (`nodeclaimutils.NodeForNodeClaimFrom`, which finds every Node with a NodeClaim's providerID, linked or not), `PodsByNode` (`pod.BoundTo`), `PodsByNamespacedNode` (the scheduler's topology groups), `PodsByDaemonSet`

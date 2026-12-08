@@ -226,7 +226,7 @@ func Reads[K1 comparable, O1, D1, I1 any, K3 comparable, O3, D3, I3 any](dep Rea
 }
 
 func (r reads[K1, O1, D1, I1, K3, O3, D3, I3]) index(src *core[K1, O1, D1, I1]) (indexer[K1, O1, D1, I1], func([]indexer[K1, O1, D1, I1]) func()) {
-	idx := newIndex(src, r.of)
+	idx := newIndex(src, r.of, nil)
 	return idx, func(reindex []indexer[K1, O1, D1, I1]) func() {
 		unsubscribe := r.dep.Subscribe(func(c Change[K3, O3, D3, I3]) {
 			for _, key := range idx.lookup(c.Key) {

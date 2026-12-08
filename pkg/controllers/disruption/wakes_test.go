@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/util/workqueue"
+	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
@@ -182,6 +183,41 @@ var _ = Describe("Wakes", func() {
 		launching.Status.ProviderID = test.RandomProviderID()
 		ExpectApplied(ctx, env.Client, launching)
 		Eventually(wokeLaunched.Load).Should(BeTrue(), "want a wake that reads the NodeClaims as launched, which ends the wait on NodeClaimsLaunched")
+	})
+	It("should run a bounded number of passes for a burst of 100 NodeClaim changes, and one after the last", func() {
+		const period = 100 * time.Millisecond
+		coalesced := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(coalesced.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(controller.CoalescedWakes(period, clock.RealClock{}).Start(started, coalesced)).To(Succeed())
+		// Each pass takes the request and is done with it at once, as a pass that finds nothing to do is.
+		var passes, last atomic.Int64
+		go func() {
+			defer GinkgoRecover()
+			for {
+				req, shutdown := coalesced.Get()
+				if shutdown {
+					return
+				}
+				passes.Add(1)
+				last.Store(time.Now().UnixNano())
+				coalesced.Done(req)
+			}
+		}()
+		Eventually(passes.Load).Should(BeNumerically(">", 0), "want the wakes the sources start with")
+		time.Sleep(2 * period)
+
+		start, before := time.Now(), passes.Load()
+		var changed time.Time
+		for i := range 100 {
+			nodeClaim.Annotations = lo.Ternary(i%2 == 0, map[string]string{v1.DoNotDisruptAnnotationKey: "true"}, nil)
+			changed = time.Now()
+			ExpectApplied(ctx, env.Client, nodeClaim)
+		}
+		Eventually(func() int64 { return last.Load() }).WithTimeout(5*period).Should(BeNumerically(">", changed.UnixNano()), "want a pass after the last change")
+		elapsed := time.Since(start)
+		Expect(passes.Load()-before).To(BeNumerically("<=", int64(elapsed/period)+2), "want at most a pass a period over %s", elapsed)
 	})
 	It("should wake on a managed NodePool's spec changing, and count it", func() {
 		nothingToDo()

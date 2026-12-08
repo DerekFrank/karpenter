@@ -37,6 +37,8 @@ type Index[K comparable, O, D, I any, V comparable] struct {
 	of map[K][]V
 	// keys are each value's keys, a []K replaced, never changed, on each change, so that List reads without a lock.
 	keys sync.Map // V -> []K
+	// cmp orders each value's keys, for an index from NewOrderedIndex, and is nil for one whose keys are unordered.
+	cmp func(a, b K) int
 }
 
 // indexer is an Index of a store, whatever its value type, which the store keeps under its lock.
@@ -50,11 +52,18 @@ type indexer[K comparable, O, D, I any] interface {
 // indexes the entries s holds before it returns. values runs under the store's lock, so it's pure, cheap and never
 // blocks; it may return a value more than once.
 func NewIndex[K comparable, O, D, I any, V comparable](s *Store[K, O, D, I], values func(K, Entry[O, D, I]) []V) *Index[K, O, D, I, V] {
-	return newIndex(s.s, values)
+	return newIndex(s.s, values, nil)
 }
 
-func newIndex[K comparable, O, D, I any, V comparable](c *core[K, O, D, I], values func(K, Entry[O, D, I]) []V) *Index[K, O, D, I, V] {
-	x := &Index[K, O, D, I, V]{s: c, values: values, of: map[K][]V{}}
+// NewOrderedIndex is NewIndex whose List returns each value's entries ordered by their keys, by cmp, such as a
+// NodeClass's instance types by name: each write that moves a key into a value inserts it in order, which costs what
+// NewIndex's append does, so a reader that wants the order doesn't sort on every read.
+func NewOrderedIndex[K comparable, O, D, I any, V comparable](s *Store[K, O, D, I], values func(K, Entry[O, D, I]) []V, cmp func(a, b K) int) *Index[K, O, D, I, V] {
+	return newIndex(s.s, values, cmp)
+}
+
+func newIndex[K comparable, O, D, I any, V comparable](c *core[K, O, D, I], values func(K, Entry[O, D, I]) []V, cmp func(a, b K) int) *Index[K, O, D, I, V] {
+	x := &Index[K, O, D, I, V]{s: c, values: values, of: map[K][]V{}, cmp: cmp}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.slots.Range(func(k, v any) bool {
@@ -72,7 +81,8 @@ func (c *core[K, O, D, I]) removeIndex(x indexer[K, O, D, I]) {
 	c.indexes = slices.DeleteFunc(slices.Clone(c.indexes), func(other indexer[K, O, D, I]) bool { return other == x })
 }
 
-// List returns the entries that exist and that return v, in no particular order, such as the pods bound to a Node:
+// List returns the entries that exist and that return v, in no particular order, or ordered by key for an index from
+// NewOrderedIndex, such as the pods bound to a Node:
 // matching a field is the index's List, where the client's would take client.MatchingFields. It reads v's keys without
 // a lock, then Gets each, so it skips a key whose entry has since gone, and each entry is from one moment, as
 // Reader.List's are; an entry that changed since the keys were read may no longer return v, so a reader re-checks it.
@@ -185,8 +195,14 @@ func (x *Index[K, O, D, I, V]) updateLocked(key K, next *slot[O, D, I]) {
 }
 
 func (x *Index[K, O, D, I, V]) addLocked(v V, key K) {
-	// Clip makes append copy, so a reader's keys never change.
-	x.keys.Store(v, append(slices.Clip(x.lookup(v)), key))
+	keys := x.lookup(v)
+	if x.cmp == nil {
+		// Clip makes append copy, so a reader's keys never change.
+		x.keys.Store(v, append(slices.Clip(keys), key))
+		return
+	}
+	i, _ := slices.BinarySearchFunc(keys, key, x.cmp)
+	x.keys.Store(v, slices.Insert(slices.Clip(keys), i, key))
 }
 
 func (x *Index[K, O, D, I, V]) removeLocked(v V, key K) {

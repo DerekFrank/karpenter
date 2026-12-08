@@ -17,6 +17,7 @@ limitations under the License.
 package cluster
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"reflect"
@@ -123,8 +124,9 @@ type InstanceTypes struct {
 
 	store     *instanceTypeStore
 	offerings *offeringStore
-	// byNodeClass indexes the instance types by their NodeClass. A publish finds an instance type's offering entries
-	// through its stored object's offerings, which are the ones the feed fed with it.
+	// byNodeClass indexes the instance types by their NodeClass, ordered by name, so that a read of a NodeClass's or a
+	// NodePool's instance types, on every disruption and provisioning pass, doesn't sort them. A publish finds an
+	// instance type's offering entries through its stored object's offerings, which are the ones the feed fed with it.
 	byNodeClass *InstanceTypeIndex[v1.NodeClassReference]
 	nodeClasses *NodeClasses
 	// overlays is the NodeOverlay feature gate, read once in cluster.New, which makes a NodePool's instance types wait
@@ -148,12 +150,12 @@ func newInstanceTypes(ctx context.Context, nodeClasses *NodeClasses) *InstanceTy
 		offerings: offerings,
 		// An entry the adjustments' Derives keep without an object, for an instance type the provider no longer reports,
 		// isn't indexed.
-		byNodeClass: state.NewIndex(store, func(k InstanceTypeKey, e InstanceTypeEntry) []v1.NodeClassReference {
+		byNodeClass: state.NewOrderedIndex(store, func(k InstanceTypeKey, e InstanceTypeEntry) []v1.NodeClassReference {
 			if e.Object.InstanceType == nil {
 				return nil
 			}
 			return []v1.NodeClassReference{k.NodeClass}
-		}),
+		}, compareInstanceTypeKeys),
 		nodeClasses: nodeClasses,
 		overlays:    options.FromContext(ctx).FeatureGates.NodeOverlay,
 	}
@@ -246,12 +248,17 @@ func (i *InstanceTypes) InstanceType(ref v1.NodeClassReference, name string) (*c
 // nil nodePool.
 func (i *InstanceTypes) read(ref v1.NodeClassReference, nodePool scheduling.Requirements) cloudprovider.InstanceTypes {
 	var its cloudprovider.InstanceTypes
+	// The index orders the keys by name.
 	for key, e := range i.byNodeClass.List(ref, client.UnsafeDisableDeepCopy) {
 		its = append(its, i.overlaid(key, e, nodePool))
 	}
-	// The index is unordered; order by name so that readers see a stable order.
-	slices.SortFunc(its, func(a, b *cloudprovider.InstanceType) int { return strings.Compare(a.Name, b.Name) })
 	return its
+}
+
+// compareInstanceTypeKeys orders instance type keys by name, then by NodeClass.
+func compareInstanceTypeKeys(a, b InstanceTypeKey) int {
+	return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.NodeClass.Group, b.NodeClass.Group),
+		strings.Compare(a.NodeClass.Kind, b.NodeClass.Kind), strings.Compare(a.NodeClass.Name, b.NodeClass.Name))
 }
 
 // overlaid returns the instance type of e with the overlays nodePool meets applied: the provider's own when none
