@@ -243,9 +243,11 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 	}
 	// The pass that ends a wait schedules every pending pod, which covers the triggers armed while it waited, so it
 	// drains them rather than leave one for the next pass to batch. It drains after it stops awaiting, so that a trigger
-	// either wakes the provisioner or is drained.
+	// either wakes the provisioner or is drained. It runs in place of the batch window it doesn't wait out, so the
+	// triggers that window would have batched, such as the rest of a wave of pod requeues that straddles the launch,
+	// are absorbed into it rather than start a pass that awaits the NodeClaims this one launches.
 	if p.awaiting.Swap(false) {
-		p.batcher.Drain()
+		defer p.batcher.Drain(ctx, p.pendingPodUIDs()...)()
 	}
 	// Hydrated waits for the prediction store to hydrate, and returns false only once ctx is done.
 	if options.FromContext(ctx).FeatureGates.PredictionEnabled && !p.predictionStore.Hydrated(ctx) {
@@ -384,6 +386,17 @@ func (p *Provisioner) podsPending() bool {
 		}
 	}
 	return false
+}
+
+// pendingPodUIDs returns the UID of each pod that waits for the provisioner, as provisionablePods reads them.
+func (p *Provisioner) pendingPodUIDs() []types.UID {
+	var uids []types.UID
+	for _, e := range p.pods.List(client.UnsafeDisableDeepCopy) {
+		if e.Object.Spec.NodeName == "" && podutils.IsProvisionable(e.Object) {
+			uids = append(uids, e.Object.UID)
+		}
+	}
+	return uids
 }
 
 func (p *Provisioner) provisionablePods() []*corev1.Pod {

@@ -19,6 +19,7 @@ package provisioning
 import (
 	"context"
 	"sync"
+	"time"
 
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/util/workqueue"
@@ -43,6 +44,13 @@ type Batcher[T comparable] struct {
 
 	mu    sync.RWMutex
 	elems sets.Set[T]
+	// drained are the elements the last Drain's run covers, which runs in place of a batching window. Their triggers
+	// are absorbed into it, rather than start another, while that window would have gone on: while the run runs, then
+	// for as long as they arrive within idle of the run's end or of the last absorbed, up to max from the Drain.
+	drained     sets.Set[T]
+	drainedAt   time.Time
+	drainedLast time.Time
+	idle, max   time.Duration
 }
 
 // NewBatcher is a constructor for the Batcher
@@ -60,11 +68,11 @@ func NewBatcher[T comparable](clk clock.Clock) *Batcher[T] {
 func (b *Batcher[T]) Trigger(elem T) {
 	// Don't trigger if we've already triggered for this element
 	b.mu.RLock()
-	if b.elems.Has(elem) {
-		b.mu.RUnlock()
+	seen, draining := b.elems.Has(elem), b.drained != nil
+	b.mu.RUnlock()
+	if seen || (draining && b.absorb(elem)) {
 		return
 	}
-	b.mu.RUnlock()
 	b.arm()
 	b.mu.Lock()
 	b.elems.Insert(elem)
@@ -103,16 +111,52 @@ func (b *Batcher[T]) Source(quiet func() bool) source.Source {
 	})
 }
 
+// absorb returns whether elem's trigger is absorbed into the last Drain's run, which covers it, ending the absorbing
+// once the window that run stands in for would have ended.
+func (b *Batcher[T]) absorb(elem T) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.drained == nil {
+		return false
+	}
+	now := b.clk.Now()
+	if now.Sub(b.drainedAt) >= b.max || (!b.drainedLast.IsZero() && now.Sub(b.drainedLast) >= b.idle) {
+		b.drained = nil
+		return false
+	}
+	if !b.drained.Has(elem) {
+		return false
+	}
+	if !b.drainedLast.IsZero() {
+		b.drainedLast = now
+	}
+	return true
+}
+
 // Drain consumes a pending trigger and resets the tracked elements without batching, for a run that covers every
-// trigger armed so far without waiting on them.
-func (b *Batcher[T]) Drain() {
+// trigger armed so far, and the covered elements, without waiting on them. The run stands in for a batching window:
+// until done, which the run calls once it ends, and then for as long as the window would have gone on, a trigger
+// for an element it covers is absorbed rather than start another window.
+func (b *Batcher[T]) Drain(ctx context.Context, covered ...T) (done func()) {
 	select {
 	case <-b.trigger:
 	default:
 	}
 	b.mu.Lock()
-	b.elems.Clear()
-	b.mu.Unlock()
+	defer b.mu.Unlock()
+	b.drained = b.elems.Insert(covered...)
+	b.elems = sets.New[T]()
+	at := b.clk.Now()
+	b.drainedAt, b.drainedLast = at, time.Time{}
+	b.idle, b.max = options.FromContext(ctx).BatchIdleDuration, options.FromContext(ctx).BatchMaxDuration
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		// A later Drain's run has its own end.
+		if b.drained != nil && b.drainedAt.Equal(at) {
+			b.drainedLast = b.clk.Now()
+		}
+	}
 }
 
 // Wait starts a batching window if a trigger is pending, and continues waiting as long as it continues receiving
