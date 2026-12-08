@@ -24,6 +24,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -104,6 +105,37 @@ var _ = Describe("Deletion", func() {
 		Expect(deleting("nc-0")).To(BeFalse())
 		Expect(disruption().Disrupting).To(BeZero(), "the refused candidate kept its budget")
 		Expect(reserveAndMark("nc-1", time.Hour)).ToNot(BeNil())
+	})
+	It("should refuse a nomination onto a node marked for deletion, and hold none for it", func() {
+		hold := reserveAndMark("nc-0", time.Hour)
+		Expect(hold).ToNot(BeNil())
+		Expect(s.Nomination.Nominate(testContext(), "nc-0", types.NamespacedName{Namespace: "default", Name: "pending"})).To(BeEmpty(),
+			"nominated a node marked for deletion")
+		e, _ := s.NodeClaims.Get("nc-0", client.UnsafeDisableDeepCopy)
+		Expect(Nominated(e)).To(BeFalse())
+		// Once the mark ends, the node is nominatable again.
+		hold.Release()
+		Expect(s.Nomination.Nominate(testContext(), "nc-0", types.NamespacedName{Namespace: "default", Name: "pending"})).To(HaveLen(1))
+	})
+	// A nomination and a deletion mark race for the same node, again and again: whichever lands first refuses the other,
+	// so the node is never both nominated and marked.
+	It("should never both nominate and mark a node", func() {
+		for i := range 50 {
+			pod := types.NamespacedName{Namespace: "default", Name: fmt.Sprint("pending-", i)}
+			var nominations []*state.Hold
+			var mark *DisruptionHold
+			var wg sync.WaitGroup
+			wg.Go(func() { nominations = s.Nomination.Nominate(testContext(), "nc-0", pod) })
+			wg.Go(func() { mark = reserveAndMark("nc-0", time.Hour) })
+			wg.Wait()
+			Expect(len(nominations) == 0 || mark == nil).To(BeTrue(), "the node was both nominated and marked")
+			e, _ := s.NodeClaims.Get("nc-0", client.UnsafeDisableDeepCopy)
+			Expect(Nominated(e) && ViewOfNodeClaim(e).Deleting()).To(BeFalse())
+			mark.Release()
+			for _, n := range nominations {
+				n.Release()
+			}
+		}
 	})
 	It("should end the budget hold once the deletion mark counts the candidate as disrupting", func() {
 		hold := reserveAndMark("nc-0", time.Hour)

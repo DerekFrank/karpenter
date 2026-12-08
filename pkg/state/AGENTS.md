@@ -951,7 +951,8 @@ type Derived struct {
   the disruption queue's deletion marks, and `Derived.Nominations`, a count
   only holds move: `Nomination.Nominate` holds one per pending pod a
   scheduling pass placed on the node, sourced by the pod and keyed by the
-  NodeClaim it names, an in-flight one among them, for `NominationWindow`;
+  NodeClaim it names, an in-flight one among them, for `NominationWindow`,
+  refusing a `Deleting` node;
   its `Intent` is the buffer pods. `Deletion.Reserve` holds a candidate's disruption against
   its NodePool's budget (`NodePools.ReserveDisruption`, which admits under the
   NodePool store's lock and which a reboot takes too), and the

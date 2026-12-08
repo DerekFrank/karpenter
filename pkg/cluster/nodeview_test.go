@@ -426,20 +426,22 @@ var _ = Describe("Node model", func() {
 	})
 	It("should keep intent kept about a NodeClaim before its launch once it launches", func() {
 		ctx := testContext()
-		apply(unlaunched("nc"))
+		apply(unlaunched("nc"), unlaunched("marked"))
 		Eventually(viewCount).Should(BeZero())
 
-		markForDeletion(s, "nc")
+		// A deletion mark and a nomination refuse each other, so each is kept on its own NodeClaim.
+		markForDeletion(s, "marked")
 		nominate(s, ctx, "nc")
 		s.BufferPods.Replace(map[string]int{"nc": 2})
 
-		apply(nodeClaim("nc", "fake://p1"), registeredNode("n1", "fake://p1", "nc"))
+		apply(nodeClaim("nc", "fake://p1"), registeredNode("n1", "fake://p1", "nc"),
+			nodeClaim("marked", "fake://p2"), registeredNode("n2", "fake://p2", "marked"))
 
-		Eventually(viewCount).Should(Equal(1))
+		Eventually(viewCount).Should(Equal(2))
 		e := entry("nc")
-		Expect(ViewOfNodeClaim(e).Deleting()).To(BeTrue())
 		Expect(Nominated(e)).To(BeTrue())
 		Expect(s.NodeClaims.BufferPodCount(e)).To(Equal(2))
+		Expect(ViewOfNodeClaim(entry("marked")).Deleting()).To(BeTrue())
 	})
 	It("should count an initialized NodeClaim whose Node is missing as NotReady for disruption budgets", func() {
 		nc := nodeClaim("nc", "fake://p1")

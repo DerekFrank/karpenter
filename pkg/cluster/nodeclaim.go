@@ -350,11 +350,12 @@ func oneNomination(state.Count, bool) state.Count { return 1 }
 // Nominate records that a scheduling pass placed the pending pods on the NodeClaim's node, each for the
 // NominationWindow of ctx's options from now: a pod nominated again for the same node extends its nomination, without
 // notifying, and one nominated for another node moves its nomination there. It nominates none of them for a NodeClaim
-// cluster state doesn't hold, under the NodeClaim store's lock. It returns the nominations' holds, which end on their
-// own; a caller may Release one to end it sooner.
+// cluster state doesn't hold, or one that's Deleting, such as one the disruption queue marked since the pass read it,
+// under the NodeClaim store's lock, as a deletion mark refuses a nominated node, so neither lands on the other. It
+// returns the nominations' holds, which end on their own; a caller may Release one to end it sooner.
 func (n *Nomination) Nominate(ctx context.Context, nodeClaimName string, pods ...types.NamespacedName) []*state.Hold {
 	return n.nodeClaims.nominations.ReserveEach(slices.Values(pods), []string{nodeClaimName}, oneNomination, NominationWindow(ctx), nil,
-		func(_ string, e NodeClaimEntry) bool { return e.Object != nil })
+		func(_ string, e NodeClaimEntry) bool { return e.Object != nil && !ViewOfNodeClaim(e).Deleting() })
 }
 
 // BufferPodCount is the count of the virtual CapacityBuffer pods the provisioner's last scheduling pass placed on a

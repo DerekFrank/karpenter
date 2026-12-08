@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -1440,6 +1441,8 @@ var _ = Describe("Repair", func() {
 
 			ExpectSingletonReconciled(ctx, repairController)
 			Expect(queue.GetCommands()).To(HaveLen(1))
+			// Once the node is marked, a pending pod is no longer nominated to it.
+			Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name, types.NamespacedName{Namespace: "default", Name: "pending"})).To(BeEmpty())
 		})
 
 		It("should not repair a node carrying the do-not-repair annotation", func() {
