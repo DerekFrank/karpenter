@@ -31,6 +31,7 @@ import (
 	. "github.com/onsi/gomega"
 	io_prometheus_client "github.com/prometheus/client_model/go"
 	"github.com/samber/lo"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -2739,6 +2740,64 @@ var _ = Context("Scheduling", func() {
 				ExpectApplied(ctx, env.Client, nodePool)
 				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod2)
 				ExpectNotScheduled(ctx, env.Client, pod2)
+			})
+			Context("Daemon overhead derived onto an initialized node", func() {
+				var nodeClaim *v1.NodeClaim
+				var node *corev1.Node
+				var ds *appsv1.DaemonSet
+				BeforeEach(func() {
+					nodeClaim, node = test.NodeClaimAndNode(v1.NodeClaim{
+						Status: v1.NodeClaimStatus{
+							Allocatable: corev1.ResourceList{
+								corev1.ResourceCPU:    resource.MustParse("4"),
+								corev1.ResourceMemory: resource.MustParse("4Gi"),
+								corev1.ResourcePods:   resource.MustParse("110"),
+							},
+						},
+					})
+					ds = test.DaemonSet(test.DaemonSetOptions{PodOptions: test.PodOptions{
+						Tolerations: []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
+						ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+							corev1.ResourceCPU: resource.MustParse("1"),
+						}},
+					}})
+					ExpectApplied(ctx, env.Client, nodePool, ds)
+					node = ExpectLinked(ctx, env.Client, nodeClaim, node)
+					ExpectMakeNodeClaimsInitialized(ctx, env.Client, env.Clock, nodeClaim)
+					ExpectMakeNodesInitialized(ctx, env.Client, env.Clock, node)
+					// The scheduler reads the overhead derived onto the Node's entry.
+					Eventually(func(g Gomega) {
+						remaining, ok := ExpectNodeViewExists(cs, node).DaemonSetRemaining(false)
+						g.Expect(ok).To(BeTrue())
+						g.Expect(remaining.Cpu().String()).To(Equal("1"))
+					}).Should(Succeed())
+				})
+				It("should leave room on the node for the DaemonSets that are yet to schedule to it", func() {
+					pod := test.UnschedulablePod(test.PodOptions{ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+						corev1.ResourceCPU: resource.MustParse("3.5"),
+					}}})
+					ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
+					Expect(ExpectScheduled(ctx, env.Client, pod).Name).ToNot(Equal(node.Name))
+				})
+				It("should count the DaemonSet pods bound to the node against its daemon overhead", func() {
+					dsPod := test.Pod(test.PodOptions{
+						ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{
+							APIVersion: "apps/v1", Kind: "DaemonSet", Name: ds.Name, UID: ds.UID, Controller: new(true), BlockOwnerDeletion: new(true),
+						}}},
+						ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},
+					})
+					ExpectApplied(ctx, env.Client, dsPod)
+					ExpectManualBinding(ctx, env.Client, dsPod, node)
+					Eventually(func() string {
+						requests := ExpectNodeViewExists(cs, node).DaemonSetRequests()
+						return requests.Cpu().String()
+					}).Should(Equal("1"))
+					pod := test.UnschedulablePod(test.PodOptions{ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+						corev1.ResourceCPU: resource.MustParse("2.5"),
+					}}})
+					ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
+					Expect(ExpectScheduled(ctx, env.Client, pod).Name).To(Equal(node.Name))
+				})
 			})
 		})
 	})

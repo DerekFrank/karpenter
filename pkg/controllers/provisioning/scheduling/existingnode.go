@@ -49,24 +49,15 @@ type ExistingNode struct {
 	instanceType *cloudprovider.InstanceType
 }
 
-func NewExistingNode(n karpentercluster.NodeView, topology *Topology, taints []v1.Taint, daemonResources v1.ResourceList, instanceType *cloudprovider.InstanceType, isUnderConsolidateAfter bool) *ExistingNode {
+// NewExistingNode returns the scheduler's node of n, with the daemon overhead that remains to schedule to it,
+// daemonRemaining.
+func NewExistingNode(n karpentercluster.NodeView, topology *Topology, taints []v1.Taint, daemonRemaining v1.ResourceList, instanceType *cloudprovider.InstanceType, isUnderConsolidateAfter bool) *ExistingNode {
 	// The node's host port and volume usage are its own copies, which scheduling adds pods to; the rest of the view is
 	// cluster state's, read-only.
 	volumes := n.VolumeUsage()
 	if instanceType != nil {
 		for driver, limit := range instanceType.VolumeAttachmentLimits {
 			volumes.AddFallbackLimit(driver, limit)
-		}
-	}
-	// the remaining daemonResources to schedule are the total daemonResources minus what has already scheduled
-	resources.SubtractFrom(daemonResources, n.DaemonSetRequests())
-	// If unexpected daemonset pods schedule to the node due to labels appearing on the node which cause the
-	// DS to be able to schedule, we need to ensure that we don't let our remainingDaemonResources go negative as
-	// it will cause us to mis-calculate the amount of remaining resources
-	for k, v := range daemonResources {
-		if v.AsApproximateFloat64() < 0 {
-			v.Set(0)
-			daemonResources[k] = v
 		}
 	}
 	available := n.Available()
@@ -77,7 +68,7 @@ func NewExistingNode(n karpentercluster.NodeView, topology *Topology, taints []v
 		cachedAvailable:         available,
 		cachedTaints:            taints,
 		topology:                topology,
-		remainingResources:      resources.Subtract(available, daemonResources),
+		remainingResources:      resources.Subtract(available, daemonRemaining),
 		requirements:            labelRequirements(n).Clone(),
 		isUnderConsolidateAfter: isUnderConsolidateAfter,
 		instanceType:            instanceType,

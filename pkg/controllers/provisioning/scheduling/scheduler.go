@@ -45,11 +45,11 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
-	"sigs.k8s.io/karpenter/pkg/operator/logging"
 	karpopts "sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
@@ -857,12 +857,20 @@ func (s *Scheduler) addToNewNodeClaim(ctx context.Context, pod *corev1.Pod, volu
 }
 
 func (s *Scheduler) calculateExistingNodeClaims(ctx context.Context, nodeViews []karpentercluster.NodeView, daemonSetPods []*corev1.Pod, nodePoolMap map[karpentercluster.NodeKey]*v1.NodePool, enforceConsolidateAfter bool) {
+	ignoreDRA := karpopts.FromContext(ctx).IgnoreDRARequests
 	// create our existing nodes
 	for _, node := range nodeViews {
 		taints := node.Taints()
-		daemons := s.getCompatibleDaemonPods(ctx, node, taints, daemonSetPods)
+		// A node whose labels and taints are its Node's own reads the daemon overhead derived onto the Node's entry; one
+		// in flight, or uninitialized, whose view leaves out taints its Node is yet to clear, computes it from the pass's
+		// DaemonSet pods.
+		remaining, ok := node.DaemonSetRemaining(ignoreDRA)
+		if !ok {
+			daemons := s.getCompatibleDaemonPods(ignoreDRA, node, taints, daemonSetPods)
+			remaining = karpentercluster.DaemonSetRemaining(resources.RequestsForPods(daemons...), node.DaemonSetRequests())
+		}
 		isUnderConsolidateAfter := enforceConsolidateAfter && disruption.IsUnderConsolidateAfter(nodePoolMap[node.Key()], node.NodeClaim(), s.clock)
-		s.existingNodes = append(s.existingNodes, NewExistingNode(node, s.topology, taints, resources.RequestsForPods(daemons...), s.instanceTypeForNode(node), isUnderConsolidateAfter))
+		s.existingNodes = append(s.existingNodes, NewExistingNode(node, s.topology, taints, remaining, s.instanceTypeForNode(node), isUnderConsolidateAfter))
 		s.updateRemainingResources(node)
 		s.spendQuotasForNode(node)
 	}
@@ -870,15 +878,14 @@ func (s *Scheduler) calculateExistingNodeClaims(ctx context.Context, nodeViews [
 }
 
 // getCompatibleDaemonPods filters daemon pods that can schedule to the given node
-func (s *Scheduler) getCompatibleDaemonPods(ctx context.Context, node karpentercluster.NodeView, taints []corev1.Taint, daemonSetPods []*corev1.Pod) []*corev1.Pod {
-	ignoreDRA := karpopts.FromContext(ctx).IgnoreDRARequests
+func (s *Scheduler) getCompatibleDaemonPods(ignoreDRA bool, node karpentercluster.NodeView, taints []corev1.Taint, daemonSetPods []*corev1.Pod) []*corev1.Pod {
 	nodeRequirements := labelRequirements(node)
 	var daemons []*corev1.Pod
 	for _, p := range daemonSetPods {
 		if ignoreDRA && pod.HasDRARequirements(p) {
 			continue
 		}
-		if !daemonToleratesTaints(taints, p) {
+		if !daemonset.ToleratesTaints(taints, p.Spec.Tolerations) {
 			continue
 		}
 		if lo.ContainsBy(daemonRequirements(p), func(r scheduling.Requirements) bool { return nodeRequirements.Compatible(r) == nil }) {
@@ -888,38 +895,12 @@ func (s *Scheduler) getCompatibleDaemonPods(ctx context.Context, node karpenterc
 	return daemons
 }
 
-// daemonToleratesTaints returns whether a daemon pod tolerates taints, which a daemon pod's PreferNoSchedule effect
-// never keeps it from, without building the error a pod's own toleration check reports.
-func daemonToleratesTaints(taints []corev1.Taint, p *corev1.Pod) bool {
-	for i := range taints {
-		if taints[i].Effect == corev1.TaintEffectPreferNoSchedule {
-			continue
-		}
-		if !lo.ContainsBy(p.Spec.Tolerations, func(t corev1.Toleration) bool { return t.ToleratesTaint(logging.NopLogger, &taints[i], true) }) {
-			return false
-		}
-	}
-	return true
-}
-
 // daemonRequirements returns a daemon pod's strict requirements for each of its required node affinity terms, which
 // are ORed, each with its node selector, or its node selector alone without one. It reads the pod and never changes
 // it, as the pod is the pass's sample of its DaemonSet, shared by every template, instance type and node it's matched
 // against.
 func daemonRequirements(p *corev1.Pod) []scheduling.Requirements {
-	var terms []corev1.NodeSelectorTerm
-	if a := p.Spec.Affinity; a != nil && a.NodeAffinity != nil && a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil {
-		terms = a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
-	}
-	if len(terms) == 0 {
-		return []scheduling.Requirements{scheduling.NewLabelRequirements(p.Spec.NodeSelector)}
-	}
-	requirements := make([]scheduling.Requirements, len(terms))
-	for i := range terms {
-		requirements[i] = scheduling.NewLabelRequirements(p.Spec.NodeSelector)
-		requirements[i].Add(scheduling.NewNodeSelectorRequirements(terms[i].MatchExpressions...).Values()...)
-	}
-	return requirements
+	return daemonset.Requirements(p.Spec.NodeSelector, p.Spec.Affinity)
 }
 
 // updateRemainingResources updates the remaining resources for the node's nodepool
@@ -1073,7 +1054,7 @@ func buildDaemonOverheadGroups(ctx context.Context, store *prediction.Store, nod
 			if ignoreDRA && pod.HasDRARequirements(p) {
 				continue
 			}
-			if daemonToleratesTaints(nct.Spec.Taints, p) {
+			if daemonset.ToleratesTaints(nct.Spec.Taints, p.Spec.Tolerations) {
 				tolerated = append(tolerated, i)
 			}
 		}

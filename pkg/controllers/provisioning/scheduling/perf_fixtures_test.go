@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,6 +50,8 @@ import (
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
+	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -102,8 +105,13 @@ func benchNodePools(count int) []*v1.NodePool {
 }
 
 // benchNodeViews builds initialized+registered node views directly, distributed
-// round-robin across the given NodePools.
-func benchNodeViews(count int, nodePools []*v1.NodePool) []karpentercluster.NodeView {
+// round-robin across the given NodePools, each with the daemon overhead cluster state derives onto its Node's entry
+// from the DaemonSets whose pods daemonSetPods are.
+func benchNodeViews(count int, nodePools []*v1.NodePool, srcs *statetest.Sources, cs karpentercluster.State, daemonSetPods []*corev1.Pod) []karpentercluster.NodeView {
+	for _, p := range daemonSetPods {
+		srcs.Put(&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace, UID: uuid.NewUUID()},
+			Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: p.Spec}}})
+	}
 	rl := corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse("16"),
 		corev1.ResourceMemory: resource.MustParse("32Gi"),
@@ -127,7 +135,13 @@ func benchNodeViews(count int, nodePools []*v1.NodePool) []karpentercluster.Node
 		node.Labels[corev1.LabelInstanceTypeStable] = "fake-it-0"
 		node.Labels[v1.NodeRegisteredLabelKey] = "true"
 		node.Labels[v1.NodeInitializedLabelKey] = "true"
-		sn = append(sn, karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nc, Derived: karpentercluster.NodeClaimDerived{Linked: karpentercluster.LinkedNode{Node: node}}}))
+		srcs.Put(node)
+		e, _ := cs.Nodes.Get(node.Name, client.UnsafeDisableDeepCopy)
+		if o := e.Derived.DaemonOverhead; o == nil || o.Requests.Pods().Value() != int64(len(daemonSetPods)) {
+			panic(fmt.Sprintf("Node %s's derived daemon overhead %v counts other than its %d DaemonSets", node.Name, o, len(daemonSetPods)))
+		}
+		sn = append(sn, karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nc, Derived: karpentercluster.NodeClaimDerived{
+			Linked: karpentercluster.LinkedNode{Node: node, DaemonOverhead: e.Derived.DaemonOverhead}}}))
 	}
 	return sn
 }
@@ -179,7 +193,8 @@ func buildScenario(tb testing.TB, s Scenario) *ScenarioFixture {
 	cp.SetInstanceTypes(instanceTypes)
 	c := fakecr.NewFakeClient()
 	clk := &clock.RealClock{}
-	cs := emptyState(ctx, clk, cp)
+	srcs := statetest.NewSources()
+	cs := karpentercluster.New(ctx, clk, nil, cp, karpentercluster.WithSources(func(obj client.Object) karpenterstate.Newest { return srcs.For(obj) }))
 	cl := cs.Nodes
 
 	nodePools := benchNodePools(s.NodePools)
@@ -191,8 +206,8 @@ func buildScenario(tb testing.TB, s Scenario) *ScenarioFixture {
 	if err != nil {
 		tb.Fatalf("creating topology: %s", err)
 	}
-	nodeViews := benchNodeViews(s.Nodes, nodePools)
 	daemonSetPods := benchDaemonSetPods(s.DaemonSets)
+	nodeViews := benchNodeViews(s.Nodes, nodePools, srcs, cs, daemonSetPods)
 
 	f := &ScenarioFixture{
 		ctx: ctx, client: c, cluster: cl, clusterState: cs, nodePools: nodePools, itsByNP: itsByNP,
