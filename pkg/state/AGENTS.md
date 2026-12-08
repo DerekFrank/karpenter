@@ -623,11 +623,8 @@ request behind them.
   Each recompute reads `dep` as it is, so changes delivered out of order still
   converge. `affected` runs on the goroutine that changed `dep`, after its lock
   is released, and may read stores; it never blocks. It stops with its
-  `Derivation`. The CapacityQuota Derives take it on the CapacityQuota store:
-  `affected` returns nothing unless the entry's derived quota changed, and otherwise
-  scans the sources, evaluating the old and the new selector on each, and
-  returns those whose answer differs. No index is kept: a quota's change is
-  rare, and the scan is O(sources).
+  `Derivation`. Prefer a `GenericSelector`, which re-checks its sources in the
+  commit that moves `dep`, as the CapacityQuota Derives do.
 
 ## Intent
 
@@ -809,13 +806,14 @@ nct.Name = reservations[0].NodeClaimName                                    // t
 - **A `Derive` whose configuration is another store's entries reads them**,
   and is built once with the shared stores. CapacityQuotas are one `Derive`
   from the NodeClaim store and one from the Node store into `Used`, and two
-  more into `Counted`, keyed by the set of the quotas whose enforced selector
-  selects the source, with `Affects` on the CapacityQuota store. The enforced
-  quota is a derived field of the CapacityQuota's own entry, from its spec; a
-  change of it is a sweep, and a hold against a quota whose sweep hasn't
-  applied is refused as not synced (see the quota text in
-  [The node layout](#the-node-layout)). Holds outlive a quota's change of
-  limits or selector: the NodeClaim they hold for is still coming.
+  more into `Counted`, keyed by a `GenericSelector` of the quotas whose
+  enforced selector selects the source, whose one `Term` is the CapacityQuota
+  store's index of enforced quotas. The enforced quota is a derived field of
+  the CapacityQuota's own entry, from its spec; a change of it re-checks every
+  source against that quota in the commit that writes it (see the quota text
+  in [The node layout](#the-node-layout)). Holds outlive a quota's change of
+  limits, and follow its change of selector with their NodeClaim's own: the
+  NodeClaim they hold for is still coming.
 
 ## Reading
 
@@ -930,7 +928,7 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
    count nothing. It reads the gate once, to decide whether `State.Register`
    starts that store. With it, the enforced quota is derived as the store
    applies each CapacityQuota, so a controller that `Requires` the
-   CapacityQuotas runs only once every quota is enforced and swept: no
+   CapacityQuotas runs only once every quota is enforced and counting: no
    controller's write puts a quota in force.
 2. **`State.Register(mgr)` starts every shared store, once**, as a manager
    runnable, and registers no controller.
@@ -1158,38 +1156,38 @@ type Derived struct {
   a selector `cluster.SelectorError` rejects, versioned by the CapacityQuota's
   UID and `Generation`. The CapacityQuota's status is a subresource, so its
   generation moves with its spec alone, and `Quota.Equal` compares by UID and
-  generation: a status patch keeps the derived quota and sweeps nothing.
+  generation: a status patch keeps the derived quota and re-checks nothing.
   Karpenter keeps no intent about a CapacityQuota, and no controller enforces
   one: applying it is enough. An invalid selector is reported, not logged, as
   the CapacityQuota's `SelectorValid` condition, which the quota status
   controller (`pkg/controllers/capacityquota`) writes, woken on the
   CapacityQuota store's `Source` narrowed to the generation and whether the
   derived quota is nil.
-- **A quota's selector change is a sweep.** Each of the two Derives' `Affects`
-  callbacks fires on the entry's derived change, returns nothing unless the
-  derived quota's pointer changed, and otherwise scans its sources and
-  touches those whose membership differs, then records, per quota, the
-  greatest `Generation` it swept of the quota's UID. A quota that goes forgets
-  its record, and a late sweep of a replaced UID never displaces its
-  replacement's, so a recreated quota, back at its first generation, is swept
-  anew. `CapacityQuotas.Reserve` checks, inside `admit` under the
-  CapacityQuota store's lock, that each Derive swept the generation the
-  entry's derived quota holds, and otherwise refuses with a `QuotaRefusal`
-  whose `NotSynced` is set, which the provisioner returns as
+- **A quota's selector change counts in its own commit.** Each source's key is
+  a `quotaSelector` over its `NodeView`, whose `Term` is any quota's enforced
+  quota: the self-`Derive`'s write of a quota's `Enforced` touches it, and
+  each registered source re-checks that quota alone (`Matches`) in the same
+  commit, so no reader sees a quota enforced without what it selects counted,
+  nor its old selection counted under its new selector. A source's selector
+  is equal while what `Quota.Selects` reads of its view is: a complete view's
+  requirements by reference, and an incomplete one's NodeClaim
+  `spec.requirements`, so a write that leaves them, such as a pod bound to the
+  Node, resolves nothing again. A hold follows its NodeClaim's selector once
+  the NodeClaim exists, as every selector `Derive`'s does. `CapacityQuotas.Reserve`
+  refuses, inside `admit` under the CapacityQuota store's lock, a quota it
+  chose that isn't enforced as it admits, with a `QuotaRefusal` whose
+  `NotSynced` is set, which the provisioner returns as
   `ErrCapacityQuotasNotSynced`, so the round retries and drift doesn't back
-  off. `CapacityQuotas.Synced` is the CapacityQuota store's sync and every
-  derived quota swept.
+  off. `CapacityQuotas.Synced` is the CapacityQuota store's sync.
 - **No CapacityQuota is held unenforced once synced.** The self-`Derive` is
   a source of the store, synced once its constructor's sweep is, and a
   subscriber of it: on each key the store applies, the `Derive` derives the
-  quota and the `Affects` sweep it, all on the goroutine that applied the key,
-  before the store's first sweep finishes and it reports synced. It's built in
-  `newCapacityQuotas` after the two Derives whose `Affects` sweep it, so a store
-  whose source synced before `cluster.New`, which holds its CapacityQuotas as
-  it's built, has each one's derived quota seen and swept as well. "should be
-  synced only once every CapacityQuota that existed before it started is
-  derived and swept" and "should be synced at once, with every CapacityQuota
-  derived and swept, when built over sources that synced before it" spec both.
+  quota, and the Derives into `Used` and `Counted` count what it selects, in
+  that commit, before the store's first sweep finishes and it reports
+  synced. "should be synced only once every CapacityQuota that existed before
+  it started is derived and counting" and "should be synced at once, with
+  every CapacityQuota derived and counting, when built over sources that
+  synced before it" spec both.
 - **Relabels are tolerated.** A quota is enforced only at creation, through
   `Reserve`. A relabel moves a source between quotas without admission, and one
   that takes a quota over its limit is counted, as Kubernetes ResourceQuota
@@ -1655,7 +1653,7 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
     unsynced while its stores are" in metrics/node, "Node stores should be at
     least as strongly synced as the List check once its stores sync with no
     unlaunched NodeClaims" in `pkg/cluster`, "should be synced only once every
-    CapacityQuota that existed before it started is derived and swept" in
+    CapacityQuota that existed before it started is derived and counting" in
     `pkg/cluster`, whose CapacityQuota source reports unsynced until the spec
     opens it, over the envtest overlay's, and "doesn't back off when the
     CapacityQuotas haven't synced" in disruption's queue;

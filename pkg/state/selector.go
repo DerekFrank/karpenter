@@ -353,12 +353,21 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) touchedLocked(key K2, terms []Term) 
 	if d.removed {
 		return
 	}
+	// Each term's sources are a set, so only a source registered on more than one of terms can be seen twice.
+	var seen map[K1]struct{}
+	if len(terms) > 1 {
+		seen = map[K1]struct{}{}
+	}
 	var sources []K1
 	for _, t := range terms {
 		for s := range d.selected.byTerm[t] {
-			if !slices.Contains(sources, s) {
-				sources = append(sources, s)
+			if seen != nil {
+				if _, ok := seen[s]; ok {
+					continue
+				}
+				seen[s] = struct{}{}
 			}
+			sources = append(sources, s)
 		}
 	}
 	for _, s := range sources {

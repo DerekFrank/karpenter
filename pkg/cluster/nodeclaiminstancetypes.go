@@ -182,10 +182,7 @@ func launchInputsOf(_ string, e NodeClaimEntry) launchInputs {
 func (l launchInputs) Equal(o launchInputs) bool {
 	return l.launched == o.launched && l.deleting == o.deleting &&
 		(l.nodeClass == o.nodeClass || (l.nodeClass != nil && o.nodeClass != nil && *l.nodeClass == *o.nodeClass)) &&
-		slices.EqualFunc(l.requirements, o.requirements, func(a, b v1.NodeSelectorRequirementWithMinValues) bool {
-			return a.Key == b.Key && a.Operator == b.Operator && slices.Equal(a.Values, b.Values) &&
-				(a.MinValues == b.MinValues || (a.MinValues != nil && b.MinValues != nil && *a.MinValues == *b.MinValues))
-		}) &&
+		sameRequirements(l.requirements, o.requirements) &&
 		maps.Equal(l.labels, o.labels) &&
 		l.instanceTypes.Equal(o.instanceTypes, LaunchOption.Equal)
 }
@@ -271,4 +268,13 @@ func (n *NodeClaims) deriveLaunchCapacity() {
 			return state.Value[resources.Resources]{V: resources.Resources(m.Source().capacity())}
 		},
 		func(d *NodeClaimDerived) *resources.Resources { return &d.LaunchCapacity })
+}
+
+// sameRequirements returns whether a NodeClaim's spec.requirements are the same as another's, by their keys,
+// operators, values and minValues, in order, which costs less than a semantic compare of many values.
+func sameRequirements(a, b []v1.NodeSelectorRequirementWithMinValues) bool {
+	return slices.EqualFunc(a, b, func(a, b v1.NodeSelectorRequirementWithMinValues) bool {
+		return a.Key == b.Key && a.Operator == b.Operator && slices.Equal(a.Values, b.Values) &&
+			(a.MinValues == b.MinValues || (a.MinValues != nil && b.MinValues != nil && *a.MinValues == *b.MinValues))
+	})
 }

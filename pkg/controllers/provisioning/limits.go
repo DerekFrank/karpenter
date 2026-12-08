@@ -37,7 +37,7 @@ import (
 )
 
 // ErrCapacityQuotasNotSynced is the refusal of a reservation made before the CapacityQuota store has synced, or
-// against a quota whose enforced selector isn't swept yet, which a caller retries rather than treating as a limit the
+// against a quota that isn't enforced as it admits, which a caller retries rather than treating as a limit the
 // NodeClaim doesn't fit.
 var ErrCapacityQuotasNotSynced = errors.New("waiting for capacityquotas to sync")
 
@@ -108,7 +108,7 @@ func (p *Provisioner) reserveLimits(ctx context.Context, nodePool *v1.NodePool, 
 		// A refused Reserve holds nothing; releasing what it returned keeps that true if it ever returns some.
 		quotaReservation.Release()
 		reservations.Release()
-		// A quota whose new selector isn't swept yet is no limit yet, and the next round retries, as before the
+		// A quota that isn't enforced as Reserve admits is no limit yet, and the next round retries, as before the
 		// CapacityQuota store syncs.
 		if refused.NotSynced {
 			return nil, serrors.Wrap(ErrCapacityQuotasNotSynced, "NodePool", klog.KObj(nodePool), "CapacityQuota", klog.KRef("", refused.Quota))
