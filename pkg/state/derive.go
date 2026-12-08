@@ -198,18 +198,8 @@ func (c *core[K, O, D]) goneLocked(key K) {
 	}
 }
 
-// DeriveOption configures a Derive or a DeriveFrom: FromObject and OnExpire.
+// DeriveOption configures a Derive or a DeriveFrom: OnExpire.
 type DeriveOption interface{ deriveOption() }
-
-type fromObject struct{}
-
-func (fromObject) deriveOption() {}
-
-// FromObject is the option of a Derive whose key and value read only the source entry's object, such as a Node's
-// NodePool label: it recomputes an entry's contribution only when its object changes, so a change of the entry's
-// Derived, such as a pod binding to a Node, costs a comparison. The source's object type is comparable, as a
-// pointer to an API object is, or the Derive panics. A DeriveFrom reads the object through ObjectTile instead.
-func FromObject() DeriveOption { return fromObject{} }
 
 // Keys is a Derive's key: the one key in to that a source entry contributes to, the zero key for none, the set of
 // keys it contributes to, each once, empty for none, or a GenericSelector of them, nil for none.
@@ -233,21 +223,16 @@ type Keys[K1 comparable, O1, D1 any, K2 comparable] interface {
 // key, value and field are pure: key and value read only the source entry, never block and do no I/O. A value that
 // depends on another store's entries reads them from the source's own entry, where a Derive from that store carries
 // them, as a pod's Volumes carry its PVCs' drivers; a key that depends on them is a GenericSelector, which a write of
-// the target re-resolves. FromObject is the option of a Derive that reads only the source's object.
+// the target re-resolves. A Derive that reads only the source's object is a DeriveFrom of its ObjectTile, which
+// recomputes an entry only when its object changes.
 //
-// Derive is DeriveFrom of the tile of from's entries that is the whole entry, which a change of the entry always moves,
-// or, with FromObject, only one of its object: Derive applies from's entries before it returns, and each change of from
+// Derive is DeriveFrom of the tile of from's entries that is the whole entry, which a change of the entry always moves:
+// Derive applies from's entries before it returns, and each change of from
 // after from's lock is released, so to can briefly lag from. to is synced once from is.
 func Derive[K1, K2 comparable, O1, D1, O2, D2, F any, C Contribution[F, C], KS Keys[K1, O1, D1, K2]](from Reader[K1, O1, D1], to *Store[K2, O2, D2],
 	key KS, value func(K1, Entry[O1, D1]) C, field func(*D2) *F, opts ...DeriveOption) *Derivation[K1, K2, O2, D2, C] {
 	cfg := deriveConfigOf[O1](opts)
-	if cfg.fromObject && !reflect.TypeFor[O1]().Comparable() {
-		panic(fmt.Sprintf("FromObject of a store of %s, which isn't comparable", reflect.TypeFor[O1]()))
-	}
-	byObject := cfg.fromObject
-	tile := TileOf(from, func(_ K1, e Entry[O1, D1]) entryTile[O1, D1] {
-		return entryTile[O1, D1]{entry: e, byObject: byObject}
-	})
+	tile := TileOf(from, func(_ K1, e Entry[O1, D1]) entryTile[O1, D1] { return entryTile[O1, D1]{entry: e} })
 	keyOf, selOf, set := recordKeys[K1, Entry[O1, D1], K2, C](any(key))
 	var tileKey func(K1, entryTile[O1, D1]) record[K2, C]
 	var tileSel func(K1, entryTile[O1, D1]) GenericSelector[K2]
@@ -257,29 +242,19 @@ func Derive[K1, K2 comparable, O1, D1, O2, D2, F any, C Contribution[F, C], KS K
 	if selOf != nil {
 		tileSel = func(k K1, t entryTile[O1, D1]) GenericSelector[K2] { return selOf(k, t.entry) }
 	}
-	how := never
-	if byObject {
-		how = onChange
-	}
-	return derive(tile, how, to, tileKey, tileSel, set, func(k K1, t entryTile[O1, D1]) C { return value(k, t.entry) }, field, cfg)
+	return derive(tile, never, to, tileKey, tileSel, set, func(k K1, t entryTile[O1, D1]) C { return value(k, t.entry) }, field, cfg)
 }
 
-// entryTile is a Derive's tile of a source entry: the entry itself. Two compare equal only for a Derive FromObject,
-// and only when they hold the same object, so a plain Derive recomputes on every change of the entry.
-type entryTile[O, D any] struct {
-	entry    Entry[O, D]
-	byObject bool
-}
+// entryTile is a Derive's tile of a source entry: the entry itself. Two never compare equal, so a Derive recomputes on
+// every change of the entry.
+type entryTile[O, D any] struct{ entry Entry[O, D] }
 
-// Equal returns whether the entries hold the same object, for a Derive FromObject, and false otherwise.
-func (e entryTile[O, D]) Equal(o entryTile[O, D]) bool {
-	return e.byObject && any(e.entry.Object) == any(o.entry.Object)
-}
+// Equal returns false: a Derive's tile moves on every change of its entry.
+func (entryTile[O, D]) Equal(entryTile[O, D]) bool { return false }
 
 // deriveConfig is a Derive's or a DeriveFrom's options.
 type deriveConfig struct {
-	fromObject bool
-	expired    func()
+	expired func()
 }
 
 func deriveConfigOf[O1 any](opts []DeriveOption) deriveConfig {
@@ -288,8 +263,6 @@ func deriveConfigOf[O1 any](opts []DeriveOption) deriveConfig {
 		switch o := opt.(type) {
 		case onExpire:
 			cfg.expired = o.fn
-		case fromObject:
-			cfg.fromObject = true
 		default:
 			panic(fmt.Sprintf("%T doesn't configure a Derive from a store of %s", opt, reflect.TypeFor[O1]()))
 		}

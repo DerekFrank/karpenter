@@ -53,8 +53,8 @@ type Object[O comparable] struct{ Object O }
 // Equal reports whether o and other are the same object.
 func (o Object[O]) Equal(other Object[O]) bool { return o.Object == other.Object }
 
-// ObjectTile returns the Tile of store's entries that is their object, for a reader of the object alone, as FromObject
-// is a Derive's.
+// ObjectTile returns the Tile of store's entries that is their object, for a reader of the object alone, such as a
+// DeriveFrom whose key and contribution read only the object.
 func ObjectTile[K comparable, O comparable, D any](store Reader[K, O, D]) *Tile[K, O, D, Object[O]] {
 	return TileOf(store, func(_ K, e Entry[O, D]) Object[O] { return Object[O]{Object: e.Object} })
 }

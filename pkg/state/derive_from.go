@@ -73,7 +73,7 @@ func (c *committedSlots[K1, O1, D1, T]) store(k K1, v any, exists bool) {
 // DeriveFrom keeps one field of the Derived fields of to's entries up to date from the tiles of source's entries, as
 // Derive does from a store's entries. key(key, tile) returns the keys in to a source contributes to, of its tile alone,
 // as a Derive's key does, and contribution(key, tile) is its contribution there, reading the tile and nothing else of
-// the store. field is a Derive's, and opts a Derive's but FromObject: the Tile of the object is ObjectTile. A tile that
+// the store. field and opts are a Derive's; the Tile of the object alone is ObjectTile. A tile that
 // depends on another store's entries reads them from the source's own entry, where a Derive from that store carries
 // them.
 //
@@ -91,9 +91,6 @@ func DeriveFrom[K1, K2 comparable, O1, D1 any, T Equaler[T], O2, D2, F any, C Co
 	source *Tile[K1, O1, D1, T], to *Store[K2, O2, D2], key KS, contribution func(K1, T) C, field func(*D2) *F,
 	opts ...DeriveOption) *Derivation[K1, K2, O2, D2, C] {
 	cfg := deriveConfigOf[O1](opts)
-	if cfg.fromObject {
-		panic("FromObject of a DeriveFrom: the Tile of the object is ObjectTile")
-	}
 	keyOf, selOf, set := recordKeys[K1, T, K2, C](any(key))
 	return derive(source, tiled, to, keyOf, selOf, set, contribution, field, cfg)
 }
@@ -226,9 +223,6 @@ const (
 	// never compares: a plain Derive's tile, the whole entry, is never equal to another, so it recomputes every change,
 	// and keeps no committed record to compare with.
 	never comparing = iota
-	// onChange compares a change's tiles before and after it, and skips one that leaves them equal, keeping no committed
-	// record: a Derive FromObject's, whose object a slot of the same version holds as it was.
-	onChange
 	// tiled compares a change's tiles, and the tile of the slot an apply reads with the one its committed record was
 	// computed from: a DeriveFrom's.
 	tiled

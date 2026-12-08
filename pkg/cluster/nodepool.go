@@ -126,10 +126,10 @@ func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, no
 	// that moves them recounts it one hop later.
 	usage := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimUsageOf,
 		func(f *NodePoolFields) *corev1.ResourceList { return &f.Usage }, expired)
-	state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimStatusUsageOf,
-		func(f *NodePoolFields) *corev1.ResourceList { return &f.StatusUsage }, state.FromObject())
-	counts := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimCountOf,
-		func(f *NodePoolFields) *NodeClaimCounts { return &f.NodeClaims }, state.FromObject(), expired)
+	state.DeriveFrom(nodeClaims.objects, store, nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,
+		func(f *NodePoolFields) *corev1.ResourceList { return &f.StatusUsage })
+	counts := state.DeriveFrom(nodeClaims.objects, store, nodePoolOfNodeClaimObject, nodeClaimCountOf,
+		func(f *NodePoolFields) *NodeClaimCounts { return &f.NodeClaims }, expired)
 	state.DeriveFrom(nodeClaims.objects, store, nodePoolOfNodeClaimObject,
 		func(_ string, t nodeClaimObject) nodeClaimCount {
 			return countOfNodeClaim(t.Object)
@@ -217,11 +217,11 @@ func nodeClaimUsageOf(_ string, e NodeClaimEntry) nodeClaimUsage {
 
 // nodeClaimStatusUsageOf is a NodeClaim's contribution to its NodePool's StatusUsage: its status.capacity and one
 // resources.Node, while it isn't deleting.
-func nodeClaimStatusUsageOf(_ string, e NodeClaimEntry) nodeClaimUsage {
-	if nodeClaimDeleting(e.Object) {
+func nodeClaimStatusUsageOf(_ string, o nodeClaimObject) nodeClaimUsage {
+	if nodeClaimDeleting(o.Object) {
 		return nodeClaimUsage{deleting: true}
 	}
-	return newNodeClaimUsage(e.Object.Status.Capacity)
+	return newNodeClaimUsage(o.Object.Status.Capacity)
 }
 
 func (c nodeClaimUsage) Update(f corev1.ResourceList, prev nodeClaimUsage) corev1.ResourceList {
@@ -243,7 +243,7 @@ type nodeClaimCount struct {
 	deleting state.Count
 }
 
-func nodeClaimCountOf(_ string, e NodeClaimEntry) nodeClaimCount { return countOfNodeClaim(e.Object) }
+func nodeClaimCountOf(_ string, o nodeClaimObject) nodeClaimCount { return countOfNodeClaim(o.Object) }
 
 func countOfNodeClaim(nodeClaim *v1.NodeClaim) nodeClaimCount {
 	if nodeClaimDeleting(nodeClaim) {

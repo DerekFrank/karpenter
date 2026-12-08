@@ -65,13 +65,13 @@ func New(from state.Newest) *Store {
 
 // DeriveLatest derives each DaemonSet's Latest pod from pods, keyed by each pod's controlling DaemonSet.
 func (d *Store) DeriveLatest(pods Pods) {
-	state.Derive(pods, d.store, ownerOf, latestOf, func(f *Derived) *Latest { return &f.Latest }, state.FromObject())
+	state.DeriveFrom(state.ObjectTile(pods), d.store, ownerOf, latestOf, func(f *Derived) *Latest { return &f.Latest })
 }
 
 // ownerOf is the DaemonSet that controls a pod, or none.
-func ownerOf(_ types.NamespacedName, e PodEntry) types.NamespacedName {
-	if owner := metav1.GetControllerOf(e.Object); owner != nil && owner.Kind == "DaemonSet" {
-		return types.NamespacedName{Namespace: e.Object.Namespace, Name: owner.Name}
+func ownerOf(_ types.NamespacedName, o state.Object[*corev1.Pod]) types.NamespacedName {
+	if owner := metav1.GetControllerOf(o.Object); owner != nil && owner.Kind == "DaemonSet" {
+		return types.NamespacedName{Namespace: o.Object.Namespace, Name: owner.Name}
 	}
 	return types.NamespacedName{}
 }

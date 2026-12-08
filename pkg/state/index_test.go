@@ -383,30 +383,26 @@ var _ = ginkgo.Describe("Index", func() {
 	})
 })
 
-var _ = ginkgo.Describe("Derive FromObject", func() {
+var _ = ginkgo.Describe("DeriveFrom ObjectTile", func() {
 	ginkgo.It("should recompute a source only on a change of its object, and a plain Derive on every change of its entry", func() {
 		nodeClaims := newNodeClaims()
-		var fromObject, plain atomic.Int64
-		Derive(nodeClaims.Reader, newPools(), poolOf, func(k types.NamespacedName, e nodeClaimEntry) usage {
-			fromObject.Add(1)
-			return usageOf(k, e)
-		}, usageField, FromObject())
+		var byObject, plain atomic.Int64
+		DeriveFrom(ObjectTile(nodeClaims.Reader), newPools(), func(k types.NamespacedName, o Object[*v1.NodeClaim]) string {
+			return poolOf(k, nodeClaimEntry{Object: o.Object})
+		}, func(k types.NamespacedName, o Object[*v1.NodeClaim]) usage {
+			byObject.Add(1)
+			return usageOf(k, nodeClaimEntry{Object: o.Object})
+		}, usageField)
 		Derive(nodeClaims.Reader, newPools(), poolOf, func(k types.NamespacedName, e nodeClaimEntry) usage {
 			plain.Add(1)
 			return usageOf(k, e)
 		}, usageField)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
-		Expect([]int64{fromObject.Load(), plain.Load()}).To(Equal([]int64{1, 1}))
+		Expect([]int64{byObject.Load(), plain.Load()}).To(Equal([]int64{1, 1}))
 		// A new slot of the same object, as a sweep stores.
 		nodeClaims.s.touch(types.NamespacedName{Name: "a"})
-		Expect([]int64{fromObject.Load(), plain.Load()}).To(Equal([]int64{1, 2}), "want only the plain Derive recomputed on the same object")
+		Expect([]int64{byObject.Load(), plain.Load()}).To(Equal([]int64{1, 2}), "want only the plain Derive recomputed on the same object")
 		put(nodeClaims, nodeClaim("a", "x", 2, "4"))
-		Expect([]int64{fromObject.Load(), plain.Load()}).To(Equal([]int64{2, 3}))
-	})
-	ginkgo.It("should panic on a FromObject of an object that isn't comparable", func() {
-		pods, nodes := NewStore[types.NamespacedName, testPod, struct{}](), newPools()
-		key := func(_ types.NamespacedName, e testPodEntry) string { return e.Object.Node }
-		value := func(types.NamespacedName, testPodEntry) usage { return usage{} }
-		Expect(func() { Derive(pods.Reader, nodes, key, value, usageField, FromObject()) }).To(PanicWith(ContainSubstring("isn't comparable")))
+		Expect([]int64{byObject.Load(), plain.Load()}).To(Equal([]int64{2, 3}))
 	})
 })

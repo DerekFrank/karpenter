@@ -147,9 +147,9 @@ type nominationDerivation = state.Derivation[types.NamespacedName, string, *v1.N
 // keyed by the NodeClaim the scheduling pass placed the pod on, an in-flight one among them, which no key from the pod
 // could find. The pod is the source, so a pod that goes, or is recreated, ends its nomination.
 func (n *NodeClaims) deriveNominations(pods *pod.Store) {
-	n.nominations = state.Derive(pods.Reader, n.store, func(types.NamespacedName, pod.Entry) string { return "" },
-		func(types.NamespacedName, pod.Entry) state.Count { return 0 },
-		func(f *NodeClaimDerived) *int { return &f.Nominations }, state.FromObject())
+	n.nominations = state.DeriveFrom(state.ObjectTile(pods.Reader), n.store, func(types.NamespacedName, state.Object[*corev1.Pod]) string { return "" },
+		func(types.NamespacedName, state.Object[*corev1.Pod]) state.Count { return 0 },
+		func(f *NodeClaimDerived) *int { return &f.Nominations })
 }
 
 type deletingDerivation = state.Derivation[string, string, *v1.NodeClaim, NodeClaimDerived, state.Value[bool]]
@@ -165,9 +165,9 @@ func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKin
 	return &NodeClaims{
 		Reader: store.Reader,
 		store:  store,
-		deleting: state.Derive(store.Reader, store, func(name string, _ NodeClaimEntry) string { return name },
-			func(_ string, e NodeClaimEntry) state.Value[bool] { return state.Value[bool]{V: deleted(e.Object)} },
-			func(f *NodeClaimDerived) *bool { return &f.Deleting }, state.FromObject(),
+		deleting: state.DeriveFrom(objects, store, func(name string, _ nodeClaimObject) string { return name },
+			func(_ string, o nodeClaimObject) state.Value[bool] { return state.Value[bool]{V: deleted(o.Object)} },
+			func(f *NodeClaimDerived) *bool { return &f.Deleting },
 			state.OnExpire(countHoldExpiry(metrics.NodeClaimClaimStore))),
 		byProviderID: state.NewIndexFrom(store, objects, func(_ string, o state.Object[*v1.NodeClaim]) []string {
 			return lo.Ternary(o.Object.Status.ProviderID != "", []string{o.Object.Status.ProviderID}, nil)
@@ -267,7 +267,8 @@ func sameUsage(a, b node.Usage) bool {
 func same(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }
 
 // deleted returns whether the NodeClaim is being deleted or its instance is terminating: the NodeClaim's own part of
-// NodeView.Deleting, which a FromObject Derive, reading neither the deletion mark nor the linked Node, reads alone.
+// NodeView.Deleting, which a DeriveFrom of the object tile, reading neither the deletion mark nor the linked Node,
+// reads alone.
 func deleted(nodeClaim *v1.NodeClaim) bool {
 	return !nodeClaim.DeletionTimestamp.IsZero() || conditionTrue(nodeClaim, v1.ConditionTypeInstanceTerminating)
 }

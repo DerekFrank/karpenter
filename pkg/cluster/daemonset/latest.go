@@ -22,6 +22,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -54,8 +55,8 @@ type latestContribution struct {
 	requests  corev1.ResourceList
 }
 
-func latestOf(k types.NamespacedName, e PodEntry) latestContribution {
-	return latestContribution{pod: k, createdAt: e.Object.CreationTimestamp.Time, requests: resources.RequestsForPods(e.Object)}
+func latestOf(k types.NamespacedName, o state.Object[*corev1.Pod]) latestContribution {
+	return latestContribution{pod: k, createdAt: o.Object.CreationTimestamp.Time, requests: resources.RequestsForPods(o.Object)}
 }
 
 // present returns whether c is a pod's.
