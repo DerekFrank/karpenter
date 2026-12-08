@@ -17,6 +17,8 @@ limitations under the License.
 package cluster
 
 import (
+	"slices"
+
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -248,7 +250,11 @@ func launchOptionsOf(_ string, e NodeClaimEntry) []InstanceTypeKey {
 	if named.Operator() != corev1.NodeSelectorOpIn {
 		return nil
 	}
-	return lo.Map(named.Values(), func(name string, _ int) InstanceTypeKey {
+	// Sorted, since a set's values come in no order: an unchanged set, as on a status Patch, then compares equal to the
+	// keys its Reads indexed it under, and the index has no work.
+	names := named.Values()
+	slices.Sort(names)
+	return lo.Map(names, func(name string, _ int) InstanceTypeKey {
 		return InstanceTypeKey{NodeClass: *nodeClaim.Spec.NodeClassRef, Name: name}
 	})
 }

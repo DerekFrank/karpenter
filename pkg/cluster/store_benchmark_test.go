@@ -386,3 +386,43 @@ func BenchmarkNodeClaimsList(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkClusterNodeClaimLaunchOptions creates an in-flight NodeClaim whose requirements name 600 instance types,
+// patches its status, and removes it, among 450 other in-flight NodeClaims naming the same instance types, as a
+// scale-out's parallel creates do: the NodePool usage's and the CapacityQuota usage's Reads index each one by every
+// instance type it names.
+func BenchmarkClusterNodeClaimLaunchOptions(b *testing.B) {
+	names := make([]string, 600)
+	for i := range names {
+		names[i] = fmt.Sprintf("instance-type-%d", i)
+	}
+	inFlight := func(i int) *v1.NodeClaim {
+		nc := &v1.NodeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("in-flight-%d", i), UID: types.UID(fmt.Sprintf("in-flight-uid-%d", i)),
+				Labels: map[string]string{v1.NodePoolLabelKey: fmt.Sprintf("pool-%d", i%10)}},
+			Spec: v1.NodeClaimSpec{NodeClassRef: test.NodeClaim().Spec.NodeClassRef, Requirements: []v1.NodeSelectorRequirementWithMinValues{
+				{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: slices.Clone(names)},
+			}},
+		}
+		return nc
+	}
+	f := newStoreFixture(0, 0)
+	f.ingest()
+	for i := range 450 {
+		nc := inFlight(i)
+		f.version(nc)
+		f.srcs.Put(nc)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		nc := inFlight(450 + i)
+		f.version(nc)
+		f.srcs.Put(nc)
+		nc = nc.DeepCopy()
+		nc.StatusConditions().SetTrue(v1.ConditionTypeLaunched)
+		f.version(nc)
+		f.srcs.Put(nc)
+		f.srcs.Remove(nc)
+	}
+}

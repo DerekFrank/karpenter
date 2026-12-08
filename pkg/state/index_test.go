@@ -18,6 +18,7 @@ package state
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -127,6 +128,33 @@ var _ = ginkgo.Describe("Index", func() {
 		pods.Feed(pod("a"), testPod{PVCs: []string{"x"}})
 		Expect(keysOf(mounts, pvc("y"))).To(BeEmpty(), "y once a's entry no longer returns it")
 		Expect(keysOf(mounts, pvc("x"))).To(Equal([]types.NamespacedName{pod("a")}))
+	})
+	ginkgo.It("should follow an entry with many values, repeated and reordered, as it moves between them", func() {
+		pods, mounts := newTestPods()
+		names := func(from, to int) []string {
+			var out []string
+			for i := from; i < to; i++ {
+				out = append(out, fmt.Sprintf("v-%d", i))
+			}
+			return out
+		}
+		pods.Feed(pod("a"), testPod{PVCs: append(names(0, 100), names(0, 100)...)})
+		for _, name := range names(0, 100) {
+			Expect(keysOf(mounts, pvc(name))).To(Equal([]types.NamespacedName{pod("a")}), name)
+		}
+		moved := names(50, 150)
+		slices.Reverse(moved)
+		pods.Feed(pod("a"), testPod{PVCs: moved})
+		for _, name := range names(0, 50) {
+			Expect(keysOf(mounts, pvc(name))).To(BeEmpty(), name+" once a moved off it")
+		}
+		for _, name := range names(50, 150) {
+			Expect(keysOf(mounts, pvc(name))).To(Equal([]types.NamespacedName{pod("a")}), name)
+		}
+		pods.Feed(pod("a"), testPod{})
+		for _, name := range names(0, 150) {
+			Expect(keysOf(mounts, pvc(name))).To(BeEmpty(), name+" once a is removed")
+		}
 	})
 	ginkgo.It("should follow an object store's objects and their removal", func() {
 		nodeClaims := newNodeClaims()

@@ -170,15 +170,12 @@ func (x *Index[K, O, D, I, V]) updateLocked(key K, next *slot[O, D, I]) {
 	if slices.Equal(prev, values) {
 		return
 	}
-	for _, v := range prev {
-		if !slices.Contains(values, v) {
-			x.removeLocked(v, key)
-		}
+	removed, added := diff(prev, values)
+	for _, v := range removed {
+		x.removeLocked(v, key)
 	}
-	for _, v := range values {
-		if !slices.Contains(prev, v) {
-			x.addLocked(v, key)
-		}
+	for _, v := range added {
+		x.addLocked(v, key)
 	}
 	if len(values) == 0 {
 		delete(x.of, key)
@@ -205,9 +202,31 @@ func (x *Index[K, O, D, I, V]) removeLocked(v V, key K) {
 	x.keys.Store(v, slices.Delete(slices.Clone(keys), i, i+1))
 }
 
+// linearMax is the most values unique and diff compare pairwise: beyond it, they compare through a set, so that an
+// entry with many values, such as a NodeClaim naming every instance type it could launch as, costs O(values).
+const linearMax = 16
+
 // unique returns values without repeats, in their order, copying them only if they repeat, since they can be the
-// entry's. An entry returns few values, so it compares each with those before it.
+// entry's.
 func unique[V comparable](values []V) []V {
+	if len(values) > linearMax {
+		seen := make(map[V]struct{}, len(values))
+		for i, v := range values {
+			if _, ok := seen[v]; !ok {
+				seen[v] = struct{}{}
+				continue
+			}
+			out := slices.Clone(values[:i])
+			for _, v := range values[i+1:] {
+				if _, ok := seen[v]; !ok {
+					seen[v] = struct{}{}
+					out = append(out, v)
+				}
+			}
+			return out
+		}
+		return values
+	}
 	for i := 1; i < len(values); i++ {
 		if slices.Contains(values[:i], values[i]) {
 			out := slices.Clone(values[:i])
@@ -220,4 +239,39 @@ func unique[V comparable](values []V) []V {
 		}
 	}
 	return values
+}
+
+// diff returns the values of prev not in next, and those of next not in prev, each unique.
+func diff[V comparable](prev, next []V) (removed, added []V) {
+	if len(prev) <= linearMax && len(next) <= linearMax {
+		for _, v := range prev {
+			if !slices.Contains(next, v) {
+				removed = append(removed, v)
+			}
+		}
+		for _, v := range next {
+			if !slices.Contains(prev, v) {
+				added = append(added, v)
+			}
+		}
+		return removed, added
+	}
+	in := make(map[V]bool, len(prev)+len(next)) // whether each value is in next
+	for _, v := range next {
+		in[v] = true
+	}
+	for _, v := range prev {
+		if !in[v] {
+			removed = append(removed, v)
+		}
+	}
+	for _, v := range prev {
+		in[v] = false
+	}
+	for _, v := range next {
+		if in[v] {
+			added = append(added, v)
+		}
+	}
+	return removed, added
 }
