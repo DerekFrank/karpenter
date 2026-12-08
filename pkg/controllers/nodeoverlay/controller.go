@@ -108,7 +108,7 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		var published int64
 		if ok {
 			nc, _ := c.nodeClasses.Get(*ref, client.UnsafeDisableDeepCopy)
-			published = nc.Intent.Published.Value
+			published = cluster.ProgressOf(nc).Published
 			its, ok = c.instanceTypes.NodeClass(*ref)
 		}
 		if !ok {
@@ -150,12 +150,7 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 
 	capacity, price := adjustmentsOf(valid, nodeClassInstanceTypes)
-	if err := c.adjustments.Publish(capacity, price, evaluated); err != nil {
-		if errors.IsConflict(err) || errors.IsNotFound(err) {
-			return reconcile.Result{Requeue: true}, nil
-		}
-		return reconcile.Result{}, err
-	}
+	c.adjustments.Publish(capacity, price, evaluated)
 
 	// If some NodePools' instance types aren't synced, return the aggregated errors so controller-runtime logs them via
 	// its standard "Reconciler error" path and retries through the rate limiter; the controller also wakes once they
@@ -253,7 +248,7 @@ func (c *Controller) wakes() source.SyncingSource {
 			return nodePoolInputs{Labels: e.Object.Spec.Template.Labels, NodeClass: e.Object.Spec.Template.Spec.NodeClassRef}
 		}),
 		c.nodeClasses.Source(func(_ v1.NodeClassReference, e cluster.NodeClassEntry) any {
-			return [2]int64{e.Object.GetGeneration(), e.Intent.Published.Value}
+			return [2]int64{e.Object.GetGeneration(), cluster.ProgressOf(e).Published}
 		}),
 		c.instanceTypes.Source(func(_ cluster.InstanceTypeKey, e cluster.InstanceTypeEntry) any {
 			return published{Object: reflect.ValueOf(e.Object.InstanceType).Pointer(), Generation: e.Object.Generation}

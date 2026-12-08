@@ -17,14 +17,14 @@ limitations under the License.
 package cluster
 
 import (
+	"errors"
+
 	"github.com/samber/lo"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
-	"sigs.k8s.io/karpenter/pkg/metrics"
-	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 // InstanceTypePublisher is the handle of the instance type and offering stores, and of each NodeClass's published and
@@ -39,56 +39,71 @@ func newInstanceTypePublisher(instanceTypes *InstanceTypes, nodeClasses *NodeCla
 }
 
 // Publish makes set the instance types and offerings of the NodeClass ref names, entry by entry (see publish), then
-// records set's generation as the NodeClass's published generation with an Update of e, the NodeClass's entry as the
-// caller read it, with a copy, before it asked the provider, and then as its attempted generation (Attempt). A
-// NodeClass that changed since conflicts the published generation's write, as does another write of the field: Publish
-// returns the Update's error, for which apierrors.IsConflict or IsNotFound is true, before it records the attempt, and
-// the caller requeues, recomputing from the NodeClass as it is now. The entries are published either way.
+// records set's generation as the NodeClass's published and attempted generations, conditioned on e, the NodeClass's
+// entry as the caller read it before it asked the provider. A NodeClass that changed since, by UID or
+// resourceVersion, conflicts the published generation's write, as does another write of it: Publish returns a
+// Conflict, or a NotFound for a NodeClass that's gone, and records nothing, and the caller requeues, recomputing from
+// the NodeClass as it is now. The entries are published either way.
 func (p *InstanceTypePublisher) Publish(ref v1.NodeClassReference, e *NodeClassEntry, set cloudprovider.InstanceTypeSet) error {
 	p.instanceTypes.publish(ref, set)
-	if e.Intent.Published.Value != set.ObservedGeneration {
-		e.Intent.Published = state.Intended[int64]{Value: set.ObservedGeneration}
-		k := p.nodeClasses.kind(ref)
-		if k == nil {
-			return nil
-		}
-		if err := k.published.Update(ref.Name, e); err != nil {
-			return err
-		}
-	}
-	return p.Attempt(ref, set.ObservedGeneration)
-}
-
-// Attempt records generation as the generation of the NodeClass ref names that the feed last asked the provider about,
-// whatever the outcome, so that the NodeClass is no longer pending at it: once the published generation is written for
-// a set, and on its own for a provider error, a timeout, or a provider behind the generation. The value doesn't depend
-// on the entry, so it reads the entry afresh and writes again on a conflict, and it writes nothing to a NodeClass
-// that's gone. It returns a conflict once its retries run out, for the caller to requeue.
-func (p *InstanceTypePublisher) Attempt(ref v1.NodeClassReference, generation int64) error {
 	k := p.nodeClasses.kind(ref)
 	if k == nil {
 		return nil
 	}
-	return intent.Write(k.store.Reader, k.attempted, func(i *NodeClassIntent) *state.Intended[int64] { return &i.Attempted },
-		metrics.NodeClassIntentStore, metrics.AttemptedIntentField, ref.Name, state.Intended[int64]{Value: generation})
+	if ProgressOf(*e).Published == set.ObservedGeneration {
+		p.Attempt(ref, set.ObservedGeneration)
+		return nil
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	cur, ok := k.store.Get(ref.Name, client.UnsafeDisableDeepCopy)
+	if !ok {
+		return apierrors.NewNotFound(nodeClassResource(k.gk), ref.Name)
+	}
+	progress, _ := k.current(ref.Name)
+	if !sameVersion(cur.Object, e.Object) || progress.Published != ProgressOf(*e).Published {
+		return apierrors.NewConflict(nodeClassResource(k.gk), ref.Name, errors.New("the NodeClass or its published generation changed since it was read"))
+	}
+	progress.Published, progress.Attempted = set.ObservedGeneration, set.ObservedGeneration
+	k.progress.Feed(ref.Name, progress)
+	return nil
 }
 
-// Drop clears the published and attempted generations of a NodeClass that's gone, then drops its instance types and
-// offerings, so that no reader sees its published generation without its entries. A clear that conflicts once its
-// retries run out returns the conflict before the entries drop, for the caller to requeue.
-func (p *InstanceTypePublisher) Drop(ref v1.NodeClassReference) error {
+// sameVersion returns whether a and b are one version of one NodeClass, by UID and resourceVersion.
+func sameVersion(a, b client.Object) bool {
+	return a.GetUID() == b.GetUID() && a.GetResourceVersion() == b.GetResourceVersion()
+}
+
+// Attempt records generation as the generation of the NodeClass ref names that the feed last asked the provider about,
+// whatever the outcome, so that the NodeClass is no longer pending at it: with the published generation for a set, and
+// on its own for a provider error, a timeout, or a provider behind the generation. It records nothing for a NodeClass
+// that's gone.
+func (p *InstanceTypePublisher) Attempt(ref v1.NodeClassReference, generation int64) {
+	k := p.nodeClasses.kind(ref)
+	if k == nil {
+		return
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if _, ok := k.store.Get(ref.Name, client.UnsafeDisableDeepCopy); !ok {
+		return
+	}
+	progress, _ := k.current(ref.Name)
+	progress.Attempted = generation
+	k.progress.Feed(ref.Name, progress)
+}
+
+// Drop drops the feed's progress on a NodeClass that's gone, then its instance types and offerings, so that no reader
+// sees its published generation without its entries. A NodeClass the store holds again keeps its own progress.
+func (p *InstanceTypePublisher) Drop(ref v1.NodeClassReference) {
 	if k := p.nodeClasses.kind(ref); k != nil {
-		if err := intent.Write(k.store.Reader, k.published, func(i *NodeClassIntent) *state.Intended[int64] { return &i.Published },
-			metrics.NodeClassIntentStore, metrics.PublishedIntentField, ref.Name, state.Intended[int64]{}); err != nil {
-			return err
+		k.mu.Lock()
+		if _, own := k.current(ref.Name); !own {
+			k.progress.Feed(ref.Name, FeedProgress{})
 		}
-		if err := intent.Write(k.store.Reader, k.attempted, func(i *NodeClassIntent) *state.Intended[int64] { return &i.Attempted },
-			metrics.NodeClassIntentStore, metrics.AttemptedIntentField, ref.Name, state.Intended[int64]{}); err != nil {
-			return err
-		}
+		k.mu.Unlock()
 	}
 	p.instanceTypes.publish(ref, cloudprovider.InstanceTypeSet{})
-	return nil
 }
 
 // publish makes set the NodeClass's instance types and offerings, entry by entry, as an informer's relist does: it

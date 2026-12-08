@@ -19,10 +19,12 @@ package cluster
 import (
 	"context"
 	"iter"
+	"sync"
 
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/status"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -30,34 +32,53 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
-	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
-// NodeClassEntry is a NodeClass's entry: the provider's NodeClass and the generations of it the instance type feed
-// published and attempted. Nothing is derived about a NodeClass.
-type NodeClassEntry = state.Entry[status.Object, struct{}, NodeClassIntent]
+// NodeClassEntry is a NodeClass's entry: the provider's NodeClass, and the instance type feed's progress on it.
+type NodeClassEntry = state.Entry[status.Object, NodeClassDerived, struct{}]
 
-// NodeClassIntent is what Karpenter decided about a NodeClass. It drops with the NodeClass.
-type NodeClassIntent struct {
-	// Published is the NodeClass generation whose instance types the feed last published, written through the feed's
-	// published handle once every instance type and offering of the set is fed, even an empty set. The NodeClass is
-	// synced while it's the NodeClass's generation (Published).
-	Published state.Intended[int64]
-	// Attempted is the NodeClass generation the feed last asked the provider about, written through the feed's attempted
-	// handle after every outcome of the ask: a published set, an empty one, a provider error or timeout, or a provider
-	// behind the generation. While it's behind the NodeClass's generation the NodeClass is pending; once it's caught up
-	// and Published hasn't, the NodeClass failed (FeedStatusOf).
-	Attempted state.Intended[int64]
-	// OverlaysEvaluated is the published generation whose instance types the nodeoverlay controller last matched the
-	// NodeOverlays against, written through the Adjustments handle. With the NodeOverlay feature gate, a NodePool's
-	// instance types aren't synced until it's its NodeClass's Published, so a republish reads as unevaluated until the
-	// controller evaluates it.
-	OverlaysEvaluated state.Intended[int64]
+// NodeClassDerived are the fields derived about a NodeClass.
+type NodeClassDerived struct {
+	// Progress is the instance type feed's progress record of the NodeClass's name, carried from its kind's progress
+	// store. It's the NodeClass's own only while its UID is the NodeClass's: read it with ProgressOf.
+	Progress FeedProgress
 }
 
-type nodeClassStore = state.Store[string, status.Object, struct{}, NodeClassIntent]
+// FeedProgress is the instance type feed's progress on a NodeClass, a plain store's object keyed by the NodeClass's
+// name within its kind. It carries the UID of the NodeClass it's of, so a NodeClass recreated under the name never reads
+// its predecessor's generations as its own. It's dropped once the NodeClass is gone.
+type FeedProgress struct {
+	// UID is that of the NodeClass the record is of.
+	UID types.UID
+	// Published is the NodeClass generation whose instance types the feed last published, recorded by
+	// InstanceTypePublisher once every instance type and offering of the set is fed, even an empty set. The NodeClass is
+	// synced while it's the NodeClass's generation (Published).
+	Published int64
+	// Attempted is the NodeClass generation the feed last asked the provider about, recorded by InstanceTypePublisher
+	// after every outcome of the ask: a published set, an empty one, a provider error or timeout, or a provider behind
+	// the generation. While it's behind the NodeClass's generation the NodeClass is pending; once it's caught up and
+	// Published hasn't, the NodeClass failed (FeedStatusOf).
+	Attempted int64
+	// OverlaysEvaluated is the published generation whose instance types the nodeoverlay controller last matched the
+	// NodeOverlays against, recorded through the Adjustments handle. With the NodeOverlay feature gate, a NodePool's
+	// instance types aren't synced until it's its NodeClass's Published, so a republish reads as unevaluated until the
+	// controller evaluates it.
+	OverlaysEvaluated int64
+}
+
+// ProgressOf returns the feed's progress on the NodeClass of e: the record of its name if it's of the NodeClass's UID,
+// and none otherwise.
+func ProgressOf(e NodeClassEntry) FeedProgress {
+	if e.Object == nil || e.Derived.Progress.UID != e.Object.GetUID() {
+		return FeedProgress{}
+	}
+	return e.Derived.Progress
+}
+
+type nodeClassStore = state.Store[string, status.Object, NodeClassDerived, struct{}]
+
+type feedProgressEntry = state.Entry[FeedProgress, struct{}, struct{}]
 
 // NodeClasses are the provider's NodeClasses: an object store for each kind GetSupportedNodeClasses returns, keyed by
 // name within its kind, and read by the NodeClassReference a NodePool's nodeClassRef holds. The NodeClass objects are
@@ -66,40 +87,67 @@ type NodeClasses struct {
 	kinds []*nodeClassKind // bounded: the kinds the provider supports
 }
 
-// nodeClassKind is one kind of NodeClass, its store, and the handles of the intent on its entries.
+// nodeClassKind is one kind of NodeClass, its store, and the store of the feed's progress on each, which a Derive
+// carries onto the NodeClass's entry.
 type nodeClassKind struct {
 	gk    schema.GroupKind
 	store *nodeClassStore
-	// published and attempted are the handles of the published and attempted generations, each the instance type
-	// feed's alone, which it holds through InstanceTypePublisher.
-	published *state.Intent[string, status.Object, struct{}, NodeClassIntent, int64]
-	attempted *state.Intent[string, status.Object, struct{}, NodeClassIntent, int64]
-	// evaluated is the handle of the overlay evaluation, which the Adjustments handle holds.
-	evaluated *state.Intent[string, status.Object, struct{}, NodeClassIntent, int64]
+	// progress is the feed's progress on each NodeClass of the kind, by name. Its writes are read-modify-writes of a
+	// record two writers share, the instance type feed through InstanceTypePublisher and the nodeoverlay controller
+	// through Adjustments, and the drop of a gone NodeClass's record, so mu serializes them.
+	mu       sync.Mutex
+	progress *state.Store[string, FeedProgress, struct{}, struct{}]
 }
 
-// newNodeClasses returns a store for each of the provider's NodeClass kinds, following sources.
+// newNodeClasses returns a store for each of the provider's NodeClass kinds, following sources, and the store of the
+// feed's progress on each, carried onto the NodeClass's entry.
 func newNodeClasses(clk clock.Clock, sources Sources, kinds []status.Object) *NodeClasses {
 	n := &NodeClasses{}
 	for _, example := range kinds {
-		store := state.NewObjectStore[string, status.Object, struct{}, NodeClassIntent](sources(example), state.WithClock(clk))
-		gk := object.GVK(example).GroupKind()
-		n.kinds = append(n.kinds, &nodeClassKind{
-			gk:    gk,
-			store: store,
-			published: intent.New(store, nodeClassResource(gk), metrics.NodeClassIntentStore, metrics.PublishedIntentField,
-				func(i *NodeClassIntent) *state.Intended[int64] { return &i.Published }),
-			attempted: intent.New(store, nodeClassResource(gk), metrics.NodeClassIntentStore, metrics.AttemptedIntentField,
-				func(i *NodeClassIntent) *state.Intended[int64] { return &i.Attempted }),
-			evaluated: intent.New(store, nodeClassResource(gk), metrics.NodeClassIntentStore, metrics.OverlaysEvaluatedIntentField,
-				func(i *NodeClassIntent) *state.Intended[int64] { return &i.OverlaysEvaluated }),
+		k := &nodeClassKind{
+			gk:       object.GVK(example).GroupKind(),
+			store:    state.NewObjectStore[string, status.Object, NodeClassDerived, struct{}](sources(example), state.WithClock(clk)),
+			progress: state.NewStore[string, FeedProgress, struct{}, struct{}](),
+		}
+		state.Derive(k.progress.Reader, k.store,
+			func(name string, _ feedProgressEntry) string { return name },
+			func(_ string, e feedProgressEntry) state.Value[FeedProgress] {
+				return state.Value[FeedProgress]{V: e.Object}
+			},
+			func(f *NodeClassDerived) *FeedProgress { return &f.Progress })
+		// A NodeClass that's gone, or whose name another took, takes its record with it.
+		k.store.Subscribe(func(c state.Change[string, status.Object, NodeClassDerived, struct{}]) {
+			if c.Exists {
+				return
+			}
+			k.mu.Lock()
+			defer k.mu.Unlock()
+			if _, own := k.current(c.Key); !own {
+				k.progress.Feed(c.Key, FeedProgress{})
+			}
 		})
+		n.kinds = append(n.kinds, k)
 	}
 	return n
 }
 
-// nodeClassResource names a kind of NodeClass in the errors of an Update of its intent. Core knows the provider's kinds
-// but not their resources, so it names the kind rather than guess its plural.
+// current returns the progress record of the NodeClass named name, and whether it's the NodeClass's own: the store
+// holds the NodeClass, and the record is of its UID. Another record reads as the zero FeedProgress, with the UID of
+// the NodeClass the store holds, from which a write starts. Call it with mu held.
+func (k *nodeClassKind) current(name string) (FeedProgress, bool) {
+	nc, held := k.store.Get(name, client.UnsafeDisableDeepCopy)
+	if !held {
+		return FeedProgress{}, false
+	}
+	p, _ := k.progress.Get(name, client.UnsafeDisableDeepCopy)
+	if p.Object.UID != nc.Object.GetUID() {
+		return FeedProgress{UID: nc.Object.GetUID()}, false
+	}
+	return p.Object, true
+}
+
+// nodeClassResource names a kind of NodeClass in the errors of a write of the feed's progress. Core knows the
+// provider's kinds but not their resources, so it names the kind rather than guess its plural.
 func nodeClassResource(gk schema.GroupKind) schema.GroupResource {
 	return schema.GroupResource{Group: gk.Group, Resource: gk.Kind}
 }
@@ -119,9 +167,9 @@ func (k *nodeClassKind) ref(name string) v1.NodeClassReference {
 	return v1.NodeClassReference{Group: k.gk.Group, Kind: k.gk.Kind, Name: name}
 }
 
-// Get returns the NodeClass ref names, and whether the store holds it, as a Reader's Get does: its Intent is a copy,
-// unless client.UnsafeDisableDeepCopy, for a caller that writes it through its handle. The object is the store's own
-// either way, since a provider's NodeClass has no DeepCopy of the interface's type: never change it.
+// Get returns the NodeClass ref names, and whether the store holds it, as a Reader's Get does. The object is the store's
+// own with or without client.UnsafeDisableDeepCopy, since a provider's NodeClass has no DeepCopy of the interface's
+// type: never change it.
 func (n *NodeClasses) Get(ref v1.NodeClassReference, opts ...client.GetOption) (NodeClassEntry, bool) {
 	k := n.kind(ref)
 	if k == nil {
@@ -188,7 +236,8 @@ func (n *NodeClasses) sources(on func(v1.NodeClassReference, NodeClassEntry) any
 // Published returns whether the NodeClass's instance types are published for its current generation: the feed has fed
 // the set the provider reported for it, which may be empty.
 func Published(e NodeClassEntry) bool {
-	return e.Object != nil && e.Intent.Published.Value != 0 && e.Intent.Published.Value == e.Object.GetGeneration()
+	published := ProgressOf(e).Published
+	return e.Object != nil && published != 0 && published == e.Object.GetGeneration()
 }
 
 // FeedStatus is where the instance type feed stands on a NodeClass's current generation.
@@ -215,7 +264,7 @@ func FeedStatusOf(e NodeClassEntry, ok bool) FeedStatus {
 		return FeedMissing
 	case Published(e):
 		return FeedPublished
-	case e.Intent.Attempted.Value < e.Object.GetGeneration():
+	case ProgressOf(e).Attempted < e.Object.GetGeneration():
 		return FeedPending
 	default:
 		return FeedFailed
@@ -228,7 +277,8 @@ func FeedInputs(_ v1.NodeClassReference, e NodeClassEntry) any {
 	if e.Object == nil {
 		return nil
 	}
-	return [3]int64{e.Object.GetGeneration(), e.Intent.Published.Value, e.Intent.Attempted.Value}
+	p := ProgressOf(e)
+	return [3]int64{e.Object.GetGeneration(), p.Published, p.Attempted}
 }
 
 // multiSource starts several sources on one queue, and is synced once each is.

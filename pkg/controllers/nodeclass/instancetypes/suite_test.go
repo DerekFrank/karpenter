@@ -231,7 +231,7 @@ var _ = Describe("Feed", func() {
 			Expect(nodeClass.Generation).To(BeNumerically(">", generation))
 			Eventually(func(g Gomega) {
 				e, _ := s.NodeClasses.Get(refOf(nodeClass.Name))
-				g.Expect(e.Intent.Published.Value).To(Equal(nodeClass.Generation))
+				g.Expect(cluster.ProgressOf(e).Published).To(Equal(nodeClass.Generation))
 				g.Expect(instanceTypeNames(nodeClass.Name)).To(ConsistOf("changed"))
 			}).Should(Succeed())
 		})
@@ -299,7 +299,7 @@ var _ = Describe("Feed", func() {
 			Expect(lo.Must(feed.Reconcile(ctx, request(nodeClass.Name)))).To(Equal(reconcile.Result{RequeueAfter: instancetypes.Resync}))
 			Expect(feedStatus(nodeClass.Name)).To(Equal(cluster.FeedPublished))
 			e, _ := s.NodeClasses.Get(refOf(nodeClass.Name))
-			Expect(e.Intent.Attempted.Value).To(Equal(nodeClass.Generation))
+			Expect(cluster.ProgressOf(e).Attempted).To(Equal(nodeClass.Generation))
 			Expect(instanceTypeNames(nodeClass.Name)).To(BeEmpty())
 		})
 		It("should leave a NodeClass failed, not pending, when the provider errors", func() {
@@ -350,7 +350,7 @@ var _ = Describe("Feed", func() {
 					return
 				}
 				drops.Add(1)
-				if e, _ := s.NodeClasses.Get(refOf(nodeClass.Name), client.UnsafeDisableDeepCopy); e.Intent.Published.Value != 0 {
+				if e, _ := s.NodeClasses.Get(refOf(nodeClass.Name), client.UnsafeDisableDeepCopy); cluster.ProgressOf(e).Published != 0 {
 					publishedAtDrop.Add(1)
 				}
 			})

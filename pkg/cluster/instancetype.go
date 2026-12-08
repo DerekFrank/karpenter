@@ -199,7 +199,7 @@ func (i *InstanceTypes) NodePool(nodePool *v1.NodePool) (cloudprovider.InstanceT
 // current generation and, with the NodeOverlay feature gate, its NodeOverlays evaluated at that generation: whether its
 // instance types, with the overlays applied, reflect its spec.
 func (i *InstanceTypes) evaluated(e NodeClassEntry, ok bool) bool {
-	return ok && Published(e) && (!i.overlays || e.Intent.OverlaysEvaluated.Value == e.Intent.Published.Value)
+	return ok && Published(e) && (!i.overlays || ProgressOf(e).OverlaysEvaluated == ProgressOf(e).Published)
 }
 
 // FeedStatus returns where the instance type feed stands on the NodePool's NodeClass (FeedStatusOf), FeedMissing for a

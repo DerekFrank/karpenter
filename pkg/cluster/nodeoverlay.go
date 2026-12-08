@@ -154,13 +154,11 @@ func newAdjustments(instanceTypes *InstanceTypes, nodeClasses *NodeClasses) *Adj
 }
 
 // Publish makes capacity and price the adjustments of every instance type and offering, entry by entry: it feeds each
-// adjustment that changed, then drops each it no longer has. It then records, on each NodeClass's entry, the published
-// generation evaluated holds for it, the one whose instance types the controller matched the overlays against, or
-// zero for one it didn't evaluate. A NodeClass's overlays are evaluated while that's its published generation, so a
-// republish reads as unevaluated until the controller evaluates it. It returns the first conflict or NotFound of a
-// NodeClass whose entry changed since the controller read it, for the controller to requeue; the adjustments are
-// published either way.
-func (a *Adjustments) Publish(capacity map[InstanceTypeKey]CapacityOverlays, price map[OfferingKey]PriceOverlays, evaluated map[v1.NodeClassReference]int64) error {
+// adjustment that changed, then drops each it no longer has. It then records, in the feed's progress on each NodeClass,
+// the published generation evaluated holds for it, the one whose instance types the controller matched the overlays
+// against, or zero for one it didn't evaluate. A NodeClass's overlays are evaluated while that's its published
+// generation, so a republish reads as unevaluated until the controller evaluates it.
+func (a *Adjustments) Publish(capacity map[InstanceTypeKey]CapacityOverlays, price map[OfferingKey]PriceOverlays, evaluated map[v1.NodeClassReference]int64) {
 	for k, v := range capacity {
 		if cur, _ := a.capacity.Get(k, client.UnsafeDisableDeepCopy); !cur.Object.Equal(v) {
 			a.capacity.Feed(k, v)
@@ -181,21 +179,22 @@ func (a *Adjustments) Publish(capacity map[InstanceTypeKey]CapacityOverlays, pri
 			a.price.Feed(k, nil)
 		}
 	}
-	var errs error
 	for _, k := range a.nodeClasses.kinds {
-		// A read without a copy rules out the NodeClasses whose evaluated generation holds already; each other is read
-		// again with a copy, by its name, and Updated from that read.
-		for name, shared := range k.store.List(client.UnsafeDisableDeepCopy) {
-			done := evaluated[k.ref(name)]
-			if shared.Intent.OverlaysEvaluated.Value == done {
-				continue
-			}
-			e, _ := k.store.Get(name)
-			e.Intent.OverlaysEvaluated = state.Intended[int64]{Value: done}
-			if err := k.evaluated.Update(name, &e); err != nil && errs == nil {
-				errs = err
-			}
+		for name := range k.store.List(client.UnsafeDisableDeepCopy) {
+			k.evaluate(name, evaluated[k.ref(name)])
 		}
 	}
-	return errs
+}
+
+// evaluate records done as the published generation whose instance types the overlays were evaluated against for the
+// NodeClass named name, if the store still holds it.
+func (k *nodeClassKind) evaluate(name string, done int64) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if _, ok := k.store.Get(name, client.UnsafeDisableDeepCopy); !ok {
+		return
+	}
+	progress, _ := k.current(name)
+	progress.OverlaysEvaluated = done
+	k.progress.Feed(name, progress)
 }

@@ -1130,7 +1130,7 @@ type InstanceTypeKey struct { NodeClass v1.NodeClassReference; Name string }
 type OfferingKey struct { NodeClass v1.NodeClassReference; InstanceType, Offering string } // Offering: its requirements' string
 type InstanceType struct { *cloudprovider.InstanceType; Generation int64 }                // the provider's, shared and immutable
 type Offering struct { *cloudprovider.Offering; Generation int64 }
-type NodeClassEntry = state.Entry[status.Object, struct{}, NodeClassIntent]
+type NodeClassEntry = state.Entry[status.Object, NodeClassDerived, struct{}] // Derived.Progress, read with ProgressOf
 type InstanceTypeEntry = state.Entry[InstanceType, InstanceTypeDerived, struct{}]
 type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
 ```
@@ -1138,14 +1138,20 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
 - **The stores are flat, NodePool → NodeClass → instance type → offering**,
   each under its own key. `NodeClasses` is an object store per kind
   `GetSupportedNodeClasses` returns, keyed by name, read by the
-  `NodeClassReference` a NodePool holds. Nothing is derived about a
-  NodeClass, so its `Derived` is `struct{}`. Its intent holds three
-  generations, each written by one handle: `Published`, the generation whose
-  instance types are published, and `Attempted`, the
-  generation the feed last asked the provider about, each by its own handle
-  that the feed holds through `InstanceTypePublisher`, and
-  `OverlaysEvaluated`, the published generation the nodeoverlay controller
-  matched the overlays against, by the `Adjustments` handle. The instance
+  `NodeClassReference` a NodePool holds. The feed's progress on each
+  NodeClass is a plain store per kind, keyed by name, of `FeedProgress`: the
+  NodeClass's UID and three generations, `Published`, the generation whose
+  instance types are published, and `Attempted`, the generation the feed last
+  asked the provider about, which the feed records through
+  `InstanceTypePublisher`, and `OverlaysEvaluated`, the published generation
+  the nodeoverlay controller matched the overlays against, which it records
+  through `Adjustments`. A mutex per kind serializes the two writers'
+  read-modify-writes. A one-key `Derive` carries the record onto the
+  NodeClass's `Derived.Progress`, so a reader and a `Source` read the
+  NodeClass and its progress off one entry; `ProgressOf` reads it only while
+  its UID is the NodeClass's, so a NodeClass recreated under a name never
+  reads its predecessor's generations, and a NodeClass that's gone drops its
+  record. The instance
   types and offerings are `NewStore` stores. The instance types are indexed,
   unexported, by NodeClass; an instance type's offerings are found through
   its stored object's `Offerings`, which are the offering entries the feed
@@ -1171,18 +1177,19 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived, struct{}]
   reports for the NodeClass's current generation. A provider behind that
   generation, an error, or a timeout keeps the set the stores hold and
   requeues. Every outcome records the generation as `Attempted`.
-- **Only the NodeClass going drops it:** `Drop` clears its `Published` and
-  `Attempted` first, then drops its entries, so no reader sees a published
+- **Only the NodeClass going drops it:** `Drop` drops its progress first,
+  then its entries, so no reader sees a published
   generation without its entries, and drift never reads an instance type as
   gone from a NodeClass that reads as published. A NodePool that stops
   referencing a NodeClass leaves it published.
 - **A publish is entry by entry, like an informer's relist:** it `Feed`s each
   instance type and offering the set adds or changes, each at the set's
   generation, then drops what the set no longer has, offerings before their
-  instance types, by feeding the zero entry. It then writes `Published` with
-  the handle's `Update`, conditioned on the NodeClass entry read before the
-  provider was asked, and then `Attempted`. A conflict of `Published`
-  requeues before `Attempted` is written. The keys hold no generation, so a
+  instance types, by feeding the zero entry. It then records `Published` and
+  `Attempted` in one write, conditioned on the NodeClass entry read before
+  the provider was asked: a NodeClass whose UID or resourceVersion changed
+  since, or whose `Published` did, conflicts, and the feed requeues having
+  recorded neither. The keys hold no generation, so a
   republish updates entries in place. An entry equal to the stored one, by
   what the provider reports rather than what an instance type caches, is left
   as it is and notifies no one. There's no atomicity across entries: a reader

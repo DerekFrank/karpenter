@@ -263,7 +263,7 @@ func (f *instanceTypeFeed) unpublished(ref v1.NodeClassReference, after uint64) 
 	if !ok {
 		return ""
 	}
-	generation, published := e.Object.GetGeneration(), e.Intent.Published.Value
+	generation, published := e.Object.GetGeneration(), karpentercluster.ProgressOf(e).Published
 	if p, ok := f.provider.(interface{ Reports(string, int64) bool }); ok && !p.Reports(ref.Name, generation) {
 		return ""
 	}

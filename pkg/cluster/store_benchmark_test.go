@@ -231,11 +231,9 @@ func (f *storeFixture) price(b *testing.B, overlay bool) {
 		return
 	}
 	key := karpentercluster.OfferingKeyOf(karpentercluster.InstanceTypeKey{NodeClass: ref, Name: it.Name}, it.Offerings[0])
-	if err := f.cs.Adjustments.Publish(nil, map[karpentercluster.OfferingKey]karpentercluster.PriceOverlays{key: {{
+	f.cs.Adjustments.Publish(nil, map[karpentercluster.OfferingKey]karpentercluster.PriceOverlays{key: {{
 		Overlay: "bench", Weight: 10, Condition: scheduling.NewLabelRequirements(map[string]string{"team": "a"}), Price: "+1",
-	}}}, map[v1.NodeClassReference]int64{ref: 1}); err != nil {
-		b.Fatal(err)
-	}
+	}}}, map[v1.NodeClassReference]int64{ref: 1})
 }
 
 // benchConditionUpdate returns the pod with a changed condition, the most common pod update, which can't change usage.

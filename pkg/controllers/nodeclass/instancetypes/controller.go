@@ -106,7 +106,8 @@ func (c *Controller) reconcile(ctx context.Context, ref v1.NodeClassReference) (
 	// a NodeClass that changes meanwhile conflicts it, and the change, which also enqueues the NodeClass, recomputes.
 	nc, ok := c.nodeClasses.Get(ref)
 	if !ok {
-		return requeueOnConflict(c.publisher.Drop(ref), false)
+		c.publisher.Drop(ref)
+		return result{}, nil
 	}
 	generation := nc.Object.GetGeneration()
 	asked, cancel := context.WithTimeout(ctx, Timeout)
@@ -114,24 +115,20 @@ func (c *Controller) reconcile(ctx context.Context, ref v1.NodeClassReference) (
 	cancel()
 	if err != nil {
 		// A failed attempt leaves the set the stores hold. The error requeues with backoff.
-		if err := c.publisher.Attempt(ref, generation); err != nil && !apierrors.IsConflict(err) {
-			return result{held: true}, err
-		}
+		c.publisher.Attempt(ref, generation)
 		return result{held: true}, serrors.Wrap(fmt.Errorf("getting instance types, %w", err), "NodeClass", ref.Name, "kind", ref.Kind)
 	}
 	if set.ObservedGeneration != generation {
 		log.FromContext(ctx).V(1).WithValues("NodeClass", ref.Name, "kind", ref.Kind, "generation", generation,
 			"observed-generation", set.ObservedGeneration).Info("waiting for the provider to observe the nodeclass")
-		if err := c.publisher.Attempt(ref, generation); err != nil && !apierrors.IsConflict(err) {
-			return result{held: true}, err
-		}
+		c.publisher.Attempt(ref, generation)
 		return result{requeue: true, held: true}, nil
 	}
 	return requeueOnConflict(c.publisher.Publish(ref, &nc, set), true)
 }
 
-// requeueOnConflict requeues on a conflict or a NotFound of an intent write: the NodeClass changed, and the reconcile
-// recomputes from it as it is now.
+// requeueOnConflict requeues on a conflict or a NotFound of the published generation's write: the NodeClass changed,
+// and the reconcile recomputes from it as it is now.
 func requeueOnConflict(err error, held bool) (result, error) {
 	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 		return result{requeue: true, held: held}, nil
