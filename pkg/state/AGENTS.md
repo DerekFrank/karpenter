@@ -395,10 +395,19 @@ value sees the whole entry, as it always has.
   them, which recompute a source whose object is the same, it skips nothing,
   and `P`'s comparison does the work.
 - **Holds work as they do on a `Derive`.** It returns a `*Derivation`, so
-  `Reserve`, `ReserveEach`, `Release` and `Remove` take it, a hold's value
+  `Reserve`, `ReserveEach`, `Set`, `Release` and `Remove` take it, a hold's value
   being a contribution `C`. A source that holds a hold commits on every change,
   whatever its `P`, so the hold ends when its real contribution covers it or
   its object goes.
+- **`Set(source, keys, value, ttl, admit) (refused, ok)` holds a held-only
+  field**, one no source's real contribution covers, such as a NodePool's drift
+  back-off: it admits and holds as `Reserve` does, all or none, but returns no
+  `Hold`. What it holds ends by `Release(source)`, at its TTL (never, for a TTL
+  that isn't positive), or with the source object, a new UID, or the target
+  entry. A `Set` replaces what the source holds, and one of an equal value to
+  the same keys only extends its TTL, notifying nothing. It's not a `Reserve*`,
+  since there's no `Hold` for storelint's claims check to follow: its writer
+  ends it by its source, so values that replace each other need no handles.
 - **A recompute that read a source or a dep before it changed is refused at
   commit**, as a `Derive`'s is: the comparison and the commit each check that
   the source's slot is still the one projected.

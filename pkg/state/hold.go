@@ -123,6 +123,23 @@ func (d *Derivation[K1, K2, O2, D2, I2, C]) Reserve(source K1, keys []K2, value 
 	return d.reserveLocked(source, keys, value, expires, replacing, admit)
 }
 
+// Set holds value as source's contribution to every one of keys, all or none, under the target store's lock, as Reserve
+// does, for a held-only field: one no source's real contribution ever covers, so that only what's Set sets it, such as
+// a NodePool's drift back-off. It returns no Hold: what Set holds ends by Release(source), at ttl on the store's clock
+// (never, for a ttl that isn't positive), with the source object or another UID replacing it, or with the target
+// entry of a key, so a writer whose values replace each other needn't keep each one's Hold. admit sees each key's entry
+// with value counted in place of what source held, and one refusal holds nothing, leaves what source held as it was,
+// and returns the key that refused. A Set for a source that holds already replaces what it holds, and one that holds
+// what it holds, to the same keys, only moves its expiry to ttl from now, writing and notifying nothing.
+func (d *Derivation[K1, K2, O2, D2, I2, C]) Set(source K1, keys []K2, value C, ttl time.Duration, admit func(key K2, e Entry[O2, D2, I2]) bool) (K2, bool) {
+	store := d.to
+	expires := d.expiresAt(ttl)
+	store.lock()
+	defer store.unlock()
+	_, refused, ok := d.reserveLocked(source, keys, func(C, bool) C { return value }, expires, nil, admit)
+	return refused, ok
+}
+
 // ReserveEach holds value for each of sources in turn, as Reserve does, under one hold of the target store's lock, until
 // one is refused, and returns the holds of those before it, so sources may yield names as they're asked for, under the
 // lock, cheaply and without blocking: a decision for several objects at once, such as a static

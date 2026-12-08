@@ -240,6 +240,79 @@ var _ = ginkgo.Describe("Hold", func() {
 		Expect(fields(s, "x")).To(cpuAndCount(0, 1))
 		Expect(clk.HasWaiters()).To(BeFalse(), "kept a timer once no hold can expire")
 	})
+	ginkgo.Context("Set", func() {
+		held := func(n int64) launchUsage { return launchUsage{usage: usage{CPU: n, Count: 1}} }
+		ginkgo.It("should set all of a set of keys or none", func() {
+			nodeClaims, s = newNodeClaims(), NewStore[string, string, poolFields, struct{}](WithClock(clk))
+			d = Derive(nodeClaims.Reader, s, poolsOf, launchUsageOf, usageField)
+			put(nodeClaims, pooledNodeClaim("a", "y", 1, "38"))
+			refused, ok := d.Set(key("h"), []string{"x", "y"}, held(4), time.Minute, fitsHold)
+			Expect(ok).To(BeFalse())
+			Expect(refused).To(Equal("y"))
+			Expect(fields(s, "x")).To(cpuAndCount(0, 0), "set x though y refused")
+			Expect(fields(s, "y")).To(cpuAndCount(38, 1))
+
+			_, ok = d.Set(key("h"), []string{"x", "y"}, held(2), time.Minute, fitsHold)
+			Expect(ok).To(BeTrue())
+			Expect(fields(s, "x")).To(cpuAndCount(2, 1))
+			Expect(fields(s, "y")).To(cpuAndCount(40, 2))
+		})
+		ginkgo.It("should refuse what admit refuses, holding nothing and keeping what the source held", func() {
+			_, ok := d.Set(key("h"), []string{"x"}, held(10), time.Minute, fitsHold)
+			Expect(ok).To(BeTrue())
+			var seen Entry[string, poolFields, struct{}]
+			refused, ok := d.Set(key("h"), []string{"x"}, held(30), time.Minute, func(_ string, e Entry[string, poolFields, struct{}]) bool {
+				seen = e
+				return false
+			})
+			Expect(ok).To(BeFalse())
+			Expect(refused).To(Equal("x"))
+			Expect(seen.Derived).To(cpuAndCount(30, 1), "admit saw the value in place of what the source held")
+			Expect(fields(s, "x")).To(cpuAndCount(10, 1), "a refused Set changed what the source held")
+		})
+		ginkgo.It("should expire at its TTL, notifying the target's subscribers", func() {
+			counted := make(chan int64, 10)
+			s.Subscribe(func(c Change[string, string, poolFields, struct{}]) { counted <- c.New.Derived.CPU })
+			_, ok := d.Set(key("h"), []string{"x"}, held(5), time.Minute, fitsHold)
+			Expect(ok).To(BeTrue())
+			Expect(counted).To(Receive(Equal(int64(5))))
+			clk.Step(time.Minute - time.Nanosecond)
+			Expect(fields(s, "x")).To(cpuAndCount(5, 1), "expired before its TTL")
+			clk.Step(time.Nanosecond)
+			Expect(counted).To(Receive(Equal(int64(0))), "subscribers told of the expiry")
+			Expect(fields(s, "x")).To(cpuAndCount(0, 0))
+			Expect(expired.Load()).To(Equal(int32(1)))
+		})
+		ginkgo.It("should end on Release of its source, and never expire without a positive TTL", func() {
+			_, ok := d.Set(key("h"), []string{"x"}, held(5), 0, fitsHold)
+			Expect(ok).To(BeTrue())
+			Expect(clk.HasWaiters()).To(BeFalse(), "armed a timer for a Set that never expires")
+			clk.Step(24 * time.Hour)
+			Expect(fields(s, "x")).To(cpuAndCount(5, 1))
+			d.Release(key("h"))
+			Expect(fields(s, "x")).To(cpuAndCount(0, 0))
+		})
+		ginkgo.It("should replace what the source held, and only extend the TTL of an equal value, notifying nothing", func() {
+			var notified atomic.Int32
+			s.Subscribe(func(Change[string, string, poolFields, struct{}]) { notified.Add(1) })
+			_, ok := d.Set(key("h"), []string{"x"}, held(5), time.Minute, fitsHold)
+			Expect(ok).To(BeTrue())
+			_, ok = d.Set(key("h"), []string{"x"}, held(7), time.Minute, fitsHold)
+			Expect(ok).To(BeTrue())
+			Expect(fields(s, "x")).To(cpuAndCount(7, 1), "a re-Set counted with what it replaced")
+			Expect(notified.Load()).To(Equal(int32(2)))
+
+			clk.Step(30 * time.Second)
+			_, ok = d.Set(key("h"), []string{"x"}, held(7), time.Minute, fitsHold)
+			Expect(ok).To(BeTrue())
+			Expect(notified.Load()).To(Equal(int32(2)), "a re-Set of an equal value notified")
+			Eventually(clk.HasWaiters).Should(BeTrue())
+			clk.Step(time.Minute - time.Nanosecond)
+			Expect(fields(s, "x")).To(cpuAndCount(7, 1), "expired at the TTL the equal re-Set replaced")
+			clk.Step(time.Nanosecond)
+			Expect(fields(s, "x")).To(cpuAndCount(0, 0), "outlived the TTL the equal re-Set extended it to")
+		})
+	})
 	ginkgo.It("should expire at its TTL without a read, count the expiry, and notify the target's subscribers", func() {
 		counted := make(chan int64, 10)
 		s.Subscribe(func(c Change[string, string, poolFields, struct{}]) { counted <- c.New.Derived.CPU })
