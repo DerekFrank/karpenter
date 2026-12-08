@@ -73,8 +73,6 @@ func DriftBackoffAt(e NodePoolEntry, now time.Time) (level int, until time.Time,
 	return w.Level, w.Until, true
 }
 
-type nodePoolIntent[V any] = state.Intent[string, *v1.NodePool, NodePoolFields, NodePoolIntent, V]
-
 // nodePoolReader is the NodePool store's Reader.
 type nodePoolReader = state.Reader[string, *v1.NodePool, NodePoolFields, NodePoolIntent]
 
