@@ -103,7 +103,7 @@ type State struct {
 	PodsByDaemonSet *pod.Index[types.NamespacedName]
 	// PodsBySimulatedNodeClaim indexes the pods by the NodeClaim the provisioner's most recent scheduling simulation of
 	// each placed it on.
-	PodsBySimulatedNodeClaim *pod.Index[string]
+	PodsBySimulatedNodeClaim *pod.SchedulingIndex[string]
 
 	// Deletion is the handle of the deletion marks on NodeClaims, for the disruption queue, their one writer.
 	Deletion *Deletion
@@ -265,7 +265,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		PodsByNode:               pods.ByNode(),
 		PodsByNamespacedNode:     pods.ByNamespacedNode(),
 		PodsByDaemonSet:          pods.ByDaemonSet(),
-		PodsBySimulatedNodeClaim: pods.BySimulatedNodeClaim(),
+		PodsBySimulatedNodeClaim: pods.Schedulings().BySimulatedNodeClaim(),
 		Deletion:                 newDeletion(nodeClaims),
 		Nomination:               newNomination(clk, nodeClaims),
 		BufferPods:               newBufferPods(nodeClaims),

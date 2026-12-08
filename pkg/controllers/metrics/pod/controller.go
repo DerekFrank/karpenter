@@ -259,9 +259,9 @@ func (c *Controller) collector() *metrics.Collector {
 }
 
 // observe follows each pod that was pending until it starts and binds, and observes each duration once, on the change
-// that ends it. It's a subscriber: it reads stores, updates histograms and feeds its own store, and never blocks. The
-// pod store notifies on writes of the pod's scheduling intent too, which observe reads from the same entry.
-func (c *Controller) observe(change state.Change[types.NamespacedName, *corev1.Pod, struct{}, clusterpod.Intent]) {
+// that ends it. It's a subscriber: it reads stores, updates histograms and feeds its own store, and never blocks. It
+// reads what the provisioner decided about the pod from the pod store's Schedulings as they are at the change.
+func (c *Controller) observe(change state.Change[types.NamespacedName, *corev1.Pod, struct{}, struct{}]) {
 	if !change.Exists {
 		c.feed(change.Key, progress{})
 		return
@@ -276,8 +276,7 @@ func (c *Controller) observe(change state.Change[types.NamespacedName, *corev1.P
 		return
 	}
 	p := e.Object
-	scheduling, _ := change.New.Intent.Scheduling.At(time.Now())
-	schedulableTime := scheduling.SchedulableAt
+	schedulableTime := c.pods.Schedulings().Of(pod).SchedulableAt
 	if p.Starting && observeStarted(pod, schedulableTime) {
 		p.Starting = false
 	}
@@ -336,7 +335,7 @@ func (c *Controller) collectPod(emit metrics.Emit, now time.Time, key types.Name
 	emit.Gauge(PodState, 1, c.podLabelValues(values, pod)...)
 
 	cond, scheduled := condition(pod, corev1.PodScheduled)
-	sched, _ := e.Intent.Scheduling.At(now)
+	sched := c.pods.Schedulings().Of(pod)
 	if sched.DecidedAt.IsZero() && !scheduled && pod.Spec.NodeName == "" && !podutils.IsTerminal(pod) && !sched.AckedAt.IsZero() {
 		emit.Gauge(PodSchedulingUndecidedTimeSeconds, now.Sub(sched.AckedAt).Seconds(), pod.Name, pod.Namespace)
 	}

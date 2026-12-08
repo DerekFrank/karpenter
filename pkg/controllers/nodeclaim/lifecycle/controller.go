@@ -80,7 +80,7 @@ type Controller struct {
 	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
 }
 
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, podsBySimulatedNodeClaim *pod.Index[string],
+func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, podsBySimulatedNodeClaim *pod.SchedulingIndex[string],
 	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string], registrations *karpentercluster.Registrations, registrationHooks []cloudprovider.NodeLifecycleHook) *Controller {
 	return &Controller{
 		nodeClaimsByProviderID: nodeClaimsByProviderID,

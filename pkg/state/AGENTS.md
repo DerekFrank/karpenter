@@ -47,9 +47,12 @@ See [Holds](#holds).
   `Reader` embedded, which `State.Register` adds as a manager runnable),
   `Entry`, `Derived`, `Intent`, `Index[V]` and `New`. The subpackages so far
   are `pvc` (`Store`, the PVCs' resolved `Driver`s), `pod` (`Store`, with
-  `ByNode`, `ByNamespacedNode`, `ByDaemonSet` and `BySimulatedNodeClaim`, `DaemonSetPod`,
-  `BoundTo`, the `Scheduling` handle and `SchedulingFields`, and the pod
-  metrics' `Progresses`), `csinode` (`Store`), `daemonset` (`Store`, the
+  `ByNode`, `ByNamespacedNode` and `ByDaemonSet`, `DaemonSetPod`,
+  `BoundTo`, `Schedulings`, the pod-local store of what the provisioner
+  decided about each pod, with `Of` and `BySimulatedNodeClaim`, which drops a
+  pod's record once the pod is gone, the `Scheduling` handle, whose writes a
+  mutex serializes, and `SchedulingFields`, and the pod metrics'
+  `Progresses`), `csinode` (`Store`), `daemonset` (`Store`, the
   DaemonSets the provisioner counts as daemon overhead) and `node` (`Store` with
   `Unmanaged`, `RepairSource` and `ForPodsWithAntiAffinity`, `Derived`, its
   `Usage` from the pods bound to the Node and its CSINode's drivers,

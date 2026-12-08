@@ -50,7 +50,7 @@ const (
 type Launch struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
-	simulated     *clusterpod.Index[string]
+	simulated     *clusterpod.SchedulingIndex[string]
 	cache         *cache.Cache // exists due to eventual consistency on the cache
 	recorder      events.Recorder
 	clock         clock.Clock

@@ -14,37 +14,29 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package pod holds the pod store, its indexes, and the PodScheduling handle of what the provisioner decides about each
-// pod. See pkg/state/AGENTS.md.
+// Package pod holds the pod store, its indexes, the store of what the provisioner decides about each pod, and its
+// Scheduling handle. See pkg/state/AGENTS.md.
 package pod
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/samber/lo"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/intent"
-	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/state"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 )
 
 // Entry is a pod's entry.
-type Entry = state.Entry[*corev1.Pod, struct{}, Intent]
-
-// Intent is what Karpenter decided about a pod. It drops with the pod.
-type Intent struct {
-	// Scheduling is what the provisioner decided about the pod as it scheduled it, through the Scheduling handle.
-	Scheduling state.Intended[SchedulingFields]
-}
+type Entry = state.Entry[*corev1.Pod, struct{}, struct{}]
 
 // SchedulingFields are what Karpenter decides about a pod as it schedules it. Each time is set once, the first time.
 type SchedulingFields struct {
@@ -59,7 +51,86 @@ type SchedulingFields struct {
 }
 
 // Index is an Index of the pods by values of type V, such as State.PodsByNode.
-type Index[V comparable] = state.Index[types.NamespacedName, *corev1.Pod, struct{}, Intent, V]
+type Index[V comparable] = state.Index[types.NamespacedName, *corev1.Pod, struct{}, struct{}, V]
+
+// SchedulingRecord is what the provisioner decided about a pod, and the UID of the pod it decided it about, so that a
+// pod recreated under the name never reads its predecessor's.
+type SchedulingRecord struct {
+	UID types.UID
+	SchedulingFields
+}
+
+// SchedulingEntry is a pod's entry in the Schedulings store.
+type SchedulingEntry = state.Entry[SchedulingRecord, struct{}, struct{}]
+
+// SchedulingIndex is an Index of the Schedulings by values of type V, such as State.PodsBySimulatedNodeClaim.
+type SchedulingIndex[V comparable] = state.Index[types.NamespacedName, SchedulingRecord, struct{}, struct{}, V]
+
+// Schedulings is what the provisioner decided about each pod as it scheduled it, by the pod's namespaced name: a plain
+// store, pod-local as Progresses is, that the Scheduling handle feeds. A pod's record drops once the pod is gone, or
+// another pod takes its name. Read a pod's with Of.
+type Schedulings struct {
+	state.Reader[types.NamespacedName, SchedulingRecord, struct{}, struct{}]
+	store *state.Store[types.NamespacedName, SchedulingRecord, struct{}, struct{}]
+	// mu serializes the writes, each a read-modify-write of a pod's record: the Scheduling handle's Ack, MarkDecisions
+	// and MapToNodeClaims, and the drop of a gone pod's record.
+	mu sync.Mutex
+	// bySimulatedNodeClaim is State.PodsBySimulatedNodeClaim.
+	bySimulatedNodeClaim *SchedulingIndex[string]
+}
+
+// newSchedulings returns the Schedulings of pods, which drop each pod's record once pods no longer holds the pod, by
+// UID.
+func newSchedulings(pods *state.Store[types.NamespacedName, *corev1.Pod, struct{}, struct{}]) *Schedulings {
+	store := state.NewStore[types.NamespacedName, SchedulingRecord, struct{}, struct{}]()
+	s := &Schedulings{
+		Reader: store.Reader,
+		store:  store,
+		bySimulatedNodeClaim: state.NewIndex(store, func(_ types.NamespacedName, e SchedulingEntry) []string {
+			return lo.Ternary(e.Object.NodeClaim != "", []string{e.Object.NodeClaim}, nil)
+		}),
+	}
+	pods.Subscribe(func(c state.Change[types.NamespacedName, *corev1.Pod, struct{}, struct{}]) {
+		if c.Exists {
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, _, own := s.current(pods.Reader, c.Key); !own {
+			s.store.Feed(c.Key, SchedulingRecord{})
+		}
+	})
+	return s
+}
+
+// current returns the record of the pod pods holds under key, whether pods holds one, and whether the record is that
+// pod's own, of its UID. Another record reads as the zero SchedulingRecord with the UID of the pod pods holds, from
+// which a write starts. Call it with mu held.
+func (s *Schedulings) current(pods state.Reader[types.NamespacedName, *corev1.Pod, struct{}, struct{}], key types.NamespacedName) (rec SchedulingRecord, held, own bool) {
+	pod, held := pods.Get(key, client.UnsafeDisableDeepCopy)
+	if !held {
+		return SchedulingRecord{}, false, false
+	}
+	r, ok := s.Get(key, client.UnsafeDisableDeepCopy)
+	if !ok || r.Object.UID != pod.Object.UID {
+		return SchedulingRecord{UID: pod.Object.UID}, true, false
+	}
+	return r.Object, true, true
+}
+
+// Of returns what the provisioner decided about pod: the record of its namespaced name, if it's of pod's UID, and none
+// otherwise.
+func (s *Schedulings) Of(pod *corev1.Pod) SchedulingFields {
+	r, ok := s.Get(client.ObjectKeyFromObject(pod), client.UnsafeDisableDeepCopy)
+	if !ok || r.Object.UID != pod.UID {
+		return SchedulingFields{}
+	}
+	return r.Object.SchedulingFields
+}
+
+// BySimulatedNodeClaim indexes the pods by the NodeClaim the provisioner's most recent scheduling simulation of each
+// placed them on.
+func (s *Schedulings) BySimulatedNodeClaim() *SchedulingIndex[string] { return s.bySimulatedNodeClaim }
 
 // Progress is what the pod metrics have seen of a pod that was pending: whether it's still to start and to bind.
 type Progress struct {
@@ -87,24 +158,26 @@ func (p *Progresses) Feed(key types.NamespacedName, progress Progress) {
 	p.store.Feed(key, progress)
 }
 
-// Store is the pods, by namespaced name: an object store, with the intent the provisioner keeps about each.
+// Store is the pods, by namespaced name: an object store, and the Schedulings of what the provisioner decided about
+// each.
 type Store struct {
-	state.Reader[types.NamespacedName, *corev1.Pod, struct{}, Intent]
-	store *state.Store[types.NamespacedName, *corev1.Pod, struct{}, Intent]
-	// byNode, byNamespacedNode, byDaemonSet and bySimulatedNodeClaim are State.PodsByNode, PodsByNamespacedNode,
-	// PodsByDaemonSet and PodsBySimulatedNodeClaim.
-	byNode               *Index[string]
-	byNamespacedNode     *Index[NamespacedNode]
-	byDaemonSet          *Index[types.NamespacedName]
-	bySimulatedNodeClaim *Index[string]
+	state.Reader[types.NamespacedName, *corev1.Pod, struct{}, struct{}]
+	store *state.Store[types.NamespacedName, *corev1.Pod, struct{}, struct{}]
+	// byNode, byNamespacedNode and byDaemonSet are State.PodsByNode, PodsByNamespacedNode and PodsByDaemonSet.
+	byNode           *Index[string]
+	byNamespacedNode *Index[NamespacedNode]
+	byDaemonSet      *Index[types.NamespacedName]
+	// schedulings is what the provisioner decided about each pod.
+	schedulings *Schedulings
 }
 
-// New returns the pod store, which follows from, the newest version of each pod.
+// New returns the pod store, which follows from, the newest version of each pod, and its Schedulings.
 func New(clk clock.Clock, from state.Newest) *Store {
-	store := state.NewObjectStore[types.NamespacedName, *corev1.Pod, struct{}, Intent](from, state.WithClock(clk))
+	store := state.NewObjectStore[types.NamespacedName, *corev1.Pod, struct{}, struct{}](from, state.WithClock(clk))
 	return &Store{
-		Reader: store.Reader,
-		store:  store,
+		schedulings: newSchedulings(store),
+		Reader:      store.Reader,
+		store:       store,
 		byNode: state.NewIndex(store, func(_ types.NamespacedName, e Entry) []string {
 			return lo.Ternary(e.Object.Spec.NodeName != "", []string{e.Object.Spec.NodeName}, nil)
 		}),
@@ -120,12 +193,11 @@ func New(clk clock.Clock, from state.Newest) *Store {
 			}
 			return nil
 		}),
-		bySimulatedNodeClaim: state.NewIndex(store, func(_ types.NamespacedName, e Entry) []string {
-			nodeClaim := e.Intent.Scheduling.Value.NodeClaim
-			return lo.Ternary(nodeClaim != "", []string{nodeClaim}, nil)
-		}),
 	}
 }
+
+// Schedulings is what the provisioner decided about each pod.
+func (p *Store) Schedulings() *Schedulings { return p.schedulings }
 
 // ByNode indexes the pods by spec.nodeName.
 func (p *Store) ByNode() *Index[string] { return p.byNode }
@@ -144,15 +216,14 @@ func (p *Store) ByNamespacedNode() *Index[NamespacedNode] { return p.byNamespace
 // ByDaemonSet indexes the pods by the DaemonSet that controls them, whose newest pod DaemonSetPod samples.
 func (p *Store) ByDaemonSet() *Index[types.NamespacedName] { return p.byDaemonSet }
 
-// BySimulatedNodeClaim indexes the pods by the NodeClaim the provisioner's most recent scheduling simulation of each
-// placed them on.
-func (p *Store) BySimulatedNodeClaim() *Index[string] { return p.bySimulatedNodeClaim }
-
 // Start follows the store's source once the manager's caches sync, as a manager runnable that State.Register adds.
 func (p *Store) Start(ctx context.Context) error { return p.store.Start(ctx) }
 
-// Close stops the store.
-func (p *Store) Close() { p.store.Close() }
+// Close stops the store and its Schedulings.
+func (p *Store) Close() {
+	p.store.Close()
+	p.schedulings.store.Close()
+}
 
 // DaemonSetPod returns a copy of the DaemonSet's newest pod, a sample of its current template, or nil if cluster
 // state holds none, read from PodsByDaemonSet. A pod samples its DaemonSet until it's gone, or until the garbage
@@ -184,58 +255,47 @@ func BoundTo(podsByNode *Index[string], nodeName string) []*corev1.Pod {
 	return pods
 }
 
-// Scheduling is the handle of what the provisioner decides about each pod as it schedules it, the Scheduling
-// intent on the pod's entry, for the provisioner, its one writer, and the provisioning pod controller, which acks the
-// pods the provisioner will schedule. Each write reads the pod's entry, changes its fields and Updates them, again on
-// a conflict, since its callers, inside a scheduling pass, can't requeue: a write whose retries run out is dropped, as
-// the intent conflicts counter counts. A pod the store doesn't hold has no intent, so a write for it does nothing.
+// Scheduling is the handle of what the provisioner decides about each pod as it schedules it, the pod's record in the
+// Schedulings, for the provisioner, its one writer, and the provisioning pod controller, which acks the pods the
+// provisioner will schedule. Each write reads the pod's record, changes its fields and feeds them under the
+// Schedulings' mutex, so that concurrent writes, such as an Ack racing a MarkDecisions, each set a time once and lose
+// none. A pod the store doesn't hold has no record, so a write for it does nothing.
 type Scheduling struct {
-	clock  clock.Clock
-	pods   *Store
-	intent *state.Intent[types.NamespacedName, *corev1.Pod, struct{}, Intent, SchedulingFields]
+	clock clock.Clock
+	pods  *Store
 }
 
-// NewScheduling returns the Scheduling handle of the pods' intent.
+// NewScheduling returns the Scheduling handle of the pods' Schedulings.
 func NewScheduling(clk clock.Clock, pods *Store) *Scheduling {
-	return &Scheduling{
-		clock: clk,
-		pods:  pods,
-		intent: intent.New(pods.store, intent.PodResource, metrics.PodIntentStore, metrics.SchedulingIntentField,
-			func(i *Intent) *state.Intended[SchedulingFields] { return &i.Scheduling }),
-	}
+	return &Scheduling{clock: clk, pods: pods}
 }
 
-// write changes the pod's fields with change, and returns them as written, and whether it wrote them. A change that
-// leaves them as they were writes nothing, and returns them.
+// write changes the pod's fields with change, and returns them as written, and whether the pod store holds the pod. A
+// change that leaves them as they were writes nothing, and returns them.
 func (p *Scheduling) write(pod types.NamespacedName, change func(*SchedulingFields)) (written SchedulingFields, ok bool) {
-	// Most writes change nothing, such as an ack of a pod acked already, so a read without a copy of the pod rules them
-	// out first.
+	s := p.pods.schedulings
+	// Most writes change nothing, such as an ack of a pod acked already, so a read without the mutex rules them out
+	// first.
 	shared, exists := p.pods.Get(pod, client.UnsafeDisableDeepCopy)
 	if !exists {
 		return written, false
 	}
-	next := shared.Intent.Scheduling.Value
-	if change(&next); next == shared.Intent.Scheduling.Value {
+	next := s.Of(shared.Object)
+	if change(&next); next == s.Of(shared.Object) {
 		return next, true
 	}
-	err := intent.RetryOnConflict(metrics.PodIntentStore, metrics.SchedulingIntentField, func() error {
-		e, exists := p.pods.Get(pod)
-		if !exists {
-			return apierrors.NewNotFound(intent.PodResource, pod.String())
-		}
-		f := &e.Intent.Scheduling.Value
-		before := *f
-		if change(f); *f == before {
-			written = before
-			return nil
-		}
-		if err := p.intent.Update(pod, &e); err != nil {
-			return err
-		}
-		written = e.Intent.Scheduling.Value
-		return nil
-	})
-	return written, err == nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, held, _ := s.current(p.pods.Reader, pod)
+	if !held {
+		return written, false
+	}
+	next = cur.SchedulingFields
+	if change(&next); next == cur.SchedulingFields {
+		return next, true
+	}
+	s.store.Feed(pod, lo.Ternary(next == SchedulingFields{}, SchedulingRecord{}, SchedulingRecord{UID: cur.UID, SchedulingFields: next}))
+	return next, true
 }
 
 // Ack records when the provisioner first saw each pod as pending.
