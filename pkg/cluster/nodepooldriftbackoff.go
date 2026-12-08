@@ -90,7 +90,7 @@ func deriveDriftHold[V any](store *nodePoolStore, field func(*NodePoolFields) *V
 }
 
 // DriftBackoffs holds the drift back-off of the NodePools, for disruption, its one writer: each NodePool's back-off,
-// held until it's reset, and its window, held until it ends. Each write is a Reserve whose admit accepts only the
+// held until it's reset, and its window, held until it ends. Each write is a Set whose admit accepts only the
 // NodePool it was computed for, by its UID, and only while what it was computed from is still held, a compare-and-swap,
 // so that of two writers computing from the same read only one applies. It reads the NodePools' entries through their
 // Reader.
@@ -112,11 +112,8 @@ func newDriftBackoffs(n *NodePools) *DriftBackoffs {
 // still the one of uid and its back-off is still read, the back-off the window was computed from. It returns whether it
 // held it. A window it holds replaces the NodePool's window.
 func (h *DriftBackoffs) Arm(nodePoolName string, uid types.UID, read DriftBackoff, window DriftWindow, ttl time.Duration) bool {
-	_, _, ok := h.windows.Reserve(nodePoolName, []string{nodePoolName},
-		func(state.Value[DriftWindow], bool) state.Value[DriftWindow] {
-			return state.Value[DriftWindow]{V: window}
-		},
-		ttl, nil, func(_ string, e NodePoolEntry) bool {
+	_, ok := h.windows.Set(nodePoolName, []string{nodePoolName}, state.Value[DriftWindow]{V: window}, ttl,
+		func(_ string, e NodePoolEntry) bool {
 			return e.Object != nil && e.Object.UID == uid && DriftBackoffOf(e).Equal(read)
 		})
 	return ok
@@ -125,11 +122,8 @@ func (h *DriftBackoffs) Arm(nodePoolName string, uid types.UID, read DriftBackof
 // Record holds backoff on the NodePool until it's reset, if the NodePool is still the one of uid and window, the window
 // Arm held for this back-off, still holds. It returns whether it held it.
 func (h *DriftBackoffs) Record(nodePoolName string, uid types.UID, window DriftWindow, backoff DriftBackoff) bool {
-	_, _, ok := h.backoffs.Reserve(nodePoolName, []string{nodePoolName},
-		func(state.Value[DriftBackoff], bool) state.Value[DriftBackoff] {
-			return state.Value[DriftBackoff]{V: backoff}
-		},
-		0, nil, func(_ string, e NodePoolEntry) bool {
+	_, ok := h.backoffs.Set(nodePoolName, []string{nodePoolName}, state.Value[DriftBackoff]{V: backoff}, 0,
+		func(_ string, e NodePoolEntry) bool {
 			return e.Object != nil && e.Object.UID == uid && DriftWindowOf(e).Equal(window)
 		})
 	return ok
