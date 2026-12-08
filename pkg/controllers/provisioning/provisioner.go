@@ -123,7 +123,7 @@ type Provisioner struct {
 	podScheduling *clusterpod.Scheduling
 	// awaiting is whether the last pass consumed a batch, then waited for the NodeClaims launching to launch, or for a
 	// NodePool's pending instance types: the pass the wait's end wakes schedules that batch without waiting on the
-	// batcher for a trigger it already consumed.
+	// batcher for a trigger it already consumed, and drains the triggers armed meanwhile, which don't wake it.
 	awaiting atomic.Bool
 	// capacityChanged is whether an offering's terms or an instance type's shape changed since a pass last read it.
 	capacityChanged atomic.Bool
@@ -194,8 +194,9 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(p.Name()).
 		WatchesRawSource(singleton.Source()).
-		// A trigger, from a pod or a CapacityBuffer, wakes the provisioner to batch it.
-		WatchesRawSource(p.batcher.Source()).
+		// A trigger, from a pod or a CapacityBuffer, wakes the provisioner to batch it, unless it's awaiting: the pass
+		// the wait's end wakes schedules every pending pod.
+		WatchesRawSource(p.batcher.Source(p.awaiting.Load)).
 		WatchesRawSource(p.wakes()).
 		WatchesRawSource(karpenterstate.Requires(p.nodeClaims, p.nodes, p.pods, p.clusters, p.nodePools)).
 		Complete(singleton.AsReconciler(p))
@@ -240,7 +241,12 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 		p.awaiting.Store(true)
 		return reconciler.Result{}, nil
 	}
-	p.awaiting.Store(false)
+	// The pass that ends a wait schedules every pending pod, which covers the triggers armed while it waited, so it
+	// drains them rather than leave one for the next pass to batch. It drains after it stops awaiting, so that a trigger
+	// either wakes the provisioner or is drained.
+	if p.awaiting.Swap(false) {
+		p.batcher.Drain()
+	}
 	// Hydrated waits for the prediction store to hydrate, and returns false only once ctx is done.
 	if options.FromContext(ctx).FeatureGates.PredictionEnabled && !p.predictionStore.Hydrated(ctx) {
 		return reconciler.Result{}, nil

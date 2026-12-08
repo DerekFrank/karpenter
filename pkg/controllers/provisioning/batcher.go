@@ -91,13 +91,28 @@ func (b *Batcher[T]) arm() {
 }
 
 // Source enqueues the singleton's one request on each trigger, so the controller runs only once there's a trigger to
-// batch.
-func (b *Batcher[T]) Source() source.Source {
+// batch. It drops the wake while quiet returns true: the trigger stays armed for the run that ends the quiet to Drain.
+func (b *Batcher[T]) Source(quiet func() bool) source.Source {
 	return source.Channel(b.wake, handler.Funcs{
 		GenericFunc: func(_ context.Context, _ event.GenericEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			if quiet() {
+				return
+			}
 			queue.Add(reconcile.Request{})
 		},
 	})
+}
+
+// Drain consumes a pending trigger and resets the tracked elements without batching, for a run that covers every
+// trigger armed so far without waiting on them.
+func (b *Batcher[T]) Drain() {
+	select {
+	case <-b.trigger:
+	default:
+	}
+	b.mu.Lock()
+	b.elems.Clear()
+	b.mu.Unlock()
 }
 
 // Wait starts a batching window if a trigger is pending, and continues waiting as long as it continues receiving

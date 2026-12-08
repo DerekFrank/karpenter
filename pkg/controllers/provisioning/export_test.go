@@ -20,3 +20,6 @@ import "sigs.k8s.io/controller-runtime/pkg/source"
 
 // Wakes is the source the provisioner wakes on besides its batcher, for a spec to start on a workqueue.
 func (p *Provisioner) Wakes() source.SyncingSource { return p.wakes() }
+
+// Triggers is the batcher's Source the provisioner wakes on, for a spec to start on a workqueue.
+func (p *Provisioner) Triggers() source.Source { return p.batcher.Source(p.awaiting.Load) }
