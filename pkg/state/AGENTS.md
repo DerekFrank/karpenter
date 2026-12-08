@@ -757,11 +757,14 @@ nct.Name = reservations[0].NodeClaimName                                    // t
   NodePool's `Usage` and its CapacityQuotas' `Used` its launch capacity
   (`launchCapacity`): its `status.capacity` once it has launched, and before
   then the largest capacity among the instance types its requirements name,
-  read from its own entry's `InstanceTypes`, which is what its hold
-  holds, so it covers the hold once it's created. It counts its
-  `resources.Node` alone, and its hold holds, while its `InstanceTypes` don't
-  hold every one of them, which their count tells, so only the write that
-  completes them computes the largest.
+  its own entry's `LaunchCapacity`, which is what its hold holds, so it covers
+  the hold once it's computed. A self-`DeriveFrom` computes it from the
+  NodeClaim's `InstanceTypes`, labels and requirements, once per change of
+  that tile, so a status patch computes none, and `Usage` and `Used` share it.
+  It's nil, so the NodeClaim counts its `resources.Node` alone and its hold
+  holds, while its `InstanceTypes` don't hold every instance type it names,
+  which their count tells, so only the write that completes them computes the
+  largest.
 - **A source whose real record already covers `value`** is counted already, so
   `Reserve` holds nothing and succeeds with an empty `Hold`.
 - **A `Reserve` for a source that holds replaces its hold**, all or none, as

@@ -112,6 +112,38 @@ var _ = Describe("NodeClaim instance types", func() {
 		Expect(writes).To(BeNumerically(">", 0))
 		Expect(cpuOf(launchCapacity(entry("in-flight")))).To(Equal("4"))
 	})
+	It("should compute an in-flight NodeClaim's launch capacity on a change of what it reads, and not on a status patch", func() {
+		publish("2", 1)
+		nc := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "in-flight", UID: "in-flight", Labels: map[string]string{"team": "a"}},
+			Spec: v1.NodeClaimSpec{NodeClassRef: &ref, Requirements: []v1.NodeSelectorRequirementWithMinValues{
+				{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"a", "b", "a"}},
+			}}}
+		put(nc)
+		Expect(cpuOf(launchCapacity(entry("in-flight")))).To(Equal("2"), "every launch option it names is published, a once")
+		inputs := launchInputsOf("in-flight", entry("in-flight"))
+
+		nc = nc.DeepCopy()
+		nc.StatusConditions().SetTrueWithReason(v1.ConditionTypeLaunched, "Heartbeat", "")
+		put(nc)
+		Expect(launchInputsOf("in-flight", entry("in-flight")).Equal(inputs)).To(BeTrue(), "a status patch moves nothing the capacity reads")
+
+		for _, change := range []func(*v1.NodeClaim){
+			func(nc *v1.NodeClaim) { nc.Labels["team"] = "b" },
+			func(nc *v1.NodeClaim) { nc.Spec.Requirements[0].Values = []string{"a"} },
+			func(nc *v1.NodeClaim) {
+				nc.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
+			},
+		} {
+			changed := nc.DeepCopy()
+			change(changed)
+			e := entry("in-flight")
+			e.Object = changed
+			Expect(launchInputsOf("in-flight", e).Equal(inputs)).To(BeFalse())
+		}
+		fewer := launchInputsOf("in-flight", entry("in-flight"))
+		fewer.instanceTypes = fewer.instanceTypes.Delete(InstanceTypeKey{NodeClass: ref, Name: "a"})
+		Expect(fewer.Equal(inputs)).To(BeFalse(), "a launch option it holds")
+	})
 	It("should price a launched NodeClaim from its own entry once its NodeClass is evaluated, and reprice it on its offering's price", func() {
 		nc := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "launched", UID: "launched", Labels: map[string]string{
 			corev1.LabelInstanceTypeStable: "a", corev1.LabelTopologyZone: "zone-a", v1.CapacityTypeLabelKey: v1.CapacityTypeOnDemand,

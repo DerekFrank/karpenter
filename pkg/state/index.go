@@ -188,9 +188,15 @@ func (c *core[K, O, D, I]) indexLocked(key K, cur, next *slot[O, D, I]) []Term {
 func (x *Index[K, O, D, I, V]) updateLocked(key K, next *slot[O, D, I], touched *[]Term) {
 	var values []V
 	if next.exists {
-		values = unique(x.values(key, next.entry))
+		values = x.values(key, next.entry)
 	}
 	prev := x.of[key]
+	// prev holds each value once, so values that equal it do too, and a write that moves none, such as a status patch
+	// of an entry of many values, costs their compare alone.
+	if slices.Equal(prev, values) {
+		return
+	}
+	values = unique(values)
 	if slices.Equal(prev, values) {
 		return
 	}

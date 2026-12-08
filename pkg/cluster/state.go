@@ -244,6 +244,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	nodeClasses := newNodeClasses(clk, sources, cloudProvider.GetSupportedNodeClasses())
 	instanceTypes := newInstanceTypes(ctx, nodeClasses)
 	nodeClaims.deriveInstanceTypes(instanceTypes)
+	nodeClaims.deriveLaunchCapacity()
 	nodePools := newNodePools(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher)
 	quotaState := newCapacityQuotas(options.FromContext(ctx).FeatureGates.CapacityQuota, clk, quotas, nodeClaims, nodes)
 	nodeOverlays := newNodeOverlays(overlays)

@@ -17,8 +17,6 @@ limitations under the License.
 package cluster
 
 import (
-	"slices"
-
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -29,7 +27,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/metrics"
-	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
@@ -232,29 +229,9 @@ func nodeClaimStatusUsageOf(_ string, e NodeClaimEntry) nodeClaimUsage {
 	return newNodeClaimUsage(e.Object.Status.Capacity)
 }
 
-// launchOptionsOf returns the instance types an in-flight NodeClaim could launch as: those of its NodeClass its
-// spec.requirements name, In. It's none for a NodeClaim that has launched capacity, is deleting or has no NodeClass,
-// or whose requirements don't name its instance types, such as one whose provider picks them.
+// launchOptionsOf returns the instance types an in-flight NodeClaim could launch as (launchInputs.options).
 func launchOptionsOf(_ string, e NodeClaimEntry) []InstanceTypeKey {
-	nodeClaim := e.Object
-	if len(nodeClaim.Status.Capacity) > 0 || nodeClaimDeleting(nodeClaim) || nodeClaim.Spec.NodeClassRef == nil {
-		return nil
-	}
-	requirements := scheduling.NewNodeSelectorRequirementsWithMinValues(nodeClaim.Spec.Requirements...)
-	if !requirements.Has(corev1.LabelInstanceTypeStable) {
-		return nil
-	}
-	named := requirements.Get(corev1.LabelInstanceTypeStable)
-	if named.Operator() != corev1.NodeSelectorOpIn {
-		return nil
-	}
-	// Sorted, since a set's values come in no order: an unchanged set, as on a status Patch, then compares equal to the
-	// keys its Reads indexed it under, and the index has no work.
-	names := named.Values()
-	slices.Sort(names)
-	return lo.Map(names, func(name string, _ int) InstanceTypeKey {
-		return InstanceTypeKey{NodeClass: *nodeClaim.Spec.NodeClassRef, Name: name}
-	})
+	return launchInputsOf("", e).options()
 }
 
 func (c nodeClaimUsage) Update(f corev1.ResourceList, prev nodeClaimUsage) corev1.ResourceList {

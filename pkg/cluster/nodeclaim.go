@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 // NodeClaimDerived are the fields derived about a NodeClaim from other stores. A managed node reads only its
@@ -60,6 +61,11 @@ type NodeClaimDerived struct {
 	// launch options contain it (deriveInstanceTypes). Its contributions to its NodePool's and quotas' limits read them
 	// (launchCapacity). It's empty once the NodeClaim has launched capacity.
 	InstanceTypes state.Map[InstanceTypeKey, LaunchOption] // bounded: launch options
+	// LaunchCapacity is the largest capacity the NodeClaim could launch with while it's in flight, from its own
+	// InstanceTypes, labels and requirements (launchInputs.capacity), nil until its InstanceTypes hold every one of its
+	// launch options, derived once per change of those (deriveLaunchCapacity). Its contributions to its NodePool's and
+	// quotas' usage read it until it has launched capacity (launchCapacity).
+	LaunchCapacity resources.Resources // bounded: resource names
 	// PricedInstanceType is the instance type the NodeClaim is priced as (pricedOfferingOf), as the provider reported
 	// it, contributed by the instance type store (deriveInstanceTypes), and nil while it isn't published. Its Cost reads
 	// its offering from it.
