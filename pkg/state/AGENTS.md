@@ -269,8 +269,12 @@ There are two kinds of store. They differ only in where the object comes from:
   a key into or out of it copies, and a persistent `Map` beyond, which a write
   copies O(log n) of, so a value many keys share, such as an instance type
   every NodeClaim in flight could launch as, costs each write O(log n) rather
-  than the size of the value, but a read of it ranges a trie rather than a
-  slice. An ordered index (`NewOrderedIndex`) keeps every value's keys in a
+  than the size of the value. The `Map` holds the order each key was added in,
+  and the first `List` of each version of it flattens its keys to a slice in
+  that order, which later `List`s of the version share, so a `List` reads the
+  entries in the order the store wrote them, as a slice's does: in hash order
+  it would visit them at random in memory, which costs a `List` that copies
+  100 pods 70% more. An ordered index (`NewOrderedIndex`) keeps every value's keys in a
   slice, in order, so its writes cost the size of the value. Where a reader
   reads a finer value anyway, index by it, as `PodsByNamespacedNode` indexes
   the bound pods by namespace and Node, and a topology group reads its

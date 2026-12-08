@@ -39,8 +39,11 @@ type Index[K comparable, O, D, I any, V comparable] struct {
 	forget func(K)
 	// of are each indexed key's values, unique, under the store's lock.
 	of map[K][]V
-	// keys are each value's keys, a keySet replaced, never changed, on each change, so that List reads without a lock.
-	keys sync.Map // V -> keySet[K]
+	// keys are each value's keys, an *indexKeys replaced, never changed, on each change, so that List reads without a
+	// lock.
+	keys sync.Map // V -> *indexKeys[K]
+	// seq orders the keys a value's persistent Map holds by when they were added, under the store's lock.
+	seq uint64
 	// cmp orders each value's keys, for an index from NewOrderedIndex, and is nil for one whose keys are unordered.
 	cmp func(a, b K) int
 }
@@ -113,10 +116,11 @@ func newIndex[K comparable, O, D, I any, V comparable](c *core[K, O, D, I], valu
 // It takes the options listOptionsOf parses, and copies each entry as Reader.List does.
 func (x *Index[K, O, D, I, V]) List(v V, opts ...client.ListOption) iter.Seq2[K, Entry[O, D, I]] {
 	o := listOptionsOf[O](opts)
-	keys := x.lookup(v)
+	keys, _ := x.keys.Load(v)
+	ks, _ := keys.(*indexKeys[K])
 	r := Reader[K, O, D, I]{x.s}
 	return func(yield func(K, Entry[O, D, I]) bool) {
-		for k := range keys.all() {
+		for k := range ks.list() {
 			e, ok := r.get(k)
 			if !ok || !o.matches(e.Object) {
 				continue
@@ -183,8 +187,10 @@ func (o listOptions) matches(obj any) bool {
 // lookup returns v's keys.
 func (x *Index[K, O, D, I, V]) lookup(v V) keySet[K] {
 	keys, _ := x.keys.Load(v)
-	ks, _ := keys.(keySet[K])
-	return ks
+	if ks, ok := keys.(*indexKeys[K]); ok {
+		return ks.set
+	}
+	return keySet[K]{}
 }
 
 // indexLocked moves key in each index to the values of next, the slot about to be stored under it from cur, and returns
@@ -252,7 +258,7 @@ func (x *Index[K, O, D, I, V]) updateLocked(key K, next *slot[O, D, I], touched 
 }
 
 func (x *Index[K, O, D, I, V]) addLocked(v V, key K) {
-	x.keys.Store(v, x.lookup(v).with(key, x.cmp))
+	x.keys.Store(v, &indexKeys[K]{set: x.lookup(v).with(key, x.cmp, &x.seq)})
 }
 
 func (x *Index[K, O, D, I, V]) removeLocked(v V, key K) {
@@ -262,7 +268,7 @@ func (x *Index[K, O, D, I, V]) removeLocked(v V, key K) {
 	case keys.len() == 0:
 		x.keys.Delete(v)
 	default:
-		x.keys.Store(v, keys)
+		x.keys.Store(v, &indexKeys[K]{set: keys})
 	}
 }
 

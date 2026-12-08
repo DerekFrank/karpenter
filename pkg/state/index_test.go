@@ -104,6 +104,17 @@ var _ = ginkgo.Describe("Index", func() {
 			if i%101 == 0 {
 				reads = append(reads, read{keys: byPVC.lookup(pod("shared")), want: want.Clone()})
 			}
+			if i%7 == 0 {
+				// A List flattens a persistent set's keys once per version: the second reads what the first flattened,
+				// and the next write's List its own.
+				for range 2 {
+					listed := sets.New[string]()
+					for _, k := range keysOf(byPVC, pod("shared")) {
+						listed.Insert(k.Name)
+					}
+					Expect(listed).To(Equal(want), "List after write %d", i)
+				}
+			}
 		}
 		got := sets.New[string]()
 		for k := range byPVC.List(pod("shared")) {
@@ -119,6 +130,28 @@ var _ = ginkgo.Describe("Index", func() {
 			}
 			Expect(held).To(Equal(rd.want), "a later write changed keys a reader held")
 		}
+	})
+	ginkgo.It("should list a value's keys beyond a slice's in the order they were added, as a slice holds them", func() {
+		pods, byPVC := newTestPods()
+		var want []types.NamespacedName
+		for i := range 3 * keySetMax {
+			pods.Feed(pod(fmt.Sprint("p", i)), testPod{PVCs: []string{"shared"}})
+			want = append(want, pod(fmt.Sprint("p", i)))
+		}
+		Expect(byPVC.lookup(pvc("shared")).many.Len()).To(Equal(len(want)), "held in a persistent Map")
+		Expect(keysOf(byPVC, pvc("shared"))).To(Equal(want))
+		for i := 0; i < len(want); i += 3 {
+			pods.Feed(want[i], testPod{})
+		}
+		want = slices.DeleteFunc(want, func(k types.NamespacedName) bool { _, ok := pods.Get(k); return !ok })
+		pods.Feed(pod("last"), testPod{PVCs: []string{"shared"}})
+		want = append(want, pod("last"))
+		Expect(keysOf(byPVC, pvc("shared"))).To(Equal(want), "after removals and an add")
+		for _, k := range want[keySetMin:] {
+			pods.Feed(k, testPod{})
+		}
+		Expect(byPVC.lookup(pvc("shared")).many.Len()).To(BeZero(), "back in a slice")
+		Expect(keysOf(byPVC, pvc("shared"))).To(Equal(want[:keySetMin]), "back in a slice")
 	})
 	ginkgo.It("should follow Feed, an entry moving between values, and its removal", func() {
 		pods, mounts := newTestPods()

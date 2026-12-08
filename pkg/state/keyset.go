@@ -17,8 +17,10 @@ limitations under the License.
 package state
 
 import (
+	"cmp"
 	"iter"
 	"slices"
+	"sync/atomic"
 )
 
 // keySetMax is the most keys a keySet holds in a slice: beyond it, it holds them in a persistent Map, and goes back to
@@ -34,9 +36,58 @@ const (
 // change copies O(log n) of, so that a value many entries return, such as an instance type every NodeClaim in flight
 // could launch as, costs each entry's write what it changes rather than a copy of every key. An ordered index's keys
 // stay in a slice, in order.
+//
+// The Map holds each key's sequence, the order it was added in, so that its keys flatten in that order, as a slice
+// holds them: a List, which reads each entry, ranges them in the order the store wrote them, which is close to the order
+// they sit in memory, where the Map's hash order would visit them at random, at a cache miss each.
 type keySet[K comparable] struct {
 	few  []K
-	many Map[K, struct{}]
+	many Map[K, uint64]
+}
+
+// indexKeys is a keySet as an Index stores it under a value: a version of the value's keys, replaced, never changed, on
+// each write, and, for a persistent Map's, its keys flattened to a slice in the order they were added on the first List
+// that reads them, which every later List of the version shares, so that a List of a value many entries return ranges
+// a slice in that order, as one of few entries' does, and a write still copies only O(log n) of it.
+type indexKeys[K comparable] struct {
+	set  keySet[K]
+	flat atomic.Pointer[[]K]
+}
+
+// list yields k's keys for a List: from a slice, a persistent Map's flattened in the order they were added once per
+// version.
+func (k *indexKeys[K]) list() iter.Seq[K] {
+	if k == nil {
+		return func(func(K) bool) {}
+	}
+	if k.set.many.Len() == 0 {
+		return slices.Values(k.set.few)
+	}
+	if flat := k.flat.Load(); flat != nil {
+		return slices.Values(*flat)
+	}
+	flat := inOrder(k.set.many)
+	// Two Lists that race each flatten the same keys, and either's slice serves the rest.
+	k.flat.CompareAndSwap(nil, &flat)
+	return slices.Values(flat)
+}
+
+// inOrder returns m's keys ordered by their sequences.
+func inOrder[K comparable](m Map[K, uint64]) []K {
+	type seqKey struct {
+		seq uint64
+		key K
+	}
+	seqs := make([]seqKey, 0, m.Len())
+	for key, seq := range m.All() {
+		seqs = append(seqs, seqKey{seq: seq, key: key})
+	}
+	slices.SortFunc(seqs, func(a, b seqKey) int { return cmp.Compare(a.seq, b.seq) })
+	keys := make([]K, len(seqs))
+	for i, s := range seqs {
+		keys[i] = s.key
+	}
+	return keys
 }
 
 // len returns how many keys s holds.
@@ -47,7 +98,7 @@ func (s keySet[K]) len() int {
 	return len(s.few)
 }
 
-// all yields s's keys: in order for an ordered index's.
+// all yields s's keys: in order for an ordered index's, and in no particular order for a persistent Map's.
 func (s keySet[K]) all() iter.Seq[K] {
 	if s.many.Len() == 0 {
 		return slices.Values(s.few)
@@ -70,24 +121,28 @@ func (s keySet[K]) has(key K) bool {
 	return slices.Contains(s.few, key)
 }
 
-// with returns s with key, which it doesn't hold, inserted in order by cmp, or, for a nil cmp, anywhere.
-func (s keySet[K]) with(key K, cmp func(a, b K) int) keySet[K] {
+// with returns s with key, which it doesn't hold, inserted in order by cmp, or, for a nil cmp, after every key s holds.
+// seq is the index's sequence, which it advances for each key it puts in a Map.
+func (s keySet[K]) with(key K, cmp func(a, b K) int, seq *uint64) keySet[K] {
 	if cmp != nil {
 		i, _ := slices.BinarySearchFunc(s.few, key, cmp)
 		return keySet[K]{few: slices.Insert(slices.Clip(s.few), i, key)}
 	}
 	if s.many.Len() > 0 {
-		return keySet[K]{many: s.many.Set(key, struct{}{})}
+		*seq++
+		return keySet[K]{many: s.many.Set(key, *seq)}
 	}
-	if len(s.few) < keySetMax {
-		// Clip makes append copy, so a reader's keys never change.
-		return keySet[K]{few: append(slices.Clip(s.few), key)}
+	// Clip makes append copy, so a reader's keys never change.
+	few := append(slices.Clip(s.few), key)
+	if len(few) <= keySetMax {
+		return keySet[K]{few: few}
 	}
-	var many Map[K, struct{}]
-	for _, k := range s.few {
-		many = many.Set(k, struct{}{})
+	var many Map[K, uint64]
+	for _, k := range few {
+		*seq++
+		many = many.Set(k, *seq)
 	}
-	return keySet[K]{many: many.Set(key, struct{}{})}
+	return keySet[K]{many: many}
 }
 
 // without returns s without key, and whether s held it.
@@ -100,11 +155,7 @@ func (s keySet[K]) without(key K) (keySet[K], bool) {
 		if many.Len() > keySetMin {
 			return keySet[K]{many: many}, true
 		}
-		few := make([]K, 0, many.Len())
-		for k := range many.All() {
-			few = append(few, k)
-		}
-		return keySet[K]{few: few}, true
+		return keySet[K]{few: inOrder(many)}, true
 	}
 	i := slices.Index(s.few, key)
 	if i < 0 {
