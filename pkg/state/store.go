@@ -19,7 +19,6 @@ limitations under the License.
 package state
 
 import (
-	"context"
 	"fmt"
 	"iter"
 	"reflect"
@@ -71,12 +70,8 @@ type core[K comparable, O, D any] struct {
 	subscribers []*func(Change[K, O, D])
 	// pending are the changes made under mu, notified once it's released.
 	pending []Change[K, O, D]
-	// startFeed, feedSynced and stopFeed are an object store's source's: startFeed waits for it to sync and applies
-	// what it holds, feedSynced returns whether it has, and stopFeed stops following it. They're nil in a store from
-	// NewStore.
-	startFeed  func(ctx context.Context) error
-	feedSynced func() bool
-	stopFeed   func()
+	// objects follows an object store's source, the overlay's Source of its kind; it's nil in a store from NewStore.
+	objects feed
 	// sources are the Derives into the store, by Derivation; it's synced once they are.
 	sources map[any]func() bool
 	// stops are what Close stops, by owner: each Derive into the store and the expiry timer.
@@ -233,7 +228,7 @@ func (r Reader[K, O, D]) Subscribe(fn func(Change[K, O, D])) func() {
 // its source held once it synced, and every Derive into the store has applied its source's entries.
 func (r Reader[K, O, D]) Synced() bool {
 	s := r.s
-	if s.feedSynced != nil && !s.feedSynced() {
+	if s.objects != nil && !s.objects.synced() {
 		return false
 	}
 	// A Derive can add a source while a caller polls; read the sources under the lock, and call them after it, since
@@ -288,8 +283,8 @@ func (s *Store[K, O, D]) Close() {
 	}
 	c.stops = map[any]func(){}
 	c.subscribers = nil
-	if c.stopFeed != nil {
-		stops = append(stops, c.stopFeed)
+	if c.objects != nil {
+		stops = append(stops, c.objects.stop)
 	}
 	c.mu.Unlock()
 	// Each stop takes the lock of the store it stops following, or this one's.
@@ -302,7 +297,7 @@ func (s *Store[K, O, D]) Close() {
 // something still contributes to it. An object store's source feeds it, so Feed of one panics.
 func (s *Store[K, O, D]) Feed(key K, obj O) {
 	c := s.s
-	if c.startFeed != nil {
+	if c.objects != nil {
 		panic("Feed of an object store")
 	}
 	c.mu.Lock()
@@ -340,7 +335,7 @@ func (c *core[K, O, D]) derivedLocked(key K, update func(*D), refs int) {
 	if c.refs[key] += refs; c.refs[key] == 0 {
 		delete(c.refs, key)
 	}
-	if exists := cur.fed || c.refs[key] != 0; c.startFeed == nil && exists != cur.exists {
+	if exists := cur.fed || c.refs[key] != 0; c.objects == nil && exists != cur.exists {
 		next.exists = exists
 	}
 	c.storeLocked(key, cur, &next)
@@ -360,7 +355,7 @@ func (c *core[K, O, D]) objectLocked(key K, obj O, ok bool) {
 	cur, _ := c.load(key)
 	next := *cur
 	next.fed = ok
-	next.exists = ok || (c.startFeed == nil && c.refs[key] != 0)
+	next.exists = ok || (c.objects == nil && c.refs[key] != 0)
 	next.entry.Object = obj
 	c.storeLocked(key, cur, &next)
 	if cur.fed && !ok {

@@ -1299,8 +1299,8 @@ func WithoutInstanceTypeFeed() option.Function[ClusterStateOptions] {
 }
 
 // NewClusterState builds a spec's cluster state over the suite's environment, as each spec does in its BeforeEach: it
-// follows env.Sources, so each write through env.Client returns once every store of the state holds it, and it closes
-// when the spec ends. ctx carries the options its derived fields read.
+// follows env.Overlay's Sources, so each write through env.Client returns once every store of the state holds it, and
+// it closes when the spec ends. ctx carries the options its derived fields read.
 //
 // Unless WithoutInstanceTypeFeed, it runs the production instance type feed against the state and cloudProvider, as
 // the manager does, woken by its own Sources: the NodeClass stores, and cloudProvider's InstanceTypeChanges. A write
@@ -1312,7 +1312,7 @@ func WithoutInstanceTypeFeed() option.Function[ClusterStateOptions] {
 func NewClusterState(ctx context.Context, env *test.Environment, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[ClusterStateOptions]) karpentercluster.State {
 	GinkgoHelper()
 	o := option.Resolve(opts...)
-	s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, append(o.cluster, karpentercluster.WithSources(env.Sources))...)
+	s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, o.cluster...)
 	DeferCleanup(s.Close)
 	if !o.noInstanceTypeFeed {
 		feed, stop := startInstanceTypeFeed(ctx, env, cloudProvider, s)

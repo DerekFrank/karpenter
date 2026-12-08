@@ -28,13 +28,7 @@ import (
 	"github.com/samber/lo"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes/scheme"
-	toolscache "k8s.io/client-go/tools/cache"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllertest"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/state/overlay"
@@ -43,8 +37,23 @@ import (
 
 type objectNodeClaims = Store[types.NamespacedName, *v1.NodeClaim, struct{}]
 
-func newObjectNodeClaims(from Newest) *objectNodeClaims {
-	return NewObjectStore[types.NamespacedName, *v1.NodeClaim, struct{}](from)
+func newObjectNodeClaims(from *statetest.Objects) *objectNodeClaims {
+	return objectStoreOf[types.NamespacedName, *v1.NodeClaim, struct{}](from)
+}
+
+// commitLate commits stale under its name, as a notification that read it before a newer version, or before the
+// object's removal, commits once that has: then it reads the object again, as each notification's apply does after it
+// commits.
+func commitLate(nodeClaims *objectNodeClaims, stale *v1.NodeClaim) {
+	n := nodeClaims.s.objects.(*objects[types.NamespacedName, *v1.NodeClaim, struct{}])
+	name := client.ObjectKeyFromObject(stale)
+	n.commit(name, name, stale, true)
+	n.apply(name)
+}
+
+// named returns a NodeClaim with only the name name, which names one to Objects.
+func namedNodeClaim(name string) *v1.NodeClaim {
+	return &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}}
 }
 
 // changes counts the changes the store notifies.
@@ -68,13 +77,11 @@ func recount(nodeClaims *objectNodeClaims) map[string]poolFields {
 
 var _ = ginkgo.Describe("ObjectStore", func() {
 	var objects *statetest.Objects
-	var source *lateSource
 	var nodeClaims *objectNodeClaims
 	var s *pools
 	ginkgo.BeforeEach(func() {
-		source = &lateSource{Objects: statetest.NewObjects()}
-		objects = source.Objects
-		nodeClaims = newObjectNodeClaims(source)
+		objects = statetest.NewObjects()
+		nodeClaims = newObjectNodeClaims(objects)
 		s = newPools()
 		Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
 	})
@@ -85,7 +92,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		objects.Put(nodeClaim("a", "y", 3, "4"))
 		Expect(fields(s, "x")).To(cpuAndCount(0, 0))
 		Expect(fields(s, "y")).To(cpuAndCount(4, 1))
-		objects.Remove(types.NamespacedName{Name: "a"})
+		objects.Remove(namedNodeClaim("a"))
 		_, ok := nodeClaims.Get(types.NamespacedName{Name: "a"})
 		Expect(ok).To(BeFalse())
 		Expect(pooled(s)).To(BeEmpty())
@@ -103,7 +110,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		Expect(changes).To(Equal(1))
 		before := dispatched
 		objects.Put(nc.DeepCopy())
-		objects.Notify(types.NamespacedName{Name: "a"})
+		objects.Notify(namedNodeClaim("a"))
 		Expect(changes).To(Equal(1), "changes for a version the store holds, want none")
 		Expect(dispatched).To(Equal(before), "contributions computed for a version the store holds, want none")
 		Expect(fields(counts, "x").dispatches).To(Equal(dispatches{Updates: 1, CPU: 2}))
@@ -114,24 +121,27 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		objects.Hold(nodeClaim("a", "y", 2, "2"))
 		objects.Hold(nodeClaim("b", "y", 3, "3"))
 		objects.Hold(nodeClaim("a", "z", 4, "5"))
-		objects.Notify(types.NamespacedName{Name: "a"})
-		objects.Notify(types.NamespacedName{Name: "b"})
+		objects.Notify(namedNodeClaim("a"))
+		objects.Notify(namedNodeClaim("b"))
 		Expect(pooled(s)).To(Equal(recount(nodeClaims)))
 		Expect(fields(s, "z")).To(cpuAndCount(5, 1))
 		Expect(fields(s, "y")).To(cpuAndCount(3, 1))
 	})
 	ginkgo.It("should drop a stale read of an object it removed while its source still holds it", func() {
 		key := types.NamespacedName{Name: "a"}
-		stale := nodeClaim("a", "x", 1, "1")
-		objects.Put(stale)
-		source.hide(true)
-		objects.Notify(key)
+		kubeClient := objects.Client(&v1.NodeClaim{})
+		stale := nodeClaim("a", "x", 0, "1")
+		stale.ResourceVersion, stale.UID = "", "a-1"
+		Expect(kubeClient.Create(ctx, stale)).To(Succeed())
+		objects.Put(stale.DeepCopy())
+		// The overlay hides the object it deleted while the informer still holds it.
+		Expect(kubeClient.Delete(ctx, stale.DeepCopy())).To(Succeed())
 		_, ok := nodeClaims.Get(key)
 		Expect(ok).To(BeFalse(), "the store once the source hides the object as deleted")
 		changed := changes(nodeClaims)
-		source.commitLate(key, stale)
+		commitLate(nodeClaims, stale)
 		Expect(changed.Load()).To(BeZero(), "changes once a read from before the removal commits, want it dropped")
-		objects.Remove(key)
+		objects.Remove(stale)
 		_, ok = nodeClaims.s.slots.Load(key)
 		Expect(ok).To(BeFalse(), "the slot once the source drops the object, want its gone UID pruned")
 	})
@@ -140,7 +150,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 	ginkgo.It("should drop a read from before a removal that commits after it", func() {
 		key := types.NamespacedName{Name: "a"}
 		stale := nodeClaim("a", "x", 1, "1")
-		source.commitLate(key, stale)
+		commitLate(nodeClaims, stale)
 		_, ok := nodeClaims.Get(key)
 		Expect(ok).To(BeFalse(), "the store holds the object a read from before its removal returned")
 	})
@@ -152,7 +162,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		replacement.UID = "a-2"
 		objects.Put(replacement)
 		changed := changes(nodeClaims)
-		source.commitLate(key, old)
+		commitLate(nodeClaims, old)
 		Expect(changed.Load()).To(BeZero(), "changes once the old UID's event arrives late")
 		e, _ := nodeClaims.Get(key)
 		Expect(e.Object.UID).To(Equal(types.UID("a-2")), "the store once the old UID's event arrives late")
@@ -163,7 +173,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 		stale := nodeClaim("a", "x", 1, "1")
 		objects.Put(nodeClaim("a", "y", 2, "2"))
 		changed := changes(nodeClaims)
-		source.commitLate(key, stale)
+		commitLate(nodeClaims, stale)
 		Expect(changed.Load()).To(BeZero(), "changes once an older read commits late")
 		e, _ := nodeClaims.Get(key)
 		Expect(e.Object.ResourceVersion).To(Equal("2"))
@@ -188,12 +198,12 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 			wg.Go(func() {
 				for i := range 500 {
 					objects.Put(nodeClaim("a", fmt.Sprintf("pool-%d", (i+w)%3), rv.Add(1), "1"))
-					objects.Notify(key)
+					objects.Notify(namedNodeClaim("a"))
 				}
 			})
 		}
 		wg.Wait()
-		newest, _ := objects.Get(key)
+		newest, _ := objects.Get(namedNodeClaim("a"))
 		e, _ := nodeClaims.Get(key, client.UnsafeDisableDeepCopy)
 		Expect(e.Object).To(BeIdenticalTo(newest))
 		Expect(pooled(s)).To(Equal(recount(nodeClaims)))
@@ -209,14 +219,13 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 				r := rand.New(rand.NewPCG(uint64(w), 7)) //nolint:gosec
 				for range 2000 {
 					name := fmt.Sprintf("nc-%d", r.IntN(20))
-					key := types.NamespacedName{Name: name}
 					// Each change is made under the lock, as the informer's store changes one event at a time, and notified
 					// outside it, so notifications run concurrently and out of order.
 					mu.Lock()
 					switch r.IntN(6) {
 					case 0:
 						incarnation[name]++
-						objects.Drop(key)
+						objects.Drop(namedNodeClaim(name))
 					case 1:
 						incarnation[name]++
 						fallthrough
@@ -226,22 +235,23 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 						objects.Hold(nc)
 					}
 					mu.Unlock()
-					objects.Notify(key)
+					objects.Notify(namedNodeClaim(name))
 				}
 			})
 		}
 		wg.Wait()
-		for _, k := range objects.Keys() {
-			o, _ := objects.Get(k)
+		held := objects.List(&v1.NodeClaim{})
+		for _, o := range held {
+			k := client.ObjectKeyFromObject(o)
 			e, ok := nodeClaims.Get(k, client.UnsafeDisableDeepCopy)
 			Expect(ok).To(BeTrue(), "%s, want the store to hold it", k)
 			Expect(e.Object).To(BeIdenticalTo(o), "%s, want the newest version", k)
 		}
-		held := 0
+		stored := 0
 		for range nodeClaims.List() {
-			held++
+			stored++
 		}
-		Expect(held).To(Equal(len(objects.Keys())))
+		Expect(stored).To(Equal(len(held)))
 		Expect(pooled(s)).To(Equal(recount(nodeClaims)))
 	})
 	ginkgo.It("should hold the newest version by name", func() {
@@ -288,54 +298,16 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 	})
 })
 
-// storedInformer is a FakeInformer with a store, as the informer cache's informers have, which the overlay reads.
-type storedInformer struct {
-	*controllertest.FakeInformer
-	store toolscache.Store
-}
-
-func (i *storedInformer) GetStore() toolscache.Store { return i.store }
-
-// deliver stores obj and delivers its event, as the informer does with a version it watched.
-func (i *storedInformer) deliver(obj client.Object) {
-	obj = obj.DeepCopyObject().(client.Object)
-	old, exists := lo.Must2(i.store.Get(obj))
-	lo.Must0(i.store.Update(obj))
-	if exists {
-		i.Update(old.(metav1.Object), obj)
-	} else {
-		i.Add(obj)
-	}
-}
-
-func (i *storedInformer) remove(obj client.Object) {
-	lo.Must0(i.store.Delete(obj))
-	i.Delete(obj)
-}
-
-type storedInformers struct {
-	*informertest.FakeInformers
-	nodeClaims *storedInformer
-}
-
-func (s *storedInformers) GetInformer(ctx context.Context, obj client.Object, opts ...cache.InformerGetOption) (cache.Informer, error) {
-	if _, ok := obj.(*v1.NodeClaim); ok {
-		return s.nodeClaims, nil
-	}
-	return s.FakeInformers.GetInformer(ctx, obj, opts...)
-}
-
 var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
-	var informer *storedInformer
+	var objects *statetest.Objects
 	var kubeClient *overlay.Client
 	var nodeClaims *objectNodeClaims
 	var s *pools
 	var nc *v1.NodeClaim
 	ginkgo.BeforeEach(func() {
-		informers := &informertest.FakeInformers{Scheme: scheme.Scheme}
-		informer = &storedInformer{FakeInformer: lo.Must(informers.FakeInformerFor(ctx, &v1.NodeClaim{})), store: toolscache.NewStore(toolscache.MetaNamespaceKeyFunc)}
-		kubeClient = lo.Must(overlay.New(ctx, fake.NewClientBuilder().WithScheme(scheme.Scheme).Build(), &storedInformers{FakeInformers: informers, nodeClaims: informer}, &v1.NodeClaim{}))
-		nodeClaims = newObjectNodeClaims(lo.Must(kubeClient.Source(&v1.NodeClaim{})))
+		objects = statetest.NewObjects()
+		kubeClient = objects.Client(&v1.NodeClaim{})
+		nodeClaims = newObjectNodeClaims(objects)
 		s = newPools()
 		Derive(nodeClaims.Reader, s, poolOf, func(_ types.NamespacedName, e nodeClaimEntry) usage {
 			return usage{CPU: lo.Ternary[int64](e.Object.DeletionTimestamp.IsZero(), 0, 1), Count: 1}
@@ -343,7 +315,7 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 		nc = nodeClaim("a", "x", 0, "1")
 		nc.ResourceVersion, nc.UID = "", "a-1"
 		Expect(kubeClient.Create(ctx, nc)).To(Succeed())
-		informer.deliver(nc)
+		objects.Put(nc.DeepCopy())
 	})
 	held := func() (*v1.NodeClaim, bool) {
 		e, ok := nodeClaims.Get(client.ObjectKeyFromObject(nc), client.UnsafeDisableDeepCopy)
@@ -356,20 +328,20 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 		nc.Labels[v1.NodePoolLabelKey] = "y"
 		Expect(kubeClient.Patch(ctx, nc, client.MergeFrom(stored))).To(Succeed())
 		Expect(fields(s, "y")).To(cpuAndCount(0, 1), "y once the patch returns")
-		informer.deliver(stale)
+		// The informer delivers the version it holds, from before the patch.
+		objects.Notify(stale)
 		got, _ := held()
 		Expect(got.ResourceVersion).To(Equal(nc.ResourceVersion), "the store's version after a late delivery of an older one")
 		Expect(pooled(s)).To(Equal(map[string]poolFields{"y": {poolUsage: poolUsage{Count: 1}}}))
-		informer.deliver(nc)
-		cached, _ := lo.Must2(informer.store.Get(nc))
+		objects.Put(nc.DeepCopy())
+		cached, _ := objects.Get(nc)
 		got, _ = held()
 		Expect(got).To(BeIdenticalTo(cached), "the store's object once the informer delivers the version, want the informer's own")
 	})
 	ginkgo.It("should do nothing when the informer delivers the version it holds again", func() {
 		var changes int
 		nodeClaims.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}]) { changes++ })
-		cached, _ := lo.Must2(informer.store.Get(nc))
-		informer.Update(cached.(metav1.Object), cached.(metav1.Object))
+		objects.Notify(nc)
 		Expect(changes).To(Equal(0))
 	})
 	ginkgo.It("should hide what it deleted from reads and the store once the delete returns, even if the informer delivers it again", func() {
@@ -378,7 +350,7 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 		_, ok := held()
 		Expect(ok).To(BeFalse(), "the store once the delete returns")
 		Expect(pooled(s)).To(BeEmpty(), "the contributions once the delete returns")
-		informer.deliver(stale)
+		objects.Notify(stale)
 		_, ok = held()
 		Expect(ok).To(BeFalse(), "the store once the informer delivers the deleted object again")
 		Expect(pooled(s)).To(BeEmpty())
@@ -388,13 +360,13 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 		Expect(kubeClient.List(ctx, list)).To(Succeed())
 		Expect(list.Items).To(BeEmpty())
 
-		informer.remove(stale)
+		objects.Remove(stale)
 		replacement := nodeClaim("a", "z", 0, "1")
 		replacement.ResourceVersion, replacement.UID = "", "a-2"
 		// The fake client numbers each object's versions from 1, below what the informer has delivered, so the informer delivers
 		// the new object rather than the overlay holding it.
 		Expect(kubeClient.Create(ctx, replacement)).To(Succeed())
-		informer.deliver(replacement)
+		objects.Put(replacement.DeepCopy())
 		got, ok := held()
 		Expect(ok).To(BeTrue(), "a new object under the name")
 		Expect(got.UID).To(Equal(types.UID("a-2")))
@@ -404,7 +376,7 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 		stored := nc.DeepCopy()
 		nc.Finalizers = []string{v1.TerminationFinalizer}
 		Expect(kubeClient.Patch(ctx, nc, client.MergeFrom(stored))).To(Succeed())
-		informer.deliver(nc)
+		objects.Put(nc.DeepCopy())
 
 		Expect(kubeClient.Delete(ctx, nc)).To(Succeed())
 		got, ok := held()
@@ -425,52 +397,13 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 		_, ok = held()
 		Expect(ok).To(BeFalse(), "the store once the finalizer's removal returns")
 		Expect(pooled(s)).To(BeEmpty())
-		informer.deliver(terminating)
+		objects.Put(terminating)
 		_, ok = held()
 		Expect(ok).To(BeFalse(), "the store once the informer delivers the terminating NodeClaim late")
 		Expect(kubeClient.List(ctx, list)).To(Succeed())
 		Expect(list.Items).To(BeEmpty())
 	})
 })
-
-// hides is Objects that hides the objects it holds while hidden, as the overlay hides an object the client deleted
-// while the informer's store still holds it.
-// lateSource is Objects whose next Get after commitLate returns a stale version, as a notification that read it earlier
-// and commits late would, and that hides every object while hidden, as a source does an object it deleted.
-type lateSource struct {
-	*statetest.Objects
-	mu     sync.Mutex
-	stale  client.Object
-	hidden bool
-}
-
-func (r *lateSource) Get(key types.NamespacedName) (client.Object, bool) {
-	r.mu.Lock()
-	stale, hidden := r.stale, r.hidden
-	r.stale = nil
-	r.mu.Unlock()
-	if stale != nil {
-		return stale, true
-	}
-	if hidden {
-		return nil, false
-	}
-	return r.Objects.Get(key)
-}
-
-func (r *lateSource) hide(hidden bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.hidden = hidden
-}
-
-// commitLate notifies key, whose first read returns stale.
-func (r *lateSource) commitLate(key types.NamespacedName, stale client.Object) {
-	r.mu.Lock()
-	r.stale = stale
-	r.mu.Unlock()
-	r.Notify(key)
-}
 
 var _ = ginkgo.Describe("ObjectStore sweep", func() {
 	ginkgo.It("should run the Derives of every key its source held at sync before it reports synced, whichever goroutine committed the key", func() {

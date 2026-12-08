@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/overlay"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -258,7 +259,7 @@ type CapacityQuotas struct {
 
 // newCapacityQuotas returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores. Its CapacityQuota
 // store follows from, the newest version of each CapacityQuota, only with the CapacityQuota feature gate.
-func newCapacityQuotas(follows bool, clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *node.Store) *CapacityQuotas {
+func newCapacityQuotas(follows bool, clk clock.Clock, from *overlay.Source, nodeClaims *NodeClaims, nodes *node.Store) *CapacityQuotas {
 	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields](from, state.WithClock(clk))
 	s := &CapacityQuotas{Reader: quotas.Reader, quotas: quotas, follows: follows,
 		byEnforced: state.NewIndex(quotas, func(_ string, e CapacityQuotaEntry) []*Quota {

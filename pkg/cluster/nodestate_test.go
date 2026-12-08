@@ -50,7 +50,7 @@ import (
 func startState(t interface {
 	Helper()
 	Fatal(args ...any)
-}, ctx context.Context, s State, srcs *statetest.Sources) {
+}, ctx context.Context, s State, srcs *statetest.Objects) {
 	t.Helper()
 	stores := []interface{ Start(context.Context) error }{s.NodeClaims.store, s.Nodes, s.Pods, s.csiNodes, s.NodePools.store, s.DaemonSets}
 	for _, k := range s.NodeClasses.kinds {
@@ -69,12 +69,12 @@ func startState(t interface {
 
 // unsyncedState builds cluster state over sources that haven't synced, holding objs, as informers before their first
 // List would once they deliver it.
-func unsyncedState(ctx context.Context, cloudProvider cloudprovider.CloudProvider, objs ...client.Object) (State, *statetest.Sources) {
-	srcs := statetest.NewUnsyncedSources()
+func unsyncedState(ctx context.Context, cloudProvider cloudprovider.CloudProvider, objs ...client.Object) (State, *statetest.Objects) {
+	srcs := statetest.NewUnsyncedObjects()
 	for _, obj := range objs {
-		srcs.For(obj).Hold(obj)
+		srcs.Hold(obj)
 	}
-	s := New(ctx, clock.RealClock{}, nil, cloudProvider, WithSources(func(obj client.Object) state.Newest { return srcs.For(obj) }))
+	s := New(ctx, clock.RealClock{}, srcs.Client(Kinds(ctx)...), cloudProvider)
 	registerSources(s, srcs)
 	return s, srcs
 }
@@ -227,8 +227,9 @@ func BenchmarkPodStoreRetained(b *testing.B) {
 				for _, pod := range cache {
 					from.Hold(pod)
 				}
+				src := from.Source(&corev1.Pod{})
 				before := heapInUse()
-				pods := state.NewObjectStore[types.NamespacedName, *corev1.Pod, struct{}](from, filter.opts...)
+				pods := state.NewObjectStore[types.NamespacedName, *corev1.Pod, struct{}](src, filter.opts...)
 				retained += heapInUse() - before
 				runtime.KeepAlive(pods)
 				runtime.KeepAlive(from)

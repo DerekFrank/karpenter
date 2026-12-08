@@ -42,7 +42,6 @@ import (
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
@@ -129,12 +128,11 @@ func benchmarkNodeClaim(i int, now time.Time) *v1.NodeClaim {
 
 // benchmarkCluster returns cluster state holding n Nodes matched by matcher, each with its NodeClaim, the first
 // unhealthy of which are unhealthy.
-func benchmarkCluster(ctx context.Context, b *testing.B, provider *fake.CloudProvider, matcher *repair.PolicyMatcher, n, unhealthy int, now time.Time) (karpentercluster.State, *statetest.Sources) {
+func benchmarkCluster(ctx context.Context, b *testing.B, provider *fake.CloudProvider, matcher *repair.PolicyMatcher, n, unhealthy int, now time.Time) (karpentercluster.State, *statetest.Objects) {
 	b.Helper()
 	clk := clock.NewFakeClock(now)
-	srcs := statetest.NewSources()
-	benchState := karpentercluster.New(ctx, clk, nil, provider, karpentercluster.WithRepairPolicyMatcher(matcher),
-		karpentercluster.WithSources(func(obj client.Object) karpenterstate.Newest { return srcs.For(obj) }))
+	srcs := statetest.NewObjects()
+	benchState := karpentercluster.New(ctx, clk, srcs.Client(karpentercluster.Kinds(ctx)...), provider, karpentercluster.WithRepairPolicyMatcher(matcher))
 	for i := range n {
 		srcs.Put(benchmarkNodeClaim(i, now))
 		srcs.Put(benchmarkNode(i, i < unhealthy, benchmarkAcceleratorReason(i < unhealthy, 0), now, now))

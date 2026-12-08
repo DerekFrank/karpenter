@@ -24,42 +24,40 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 )
 
 // sourcesOf are the Objects each store follows, by the store's wrapper, such as *NodeClaims.
 var sourcesOf sync.Map
 
-// newState builds cluster state over statetest.Sources, as New does over the overlay client, without an API server,
-// for the exceptions pkg/state/AGENTS.md's Testing section lists: each object store follows statetest.Objects, which a
-// spec fills with Put and Remove on the store's wrapper. Every write applies, with each Derive of it, before Put
+// newState builds cluster state over statetest.Objects, the overlay client over fake informers, without an API server,
+// for the exceptions pkg/state/AGENTS.md's Testing section lists: a spec fills the informers with Put and Remove on the
+// store's wrapper. Every write applies, with each Derive of it, before Put
 // returns.
 func newState(ctx context.Context, clk clock.Clock, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[Options]) State {
-	srcs := statetest.NewSources()
-	s := New(ctx, clk, nil, cloudProvider, append(opts, WithSources(func(obj client.Object) state.Newest { return srcs.For(obj) }))...)
+	srcs := statetest.NewObjects()
+	s := New(ctx, clk, srcs.Client(Kinds(ctx)...), cloudProvider, opts...)
 	registerSources(s, srcs)
 	return s
 }
 
 // registerSources records srcs as what each of s's stores follows, for Put and Remove.
-func registerSources(s State, srcs *statetest.Sources) {
+func registerSources(s State, srcs *statetest.Objects) {
 	for _, wrapper := range []any{s.NodeClaims, s.Nodes, s.Pods, s.csiNodes, s.NodePools, s.CapacityQuotas} {
 		sourcesOf.Store(wrapper, srcs)
 	}
 }
 
-func sources(wrapper any) *statetest.Sources {
+func sources(wrapper any) *statetest.Objects {
 	srcs, ok := sourcesOf.Load(wrapper)
 	if !ok {
 		panic("the store wasn't built by newState")
 	}
-	return srcs.(*statetest.Sources)
+	return srcs.(*statetest.Objects)
 }
 
 // Put shows the NodeClaim store a version of the NodeClaim, as its source would.

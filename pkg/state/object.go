@@ -19,10 +19,16 @@ package state
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strconv"
+	"sync/atomic"
 
 	"k8s.io/apimachinery/pkg/types"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"sigs.k8s.io/karpenter/pkg/state/overlay"
 )
 
 // StoreOption configures a store: WithClock, WithEqual for a store from NewStore, and WithFilter for an object store.
@@ -73,13 +79,14 @@ func keyOf[K comparable]() func(types.NamespacedName) K {
 	panic(fmt.Sprintf("an object store keyed by %T: key one by string or types.NamespacedName", *new(K)))
 }
 
-// NewObjectStore returns the store of the objects of kind S that from holds, keyed by K: by name for a string K, and by
-// namespaced name for a types.NamespacedName K; any other K panics. It's level-triggered: on each key from notifies, it
-// reads that object's newest version from from and holds it, or drops the entry once from no longer holds it, so a
-// version from skips, repeats or delivers late never reaches it. A new UID under a name replaces the object, which
-// ends the holds on its entry. from is the overlay client's Source for the kind, under the manager and in suites. It's
-// synced once from is and it has applied every key from held then; Start waits for that, as a manager runnable.
-func NewObjectStore[K comparable, S client.Object, D any](from Newest, opts ...StoreOption) *Store[K, S, D] {
+// NewObjectStore returns the store of the objects of kind S that from, the overlay client's Source of the kind, holds,
+// keyed by K: by name for a string K, and by namespaced name for a types.NamespacedName K; any other K panics. It's
+// level-triggered: on each key from notifies, it reads that object's newest version from from and holds it, or drops
+// the entry once from no longer holds it, so a version from skips, repeats or delivers late never reaches it. A new UID
+// under a name replaces the object, which ends the holds on its entry. It's synced once from is and it has applied every
+// key from held then; Start waits for that, as a manager runnable. A nil from is a kind the client doesn't overlay, such
+// as one whose CRD only a feature gate installs: the store holds nothing, and is synced.
+func NewObjectStore[K comparable, S client.Object, D any](from *overlay.Source, opts ...StoreOption) *Store[K, S, D] {
 	key := keyOf[K]()
 	in := func(S) bool { return true }
 	var clk clock.WithDelayedExecution = clock.RealClock{}
@@ -94,8 +101,12 @@ func NewObjectStore[K comparable, S client.Object, D any](from Newest, opts ...S
 		}
 	}
 	c := newCore[K, S, D](clk)
-	n := &newestOf[K, S, D]{core: c, from: from, key: key, in: in}
-	c.startFeed, c.feedSynced, c.stopFeed = n.start, n.synced, n.stop
+	n := &objects[K, S, D]{core: c, from: from, key: key, in: in, unsubscribe: func() {}}
+	c.objects = n
+	if from == nil {
+		n.swept.Store(true)
+		return &Store[K, S, D]{Reader[K, S, D]{c}}
+	}
 	n.unsubscribe = from.Subscribe(n.apply)
 	if from.HasSynced() {
 		n.sweep()
@@ -106,8 +117,164 @@ func NewObjectStore[K comparable, S client.Object, D any](from Newest, opts ...S
 // Start waits for an object store's source to sync, then applies every object it holds, until ctx is done. It
 // implements manager.Runnable. A store from NewStore has no source, so Start of one panics.
 func (s *Store[K, O, D]) Start(ctx context.Context) error {
-	if s.s.startFeed == nil {
+	if s.s.objects == nil {
 		panic("Start of a store from NewStore")
 	}
-	return s.s.startFeed(ctx)
+	return s.s.objects.start(ctx)
+}
+
+// feed keeps an object store current: it follows the store's source.
+type feed interface {
+	// start waits for the source to sync, then applies every key it holds, until ctx is done.
+	start(ctx context.Context) error
+	// synced returns whether the source has synced and the store has applied every key it held then.
+	synced() bool
+	// stop stops following the source.
+	stop()
+}
+
+// objects follows the overlay's Source of one kind into an object store.
+type objects[K comparable, S client.Object, D any] struct {
+	core *core[K, S, D]
+	// from is the Source the store follows, or nil for a kind the client doesn't overlay.
+	from  *overlay.Source
+	key   func(types.NamespacedName) K
+	in    func(S) bool
+	swept atomic.Bool
+	// unsubscribe stops following from.
+	unsubscribe func()
+}
+
+func (n *objects[K, S, D]) synced() bool {
+	return n.swept.Load() && (n.from == nil || n.from.HasSynced())
+}
+
+// start waits for from to sync, then applies every key it holds. Notifications meanwhile apply the newest version too,
+// which is idempotent.
+func (n *objects[K, S, D]) start(ctx context.Context) error {
+	if !n.swept.Load() && toolscache.WaitForCacheSync(ctx.Done(), n.from.HasSynced) {
+		n.sweep()
+	}
+	<-ctx.Done()
+	return nil
+}
+
+func (n *objects[K, S, D]) stop() { n.unsubscribe() }
+
+// sweep applies every key from holds, then delivers each one's entry to the store's subscribers on its own goroutine
+// before it reports the store swept. A notification can commit a key on another goroutine before the sweep reads it, and
+// notifies that goroutine's subscribers only after its unlock, so the sweep's own apply of the key, which then commits
+// nothing, would otherwise let the store report synced before the Derives from it have run for an object the source held
+// when it synced. Subscribers are level-based, so the extra delivery is a recompute that compares equal.
+func (n *objects[K, S, D]) sweep() {
+	for _, name := range n.from.Keys() {
+		n.apply(name)
+		n.core.touch(n.key(name))
+	}
+	n.swept.Store(true)
+}
+
+// apply holds the newest version of the object named name. It reads it without the store's lock, and commits it only if
+// it's newer than the entry's, so an older read loses to a newer one. A removal has no version, so a read from before a
+// removal can commit after it once from has dropped the object's UID; apply reads again after each commit, and repeats
+// while what it reads isn't what it committed, so the last commit is from a read after every earlier one.
+func (n *objects[K, S, D]) apply(name types.NamespacedName) {
+	k := n.key(name)
+	obj, ok := n.read(name)
+	for {
+		n.commit(name, k, obj, ok)
+		again, held := n.read(name)
+		if held == ok && (!ok || any(again) == any(obj)) {
+			return
+		}
+		obj, ok = again, held
+	}
+}
+
+// read returns the newest version of the object named name that the store holds, if from holds one it accepts.
+func (n *objects[K, S, D]) read(name types.NamespacedName) (S, bool) {
+	var obj S
+	o, ok := n.from.Get(name)
+	if ok {
+		obj, ok = o.(S)
+		ok = ok && n.in(obj)
+	}
+	return obj, ok
+}
+
+// commit holds obj under k, or removes k's object when ok is false. Within one object, an older resourceVersion loses,
+// and one as new as the object held replaces it, so the store converges on the copy the source serves last for a version,
+// such as the cache's copy of an overlay write. A removed object, and one another UID replaced, joins the slot's gone set while from still
+// holds its UID, so a stale read of it loses, and the next object under the name is a new object, which ends the
+// holds on the entry.
+func (n *objects[K, S, D]) commit(name types.NamespacedName, k K, obj S, ok bool) {
+	c := n.core
+	c.mu.Lock()
+	defer c.unlock()
+	cur, _ := c.load(k)
+	switch {
+	case ok && slices.Contains(cur.gone, obj.GetUID()):
+	case ok && cur.exists && cur.entry.Object.GetUID() == obj.GetUID():
+		if any(cur.entry.Object) != any(obj) && resourceVersion(obj) >= resourceVersion(cur.entry.Object) {
+			c.objectLocked(k, obj, true)
+		}
+	case ok && cur.exists && resourceVersion(obj) < resourceVersion(cur.entry.Object):
+		// resourceVersions order every object of a kind, so an older UID's object is older than the one that replaced it.
+	case ok:
+		if cur.exists {
+			n.buryLocked(name, k, cur)
+		}
+		c.objectLocked(k, obj, true)
+	case cur.exists && !n.serves(name, cur.entry.Object):
+		// A read that found the object gone can commit after a newer read found it back under another UID, so the
+		// removal commits only while from still doesn't serve the object the store holds.
+		n.buryLocked(name, k, cur)
+	}
+	n.pruneLocked(name, k)
+}
+
+// serves returns whether from serves obj, by its UID, under name now, as an object the store accepts.
+func (n *objects[K, S, D]) serves(name types.NamespacedName, obj S) bool {
+	o, ok := n.read(name)
+	return ok && o.GetUID() == obj.GetUID()
+}
+
+// buryLocked removes k's object, and records its UID as gone while from still holds it, so that a stale read of it is
+// dropped. Once from doesn't hold the UID no event of it can arrive, which is what pruneLocked drops a record on, so
+// recording one then would only be undone.
+func (n *objects[K, S, D]) buryLocked(name types.NamespacedName, k K, cur *slot[S, D]) {
+	next := *cur
+	next.exists = false
+	var none S
+	next.entry.Object = none
+	if uid := cur.entry.Object.GetUID(); n.from.Holds(name, uid) {
+		next.gone = append(slices.Clip(cur.gone), uid)
+	}
+	n.core.storeLocked(k, cur, &next)
+	n.core.goneLocked(k)
+}
+
+// pruneLocked drops the UIDs gone under k that from no longer holds: from has dropped them, so no read can return them
+// again.
+func (n *objects[K, S, D]) pruneLocked(name types.NamespacedName, k K) {
+	cur, ok := n.core.load(k)
+	if !ok || len(cur.gone) == 0 {
+		return
+	}
+	gone := slices.DeleteFunc(slices.Clone(cur.gone), func(uid types.UID) bool { return !n.from.Holds(name, uid) })
+	if len(gone) == len(cur.gone) {
+		return
+	}
+	next := *cur
+	next.gone = gone
+	if !next.exists && len(gone) == 0 && n.core.refs[k] == 0 {
+		n.core.slots.Delete(k)
+		return
+	}
+	n.core.slots.Store(k, &next)
+}
+
+func resourceVersion(obj client.Object) uint64 {
+	rv, _ := strconv.ParseUint(obj.GetResourceVersion(), 10, 64)
+	return rv
 }

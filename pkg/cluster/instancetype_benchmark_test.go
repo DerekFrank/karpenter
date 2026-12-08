@@ -28,7 +28,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clock "k8s.io/utils/clock/testing"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -38,7 +37,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclass/instancetypes"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -54,10 +52,9 @@ type instanceTypeFixture struct {
 }
 
 func newInstanceTypeFixture(b *testing.B) *instanceTypeFixture {
-	srcs := statetest.NewSources()
+	srcs := statetest.NewObjects()
 	provider := fakecp.NewCloudProvider()
-	state := karpentercluster.New(options.ToContext(context.Background(), test.Options()), clock.NewFakeClock(time.Now()), nil, provider,
-		karpentercluster.WithSources(func(obj client.Object) karpenterstate.Newest { return srcs.For(obj) }))
+	state := karpentercluster.New(options.ToContext(context.Background(), test.Options()), clock.NewFakeClock(time.Now()), srcs.Client(karpentercluster.Kinds(ctx)...), provider)
 	b.Cleanup(state.Close)
 	np := test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "default"}})
 	ref := np.Spec.Template.Spec.NodeClassRef

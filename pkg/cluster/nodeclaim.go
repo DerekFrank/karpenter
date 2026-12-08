@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/overlay"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -154,7 +155,7 @@ func (n *NodeClaims) deriveNominations(pods *pod.Store) {
 
 type deletingDerivation = state.Derivation[string, string, *v1.NodeClaim, NodeClaimDerived, state.Value[bool]]
 
-func newNodeClaims(clk clock.Clock, from state.Newest, managed []schema.GroupKind) *NodeClaims {
+func newNodeClaims(clk clock.Clock, from *overlay.Source, managed []schema.GroupKind) *NodeClaims {
 	store := state.NewObjectStore[string, *v1.NodeClaim, NodeClaimDerived](from, state.WithClock(clk),
 		state.WithFilter(func(nodeClaim *v1.NodeClaim) bool {
 			return nodeClaim.Spec.NodeClassRef != nil && slices.Contains(managed, nodeClaim.Spec.NodeClassRef.GroupKind())

@@ -50,7 +50,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
@@ -107,7 +106,7 @@ func benchNodePools(count int) []*v1.NodePool {
 // benchNodeViews builds initialized+registered node views directly, distributed
 // round-robin across the given NodePools, each with the daemon overhead cluster state derives onto its Node's entry
 // from the DaemonSets whose pods daemonSetPods are.
-func benchNodeViews(count int, nodePools []*v1.NodePool, srcs *statetest.Sources, cs karpentercluster.State, daemonSetPods []*corev1.Pod) []karpentercluster.NodeView {
+func benchNodeViews(count int, nodePools []*v1.NodePool, srcs *statetest.Objects, cs karpentercluster.State, daemonSetPods []*corev1.Pod) []karpentercluster.NodeView {
 	for _, p := range daemonSetPods {
 		srcs.Put(&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace, UID: uuid.NewUUID()},
 			Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: p.Spec}}})
@@ -193,8 +192,8 @@ func buildScenario(tb testing.TB, s Scenario) *ScenarioFixture {
 	cp.SetInstanceTypes(instanceTypes)
 	c := fakecr.NewFakeClient()
 	clk := &clock.RealClock{}
-	srcs := statetest.NewSources()
-	cs := karpentercluster.New(ctx, clk, nil, cp, karpentercluster.WithSources(func(obj client.Object) karpenterstate.Newest { return srcs.For(obj) }))
+	srcs := statetest.NewObjects()
+	cs := karpentercluster.New(ctx, clk, srcs.Client(karpentercluster.Kinds(ctx)...), cp)
 	cl := cs.Nodes
 
 	nodePools := benchNodePools(s.NodePools)

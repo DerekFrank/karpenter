@@ -38,7 +38,7 @@ import (
 
 var _ = ginkgo.Describe("Volumes", func() {
 	var (
-		srcs  *statetest.Sources
+		srcs  *statetest.Objects
 		nodes *Store
 		pvcs  *pvc.Store
 		rv    int
@@ -64,9 +64,9 @@ var _ = ginkgo.Describe("Volumes", func() {
 		return e.Derived.Usage.Volumes
 	}
 	ginkgo.BeforeEach(func() {
-		srcs, rv, changes = statetest.NewSources(), 0, map[string]int{}
-		nodes = New(srcs.For(&corev1.Node{}))
-		pods := pod.New(clock.RealClock{}, srcs.For(&corev1.Pod{}))
+		srcs, rv, changes = statetest.NewObjects(), 0, map[string]int{}
+		nodes = New(srcs.Source(&corev1.Node{}))
+		pods := pod.New(clock.RealClock{}, srcs.Source(&corev1.Pod{}))
 		pvcs = pvc.New()
 		pods.DeriveVolumes(pvcs)
 		nodes.DerivePodUsage(options.ToContext(context.Background(), test.Options()), pods)

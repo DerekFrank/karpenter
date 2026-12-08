@@ -41,7 +41,7 @@ import (
 
 var _ = ginkgo.Describe("DaemonOverhead", func() {
 	var (
-		srcs  *statetest.Sources
+		srcs  *statetest.Objects
 		nodes *Store
 		rv    int
 		// changes counts each change of a Node's entry, by its name, and writes each that moved its overhead.
@@ -79,10 +79,10 @@ var _ = ginkgo.Describe("DaemonOverhead", func() {
 		return e.Derived.DaemonOverhead
 	}
 	ginkgo.BeforeEach(func() {
-		srcs, rv = statetest.NewSources(), 0
-		nodes = New(srcs.For(&corev1.Node{}))
-		pods := pod.New(clock.RealClock{}, srcs.For(&corev1.Pod{}))
-		daemonSets := daemonset.New(srcs.For(&appsv1.DaemonSet{}))
+		srcs, rv = statetest.NewObjects(), 0
+		nodes = New(srcs.Source(&corev1.Node{}))
+		pods := pod.New(clock.RealClock{}, srcs.Source(&corev1.Pod{}))
+		daemonSets := daemonset.New(srcs.Source(&appsv1.DaemonSet{}))
 		daemonSets.DeriveLatest(pods.Reader)
 		nodes.DeriveDaemonOverhead(daemonSets)
 		nodes.DerivePodUsage(options.ToContext(context.Background(), test.Options()), pods)

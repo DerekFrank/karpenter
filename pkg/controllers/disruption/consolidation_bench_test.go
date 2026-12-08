@@ -48,7 +48,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	pkgscheduling "sigs.k8s.io/karpenter/pkg/scheduling"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -80,8 +79,8 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 		fake.WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("16Gi"), corev1.ResourcePods: resource.MustParse("110")}))
 	cp.SetInstanceTypes(cloudprovider.InstanceTypes{it})
 
-	srcs := statetest.NewSources()
-	cs := karpentercluster.New(ctx, clk, nil, cp, karpentercluster.WithSources(func(obj client.Object) karpenterstate.Newest { return srcs.For(obj) }))
+	srcs := statetest.NewObjects()
+	cs := karpentercluster.New(ctx, clk, srcs.Client(karpentercluster.Kinds(ctx)...), cp)
 	b.Cleanup(cs.Close)
 	var rv int
 	version := func(obj client.Object) client.Object { rv++; obj.SetResourceVersion(strconv.Itoa(rv)); return obj }

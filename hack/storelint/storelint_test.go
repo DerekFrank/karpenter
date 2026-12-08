@@ -28,7 +28,7 @@ import (
 // built and pkg/cluster builders called, a kind's subpackage of pkg/cluster among them, constructors that subscribe, shared stores added to the manager, held objects
 // written through a client or otherwise, RequeueAfter without a deadline or a poll, Contributions without a law test, unbounded collections in a store's fields, raw stores
 // exported from pkg/cluster, Derives read only as a source, Derived written outside its writers, claims a path drops,
-// a Reserve's n computed from a store read, and tests that build cluster state without WithSources.
+// and a Reserve's n computed from a store read.
 func TestStoresAreBuiltAndStartedWhereTheDesignSays(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), storelint.Analyzer, "controllers", "sigs.k8s.io/karpenter/pkg/cluster", "sigs.k8s.io/karpenter/pkg/cluster/pool",
 		"sigs.k8s.io/karpenter/pkg/state")

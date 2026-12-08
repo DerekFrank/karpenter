@@ -235,15 +235,10 @@ var _ = Describe("CapacityQuota", func() {
 	}
 	It("should be synced only once every CapacityQuota that existed before it started is derived and counting", func() {
 		startupQuotas()
-		// The CapacityQuota source hasn't synced as cluster state is built, as before the informer's first List.
-		src := &unsyncedUntil{Newest: env.Sources(&autoscalingv1beta1.CapacityQuota{})}
-		restarted := New(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}), env.Clock, env.Overlay,
-			fake.NewCloudProvider(), WithSources(func(obj client.Object) state.Newest {
-				if _, ok := obj.(*autoscalingv1beta1.CapacityQuota); ok {
-					return src
-				}
-				return env.Sources(obj)
-			}))
+		// The CapacityQuota informer hasn't synced as cluster state is built, as before its first List.
+		gated := testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}})
+		overlaid, synced := env.UnsyncedOverlay(gated, Kinds(gated), &autoscalingv1beta1.CapacityQuota{})
+		restarted := New(gated, env.Clock, overlaid, fake.NewCloudProvider())
 		DeferCleanup(restarted.Close)
 		c := restarted.CapacityQuotas
 		Expect(c.Synced()).To(BeFalse())
@@ -256,7 +251,7 @@ var _ = Describe("CapacityQuota", func() {
 		waited := make(chan error, 1)
 		go func() { waited <- state.Requires(c).WaitForSync(ctx) }()
 		Consistently(waited, "300ms").ShouldNot(Receive(), "synced before the CapacityQuota source did")
-		src.synced.Store(true)
+		synced()
 		Eventually(waited).Should(Receive(BeNil()))
 		expectStartupQuotasEnforced(c)
 	})
@@ -563,15 +558,6 @@ var _ = Describe("CapacityQuota", func() {
 		})
 	})
 })
-
-// unsyncedUntil is a source that reports it hasn't synced until synced is set, as an informer before its first List,
-// over a Newest that has.
-type unsyncedUntil struct {
-	state.Newest
-	synced atomic.Bool
-}
-
-func (u *unsyncedUntil) HasSynced() bool { return u.synced.Load() && u.Newest.HasSynced() }
 
 func cpu(q string) corev1.ResourceList {
 	return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(q)}

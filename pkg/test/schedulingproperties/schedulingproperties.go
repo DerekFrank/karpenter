@@ -65,7 +65,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	pkgscheduling "sigs.k8s.io/karpenter/pkg/scheduling"
-	karpstate "sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
@@ -658,8 +657,8 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 	}}).Build()
 	cp := drawnInstanceTypes{CloudProvider: cfg.CloudProvider, its: s.its}
 	// Cluster state holds no nodes: every pod is pending, read from the pod store.
-	srcs := statetest.NewSources()
-	cs := karpcluster.New(ctx, clock.RealClock{}, nil, cp, karpcluster.WithSources(func(obj client.Object) karpstate.Newest { return srcs.For(obj) }))
+	srcs := statetest.NewObjects()
+	cs := karpcluster.New(ctx, clock.RealClock{}, srcs.Client(karpcluster.Kinds(ctx)...), cp)
 	srcs.Put(lo.Map(s.pods, func(pod *corev1.Pod, _ int) client.Object { return pod.DeepCopy() })...)
 	// The NodePool's NodeClass, whose instance types are the drawn ones, published as the feed publishes them. Cluster
 	// state holds only the kinds the provider supports, so it's one of them.

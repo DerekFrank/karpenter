@@ -20,17 +20,14 @@ import (
 	"context"
 
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 )
 
 // emptyState builds cluster state that holds nothing, without the API server, for a benchmark that schedules against
 // no nodes.
 func emptyState(ctx context.Context, clk clock.Clock, cloudProvider cloudprovider.CloudProvider) karpentercluster.State {
-	return karpentercluster.New(ctx, clk, nil, cloudProvider,
-		karpentercluster.WithSources(func(client.Object) karpenterstate.Newest { return statetest.NewObjects() }))
+	return karpentercluster.New(ctx, clk, statetest.NewObjects().Client(karpentercluster.Kinds(ctx)...), cloudProvider)
 }

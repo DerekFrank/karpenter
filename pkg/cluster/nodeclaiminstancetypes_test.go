@@ -41,7 +41,7 @@ import (
 var _ = Describe("NodeClaim instance types", func() {
 	var (
 		s      State
-		srcs   *statetest.Sources
+		srcs   *statetest.Objects
 		ref    v1.NodeClassReference
 		rv     int
 		writes int

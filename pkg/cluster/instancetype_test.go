@@ -200,7 +200,7 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 			nodeClass.Labels = lo.Assign(nodeClass.Labels, map[string]string{"changed": test.RandomName()})
 			Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
 		}}
-		s := karpentercluster.New(ctx, env.Clock, env.Overlay, provider, karpentercluster.WithSources(env.Sources))
+		s := karpentercluster.New(ctx, env.Clock, env.Overlay, provider)
 		DeferCleanup(s.Close)
 		Eventually(func() bool { _, ok := s.NodeClasses.Get(ref); return ok }).Should(BeTrue())
 		result, err := instancetypes.NewController(provider, s.NodeClasses, s.InstanceTypePublisher).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}})
@@ -217,7 +217,7 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 		var s karpentercluster.State
 		BeforeEach(func() {
 			gated := options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodeOverlay: new(true)}}))
-			s = karpentercluster.New(gated, env.Clock, env.Overlay, cloudProvider, karpentercluster.WithSources(env.Sources))
+			s = karpentercluster.New(gated, env.Clock, env.Overlay, cloudProvider)
 			DeferCleanup(s.Close)
 			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("a", fake.WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}))})
 			Eventually(func() bool { _, ok := s.NodeClasses.Get(ref); return ok }).Should(BeTrue())

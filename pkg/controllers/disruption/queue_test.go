@@ -46,8 +46,6 @@ import (
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 )
@@ -765,13 +763,9 @@ var _ = Describe("Queue", func() {
 			})
 			It("doesn't back off when the CapacityQuotas haven't synced", func() {
 				ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodePoolDriftBackoff: new(true), CapacityQuota: new(true)}}))
-				// A State whose CapacityQuota store's source hasn't synced, as before the informer's first List.
-				unsynced := karpentercluster.New(ctx, env.Clock, nil, cloudProvider, karpentercluster.WithSources(func(obj client.Object) karpenterstate.Newest {
-					if _, ok := obj.(*autoscalingv1beta1.CapacityQuota); ok {
-						return statetest.NewUnsyncedObjects()
-					}
-					return env.Sources(obj)
-				}))
+				// A State whose CapacityQuota informer hasn't synced, as before its first List.
+				overlaid, _ := env.UnsyncedOverlay(ctx, karpentercluster.Kinds(ctx), &autoscalingv1beta1.CapacityQuota{})
+				unsynced := karpentercluster.New(ctx, env.Clock, overlaid, cloudProvider)
 				DeferCleanup(unsynced.Close)
 				p := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, unsynced.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 				startRefused(p)

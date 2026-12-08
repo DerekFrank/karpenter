@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/overlay"
 )
 
 // CapacityAdjustment is a NodeOverlay's capacity for an instance type. It applies to a NodePool whose name and
@@ -117,7 +118,7 @@ type NodeOverlays struct {
 	store *state.Store[string, *v1alpha1.NodeOverlay, struct{}]
 }
 
-func newNodeOverlays(from state.Newest) *NodeOverlays {
+func newNodeOverlays(from *overlay.Source) *NodeOverlays {
 	store := state.NewObjectStore[string, *v1alpha1.NodeOverlay, struct{}](from)
 	return &NodeOverlays{Reader: store.Reader, store: store}
 }

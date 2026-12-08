@@ -17,6 +17,7 @@ limitations under the License.
 package state
 
 import (
+	"reflect"
 	"sync"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -33,10 +34,24 @@ func objectStore[K comparable, S client.Object, D any](opts ...StoreOption) *Sto
 	return objectStoreOf[K, S, D](statetest.NewObjects(), opts...)
 }
 
+// objectStoreOf returns an object store that follows from's informer of S, through the overlay.
 func objectStoreOf[K comparable, S client.Object, D any](from *statetest.Objects, opts ...StoreOption) *Store[K, S, D] {
-	s := NewObjectStore[K, S, D](from, opts...)
+	s := NewObjectStore[K, S, D](from.Source(newObject[S]()), opts...)
 	sources.Store(s.s, from)
 	return s
+}
+
+// newObject returns a new, empty S, an API object's pointer type.
+func newObject[S client.Object]() S {
+	return reflect.New(reflect.TypeFor[S]().Elem()).Interface().(S)
+}
+
+// named returns a new S with only the name name.
+func named[S client.Object](name types.NamespacedName) S {
+	obj := newObject[S]()
+	obj.SetNamespace(name.Namespace)
+	obj.SetName(name.Name)
+	return obj
 }
 
 func objectsOf[K comparable, O, D any](s *Store[K, O, D]) *statetest.Objects {
@@ -50,8 +65,8 @@ func put[K comparable, O, D any](s *Store[K, O, D], obj client.Object) {
 }
 
 // remove shows the store that the object named name is gone, as its informer would.
-func remove[K comparable, O, D any](s *Store[K, O, D], name types.NamespacedName) {
-	objectsOf(s).Remove(name)
+func remove[K comparable, O client.Object, D any](s *Store[K, O, D], name types.NamespacedName) {
+	objectsOf(s).Remove(named[O](name))
 }
 
 // relist makes objs the objects among those named in scope, as an informer's relist would.

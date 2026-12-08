@@ -79,9 +79,6 @@ type State struct {
 // Option configures New.
 type Option func()
 
-// WithSources reads each kind from sources rather than the overlay client's.
-func WithSources(sources any) Option { return func() {} }
-
 func New(opts ...Option) State {
 	nodeClaims := state.NewStore[string, string, Fields]()
 	d := state.Derive(nodeClaims.Reader, state.NewStore[string, string, bool]())

@@ -33,6 +33,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/overlay"
 )
 
 // NodeClassEntry is a NodeClass's entry: the provider's NodeClass, and the instance type feed's progress on it.
@@ -101,7 +102,7 @@ type nodeClassKind struct {
 
 // newNodeClasses returns a store for each of the provider's NodeClass kinds, following sources, and the store of the
 // feed's progress on each, carried onto the NodeClass's entry.
-func newNodeClasses(clk clock.Clock, sources Sources, kinds []status.Object) *NodeClasses {
+func newNodeClasses(clk clock.Clock, sources func(client.Object) *overlay.Source, kinds []status.Object) *NodeClasses {
 	n := &NodeClasses{}
 	for _, example := range kinds {
 		k := &nodeClassKind{

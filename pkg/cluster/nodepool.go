@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/overlay"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -119,7 +120,7 @@ type NodePools struct {
 
 // newNodePools returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store follows
 // from, the newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy.
-func newNodePools(clk clock.Clock, from state.Newest, nodeClaims *NodeClaims, nodes *node.Store, matcher *repair.PolicyMatcher) *NodePools {
+func newNodePools(clk clock.Clock, from *overlay.Source, nodeClaims *NodeClaims, nodes *node.Store, matcher *repair.PolicyMatcher) *NodePools {
 	store := state.NewObjectStore[string, *v1.NodePool, NodePoolFields](from, state.WithClock(clk))
 	expired := state.OnExpire(countHoldExpiry(metrics.NodePoolClaimStore))
 	// Usage reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one

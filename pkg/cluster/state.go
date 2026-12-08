@@ -48,7 +48,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/overlay"
 )
 
@@ -140,24 +139,12 @@ type State struct {
 // Options configure the state New builds.
 type Options struct {
 	repairPolicyMatcher *repair.PolicyMatcher
-	sources             Sources
 }
 
 // WithRepairPolicyMatcher makes the Node store match each Node against the repair policies as it changes. Node repair
 // reads the same matcher back through State.RepairPolicyMatcher.
 func WithRepairPolicyMatcher(matcher *repair.PolicyMatcher) option.Function[Options] {
 	return func(o *Options) { o.repairPolicyMatcher = matcher }
-}
-
-// Sources returns where cluster state reads the newest version of each object of obj's kind, or nil for a kind it
-// doesn't follow.
-type Sources func(obj client.Object) state.Newest
-
-// WithSources reads each kind's newest versions from sources rather than the overlay client's Sources: a unit test's
-// statetest.Objects, filled in place of the overlay, or a suite's env.Sources, the overlay's Sources as its client
-// observes them.
-func WithSources(sources Sources) option.Function[Options] {
-	return func(o *Options) { o.sources = sources }
 }
 
 // Kinds are the kinds core's cluster state follows, which the overlay client must overlay: each object store reads its
@@ -182,37 +169,28 @@ func Kinds(ctx context.Context) []client.Object {
 // node classes decide which NodeClaims the NodeClaim store holds.
 func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[Options]) State {
 	o := option.Resolve(opts...)
-	sources := o.sources
-	if sources == nil {
-		overlaid, ok := kubeClient.(*overlay.Client)
-		if !ok {
-			panic("cluster state reads each kind's newest versions through an overlay.Client")
-		}
-		nodeClasses := lo.Map(cloudProvider.GetSupportedNodeClasses(), func(nodeClass status.Object, _ int) client.Object { return nodeClass })
-		if err := overlaid.Overlay(ctx, nodeClasses...); err != nil {
-			panic(fmt.Sprintf("overlaying the cloud provider's NodeClasses, %s", err))
-		}
-		sources = func(obj client.Object) state.Newest {
-			src, err := overlaid.Source(obj)
-			if err != nil {
-				return nil
-			}
-			return src
-		}
+	overlaid, ok := kubeClient.(*overlay.Client)
+	if !ok {
+		panic("cluster state reads each kind's newest versions through an overlay.Client")
 	}
-	quotas := sources(&autoscalingv1beta1.CapacityQuota{})
-	if quotas == nil {
-		quotas = none{}
+	nodeClassKinds := lo.Map(cloudProvider.GetSupportedNodeClasses(), func(nodeClass status.Object, _ int) client.Object { return nodeClass })
+	if err := overlaid.Overlay(ctx, nodeClassKinds...); err != nil {
+		panic(fmt.Sprintf("overlaying the cloud provider's NodeClasses, %s", err))
 	}
-	overlays := sources(&v1alpha1.NodeOverlay{})
-	if overlays == nil {
-		overlays = none{}
+	// CapacityQuotas and NodeOverlays are overlaid only with their feature gates: without one, its store holds nothing.
+	optional := func(obj client.Object) *overlay.Source {
+		src, err := overlaid.Source(obj)
+		if err != nil {
+			return nil
+		}
+		return src
 	}
-	required := sources
-	sources = func(obj client.Object) state.Newest {
-		src := required(obj)
-		if src == nil {
-			panic(fmt.Sprintf("cluster state follows %T, which kubeClient doesn't overlay", obj))
+	quotas := optional(&autoscalingv1beta1.CapacityQuota{})
+	overlays := optional(&v1alpha1.NodeOverlay{})
+	sources := func(obj client.Object) *overlay.Source {
+		src, err := overlaid.Source(obj)
+		if err != nil {
+			panic(fmt.Sprintf("cluster state follows %T, %s", obj, err))
 		}
 		return src
 	}
@@ -296,16 +274,6 @@ func (s *State) Close() {
 		store.Close()
 	}
 }
-
-// none is the source of CapacityQuotas when the overlay doesn't overlay them, as without their feature gate: it holds
-// nothing, and is synced.
-type none struct{}
-
-func (none) Get(types.NamespacedName) (client.Object, bool) { return nil, false }
-func (none) Keys() []types.NamespacedName                   { return nil }
-func (none) Subscribe(func(types.NamespacedName)) func()    { return func() {} }
-func (none) HasSynced() bool                                { return true }
-func (none) Holds(types.NamespacedName, types.UID) bool     { return false }
 
 // Register adds every shared object store as a manager runnable, once, so that each applies what its source holds
 // once the manager's caches sync. A controller reading them declares it with state.Requires, which holds

@@ -19,7 +19,9 @@ package test
 import (
 	"context"
 	"log"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/awslabs/operatorpkg/option"
@@ -33,6 +35,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -42,7 +45,6 @@ import (
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	apisv1alpha1 "sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/overlay"
 	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/utils/env"
@@ -67,6 +69,9 @@ type Environment struct {
 	Version             *version.Version
 	Done                chan struct{}
 	Cancel              context.CancelFunc
+
+	// informers are the informer cache Overlay reads through.
+	informers cache.Informers
 }
 
 type EnvironmentOptions struct {
@@ -191,7 +196,9 @@ func NewEnvironment(options ...option.Function[EnvironmentOptions]) *Environment
 	// kind's newest version through the overlay.
 	c := lo.Must(cache.New(environment.Config, cache.Options{Scheme: scheme.Scheme}))
 	cached := lo.Must(client.New(environment.Config, client.Options{Scheme: scheme.Scheme, Cache: &client.CacheOptions{Reader: c}}))
-	overlaid := lo.Must(overlay.New(ctx, cached, c, overlaidKinds(environment.Config)...))
+	apiServer := lo.Must(client.New(environment.Config, client.Options{Scheme: scheme.Scheme}))
+	syncing := lo.Must(NewSyncingClient(ctx, cached, c, apiServer, overlaidKinds(environment.Config)...))
+	overlaid := syncing.Client
 	indexer := overlaid.FieldIndexer(c)
 	for _, index := range opts.fieldIndexers {
 		lo.Must0(index(indexingCache{Cache: c, indexer: indexer}))
@@ -205,10 +212,9 @@ func NewEnvironment(options ...option.Function[EnvironmentOptions]) *Environment
 	if !c.WaitForCacheSync(ctx) {
 		log.Fatalf("cache failed to sync")
 	}
-	apiServer := lo.Must(client.New(environment.Config, client.Options{Scheme: scheme.Scheme}))
 	return &Environment{
 		Environment:         environment,
-		Client:              NewSyncingClient(overlaid, cached, apiServer),
+		Client:              syncing,
 		APIServer:           apiServer,
 		Overlay:             overlaid,
 		Clock:               clocktesting.NewFakeClock(time.Now()),
@@ -216,6 +222,7 @@ func NewEnvironment(options ...option.Function[EnvironmentOptions]) *Environment
 		Version:             version,
 		Done:                make(chan struct{}),
 		Cancel:              cancel,
+		informers:           c,
 	}
 }
 
@@ -248,8 +255,41 @@ func (e *Environment) Stop() error {
 	return e.Environment.Stop()
 }
 
-// Sources is env.Client's Sources, which expectations.NewClusterState builds cluster state over, so that each write
-// through env.Client returns once every store of that state following the written kind holds it.
-func (e *Environment) Sources(obj client.Object) state.Newest {
-	return e.Client.(*SyncingClient).Sources(obj)
+// UnsyncedOverlay returns an overlay client over the suite's informer cache that overlays kinds, whose informers of
+// the unsynced kinds report they haven't synced until synced is called, as before an informer's first List: for a spec
+// of cluster state built over a kind that hasn't synced. env.Client's writes don't wait for the stores following it.
+func (e *Environment) UnsyncedOverlay(ctx context.Context, kinds []client.Object, unsynced ...client.Object) (overlaid *overlay.Client, synced func()) {
+	gated := &gatedInformers{Informers: e.informers, unsynced: map[reflect.Type]bool{}}
+	for _, obj := range unsynced {
+		gated.unsynced[reflect.TypeOf(obj)] = true
+	}
+	return lo.Must(overlay.New(ctx, e.APIServer, gated, kinds...)), func() { gated.synced.Store(true) }
+}
+
+// gatedInformers are informers whose informers of the unsynced kinds report they haven't synced until synced is set.
+type gatedInformers struct {
+	cache.Informers
+	unsynced map[reflect.Type]bool
+	synced   atomic.Bool
+}
+
+func (g *gatedInformers) GetInformer(ctx context.Context, obj client.Object, opts ...cache.InformerGetOption) (cache.Informer, error) {
+	informer, err := g.Informers.GetInformer(ctx, obj, opts...)
+	if err != nil || !g.unsynced[reflect.TypeOf(obj)] {
+		return informer, err
+	}
+	return gatedInformer{Informer: informer, synced: &g.synced}, nil
+}
+
+// gatedInformer is an informer that reports it hasn't synced until synced is set.
+type gatedInformer struct {
+	cache.Informer
+	synced *atomic.Bool
+}
+
+func (g gatedInformer) HasSynced() bool { return g.synced.Load() && g.Informer.HasSynced() }
+
+// GetStore is the informer's store, which the overlay reads.
+func (g gatedInformer) GetStore() toolscache.Store {
+	return g.Informer.(interface{ GetStore() toolscache.Store }).GetStore()
 }

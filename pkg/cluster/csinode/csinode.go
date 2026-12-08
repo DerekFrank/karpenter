@@ -23,6 +23,7 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/overlay"
 )
 
 // Entry is a CSINode's entry.
@@ -36,7 +37,7 @@ type Store struct {
 }
 
 // New returns the CSINode store, which follows from, the newest version of each CSINode.
-func New(from state.Newest) *Store {
+func New(from *overlay.Source) *Store {
 	store := state.NewObjectStore[string, *storagev1.CSINode, struct{}](from)
 	return &Store{Reader: store.Reader, store: store}
 }

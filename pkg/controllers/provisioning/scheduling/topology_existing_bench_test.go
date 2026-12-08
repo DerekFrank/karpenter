@@ -33,7 +33,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
@@ -48,9 +47,8 @@ func BenchmarkNewTopologyExistingNodes(b *testing.B) {
 			cp := fake.NewCloudProvider()
 			instanceTypes := fake.InstanceTypes(50)
 			cp.SetInstanceTypes(instanceTypes)
-			srcs := statetest.NewSources()
-			state := karpentercluster.New(ctx, &clock.RealClock{}, nil, cp,
-				karpentercluster.WithSources(func(obj client.Object) karpenterstate.Newest { return srcs.For(obj) }))
+			srcs := statetest.NewObjects()
+			state := karpentercluster.New(ctx, &clock.RealClock{}, srcs.Client(karpentercluster.Kinds(ctx)...), cp)
 			b.Cleanup(state.Close)
 			labels := map[string]string{"app": "spread"}
 			var objs []client.Object

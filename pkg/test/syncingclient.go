@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,11 +35,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/overlay"
 )
 
@@ -50,11 +49,13 @@ const syncTimeout = 30 * time.Second
 
 // SyncingClient is a suite's client: the third party the controller under test shares the cluster with. It writes to
 // the API server directly, not through the overlay, so its writes reach the cache and cluster state through the
-// informer, as another writer's do. Each write returns once the cache holds it and, for a kind a store built over
-// Sources follows, once every such store holds it, or its removal, then once each Awaiter has settled what follows from
-// it. It learns that by observing: each store reads the object from its Source on each key the overlay notifies, and
-// the client records what the Source served before each notification the store has finished applying. It never
-// notifies a store itself. It reads through the overlay client, as the controller under test does.
+// informer, as another writer's do. Each write returns once the cache holds it and, for a kind the overlay overlays,
+// once every store following the overlay's Source of the kind holds it, or its removal, then once each Awaiter has
+// settled what follows from it. It learns that by observing the informers the overlay listens to: the overlay handles
+// each event on the informer's goroutine, and notifies each store following its Source, which applies the event's key,
+// and runs the Derives from it, before the overlay's handler returns, so the client records what the Source served
+// before each event the overlay has finished handling. It never notifies a store itself. It reads through the overlay
+// client, as the controller under test does.
 type SyncingClient struct {
 	// Client is the overlay client, which the SyncingClient reads through.
 	*overlay.Client
@@ -64,43 +65,26 @@ type SyncingClient struct {
 	direct client.Reader
 
 	mu sync.Mutex
-	// observed are the Sources of the stores following each kind, which a write of the kind waits on.
-	observed map[schema.GroupKind]map[*observedSource]struct{}
+	// observed is what the overlay's Source of each kind it overlays served under each key before the latest event of
+	// the key the overlay finished handling, which a write of the kind waits on.
+	observed map[schema.GroupKind]map[types.NamespacedName]served
 	// awaiters are what each write waits for once the stores hold it.
 	awaiters map[Awaiter]struct{}
 }
 
-// NewSyncingClient returns a client that reads through overlaid, and writes through writer, which shares overlaid's
-// cache but not its overlay, then waits for overlaid's cache and the stores following its Sources to see each write.
-func NewSyncingClient(overlaid *overlay.Client, writer client.Client, direct client.Reader) *SyncingClient {
-	return &SyncingClient{Client: overlaid, writer: writer, direct: direct, observed: map[schema.GroupKind]map[*observedSource]struct{}{},
+// NewSyncingClient overlays kinds on writer, a client that reads through informers' cache, and returns a client that
+// reads through that overlay, and writes through writer, which the overlay doesn't record, then waits for the cache and
+// the stores following the overlay's Sources to see each write. The overlay is its Client, which the controller under
+// test writes through.
+func NewSyncingClient(ctx context.Context, writer client.Client, informers cache.Informers, direct client.Reader, kinds ...client.Object) (*SyncingClient, error) {
+	c := &SyncingClient{writer: writer, direct: direct, observed: map[schema.GroupKind]map[types.NamespacedName]served{},
 		awaiters: map[Awaiter]struct{}{}}
-}
-
-// Sources returns the overlay's Source of obj's kind, observed, or nil for a kind the overlay doesn't overlay. A suite
-// builds cluster state over it, as env.Sources, with expectations.NewClusterState, so that each write through the
-// client returns once every store following obj's kind holds it.
-func (c *SyncingClient) Sources(obj client.Object) state.Newest {
-	src, err := c.Source(obj)
+	overlaid, err := overlay.New(ctx, writer, observingInformers{Informers: informers, client: c}, kinds...)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	gvk, err := apiutil.GVKForObject(obj, c.Scheme())
-	if err != nil {
-		return nil
-	}
-	return &observedSource{Source: src, kind: gvk.GroupKind(), client: c, applied: map[types.NamespacedName]served{}}
-}
-
-// observedSource is a Source one store follows, which records, for each key, what the Source served before the latest
-// notification the store finished applying: the store holds that version, or a newer one, or its removal.
-type observedSource struct {
-	*overlay.Source
-	kind   schema.GroupKind
-	client *SyncingClient
-
-	mu      sync.Mutex
-	applied map[types.NamespacedName]served
+	c.Client = overlaid
+	return c, nil
 }
 
 // served is what a Source served under a key: an object's UID and resourceVersion, or nothing. seq orders the reads.
@@ -111,109 +95,143 @@ type served struct {
 	rv     uint64
 }
 
-// seq orders every observedSource's reads.
+// seq orders every read the SyncingClients record.
 var seq atomic.Uint64
 
-func (s *observedSource) read(key types.NamespacedName) served {
+// observingInformers are the informers the overlay listens to, each of whose event handlers, the overlay's, records
+// what the overlay's Source served before each event once it has handled it.
+type observingInformers struct {
+	cache.Informers
+	client *SyncingClient
+}
+
+func (i observingInformers) GetInformer(ctx context.Context, obj client.Object, opts ...cache.InformerGetOption) (cache.Informer, error) {
+	informer, err := i.Informers.GetInformer(ctx, obj, opts...)
+	if err != nil {
+		return nil, err
+	}
+	gvk, err := apiutil.GVKForObject(obj, i.client.writer.Scheme())
+	if err != nil {
+		return nil, err
+	}
+	return observingInformer{Informer: informer, client: i.client, kind: gvk.GroupKind(), example: obj}, nil
+}
+
+// observingInformer is an informer whose event handlers record what the overlay's Source of its kind served before
+// each event, once they've handled it.
+type observingInformer struct {
+	cache.Informer
+	client  *SyncingClient
+	kind    schema.GroupKind
+	example client.Object
+}
+
+// GetStore is the informer's store, which the overlay reads.
+func (i observingInformer) GetStore() toolscache.Store {
+	return i.Informer.(interface{ GetStore() toolscache.Store }).GetStore()
+}
+
+func (i observingInformer) AddEventHandler(handler toolscache.ResourceEventHandler) (toolscache.ResourceEventHandlerRegistration, error) {
+	i.client.observe(i.kind)
+	return i.Informer.AddEventHandler(observingHandler{ResourceEventHandler: handler, informer: i})
+}
+
+// observingHandler is the overlay's handler of an informer's events, which records what the overlay's Source served
+// before each event once the overlay has handled it.
+type observingHandler struct {
+	toolscache.ResourceEventHandler
+	informer observingInformer
+}
+
+func (h observingHandler) OnAdd(obj any, isInInitialList bool) {
+	h.observed(obj, func() { h.ResourceEventHandler.OnAdd(obj, isInInitialList) })
+}
+
+func (h observingHandler) OnUpdate(old, obj any) {
+	h.observed(obj, func() { h.ResourceEventHandler.OnUpdate(old, obj) })
+}
+
+func (h observingHandler) OnDelete(obj any) {
+	h.observed(obj, func() { h.ResourceEventHandler.OnDelete(obj) })
+}
+
+// observed reads what the Source serves under the event's key, handles the event, and then records the read: each
+// store following the Source read it again while the overlay handled the event, so it holds that version, or a newer
+// one, or its removal.
+func (h observingHandler) observed(raw any, handle func()) {
+	if tombstone, ok := raw.(toolscache.DeletedFinalStateUnknown); ok {
+		raw = tombstone.Obj
+	}
+	obj, ok := raw.(client.Object)
+	src, err := h.informer.client.Source(h.informer.example)
+	if !ok || err != nil {
+		handle()
+		return
+	}
+	key := client.ObjectKeyFromObject(obj)
+	before := read(src, key)
+	handle()
+	h.informer.client.recordServed(h.informer.kind, key, before)
+}
+
+func read(src *overlay.Source, key types.NamespacedName) served {
 	n := seq.Add(1)
-	obj, ok := s.Get(key)
+	obj, ok := src.Get(key)
 	if !ok {
 		return served{seq: n}
 	}
 	return served{seq: n, exists: true, uid: obj.GetUID(), rv: resourceVersion(obj)}
 }
 
-// Subscribe subscribes fn, the store's apply, and records what the Source served before each notification once fn
-// returns, since fn reads the Source again and holds what it reads. A store subscribes as it's built, then sweeps the
-// Source's keys before it returns if the Source has synced, or later, once it does: Keys records each key as the sweep
-// reads it, which holds only for a sweep that runs before cluster state is built, so Subscribe fails a Source that
-// hasn't synced.
-func (s *observedSource) Subscribe(fn func(types.NamespacedName)) func() {
-	if !s.HasSynced() {
-		panic(fmt.Sprintf("a store subscribed to the %s Source before it synced, so it would sweep the Source's keys after it's built, and Keys would record keys the store doesn't hold yet", s.kind))
-	}
-	stop := s.Source.Subscribe(func(key types.NamespacedName) {
-		before := s.read(key)
-		fn(key)
-		s.recordApplied(key, before)
-	})
-	s.client.observe(s, true)
-	return func() {
-		stop()
-		s.client.observe(s, false)
+// observe records that the overlay handles the events of kind.
+func (c *SyncingClient) observe(kind schema.GroupKind) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.observed[kind] == nil {
+		c.observed[kind] = map[types.NamespacedName]served{}
 	}
 }
 
-// Keys returns the Source's keys, which a store reads to sweep them as it's built, and records what the Source serves
-// under each: the sweep reads each again and holds that version or a newer one before the store's constructor, and so
-// cluster.New, returns, since Subscribe admits only a synced Source, which a store sweeps as it's built.
-func (s *observedSource) Keys() []types.NamespacedName {
-	keys := s.Source.Keys()
-	for _, key := range keys {
-		s.recordApplied(key, s.read(key))
-	}
-	return keys
-}
-
-func (s *observedSource) recordApplied(key types.NamespacedName, v served) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if v.seq > s.applied[key].seq {
-		s.applied[key] = v
+func (c *SyncingClient) recordServed(kind schema.GroupKind, key types.NamespacedName, v served) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if v.seq > c.observed[kind][key].seq {
+		c.observed[kind][key] = v
 	}
 }
 
-func (s *observedSource) get(key types.NamespacedName) (served, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	v, ok := s.applied[key]
+// observedKind returns obj's kind, and whether the overlay handles its events.
+func (c *SyncingClient) observedKind(obj client.Object) (schema.GroupKind, bool) {
+	gvk, err := apiutil.GVKForObject(obj, c.Scheme())
+	if err != nil {
+		return schema.GroupKind{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.observed[gvk.GroupKind()]
+	return gvk.GroupKind(), ok
+}
+
+// served returns what the Source of kind served under key before the latest event of it the overlay handled.
+func (c *SyncingClient) served(kind schema.GroupKind, key types.NamespacedName) (served, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v, ok := c.observed[kind][key]
 	return v, ok
 }
 
-func (c *SyncingClient) observe(s *observedSource, on bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !on {
-		delete(c.observed[s.kind], s)
-		return
-	}
-	if c.observed[s.kind] == nil {
-		c.observed[s.kind] = map[*observedSource]struct{}{}
-	}
-	c.observed[s.kind][s] = struct{}{}
-}
-
-// stores returns the observed Sources of obj's kind.
-func (c *SyncingClient) stores(obj client.Object) []*observedSource {
-	gvk, err := apiutil.GVKForObject(obj, c.Scheme())
-	if err != nil {
-		return nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var sources []*observedSource
-	for s := range c.observed[gvk.GroupKind()] {
-		sources = append(sources, s)
-	}
-	return sources
-}
-
-// servedBy describes what each store recorded under key: the UID and resourceVersion the Source served before the
-// latest notification the store finished applying, or that it recorded nothing.
-func servedBy(stores []*observedSource, key types.NamespacedName) func() string {
+// servedBy describes what the client recorded under key: the UID and resourceVersion the Source served before the
+// latest event of it the overlay handled, or that it recorded nothing.
+func (c *SyncingClient) servedBy(kind schema.GroupKind, key types.NamespacedName) func() string {
 	return func() string {
-		described := make([]string, 0, len(stores))
-		for i, s := range stores {
-			switch v, ok := s.get(key); {
-			case !ok:
-				described = append(described, fmt.Sprintf("store %d recorded nothing", i))
-			case !v.exists:
-				described = append(described, fmt.Sprintf("store %d last served nothing", i))
-			default:
-				described = append(described, fmt.Sprintf("store %d last served uid %q, resourceVersion %d", i, v.uid, v.rv))
-			}
+		switch v, ok := c.served(kind, key); {
+		case !ok:
+			return "the overlay handled no event of it"
+		case !v.exists:
+			return "the overlay last served nothing"
+		default:
+			return fmt.Sprintf("the overlay last served uid %q, resourceVersion %d", v.uid, v.rv)
 		}
-		return strings.Join(described, "; ")
 	}
 }
 
@@ -310,24 +328,19 @@ func (c *SyncingClient) removed(ctx context.Context, obj client.Object) error {
 func (c *SyncingClient) holds(ctx context.Context, obj client.Object) error {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
-	if stores := c.stores(obj); len(stores) > 0 {
+	if kind, ok := c.observedKind(obj); ok {
 		key, rv := client.ObjectKeyFromObject(obj), resourceVersion(obj)
-		return await(ctx, "cluster state", obj, servedBy(stores, key), func(ctx context.Context) (bool, error) {
-			for _, s := range stores {
-				v, ok := s.get(key)
-				switch {
-				case !ok:
-					return false, nil
-				case v.exists && v.uid == obj.GetUID() && v.rv >= rv:
-				case v.exists && v.uid != obj.GetUID() && v.rv > rv:
-				case v.exists:
-					return false, nil
-				default:
-					// The store holds nothing under the key: it saw obj's removal if the API server doesn't have obj.
-					if gone, err := c.gone(ctx, obj); err != nil || !gone {
-						return false, err
-					}
-				}
+		return await(ctx, "cluster state", obj, c.servedBy(kind, key), func(ctx context.Context) (bool, error) {
+			switch v, ok := c.served(kind, key); {
+			case !ok:
+				return false, nil
+			case v.exists && v.uid == obj.GetUID() && v.rv >= rv:
+			case v.exists && v.uid != obj.GetUID() && v.rv > rv:
+			case v.exists:
+				return false, nil
+			default:
+				// The stores hold nothing under the key: they saw obj's removal if the API server doesn't have obj.
+				return c.gone(ctx, obj)
 			}
 			return true, nil
 		})
@@ -358,15 +371,11 @@ func (c *SyncingClient) gone(ctx context.Context, obj client.Object) (bool, erro
 func (c *SyncingClient) drops(ctx context.Context, obj client.Object) error {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
-	if stores := c.stores(obj); len(stores) > 0 {
+	if kind, ok := c.observedKind(obj); ok {
 		key := client.ObjectKeyFromObject(obj)
-		return await(ctx, "cluster state to drop", obj, servedBy(stores, key), func(context.Context) (bool, error) {
-			for _, s := range stores {
-				if v, ok := s.get(key); !ok || (v.exists && (obj.GetUID() == "" || v.uid == obj.GetUID())) {
-					return false, nil
-				}
-			}
-			return true, nil
+		return await(ctx, "cluster state to drop", obj, c.servedBy(kind, key), func(context.Context) (bool, error) {
+			v, ok := c.served(kind, key)
+			return ok && (!v.exists || (obj.GetUID() != "" && v.uid != obj.GetUID())), nil
 		})
 	}
 	return await(ctx, "the cache to drop", obj, nil, func(ctx context.Context) (bool, error) {

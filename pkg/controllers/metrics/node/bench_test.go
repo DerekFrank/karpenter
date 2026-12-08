@@ -37,7 +37,6 @@ import (
 	fakecp "sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
@@ -51,9 +50,8 @@ import (
 func benchState(b *testing.B, numNodes, podsPerNode int) karpentercluster.State {
 	b.Helper()
 	ctx := options.ToContext(context.Background(), &options.Options{BatchMaxDuration: 10 * time.Second})
-	srcs := statetest.NewSources()
-	cs := karpentercluster.New(ctx, clock.NewFakeClock(time.Now()), nil, fakecp.NewCloudProvider(),
-		karpentercluster.WithSources(func(obj client.Object) karpenterstate.Newest { return srcs.For(obj) }))
+	srcs := statetest.NewObjects()
+	cs := karpentercluster.New(ctx, clock.NewFakeClock(time.Now()), srcs.Client(karpentercluster.Kinds(ctx)...), fakecp.NewCloudProvider())
 	b.Cleanup(cs.Close)
 	rv := 0
 	version := func(obj client.Object) {

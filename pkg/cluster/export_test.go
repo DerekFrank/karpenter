@@ -74,7 +74,7 @@ func testContext(fields ...test.OptionsFields) context.Context {
 // newSuiteState builds cluster state over the suite's overlay and closes it once the spec ends.
 func newSuiteState(ctx context.Context, opts ...option.Function[Options]) State {
 	GinkgoHelper()
-	s := New(ctx, env.Clock, env.Overlay, fake.NewCloudProvider(), append(opts, WithSources(env.Sources))...)
+	s := New(ctx, env.Clock, env.Overlay, fake.NewCloudProvider(), opts...)
 	DeferCleanup(s.Close)
 	return s
 }

@@ -28,6 +28,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/overlay"
 )
 
 // Derived are a DaemonSet's derived fields.
@@ -58,7 +59,7 @@ type Store struct {
 }
 
 // New returns the DaemonSet store, which follows from, the newest version of each DaemonSet.
-func New(from state.Newest) *Store {
+func New(from *overlay.Source) *Store {
 	store := state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived](from)
 	return &Store{Reader: store.Reader, store: store, templates: state.TileOf(store.Reader, templateOf)}
 }

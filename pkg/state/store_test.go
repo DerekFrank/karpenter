@@ -283,7 +283,7 @@ var _ = ginkgo.Describe("Store", func() {
 		from.SetSynced()
 		Eventually(s.Synced).WithTimeout(10*time.Second).WithPolling(10*time.Millisecond).Should(BeTrue(), "the store didn't sync")
 		Expect(fields(s, "x")).To(cpuAndCount(6, 2), "x after Start")
-		from.Remove(types.NamespacedName{Name: "a"})
+		from.Remove(namedNodeClaim("a"))
 		Expect(fields(s, "x")).To(cpuAndCount(4, 1), "x after the source dropped a")
 		mu.Lock()
 		defer mu.Unlock()

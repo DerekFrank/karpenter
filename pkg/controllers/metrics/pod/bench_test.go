@@ -37,7 +37,6 @@ import (
 	fakecp "sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 )
 
@@ -52,9 +51,8 @@ type benchFixture struct {
 
 func newBenchFixture(numNodes, podsPerNode int) *benchFixture {
 	ctx := options.ToContext(context.Background(), &options.Options{BatchMaxDuration: 10 * time.Second})
-	srcs := statetest.NewSources()
-	f := &benchFixture{cs: karpentercluster.New(ctx, clock.NewFakeClock(time.Now()), nil, fakecp.NewCloudProvider(),
-		karpentercluster.WithSources(func(obj client.Object) state.Newest { return srcs.For(obj) }))}
+	srcs := statetest.NewObjects()
+	f := &benchFixture{cs: karpentercluster.New(ctx, clock.NewFakeClock(time.Now()), srcs.Client(karpentercluster.Kinds(ctx)...), fakecp.NewCloudProvider())}
 	rv := 0
 	version := func(obj client.Object) {
 		rv++

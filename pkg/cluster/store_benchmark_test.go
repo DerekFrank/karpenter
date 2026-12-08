@@ -44,7 +44,6 @@ import (
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -53,7 +52,7 @@ import (
 
 type storeFixture struct {
 	cs         karpentercluster.State
-	srcs       *statetest.Sources
+	srcs       *statetest.Objects
 	nodeClaims []*v1.NodeClaim
 	nodes      []*corev1.Node
 	pods       [][]*corev1.Pod
@@ -118,9 +117,8 @@ func newStoreFixtureWith(opts *options.Options, numNodes, podsPerNode int) *stor
 		f.pods = append(f.pods, pods)
 	}
 	ctx := options.ToContext(context.Background(), opts)
-	f.srcs = statetest.NewSources()
-	f.cs = karpentercluster.New(ctx, clock.NewFakeClock(time.Now()), nil, fakecp.NewCloudProvider(),
-		karpentercluster.WithSources(func(obj client.Object) karpenterstate.Newest { return f.srcs.For(obj) }))
+	f.srcs = statetest.NewObjects()
+	f.cs = karpentercluster.New(ctx, clock.NewFakeClock(time.Now()), f.srcs.Client(karpentercluster.Kinds(ctx)...), fakecp.NewCloudProvider())
 	return f
 }
 

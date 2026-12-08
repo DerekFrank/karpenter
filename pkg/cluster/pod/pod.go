@@ -33,6 +33,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/overlay"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 	volumeutil "sigs.k8s.io/karpenter/pkg/utils/volume"
 )
@@ -183,7 +184,7 @@ type Store struct {
 }
 
 // New returns the pod store, which follows from, the newest version of each pod, and its Schedulings.
-func New(clk clock.Clock, from state.Newest) *Store {
+func New(clk clock.Clock, from *overlay.Source) *Store {
 	store := state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived](from, state.WithClock(clk))
 	return &Store{
 		schedulings: newSchedulings(store),

@@ -47,8 +47,6 @@ limitations under the License.
 //     them, returns them, stores them on a field or passes them on, such as to a write that releases them if it
 //     definitely fails, before it returns or loops back to the Reserve*. The check is approximate; checkReservation
 //     says how.
-//   - A test outside pkg/state and pkg/cluster builds cluster state over the env's Sources: its cluster.New passes
-//     cluster.WithSources, as expectations.NewClusterState, which a suite uses, does.
 package storelint
 
 import (
@@ -143,7 +141,6 @@ func run(pass *analysis.Pass) (any, error) {
 	checkDerivedWrites(pass, h, in)
 	checkHeldWrites(pass, h, in)
 	checkClaims(pass)
-	checkTestClusterState(pass, in)
 	return nil, nil
 }
 

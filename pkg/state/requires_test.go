@@ -47,7 +47,7 @@ var _ = ginkgo.Describe("Requires", func() {
 		defer cancel()
 		from := statetest.NewUnsyncedObjects()
 		from.Put(nodeClaim("a", "x", 1, "1"))
-		nodeClaims := NewObjectStore[types.NamespacedName, *v1.NodeClaim, struct{}](from)
+		nodeClaims := NewObjectStore[types.NamespacedName, *v1.NodeClaim, struct{}](from.Source(&v1.NodeClaim{}))
 		pools := newPools()
 		Derive(nodeClaims.Reader, pools, poolOf, usageOf, usageField)
 

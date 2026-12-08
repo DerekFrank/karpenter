@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/overlay"
 )
 
 // Derived are the fields derived about a Node from other stores, and from its own conditions. It has no NodeClaim:
@@ -94,7 +95,7 @@ func (n *Store) Objects() *ObjectTile { return n.objects }
 
 // New returns the Node store, which follows from, the newest version of each Node. A Node is cluster-scoped, so its
 // name is its key.
-func New(from state.Newest) *Store {
+func New(from *overlay.Source) *Store {
 	store := state.NewObjectStore[string, *corev1.Node, Derived](from)
 	deriveRequirements(store)
 	return &Store{
