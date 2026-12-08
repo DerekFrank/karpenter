@@ -39,7 +39,8 @@ as the buffer pods a scheduling pass placed, is the object of a plain
   `resources.Resources`, in `pkg/utils/resources`, so `pkg/state` knows no
   resource lists.
 - **`pkg/state/statetest`** checks a `Contribution`'s laws in tests, and holds
-  `Objects`, a source a test fills in place of the overlay's.
+  `Objects`, fake informers a test fills in place of the API server's watches,
+  under a real overlay client.
 - **`pkg/state/overlay`** holds `overlay.Client`, the read-after-write client:
   its reads include its own writes before the informer delivers them.
 - **`pkg/cluster/<kind>`** holds one kind's store, built from those
@@ -130,7 +131,7 @@ There are two kinds of store. They differ only in where the object comes from:
 
 | Store | Made with | Object | Written by |
 |---|---|---|---|
-| object store | `NewObjectStore[K, S, D](from, opts...)`, with `WithFilter(func(S) bool)` and `WithClock(clk)` | the newest version of each object of kind `S` that `from` holds, keyed by its name for a `string` `K`, and by its namespaced name for a `types.NamespacedName` `K`; any other `K` panics | `from`: the overlay client's `Source` for the kind, or `statetest.Objects` in a `pkg/state` primitive spec, a benchmark or the scheduling properties harness |
+| object store | `NewObjectStore[K, S, D](from, opts...)`, with `WithFilter(func(S) bool)` and `WithClock(clk)` | the newest version of each object of kind `S` that `from` holds, keyed by its name for a `string` `K`, and by its namespaced name for a `types.NamespacedName` `K`; any other `K` panics | `from`: the overlay client's `*overlay.Source` for the kind, or nil for a kind the client doesn't overlay, which holds nothing and is synced; in a `pkg/state` primitive spec, a benchmark or the scheduling properties harness, the overlay is `statetest.Objects`' |
 | store | `NewStore[K, O, D](opts...)`, with `WithClock(clk)` and `WithEqual(func(a, b O) bool)` | a Go type a feed reports, or the zero `O` for an entry that exists only by its contributions | `Feed`, and `Derive`s, whose contributions, holds among them, keep an entry |
 
 - **An entry exists while it has an object, or, in a `NewStore` store, a
@@ -1450,14 +1451,7 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   It checks only functions named `Reserve*`. A hold is reserved for a named
   source, so there's no count for a caller to compute from a read: a check
   that a read gates a `Reserve` whose `admit` doesn't check it again would need
-  knowing what `admit` checks, and isn't made;
-- in the tests of a package outside `pkg/state` and `pkg/cluster`, a
-  `cluster.New` with no `cluster.WithSources` among its options, which would
-  build cluster state over the overlay client rather than the env's Sources: a
-  suite builds it with `expectations.NewClusterState`, and a test over
-  `statetest.Objects` passes `WithSources`. A `New(opts...)` whose options it
-  can't see into isn't reported. `pkg/cluster`'s own specs, which build their
-  state in `export_test.go`, are outside it.
+  knowing what `admit` checks, and isn't made.
 
 depguard (`.golangci.yaml`, run by `make verify`'s golangci-lint) keeps
 `pkg/state` kind-free: outside its `_test` files, `pkg/state` and its
@@ -1490,21 +1484,22 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   as the manager does: `test.NewEnvironment` builds them.
 - **Each spec builds its own cluster state**, in `BeforeEach`, with
   `expectations.NewClusterState(ctx, env, cloudProvider, opts...)`, which
-  builds it over `env.Sources` and closes it when the spec ends, and builds
+  builds it over `env.Overlay` and closes it when the spec ends, and builds
   there the controllers under test that take it. A new State reads what the API
   server holds, so no spec sees another's holds, plain stores or derived fields.
-  `env.Sources` is the overlay's Source of each kind, which `env.Client`
-  observes; `pkg/cluster`'s own package-internal specs, which can't import
-  `expectations`, pass `WithSources(env.Sources)` to `New` in `export_test.go`.
+  `pkg/cluster`'s own package-internal specs, which can't import
+  `expectations`, build it over `env.Overlay` in `export_test.go`.
 - **The controller under test gets `env.Overlay`**, as it gets the manager's
   client in production: its writes reach the stores before they return.
 - **The suite writes through `env.Client`**, as a third party: it writes to the
   API server directly. `ExpectApplied` and friends wait, by observing the
-  stores, until they show each object's resourceVersion or removal: each
-  store built over `env.Sources` reads the object on each key the overlay
-  notifies, and `env.Client` records what the Source served before each
-  notification the store has finished applying, or as the store swept it
-  while it was built. It never notifies a store itself. A spec reconciles only the controller under test, and asserts on
+  overlay, until every store shows each object's resourceVersion or removal:
+  the overlay handles each informer event on the informer's goroutine, and
+  notifies each store following its Source, which applies the key before the
+  overlay's handler returns, so `env.Client`, which wraps the informers the
+  overlay listens to, records what the Source served before each event the
+  overlay has finished handling. A store built after a write sweeps the Source
+  as it's built. It never notifies a store itself. A spec reconciles only the controller under test, and asserts on
   what the stores show.
 - **What follows from a write settles asynchronously**: derived fields,
   indexes, counts, wakes and the ends of holds. A spec asserts it with
@@ -1553,8 +1548,12 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   setter, and asserts with `Eventually` or `Consistently` that the NodeClass
   stays unpublished.
 - **`pkg/state`'s primitive specs and benchmarks drive stores through
-  `statetest.Objects`**, filled with `Put` and `Remove`: `cluster.WithSources`
-  for cluster state. `pkg/cluster` and controller specs write through
+  `statetest.Objects`**, fake informers filled with `Put` and `Remove` under a
+  real overlay client: `Objects.Source(obj)` for one store, and
+  `Objects.Client(cluster.Kinds(ctx)...)` as `cluster.New`'s client. A stale
+  read that commits late, which no informer produces, is a primitive spec's
+  direct commit of the stale object ("ObjectStore should keep the newer version
+  when an older read commits late"). `pkg/cluster` and controller specs write through
   `env.Client`, concurrent writers included, as "NodeHealth should converge
   after concurrent changes", "NodePool Reservations Resources Concurrent
   reservers" and "CapacityQuota Concurrent reservers" do. The rule for an
@@ -1576,9 +1575,10 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
     least as strongly synced as the List check once its stores sync with no
     unlaunched NodeClaims" in `pkg/cluster`, "should be synced only once every
     CapacityQuota that existed before it started is derived and counting" in
-    `pkg/cluster`, whose CapacityQuota source reports unsynced until the spec
-    opens it, over the envtest overlay's, and "doesn't back off when the
-    CapacityQuotas haven't synced" in disruption's queue;
+    `pkg/cluster`, and "doesn't back off when the CapacityQuotas haven't synced"
+    in disruption's queue, both over `env.UnsyncedOverlay`, an overlay over the
+    suite's cache whose CapacityQuota informer reports unsynced until the spec
+    opens it;
   - the Node entry change counts in `pkg/cluster/node`, which subscribe to
     the Node store with no overlay between: "DaemonOverhead should recompute no
     Node's overhead on a DaemonSet's status change", "DaemonOverhead should
