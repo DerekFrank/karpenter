@@ -56,6 +56,11 @@ func mountsPVC(k types.NamespacedName, e testPodEntry) []types.NamespacedName {
 	return values
 }
 
+// bigTile is the tile of a NodePool's fields an index reads: whether it uses 3 cpu or more.
+type bigTile struct{ big bool }
+
+func (t bigTile) Equal(o bigTile) bool { return t == o }
+
 func pod(name string) types.NamespacedName { return types.NamespacedName{Namespace: "ns", Name: name} }
 
 func pvc(name string) types.NamespacedName { return types.NamespacedName{Namespace: "ns", Name: name} }
@@ -205,6 +210,33 @@ var _ = ginkgo.Describe("Index", func() {
 		remove(nodeClaims, types.NamespacedName{Name: "a"})
 		Expect(keysOf(cpu, 0)).To(BeEmpty(), "an entry that stopped existing, want it in no value")
 		Expect(keysOf(cpu, 3)).To(BeEmpty())
+	})
+	ginkgo.It("should map an index of a Tile's values only when the tile changes, and follow it as NewIndex does", func() {
+		nodeClaims, pools, _ := newStores()
+		var mapped atomic.Int64
+		big := NewIndexFrom(pools, TileOf(pools.Reader, func(_ string, e Entry[string, poolFields, struct{}]) bigTile {
+			return bigTile{big: e.Derived.CPU >= 3}
+		}), func(_ string, t bigTile) []bool {
+			mapped.Add(1)
+			return []bool{t.big}
+		})
+		put(nodeClaims, nodeClaim("a", "x", 1, "1"))
+		Expect(keysOf(big, false)).To(ConsistOf("x"))
+		Expect(mapped.Load()).To(BeEquivalentTo(1))
+		put(nodeClaims, nodeClaim("a", "x", 2, "2"))
+		Expect(keysOf(big, false)).To(ConsistOf("x"))
+		Expect(mapped.Load()).To(BeEquivalentTo(1), "a Derived change that leaves the tile, want nothing mapped")
+		put(nodeClaims, nodeClaim("a", "x", 3, "3"))
+		Expect(keysOf(big, false)).To(BeEmpty(), "false once x's tile changed")
+		Expect(keysOf(big, true)).To(ConsistOf("x"))
+		Expect(mapped.Load()).To(BeEquivalentTo(2))
+		remove(nodeClaims, types.NamespacedName{Name: "a"})
+		Expect(keysOf(big, true)).To(BeEmpty(), "an entry that stopped existing, want it in no value")
+		put(nodeClaims, nodeClaim("a", "x", 4, "4"))
+		Expect(keysOf(big, true)).To(ConsistOf("x"), "an entry back with the tile it left with, want it mapped again")
+		Expect(mapped.Load()).To(BeEquivalentTo(3))
+		Expect(func() { NewIndexFrom(newPools(), TileOf(pools.Reader, func(string, Entry[string, poolFields, struct{}]) bigTile { return bigTile{} }), func(string, bigTile) []bool { return nil }) }).
+			To(PanicWith(ContainSubstring("another store")))
 	})
 	ginkgo.It("should not index Derived waiting for an object", func() {
 		nodeClaims := newNodeClaims()

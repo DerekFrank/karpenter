@@ -242,6 +242,16 @@ There are two kinds of store. They differ only in where the object comes from:
   cost of an unordered index's write, so a reader that wants an order, such as
   `InstanceTypes` reading a NodeClass's instance types by name on every pass,
   doesn't sort on each read.
+- **An index of a Tile maps only a changed tile.** `NewIndexFrom(store, tile,
+  values)` is `NewIndex` whose `values(k, t)` sees only the entry's tile, and
+  runs only when that tile isn't `Equal` to the one its values were last
+  computed from, as a `DeriveFrom` recomputes: a write that leaves it, such as
+  a `Derive`'s write of the entry's `Derived` or a status patch, compares the
+  tile and computes nothing. It keeps each entry's tile until the entry stops
+  existing. The NodeClaims' index by launch option is one, of what decides
+  them (`launchOptionsInputs`), so the 600 contributions of a NodeClaim's
+  instance types, each a write of its entry, map its options once, not 600
+  times.
 - **An index relates many objects to one key.** `pkg/cluster` exports its
   indexes on `cluster.State` as `<Store>By<Thing>`:
   `NodeClaimsByProviderID` (the providerID is never a key), `NodesByProviderID` (`nodeclaimutils.NodeForNodeClaimFrom`, which finds every Node with a NodeClaim's providerID, linked or not), `PodsByNode` (`pod.BoundTo`), `PodsByNamespacedNode` (the scheduler's topology groups), `PodsByDaemonSet`

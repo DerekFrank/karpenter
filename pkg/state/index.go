@@ -31,8 +31,12 @@ import (
 // Index relates each value of type V that an entry of a store returns to the keys of the entries that return it, such
 // as the pods that mount each PVC. Make one with NewIndex.
 type Index[K comparable, O, D, I any, V comparable] struct {
-	s      *core[K, O, D, I]
-	values func(K, Entry[O, D, I]) []V
+	s *core[K, O, D, I]
+	// values returns an entry's values, and false, with no values, for one whose values can't have moved since they were
+	// last computed: an index from NewIndexFrom's, whose tile is equal to the one they were computed from.
+	values func(K, Entry[O, D, I]) ([]V, bool)
+	// forget drops what values keeps of key, once its entry stops existing, and is nil for an index that keeps nothing.
+	forget func(K)
 	// of are each indexed key's values, unique, under the store's lock.
 	of map[K][]V
 	// keys are each value's keys, a keySet replaced, never changed, on each change, so that List reads without a lock.
@@ -54,18 +58,43 @@ type indexer[K comparable, O, D, I any] interface {
 // indexes the entries s holds before it returns. values runs under the store's lock, so it's pure, cheap and never
 // blocks; it may return a value more than once.
 func NewIndex[K comparable, O, D, I any, V comparable](s *Store[K, O, D, I], values func(K, Entry[O, D, I]) []V) *Index[K, O, D, I, V] {
-	return newIndex(s.s, values, nil)
+	return newIndex(s.s, entryValues(values), nil, nil)
+}
+
+// NewIndexFrom is NewIndex of a Tile of s's entries: values sees only the tile, and runs only when an entry's tile
+// isn't Equal to the one its values were last computed from, so that a write that leaves the tile, such as a Derive's
+// write of the entry's Derived or a status patch, computes and allocates nothing for the index, as a DeriveFrom
+// recomputes nothing. tile is a Tile of s, or NewIndexFrom panics. The index keeps each entry's tile, under the store's
+// lock, until the entry stops existing.
+func NewIndexFrom[K comparable, O, D, I any, T Equaler[T], V comparable](s *Store[K, O, D, I], tile *Tile[K, O, D, I, T], values func(K, T) []V) *Index[K, O, D, I, V] {
+	if tile.store.s != s.s {
+		panic("NewIndexFrom of a Tile of another store")
+	}
+	tiles := map[K]T{} // under the store's lock
+	return newIndex(s.s, func(k K, e Entry[O, D, I]) ([]V, bool) {
+		t := tile.fn(k, e)
+		if prev, ok := tiles[k]; ok && prev.Equal(t) {
+			return nil, false
+		}
+		tiles[k] = t
+		return values(k, t), true
+	}, func(k K) { delete(tiles, k) }, nil)
 }
 
 // NewOrderedIndex is NewIndex whose List returns each value's entries ordered by their keys, by cmp, such as a
 // NodeClass's instance types by name: each write that moves a key into a value inserts it in order, which costs what
 // NewIndex's append does, so a reader that wants the order doesn't sort on every read.
 func NewOrderedIndex[K comparable, O, D, I any, V comparable](s *Store[K, O, D, I], values func(K, Entry[O, D, I]) []V, cmp func(a, b K) int) *Index[K, O, D, I, V] {
-	return newIndex(s.s, values, cmp)
+	return newIndex(s.s, entryValues(values), nil, cmp)
 }
 
-func newIndex[K comparable, O, D, I any, V comparable](c *core[K, O, D, I], values func(K, Entry[O, D, I]) []V, cmp func(a, b K) int) *Index[K, O, D, I, V] {
-	x := &Index[K, O, D, I, V]{s: c, values: values, of: map[K][]V{}, cmp: cmp}
+// entryValues is the values of an index of whole entries, which runs on every change of one.
+func entryValues[K comparable, O, D, I any, V comparable](values func(K, Entry[O, D, I]) []V) func(K, Entry[O, D, I]) ([]V, bool) {
+	return func(k K, e Entry[O, D, I]) ([]V, bool) { return values(k, e), true }
+}
+
+func newIndex[K comparable, O, D, I any, V comparable](c *core[K, O, D, I], values func(K, Entry[O, D, I]) ([]V, bool), forget func(K), cmp func(a, b K) int) *Index[K, O, D, I, V] {
+	x := &Index[K, O, D, I, V]{s: c, values: values, forget: forget, of: map[K][]V{}, cmp: cmp}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.slots.Range(func(k, v any) bool {
@@ -180,8 +209,14 @@ func (c *core[K, O, D, I]) indexLocked(key K, cur, next *slot[O, D, I]) []Term {
 // updateLocked moves key from the values it's indexed under to next's: none if next's entry doesn't exist.
 func (x *Index[K, O, D, I, V]) updateLocked(key K, next *slot[O, D, I], touched *[]Term) {
 	var values []V
-	if next.exists {
-		values = x.values(key, next.entry)
+	switch {
+	case next.exists:
+		var moved bool
+		if values, moved = x.values(key, next.entry); !moved {
+			return
+		}
+	case x.forget != nil:
+		x.forget(key)
 	}
 	prev := x.of[key]
 	// prev holds each value once, so values that equal it do too, and a write that moves none, such as a status patch
