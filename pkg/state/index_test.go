@@ -235,7 +235,8 @@ var _ = ginkgo.Describe("Index", func() {
 		put(nodeClaims, nodeClaim("a", "x", 4, "4"))
 		Expect(keysOf(big, true)).To(ConsistOf("x"), "an entry back with the tile it left with, want it mapped again")
 		Expect(mapped.Load()).To(BeEquivalentTo(3))
-		Expect(func() { NewIndexFrom(newPools(), TileOf(pools.Reader, func(string, Entry[string, poolFields, struct{}]) bigTile { return bigTile{} }), func(string, bigTile) []bool { return nil }) }).
+		ofPools := TileOf(pools.Reader, func(string, Entry[string, poolFields, struct{}]) bigTile { return bigTile{} })
+		Expect(func() { NewIndexFrom(newPools(), ofPools, func(string, bigTile) []bool { return nil }) }).
 			To(PanicWith(ContainSubstring("another store")))
 	})
 	ginkgo.It("should not index Derived waiting for an object", func() {
