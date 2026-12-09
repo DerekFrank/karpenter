@@ -16,6 +16,8 @@ limitations under the License.
 
 package legacyrepair
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 	"fmt"
@@ -31,7 +33,6 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
@@ -86,11 +87,22 @@ type Controller struct {
 	conditions source.SyncingSource
 }
 
+// policyConditions are what of a Node's entry wakes the controller: whether it's managed, and, while it is, its
+// conditions of the policies' types.
+//
+// +state:equal
+type policyConditions struct {
+	Managed    bool
+	Conditions []policyCondition
+}
+
 // policyCondition is what of a managed Node's condition of a policy's type wakes the controller.
+//
+// +state:equal
 type policyCondition struct {
 	Type               corev1.NodeConditionType
 	Status             corev1.ConditionStatus
-	LastTransitionTime metav1.Time
+	LastTransitionTime time.Time
 	// Reason is the condition's reason for a policy that matches on it, and empty for one that doesn't.
 	Reason string
 }
@@ -135,15 +147,15 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	// managed: the status and transition time, and the reason for a policy with a ReasonRegex. So a Node becoming
 	// managed, one of those conditions transitioning, or a reason a policy matches on changing wakes the controller, and
 	// a heartbeat doesn't.
-	c.conditions = c.nodes.Source(karpenterstate.SemanticSubsetOf(c.nodes.Reader, func(_ string, e clusternode.Entry) any {
+	c.conditions = c.nodes.Source(karpenterstate.SubsetOf(c.nodes.Reader, func(_ string, e clusternode.Entry) policyConditions {
 		if !nodeutils.IsManaged(e.Object, c.cloudProvider) {
-			return nil
+			return policyConditions{}
 		}
-		return lo.Map(c.policies, func(p replacePolicy, _ int) policyCondition {
+		return policyConditions{Managed: true, Conditions: lo.Map(c.policies, func(p replacePolicy, _ int) policyCondition {
 			cond := nodeutils.GetCondition(e.Object, p.ConditionType)
-			return policyCondition{Type: p.ConditionType, Status: cond.Status, LastTransitionTime: cond.LastTransitionTime,
+			return policyCondition{Type: p.ConditionType, Status: cond.Status, LastTransitionTime: cond.LastTransitionTime.Time,
 				Reason: lo.Ternary(p.ReasonRegex != nil, cond.Reason, "")}
-		})
+		})}
 	}))
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).

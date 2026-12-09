@@ -191,21 +191,21 @@ func Synced(n *Stores) bool {
 // Source wakes on each NodeClass, of every kind, that appears, goes, or whose on changes, folded into one empty
 // request as state.Wake folds its sources, for a controller that decides across NodeClasses. It's a state.Wake, so it
 // folds into another Wake too.
-func Source(n *Stores, on func(v1.NodeClassReference, Entry) any) source.SyncingSource {
+func Source[T state.Equaler[T]](n *Stores, on func(v1.NodeClassReference, Entry) T) source.SyncingSource {
 	return state.Wake(nil, sources(n, on)...)
 }
 
 // NamedSource enqueues each NodeClass, by name, that appears, goes, or whose on changes, of every kind: a request names
 // a NodeClass of each kind of that name, for a controller keyed by NodeClass name. Wake can't fold it.
-func NamedSource(n *Stores, on func(v1.NodeClassReference, Entry) any) source.SyncingSource {
+func NamedSource[T state.Equaler[T]](n *Stores, on func(v1.NodeClassReference, Entry) T) source.SyncingSource {
 	return multiSource(sources(n, on))
 }
 
 // sources are each kind's store's Source, narrowed to on.
-func sources(n *Stores, on func(v1.NodeClassReference, Entry) any) []source.SyncingSource {
+func sources[T state.Equaler[T]](n *Stores, on func(v1.NodeClassReference, Entry) T) []source.SyncingSource {
 	srcs := make([]source.SyncingSource, len(n.kinds))
 	for i, k := range n.kinds {
-		srcs[i] = k.Store.Source(state.SemanticSubsetOf(k.Store.Reader, func(name string, e Entry) any { return on(k.Ref(name), e) }))
+		srcs[i] = k.Store.Source(state.SubsetOf(k.Store.Reader, func(name string, e Entry) T { return on(k.Ref(name), e) }))
 	}
 	return srcs
 }
@@ -250,12 +250,23 @@ func FeedStatusOf(e Entry, ok bool) FeedStatus {
 
 // FeedInputs narrows a NodeClass's entry to what FeedStatusOf reads: its generation and the generations the feed
 // published and attempted, for a source that wakes as a NodeClass's feed status changes.
-func FeedInputs(_ v1.NodeClassReference, e Entry) any {
+func FeedInputs(_ v1.NodeClassReference, e Entry) FeedWake {
 	if e.Object == nil {
-		return nil
+		return FeedWake{}
 	}
 	p := ProgressOf(e)
-	return [3]int64{e.Object.GetGeneration(), p.Published, p.Attempted}
+	return FeedWake{Exists: true, Generation: e.Object.GetGeneration(), Published: p.Published, Attempted: p.Attempted}
+}
+
+// FeedWake is what FeedInputs reads of a NodeClass's entry: whether it has an object, its generation, and the generations
+// the feed published and attempted.
+//
+// +state:equal
+type FeedWake struct {
+	Exists     bool
+	Generation int64
+	Published  int64
+	Attempted  int64
 }
 
 // multiSource starts several sources on one queue, and is synced once each is.

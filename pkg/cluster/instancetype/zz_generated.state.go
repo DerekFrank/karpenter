@@ -6,6 +6,11 @@ import (
 	"github.com/awslabs/operatorpkg/state"
 )
 
+// Equal reports whether a and b are equal, field by field.
+func (a resourceVersion) Equal(b resourceVersion) bool {
+	return a.Version == b.Version
+}
+
 // InstanceTypeEntry is an entry of the InstanceType store: a Object and its Derived.
 type InstanceTypeEntry = state.Entry[Object, Derived]
 
@@ -81,3 +86,18 @@ type priceAdjustmentObjectStore = state.Store[OfferingKey, PriceOverlays, PriceA
 // which holds are made on, and a state.Field for any other.
 var PriceAdjustmentFields = struct {
 }{}
+
+// Equal reports whether a and b are equal, field by field.
+func (a Shape) Equal(b Shape) bool {
+	return a.Object == b.Object &&
+		a.CapacityOverlays.Equal(b.CapacityOverlays)
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a OfferingTerms) Equal(b OfferingTerms) bool {
+	return a.Exists == b.Exists &&
+		a.Price == b.Price &&
+		a.Available == b.Available &&
+		a.ReservationCapacity == b.ReservationCapacity &&
+		a.PriceOverlays.Equal(b.PriceOverlays)
+}

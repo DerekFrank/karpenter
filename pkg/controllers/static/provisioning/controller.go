@@ -16,6 +16,8 @@ limitations under the License.
 
 package static
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 	"fmt"
@@ -64,24 +66,27 @@ type Controller struct {
 
 // nodeCounts are what decide how many NodeClaims a static NodePool is short of: its active and deleting NodeClaims,
 // both of which count against its node limit, the nodes reserved for NodeClaims being created, its replicas, its node
-// limit, and whether it's Ready. The counts come from NodePools, which counts a NodeClaim until it's gone.
+// limit, and whether it's Ready. The counts come from NodePools, which counts a NodeClaim until it's gone. Static is
+// whether the NodePool is a static NodePool of the cloud provider, the only kind it has counts for.
+//
+// +state:equal
 type nodeCounts struct {
-	NodeClaims clusternodepool.NodeClaimCounts
-	Replicas   int64
-	NodeLimit  *resource.Quantity
-	Ready      bool
+	Static       bool
+	NodeClaims   clusternodepool.NodeClaimCounts
+	Replicas     int64
+	HasNodeLimit bool
+	NodeLimit    resource.Quantity
+	Ready        bool
 }
 
-// nodeCountsOf is the nodeCounts of a static NodePool of the cloud provider, and nil for any other.
-func (c *Controller) nodeCountsOf(_ string, e clusternodepool.Entry) any {
+// nodeCountsOf is the nodeCounts of a static NodePool of the cloud provider, and the zero nodeCounts for any other.
+func (c *Controller) nodeCountsOf(_ string, e clusternodepool.Entry) nodeCounts {
 	np := e.Object
 	if np == nil || !nodepoolutils.IsManaged(np, c.cloudProvider) || !nodepoolutils.IsStatic(np) {
-		return nil
+		return nodeCounts{}
 	}
-	counts := nodeCounts{NodeClaims: e.Derived.NodeClaims, Replicas: lo.FromPtr(np.Spec.Replicas)}
-	if limit, ok := np.Spec.Limits[resources.Node]; ok {
-		counts.NodeLimit = &limit
-	}
+	counts := nodeCounts{Static: true, NodeClaims: e.Derived.NodeClaims, Replicas: lo.FromPtr(np.Spec.Replicas)}
+	counts.NodeLimit, counts.HasNodeLimit = np.Spec.Limits[resources.Node]
 	// np.StatusConditions().Root() may mutate the NodePool, which the store shares, so the Ready condition is read
 	// directly.
 	if ready, ok := lo.Find(np.Status.Conditions, func(c status.Condition) bool { return c.Type == status.ConditionReady }); ok {
@@ -166,7 +171,7 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	// counts narrows the NodePool fields to the ones this controller decides on, so it reconciles a NodePool that may be
 	// short of its replicas, or have room under its node limit again, and not one whose usage, capacity or health changed.
-	c.counts = c.nodePools.Source(karpenterstate.SemanticSubsetOf(c.nodePools.Reader, c.nodeCountsOf))
+	c.counts = c.nodePools.Source(karpenterstate.SubsetOf(c.nodePools.Reader, c.nodeCountsOf))
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		// A NodePool appearing, its replicas, node limit or readiness changing, a NodeClaim starting to delete, going away

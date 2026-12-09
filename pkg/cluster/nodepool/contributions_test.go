@@ -18,6 +18,7 @@ package nodepool
 
 import (
 	"testing"
+	"time"
 
 	"github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -87,6 +88,16 @@ var _ = ginkgo.Describe("NodePool", func() {
 		for _, b := range []nodeclaim.Cost{0, base.Cost} {
 			statetest.ExpectContribution(ginkgo.GinkgoT(), b, costSum{cost: nodeclaim.CostOf(0.1)}, costSum{cost: nodeclaim.CostOf(0.2)})
 		}
+		for _, b := range []corev1.ResourceList{nil, base.StatusUsage} {
+			statetest.ExpectContribution(ginkgo.GinkgoT(), b, statusUsage{usage: resources.Resources(nodeResources("2"))}, statusUsage{usage: resources.Resources(nodeResources("4"))})
+		}
+		// A value sets its field, so its laws hold from the zero field, which no contribution leaves behind.
+		at := time.Unix(1_700_000_000, 0)
+		statetest.ExpectContributionWith(ginkgo.GinkgoT(), DriftBackoff.Equal, DriftBackoff{}, DriftBackoff{Level: 1, LastFailure: at}, DriftBackoff{Level: 2, LastFailure: at.Add(time.Minute)})
+		statetest.ExpectContributionWith(ginkgo.GinkgoT(), DriftWindow.Equal, DriftWindow{}, DriftWindow{Level: 1, Until: at}, DriftWindow{Level: 2, Until: at.Add(time.Minute)})
+		statetest.ExpectContribution(ginkgo.GinkgoT(), Registration{},
+			Registration{RegistrationKey: RegistrationKey{UID: "a", NodePoolGeneration: 1}, Outcomes: []bool{true}},
+			Registration{RegistrationKey: RegistrationKey{UID: "a", NodePoolGeneration: 1}, Outcomes: []bool{true, false}, Reason: "r", Message: "m"})
 		// A NodeClaim's whole usage leaving drops the resources it zeroes, and an empty NodePool's usage is nil.
 		f := Usage{}.Update(launched.Update(Usage{}, Usage{}), launched)
 		Expect(f.Resources).To(BeNil(), "usage = %+v once its only NodeClaim left, want nil", f)

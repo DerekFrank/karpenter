@@ -18,6 +18,8 @@ limitations under the License.
 // evaluation in cluster state holds on its entry.
 package nodeoverlay
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 
@@ -88,6 +90,8 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 }
 
 // validated is what this controller reads of a NodeOverlay's entry: its generation, and the evaluation's validation.
+//
+// +state:equal
 type validated struct {
 	Generation int64
 	Validation clusternodeoverlay.Validation
@@ -97,7 +101,7 @@ type validated struct {
 // change, and once the evaluation validates it, and not on its status patches. A NodeOverlay that's gone needs no
 // condition.
 func (c *Controller) validations() source.SyncingSource {
-	return c.overlays.Source(karpenterstate.SemanticSubsetOf(c.overlays.Reader, func(_ string, e clusternodeoverlay.Entry) any {
+	return c.overlays.Source(karpenterstate.SubsetOf(c.overlays.Reader, func(_ string, e clusternodeoverlay.Entry) validated {
 		return validated{Generation: e.Object.Generation, Validation: clusternodeoverlay.ValidationOf(e)}
 	}))
 }

@@ -168,6 +168,11 @@ func checkSubsetValues(c *checker) {
 			return
 		}
 		t := value.Results().At(0).Type()
+		// A type parameter's value is the instantiation's, a SubsetOf in a generic function such as nodeclass.Source,
+		// whose callers pick the value, which this rule doesn't follow.
+		if _, param := types.Unalias(t).(*types.TypeParam); param {
+			return
+		}
 		if _, basic := types.Unalias(t).Underlying().(*types.Basic); basic {
 			return
 		}

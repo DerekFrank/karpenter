@@ -16,6 +16,8 @@ limitations under the License.
 
 package disruption
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"sync/atomic"
 	"time"
@@ -28,7 +30,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
-	"github.com/samber/lo"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -66,10 +67,8 @@ type changeTracker interface{ trackChanges(*changes) }
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
 		clusterwide.LaunchedSource(c.clusters),
-		c.nodePools.Source(karpenterstate.SemanticSubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) any {
-			// The window's level and end, as values the semantic comparison can compare.
-			w := clusternodepool.DriftWindowOf(e)
-			return [2]int64{int64(w.Level), lo.Ternary(w.Until.IsZero(), 0, w.Until.UnixNano())}
+		c.nodePools.Source(karpenterstate.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) clusternodepool.DriftWindow {
+			return clusternodepool.DriftWindowOf(e)
 		})),
 		karpenterstate.Wake(c.changes.add, nodeclaim.DisruptionSource(c.nodeClaims.Reader), node.RepairSource(c.nodes.Reader), NodePoolSpecSource(c.nodePools, c.cloudProvider),
 			c.instanceTypes.Offerings.Source(instancetype.Terms(c.instanceTypes.Offerings.Reader)),
@@ -80,12 +79,21 @@ func (c *Controller) wakes() source.SyncingSource {
 // NodePoolSpecSource is the NodePool store narrowed to each managed NodePool's generation, which changes with its spec,
 // for the controllers that decide on the NodePools' specs as disruption does.
 func NodePoolSpecSource(nodePools *clusternodepool.Store, cp cloudprovider.CloudProvider) source.SyncingSource {
-	return nodePools.Source(karpenterstate.SemanticSubsetOf(nodePools.Reader, func(_ string, e clusternodepool.Entry) any {
+	return nodePools.Source(karpenterstate.SubsetOf(nodePools.Reader, func(_ string, e clusternodepool.Entry) managedSpec {
 		if !nodepoolutils.IsManaged(e.Object, cp) {
-			return nil
+			return managedSpec{}
 		}
-		return e.Object.Generation
+		return managedSpec{Managed: true, Generation: e.Object.Generation}
 	}))
+}
+
+// managedSpec is what NodePoolSpecSource reads of a NodePool's entry: whether it's managed, and, while it is, its
+// generation.
+//
+// +state:equal
+type managedSpec struct {
+	Managed    bool
+	Generation int64
 }
 
 // wakePeriod is the shortest time between two wakes of the controller. A scale-out changes disruption's inputs on

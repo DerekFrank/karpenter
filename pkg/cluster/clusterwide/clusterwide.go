@@ -136,5 +136,14 @@ func NodeClaimsLaunched(clusters Reader) bool {
 // wakes once the counts hold the change, so a pass it wakes reads NodeClaimsLaunched as the change left it, which a
 // wake on the NodeClaim store, delivered before the counts' DerivedField applies the change, doesn't promise.
 func LaunchedSource(clusters Reader) source.SyncingSource {
-	return clusters.Source(state.SemanticSubsetOf(clusters, func(_ Cluster, e Entry) any { return e.Derived.UnlaunchedNodeClaims == 0 }))
+	return clusters.Source(state.SubsetOf(clusters, func(_ Cluster, e Entry) launched {
+		return launched{Launched: e.Derived.UnlaunchedNodeClaims == 0}
+	}))
+}
+
+// launched is what LaunchedSource reads of the cluster's entry: NodeClaimsLaunched.
+//
+// +state:equal
+type launched struct {
+	Launched bool
 }

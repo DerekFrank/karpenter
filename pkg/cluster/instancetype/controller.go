@@ -174,11 +174,18 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 // status, and the provider's out-of-band changes.
 func (c *Controller) Sources() []source.TypedSource[reconcile.Request] {
 	return []source.TypedSource[reconcile.Request]{
-		nodeclass.NamedSource(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) any {
-			return e.Object.GetResourceVersion()
+		nodeclass.NamedSource(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) resourceVersion {
+			return resourceVersion{Version: e.Object.GetResourceVersion()}
 		}),
 		everyNodeClass{changes: c.provider.InstanceTypeChanges(), nodeClasses: c.nodeClasses},
 	}
+}
+
+// resourceVersion is what Sources reads of a NodeClass's entry: its object's resource version.
+//
+// +state:equal
+type resourceVersion struct {
+	Version string
 }
 
 // everyNodeClass is the provider's change source, with a request with an empty name enqueued as each NodeClass cluster

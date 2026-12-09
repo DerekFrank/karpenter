@@ -16,6 +16,8 @@ limitations under the License.
 
 package termination
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 	stderrors "errors"
@@ -217,10 +219,14 @@ func (c *Controller) finalize(ctx context.Context, node *corev1.Node) (reconcile
 	return reconcile.Result{}, nil
 }
 
-// drainingView is what of a deleting managed Node's entry wakes the controller.
+// drainingView is what of a Node's entry wakes the controller: whether it's a deleting managed Node, and, while it
+// is, its pod count and Ready status.
+//
+// +state:equal
 type drainingView struct {
-	Pods  int
-	Ready corev1.ConditionStatus
+	Draining bool
+	Pods     int
+	Ready    corev1.ConditionStatus
 }
 
 type terminationFunc func(context.Context, *v1.NodeClaim, *corev1.Node, *time.Time) (reconcile.Result, error)
@@ -458,13 +464,13 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	// binding to or leaving any other Node, or a pod's status changing, doesn't wake the controller. A Node starting to
 	// delete or becoming managed wakes it, as does its Ready status changing, which decides whether finalize asks the
 	// cloud provider if the instance is gone.
-	c.draining = c.nodes.Source(karpenterstate.SemanticSubsetOf(c.nodes.Reader, func(_ string, e clusternode.Entry) any {
+	c.draining = c.nodes.Source(karpenterstate.SubsetOf(c.nodes.Reader, func(_ string, e clusternode.Entry) drainingView {
 		// The Node's own deletion timestamp is what termination finalizes; IsManaged is the provider's check of which
 		// Nodes are its own, which needs no NodeClaim entry.
 		if e.Object.DeletionTimestamp.IsZero() || !nodeutils.IsManaged(e.Object, c.cloudProvider) {
-			return nil
+			return drainingView{}
 		}
-		return drainingView{Pods: nodeclaim.ViewOfNode(e).Pods(), Ready: nodeutils.GetCondition(e.Object, corev1.NodeReady).Status}
+		return drainingView{Draining: true, Pods: nodeclaim.ViewOfNode(e).Pods(), Ready: nodeutils.GetCondition(e.Object, corev1.NodeReady).Status}
 
 	}))
 

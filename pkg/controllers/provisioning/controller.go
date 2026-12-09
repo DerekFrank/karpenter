@@ -16,6 +16,8 @@ limitations under the License.
 
 package provisioning
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 	"time"
@@ -131,10 +133,17 @@ func (c *NodeController) Register(ctx context.Context, m manager.Manager) error 
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		// A Node gaining or losing the disrupted taint, which is all Reconcile reads of it.
-		WatchesRawSource(c.nodes.Source(state.SemanticSubsetOf(c.nodes.Reader,
-			func(_ string, e node.Entry) any { return disrupted(e.Object) }))).
+		WatchesRawSource(c.nodes.Source(state.SubsetOf(c.nodes.Reader,
+			func(_ string, e node.Entry) disruptedView { return disruptedView{Disrupted: disrupted(e.Object)} }))).
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), minReconciles, maxReconciles)}).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
+}
+
+// disruptedView is what the NodeController reads of a Node's entry: whether the Node carries the disrupted taint.
+//
+// +state:equal
+type disruptedView struct {
+	Disrupted bool
 }
 
 // disrupted reports whether the Node carries the disrupted taint.

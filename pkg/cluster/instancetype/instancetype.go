@@ -143,14 +143,14 @@ type Stores struct {
 
 // Shapes is the Subset of each instance type's shape, for a source that wakes on what a NodePool's read of it reads,
 // such as the provisioner's and deletion cost's. Its offerings' terms are Terms.
-func Shapes(instanceTypes Reader) *state.Subset[Key, Object, Derived, state.Semantic] {
-	return state.SemanticSubsetOf(instanceTypes, shapeOf)
+func Shapes(instanceTypes Reader) *state.Subset[Key, Object, Derived, Shape] {
+	return state.SubsetOf(instanceTypes, shapeOf)
 }
 
 // Terms is the Subset of each offering's terms, its price, availability, reservation capacity and the NodeOverlays
 // pricing it, for a source that wakes on them, such as consolidation's.
-func Terms(offerings OfferingReader) *state.Subset[OfferingKey, Offering, OfferingDerived, state.Semantic] {
-	return state.SemanticSubsetOf(offerings, termsOf)
+func Terms(offerings OfferingReader) *state.Subset[OfferingKey, Offering, OfferingDerived, OfferingTerms] {
+	return state.SubsetOf(offerings, termsOf)
 }
 
 // byNodeClass indexes the instance types by their NodeClass, ordered by name, so that a read of a NodeClass's or a
@@ -365,24 +365,30 @@ func equalOfferings(a, b *cloudprovider.Offering) bool {
 		equality.Semantic.DeepEqual(a.CapacityOverride, b.CapacityOverride) && equality.Semantic.DeepEqual(a.OverheadOverride, b.OverheadOverride)
 }
 
-// instanceTypeShape is what a NodePool's read of an instance type's shape reads: the provider's object, by identity,
-// since the feed replaces it only with one that differs, and the capacity adjustments of the NodeOverlays matching it.
-type instanceTypeShape struct {
+// Shape is what a NodePool's read of an instance type's shape reads: the provider's object, by identity, since the
+// feed replaces it only with one that differs, zero for an entry without one, and the capacity adjustments of the
+// NodeOverlays matching it.
+//
+// +state:equal
+type Shape struct {
 	Object           uintptr
 	CapacityOverlays CapacityOverlays
 }
 
 // shapeOf narrows an instance type's entry to its shape, the Shapes subset. Its offerings' terms are termsOf's.
-func shapeOf(_ Key, e Entry) any {
+func shapeOf(_ Key, e Entry) Shape {
 	if e.Object.InstanceType == nil {
-		return nil
+		return Shape{}
 	}
-	return instanceTypeShape{Object: reflect.ValueOf(e.Object.InstanceType).Pointer(), CapacityOverlays: e.Derived.CapacityOverlays}
+	return Shape{Object: reflect.ValueOf(e.Object.InstanceType).Pointer(), CapacityOverlays: e.Derived.CapacityOverlays}
 }
 
-// offeringTerms are what consolidation decides on about an offering: its price, with the NodeOverlays adjusting it,
-// its availability and its reservation capacity.
-type offeringTerms struct {
+// OfferingTerms are what consolidation decides on about an offering: its price, with the NodeOverlays adjusting it,
+// its availability and its reservation capacity. Exists is whether the entry has an offering.
+//
+// +state:equal
+type OfferingTerms struct {
+	Exists              bool
 	Price               float64
 	Available           bool
 	ReservationCapacity int
@@ -390,10 +396,10 @@ type offeringTerms struct {
 }
 
 // termsOf narrows an offering's entry to its offeringTerms, the Terms subset.
-func termsOf(_ OfferingKey, e OfferingEntry) any {
+func termsOf(_ OfferingKey, e OfferingEntry) OfferingTerms {
 	if e.Object.Offering == nil {
-		return nil
+		return OfferingTerms{}
 	}
-	return offeringTerms{Price: e.Object.Price, Available: e.Object.Available, ReservationCapacity: e.Object.ReservationCapacity,
+	return OfferingTerms{Exists: true, Price: e.Object.Price, Available: e.Object.Available, ReservationCapacity: e.Object.ReservationCapacity,
 		PriceOverlays: e.Derived.PriceOverlays}
 }

@@ -16,6 +16,8 @@ limitations under the License.
 
 package hydration
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 
@@ -95,15 +97,17 @@ func (c *Controller) Name() string {
 // entry names and its NodeClass. It reconciles a NodeClaim once its Node links to it, such as after both at startup,
 // and not on the NodeClaim's every status update.
 func (c *Controller) nodeClasses() source.SyncingSource {
-	return c.nodeClaims.Source(karpenterstate.SemanticSubsetOf(c.nodeClaims.Reader, func(_ string, e nodeclaim.Entry) any {
-		return nodeClassOf{Node: nodeclaim.ViewOfNodeClaim(e).NodeName(), NodeClass: e.Object.Spec.NodeClassRef}
+	return c.nodeClaims.Source(karpenterstate.SubsetOf(c.nodeClaims.Reader, func(_ string, e nodeclaim.Entry) nodeClassOf {
+		return nodeClassOf{Node: nodeclaim.ViewOfNodeClaim(e).NodeName(), NodeClass: lo.FromPtr(e.Object.Spec.NodeClassRef)}
 	}))
 }
 
 // nodeClassOf is what this controller reads of a NodeClaim's entry.
+//
+// +state:equal
 type nodeClassOf struct {
 	Node      string
-	NodeClass *v1.NodeClassReference
+	NodeClass v1.NodeClassReference
 }
 
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {

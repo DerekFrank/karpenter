@@ -18,6 +18,8 @@ limitations under the License.
 // which it derives from the CapacityQuota's spec.
 package capacityquota
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 
@@ -93,6 +95,8 @@ func (c *Controller) Reconcile(ctx context.Context, capacityQuota *autoscalingv1
 
 // validity is what this controller reads of a CapacityQuota's entry: its generation, and whether cluster state derived
 // an enforced quota from it.
+//
+// +state:equal
 type validity struct {
 	Generation int64
 	Valid      bool
@@ -102,7 +106,7 @@ type validity struct {
 // change, and once its enforced quota is derived or dropped, and not on its status patches. A CapacityQuota that's gone
 // needs no condition.
 func (c *Controller) validities() source.SyncingSource {
-	return c.quotas.Source(karpenterstate.SemanticSubsetOf(c.quotas.Reader, func(_ string, e clustercapacityquota.Entry) any {
+	return c.quotas.Source(karpenterstate.SubsetOf(c.quotas.Reader, func(_ string, e clustercapacityquota.Entry) validity {
 		return validity{Generation: e.Object.Generation, Valid: e.Derived.Enforced != nil}
 	}))
 }

@@ -233,13 +233,33 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 }
 
 // nodePoolInputs are what the controller matches a NodePool on.
+//
+// +state:equal
 type nodePoolInputs struct {
 	Labels    map[string]string
-	NodeClass *v1.NodeClassReference
+	NodeClass v1.NodeClassReference
+}
+
+// generation is an object's generation, which changes with its spec.
+//
+// +state:equal
+type generation struct {
+	Generation int64
+}
+
+// nodeClassInputs are what the controller reads of a NodeClass's entry: its generation, and the generation the feed
+// published its instance types for.
+//
+// +state:equal
+type nodeClassInputs struct {
+	Generation int64
+	Published  int64
 }
 
 // published is an instance type's or offering's object as the feed published it: the provider's object, by identity,
 // since the feed replaces it only with one that differs, and its generation.
+//
+// +state:equal
 type published struct {
 	Object     uintptr
 	Generation int64
@@ -247,17 +267,17 @@ type published struct {
 
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
-		c.overlays.Source(karpenterstate.SemanticSubsetOf(c.overlays.Reader, func(_ string, e Entry) any { return e.Object.Generation })),
-		c.nodePools.Source(karpenterstate.SemanticSubsetOf(c.nodePools, func(_ string, e nodepool.Entry) any {
-			return nodePoolInputs{Labels: e.Object.Spec.Template.Labels, NodeClass: e.Object.Spec.Template.Spec.NodeClassRef}
+		c.overlays.Source(karpenterstate.SubsetOf(c.overlays.Reader, func(_ string, e Entry) generation { return generation{Generation: e.Object.Generation} })),
+		c.nodePools.Source(karpenterstate.SubsetOf(c.nodePools, func(_ string, e nodepool.Entry) nodePoolInputs {
+			return nodePoolInputs{Labels: e.Object.Spec.Template.Labels, NodeClass: lo.FromPtr(e.Object.Spec.Template.Spec.NodeClassRef)}
 		})),
-		nodeclass.Source(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) any {
-			return [2]int64{e.Object.GetGeneration(), nodeclass.ProgressOf(e).Published}
+		nodeclass.Source(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) nodeClassInputs {
+			return nodeClassInputs{Generation: e.Object.GetGeneration(), Published: nodeclass.ProgressOf(e).Published}
 		}),
-		c.instanceTypes.InstanceTypes.Source(karpenterstate.SemanticSubsetOf(c.instanceTypes.InstanceTypes.Reader, func(_ instancetype.Key, e instancetype.Entry) any {
+		c.instanceTypes.InstanceTypes.Source(karpenterstate.SubsetOf(c.instanceTypes.InstanceTypes.Reader, func(_ instancetype.Key, e instancetype.Entry) published {
 			return published{Object: reflect.ValueOf(e.Object.InstanceType).Pointer(), Generation: e.Object.Generation}
 		})),
-		c.instanceTypes.Offerings.Source(karpenterstate.SemanticSubsetOf(c.instanceTypes.Offerings.Reader, func(_ instancetype.OfferingKey, e instancetype.OfferingEntry) any {
+		c.instanceTypes.Offerings.Source(karpenterstate.SubsetOf(c.instanceTypes.Offerings.Reader, func(_ instancetype.OfferingKey, e instancetype.OfferingEntry) published {
 			return published{Object: reflect.ValueOf(e.Object.Offering).Pointer(), Generation: e.Object.Generation}
 		})),
 	)

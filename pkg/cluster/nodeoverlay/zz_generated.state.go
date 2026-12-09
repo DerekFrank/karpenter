@@ -3,9 +3,34 @@
 package nodeoverlay
 
 import (
+	"maps"
+
 	karpenterstate "github.com/awslabs/operatorpkg/state"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 )
+
+// Equal reports whether a and b are equal, field by field.
+func (a nodePoolInputs) Equal(b nodePoolInputs) bool {
+	return a.NodeClass == b.NodeClass &&
+		maps.Equal(a.Labels, b.Labels)
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a generation) Equal(b generation) bool {
+	return a.Generation == b.Generation
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a nodeClassInputs) Equal(b nodeClassInputs) bool {
+	return a.Generation == b.Generation &&
+		a.Published == b.Published
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a published) Equal(b published) bool {
+	return a.Object == b.Object &&
+		a.Generation == b.Generation
+}
 
 // Entry is an entry of the NodeOverlay store: a *v1alpha1.NodeOverlay and its Derived.
 type Entry = karpenterstate.Entry[*v1alpha1.NodeOverlay, Derived]

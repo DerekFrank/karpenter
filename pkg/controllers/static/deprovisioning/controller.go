@@ -16,6 +16,8 @@ limitations under the License.
 
 package static
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"cmp"
 	"context"
@@ -76,18 +78,23 @@ type Controller struct {
 
 // activeNodeClaims are a static NodePool's active NodeClaims, which are what it deprovisions down to, and its replicas.
 // The count comes from NodePools, where a NodeClaim stops being active once it's deleting or disrupted.
+// Static is whether the NodePool is a static NodePool of the cloud provider, the only kind it has a count for.
+//
+// +state:equal
 type activeNodeClaims struct {
+	Static   bool
 	Active   int
 	Replicas int64
 }
 
-// activeNodeClaimsOf is the activeNodeClaims of a static NodePool of the cloud provider, and nil for any other.
-func (c *Controller) activeNodeClaimsOf(_ string, e clusternodepool.Entry) any {
+// activeNodeClaimsOf is the activeNodeClaims of a static NodePool of the cloud provider, and the zero activeNodeClaims
+// for any other.
+func (c *Controller) activeNodeClaimsOf(_ string, e clusternodepool.Entry) activeNodeClaims {
 	np := e.Object
 	if np == nil || !nodepoolutils.IsManaged(np, c.cloudProvider) || !nodepoolutils.IsStatic(np) {
-		return nil
+		return activeNodeClaims{}
 	}
-	return activeNodeClaims{Active: e.Derived.CreatedNodeClaims.Active, Replicas: lo.FromPtr(np.Spec.Replicas)}
+	return activeNodeClaims{Static: true, Active: e.Derived.CreatedNodeClaims.Active, Replicas: lo.FromPtr(np.Spec.Replicas)}
 }
 
 func NewController(kubeClient client.Client, nodePools *clusternodepool.Store, nodeClaims *nodeclaim.Store, pods *clusterpod.Store,
@@ -158,7 +165,7 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	// active narrows the NodePool fields to the count this controller decides on, so it reconciles a NodePool that may
 	// be over its replicas, and not one whose deleting NodeClaims, reservations, usage or health changed.
-	c.active = c.nodePools.Source(karpenterstate.SemanticSubsetOf(c.nodePools.Reader, c.activeNodeClaimsOf))
+	c.active = c.nodePools.Source(karpenterstate.SubsetOf(c.nodePools.Reader, c.activeNodeClaimsOf))
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		// A NodePool appearing or its replicas changing, a NodeClaim being created, or one that stops deleting, can put

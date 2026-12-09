@@ -30,3 +30,11 @@ var Fields = struct {
 	Attempted:         state.HoldableFieldAt[string, string, status.Object, Derived](1, "nodeclass.Derived.Attempted", func(d *Derived) *Generation { return &d.Attempted }),
 	OverlaysEvaluated: state.HoldableFieldAt[string, string, status.Object, Derived](2, "nodeclass.Derived.OverlaysEvaluated", func(d *Derived) *Generation { return &d.OverlaysEvaluated }),
 }
+
+// Equal reports whether a and b are equal, field by field.
+func (a FeedWake) Equal(b FeedWake) bool {
+	return a.Exists == b.Exists &&
+		a.Generation == b.Generation &&
+		a.Published == b.Published &&
+		a.Attempted == b.Attempted
+}
