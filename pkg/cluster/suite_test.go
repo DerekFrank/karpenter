@@ -82,7 +82,7 @@ var _ = BeforeEach(func() {
 		opts = append(opts, WithoutInstanceTypeFeed())
 	}
 	cs = NewClusterState(ctx, env, cloudProvider, opts...)
-	pvcDriverController = clusterpvc.NewController(env.Overlay, cs.PVCs)
+	pvcDriverController = cs.PVCDriverFeed(env.Overlay)
 	nodePool = test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "default"}})
 	// The NodePool's NodeClass, which the env-run instance type feed publishes the provider's instance types of.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass(), nodePool)

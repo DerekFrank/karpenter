@@ -69,27 +69,12 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	staticdeprovisioning "sigs.k8s.io/karpenter/pkg/controllers/static/deprovisioning"
 	staticprovisioning "sigs.k8s.io/karpenter/pkg/controllers/static/provisioning"
-	"sigs.k8s.io/karpenter/pkg/controllers/vpa"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 )
 
 type ControllerOptions struct {
-	registrationHooks   []cloudprovider.NodeLifecycleHook
-	enableVPAPrediction bool
-}
-
-// WithVPAPrediction enables the VPA prediction controller as the prediction source.
-// When enabled alongside the PredictionEnabled feature gate, Karpenter uses VPA
-// recommendations to size nodes during provisioning and disruption. With the gate
-// enabled, a prediction source must be registered to mark the prediction store
-// hydrated, or provisioning and disruption wait indefinitely. Only VPAs targeting
-// built-in workloads (Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob,
-// ReplicationController) are applied.
-func WithVPAPrediction() option.Function[ControllerOptions] {
-	return func(o *ControllerOptions) {
-		o.enableVPAPrediction = true
-	}
+	registrationHooks []cloudprovider.NodeLifecycleHook
 }
 
 // WithRegistrationHook registers a hook that blocks Karpenter from marking a node as registered
@@ -219,9 +204,5 @@ func NewControllers(
 			deletioncost.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Pods.Reader, s.NodePools, s.InstanceTypes, deletionCostQueue),
 		)
 	}
-	if o.enableVPAPrediction && options.FromContext(ctx).FeatureGates.PredictionEnabled {
-		controllers = append(controllers, vpa.NewController(kubeClient, predictionStore, recorder))
-	}
-
 	return controllers
 }

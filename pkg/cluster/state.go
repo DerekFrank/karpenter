@@ -22,6 +22,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
 	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
@@ -56,8 +57,11 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
+	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
+	"sigs.k8s.io/karpenter/pkg/cluster/vpa"
+	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 )
 
@@ -120,6 +124,13 @@ type State struct {
 	followsQuotas, followsOverlays bool
 	// cloudProvider is the provider the instance type feed, which Register registers, asks for instance types.
 	cloudProvider cloudprovider.CloudProvider
+	// predictions is the prediction store the gate waits for with the PredictionEnabled feature gate, or nil.
+	predictions *prediction.Store
+	// vpaRecorder, if set, makes Register register the VPA prediction feed into predictions.
+	vpaRecorder events.Recorder
+	// pvcsListed is whether the PVC driver feed has resolved the driver of every PVC its initial list held
+	// (pvc.Controller.Hydrate): the PVC store has no source of its own, so the gate waits on it as on a store's sync.
+	pvcsListed *atomic.Bool
 	// hydration is the gate RegisterControllers holds the controllers behind until the state is hydrated.
 	hydration *hydration
 }
@@ -128,6 +139,24 @@ type State struct {
 type Options struct {
 	repairPolicyMatcher *repair.PolicyMatcher
 	legacyUnhealthy     func(*corev1.Node) bool
+	predictions         *prediction.Store
+	vpaRecorder         events.Recorder
+}
+
+// WithPredictions makes the startup gate, with the PredictionEnabled feature gate, wait for store to hydrate: for a
+// prediction source to mark it hydrated once it has listed what it predicts from. With the feature gate, a source must
+// be registered, such as WithVPAPrediction's, or the gate fails the manager once the store doesn't hydrate within the
+// manager's CacheSyncTimeout.
+func WithPredictions(store *prediction.Store) option.Function[Options] {
+	return func(o *Options) { o.predictions = store }
+}
+
+// WithVPAPrediction makes Register register the VPA prediction feed, a hydrator, as the source of WithPredictions'
+// store, with the PredictionEnabled feature gate: Karpenter then uses VPA recommendations to size nodes during
+// provisioning and disruption. Only VPAs targeting built-in workloads (Deployment, StatefulSet, DaemonSet, ReplicaSet,
+// Job, CronJob, ReplicationController) are applied. recorder publishes the events of the predictions it stores.
+func WithVPAPrediction(recorder events.Recorder) option.Function[Options] {
+	return func(o *Options) { o.vpaRecorder = recorder }
 }
 
 // WithLegacyNodeHealth makes the NodePool and cluster stores count each NodePool's and the cluster's tracked Nodes, and
@@ -250,8 +279,17 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 		followsQuotas:       options.FromContext(ctx).FeatureGates.CapacityQuota,
 		followsOverlays:     options.FromContext(ctx).FeatureGates.NodeOverlay,
 		cloudProvider:       cloudProvider,
+		predictions:         lo.Ternary(options.FromContext(ctx).FeatureGates.PredictionEnabled, o.predictions, nil),
+		vpaRecorder:         o.vpaRecorder,
+		pvcsListed:          &atomic.Bool{},
 		hydration:           newHydration(),
 	}
+}
+
+// PVCDriverFeed returns the PVC driver feed of the PVC store, a hydrator that reads the PVCs, their PersistentVolumes
+// and StorageClasses through kubeClient, and records its initial list as the gate waits for it. Register registers one.
+func (s State) PVCDriverFeed(kubeClient client.Reader) *pvc.Controller {
+	return pvc.NewController(kubeClient, s.PVCs, s.pvcsListed)
 }
 
 // Close stops every store New built: each stops following the overlay, each DerivedField into it stops, and every hold
@@ -265,7 +303,8 @@ func (s *State) Close() {
 
 // Register adds every shared object store as a manager runnable, once, so that each applies what its source holds
 // once the manager's caches sync, and registers the hydrators, which fill the state from outside the informers: the
-// instance type feed, the PVC driver feed, and, with the NodeOverlay feature gate, the NodeOverlay evaluation. A
+// instance type feed, the PVC driver feed, with the NodeOverlay feature gate the NodeOverlay evaluation, and, with the
+// PredictionEnabled feature gate and WithVPAPrediction, the VPA prediction feed. A
 // hydrator starts at once, and waits only on the stores it reads, through its sources. The controllers, which
 // controllers.NewControllers builds, are registered through RegisterControllers, which holds them until the state is
 // hydrated.
@@ -289,10 +328,13 @@ func (s State) Register(ctx context.Context, m manager.Manager) error {
 	}
 	hydrators := []controller.Controller{
 		instancetype.NewController(s.cloudProvider, s.NodeClasses, s.InstanceTypes),
-		pvc.NewController(m.GetClient(), s.PVCs),
+		s.PVCDriverFeed(m.GetClient()),
 	}
 	if s.followsOverlays {
 		hydrators = append(hydrators, nodeoverlay.NewController(s.NodeOverlays, s.NodePools.Reader, s.NodeClasses, s.InstanceTypes, s.Adjustments))
+	}
+	if s.predictions != nil && s.vpaRecorder != nil {
+		hydrators = append(hydrators, vpa.NewController(m.GetClient(), s.predictions, s.vpaRecorder))
 	}
 	for _, h := range hydrators {
 		if err := h.Register(ctx, m); err != nil {

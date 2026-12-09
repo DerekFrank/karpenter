@@ -36,7 +36,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
-	"sigs.k8s.io/karpenter/pkg/controllers/vpa"
+	"sigs.k8s.io/karpenter/pkg/cluster/vpa"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/test"
 	testcrds "sigs.k8s.io/karpenter/pkg/test/crds"
@@ -293,7 +293,7 @@ var _ = Describe("VPA Controller", func() {
 		pred, ok := store.Get(target)
 		Expect(ok).To(BeTrue())
 		Expect(pred.Containers["main"][corev1.ResourceCPU]).To(Equal(resource.MustParse("500m")))
-		Expect(store.Hydrated(ctx)).To(BeTrue())
+		Expect(store.Hydrated()).To(BeTrue())
 	})
 
 	It("should remove predictions when VPA is deleted", func() {
@@ -397,7 +397,7 @@ var _ = Describe("VPA Controller", func() {
 
 		Expect(store.Len()).To(Equal(0))
 		Expect(recorder.Calls(events.PredictionTargetUnsupported)).To(Equal(1))
-		Expect(store.Hydrated(ctx)).To(BeTrue())
+		Expect(store.Hydrated()).To(BeTrue())
 	})
 
 	It("should remove a VPA's prediction when it's retargeted to an unsupported kind", func() {

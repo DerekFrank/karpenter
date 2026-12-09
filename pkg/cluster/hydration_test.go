@@ -18,21 +18,30 @@ package cluster_test
 
 import (
 	"context"
+	"errors"
+	"time"
 
+	"github.com/awslabs/operatorpkg/option"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 )
 
-// recordingManager is a manager that records the runnables added to it, for a spec that starts them itself.
+// recordingManager is a manager that records the runnables added to it, for a spec that starts them itself, with
+// cacheSyncTimeout as its controllers' CacheSyncTimeout.
 type recordingManager struct {
 	manager.Manager
-	runnables []manager.Runnable
+	runnables        []manager.Runnable
+	cacheSyncTimeout time.Duration
 }
 
 func (m *recordingManager) Add(r manager.Runnable) error {
@@ -40,11 +49,22 @@ func (m *recordingManager) Add(r manager.Runnable) error {
 	return nil
 }
 
+func (m *recordingManager) GetControllerOptions() config.Controller {
+	return config.Controller{CacheSyncTimeout: m.cacheSyncTimeout}
+}
+
 // start starts every runnable added, until ctx is done.
 func (m *recordingManager) start(ctx context.Context) {
 	for _, r := range m.runnables {
 		go func() { _ = r.Start(ctx) }()
 	}
+}
+
+// gate starts the gate, the first runnable added, until ctx is done, and returns what its Start returns.
+func (m *recordingManager) gate(ctx context.Context) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- m.runnables[0].Start(ctx) }()
+	return done
 }
 
 // startedController is a controller whose one runnable closes started once it starts.
@@ -68,48 +88,100 @@ func (c startedController) Start(ctx context.Context) error {
 func (c startedController) NeedLeaderElection() bool { return c.leader }
 
 var _ = Describe("RegisterControllers", func() {
+	// newState builds cluster state over overlaid, closed when the spec ends, with its PVC drivers' initial list
+	// resolved, as the PVC driver feed State.Register registers resolves it. No instance type feed runs against it.
+	newState := func(ctx context.Context, overlaid karpentercluster.Sources, opts ...option.Function[karpentercluster.Options]) karpentercluster.State {
+		GinkgoHelper()
+		s := karpentercluster.New(ctx, env.Clock, overlaid, cloudProvider, opts...)
+		DeferCleanup(s.Close)
+		Expect(s.PVCDriverFeed(env.Overlay).Hydrate(ctx)).To(Succeed())
+		return s
+	}
+	var m *recordingManager
+	var c startedController
+	var started context.Context
+	BeforeEach(func() {
+		m = &recordingManager{cacheSyncTimeout: time.Minute}
+		c = newStartedController(true)
+		var stop func()
+		started, stop = context.WithCancel(ctx)
+		DeferCleanup(stop)
+	})
+
 	It("should start no controller until every store has synced", func() {
 		// The pod informer hasn't synced as cluster state is built, as before its first List.
 		overlaid, synced := env.UnsyncedOverlay(ctx, karpentercluster.Kinds(ctx), &corev1.Pod{})
-		s := karpentercluster.New(ctx, env.Clock, overlaid, cloudProvider)
-		DeferCleanup(s.Close)
+		s := newState(ctx, overlaid)
 		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).To(Succeed())
-
-		m := &recordingManager{}
-		c := newStartedController(true)
 		Expect(s.RegisterControllers(ctx, m, c)).To(Succeed())
-		started, stop := context.WithCancel(ctx)
-		DeferCleanup(stop)
 		m.start(started)
 		// The pod store starts as State.Register's runnable.
 		go func() { _ = s.Pods.Start(started) }()
 
 		Consistently(c.started, "300ms").ShouldNot(BeClosed(), "started before the pod store synced")
-		Expect(s.Hydrated()).To(BeFalse())
+		Expect(s.Unsynced()).To(Equal("Pods"))
 		synced()
 		Eventually(c.started).Should(BeClosed())
 		Expect(s.Hydrated()).To(BeTrue())
 	})
-	It("should start no controller until every NodeClass's instance types are published", func() {
-		// No instance type feed runs against s until the spec runs one.
+	It("should start no controller until the PVC driver feed has resolved its initial list", func() {
 		s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
 		DeferCleanup(s.Close)
-		m := &recordingManager{}
-		c := newStartedController(true)
-		Expect(s.RegisterControllers(ctx, m, c)).To(Succeed())
-		started, stop := context.WithCancel(ctx)
-		DeferCleanup(stop)
-		m.start(started)
-
-		Consistently(c.started, "300ms").ShouldNot(BeClosed(), "started before the NodeClass was published")
-		Expect(s.Hydrated()).To(BeFalse())
 		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).To(Succeed())
+		Expect(s.Unsynced()).To(Equal("PVCs"))
+		Expect(s.PVCDriverFeed(env.Overlay).Hydrate(ctx)).To(Succeed())
+		Expect(s.Hydrated()).To(BeTrue())
+	})
+	It("should fail the gate, naming the store, once a store hasn't synced within the CacheSyncTimeout", func() {
+		overlaid, _ := env.UnsyncedOverlay(ctx, karpentercluster.Kinds(ctx), &corev1.Pod{})
+		s := newState(ctx, overlaid)
+		m.cacheSyncTimeout = 200 * time.Millisecond
+		Expect(s.RegisterControllers(ctx, m, c)).To(Succeed())
+		Eventually(m.gate(started), "5s").Should(Receive(MatchError(ContainSubstring("Pods"))))
+		Expect(c.started).ToNot(BeClosed())
+	})
+	It("should start no controller until the feed has attempted every NodeClass, however long the attempt takes", func() {
+		s := newState(ctx, env.Overlay)
+		m.cacheSyncTimeout = 100 * time.Millisecond
+		Expect(s.RegisterControllers(ctx, m, c)).To(Succeed())
+		gate := m.gate(started)
+		go func() { _ = m.runnables[1].Start(started) }()
+
+		Consistently(gate, "500ms").ShouldNot(Receive(), "the NodeClass wait timed out")
+		Expect(c.started).ToNot(BeClosed())
+		Expect(s.Unsynced()).To(BeEmpty())
+		Expect(s.Unfed()).To(ContainSubstring(test.DefaultNodeClass().Name))
+		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).To(Succeed())
+		Eventually(gate).Should(Receive(BeNil()))
 		Eventually(c.started).Should(BeClosed())
 	})
+	It("should start the controllers once the feed failed a NodeClass, without its instance types", func() {
+		s := newState(ctx, env.Overlay)
+		Expect(s.Hydrated()).To(BeFalse())
+		// The provider fails the NodeClass, as one that's broken, or a provider that's down, does.
+		cloudProvider.SetErrorForNodeClass(test.DefaultNodeClass().Name, errors.New("unavailable"))
+		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).ToNot(Succeed())
+		Expect(s.Hydrated()).To(BeTrue())
+		_, synced := instancetype.NodeClass(s.InstanceTypes, *nodePool.Spec.Template.Spec.NodeClassRef)
+		Expect(synced).To(BeFalse(), "the failed NodeClass's instance types read as synced")
+	})
+	It("should start no controller until a prediction source hydrates the prediction store, with the PredictionEnabled feature gate", func() {
+		predicting := options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{PredictionEnabled: new(true)}}))
+		store := prediction.NewStore(env.Overlay)
+		s := newState(predicting, env.Overlay, karpentercluster.WithPredictions(store))
+		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).To(Succeed())
+		Expect(s.Unsynced()).To(Equal("Predictions"))
+		store.MarkHydrated()
+		Expect(s.Hydrated()).To(BeTrue())
+	})
+	It("should not wait for the prediction store without the PredictionEnabled feature gate", func() {
+		s := newState(ctx, env.Overlay, karpentercluster.WithPredictions(prediction.NewStore(env.Overlay)))
+		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).To(Succeed())
+		Expect(s.Hydrated()).To(BeTrue())
+	})
 	It("should keep whether each controller's runnable needs leader election, and add the gate once", func() {
-		m := &recordingManager{}
-		leader, follower := newStartedController(true), newStartedController(false)
-		Expect(cs.RegisterControllers(ctx, m, leader)).To(Succeed())
+		follower := newStartedController(false)
+		Expect(cs.RegisterControllers(ctx, m, c)).To(Succeed())
 		Expect(cs.RegisterControllers(ctx, m, follower)).To(Succeed())
 		// The gate, then each controller's runnable.
 		Expect(m.runnables).To(HaveLen(3))

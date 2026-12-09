@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/awslabs/operatorpkg/controller"
+	"github.com/awslabs/operatorpkg/serrors"
+	"github.com/samber/lo"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -37,6 +39,9 @@ const (
 	hydrationPoll = 50 * time.Millisecond
 	// hydrationLog is how often the gate logs what it's still waiting on.
 	hydrationLog = 10 * time.Second
+	// defaultCacheSyncTimeout is controller-runtime's CacheSyncTimeout for a manager that sets none, which bounds the
+	// gate's wait for the stores as it bounds a controller's for its sources.
+	defaultCacheSyncTimeout = 2 * time.Minute
 )
 
 // hydration is the startup gate: done closes once the state is hydrated.
@@ -49,21 +54,23 @@ type hydration struct {
 func newHydration() *hydration { return &hydration{done: make(chan struct{})} }
 
 // Hydrated returns whether the state is hydrated, as the gate RegisterControllers holds the controllers behind waits
-// for: every store, and every DerivedField into it, has applied what its sources held (Synced); the instance type feed
-// has published every NodeClass's instance types for its current generation; and, with the NodeOverlay feature gate,
-// the NodeOverlay evaluation has matched the overlays against the published instance types of every NodeClass a
-// NodePool references.
-func (s State) Hydrated() bool { return s.unhydrated() == "" }
+// for: every store, and every DerivedField into it, has applied what its sources held (Synced), the PVC driver feed has
+// resolved its initial list, and, with the PredictionEnabled feature gate and WithPredictions, a prediction source has
+// hydrated the prediction store (Unsynced); the instance type feed has finished its first attempt at every NodeClass's
+// current generation, whether it published or failed, so that one broken NodeClass doesn't hold every controller; and,
+// with the NodeOverlay feature gate, the NodeOverlay evaluation has matched the overlays against the instance types
+// of every published NodeClass a NodePool references (Unfed).
+func (s State) Hydrated() bool { return s.Unsynced() == "" && s.Unfed() == "" }
 
-// unhydrated returns what the state is still hydrating, the first part of it in dependency order, or "" once it's
-// hydrated (Hydrated).
-func (s State) unhydrated() string {
+// Unsynced returns the first store, in dependency order, that hasn't synced, as Hydrated waits for, or "" once all
+// have: the part of the gate that fails the manager after its CacheSyncTimeout, as an informer that never syncs does.
+func (s State) Unsynced() string {
 	stores := []struct {
 		name   string
 		synced func() bool
 	}{
 		{"Pods", s.Pods.Synced},
-		{"PVCs", s.PVCs.Synced},
+		{"PVCs", func() bool { return s.pvcsListed.Load() && s.PVCs.Synced() }},
 		{"CSINodes", s.csiNodes.Synced},
 		{"DaemonSets", s.DaemonSets.Synced},
 		{"Nodes", s.Nodes.Synced},
@@ -76,13 +83,26 @@ func (s State) unhydrated() string {
 		{"NodePools", s.NodePools.Synced},
 		{"CapacityQuotas", s.CapacityQuotas.Synced},
 	}
+	if s.predictions != nil {
+		stores = append(stores, struct {
+			name   string
+			synced func() bool
+		}{"Predictions", s.predictions.Hydrated})
+	}
 	for _, st := range stores {
 		if !st.synced() {
-			return fmt.Sprintf("store %s", st.name)
+			return st.name
 		}
 	}
+	return ""
+}
+
+// Unfed returns the first NodeClass the instance type feed, or the NodeOverlay evaluation, hasn't caught up with, as
+// Hydrated waits for, or "" once it has every one: the part of the gate with no timeout, since the feed asks the cloud
+// provider, which may be down.
+func (s State) Unfed() string {
 	for ref, e := range nodeclass.List(s.NodeClasses) {
-		if !nodeclass.Published(e) {
+		if nodeclass.FeedStatusOf(e, true) == nodeclass.FeedPending {
 			return fmt.Sprintf("instance types of %s %s", ref.Kind, ref.Name)
 		}
 	}
@@ -96,51 +116,69 @@ func (s State) unhydrated() string {
 		}
 	}
 	for ref := range referenced {
-		// A NodePool's NodeClass that doesn't exist has nothing to evaluate.
-		if e, ok := nodeclass.Get(s.NodeClasses, ref, client.UnsafeDisableDeepCopy); ok && !instancetype.Evaluated(s.InstanceTypes, e) {
+		// A NodePool's NodeClass that doesn't exist, or whose instance types the feed failed to publish, has nothing to
+		// evaluate.
+		if e, ok := nodeclass.Get(s.NodeClasses, ref, client.UnsafeDisableDeepCopy); ok && nodeclass.Published(e) && !instancetype.Evaluated(s.InstanceTypes, e) {
 			return fmt.Sprintf("NodeOverlays of %s %s", ref.Kind, ref.Name)
 		}
 	}
 	return ""
 }
 
-// startHydration polls the state until it's hydrated, logging what it's waiting on, then opens the gate. It's the
-// runnable RegisterControllers adds once, which runs, as the stores do, once the manager is elected leader.
-func (s State) startHydration(ctx context.Context) error {
-	h := s.hydration
-	started := time.Now()
-	poll := time.NewTicker(hydrationPoll)
-	defer poll.Stop()
-	var logged time.Time
-	for {
-		pending := s.unhydrated()
-		if pending == "" {
-			close(h.done)
-			log.FromContext(ctx).WithValues("duration", time.Since(started).String()).Info("cluster state hydrated, starting controllers")
-			return nil
-		}
-		if time.Since(logged) >= hydrationLog {
-			logged = time.Now()
-			log.FromContext(ctx).WithValues("waiting-on", pending).Info("waiting for cluster state to hydrate before starting controllers")
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-poll.C:
+// hydrate polls the state until it's hydrated, logging what it's waiting on, then opens the gate. It's the runnable
+// RegisterControllers adds once, which runs, as the stores do, once the manager is elected leader. It fails, failing
+// the manager, once a store hasn't synced within timeout from its start, as a controller whose source never syncs
+// does; it waits on the NodeClasses for as long as it takes.
+func (s State) hydrate(timeout time.Duration) manager.RunnableFunc {
+	return func(ctx context.Context) error {
+		started := time.Now()
+		poll := time.NewTicker(hydrationPoll)
+		defer poll.Stop()
+		var logged time.Time
+		synced := false
+		for {
+			store := ""
+			if !synced {
+				store = s.Unsynced()
+				synced = store == ""
+			}
+			if !synced && time.Since(started) >= timeout {
+				return serrors.Wrap(fmt.Errorf("cluster state didn't sync, timed out"), "store", store, "timeout", timeout.String())
+			}
+			pending := lo.Ternary(synced, s.Unfed(), "store "+store)
+			if pending == "" {
+				close(s.hydration.done)
+				log.FromContext(ctx).WithValues("duration", time.Since(started).String()).Info("cluster state hydrated, starting controllers")
+				return nil
+			}
+			if time.Since(logged) >= hydrationLog {
+				logged = time.Now()
+				log.FromContext(ctx).WithValues("waiting-on", pending).Info("waiting for cluster state to hydrate before starting controllers")
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-poll.C:
+			}
 		}
 	}
 }
 
 // RegisterControllers registers controllers with m, each holding its Start until the state is hydrated (Hydrated): it
 // is the one way a controller of pkg/controllers is registered, so that none acts on state that is still filling. The
-// gate is one for every controller, and opens once: a part of the state that never hydrates, such as a store whose
-// informer never syncs or a NodeClass the provider never reports instance types for, holds every controller, and the
+// gate is one for every controller, and opens once. A store that doesn't sync within m's CacheSyncTimeout fails the
+// manager with an error naming it, as a controller's source that never syncs does; a NodeClass the feed hasn't
+// attempted yet, such as while the cloud provider is down, holds every controller for as long as it takes, and the
 // gate logs which it's waiting on. Hydrators, which fill the state, aren't among controllers: Register registers them,
 // each waiting only on what it reads. Register s's stores with Register too.
 func (s State) RegisterControllers(ctx context.Context, m manager.Manager, controllers ...controller.Controller) error {
 	h := s.hydration
+	timeout := m.GetControllerOptions().CacheSyncTimeout
+	if timeout == 0 {
+		timeout = defaultCacheSyncTimeout
+	}
 	var err error
-	h.add.Do(func() { err = m.Add(manager.RunnableFunc(s.startHydration)) })
+	h.add.Do(func() { err = m.Add(s.hydrate(timeout)) })
 	if err != nil {
 		return fmt.Errorf("adding the cluster state hydration gate, %w", err)
 	}

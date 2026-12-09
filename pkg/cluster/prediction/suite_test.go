@@ -42,10 +42,10 @@ var _ = Describe("Store", func() {
 		store = NewStore(nil)
 	})
 
-	It("should panic when the store doesn't hydrate within the hydration timeout", func() {
-		HydrationTimeout = 10 * time.Millisecond
-		DeferCleanup(func() { HydrationTimeout = time.Minute })
-		Expect(func() { store.Hydrated(context.Background()) }).To(PanicWith(ContainSubstring("prediction store hasn't hydrated")))
+	It("should be hydrated once a source marks it", func() {
+		Expect(store.Hydrated()).To(BeFalse())
+		store.MarkHydrated()
+		Expect(store.Hydrated()).To(BeTrue())
 	})
 
 	It("should reject registering a kind it can't resolve pods to", func() {

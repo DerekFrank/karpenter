@@ -19,15 +19,21 @@ package pvc
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
+
+	"time"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/klog/v2"
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -52,12 +58,14 @@ const (
 type Controller struct {
 	kubeClient client.Reader
 	pvcs       *Store
+	// listed is set once Hydrate has resolved the initial list, which the startup gate waits for.
+	listed *atomic.Bool
 }
 
-// NewController returns the PVC driver feed, which reads the PVCs, their PersistentVolumes and StorageClasses through
-// kubeClient.
-func NewController(kubeClient client.Reader, pvcs *Store) *Controller {
-	return &Controller{kubeClient: kubeClient, pvcs: pvcs}
+// NewController returns the PVC driver feed of pvcs, which reads the PVCs, their PersistentVolumes and StorageClasses
+// through kubeClient, and sets listed once it has resolved its initial list (Hydrate).
+func NewController(kubeClient client.Reader, pvcs *Store, listed *atomic.Bool) *Controller {
+	return &Controller{kubeClient: kubeClient, pvcs: pvcs, listed: listed}
 }
 
 func (c *Controller) Name() string {
@@ -87,7 +95,43 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	return reconcile.Result{}, nil
 }
 
+// Hydrate resolves the driver of every PVC the cache holds once it has synced, then sets listed: the
+// initial list the startup gate waits for. A PVC whose driver can't be resolved yet, such as one whose
+// StorageClass doesn't exist, is left for its reconcile to retry, and doesn't hold the gate.
+func (c *Controller) Hydrate(ctx context.Context) error {
+	pvcs := &corev1.PersistentVolumeClaimList{}
+	if err := c.kubeClient.List(ctx, pvcs); err != nil {
+		return fmt.Errorf("listing persistentvolumeclaims, %w", err)
+	}
+	for i := range pvcs.Items {
+		if _, err := c.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&pvcs.Items[i])}); err != nil {
+			log.FromContext(ctx).Error(err, "resolving the CSI driver of a PVC in the initial list", "PersistentVolumeClaim", klog.KObj(&pvcs.Items[i]))
+		}
+	}
+	c.listed.Store(true)
+	return nil
+}
+
+// hydrate runs Hydrate once the manager's caches have synced, retrying a failed list until ctx is done.
+func (c *Controller) hydrate(m manager.Manager) manager.RunnableFunc {
+	return func(ctx context.Context) error {
+		if !m.GetCache().WaitForCacheSync(ctx) {
+			return nil
+		}
+		return wait.PollUntilContextCancel(ctx, time.Second, true, func(ctx context.Context) (bool, error) {
+			if err := c.Hydrate(ctx); err != nil {
+				log.FromContext(ctx).Error(err, "hydrating the PVC drivers")
+				return false, nil
+			}
+			return true, nil
+		})
+	}
+}
+
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
+	if err := m.Add(c.hydrate(m)); err != nil {
+		return fmt.Errorf("adding the PVC drivers' initial list, %w", err)
+	}
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		For(&corev1.PersistentVolumeClaim{}).

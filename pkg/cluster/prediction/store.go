@@ -132,16 +132,14 @@ func (s *Store) MarkHydrated() {
 	s.hydrationOnce.Do(func() { close(s.hydrationCh) })
 }
 
-var HydrationTimeout = time.Minute
-
-func (s *Store) Hydrated(ctx context.Context) bool {
+// Hydrated returns whether a prediction source has marked the store hydrated (MarkHydrated), once it has listed what
+// it predicts from. cluster.State's startup gate waits for it, with the PredictionEnabled feature gate.
+func (s *Store) Hydrated() bool {
 	select {
 	case <-s.hydrationCh:
 		return true
-	case <-ctx.Done():
+	default:
 		return false
-	case <-time.After(HydrationTimeout):
-		panic(fmt.Sprintf("prediction store hasn't hydrated after %s, check that a prediction source is registered and can list its objects", HydrationTimeout))
 	}
 }
 

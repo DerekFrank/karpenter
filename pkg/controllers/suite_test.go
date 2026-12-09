@@ -95,10 +95,11 @@ var _ = Describe("NewControllers", func() {
 			// Cluster state is built as the operator builds it, with the repair policy matcher node repair reads, and without
 			// the env-run instance type feed: the manager runs the production one.
 			s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed(),
-				WithClusterOptions(cluster.WithRepairPolicyMatcher(lo.Must(repair.NewPolicyMatcher(ctx, cloudProvider)))))
+				WithClusterOptions(cluster.WithRepairPolicyMatcher(lo.Must(repair.NewPolicyMatcher(ctx, cloudProvider))),
+					cluster.WithPredictions(prediction.NewStore(env.Client)), cluster.WithVPAPrediction(test.NewEventRecorder())))
 			Expect(s.Register(ctx, m)).To(Succeed())
 			cs := controllers.NewControllers(ctx, m, env.Clock, env.Overlay, test.NewEventRecorder(), cloudProvider, s,
-				prediction.NewStore(env.Client), controllers.WithVPAPrediction())
+				prediction.NewStore(env.Client))
 			Expect(cs).ToNot(BeEmpty())
 			Expect(func() { Expect(s.RegisterControllers(ctx, m, cs...)).To(Succeed()) }).ToNot(Panic())
 		},

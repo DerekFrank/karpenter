@@ -40,11 +40,14 @@ import (
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 )
 
-// Controller periodically lists VerticalPodAutoscaler objects and maintains a prediction
-// cache of post-recreation resources for VPA-managed pods. It uses a singleton (polling)
-// pattern rather than an informer to gracefully tolerate VPA CRD not being installed.
+// Controller is the VPA prediction feed, a hydrator: it periodically lists VerticalPodAutoscaler objects and maintains
+// a prediction cache of post-recreation resources for VPA-managed pods, which it marks hydrated after its first list.
+// It uses a singleton (polling) pattern rather than an informer to gracefully tolerate VPA CRD not being installed.
+// cluster.State.Register registers it, WithVPAPrediction.
+//
+//storelint:hydrator
 type Controller struct {
-	kubeClient client.Client
+	kubeClient client.Reader
 	store      *prediction.Store
 	recorder   events.Recorder
 	// lastSeen tracks the resourceVersion of each VPA we've processed,
@@ -57,7 +60,7 @@ func init() {
 	utilruntime.Must(vpav1.AddToScheme(scheme.Scheme))
 }
 
-func NewController(kubeClient client.Client, store *prediction.Store, recorder events.Recorder) *Controller {
+func NewController(kubeClient client.Reader, store *prediction.Store, recorder events.Recorder) *Controller {
 	return &Controller{
 		kubeClient: kubeClient,
 		store:      store,

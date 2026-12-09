@@ -277,11 +277,6 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 		}
 		return reconciler.Result{}, serrors.Wrap(fmt.Errorf("removing condition from nodeclaims, %w", err), "condition", v1.ConditionTypeDisruptionReason)
 	}
-	// PredictionStoreHydrated waits for the store to hydrate, and returns false only once ctx is done.
-	if options.FromContext(ctx).FeatureGates.PredictionEnabled && !c.provisioner.PredictionStoreHydrated(ctx) {
-		return reconciler.Result{}, nil
-	}
-
 	resetUndriftedNodePoolBackoffs(ctx, c.queue.backoff)
 
 	// Attempt different disruption methods. We'll only let one method perform an action

@@ -17,10 +17,6 @@ limitations under the License.
 package disruption_test
 
 import (
-	"context"
-	"sync"
-	"time"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -377,76 +373,5 @@ var _ = Describe("Prediction", func() {
 		Expect(cmds).To(HaveLen(1))
 		Expect(cmds[0].Replacements).To(HaveLen(1))
 		Expect(cmds[0].Replacements[0].InstanceTypeOptions).To(ContainElement(HaveField("Name", "expensive")))
-	})
-
-	It("should wait for the prediction store to hydrate before disrupting when the PredictionEnabled feature gate is enabled", func() {
-		hydrationStore := prediction.NewStore(env.Overlay)
-		useState(hydrationStore)
-
-		rs := test.ReplicaSet()
-		ExpectApplied(ctx, env.Client, rs)
-		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(rs), rs)).To(Succeed())
-		pod := test.Pod(test.PodOptions{
-			ObjectMeta: metav1.ObjectMeta{
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: "apps/v1", Kind: "ReplicaSet", Name: rs.Name, UID: rs.UID,
-					Controller: new(true), BlockOwnerDeletion: new(true),
-				}},
-			},
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
-			},
-		})
-		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node, pod)
-		ExpectManualBinding(ctx, env.Client, pod, node)
-
-		dc := disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster.Reader, cs.Pods.Reader, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
-		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
-
-		wg := sync.WaitGroup{}
-		wg.Add(1)
-		go func() {
-			defer GinkgoRecover()
-			defer wg.Done()
-			ExpectSingletonReconciled(ctx, dc)
-		}()
-		Consistently(func() []*disruption.Command { return queue.GetCommands() }, 200*time.Millisecond).Should(BeEmpty())
-
-		hydrationStore.MarkHydrated()
-		wg.Wait()
-
-		Expect(queue.GetCommands()).To(HaveLen(1))
-	})
-
-	It("should remove taints left by a previous disruption action while waiting for the prediction store to hydrate", func() {
-		hydrationStore := prediction.NewStore(env.Overlay)
-		useState(hydrationStore)
-
-		node.Spec.Taints = append(node.Spec.Taints, v1.DisruptedNoScheduleTaint)
-		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
-		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-		dc := disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster.Reader, cs.Pods.Reader, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
-		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
-
-		reconcileCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		wg := sync.WaitGroup{}
-		wg.Add(1)
-		go func() {
-			defer GinkgoRecover()
-			defer wg.Done()
-			// The cancel below can land after the server applies the condition patch but before the client
-			// handles the response, so the reconcile may surface the cancellation as an error.
-			_, err := dc.Reconcile(reconcileCtx)
-			Expect(err).To(Or(Succeed(), MatchError(context.Canceled)))
-		}()
-		Eventually(func(g Gomega) {
-			g.Expect(ExpectNodeExists(ctx, env.Client, node.Name).Spec.Taints).ToNot(ContainElement(v1.DisruptedNoScheduleTaint))
-			g.Expect(ExpectExists(ctx, env.Client, nodeClaim).StatusConditions().Get(v1.ConditionTypeDisruptionReason)).To(BeNil())
-		}).Should(Succeed())
-
-		cancel()
-		wg.Wait()
-		Expect(queue.GetCommands()).To(BeEmpty())
 	})
 })

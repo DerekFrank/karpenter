@@ -171,10 +171,6 @@ func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudPro
 	return p
 }
 
-func (p *Provisioner) PredictionStoreHydrated(ctx context.Context) bool {
-	return p.predictionStore.Hydrated(ctx)
-}
-
 func (p *Provisioner) Trigger(uid types.UID) {
 	p.batcher.Trigger(uid)
 }
@@ -273,11 +269,6 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 	if p.awaiting.Swap(false) {
 		defer p.batcher.Drain(ctx, p.pendingPodUIDs()...)()
 	}
-	// Hydrated waits for the prediction store to hydrate, and returns false only once ctx is done.
-	if options.FromContext(ctx).FeatureGates.PredictionEnabled && !p.predictionStore.Hydrated(ctx) {
-		return reconciler.Result{}, nil
-	}
-
 	// Schedule pods to potential nodes, exit if nothing to do
 	results, err := p.Schedule(ctx)
 	if err != nil {
