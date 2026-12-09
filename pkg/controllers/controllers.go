@@ -40,6 +40,8 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+	clusternodeoverlay "sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay"
+	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/controllers/capacitybuffer"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
@@ -64,7 +66,6 @@ import (
 	nodepoolreadiness "sigs.k8s.io/karpenter/pkg/controllers/nodepool/readiness"
 	nodepoolregistrationhealth "sigs.k8s.io/karpenter/pkg/controllers/nodepool/registrationhealth"
 	nodepoolvalidation "sigs.k8s.io/karpenter/pkg/controllers/nodepool/validation"
-	pvcdriver "sigs.k8s.io/karpenter/pkg/controllers/persistentvolumeclaim/driver"
 	"sigs.k8s.io/karpenter/pkg/controllers/pod/deletioncost"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 
@@ -132,7 +133,7 @@ func NewControllers(
 		provisioning.NewNodeController(kubeClient, p, s.Nodes),
 		nodepoolhash.NewController(kubeClient, cloudProvider),
 		expiration.NewController(clock, kubeClient, cloudProvider),
-		pvcdriver.NewController(kubeClient, s.PVCs),
+		pvc.NewController(kubeClient, s.PVCs),
 		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, s.Pods, evictionQueue, recorder), recorder, s.Nodes, s.PodsByNode, s.NodeClaims, s.NodeClaimsByProviderID),
 		nodepoolreadiness.NewController(clock, kubeClient, cloudProvider),
 		nodepoolregistrationhealth.NewController(clock, kubeClient, cloudProvider, s.NodePools),
@@ -195,7 +196,8 @@ func NewControllers(
 	}
 
 	if options.FromContext(ctx).FeatureGates.NodeOverlay {
-		controllers = append(controllers, nodeoverlay.NewController(clock, kubeClient, s.NodeOverlays, s.NodePools, s.NodeClasses, s.InstanceTypes, s.Adjustments))
+		controllers = append(controllers, clusternodeoverlay.NewController(s.NodeOverlays, s.NodePools, s.NodeClasses, s.InstanceTypes, s.Adjustments),
+			nodeoverlay.NewController(clock, kubeClient, s.NodeOverlays))
 	}
 
 	if options.FromContext(ctx).FeatureGates.CapacityBuffer {

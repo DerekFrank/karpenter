@@ -14,9 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package driver keeps the CSI driver of each PersistentVolumeClaim in cluster state, which counts the volumes of the
-// pods that mount it against the driver's limit on their node.
-package driver
+package pvc
 
 import (
 	"context"
@@ -33,7 +31,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 
@@ -51,10 +48,10 @@ const (
 // hold yet, for a PVC cluster state sees through a pod before its own event.
 type Controller struct {
 	kubeClient client.Client
-	pvcs       *clusterpvc.Store
+	pvcs       *Store
 }
 
-func NewController(kubeClient client.Client, pvcs *clusterpvc.Store) *Controller {
+func NewController(kubeClient client.Client, pvcs *Store) *Controller {
 	return &Controller{kubeClient: kubeClient, pvcs: pvcs}
 }
 

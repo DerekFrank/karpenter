@@ -32,7 +32,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/controllers/persistentvolumeclaim/driver"
+	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -43,7 +43,7 @@ import (
 var ctx context.Context
 var env *test.Environment
 var cs karpentercluster.State
-var pvcDriverController *driver.Controller
+var pvcDriverController *clusterpvc.Controller
 var cloudProvider *fake.CloudProvider
 var nodePool *v1.NodePool
 
@@ -82,7 +82,7 @@ var _ = BeforeEach(func() {
 		opts = append(opts, WithoutInstanceTypeFeed())
 	}
 	cs = NewClusterState(ctx, env, cloudProvider, opts...)
-	pvcDriverController = driver.NewController(env.Overlay, cs.PVCs)
+	pvcDriverController = clusterpvc.NewController(env.Overlay, cs.PVCs)
 	nodePool = test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "default"}})
 	// The NodePool's NodeClass, which the env-run instance type feed publishes the provider's instance types of.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass(), nodePool)

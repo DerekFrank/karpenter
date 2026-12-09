@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package pvc holds the store of the PersistentVolumeClaims' resolved CSI drivers. See pkg/state/AGENTS.md.
+// Package pvc holds the store of the PersistentVolumeClaims' resolved CSI drivers, and the controller that resolves
+// and feeds them. See pkg/state/AGENTS.md.
 package pvc
 
 import (

@@ -35,7 +35,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/controllers/nodeoverlay"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -198,7 +198,7 @@ var _ = Describe("Cost", func() {
 		BeforeEach(func() {
 			ctx := options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodeOverlay: new(true)}}))
 			gated = NewClusterState(ctx, env, cloudProvider)
-			overlays = nodeoverlay.NewController(env.Clock, env.Overlay, gated.NodeOverlays, gated.NodePools, gated.NodeClasses, gated.InstanceTypes, gated.Adjustments)
+			overlays = nodeoverlay.NewController(gated.NodeOverlays, gated.NodePools, gated.NodeClasses, gated.InstanceTypes, gated.Adjustments)
 			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
 		})
 		It("should apply an overlay's price adjustment by the NodeClaim's own labels, which carry its NodePool's", func() {

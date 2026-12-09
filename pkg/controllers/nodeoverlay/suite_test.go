@@ -32,6 +32,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
@@ -40,6 +42,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/cluster"
+	clusternodeoverlay "sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -54,6 +57,7 @@ var (
 	cloudProvider         *fake.CloudProvider
 	nodePool              *v1.NodePool
 	nodePoolTwo           *v1.NodePool
+	evaluation            *clusternodeoverlay.Controller
 	nodeOverlayController *Controller
 	cs                    cluster.State
 )
@@ -72,11 +76,22 @@ func applied(np *v1.NodePool) ([]*cloudprovider.InstanceType, error) {
 	return its, nil
 }
 
-// reconcileOverlays publishes the provider's current instance types, as the feed does once it's woken, then reconciles
-// the controller, which wakes on them.
+// reconcileOverlays reconciles the evaluation, which wakes on the instance types the feed publishes, then the status
+// controller for each NodeOverlay, which wakes on the validations the evaluation holds. It returns the evaluation's
+// result.
 func reconcileOverlays() reconcile.Result {
 	GinkgoHelper()
-	return ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+	result := ExpectReconciled(ctx, evaluation, reconcile.Request{})
+	reconcileStatuses()
+	return result
+}
+
+// reconcileStatuses reconciles the status controller for each NodeOverlay.
+func reconcileStatuses() {
+	GinkgoHelper()
+	for name := range cs.NodeOverlays.List(client.UnsafeDisableDeepCopy) {
+		ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+	}
 }
 
 // withNodeClass gives the NodePool a NodeClass of its own named name, which it applies, so that the provider can report
@@ -91,7 +106,8 @@ func withNodeClass(np *v1.NodePool, name string) *v1.NodePool {
 
 func reconcileOverlaysFailed() {
 	GinkgoHelper()
-	ExpectReconciledFailed(ctx, nodeOverlayController, reconcile.Request{})
+	ExpectReconciledFailed(ctx, evaluation, reconcile.Request{})
+	reconcileStatuses()
 }
 
 func TestNodeOverlay(t *testing.T) {
@@ -113,7 +129,8 @@ var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cloudProvider)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
-	nodeOverlayController = NewController(env.Clock, env.Overlay, cs.NodeOverlays, cs.NodePools, cs.NodeClasses, cs.InstanceTypes, cs.Adjustments)
+	evaluation = clusternodeoverlay.NewController(cs.NodeOverlays, cs.NodePools, cs.NodeClasses, cs.InstanceTypes, cs.Adjustments)
+	nodeOverlayController = NewController(env.Clock, env.Overlay, cs.NodeOverlays)
 
 	cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 		fake.NewInstanceType("default-instance-type",

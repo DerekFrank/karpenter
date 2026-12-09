@@ -14,13 +14,16 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package nodeoverlay holds the NodeOverlays and their adjustments of the instance types and offerings, which the
-// NodeOverlay evaluation publishes.
+// Package nodeoverlay holds the NodeOverlays, their evaluation against every NodeClass's instance types and offerings,
+// and what it publishes: each NodeOverlay's validation, on its entry, and the adjustments of the instance types and
+// offerings. It writes nothing to the API server: the nodeoverlay status controller reports each validation in its
+// NodeOverlay's status.
 package nodeoverlay
 
 import (
 	"context"
 
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -32,18 +35,65 @@ import (
 )
 
 // Entry is a NodeOverlay's entry.
-type Entry = state.Entry[*v1alpha1.NodeOverlay, struct{}]
+type Entry = state.Entry[*v1alpha1.NodeOverlay, Derived]
+
+// Reader is the NodeOverlay store's Reader.
+type Reader = state.Reader[string, *v1alpha1.NodeOverlay, Derived]
+
+// Derived is what's derived of a NodeOverlay.
+type Derived struct {
+	// Validation is the evaluation's validation of the NodeOverlay, held on its entry (state.HeldField) by the
+	// evaluation, its one writer, until the NodeOverlay goes or another UID replaces it.
+	Validation Validation
+}
+
+// Validation is the evaluation's validation of a NodeOverlay at a generation: valid, with no Reason, or invalid, with
+// the Reason and Message the NodeOverlay's ValidationSucceeded condition reports.
+type Validation struct {
+	// Generation is the generation of the NodeOverlay the evaluation validated, zero before it validated any.
+	Generation int64
+	// Reason is why the NodeOverlay is invalid, empty for a valid one.
+	Reason string
+	// Message describes Reason.
+	Message string
+}
+
+const (
+	// ReasonRuntimeValidation is the Reason of a NodeOverlay that fails its runtime validation.
+	ReasonRuntimeValidation = "RuntimeValidation"
+	// ReasonConflict is the Reason of a NodeOverlay that conflicts with another NodeOverlay.
+	ReasonConflict = "Conflict"
+)
+
+// Valid returns whether the validation found the NodeOverlay valid.
+func (v Validation) Valid() bool { return v.Reason == "" }
+
+// ValidationOf returns the NodeOverlay's validation, the zero Validation until the evaluation validated it.
+func ValidationOf(e Entry) Validation { return e.Derived.Validation }
 
 // Store is the NodeOverlays, an object store by name, which follows them with the NodeOverlay feature gate.
 type Store struct {
-	state.Reader[string, *v1alpha1.NodeOverlay, struct{}]
-	store *state.Store[string, *v1alpha1.NodeOverlay, struct{}]
+	Reader
+	store       *state.Store[string, *v1alpha1.NodeOverlay, Derived]
+	validations *state.Derivation[string, string, *v1alpha1.NodeOverlay, Derived, state.Value[Validation]]
 }
 
 // New returns the NodeOverlay store, following from.
 func New(from *overlay.Source) *Store {
-	store := state.NewObjectStore[string, *v1alpha1.NodeOverlay, struct{}](from)
-	return &Store{Reader: store.Reader, store: store}
+	store := state.NewObjectStore[string, *v1alpha1.NodeOverlay, Derived](from)
+	return &Store{Reader: store.Reader, store: store, validations: state.HeldField(store, func(d *Derived) *Validation { return &d.Validation })}
+}
+
+// validate holds v on the NodeOverlay named name, if it's still the one of uid at v's generation and its validation
+// differs. It returns whether the NodeOverlay holds v.
+func (s *Store) validate(name string, uid types.UID, v Validation) bool {
+	if e, ok := s.Get(name, client.UnsafeDisableDeepCopy); ok && e.Object.UID == uid && ValidationOf(e) == v {
+		return true
+	}
+	_, ok := s.validations.Set(name, []string{name}, state.Value[Validation]{V: v}, 0, func(_ string, e Entry) bool {
+		return e.Object != nil && e.Object.UID == uid && e.Object.Generation == v.Generation
+	})
+	return ok
 }
 
 // Start runs the store, which State.Register adds to the manager with the NodeOverlay feature gate.
