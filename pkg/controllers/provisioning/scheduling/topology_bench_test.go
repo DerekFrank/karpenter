@@ -46,7 +46,7 @@ func BenchmarkNewTopology(b *testing.B) {
 			clk := &clock.RealClock{}
 			state := emptyState(ctx, clk, cp)
 			b.Cleanup(state.Close)
-			cl := state.Nodes
+			cl := state.Nodes.Reader
 
 			nodePools := benchNodePools(np)
 			itsByNP := map[string][]*cloudprovider.InstanceType{}
@@ -57,7 +57,7 @@ func BenchmarkNewTopology(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if _, err := scheduling.NewTopology(ctx, client, cl, state.PodsByNamespacedNode, nil, nodePools, itsByNP, pods); err != nil {
+				if _, err := scheduling.NewTopology(ctx, client, cl, state.Pods.Reader, nil, nodePools, itsByNP, pods); err != nil {
 					b.Fatalf("creating topology: %s", err)
 				}
 			}

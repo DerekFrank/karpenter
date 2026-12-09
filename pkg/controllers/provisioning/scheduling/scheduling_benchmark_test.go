@@ -244,8 +244,8 @@ func setupScheduler(ctx context.Context, b *testing.B, pods []*corev1.Pod, opts 
 		client,
 		[]*v1.NodePool{nodePool},
 		nil, // deletingNodeNames
-		cs.NodePools,
-		cs.CapacityQuotas,
+		cs.NodePools.Reader,
+		cs.CapacityQuotas.Reader,
 		nil,
 		topology,
 		map[string][]*cloudprovider.InstanceType{nodePool.Name: instanceTypes},

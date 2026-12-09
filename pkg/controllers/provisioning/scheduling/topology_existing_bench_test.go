@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"testing"
 
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	corev1 "k8s.io/api/core/v1"
@@ -71,7 +72,7 @@ func BenchmarkNewTopologyExistingNodes(b *testing.B) {
 			}
 			kubeClient := fakecr.NewClientBuilder().WithObjects(objs...).Build()
 			var views []nodeclaim.NodeView
-			for _, e := range state.Nodes.Unmanaged(client.UnsafeDisableDeepCopy) {
+			for _, e := range clusternode.UnmanagedNodes(state.Nodes.Reader, client.UnsafeDisableDeepCopy) {
 				views = append(views, nodeclaim.ViewOfNode(e))
 			}
 			nodePools := benchNodePools(1)
@@ -86,7 +87,7 @@ func BenchmarkNewTopologyExistingNodes(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				if _, err := scheduling.NewTopology(ctx, kubeClient, state.Nodes, state.PodsByNamespacedNode, views, nodePools, itsByNP, pods); err != nil {
+				if _, err := scheduling.NewTopology(ctx, kubeClient, state.Nodes.Reader, state.Pods.Reader, views, nodePools, itsByNP, pods); err != nil {
 					b.Fatalf("creating topology: %s", err)
 				}
 			}
