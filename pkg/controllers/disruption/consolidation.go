@@ -23,6 +23,8 @@ import (
 	"sort"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 
 	"github.com/awslabs/operatorpkg/status"
@@ -60,7 +62,7 @@ type consolidation struct {
 	// nodeClaims are the managed nodes, the only node store disruption reads for candidates; nodes are read for the
 	// repair policy matches on a managed node's Node's entry; podsByNode for the pods bound to a candidate's Node; and
 	// instanceTypes for each candidate's NodePool's instance types.
-	nodeClaims    *karpentercluster.NodeClaims
+	nodeClaims    *nodeclaim.Store
 	nodes         *node.Store
 	podsByNode    *pod.Index[string]
 	instanceTypes *instancetype.Store
@@ -90,7 +92,7 @@ func (c *consolidation) SetNodePoolTotals(totals map[string]NodePoolTotals) {
 	c.evaluator = NewBalancedEvaluator(totals, c.recorder)
 }
 
-func MakeConsolidation(clock clock.Clock, nodeClaims *karpentercluster.NodeClaims, nodes *node.Store, podsByNode *pod.Index[string],
+func MakeConsolidation(clock clock.Clock, nodeClaims *nodeclaim.Store, nodes *node.Store, podsByNode *pod.Index[string],
 	instanceTypes *instancetype.Store, nodePools *karpentercluster.NodePools, kubeClient client.Client, provisioner *provisioning.Provisioner,
 	cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, queue *Queue) consolidation {
 	return consolidation{

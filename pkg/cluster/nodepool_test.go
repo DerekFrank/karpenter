@@ -25,6 +25,8 @@ import (
 	"sync"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -82,8 +84,8 @@ var _ = Describe("NodePool", func() {
 				statetest.ExpectContribution(GinkgoT(), b, pair[0], pair[1])
 			}
 		}
-		for _, b := range []Cost{0, base.Cost} {
-			statetest.ExpectContribution(GinkgoT(), b, costSum(CostOf(0.1)), costSum(CostOf(0.2)))
+		for _, b := range []nodeclaim.Cost{0, base.Cost} {
+			statetest.ExpectContribution(GinkgoT(), b, costSum(nodeclaim.CostOf(0.1)), costSum(nodeclaim.CostOf(0.2)))
 		}
 		// A NodeClaim's whole usage leaving drops the resources it zeroes, and an empty NodePool's usage is nil.
 		f := nodeClaimUsage{}.Update(launched.Update(nil, nodeClaimUsage{}), launched)
@@ -134,7 +136,7 @@ func nodeResources(q string) corev1.ResourceList {
 func contributionBase() NodePoolFields {
 	return NodePoolFields{
 		Usage: nodeResources("8"), NodeClaims: NodeClaimCounts{Active: 3, Deleting: 1},
-		Disruption: NodePoolDisruption{Nodes: 4, Disrupting: 1, NotReady: 2}, Drifted: 1, Cost: CostOf(1.5),
+		Disruption: NodePoolDisruption{Nodes: 4, Disrupting: 1, NotReady: 2}, Drifted: 1, Cost: nodeclaim.CostOf(1.5),
 		NodeHealth: NodeCounts{Nodes: 3, Unhealthy: 1}, StatusUsage: nodeResources("6"), CreatedNodeClaims: NodeClaimCounts{Active: 2, Deleting: 1},
 	}
 }
@@ -154,7 +156,7 @@ func changeAtRandom(r *rand.Rand, s State, marks *deletionMarks, rv string) {
 	name, pool := fmt.Sprint("nc-", i), pools[i%3]
 	switch r.IntN(10) {
 	case 0:
-		s.NodeClaims.Remove(name)
+		removeNodeClaim(s.NodeClaims, name)
 	case 1:
 		removeNode(s.Nodes, "node-"+name)
 	case 2:
@@ -194,7 +196,7 @@ func changeAtRandom(r *rand.Rand, s State, marks *deletionMarks, rv string) {
 				})
 			}
 		}
-		s.NodeClaims.Put(nc)
+		putNodeClaim(s.NodeClaims, nc)
 	default:
 		node := &corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{
@@ -252,13 +254,13 @@ func recountNodePools(s State) map[string]NodePoolFields {
 			return n
 		})
 		// Drifted: the NodeClaims whose Drifted condition is true, until they're deleting.
-		if !deleted(nc) && conditionTrue(nc, v1.ConditionTypeDrifted) {
+		if !nodeclaim.Deleted(nc) && nodeclaim.ConditionTrue(nc, v1.ConditionTypeDrifted) {
 			update(pool, func(n NodePoolFields) NodePoolFields { n.Drifted++; return n })
 		}
 		// Cost: every NodeClaim with each label that prices it, at its offering's price, until it's gone.
 		if _, ok := nc.Labels[corev1.LabelTopologyZone]; ok {
 			update(pool, func(n NodePoolFields) NodePoolFields {
-				n.Cost += CostOf(costPrices[nc.Labels[v1.CapacityTypeLabelKey]])
+				n.Cost += nodeclaim.CostOf(costPrices[nc.Labels[v1.CapacityTypeLabelKey]])
 				return n
 			})
 		}
@@ -266,13 +268,13 @@ func recountNodePools(s State) map[string]NodePoolFields {
 			continue
 		}
 		// Disruption: the launched, initialized or rebooting NodeClaims, and those disrupting or not ready.
-		if conditionTrue(nc, v1.ConditionTypeInstanceTerminating) || (!conditionTrue(nc, v1.ConditionTypeInitialized) && !rebooting(nc)) {
+		if nodeclaim.ConditionTrue(nc, v1.ConditionTypeInstanceTerminating) || (!nodeclaim.ConditionTrue(nc, v1.ConditionTypeInitialized) && !nodeclaim.Rebooting(nc)) {
 			continue
 		}
 		update(pool, func(n NodePoolFields) NodePoolFields {
 			n.Disruption.Nodes++
 			switch {
-			case ViewOfNodeClaim(f).Deleting() || rebooting(nc):
+			case nodeclaim.ViewOfNodeClaim(f).Deleting() || nodeclaim.Rebooting(nc):
 				n.Disruption.Disrupting++
 			case node == nil || nodeutils.GetCondition(node, corev1.NodeReady).Status != corev1.ConditionTrue:
 				n.Disruption.NotReady++
@@ -342,7 +344,7 @@ func publishCostInstanceTypes(s State) {
 var _ = Describe("NodePool Disruption Reboot", func() {
 	// rebooted returns a launched NodeClaim entry, linked to a Ready Node, whose Rebooting condition carries the
 	// status and reason, and whose Initialized condition is true when initialized.
-	rebooted := func(rebootStatus metav1.ConditionStatus, reason string, initialized bool) NodeClaimEntry {
+	rebooted := func(rebootStatus metav1.ConditionStatus, reason string, initialized bool) nodeclaim.Entry {
 		nc := test.NodeClaim()
 		nc.StatusConditions().SetTrue(v1.ConditionTypeLaunched)
 		switch rebootStatus {
@@ -358,9 +360,9 @@ var _ = Describe("NodePool Disruption Reboot", func() {
 		}
 		node := test.Node()
 		node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
-		return NodeClaimEntry{Object: nc, Derived: NodeClaimDerived{Linked: LinkedNode{Node: node}}}
+		return nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: node}}}
 	}
-	disruptionOf := func(e NodeClaimEntry) NodePoolDisruption {
+	disruptionOf := func(e nodeclaim.Entry) NodePoolDisruption {
 		if !countsForDisruption(e) {
 			return NodePoolDisruption{}
 		}

@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
@@ -49,7 +51,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
@@ -86,8 +87,8 @@ type Controller struct {
 	// podsByNode finds the pods bound to a deleting Node, whose volumes are left attached.
 	podsByNode *clusterpod.Index[string]
 	// nodeClaims and nodeClaimsByProviderID find a deleting Node's NodeClaim by its providerID.
-	nodeClaims             *karpentercluster.NodeClaims
-	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
+	nodeClaims             *nodeclaim.Store
+	nodeClaimsByProviderID *nodeclaim.Index[string]
 	// draining is the Node store as a source narrowed to the pod count of each deleting managed Node, built in Register.
 	draining source.SyncingSource
 }
@@ -95,7 +96,7 @@ type Controller struct {
 // NewController constructs a controller instance. It reconciles a deleting Node when it changes, when a pod binds to it
 // or leaves it, as the node state's pod store sees them, and when a VolumeAttachment of it changes.
 func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, terminator *terminator.Terminator, recorder events.Recorder, nodes *clusternode.Store,
-	podsByNode *clusterpod.Index[string], nodeClaims *karpentercluster.NodeClaims, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]) *Controller {
+	podsByNode *clusterpod.Index[string], nodeClaims *nodeclaim.Store, nodeClaimsByProviderID *nodeclaim.Index[string]) *Controller {
 	return &Controller{
 		clock:                  clk,
 		kubeClient:             kubeClient,
@@ -464,7 +465,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 		if e.Object.DeletionTimestamp.IsZero() || !nodeutils.IsManaged(e.Object, c.cloudProvider) {
 			return nil
 		}
-		return drainingView{Pods: karpentercluster.ViewOfNode(e).Pods(), Ready: nodeutils.GetCondition(e.Object, corev1.NodeReady).Status}
+		return drainingView{Pods: nodeclaim.ViewOfNode(e).Pods(), Ready: nodeutils.GetCondition(e.Object, corev1.NodeReady).Status}
 
 	}))
 

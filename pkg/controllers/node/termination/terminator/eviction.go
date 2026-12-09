@@ -23,6 +23,8 @@ import (
 	"sync"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/samber/lo"
 	"golang.org/x/time/rate"
@@ -45,7 +47,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	terminatorevents "sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator/events"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -108,10 +109,10 @@ type Queue struct {
 	kubeClient client.Client
 	recorder   events.Recorder
 	// nodeClaimsByProviderID finds an evicted pod's NodeClaim, whose disruption reason is the eviction's.
-	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
+	nodeClaimsByProviderID *nodeclaim.Index[string]
 }
 
-func NewQueue(clk clock.Clock, kubeClient client.Client, recorder events.Recorder, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]) *Queue {
+func NewQueue(clk clock.Clock, kubeClient client.Client, recorder events.Recorder, nodeClaimsByProviderID *nodeclaim.Index[string]) *Queue {
 	return &Queue{
 		source:                 make(chan event.TypedGenericEvent[*corev1.Pod], 10000),
 		items:                  map[QueueKey]queueItem{},
@@ -372,7 +373,7 @@ func (q *Queue) complete(pod *corev1.Pod) {
 	delete(q.items, NewQueueKey(pod))
 }
 
-func evictionReason(ctx context.Context, pod *corev1.Pod, kubeClient client.Client, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]) string {
+func evictionReason(ctx context.Context, pod *corev1.Pod, kubeClient client.Client, nodeClaimsByProviderID *nodeclaim.Index[string]) string {
 	node, err := podutils.NodeForPod(ctx, kubeClient, pod)
 	if err != nil {
 		log.FromContext(ctx).V(1).Error(err, "pod has no node, failed looking up pod eviction reason")

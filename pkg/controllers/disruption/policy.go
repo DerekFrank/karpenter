@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"strings"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
@@ -38,7 +40,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -70,11 +71,11 @@ func (u *UninitializedNodeError) Error() string {
 // RequireNoScheduleTaint will add/remove the karpenter.sh/disruption:NoSchedule taint from the candidates.
 // This is used to enforce no taints at the beginning of disruption, and
 // to add/remove taints while executing a disruption action.
-func RequireNoScheduleTaint(ctx context.Context, kubeClient client.Client, addTaint bool, nodes ...karpentercluster.NodeClaimEntry) error {
+func RequireNoScheduleTaint(ctx context.Context, kubeClient client.Client, addTaint bool, nodes ...nodeclaim.Entry) error {
 	errs := make([]error, len(nodes))
 	workqueue.ParallelizeUntil(ctx, len(nodes), len(nodes), func(i int) {
 		// A managed node whose Node isn't linked yet has no Node to touch.
-		nodeName := karpentercluster.ViewOfNodeClaim(nodes[i]).NodeName()
+		nodeName := nodeclaim.ViewOfNodeClaim(nodes[i]).NodeName()
 		if nodeName == "" {
 			return
 		}
@@ -123,10 +124,10 @@ func RequireNoScheduleTaint(ctx context.Context, kubeClient client.Client, addTa
 }
 
 // ClearNodeClaimsCondition removes the conditionType from the status of each of the initialized NodeClaims
-func ClearNodeClaimsCondition(ctx context.Context, kubeClient client.Client, clk clock.Clock, conditionType string, nodes ...karpentercluster.NodeClaimEntry) error {
+func ClearNodeClaimsCondition(ctx context.Context, kubeClient client.Client, clk clock.Clock, conditionType string, nodes ...nodeclaim.Entry) error {
 	errs := make([]error, len(nodes))
 	workqueue.ParallelizeUntil(ctx, len(nodes), len(nodes), func(i int) {
-		if !karpentercluster.ViewOfNodeClaim(nodes[i]).Initialized() {
+		if !nodeclaim.ViewOfNodeClaim(nodes[i]).Initialized() {
 			return
 		}
 		nodeClaim := &v1.NodeClaim{}
@@ -226,9 +227,9 @@ func IgnoreNodeUninitializedError(err error) error {
 
 // ValidateNodeDisruptable returns an error if the managed node cannot be disrupted
 // This checks the node's NodeClaim entry, node labels, and do-not-disrupt annotations on the node.
-func ValidateNodeDisruptable(e karpentercluster.NodeClaimEntry, clk clock.Clock) error {
-	in := karpentercluster.ViewOfNodeClaim(e)
-	if karpentercluster.InFlight(e) {
+func ValidateNodeDisruptable(e nodeclaim.Entry, clk clock.Clock) error {
+	in := nodeclaim.ViewOfNodeClaim(e)
+	if nodeclaim.InFlight(e) {
 		return fmt.Errorf("nodeclaim does not have an associated node")
 	}
 	// A rebooting node must not be picked up by other disruption methods. This covers the drain window
@@ -236,19 +237,19 @@ func ValidateNodeDisruptable(e karpentercluster.NodeClaimEntry, clk clock.Clock)
 	if in.RebootInProgress() {
 		return fmt.Errorf("node is rebooting")
 	}
-	if karpentercluster.ViewOfNodeClaim(e).Deleting() {
+	if nodeclaim.ViewOfNodeClaim(e).Deleting() {
 		return fmt.Errorf("node is deleting or marked for deletion")
 	}
 	// Checked ahead of nomination, which provisioning keeps renewing on an uninitialized node while pods wait for it.
 	if !in.Initialized() {
 		// Liveness's registration timeout owns a node until it registers, so only a registered node is ignorable.
-		if !karpentercluster.Registered(e) {
+		if !nodeclaim.Registered(e) {
 			return fmt.Errorf("node isn't initialized nor registered")
 		}
 		return NewNodeUninitializedError(fmt.Errorf("node isn't initialized"))
 	}
 	// skip the node if it is nominated by a recent provisioning pass to be the target of a pending pod.
-	if karpentercluster.Nominated(e) {
+	if nodeclaim.Nominated(e) {
 		return fmt.Errorf("node is nominated for a pending pod")
 	}
 	if in.Annotations()[v1.DoNotDisruptAnnotationKey] == "true" {
@@ -265,8 +266,8 @@ func ValidateNodeDisruptable(e karpentercluster.NodeClaimEntry, clk clock.Clock)
 // error if one of them cannot be disrupted.
 // This checks associated PDBs and do-not-disrupt annotations for each pod on the node.
 // ValidatePodsDisruptable takes in a recorder to emit events on the nodeclaims when the node is not a candidate
-func ValidatePodsDisruptable(podsByNode *clusterpod.Index[string], e karpentercluster.NodeClaimEntry, pdbs pdb.Limits, clk clock.Clock, recorder events.Recorder) ([]*corev1.Pod, error) {
-	pods := clusterpod.BoundTo(podsByNode, karpentercluster.ViewOfNodeClaim(e).NodeName())
+func ValidatePodsDisruptable(podsByNode *clusterpod.Index[string], e nodeclaim.Entry, pdbs pdb.Limits, clk clock.Clock, recorder events.Recorder) ([]*corev1.Pod, error) {
+	pods := clusterpod.BoundTo(podsByNode, nodeclaim.ViewOfNodeClaim(e).NodeName())
 	for _, po := range pods {
 		// We only consider pods that are actively running for "karpenter.sh/do-not-disrupt"
 		// This means that we will allow Mirror Pods and DaemonSets to block disruption using this annotation

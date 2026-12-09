@@ -52,7 +52,7 @@ var _ = Describe("NodePoolState Recount", func() {
 			name := fmt.Sprintf("nc-%d", r.IntN(50))
 			switch op := r.IntN(10); {
 			case op == 0:
-				c.NodeClaims.Remove(name)
+				removeNodeClaim(c.NodeClaims, name)
 				delete(latest, name)
 			case op == 1 && latest[name] != nil:
 				// A stale version arriving after a newer one doesn't count.
@@ -61,7 +61,7 @@ var _ = Describe("NodePoolState Recount", func() {
 					stale := latest[name].DeepCopy()
 					stale.ResourceVersion = strconv.FormatUint(1+r.Uint64N(current-1), 10)
 					stale.Labels[v1.NodePoolLabelKey] = "stale"
-					c.NodeClaims.Put(stale)
+					putNodeClaim(c.NodeClaims, stale)
 				}
 			default:
 				rv++
@@ -85,7 +85,7 @@ var _ = Describe("NodePoolState Recount", func() {
 				if r.IntN(2) == 0 {
 					nc.Status.Conditions = append(nc.Status.Conditions, status.Condition{Type: v1.ConditionTypeDrifted, Status: metav1.ConditionTrue})
 				}
-				c.NodeClaims.Put(nc)
+				putNodeClaim(c.NodeClaims, nc)
 				latest[name] = nc
 			}
 			want := map[string]NodeClaimCounts{}

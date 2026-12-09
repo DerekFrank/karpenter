@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"unique"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -30,7 +32,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
@@ -168,7 +169,7 @@ func templateSlices(sets []*cloudprovider.DynamicResources) []dynamicresources.R
 
 // instanceTypeForNode resolves the cloud provider instance type backing a node from the scheduler's per-NodePool
 // instance type set. Returns nil when the node is unmanaged or its instance type is not in the current set.
-func (s *Scheduler) instanceTypeForNode(n karpentercluster.NodeView) *cloudprovider.InstanceType {
+func (s *Scheduler) instanceTypeForNode(n nodeclaim.NodeView) *cloudprovider.InstanceType {
 	itName := n.Labels()[corev1.LabelInstanceTypeStable]
 	nodePoolName := n.Labels()[v1.NodePoolLabelKey]
 	if itName == "" || nodePoolName == "" {

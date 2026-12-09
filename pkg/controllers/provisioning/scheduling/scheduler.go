@@ -27,6 +27,8 @@ import (
 	"sync"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/samber/lo"
@@ -149,7 +151,7 @@ func NewScheduler(
 	deletingNodeNames sets.Set[string],
 	nodePools *karpentercluster.NodePools,
 	capacityQuotas *karpentercluster.CapacityQuotas,
-	nodeViews []karpentercluster.NodeView,
+	nodeViews []nodeclaim.NodeView,
 	topology *Topology,
 	instanceTypes map[string][]*cloudprovider.InstanceType,
 	daemonSetPods []*corev1.Pod,
@@ -235,7 +237,7 @@ func NewScheduler(
 		return np.Name, np
 	})
 
-	nodeToNodePool := lo.SliceToMap(nodeViews, func(n karpentercluster.NodeView) (karpentercluster.NodeKey, *v1.NodePool) {
+	nodeToNodePool := lo.SliceToMap(nodeViews, func(n nodeclaim.NodeView) (nodeclaim.NodeKey, *v1.NodePool) {
 		return n.Key(), npByName[n.Labels()[v1.NodePoolLabelKey]]
 	})
 	// The names of the Nodes that are marked for deletion, whose pods are exempt from the consolidateAfter destination
@@ -335,7 +337,7 @@ type Results struct {
 // leveraging the cluster state that a previous scheduling run that was recorded is relying on these nodes
 // nominate nominates the existing node for the pending pods placed on it. A nomination is held on the NodeClaim, so an
 // unmanaged node has none to nominate.
-func nominate(ctx context.Context, nomination *karpentercluster.Nomination, existing *ExistingNode, pods []*corev1.Pod) {
+func nominate(ctx context.Context, nomination *nodeclaim.Nomination, existing *ExistingNode, pods []*corev1.Pod) {
 	if !existing.Managed() {
 		return
 	}
@@ -345,7 +347,7 @@ func nominate(ctx context.Context, nomination *karpentercluster.Nomination, exis
 	}
 }
 
-func (r Results) Record(ctx context.Context, recorder events.Recorder, nomination *karpentercluster.Nomination) {
+func (r Results) Record(ctx context.Context, recorder events.Recorder, nomination *nodeclaim.Nomination) {
 	// Report failures and nominations
 	for p, err := range r.PodErrors {
 		if IsReservedOfferingError(err) {
@@ -856,7 +858,7 @@ func (s *Scheduler) addToNewNodeClaim(ctx context.Context, pod *corev1.Pod, volu
 	return multierr.Combine(errs...)
 }
 
-func (s *Scheduler) calculateExistingNodeClaims(ctx context.Context, nodeViews []karpentercluster.NodeView, daemonSetPods []*corev1.Pod, nodePoolMap map[karpentercluster.NodeKey]*v1.NodePool, enforceConsolidateAfter bool) {
+func (s *Scheduler) calculateExistingNodeClaims(ctx context.Context, nodeViews []nodeclaim.NodeView, daemonSetPods []*corev1.Pod, nodePoolMap map[nodeclaim.NodeKey]*v1.NodePool, enforceConsolidateAfter bool) {
 	ignoreDRA := karpopts.FromContext(ctx).IgnoreDRARequests
 	// create our existing nodes
 	for _, node := range nodeViews {
@@ -867,7 +869,7 @@ func (s *Scheduler) calculateExistingNodeClaims(ctx context.Context, nodeViews [
 		remaining, ok := node.DaemonSetRemaining(ignoreDRA)
 		if !ok {
 			daemons := s.getCompatibleDaemonPods(ignoreDRA, node, taints, daemonSetPods)
-			remaining = karpentercluster.DaemonSetRemaining(resources.RequestsForPods(daemons...), node.DaemonSetRequests())
+			remaining = nodeclaim.DaemonSetRemaining(resources.RequestsForPods(daemons...), node.DaemonSetRequests())
 		}
 		isUnderConsolidateAfter := enforceConsolidateAfter && disruption.IsUnderConsolidateAfter(nodePoolMap[node.Key()], node.NodeClaim(), s.clock)
 		s.existingNodes = append(s.existingNodes, NewExistingNode(node, s.topology, taints, remaining, s.instanceTypeForNode(node), isUnderConsolidateAfter))
@@ -878,7 +880,7 @@ func (s *Scheduler) calculateExistingNodeClaims(ctx context.Context, nodeViews [
 }
 
 // getCompatibleDaemonPods filters daemon pods that can schedule to the given node
-func (s *Scheduler) getCompatibleDaemonPods(ignoreDRA bool, node karpentercluster.NodeView, taints []corev1.Taint, daemonSetPods []*corev1.Pod) []*corev1.Pod {
+func (s *Scheduler) getCompatibleDaemonPods(ignoreDRA bool, node nodeclaim.NodeView, taints []corev1.Taint, daemonSetPods []*corev1.Pod) []*corev1.Pod {
 	nodeRequirements := labelRequirements(node)
 	var daemons []*corev1.Pod
 	for _, p := range daemonSetPods {
@@ -904,7 +906,7 @@ func daemonRequirements(p *corev1.Pod) []scheduling.Requirements {
 }
 
 // updateRemainingResources updates the remaining resources for the node's nodepool
-func (s *Scheduler) updateRemainingResources(node karpentercluster.NodeView) {
+func (s *Scheduler) updateRemainingResources(node nodeclaim.NodeView) {
 	// We don't use the status field and instead recompute the remaining resources to ensure we have a consistent view
 	// of the cluster during scheduling.  Depending on how node creation falls out, this will also work for cases where
 	// we don't create NodeClaim resources.

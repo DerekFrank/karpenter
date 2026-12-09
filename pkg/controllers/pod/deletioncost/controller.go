@@ -25,6 +25,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 
 	"github.com/awslabs/operatorpkg/reconciler"
@@ -63,7 +65,7 @@ type Controller struct {
 	clock         clock.Clock
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
-	nodeClaims    *karpentercluster.NodeClaims
+	nodeClaims    *nodeclaim.Store
 	podsByNode    *clusterpod.Index[string]
 	nodePools     *karpentercluster.NodePools
 	instanceTypes *instancetype.Store
@@ -81,7 +83,7 @@ func NewController(
 	clk clock.Clock,
 	kubeClient client.Client,
 	cloudProvider cloudprovider.CloudProvider,
-	nodeClaims *karpentercluster.NodeClaims,
+	nodeClaims *nodeclaim.Store,
 	podsByNode *clusterpod.Index[string],
 	nodePools *karpentercluster.NodePools,
 	instanceTypes *instancetype.Store,
@@ -171,7 +173,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 
 // Group A bypasses the per-cycle cap so nodes already being torn down always
 // annotate promptly. Returns per-nodepool counts of nodes annotated.
-func (c *Controller) enqueueAnnotationWrites(ctx context.Context, groupA, groupBC, groupD []karpentercluster.NodeClaimEntry) map[string]int {
+func (c *Controller) enqueueAnnotationWrites(ctx context.Context, groupA, groupBC, groupD []nodeclaim.Entry) map[string]int {
 	perNodePool := map[string]int{}
 	for _, node := range groupA {
 		c.tryEnqueueNode(ctx, node, math.MinInt32, false, perNodePool)
@@ -186,8 +188,8 @@ func (c *Controller) enqueueAnnotationWrites(ctx context.Context, groupA, groupB
 	return perNodePool
 }
 
-func (c *Controller) tryEnqueueNode(_ context.Context, node karpentercluster.NodeClaimEntry, rank int, cleanup bool, perNodePool map[string]int) bool {
-	pods := clusterpod.BoundTo(c.podsByNode, karpentercluster.ViewOfNodeClaim(node).NodeName())
+func (c *Controller) tryEnqueueNode(_ context.Context, node nodeclaim.Entry, rank int, cleanup bool, perNodePool map[string]int) bool {
+	pods := clusterpod.BoundTo(c.podsByNode, nodeclaim.ViewOfNodeClaim(node).NodeName())
 	// kube-controller-manager's ReplicaSet controller is the only in-tree consumer
 	// of corev1.PodDeletionCost, so writing it on a pod controlled by any other
 	// kind has no effect. Filter before the no-op guard so the guard, the enqueue
@@ -203,7 +205,7 @@ func (c *Controller) tryEnqueueNode(_ context.Context, node karpentercluster.Nod
 	return true
 }
 
-func (c *Controller) enqueueCapped(ctx context.Context, nodes []karpentercluster.NodeClaimEntry, budget int, perNodePool map[string]int, rankAt func(i int) (int, bool)) int {
+func (c *Controller) enqueueCapped(ctx context.Context, nodes []nodeclaim.Entry, budget int, perNodePool map[string]int, rankAt func(i int) (int, bool)) int {
 	if budget <= 0 {
 		return 0
 	}

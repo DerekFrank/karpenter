@@ -20,6 +20,8 @@ import (
 	"cmp"
 	"slices"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -28,16 +30,16 @@ import (
 // LaunchedNodes returns the entries of the NodePool's launched NodeClaims, sorted by providerID, read from the
 // NodeClaims' index by NodePool rather than a scan of every node. Their objects are the store's, so they must not be
 // modified.
-func (n *NodePools) LaunchedNodes(nodePoolName string) []NodeClaimEntry {
-	var nodes []NodeClaimEntry
-	for _, e := range n.nodeClaims.byNodePool.List(nodePoolName, client.UnsafeDisableDeepCopy) {
+func (n *NodePools) LaunchedNodes(nodePoolName string) []nodeclaim.Entry {
+	var nodes []nodeclaim.Entry
+	for _, e := range n.nodeClaims.ByNodePool().List(nodePoolName, client.UnsafeDisableDeepCopy) {
 		// An entry that changed since the index read its keys may have left the NodePool.
-		if Launched(e) && e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName {
+		if nodeclaim.Launched(e) && e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName {
 			nodes = append(nodes, e)
 		}
 	}
-	slices.SortFunc(nodes, func(a, b NodeClaimEntry) int {
-		return cmp.Compare(ViewOfNodeClaim(a).ProviderID(), ViewOfNodeClaim(b).ProviderID())
+	slices.SortFunc(nodes, func(a, b nodeclaim.Entry) int {
+		return cmp.Compare(nodeclaim.ViewOfNodeClaim(a).ProviderID(), nodeclaim.ViewOfNodeClaim(b).ProviderID())
 	})
 	return nodes
 }
@@ -47,7 +49,7 @@ func (n *NodePools) LaunchedNodes(nodePoolName string) []NodeClaimEntry {
 // modified.
 func (n *NodePools) UnlaunchedNodeClaims(nodePoolName string) []*v1.NodeClaim {
 	var nodeClaims []*v1.NodeClaim
-	for _, e := range n.nodeClaims.byNodePool.List(nodePoolName, client.UnsafeDisableDeepCopy) {
+	for _, e := range n.nodeClaims.ByNodePool().List(nodePoolName, client.UnsafeDisableDeepCopy) {
 		if unlaunched(e) && e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName {
 			nodeClaims = append(nodeClaims, e.Object)
 		}
@@ -56,6 +58,6 @@ func (n *NodePools) UnlaunchedNodeClaims(nodePoolName string) []*v1.NodeClaim {
 	return nodeClaims
 }
 
-func unlaunched(e NodeClaimEntry) bool {
+func unlaunched(e nodeclaim.Entry) bool {
 	return e.Object != nil && e.Object.Status.ProviderID == "" && e.Object.DeletionTimestamp.IsZero()
 }

@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -40,7 +42,7 @@ var _ = Describe("Deletion", func() {
 	disruption := func() NodePoolDisruption { return derivedOf(s.NodePools.Reader, "np").Disruption }
 	deleting := func(name string) bool {
 		e, _ := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
-		return ViewOfNodeClaim(e).Deleting()
+		return nodeclaim.ViewOfNodeClaim(e).Deleting()
 	}
 	// reserveAndMark takes both of a candidate's holds, as the disruption queue does, and returns them, or nil if
 	// either was refused.
@@ -114,7 +116,7 @@ var _ = Describe("Deletion", func() {
 		Expect(s.Nomination.Nominate(testContext(), "nc-0", types.NamespacedName{Namespace: "default", Name: "pending"})).To(BeFalse(),
 			"nominated a node marked for deletion")
 		e, _ := s.NodeClaims.Get("nc-0", client.UnsafeDisableDeepCopy)
-		Expect(Nominated(e)).To(BeFalse())
+		Expect(nodeclaim.Nominated(e)).To(BeFalse())
 		// Once the mark ends, the node is nominatable again.
 		hold.Release()
 		Expect(s.Nomination.Nominate(testContext(), "nc-0", types.NamespacedName{Namespace: "default", Name: "pending"})).To(BeTrue())
@@ -132,9 +134,14 @@ var _ = Describe("Deletion", func() {
 			wg.Wait()
 			Expect(!nominated || mark == nil).To(BeTrue(), "the node was both nominated and marked")
 			e, _ := s.NodeClaims.Get("nc-0", client.UnsafeDisableDeepCopy)
-			Expect(Nominated(e) && ViewOfNodeClaim(e).Deleting()).To(BeFalse())
+			Expect(nodeclaim.Nominated(e) && nodeclaim.ViewOfNodeClaim(e).Deleting()).To(BeFalse())
 			mark.Release()
-			s.NodeClaims.nominations.Release(pod)
+			// The nomination lapses once its window passes, so that the next round races on a node nothing holds.
+			env.Clock.Step(nodeclaim.NominationWindow(testContext()) + time.Second)
+			Eventually(func() bool {
+				e, _ := s.NodeClaims.Get("nc-0", client.UnsafeDisableDeepCopy)
+				return nodeclaim.Nominated(e)
+			}).Should(BeFalse())
 		}
 	})
 	It("should end the budget hold once the deletion mark counts the candidate as disrupting", func() {

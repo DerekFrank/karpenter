@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/go-logr/zapr"
 	"github.com/samber/lo"
 	"go.uber.org/zap"
@@ -203,11 +205,11 @@ func BenchmarkRepairDecision(b *testing.B) {
 				now := time.Now()
 				unhealthy := n * unhealthyPercent / 100
 				clusterState, _ := benchmarkCluster(ctx, b, provider, matcher, n, unhealthy, now)
-				var nodes []karpentercluster.NodeClaimEntry
+				var nodes []nodeclaim.Entry
 				for _, node := range clusterState.NodeClaims.List(client.UnsafeDisableDeepCopy) {
 					nodes = append(nodes, node)
 				}
-				if repairable := lo.CountBy(nodes, func(node karpentercluster.NodeClaimEntry) bool {
+				if repairable := lo.CountBy(nodes, func(node nodeclaim.Entry) bool {
 					return repairResult(clusterState.Nodes, node, now).Action != ""
 				}); repairable != unhealthy {
 					b.Fatalf("expected %d repairable nodes, got %d", unhealthy, repairable)

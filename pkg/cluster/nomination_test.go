@@ -19,6 +19,8 @@ package cluster
 import (
 	"sync/atomic"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,7 +37,7 @@ var _ = Describe("Nomination", func() {
 	var s State
 	nominated := func(name string) bool {
 		e, _ := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
-		return Nominated(e)
+		return nodeclaim.Nominated(e)
 	}
 	nominations := func(name string) int {
 		e, _ := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
@@ -51,9 +53,9 @@ var _ = Describe("Nomination", func() {
 		ctx := testContext()
 		Expect(s.Nomination.Nominate(ctx, "a", types.NamespacedName{Namespace: "default", Name: "p1"}, types.NamespacedName{Namespace: "default", Name: "p2"})).To(BeTrue())
 		Expect(nominations("a")).To(Equal(2))
-		env.Clock.Step(NominationWindow(ctx) / 2)
+		env.Clock.Step(nodeclaim.NominationWindow(ctx) / 2)
 		Expect(nominated("a")).To(BeTrue())
-		env.Clock.Step(NominationWindow(ctx)/2 + 1)
+		env.Clock.Step(nodeclaim.NominationWindow(ctx)/2 + 1)
 		Expect(nominated("a")).To(BeFalse())
 	})
 	It("should extend a pod's nomination of the same node without notifying", func() {
@@ -63,13 +65,13 @@ var _ = Describe("Nomination", func() {
 		var changes atomic.Int64
 		stop := statetest.Notified(s.NodeClaims.Source(nil), func(reconcile.Request) { changes.Add(1) })
 		defer stop()
-		env.Clock.Step(NominationWindow(ctx) / 2)
+		env.Clock.Step(nodeclaim.NominationWindow(ctx) / 2)
 		Expect(s.Nomination.Nominate(ctx, "a", pod)).To(BeTrue())
 		Expect(changes.Load()).To(BeZero(), "re-nominating notified")
 		// The second nomination holds a whole window from when it was made.
-		env.Clock.Step(NominationWindow(ctx)/2 + 1)
+		env.Clock.Step(nodeclaim.NominationWindow(ctx)/2 + 1)
 		Expect(nominated("a")).To(BeTrue())
-		env.Clock.Step(NominationWindow(ctx) / 2)
+		env.Clock.Step(nodeclaim.NominationWindow(ctx) / 2)
 		Expect(nominated("a")).To(BeFalse())
 	})
 	It("should move a pod's nomination to the node a later pass places it on", func() {
@@ -86,7 +88,7 @@ var _ = Describe("Nomination", func() {
 		apply(nc)
 		Eventually(func() bool { _, ok := s.NodeClaims.Get("in-flight", client.UnsafeDisableDeepCopy); return ok }).Should(BeTrue())
 		e, _ := s.NodeClaims.Get("in-flight", client.UnsafeDisableDeepCopy)
-		Expect(InFlight(e)).To(BeTrue())
+		Expect(nodeclaim.InFlight(e)).To(BeTrue())
 		Expect(s.Nomination.Nominate(testContext(), "in-flight", types.NamespacedName{Namespace: "default", Name: "p1"})).To(BeTrue())
 		Expect(nominated("in-flight")).To(BeTrue())
 	})

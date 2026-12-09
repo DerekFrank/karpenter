@@ -21,6 +21,8 @@ import (
 	"math"
 	"testing"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -48,7 +50,7 @@ type nodeRankInfo struct {
 // for B/C, math.MinInt32 for A, cleanup=true for D.
 var cs karpentercluster.State
 
-func rankInfoFor(name string, groupA, groupBC, groupD []karpentercluster.NodeClaimEntry) nodeRankInfo {
+func rankInfoFor(name string, groupA, groupBC, groupD []nodeclaim.Entry) nodeRankInfo {
 	for _, n := range groupA {
 		if nodeNameOf(n) == name {
 			return nodeRankInfo{rank: math.MinInt32, cleanup: false, found: true}
@@ -68,11 +70,11 @@ func rankInfoFor(name string, groupA, groupBC, groupD []karpentercluster.NodeCla
 }
 
 // nodeNameOf is the name of the managed node's Node, "" while it has none.
-func nodeNameOf(n karpentercluster.NodeClaimEntry) string {
-	return karpentercluster.ViewOfNodeClaim(n).NodeName()
+func nodeNameOf(n nodeclaim.Entry) string {
+	return nodeclaim.ViewOfNodeClaim(n).NodeName()
 }
 
-func totalRanked(groupA, groupBC, groupD []karpentercluster.NodeClaimEntry) int {
+func totalRanked(groupA, groupBC, groupD []nodeclaim.Entry) int {
 	return len(groupA) + len(groupBC) + len(groupD)
 }
 

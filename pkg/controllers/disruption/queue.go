@@ -25,6 +25,8 @@ import (
 	"sync"
 	"time"
 
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
@@ -101,7 +103,7 @@ type Queue struct {
 	source             chan event.TypedGenericEvent[*v1.NodeClaim]
 	kubeClient         client.Client
 	recorder           events.Recorder
-	nodeClaims         *karpentercluster.NodeClaims
+	nodeClaims         *clusternodeclaim.Store
 	clock              clock.Clock
 	provisioner        *provisioning.Provisioner
 	// deletion is the handle of the deletion marks, which the queue holds while a command disrupts its candidates.
@@ -112,7 +114,7 @@ type Queue struct {
 
 // NewQueue creates a queue that will asynchronously orchestrate disruption commands, marking their candidates for
 // deletion with deletion, and recording drift outcomes in backoff.
-func NewQueue(kubeClient client.Client, recorder events.Recorder, nodeClaims *karpentercluster.NodeClaims, clock clock.Clock,
+func NewQueue(kubeClient client.Client, recorder events.Recorder, nodeClaims *clusternodeclaim.Store, clock clock.Clock,
 	provisioner *provisioning.Provisioner, deletion *karpentercluster.Deletion, backoff *DriftBackoff,
 ) *Queue {
 	queue := &Queue{
@@ -177,7 +179,7 @@ func (q *Queue) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconci
 			metrics.ReasonLabel:    strings.ToLower(string(cmd.Reason())),
 			ConsolidationTypeLabel: cmd.ConsolidationType(),
 		})
-		entries := lo.Map(cmd.Candidates, func(c *Candidate, _ int) karpentercluster.NodeClaimEntry { return c.Entry })
+		entries := lo.Map(cmd.Candidates, func(c *Candidate, _ int) clusternodeclaim.Entry { return c.Entry })
 		multiErr := multierr.Combine(err, RequireNoScheduleTaint(ctx, q.kubeClient, false, entries...))
 		multiErr = multierr.Combine(multiErr, ClearNodeClaimsCondition(ctx, q.kubeClient, q.clock, v1.ConditionTypeDisruptionReason, entries...))
 		// Log the error
@@ -593,7 +595,7 @@ func candidateNodeClaims(cmd *Command) []string {
 // HasAny checks to see if the candidate, by its NodeClaim's name, is part of an currently executing command.
 // HasNode returns whether a command in the queue is disrupting the node. Commands are keyed by NodeClaim name, so a node
 // without a NodeClaim is in none.
-func (q *Queue) HasNode(node karpentercluster.NodeClaimEntry) bool {
+func (q *Queue) HasNode(node clusternodeclaim.Entry) bool {
 	return q.HasAny(node.Object.Name)
 }
 

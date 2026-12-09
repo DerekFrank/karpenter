@@ -19,6 +19,8 @@ package controllers
 import (
 	"testing"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/karpenter/pkg/cluster"
 )
@@ -36,7 +38,7 @@ func TestWritesHeldObjects(t *testing.T) {
 
 // A write of an entry's Derived is the Derived rule's, and only its.
 func TestWritesDerived(t *testing.T) {
-	var nodeClaims *cluster.NodeClaims
+	var nodeClaims *nodeclaim.Store
 	shared, _ := nodeClaims.Get("a", client.UnsafeDisableDeepCopy)
 	shared.Derived.Linked.Node.Name = "a" // want `shared.Derived.Linked.Node.Name writes an entry's Derived`
 }

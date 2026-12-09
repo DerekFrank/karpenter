@@ -19,19 +19,20 @@ package disruption
 import (
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 )
 
 // NewTestCandidate returns a Candidate of the NodeClaim entry, with only its node and its NodePool, for a spec that
 // builds a command by hand.
-func NewTestCandidate(entry karpentercluster.NodeClaimEntry, nodePool *v1.NodePool) *Candidate {
+func NewTestCandidate(entry nodeclaim.Entry, nodePool *v1.NodePool) *Candidate {
 	c := newCandidateNode(entry)
 	c.NodePool = nodePool
 	return c
@@ -40,7 +41,7 @@ func NewTestCandidate(entry karpentercluster.NodeClaimEntry, nodePool *v1.NodePo
 // testCandidate returns a Candidate with only its node: the NodeClaim entry of nodeClaim, linked to node, which may be
 // nil for a node in flight.
 func testCandidate(nodeClaim *v1.NodeClaim, node *corev1.Node) *Candidate {
-	return newCandidateNode(karpentercluster.NodeClaimEntry{Object: nodeClaim, Derived: karpentercluster.NodeClaimDerived{Linked: karpentercluster.LinkedNode{Node: node}}})
+	return newCandidateNode(nodeclaim.Entry{Object: nodeClaim, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: node}}})
 }
 
 // Wakes is the sources Register wakes the controller on, for tests to start on a queue.

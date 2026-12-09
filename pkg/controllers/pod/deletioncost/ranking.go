@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"sort"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -46,7 +48,7 @@ import (
 // has its annotations cleared. nodeClaims holds the nodes it ranks, podsByNode
 // their pods, and nodePools count the same managed nodes per NodePool for the
 // disruption budgets bounding groupBC.
-func RankNodes(ctx context.Context, kubeClient client.Client, clk clock.Clock, nodeClaims *karpentercluster.NodeClaims, podsByNode *clusterpod.Index[string], nodePools *karpentercluster.NodePools, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType) (groupA, groupBC, groupD []karpentercluster.NodeClaimEntry, err error) {
+func RankNodes(ctx context.Context, kubeClient client.Client, clk clock.Clock, nodeClaims *nodeclaim.Store, podsByNode *clusterpod.Index[string], nodePools *karpentercluster.NodePools, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType) (groupA, groupBC, groupD []nodeclaim.Entry, err error) {
 	// PDC only annotates pods on nodes Karpenter owns, the nodes the budgets
 	// count: the launched NodeClaims. An unmanaged node with a deletion
 	// timestamp would otherwise reach Group A and get MinInt32 written on every
@@ -67,7 +69,7 @@ func RankNodes(ctx context.Context, kubeClient client.Client, clk clock.Clock, n
 	// each group inherits SavingsRatio DESC without its own sort.
 	sortBySavingsRatio(ctx, podsByNode, nodes, nodePoolToInstanceTypesMap)
 
-	groups := lo.GroupBy(nodes, func(n karpentercluster.NodeClaimEntry) nodePartition {
+	groups := lo.GroupBy(nodes, func(n nodeclaim.Entry) nodePartition {
 		return classifyNode(podsByNode, clk, n, nodePoolMap, nodePoolToInstanceTypesMap, pdbs)
 	})
 	disruptedBlocked := groups[partitionDisrupted]
@@ -77,7 +79,7 @@ func RankNodes(ctx context.Context, kubeClient client.Client, clk clock.Clock, n
 
 	driftBudget := disruption.NodePoolBudgetMap(ctx, clk, nodePools, nodePoolMap, v1.DisruptionReasonDrifted)
 	consolidationBudget := disruption.NodePoolBudgetMap(ctx, clk, nodePools, nodePoolMap, v1.DisruptionReasonUnderutilized)
-	var driftOverflow, normalOverflow []karpentercluster.NodeClaimEntry
+	var driftOverflow, normalOverflow []nodeclaim.Entry
 	drifted, driftOverflow = applyPerNodePoolBudget(drifted, driftBudget)
 	normal, normalOverflow = applyPerNodePoolBudget(normal, consolidationBudget)
 	cleanupOnly = append(cleanupOnly, driftOverflow...)
@@ -104,7 +106,7 @@ func RankForBC(i, n int) int {
 // applyPerNodePoolBudget requires nodes pre-sorted by cross-pool SavingsRatio
 // DESC. Do not rewrite with lo.GroupBy: map iteration order would randomize
 // cross-pool priority.
-func applyPerNodePoolBudget(nodes []karpentercluster.NodeClaimEntry, budget map[string]int) (bounded, overflow []karpentercluster.NodeClaimEntry) {
+func applyPerNodePoolBudget(nodes []nodeclaim.Entry, budget map[string]int) (bounded, overflow []nodeclaim.Entry) {
 	used := map[string]int{}
 	for _, node := range nodes {
 		poolName := labelsOf(node)[v1.NodePoolLabelKey]
@@ -127,7 +129,7 @@ const (
 	partitionCleanupOnly
 )
 
-func classifyNode(podsByNode *clusterpod.Index[string], clk clock.Clock, node karpentercluster.NodeClaimEntry, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType, pdbs pdb.Limits) nodePartition {
+func classifyNode(podsByNode *clusterpod.Index[string], clk clock.Clock, node nodeclaim.Entry, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType, pdbs pdb.Limits) nodePartition {
 	if isGoingAway(node) {
 		return partitionDisrupted
 	}
@@ -137,7 +139,7 @@ func classifyNode(podsByNode *clusterpod.Index[string], clk clock.Clock, node ka
 	return classifyDisruptableNode(podsByNode, clk, node, nodePoolMap, nodePoolToInstanceTypesMap, pdbs)
 }
 
-func classifyDisruptableNode(podsByNode *clusterpod.Index[string], clk clock.Clock, node karpentercluster.NodeClaimEntry, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType, pdbs pdb.Limits) nodePartition {
+func classifyDisruptableNode(podsByNode *clusterpod.Index[string], clk clock.Clock, node nodeclaim.Entry, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType, pdbs pdb.Limits) nodePartition {
 	pods, verr := disruption.ValidatePodsDisruptable(podsByNode, node, pdbs, clk, nil)
 	if verr != nil {
 		return partitionCleanupOnly
@@ -167,7 +169,7 @@ func classifyDisruptableNode(podsByNode *clusterpod.Index[string], clk clock.Clo
 // or a node missing the NodePool or instance-type label. No ranking is being
 // corrupted then, so the filter stands down instead of routing every node to
 // cleanup.
-func isUnpriceable(node karpentercluster.NodeClaimEntry, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType) bool {
+func isUnpriceable(node nodeclaim.Entry, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType) bool {
 	if nodePoolToInstanceTypesMap == nil {
 		return false
 	}
@@ -186,7 +188,7 @@ func isUnpriceable(node karpentercluster.NodeClaimEntry, nodePoolToInstanceTypes
 	return false
 }
 
-func isConsolidationDisabled(node karpentercluster.NodeClaimEntry, nodePoolMap map[string]*v1.NodePool) bool {
+func isConsolidationDisabled(node nodeclaim.Entry, nodePoolMap map[string]*v1.NodePool) bool {
 	nodePoolName := labelsOf(node)[v1.NodePoolLabelKey]
 	if nodePoolName == "" {
 		return false
@@ -198,11 +200,11 @@ func isConsolidationDisabled(node karpentercluster.NodeClaimEntry, nodePoolMap m
 	return np.Spec.Disruption.ConsolidateAfter.Duration == nil
 }
 
-func isGoingAway(node karpentercluster.NodeClaimEntry) bool {
-	if karpentercluster.ViewOfNodeClaim(node).Deleting() {
+func isGoingAway(node nodeclaim.Entry) bool {
+	if nodeclaim.ViewOfNodeClaim(node).Deleting() {
 		return true
 	}
-	n := karpentercluster.ViewOfNodeClaim(node).Node()
+	n := nodeclaim.ViewOfNodeClaim(node).Node()
 	if n == nil {
 		return false
 	}
@@ -219,7 +221,7 @@ func isGoingAway(node karpentercluster.NodeClaimEntry) bool {
 //
 // TODO: the drift-condition read and IsStatic gate are duplicated in
 // disruption/drift.go and disruption/staticdrift.go; dedupe in a follow-up.
-func isDrifted(node karpentercluster.NodeClaimEntry, nodePoolMap map[string]*v1.NodePool) bool {
+func isDrifted(node nodeclaim.Entry, nodePoolMap map[string]*v1.NodePool) bool {
 	if np := nodePoolMap[labelsOf(node)[v1.NodePoolLabelKey]]; np != nil && nodepoolutils.IsStatic(np) {
 		return false
 	}
@@ -257,11 +259,11 @@ func hasPinningPods(pods []*corev1.Pod) bool {
 
 // sortBySavingsRatio mirrors disruption.consolidation.sortCandidates so PDC and
 // consolidation prefer the same node.
-func sortBySavingsRatio(ctx context.Context, podsByNode *clusterpod.Index[string], nodes []karpentercluster.NodeClaimEntry, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType) {
+func sortBySavingsRatio(ctx context.Context, podsByNode *clusterpod.Index[string], nodes []nodeclaim.Entry, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType) {
 	if len(nodes) <= 1 {
 		return
 	}
-	name := func(n karpentercluster.NodeClaimEntry) string { return karpentercluster.ViewOfNodeClaim(n).Name() }
+	name := func(n nodeclaim.Entry) string { return nodeclaim.ViewOfNodeClaim(n).Name() }
 	ratio := make(map[string]float64, len(nodes))
 	for _, n := range nodes {
 		labels := labelsOf(n)
@@ -270,7 +272,7 @@ func sortBySavingsRatio(ctx context.Context, podsByNode *clusterpod.Index[string
 			it = m[labels[corev1.LabelInstanceTypeStable]]
 		}
 		offeringPrice, _ := cloudprovider.PriceNodeClaim(ctx, n.Object, it)
-		pods := clusterpod.BoundTo(podsByNode, karpentercluster.ViewOfNodeClaim(n).NodeName())
+		pods := clusterpod.BoundTo(podsByNode, nodeclaim.ViewOfNodeClaim(n).NodeName())
 		reschedulable := lo.Filter(pods, func(p *corev1.Pod, _ int) bool { return podutils.IsReschedulable(p) })
 		disruptionCost := disruptionutils.ComputeRescheduleDisruptionCost(ctx, reschedulable)
 		ratio[name(n)] = disruptionutils.SavingsRatio(offeringPrice, disruptionCost)
@@ -285,10 +287,10 @@ func sortBySavingsRatio(ctx context.Context, podsByNode *clusterpod.Index[string
 }
 
 // launchedNodeClaims returns the entries of the launched NodeClaims, the managed nodes, with the store's own objects.
-func launchedNodeClaims(nodeClaims *karpentercluster.NodeClaims) []karpentercluster.NodeClaimEntry {
-	var nodes []karpentercluster.NodeClaimEntry
+func launchedNodeClaims(nodeClaims *nodeclaim.Store) []nodeclaim.Entry {
+	var nodes []nodeclaim.Entry
 	for _, e := range nodeClaims.List(client.UnsafeDisableDeepCopy) {
-		if karpentercluster.Launched(e) {
+		if nodeclaim.Launched(e) {
 			nodes = append(nodes, e)
 		}
 	}
@@ -296,6 +298,6 @@ func launchedNodeClaims(nodeClaims *karpentercluster.NodeClaims) []karpenterclus
 }
 
 // labelsOf returns the labels of the managed node: its NodeClaim's until its Node registers, then the Node's.
-func labelsOf(n karpentercluster.NodeClaimEntry) map[string]string {
-	return karpentercluster.ViewOfNodeClaim(n).Labels()
+func labelsOf(n nodeclaim.Entry) map[string]string {
+	return nodeclaim.ViewOfNodeClaim(n).Labels()
 }

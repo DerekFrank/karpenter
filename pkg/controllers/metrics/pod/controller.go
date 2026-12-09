@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/samber/lo"
@@ -37,7 +39,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -400,7 +401,7 @@ func (c *Controller) podLabelValues(values []string, pod *corev1.Pod) []string {
 	var nodeLabels map[string]string
 	if pod.Spec.NodeName != "" {
 		if e, ok := c.nodes.Get(pod.Spec.NodeName, client.UnsafeDisableDeepCopy); ok {
-			nodeLabels = karpentercluster.ViewOfNode(e).Labels()
+			nodeLabels = nodeclaim.ViewOfNode(e).Labels()
 		}
 	}
 	_, ready := condition(pod, corev1.PodReady)

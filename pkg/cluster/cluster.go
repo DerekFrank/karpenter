@@ -19,6 +19,7 @@ package cluster
 import (
 	"github.com/samber/lo"
 	"sigs.k8s.io/controller-runtime/pkg/source"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/state"
@@ -68,15 +69,15 @@ func newClusters() *Clusters {
 
 // deriveNodeClaims keeps the cluster's NodeClaim counts from the NodeClaim store: each NodeClaim counts one toward
 // UnlaunchedNodeClaims until it launches, and toward LaunchedNodeClaims from then on.
-func (c *Clusters) deriveNodeClaims(nodeClaims *NodeClaims) {
-	launched := func(o nodeClaimObject) bool { return Launched(NodeClaimEntry{Object: o.Object}) }
-	state.DeriveFrom(nodeClaims.objects, c.store,
-		func(_ string, o nodeClaimObject) Cluster { return lo.Ternary(launched(o), Cluster{}, TheCluster) },
-		countOne[nodeClaimObject],
+func (c *Clusters) deriveNodeClaims(nodeClaims *nodeclaim.Store) {
+	launched := func(o nodeclaim.Object) bool { return nodeclaim.Launched(nodeclaim.Entry{Object: o.Object}) }
+	state.DeriveFrom(nodeClaims.Objects(), c.store,
+		func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), Cluster{}, TheCluster) },
+		countOne[nodeclaim.Object],
 		func(d *ClusterDerived) *int { return &d.UnlaunchedNodeClaims })
-	state.DeriveFrom(nodeClaims.objects, c.store,
-		func(_ string, o nodeClaimObject) Cluster { return lo.Ternary(launched(o), TheCluster, Cluster{}) },
-		countOne[nodeClaimObject],
+	state.DeriveFrom(nodeClaims.Objects(), c.store,
+		func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), TheCluster, Cluster{}) },
+		countOne[nodeclaim.Object],
 		func(d *ClusterDerived) *int { return &d.LaunchedNodeClaims })
 }
 

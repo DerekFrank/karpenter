@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"time"
 
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
@@ -33,7 +35,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
@@ -51,13 +52,13 @@ type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
 	// nodeClaims and nodeClaimsByProviderID find the NodeClaim of a pod's Node by its providerID.
-	nodeClaims             *karpentercluster.NodeClaims
-	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
+	nodeClaims             *clusternodeclaim.Store
+	nodeClaimsByProviderID *clusternodeclaim.Index[string]
 }
 
 // NewController constructs a nodeclaim disruption controller
 func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider,
-	nodeClaims *karpentercluster.NodeClaims, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]) *Controller {
+	nodeClaims *clusternodeclaim.Store, nodeClaimsByProviderID *clusternodeclaim.Index[string]) *Controller {
 	return &Controller{
 		clock:                  clk,
 		kubeClient:             kubeClient,

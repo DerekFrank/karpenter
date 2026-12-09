@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/types"
@@ -95,7 +97,7 @@ var _ = Describe("Queue", func() {
 		node2.Spec.Taints = append(node2.Spec.Taints, v1.DisruptedNoScheduleTaint)
 	})
 	Context("Limits", func() {
-		var nodeEntry karpentercluster.NodeClaimEntry
+		var nodeEntry nodeclaim.Entry
 		var command func() *disruption.Command
 		BeforeEach(func() {
 			node1.Spec.Taints = nil
@@ -178,7 +180,7 @@ var _ = Describe("Queue", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("launching replacement nodeclaim"))
 			Expect(disrupting()).To(BeZero(), "the failed command kept its candidate's budget")
-			Expect(karpentercluster.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeFalse())
+			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeFalse())
 			Expect(queue.StartCommand(ctx, command(nodeClaim2))).To(Succeed())
 			Expect(disrupting()).To(Equal(1))
 		})
@@ -190,19 +192,19 @@ var _ = Describe("Queue", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("nominated"))
 			Expect(disrupting()).To(BeZero(), "the refused candidate kept its budget")
-			Expect(karpentercluster.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeFalse())
+			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeFalse())
 			Expect(queue.HasAny(nodeClaim1.Name)).To(BeFalse())
 		})
 		It("should free its candidates' budget when it fails", func() {
 			cmd := command(nodeClaim1)
 			Expect(queue.StartCommand(ctx, cmd)).To(Succeed())
 			Expect(disrupting()).To(Equal(1))
-			Expect(karpentercluster.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeTrue())
+			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeTrue())
 			// The replacement never initializes, so the command times out.
 			env.Clock.Step(11 * time.Minute)
 			ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
 			Expect(disrupting()).To(BeZero(), "the failed command kept its candidate's budget")
-			Expect(karpentercluster.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeFalse())
+			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeFalse())
 		})
 	})
 	Context("Reconcile", func() {

@@ -20,13 +20,14 @@ import (
 	"context"
 	"fmt"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 )
@@ -41,7 +42,7 @@ import (
 //
 // Ownership is determined via metadata.ownerReferences (Kind == "Node"), not spec.nodeName, which only indicates
 // accessibility. Slices with no Node owner reference (e.g. cluster-wide slices) are always included.
-func (p *Provisioner) gatherResourceSlices(ctx context.Context, nodeViews []karpentercluster.NodeView) ([]dynamicresources.ResourceSlice, error) {
+func (p *Provisioner) gatherResourceSlices(ctx context.Context, nodeViews []nodeclaim.NodeView) ([]dynamicresources.ResourceSlice, error) {
 	sliceList := &resourcev1.ResourceSliceList{}
 	if err := p.kubeClient.List(ctx, sliceList); err != nil {
 		return nil, fmt.Errorf("listing resourceslices, %w", err)

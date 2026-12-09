@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"math"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/samber/lo"
 	"go.uber.org/multierr"
@@ -33,7 +35,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -62,7 +63,7 @@ type Topology struct {
 	// group counts the pods it selects on each Node, so that it reads the pods and their Nodes from stores alike.
 	nodes                *clusternode.Store
 	podsByNamespacedNode *clusterpod.Index[clusterpod.NamespacedNode]
-	nodeViews            []karpentercluster.NodeView
+	nodeViews            []nodeclaim.NodeView
 }
 
 func NewTopology(
@@ -70,7 +71,7 @@ func NewTopology(
 	kubeClient client.Client,
 	nodes *clusternode.Store,
 	podsByNamespacedNode *clusterpod.Index[clusterpod.NamespacedNode],
-	nodeViews []karpentercluster.NodeView,
+	nodeViews []nodeclaim.NodeView,
 	nodePools []*v1.NodePool,
 	instanceTypes map[string][]*cloudprovider.InstanceType,
 	pods []*corev1.Pod,

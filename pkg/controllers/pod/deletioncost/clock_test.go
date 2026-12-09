@@ -19,6 +19,8 @@ package deletioncost_test
 import (
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -27,7 +29,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 )
@@ -52,7 +53,7 @@ var _ = Describe("Suite Clock Wiring", func() {
 		// cluster's clock lapses it.
 		nominated := func() bool {
 			e, _ := cs.NodeClaims.Get(nodeClaim.Name, client.UnsafeDisableDeepCopy)
-			return karpentercluster.Nominated(e)
+			return nodeclaim.Nominated(e)
 		}
 
 		Expect(nominated()).To(BeTrue())

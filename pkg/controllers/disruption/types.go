@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/google/uuid"
@@ -81,9 +83,9 @@ type CandidateFilter func(context.Context, *Candidate) bool
 // Candidate is a managed node that we are considering for disruption, read from its NodeClaim's entry, along with extra
 // information to be used in making that determination. Its NodeView reads the node's facts.
 type Candidate struct {
-	karpentercluster.NodeView
+	nodeclaim.NodeView
 	// Entry is the node's NodeClaim entry as the candidate was built from it. Its objects are the store's: read-only.
-	Entry karpentercluster.NodeClaimEntry
+	Entry nodeclaim.Entry
 	// NodeClaim and Node are the view's objects, the store's, which a caller must copy before changing or writing. The
 	// queue replaces NodeClaim with a fresher read before it deletes it.
 	NodeClaim *v1.NodeClaim
@@ -162,7 +164,7 @@ func (c *Candidate) IsEmpty() bool {
 	return c.RescheduleDisruptionCost <= disruptionutils.PerNodeBaseDisruptionCost
 }
 
-func NewCandidate(ctx context.Context, podsByNode *clusterpod.Index[string], recorder events.Recorder, clk clock.Clock, entry karpentercluster.NodeClaimEntry, pdbs pdb.Limits,
+func NewCandidate(ctx context.Context, podsByNode *clusterpod.Index[string], recorder events.Recorder, clk clock.Clock, entry nodeclaim.Entry, pdbs pdb.Limits,
 	nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType, queue *Queue, disruptionClass string,
 ) (*Candidate, error) {
 	node := newCandidateNode(entry)
@@ -192,7 +194,7 @@ func NewCandidate(ctx context.Context, podsByNode *clusterpod.Index[string], rec
 				recorder.Publish(disruptionevents.Blocked(node.Node, node.NodeClaim, pretty.Sentence(err.Error()))...)
 			}
 			err = fmt.Errorf("validating node for disruption, %w", err)
-			if node.Node == nil || !karpentercluster.Registered(entry) {
+			if node.Node == nil || !nodeclaim.Registered(entry) {
 				return nil, serrors.Wrap(err, "NodeClaim", klog.KObj(node.NodeClaim))
 			}
 			return nil, serrors.Wrap(err, "Node", klog.KObj(node.Node))
@@ -250,8 +252,8 @@ func NewCandidate(ctx context.Context, podsByNode *clusterpod.Index[string], rec
 }
 
 // newCandidateNode returns the candidate of a NodeClaim entry, with only its node: its view, entry and objects.
-func newCandidateNode(entry karpentercluster.NodeClaimEntry) *Candidate {
-	view := karpentercluster.ViewOfNodeClaim(entry)
+func newCandidateNode(entry nodeclaim.Entry) *Candidate {
+	view := nodeclaim.ViewOfNodeClaim(entry)
 	return &Candidate{NodeView: view, Entry: entry, NodeClaim: view.NodeClaim(), Node: view.Node()}
 }
 

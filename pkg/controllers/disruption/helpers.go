@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 
 	"github.com/awslabs/operatorpkg/serrors"
@@ -66,17 +68,17 @@ type SimulationOptions struct {
 func SimulateScheduling(ctx context.Context, kubeClient client.Client, provisioner *provisioning.Provisioner, clk clock.Clock, recorder events.Recorder,
 	schedulerOpts []scheduling.Options, simulationOpts SimulationOptions, candidates ...*Candidate,
 ) (scheduling.Results, error) {
-	candidateKeys := sets.New(lo.Map(candidates, func(t *Candidate, i int) karpentercluster.NodeKey { return t.Key() })...)
+	candidateKeys := sets.New(lo.Map(candidates, func(t *Candidate, i int) nodeclaim.NodeKey { return t.Key() })...)
 	// The cluster's capacity, as the provisioner schedules onto it.
 	activeNodes, deletingNodes := provisioner.ExistingNodes()
-	remainingNodes := lo.Filter(activeNodes, func(n karpentercluster.NodeView, _ int) bool {
+	remainingNodes := lo.Filter(activeNodes, func(n nodeclaim.NodeView, _ int) bool {
 		return !candidateKeys.Has(n.Key())
 	})
 
 	// We do one final check to ensure that the node that we are attempting to consolidate isn't
 	// already handled for deletion by some other controller. This could happen if the node was marked for deletion
 	// between returning the candidates and getting the remainingNodes above
-	if _, ok := lo.Find(deletingNodes, func(n karpentercluster.NodeView) bool {
+	if _, ok := lo.Find(deletingNodes, func(n nodeclaim.NodeView) bool {
 		return candidateKeys.Has(n.Key())
 	}); ok {
 		return scheduling.Results{}, errCandidateDeleting
@@ -241,7 +243,7 @@ func instanceTypesAreSubset(lhs []*cloudprovider.InstanceType, rhs []*cloudprovi
 
 // GetCandidates returns nodes that appear to be currently deprovisionable based off of their nodePool.
 // The candidates are the launched NodeClaims, with the pods bound to their Nodes, and their NodePools' instance types.
-func GetCandidates(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *pod.Index[string],
+func GetCandidates(ctx context.Context, nodeClaims *nodeclaim.Store, podsByNode *pod.Index[string],
 	instanceTypes *instancetype.Store, nodePools *karpentercluster.NodePools, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
@@ -253,7 +255,7 @@ func GetCandidates(ctx context.Context, nodeClaims *karpentercluster.NodeClaims,
 // candidates before filtering, so balanced scoring normalizes against the full pool.
 // The candidates' NodePools are read from nodePools, and TotalCost is each NodePool's
 // derived Cost rather than re-summed from candidates.
-func GetCandidatesWithTotals(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *pod.Index[string],
+func GetCandidatesWithTotals(ctx context.Context, nodeClaims *nodeclaim.Store, podsByNode *pod.Index[string],
 	instanceTypes *instancetype.Store, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, nodePools *karpentercluster.NodePools,
 ) ([]*Candidate, map[string]NodePoolTotals, error) {
@@ -269,15 +271,15 @@ func GetCandidatesWithTotals(ctx context.Context, nodeClaims *karpentercluster.N
 	var fixedNowClk clock.Clock = fixedNowClock{Clock: clk, now: clk.Now()}
 	// The candidates only read their entries; one that's written is copied first.
 	allNodes := launchedNodeClaims(nodeClaims)
-	allCandidates := lo.FilterMap(allNodes, func(n karpentercluster.NodeClaimEntry, _ int) (*Candidate, bool) {
+	allCandidates := lo.FilterMap(allNodes, func(n nodeclaim.Entry, _ int) (*Candidate, bool) {
 		cn, e := NewCandidate(ctx, podsByNode, recorder,
 			fixedNowClk, n, pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruptionClass)
 		return cn, e == nil
 	})
 	// Compute totals using ALL nodes for disruption cost denominator (RFC requirement:
 	// "Non-candidate nodes still contribute to the denominators").
-	nodePoolTotals := computeNodePoolTotals(ctx, allCandidates, lo.Map(allNodes, func(n karpentercluster.NodeClaimEntry, _ int) karpentercluster.NodeView {
-		return karpentercluster.ViewOfNodeClaim(n)
+	nodePoolTotals := computeNodePoolTotals(ctx, allCandidates, lo.Map(allNodes, func(n nodeclaim.Entry, _ int) nodeclaim.NodeView {
+		return nodeclaim.ViewOfNodeClaim(n)
 	}), nodePools)
 	filtered := lo.Filter(allCandidates, func(c *Candidate, _ int) bool { return shouldDisrupt(ctx, c) })
 	return filtered, nodePoolTotals, nil
@@ -286,7 +288,7 @@ func GetCandidatesWithTotals(ctx context.Context, nodeClaims *karpentercluster.N
 // GetCandidatesOf returns the candidates GetCandidates would return among the launched NodeClaims named, each read
 // from the store as it is now, such as a command's candidates as it's validated, without building a candidate of every
 // other node.
-func GetCandidatesOf(ctx context.Context, names []string, nodeClaims *karpentercluster.NodeClaims, podsByNode *pod.Index[string],
+func GetCandidatesOf(ctx context.Context, names []string, nodeClaims *nodeclaim.Store, podsByNode *pod.Index[string],
 	instanceTypes *instancetype.Store, nodePools *karpentercluster.NodePools, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
@@ -300,7 +302,7 @@ func GetCandidatesOf(ctx context.Context, names []string, nodeClaims *karpenterc
 	for _, name := range names {
 		// The candidates only read their entries; one that's written is copied first.
 		e, ok := nodeClaims.Get(name, client.UnsafeDisableDeepCopy)
-		if !ok || !karpentercluster.Launched(e) {
+		if !ok || !nodeclaim.Launched(e) {
 			continue
 		}
 		cn, err := NewCandidate(ctx, podsByNode, recorder, fixedNowClk, e, pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruptionClass)

@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"time"
 
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/patrickmn/go-cache"
 	"go.uber.org/multierr"
@@ -77,11 +79,11 @@ type Controller struct {
 	liveness       *Liveness
 
 	// nodeClaimsByProviderID maps a Node's and a ResourceSlice's events to the NodeClaim with the Node's providerID.
-	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
+	nodeClaimsByProviderID *clusternodeclaim.Index[string]
 }
 
 func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, podsBySimulatedNodeClaim *pod.Index[string],
-	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string], registrations *karpentercluster.Registrations, registrationHooks []cloudprovider.NodeLifecycleHook) *Controller {
+	nodeClaimsByProviderID *clusternodeclaim.Index[string], registrations *karpentercluster.Registrations, registrationHooks []cloudprovider.NodeLifecycleHook) *Controller {
 	return &Controller{
 		nodeClaimsByProviderID: nodeClaimsByProviderID,
 		clock:                  clk,

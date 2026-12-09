@@ -19,6 +19,8 @@ package hydration
 import (
 	"context"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/reasonable"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -34,7 +36,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
@@ -45,12 +46,12 @@ import (
 type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
-	nodeClaims    *karpentercluster.NodeClaims
+	nodeClaims    *nodeclaim.Store
 }
 
 // NewController returns the node hydration controller, which reconciles a NodeClaim when the Node it registered links
 // to it, or its NodeClass changes, as the NodeClaim store records them in the node state.
-func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodeClaims *karpentercluster.NodeClaims) *Controller {
+func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodeClaims *nodeclaim.Store) *Controller {
 	return &Controller{
 		nodeClaims:    nodeClaims,
 		kubeClient:    kubeClient,
@@ -63,7 +64,7 @@ func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudPr
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
 	e, ok := c.nodeClaims.Get(req.Name, client.UnsafeDisableDeepCopy)
-	nodeName := karpentercluster.ViewOfNodeClaim(e).NodeName()
+	nodeName := nodeclaim.ViewOfNodeClaim(e).NodeName()
 	if !ok || nodeName == "" || e.Object.Spec.NodeClassRef == nil {
 		return reconcile.Result{}, nil
 	}
@@ -93,8 +94,8 @@ func (c *Controller) Name() string {
 // entry names and its NodeClass. It reconciles a NodeClaim once its Node links to it, such as after both at startup,
 // and not on the NodeClaim's every status update.
 func (c *Controller) nodeClasses() source.SyncingSource {
-	return c.nodeClaims.Source(karpenterstate.SemanticTileOf(c.nodeClaims.Reader, func(_ string, e karpentercluster.NodeClaimEntry) any {
-		return nodeClassOf{Node: karpentercluster.ViewOfNodeClaim(e).NodeName(), NodeClass: e.Object.Spec.NodeClassRef}
+	return c.nodeClaims.Source(karpenterstate.SemanticTileOf(c.nodeClaims.Reader, func(_ string, e nodeclaim.Entry) any {
+		return nodeClassOf{Node: nodeclaim.ViewOfNodeClaim(e).NodeName(), NodeClass: e.Object.Spec.NodeClassRef}
 	}))
 }
 

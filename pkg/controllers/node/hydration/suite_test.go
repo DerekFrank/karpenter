@@ -20,6 +20,8 @@ import (
 	"context"
 	"testing"
 
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -34,7 +36,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/hydration"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -46,7 +47,7 @@ import (
 
 var ctx context.Context
 var hydrationController *hydration.Controller
-var nodeState *karpentercluster.NodeClaims
+var nodeState *clusternodeclaim.Store
 var env *test.Environment
 var cloudProvider *fake.CloudProvider
 
@@ -116,7 +117,7 @@ var _ = Describe("Hydration", func() {
 })
 
 var _ = Describe("Hydration Wakes", func() {
-	var nodes *karpentercluster.NodeClaims
+	var nodes *clusternodeclaim.Store
 	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
 	BeforeEach(func() {
 		nodes = nodeState

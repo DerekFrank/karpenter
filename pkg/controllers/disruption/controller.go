@@ -25,6 +25,8 @@ import (
 	"sync"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
@@ -66,10 +68,10 @@ import (
 // launchedNodeClaims returns the entries of the launched NodeClaims, the nodes disruption considers, with the store's
 // own objects: a caller copies one before changing or writing it. Disruption reads only the NodeClaim store for nodes;
 // the scheduling simulations read the rest of the cluster's capacity through the provisioner.
-func launchedNodeClaims(nodeClaims *karpentercluster.NodeClaims) []karpentercluster.NodeClaimEntry {
-	var nodes []karpentercluster.NodeClaimEntry
+func launchedNodeClaims(nodeClaims *nodeclaim.Store) []nodeclaim.Entry {
+	var nodes []nodeclaim.Entry
 	for _, e := range nodeClaims.List(client.UnsafeDisableDeepCopy) {
-		if karpentercluster.Launched(e) {
+		if nodeclaim.Launched(e) {
 			nodes = append(nodes, e)
 		}
 	}
@@ -77,14 +79,14 @@ func launchedNodeClaims(nodeClaims *karpentercluster.NodeClaims) []karpenterclus
 }
 
 // nominated returns whether the NodeClaim's node is nominated for a pending pod now, read from the store as it is now.
-func nominated(nodeClaims *karpentercluster.NodeClaims, nodeClaimName string) bool {
+func nominated(nodeClaims *nodeclaim.Store, nodeClaimName string) bool {
 	e, ok := nodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
-	return ok && karpentercluster.Nominated(e)
+	return ok && nodeclaim.Nominated(e)
 }
 
 // hasBufferPods returns whether the provisioner's last pass placed a virtual buffer pod on the NodeClaim's node, read
 // from the store as it is now.
-func hasBufferPods(nodeClaims *karpentercluster.NodeClaims, nodeClaimName string) bool {
+func hasBufferPods(nodeClaims *nodeclaim.Store, nodeClaimName string) bool {
 	e, _ := nodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
 	return nodeClaims.HasBufferPods(e)
 }
@@ -93,7 +95,7 @@ type Controller struct {
 	queue      *Queue
 	kubeClient client.Client
 	// nodeClaims are the managed nodes, and nodes the Nodes, whose repair policy matches wake the controller.
-	nodeClaims *karpentercluster.NodeClaims
+	nodeClaims *nodeclaim.Store
 	nodes      *node.Store
 	clusters   *karpentercluster.Clusters
 	podsByNode *pod.Index[string]
@@ -125,7 +127,7 @@ func WithMethods(methods ...Method) option.Function[ControllerOptions] {
 }
 
 func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Client, provisioner *provisioning.Provisioner,
-	cp cloudprovider.CloudProvider, recorder events.Recorder, nodeClaims *karpentercluster.NodeClaims, nodes *node.Store,
+	cp cloudprovider.CloudProvider, recorder events.Recorder, nodeClaims *nodeclaim.Store, nodes *node.Store,
 	clusters *karpentercluster.Clusters, podsByNode *pod.Index[string], instanceTypes *instancetype.Store,
 	nodeClasses *nodeclass.Store, repairPolicyMatcher *repair.PolicyMatcher, nodePools *karpentercluster.NodePools, queue *Queue,
 	opts ...option.Function[ControllerOptions]) *Controller {
@@ -154,7 +156,7 @@ func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Clien
 
 // NewMethods returns the disruption methods, in the order they run. repairPolicyMatcher is the matcher cluster state
 // matches Nodes with, nil when node repair is disabled.
-func NewMethods(ctx context.Context, clk clock.Clock, nodeClaims *karpentercluster.NodeClaims, nodes *node.Store,
+func NewMethods(ctx context.Context, clk clock.Clock, nodeClaims *nodeclaim.Store, nodes *node.Store,
 	podsByNode *pod.Index[string], instanceTypes *instancetype.Store, repairPolicyMatcher *repair.PolicyMatcher,
 	nodePools *karpentercluster.NodePools, kubeClient client.Client, provisioner *provisioning.Provisioner, cp cloudprovider.CloudProvider,
 	recorder events.Recorder, queue *Queue) []Method {
@@ -251,16 +253,16 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	// If Karpenter restarts or fails with an error during a disruption action, some nodes can be left tainted.
 	// Idempotently remove this taint from candidates that are not in the orchestration queue before continuing.
 	// Reboot bypasses the queue, so preserve its DisruptionReason during drain.
-	outdatedNodes := lo.Reject(launchedNodeClaims(c.nodeClaims), func(e karpentercluster.NodeClaimEntry, _ int) bool {
-		return c.queue.HasNode(e) || karpentercluster.ViewOfNodeClaim(e).Deleting() || karpentercluster.ViewOfNodeClaim(e).RebootInProgress()
+	outdatedNodes := lo.Reject(launchedNodeClaims(c.nodeClaims), func(e nodeclaim.Entry, _ int) bool {
+		return c.queue.HasNode(e) || nodeclaim.ViewOfNodeClaim(e).Deleting() || nodeclaim.ViewOfNodeClaim(e).RebootInProgress()
 	})
 	// Only the nodes whose entries still carry the taint or the condition are read from and patched through the client:
 	// a node whose entry lags its write is cleaned up on a later pass.
-	tainted := lo.Filter(outdatedNodes, func(e karpentercluster.NodeClaimEntry, _ int) bool {
-		node := karpentercluster.ViewOfNodeClaim(e).Node()
+	tainted := lo.Filter(outdatedNodes, func(e nodeclaim.Entry, _ int) bool {
+		node := nodeclaim.ViewOfNodeClaim(e).Node()
 		return node != nil && lo.ContainsBy(node.Spec.Taints, func(t corev1.Taint) bool { return t.MatchTaint(&v1.DisruptedNoScheduleTaint) })
 	})
-	conditioned := lo.Filter(outdatedNodes, func(e karpentercluster.NodeClaimEntry, _ int) bool {
+	conditioned := lo.Filter(outdatedNodes, func(e nodeclaim.Entry, _ int) bool {
 		return e.Object.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeDisruptionReason) != nil
 	})
 	if err := RequireNoScheduleTaint(ctx, c.kubeClient, false, tainted...); err != nil {

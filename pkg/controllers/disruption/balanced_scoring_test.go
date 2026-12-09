@@ -26,6 +26,8 @@ import (
 	"fmt"
 	"math"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -34,7 +36,6 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -120,8 +121,8 @@ func makePod(name string, deletionCost string) *corev1.Pod {
 
 // candidateNodes extracts the node views from candidates for use as
 // the allNodes parameter to computeNodePoolTotals in tests.
-func candidateNodes(candidates []*Candidate) []karpentercluster.NodeView {
-	nodes := make([]karpentercluster.NodeView, len(candidates))
+func candidateNodes(candidates []*Candidate) []nodeclaim.NodeView {
+	nodes := make([]nodeclaim.NodeView, len(candidates))
 	for i, c := range candidates {
 		nodes[i] = c.NodeView
 	}

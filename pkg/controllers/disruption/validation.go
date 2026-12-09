@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 
 	"github.com/samber/lo"
@@ -101,7 +103,7 @@ type Validator interface {
 // skip the validation TTL for all but the first command.
 type validation struct {
 	clock         clock.Clock
-	nodeClaims    *karpentercluster.NodeClaims
+	nodeClaims    *nodeclaim.Store
 	podsByNode    *pod.Index[string]
 	instanceTypes *instancetype.Store
 	nodePools     *karpentercluster.NodePools

@@ -22,6 +22,8 @@ import (
 	"regexp"
 	"time"
 
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/reasonable"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -67,8 +69,8 @@ type Controller struct {
 	cloudProvider cloudprovider.CloudProvider
 	nodes         *clusternode.Store
 	// nodeClaims and nodeClaimsByProviderID find an unhealthy Node's NodeClaim by its providerID.
-	nodeClaims             *karpentercluster.NodeClaims
-	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
+	nodeClaims             *clusternodeclaim.Store
+	nodeClaimsByProviderID *clusternodeclaim.Index[string]
 	policies               []replacePolicy
 	// nodePools and clusters hold the counts of the Nodes, and of those a replace policy matches, per NodePool
 	// (LegacyNodeHealth) and across the cluster (NodeHealth), which Register derives with the policies.
@@ -97,7 +99,7 @@ type replacePolicy struct {
 
 // NewController constructs a controller instance
 func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodes *clusternode.Store,
-	nodeClaims *karpentercluster.NodeClaims, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string],
+	nodeClaims *clusternodeclaim.Store, nodeClaimsByProviderID *clusternodeclaim.Index[string],
 	nodePools *karpentercluster.NodePools, clusters *karpentercluster.Clusters, clock clock.Clock, recorder events.Recorder) *Controller {
 	var policies []replacePolicy
 	for _, policy := range cloudProvider.RepairPolicies() {

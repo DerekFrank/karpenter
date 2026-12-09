@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"testing"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -67,9 +69,9 @@ func BenchmarkNewTopologyExistingNodes(b *testing.B) {
 				}
 			}
 			kubeClient := fakecr.NewClientBuilder().WithObjects(objs...).Build()
-			var views []karpentercluster.NodeView
+			var views []nodeclaim.NodeView
 			for _, e := range state.Nodes.Unmanaged(client.UnsafeDisableDeepCopy) {
-				views = append(views, karpentercluster.ViewOfNode(e))
+				views = append(views, nodeclaim.ViewOfNode(e))
 			}
 			nodePools := benchNodePools(1)
 			itsByNP := map[string][]*cloudprovider.InstanceType{nodePools[0].Name: instanceTypes}

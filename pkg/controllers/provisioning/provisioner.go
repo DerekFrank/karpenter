@@ -25,6 +25,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
@@ -100,7 +102,7 @@ type Provisioner struct {
 	volumeTopology *scheduler.VolumeTopology
 	// nodeClaims are the managed nodes, nodes the Nodes, of which the unmanaged ones are capacity too, pods the pods,
 	// clusters the cluster-wide counts, and podsByNode and podsByDaemonSet the pods by Node and by DaemonSet.
-	nodeClaims      *karpentercluster.NodeClaims
+	nodeClaims      *nodeclaim.Store
 	nodes           *node.Store
 	pods            *clusterpod.Store
 	clusters        *karpentercluster.Clusters
@@ -122,8 +124,8 @@ type Provisioner struct {
 	predictionStore            *prediction.Store
 	// nomination is the handle of the holds the provisioner makes on NodeClaims, bufferPods that of the buffer pods its
 	// last pass placed on each NodeClaim's node, and podScheduling that of what it decides about each pod.
-	nomination    *karpentercluster.Nomination
-	bufferPods    *karpentercluster.BufferPods
+	nomination    *nodeclaim.Nomination
+	bufferPods    *nodeclaim.BufferPods
 	podScheduling *clusterpod.Scheduling
 	// awaiting is whether the last pass consumed a batch, then waited for the NodeClaims launching to launch, or for a
 	// NodePool's pending instance types: the pass the wait's end wakes schedules that batch without waiting on the
@@ -134,12 +136,12 @@ type Provisioner struct {
 }
 
 func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
-	nodeClaims *karpentercluster.NodeClaims, nodes *node.Store, pods *clusterpod.Store, clusters *karpentercluster.Clusters,
+	nodeClaims *nodeclaim.Store, nodes *node.Store, pods *clusterpod.Store, clusters *karpentercluster.Clusters,
 	podsByNode *clusterpod.Index[string], podsByDaemonSet *clusterpod.Index[types.NamespacedName], daemonSets *daemonset.Store,
 	instanceTypes *instancetype.Store, nodeClasses *nodeclass.Store, nodePools *karpentercluster.NodePools,
 	capacityQuotas *karpentercluster.CapacityQuotas, clock clock.Clock, deviceAllocationController *deviceallocation.Controller,
-	virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, nomination *karpentercluster.Nomination,
-	bufferPods *karpentercluster.BufferPods, podScheduling *clusterpod.Scheduling,
+	virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, nomination *nodeclaim.Nomination,
+	bufferPods *nodeclaim.BufferPods, podScheduling *clusterpod.Scheduling,
 ) *Provisioner {
 	p := &Provisioner{
 		batcher:         NewBatcher[types.UID](clock),
@@ -467,7 +469,7 @@ var ErrNodePoolsNotFound = errors.New("no nodepools found")
 func (p *Provisioner) NewScheduler(
 	ctx context.Context,
 	pods []*corev1.Pod,
-	nodeViews []karpentercluster.NodeView,
+	nodeViews []nodeclaim.NodeView,
 	deletingPodUIDs sets.Set[types.UID],
 	opts ...scheduler.Options,
 ) (*scheduler.Scheduler, error) {
@@ -559,19 +561,19 @@ func (p *Provisioner) NewScheduler(
 // still launching has no capacity yet, so it's neither: a decision waits for it (NodeClaimsLaunched). A registering
 // Node is represented by its NodeClaim, so it counts once. The views share cluster state's objects and usage; the
 // scheduler copies what it adds simulated pods to.
-func (p *Provisioner) ExistingNodes() (active, deleting []karpentercluster.NodeView) {
+func (p *Provisioner) ExistingNodes() (active, deleting []nodeclaim.NodeView) {
 	for _, nc := range p.nodeClaims.List(client.UnsafeDisableDeepCopy) {
-		if !karpentercluster.Launched(nc) {
+		if !nodeclaim.Launched(nc) {
 			continue
 		}
-		if v := karpentercluster.ViewOfNodeClaim(nc); v.Deleting() {
+		if v := nodeclaim.ViewOfNodeClaim(nc); v.Deleting() {
 			deleting = append(deleting, v)
 		} else {
 			active = append(active, v)
 		}
 	}
 	for _, n := range p.nodes.Unmanaged(client.UnsafeDisableDeepCopy) {
-		if v := karpentercluster.ViewOfNode(n); v.Deleting() {
+		if v := nodeclaim.ViewOfNode(n); v.Deleting() {
 			deleting = append(deleting, v)
 		} else {
 			active = append(active, v)
@@ -583,7 +585,7 @@ func (p *Provisioner) ExistingNodes() (active, deleting []karpentercluster.NodeV
 
 // CurrentlyReschedulablePods returns copies of the pods bound to the nodes, read from the pod store, that can
 // reschedule now: those the PodDisruptionBudgets let go.
-func (p *Provisioner) CurrentlyReschedulablePods(ctx context.Context, nodes ...karpentercluster.NodeView) ([]*corev1.Pod, error) {
+func (p *Provisioner) CurrentlyReschedulablePods(ctx context.Context, nodes ...nodeclaim.NodeView) ([]*corev1.Pod, error) {
 	var pods []*corev1.Pod
 	for _, n := range nodes {
 		pods = append(pods, clusterpod.BoundTo(p.podsByNode, n.NodeName())...)

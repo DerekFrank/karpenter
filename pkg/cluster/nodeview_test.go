@@ -20,6 +20,8 @@ import (
 	"context"
 	"maps"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -83,14 +85,14 @@ var _ = Describe("Node model", func() {
 			}}}},
 		}
 	}
-	entry := func(name string) NodeClaimEntry {
+	entry := func(name string) nodeclaim.Entry {
 		GinkgoHelper()
 		e, ok := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
 		Expect(ok).To(BeTrue())
 		return e
 	}
 	// entryOf is entry through g, for a check inside Eventually.
-	entryOf := func(g Gomega, name string) NodeClaimEntry {
+	entryOf := func(g Gomega, name string) nodeclaim.Entry {
 		e, ok := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
 		g.Expect(ok).To(BeTrue())
 		return e
@@ -105,13 +107,13 @@ var _ = Describe("Node model", func() {
 
 	It("should show a pod bound to a registered Node in its NodeClaim entry's usage", func() {
 		apply(nodeClaim("nc", "fake://p1"))
-		Expect(InFlight(entry("nc"))).To(BeTrue(), "a NodeClaim without a Node is in flight")
+		Expect(nodeclaim.InFlight(entry("nc"))).To(BeTrue(), "a NodeClaim without a Node is in flight")
 		apply(node("n1", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"}))
 		Eventually(func(g Gomega) {
 			e := entryOf(g, "nc")
 			g.Expect(e.Derived.Linked.Node).ToNot(BeNil())
 			g.Expect(e.Derived.Linked.Node.Name).To(Equal("n1"))
-			g.Expect(Registered(e)).To(BeTrue())
+			g.Expect(nodeclaim.Registered(e)).To(BeTrue())
 			g.Expect(e.Derived.Linked.Usage.Pods).To(BeZero())
 		}).Should(Succeed())
 
@@ -121,7 +123,7 @@ var _ = Describe("Node model", func() {
 			e := entryOf(g, "nc")
 			g.Expect(e.Derived.Linked.Usage.Pods).To(Equal(2), "the pods bound to the Node, on its NodeClaim's entry")
 			g.Expect(e.Derived.Linked.Usage.Requests.Cpu().String()).To(Equal("1500m"))
-			requests := ViewOfNodeClaim(e).PodRequests()
+			requests := nodeclaim.ViewOfNodeClaim(e).PodRequests()
 			g.Expect(requests.Cpu().String()).To(Equal("1500m"))
 			nodeEntry, _ := s.Nodes.Get("n1")
 			g.Expect(nodeEntry.Derived.Usage.Pods).To(Equal(2), "the Node's own entry")
@@ -138,7 +140,7 @@ var _ = Describe("Node model", func() {
 			e := entryOf(g, "nc")
 			g.Expect(e.Derived.Linked.Node).To(BeNil(), "the owner reference is gone")
 			g.Expect(e.Derived.Linked.Usage.Pods).To(BeZero())
-			g.Expect(InFlight(e)).To(BeTrue())
+			g.Expect(nodeclaim.InFlight(e)).To(BeTrue())
 		}).Should(Succeed())
 
 		n := node("n1", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"})
@@ -201,7 +203,7 @@ var _ = Describe("Node model", func() {
 		Eventually(func(g Gomega) {
 			recreated := entryOf(g, "nc")
 			g.Expect(recreated.Derived.Linked.Node).To(BeNil(), "the new NodeClaim got the old NodeClaim's Node")
-			g.Expect(InFlight(recreated)).To(BeTrue())
+			g.Expect(nodeclaim.InFlight(recreated)).To(BeTrue())
 		}).Should(Succeed())
 
 		// A Node whose owner reference names the new UID links.
@@ -215,7 +217,7 @@ var _ = Describe("Node model", func() {
 		apply(nodeClaim("nc", "fake://p1"), node("registering", "fake://p1", "", nil), plainNode())
 		Eventually(unmanaged).Should(ConsistOf("plain"))
 		Eventually(func(g Gomega) {
-			g.Expect(InFlight(entryOf(g, "nc"))).To(BeTrue(), "the registering Node's NodeClaim counts it, in flight")
+			g.Expect(nodeclaim.InFlight(entryOf(g, "nc"))).To(BeTrue(), "the registering Node's NodeClaim counts it, in flight")
 		}).Should(Succeed())
 
 		// A plain Node a NodeClaim's owner reference comes to name is managed.
@@ -232,22 +234,27 @@ var _ = Describe("Node model", func() {
 	It("should read a node's labels as capacity quotas do", func() {
 		nc := nodeClaim("nc", "fake://p1")
 		for _, c := range []struct {
-			name string
-			node *corev1.Node
+			name       string
+			node       *corev1.Node
+			registered bool
 		}{
-			{"in flight", nil},
-			{"unregistered Node", node("n", "fake://p1", "nc", nil)},
-			{"registered Node", node("n", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"})},
+			{"in flight", nil, false},
+			{"unregistered Node", node("n", "fake://p1", "nc", nil), false},
+			{"registered Node", node("n", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"}), true},
 		} {
-			view := ViewOfNodeClaim(NodeClaimEntry{Object: nc, Derived: NodeClaimDerived{Linked: LinkedNode{Node: c.node}}})
-			Expect(view.Labels()).To(Equal(nodeLabels(nc, c.node)), c.name)
+			view := nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: c.node}}})
+			want := nc.Labels
+			if c.registered {
+				want = c.node.Labels
+			}
+			Expect(view.Labels()).To(Equal(want), c.name)
 		}
-		Expect(ViewOfNodeClaim(NodeClaimEntry{Object: nc}).Labels()).To(HaveKey("claim"), "in flight, the NodeClaim's labels")
+		Expect(nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nc}).Labels()).To(HaveKey("claim"), "in flight, the NodeClaim's labels")
 		registered := node("n", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"})
-		Expect(ViewOfNodeClaim(NodeClaimEntry{Object: nc, Derived: NodeClaimDerived{Linked: LinkedNode{Node: registered}}}).Labels()).To(HaveKey("node"), "registered, the Node's labels")
+		Expect(nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: registered}}}).Labels()).To(HaveKey("node"), "registered, the Node's labels")
 		plain := plainNode()
 		plain.Labels = map[string]string{"unmanaged": "label"}
-		Expect(ViewOfNode(clusternode.Entry{Object: plain}).Labels()).To(Equal(nodeLabels(nil, plain)), "an unmanaged Node")
+		Expect(nodeclaim.ViewOfNode(clusternode.Entry{Object: plain}).Labels()).To(Equal(plain.Labels), "an unmanaged Node")
 	})
 	It("should derive a Node's requirements from its labels, recomputed when the Node changes and not when pods bind to it", func() {
 		apply(nodeClaim("nc", "fake://p1"))
@@ -269,7 +276,7 @@ var _ = Describe("Node model", func() {
 		Eventually(func(g Gomega) {
 			e, _ := s.Nodes.Get("n1")
 			g.Expect(e.Derived.Requirements.Has("team")).To(BeTrue())
-			g.Expect(ViewOfNodeClaim(entryOf(g, "nc")).Requirements().Has("team")).To(BeTrue(), "the view reads the relabeled Node's requirements")
+			g.Expect(nodeclaim.ViewOfNodeClaim(entryOf(g, "nc")).Requirements().Has("team")).To(BeTrue(), "the view reads the relabeled Node's requirements")
 		}).Should(Succeed())
 	})
 	It("should read a node's requirements from its NodeClaim's until its Node registers, and complete from then", func() {
@@ -287,7 +294,7 @@ var _ = Describe("Node model", func() {
 			{"unregistered Node", unregistered, false},
 			{"registered Node", registered, true},
 		} {
-			view := ViewOfNodeClaim(NodeClaimEntry{Object: nc, Derived: NodeClaimDerived{Linked: LinkedNode{Node: c.node, Requirements: shared}}})
+			view := nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: c.node, Requirements: shared}}})
 			Expect(view.Complete()).To(Equal(c.complete), c.name)
 			if c.complete {
 				Expect(view.Requirements().Same(shared)).To(BeTrue(), "%s: the Node's derived requirements", c.name)
@@ -297,7 +304,7 @@ var _ = Describe("Node model", func() {
 		}
 		plain := plainNode()
 		plainShared := scheduling.Share(scheduling.NewLabelRequirements(map[string]string{"unmanaged": "label"}))
-		view := ViewOfNode(clusternode.Entry{Object: plain, Derived: clusternode.Derived{Requirements: plainShared}})
+		view := nodeclaim.ViewOfNode(clusternode.Entry{Object: plain, Derived: clusternode.Derived{Requirements: plainShared}})
 		Expect(view.Complete()).To(BeTrue(), "an unmanaged Node")
 		Expect(view.Requirements().Same(plainShared)).To(BeTrue(), "an unmanaged Node's derived requirements")
 		clone := view.Requirements().Clone()
@@ -371,7 +378,7 @@ var _ = Describe("Node model", func() {
 	viewCount := func() int {
 		n := 0
 		for _, e := range s.NodeClaims.List(client.UnsafeDisableDeepCopy) {
-			if Launched(e) {
+			if nodeclaim.Launched(e) {
 				n++
 			}
 		}
@@ -396,7 +403,7 @@ var _ = Describe("Node model", func() {
 		apply(node("n1", "fake://p1", "", nil))
 
 		Eventually(viewCount).Should(BeZero())
-		Eventually(func() []NodeClaimEntry { return s.NodePools.LaunchedNodes("default") }).Should(BeEmpty())
+		Eventually(func() []nodeclaim.Entry { return s.NodePools.LaunchedNodes("default") }).Should(BeEmpty())
 	})
 	It("should read an unmanaged Node, with no owning NodeClaim and no NodePool label, as its own node", func() {
 		plain := plainNode()
@@ -407,8 +414,8 @@ var _ = Describe("Node model", func() {
 		Eventually(viewCount).Should(Equal(2))
 		Eventually(unmanaged).Should(ConsistOf("plain"))
 		e, _ := s.Nodes.Get("plain")
-		Expect(ViewOfNode(e).Managed()).To(BeFalse())
-		Expect(ViewOfNode(e).NodeClaim()).To(BeNil())
+		Expect(nodeclaim.ViewOfNode(e).Managed()).To(BeFalse())
+		Expect(nodeclaim.ViewOfNode(e).NodeClaim()).To(BeNil())
 
 		// Once a NodeClaim's owner reference names it, it's that NodeClaim's node. The providerID links nothing.
 		apply(nodeClaim("claiming", "fake://p2"))
@@ -439,9 +446,9 @@ var _ = Describe("Node model", func() {
 
 		Eventually(viewCount).Should(Equal(2))
 		e := entry("nc")
-		Expect(Nominated(e)).To(BeTrue())
+		Expect(nodeclaim.Nominated(e)).To(BeTrue())
 		Expect(s.NodeClaims.BufferPodCount(e)).To(Equal(2))
-		Expect(ViewOfNodeClaim(entry("marked")).Deleting()).To(BeTrue())
+		Expect(nodeclaim.ViewOfNodeClaim(entry("marked")).Deleting()).To(BeTrue())
 	})
 	It("should count an initialized NodeClaim whose Node is missing as NotReady for disruption budgets", func() {
 		nc := nodeClaim("nc", "fake://p1")
@@ -474,7 +481,7 @@ var _ = Describe("Node model", func() {
 		apply(nodeClaim("nc", "fake://p2"))
 		Eventually(viewCount).Should(Equal(1))
 		Eventually(func(g Gomega) {
-			g.Expect(ViewOfNodeClaim(entryOf(g, "nc")).Deleting()).To(BeFalse())
+			g.Expect(nodeclaim.ViewOfNodeClaim(entryOf(g, "nc")).Deleting()).To(BeFalse())
 		}).Should(Succeed())
 	})
 })
@@ -497,7 +504,7 @@ var _ = Describe("NodeView Managed and Deleting", func() {
 		func(owners []metav1.OwnerReference, labels map[string]string) {
 			for _, deletion := range []*metav1.Time{nil, deleting} {
 				node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n", Labels: labels, OwnerReferences: owners, DeletionTimestamp: deletion}}
-				v := ViewOfNode(clusternode.Entry{Object: node})
+				v := nodeclaim.ViewOfNode(clusternode.Entry{Object: node})
 				Expect(v.Managed()).To(Equal(!clusternode.Unmanaged(node)))
 				Expect(v.Deleting()).To(Equal(clusternode.Unmanaged(node) && deletion != nil), "a managed node's deletion follows its NodeClaim")
 			}

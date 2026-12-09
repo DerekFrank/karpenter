@@ -19,6 +19,8 @@ package cluster
 import (
 	"slices"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -88,12 +90,12 @@ func expectNodePoolMembers(s State, np string) {
 func checkNodePoolMembers(g Gomega, s State, np string) {
 	var want, got []string
 	for _, e := range s.NodeClaims.List() {
-		if Launched(e) && e.Object.Labels[v1.NodePoolLabelKey] == np {
-			want = append(want, ViewOfNodeClaim(e).ProviderID())
+		if nodeclaim.Launched(e) && e.Object.Labels[v1.NodePoolLabelKey] == np {
+			want = append(want, nodeclaim.ViewOfNodeClaim(e).ProviderID())
 		}
 	}
 	for _, n := range s.NodePools.LaunchedNodes(np) {
-		got = append(got, ViewOfNodeClaim(n).ProviderID())
+		got = append(got, nodeclaim.ViewOfNodeClaim(n).ProviderID())
 	}
 	// Both reads return their members sorted.
 	slices.Sort(want)

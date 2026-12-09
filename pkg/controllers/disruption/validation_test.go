@@ -20,6 +20,8 @@ import (
 	"context"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -28,7 +30,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -230,7 +231,7 @@ func (t *TestConsolidationValidator) Validate(ctx context.Context, cmd disruptio
 	nodes := make([]*corev1.Node, len(entries))
 	nodeClaims := make([]*v1.NodeClaim, len(entries))
 	for i, nodeEntry := range entries {
-		nodes[i] = karpentercluster.ViewOfNodeClaim(nodeEntry).Node().DeepCopy()
+		nodes[i] = nodeclaim.ViewOfNodeClaim(nodeEntry).Node().DeepCopy()
 		nodeClaims[i] = nodeEntry.Object.DeepCopy()
 	}
 	if t.blocked {

@@ -19,8 +19,12 @@ package cluster
 import (
 	"fmt"
 	"iter"
+	"reflect"
 	"slices"
 	"strings"
+
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/holds"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -94,7 +98,7 @@ func (q *Quota) Equal(o *Quota) bool {
 // quota's selector, with a well known label they leave open taking any value while the node isn't complete, since a
 // NodeClaim's requirements leave open a label such as its zone until it launches, and a custom label they don't
 // define won't be on the node. A complete node's requirements are its labels, so a missing key is an absent label.
-func (q *Quota) Selects(view NodeView) bool {
+func (q *Quota) Selects(view nodeclaim.NodeView) bool {
 	if view.Complete() {
 		return view.Requirements().IsCompatible(q.requirements)
 	}
@@ -166,7 +170,7 @@ func enforcedQuota(_ string, t state.Object[*autoscalingv1beta1.CapacityQuota]) 
 func ownQuota(name string, _ state.Object[*autoscalingv1beta1.CapacityQuota]) string { return name }
 
 // selects returns whether q, nil for a quota that isn't enforced, selects the node.
-func selects(q *Quota, view NodeView) bool { return q != nil && q.Selects(view) }
+func selects(q *Quota, view nodeclaim.NodeView) bool { return q != nil && q.Selects(view) }
 
 // nodeClaimQuotaUsage is a NodeClaim's contribution to a quota's Used: its launch capacity (launchCapacity) and one
 // resources.Node. It covers what's held for the NodeClaim once it counts a capacity (resources.Resources.Covers), the
@@ -193,7 +197,7 @@ type quotaInputs struct {
 	largest      resources.Resources // bounded: resource names; its Derived.LaunchCapacity
 }
 
-func quotaInputsOf(_ string, e NodeClaimEntry) quotaInputs {
+func quotaInputsOf(_ string, e nodeclaim.Entry) quotaInputs {
 	return quotaInputs{nodeClaim: e.Object, node: e.Derived.Linked.Node, requirements: e.Derived.Linked.Requirements,
 		largest: e.Derived.LaunchCapacity}
 }
@@ -215,8 +219,8 @@ func (q quotaInputs) launchCapacity() corev1.ResourceList {
 
 // view is the NodeClaim's view as Quota.Selects reads it: ViewOfNodeClaim's, without the usage and the daemon overhead
 // it doesn't read.
-func (q quotaInputs) view() NodeView {
-	return NodeView{nodeClaim: q.nodeClaim, node: q.node, requirements: q.requirements}
+func (q quotaInputs) view() nodeclaim.NodeView {
+	return nodeclaim.ViewOfLinked(q.nodeClaim, q.node, q.requirements)
 }
 
 // nodeQuotaUsage is a Node's contribution to a quota's Used: its capacity and one resources.Node.
@@ -259,7 +263,7 @@ type CapacityQuotas struct {
 
 // newCapacityQuotas returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores. Its CapacityQuota
 // store follows from, the newest version of each CapacityQuota, only with the CapacityQuota feature gate.
-func newCapacityQuotas(follows bool, clk clock.Clock, from *overlay.Source, nodeClaims *NodeClaims, nodes *node.Store) *CapacityQuotas {
+func newCapacityQuotas(follows bool, clk clock.Clock, from *overlay.Source, nodeClaims *nodeclaim.Store, nodes *node.Store) *CapacityQuotas {
 	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields](from, state.WithClock(clk))
 	s := &CapacityQuotas{Reader: quotas.Reader, quotas: quotas, follows: follows,
 		byEnforced: state.NewIndex(quotas, func(_ string, e CapacityQuotaEntry) []*Quota {
@@ -270,7 +274,7 @@ func newCapacityQuotas(follows bool, clk clock.Clock, from *overlay.Source, node
 	// that moves them recounts it one hop later.
 	inputs := state.TileOf(nodeClaims.Reader, quotaInputsOf)
 	s.used = state.DeriveFrom(inputs, quotas, s.nodeClaimQuotas, nodeClaimQuotaUsage, usedField,
-		state.OnExpire(countHoldExpiry(metrics.CapacityQuotaClaimStore)))
+		state.OnExpire(holds.CountExpiry(metrics.CapacityQuotaClaimStore)))
 	state.DeriveFrom(state.EntryTile(nodes.Reader), quotas, s.nodeQuotas, nodeQuotaUsage, usedField)
 	state.DeriveFrom(inputs, quotas, s.nodeClaimQuotas, nodeClaimCountedUsage, countedField)
 	state.DeriveFrom(state.EntryTile(nodes.Reader), quotas, s.nodeQuotas, nodeQuotaUsage, countedField)
@@ -281,7 +285,7 @@ func newCapacityQuotas(follows bool, clk clock.Clock, from *overlay.Source, node
 // nodeClaimQuotas are the quotas a NodeClaim counts against: those whose enforced selector selects its node, while it
 // counts.
 func (s *CapacityQuotas) nodeClaimQuotas(_ string, q quotaInputs) state.GenericSelector[string] {
-	if nodeClaimDeleting(q.nodeClaim) {
+	if nodeclaim.DeletingForLimits(q.nodeClaim) {
 		return nil
 	}
 	return quotaSelector{quotas: s, view: q.view()}
@@ -293,7 +297,7 @@ func (s *CapacityQuotas) nodeQuotas(_ string, e node.Entry) state.GenericSelecto
 	if !node.Unmanaged(e.Object) {
 		return nil
 	}
-	return quotaSelector{quotas: s, view: ViewOfNode(e)}
+	return quotaSelector{quotas: s, view: nodeclaim.ViewOfNode(e)}
 }
 
 // quotaSelector is the quotas a node counts against: those whose enforced quota selects its view (Quota.Selects), by
@@ -302,7 +306,7 @@ func (s *CapacityQuotas) nodeQuotas(_ string, e node.Entry) state.GenericSelecto
 // as the sweep of every source that quota moved, in the commit that writes it.
 type quotaSelector struct {
 	quotas *CapacityQuotas
-	view   NodeView
+	view   nodeclaim.NodeView
 }
 
 // Resolve returns the enforced quotas that select the node, from the quota store, under its lock.
@@ -333,9 +337,9 @@ func (q quotaSelector) Equal(o state.GenericSelector[string]) bool {
 		return false
 	}
 	if q.view.Complete() {
-		return q.view.requirements.Same(x.view.requirements)
+		return q.view.Requirements().Same(x.view.Requirements())
 	}
-	return sameRequirements(q.view.nodeClaim.Spec.Requirements, x.view.nodeClaim.Spec.Requirements)
+	return nodeclaim.SameRequirements(q.view.NodeClaim().Spec.Requirements, x.view.NodeClaim().Spec.Requirements)
 }
 
 // Quotas returns the quotas Karpenter enforces, sorted by name. They're shared; never modify one.
@@ -419,3 +423,6 @@ func (s *CapacityQuotas) Reserve(nodeClaimName string, requirements []scheduling
 func QuotaHeld(f CapacityQuotaFields) corev1.ResourceList {
 	return heldBeyond(f.Used, f.Counted)
 }
+
+// same returns whether two maps or two slices are the same one, by reference.
+func same(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }

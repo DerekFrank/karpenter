@@ -22,9 +22,9 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -33,7 +33,7 @@ import (
 var _ = Describe("NodeView Reboot", func() {
 	// managedView builds the view of an initialized, registered, managed node. rebootStatus, when non-empty, sets
 	// the Rebooting condition to that status; taints are placed on the Node.
-	managedView := func(rebootStatus metav1.ConditionStatus, taints ...corev1.Taint) karpentercluster.NodeView {
+	managedView := func(rebootStatus metav1.ConditionStatus, taints ...corev1.Taint) nodeclaim.NodeView {
 		nc := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: "default"}}})
 		n := test.Node(test.NodeOptions{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 			v1.NodePoolLabelKey:        "default",
@@ -47,7 +47,7 @@ var _ = Describe("NodeView Reboot", func() {
 		case metav1.ConditionFalse:
 			nc.StatusConditions().SetFalse(v1.ConditionTypeRebooting, v1.RebootReasonSucceeded, "done")
 		}
-		return karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nc, Derived: karpentercluster.NodeClaimDerived{Linked: karpentercluster.LinkedNode{Node: n}}})
+		return nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: n}}})
 	}
 
 	Context("RebootInProgress", func() {
@@ -61,7 +61,7 @@ var _ = Describe("NodeView Reboot", func() {
 			Expect(managedView("").RebootInProgress()).To(BeFalse())
 		})
 		It("is false when the node has no NodeClaim", func() {
-			Expect(karpentercluster.ViewOfNode(node.Entry{Object: test.Node()}).RebootInProgress()).To(BeFalse())
+			Expect(nodeclaim.ViewOfNode(node.Entry{Object: test.Node()}).RebootInProgress()).To(BeFalse())
 		})
 	})
 

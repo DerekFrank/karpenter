@@ -29,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 
 	"github.com/samber/lo"
@@ -136,15 +138,15 @@ func (f *storeFixture) ingest() {
 
 // snapshot is the scheduler's existing capacity: each launched NodeClaim's node that isn't deleting, and each unmanaged
 // Node, read without a copy.
-func (f *storeFixture) snapshot() []karpentercluster.NodeView {
-	var nodes []karpentercluster.NodeView
+func (f *storeFixture) snapshot() []clusternodeclaim.NodeView {
+	var nodes []clusternodeclaim.NodeView
 	for _, e := range f.cs.NodeClaims.List(client.UnsafeDisableDeepCopy) {
-		if karpentercluster.Launched(e) && !karpentercluster.ViewOfNodeClaim(e).Deleting() {
-			nodes = append(nodes, karpentercluster.ViewOfNodeClaim(e))
+		if clusternodeclaim.Launched(e) && !clusternodeclaim.ViewOfNodeClaim(e).Deleting() {
+			nodes = append(nodes, clusternodeclaim.ViewOfNodeClaim(e))
 		}
 	}
 	for _, e := range f.cs.Nodes.Unmanaged(client.UnsafeDisableDeepCopy) {
-		nodes = append(nodes, karpentercluster.ViewOfNode(e))
+		nodes = append(nodes, clusternodeclaim.ViewOfNode(e))
 	}
 	return nodes
 }

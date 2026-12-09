@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"time"
 
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/patrickmn/go-cache"
 	corev1 "k8s.io/api/core/v1"
@@ -38,7 +40,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
@@ -56,7 +57,7 @@ type Controller struct {
 	lastScanned   *cache.Cache
 	// nodeClaimsByProviderID maps a Node's events to the NodeClaim with its providerID, and nodes and nodesByProviderID
 	// find a NodeClaim's Nodes by its providerID.
-	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
+	nodeClaimsByProviderID *clusternodeclaim.Index[string]
 	nodes                  *clusternode.Store
 	nodesByProviderID      *clusternode.Index[string]
 }
@@ -75,7 +76,7 @@ const scanPeriod = 10 * time.Minute
 // NewController returns the NodeClaim consistency controller, which reconciles a NodeClaim when it or the Node with its
 // providerID changes, finding the NodeClaim of a Node through the node state.
 func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder,
-	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string], nodes *clusternode.Store, nodesByProviderID *clusternode.Index[string]) *Controller {
+	nodeClaimsByProviderID *clusternodeclaim.Index[string], nodes *clusternode.Store, nodesByProviderID *clusternode.Index[string]) *Controller {
 	return &Controller{
 		nodeClaimsByProviderID: nodeClaimsByProviderID,
 		nodes:                  nodes,

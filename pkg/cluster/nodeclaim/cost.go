@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package cluster
+package nodeclaim
 
 import (
 	"context"
@@ -49,17 +49,6 @@ func CostOf(price float64) Cost { return Cost(math.Round(price * 1e6)) }
 // PerHour returns the cost per hour.
 func (c Cost) PerHour() float64 { return float64(c) / 1e6 }
 
-// costSum is a contribution of a Cost to a field that sums every source's. The zero costSum contributes nothing.
-type costSum Cost
-
-// Update returns f with x in place of prev.
-func (x costSum) Update(f Cost, prev costSum) Cost { return f + Cost(x) - Cost(prev) }
-
-// Covers returns false: nothing reserves against the field, and a hold of it ends only by Release or expiry.
-func (costSum) Covers(costSum) bool { return false }
-
-func (x costSum) Equal(o costSum) bool { return x == o }
-
 // pricedOffering is what a NodeClaim is priced by: its NodeClass's instance type's offering in its zone and capacity
 // type and, for a NodeClaim of a reservation, of its reservation.
 type pricedOffering struct {
@@ -80,27 +69,27 @@ type nodeClaimCost struct {
 	unpriced sync.Map
 }
 
-// deriveCost prices each NodeClaim with every costLabel onto its entry's Derived.Cost: the price the
+// DeriveCost prices each NodeClaim with every costLabel onto its entry's Derived.Cost: the price the
 // NodeClaimPriceProvider gives for the NodeClaim alone, or else, once its NodeClass's instance types are published,
 // with its NodeOverlays evaluated, for its current generation, and 0 until then, its offering's price with the
 // NodeOverlays its own labels meet applied. A NodeClaim carries its NodePool's name and template labels as labels from
 // its creation, so an overlay whose condition is on the NodePool is decided by the NodeClaim alone, and the cost reads
 // no NodePool. It reads the NodeClaim's own entry alone: its NodeClassEvaluated, PricedInstanceType and
-// PriceOverlays, which deriveInstanceTypes carries from the NodeClass, instance type and offering stores, so that a
+// PriceOverlays, which DeriveInstanceTypes carries from the NodeClass, instance type and offering stores, so that a
 // publish, an evaluation or a price the provider publishes reprices it one hop later.
-func (n *NodeClaims) deriveCost(ctx context.Context) {
+func (n *Store) DeriveCost(ctx context.Context) {
 	c := &nodeClaimCost{ctx: ctx, log: log.FromContext(ctx)}
 	state.DeriveFrom(state.EntryTile(n.Reader), n.store,
-		func(name string, e NodeClaimEntry) string {
+		func(name string, e Entry) string {
 			if _, ok := pricedOfferingOf(e.Object); !ok {
 				return ""
 			}
 			return name
 		},
-		func(_ string, e NodeClaimEntry) state.Value[float64] {
+		func(_ string, e Entry) state.Value[float64] {
 			return state.Value[float64]{V: c.price(e)}
 		},
-		func(d *NodeClaimDerived) *float64 { return &d.Cost },
+		func(d *Derived) *float64 { return &d.Cost },
 	)
 }
 
@@ -160,7 +149,7 @@ func dependOnNodePool(p instancetype.PriceOverlays) bool {
 // the NodeClaim alone, or else its offering's, from its own entry, which is 0 until its NodeClass's instance types are
 // published, with its NodeOverlays evaluated, for its current generation, and 0, logged once per offering, when
 // nothing prices it.
-func (c *nodeClaimCost) price(e NodeClaimEntry) float64 {
+func (c *nodeClaimCost) price(e Entry) float64 {
 	nodeClaim := e.Object
 	// A price the provider gives the NodeClaim alone comes from neither the published instance types nor the overlays,
 	// so it doesn't wait on them.

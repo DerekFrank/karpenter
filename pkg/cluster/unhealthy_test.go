@@ -19,6 +19,8 @@ package cluster_test
 import (
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -212,7 +214,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 // repairResult is the repair decision for a managed node at now, as disruption's repair resolves it: from the policy
 // matches on the entry of the Node its NodeClaim's entry links, with tolerations measured from no earlier than the end
 // of the last reboot.
-func repairResult(nodes *clusternode.Store, e karpentercluster.NodeClaimEntry, now time.Time) repair.Result {
+func repairResult(nodes *clusternode.Store, e nodeclaim.Entry, now time.Time) repair.Result {
 	if e.Derived.Linked.Node == nil {
 		return repair.Result{}
 	}

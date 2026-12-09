@@ -31,6 +31,8 @@ import (
 	"fmt"
 	"testing"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -72,7 +74,7 @@ type ScenarioFixture struct {
 	nodePools     []*v1.NodePool
 	itsByNP       map[string][]*cloudprovider.InstanceType
 	topology      *scheduling.Topology
-	nodeViews     []karpentercluster.NodeView
+	nodeViews     []nodeclaim.NodeView
 	daemonSetPods []*corev1.Pod
 	recorder      events.Recorder
 	clk           clock.Clock
@@ -106,7 +108,7 @@ func benchNodePools(count int) []*v1.NodePool {
 // benchNodeViews builds initialized+registered node views directly, distributed
 // round-robin across the given NodePools, each with the daemon overhead cluster state derives onto its Node's entry
 // from the DaemonSets whose pods daemonSetPods are.
-func benchNodeViews(count int, nodePools []*v1.NodePool, srcs *statetest.Objects, cs karpentercluster.State, daemonSetPods []*corev1.Pod) []karpentercluster.NodeView {
+func benchNodeViews(count int, nodePools []*v1.NodePool, srcs *statetest.Objects, cs karpentercluster.State, daemonSetPods []*corev1.Pod) []nodeclaim.NodeView {
 	for _, p := range daemonSetPods {
 		srcs.Put(&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace, UID: uuid.NewUUID()},
 			Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: p.Spec}}})
@@ -116,7 +118,7 @@ func benchNodeViews(count int, nodePools []*v1.NodePool, srcs *statetest.Objects
 		corev1.ResourceMemory: resource.MustParse("32Gi"),
 		corev1.ResourcePods:   resource.MustParse("110"),
 	}
-	sn := make([]karpentercluster.NodeView, 0, count)
+	sn := make([]nodeclaim.NodeView, 0, count)
 	for i := range count {
 		nc := test.NodeClaim(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{
@@ -139,8 +141,8 @@ func benchNodeViews(count int, nodePools []*v1.NodePool, srcs *statetest.Objects
 		if pods := e.Derived.DaemonOverhead.For(false)[corev1.ResourcePods]; pods.Value() != int64(len(daemonSetPods)) {
 			panic(fmt.Sprintf("Node %s's derived daemon overhead counts %d pods, not its %d DaemonSets", node.Name, pods.Value(), len(daemonSetPods)))
 		}
-		sn = append(sn, karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nc, Derived: karpentercluster.NodeClaimDerived{
-			Linked: karpentercluster.LinkedNode{Node: node, DaemonOverhead: e.Derived.DaemonOverhead}}}))
+		sn = append(sn, nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{
+			Linked: nodeclaim.LinkedNode{Node: node, DaemonOverhead: e.Derived.DaemonOverhead}}}))
 	}
 	return sn
 }

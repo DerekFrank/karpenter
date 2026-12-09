@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"slices"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/samber/lo"
 	"go.uber.org/multierr"
 	corev1 "k8s.io/api/core/v1"
@@ -62,7 +64,7 @@ type Controller struct {
 	nodePools     *karpentercluster.NodePools
 	// nodeClaims and pods are the stores the NodePool's members and the pods bound to a candidate's Node are read from,
 	// which the controller requires.
-	nodeClaims *karpentercluster.NodeClaims
+	nodeClaims *nodeclaim.Store
 	pods       *clusterpod.Store
 	// podsByNode reads the pods bound to a candidate's Node.
 	podsByNode *clusterpod.Index[string]
@@ -88,7 +90,7 @@ func (c *Controller) activeNodeClaimsOf(_ string, e karpentercluster.NodePoolEnt
 	return activeNodeClaims{Active: e.Derived.CreatedNodeClaims.Active, Replicas: lo.FromPtr(np.Spec.Replicas)}
 }
 
-func NewController(kubeClient client.Client, nodePools *karpentercluster.NodePools, nodeClaims *karpentercluster.NodeClaims, pods *clusterpod.Store,
+func NewController(kubeClient client.Client, nodePools *karpentercluster.NodePools, nodeClaims *nodeclaim.Store, pods *clusterpod.Store,
 	podsByNode *clusterpod.Index[string], cloudProvider cloudprovider.CloudProvider, clock clock.Clock, recorder events.Recorder) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
@@ -188,8 +190,8 @@ func (c *Controller) getDeprovisioningCandidates(ctx context.Context, np *v1.Nod
 	}
 
 	// The NodePool's launched NodeClaims, from the NodeClaims' index by NodePool
-	nodes := lo.Filter(c.nodePools.LaunchedNodes(np.Name), func(n karpentercluster.NodeClaimEntry, _ int) bool {
-		return !karpentercluster.ViewOfNodeClaim(n).Deleting()
+	nodes := lo.Filter(c.nodePools.LaunchedNodes(np.Name), func(n nodeclaim.Entry, _ int) bool {
+		return !nodeclaim.ViewOfNodeClaim(n).Deleting()
 	})
 
 	// Resolved nodes (empty first, then by disruption cost)
@@ -203,7 +205,7 @@ func (c *Controller) getDeprovisioningCandidates(ctx context.Context, np *v1.Nod
 // isEmpty returns whether the node has no pods, or only DaemonSet pods without an active do-not-disrupt annotation. The
 // counts decide a node without pods, or with a pod no DaemonSet owns. A node with only DaemonSet pods needs the pods
 // themselves, to check their do-not-disrupt annotations against the clock.
-func (c *Controller) isEmpty(node karpentercluster.NodeClaimEntry) bool {
+func (c *Controller) isEmpty(node nodeclaim.Entry) bool {
 	bound, daemonSet := podCounts(node)
 	if bound == 0 {
 		return true
@@ -211,22 +213,22 @@ func (c *Controller) isEmpty(node karpentercluster.NodeClaimEntry) bool {
 	if daemonSet < bound {
 		return false
 	}
-	pods := clusterpod.BoundTo(c.podsByNode, karpentercluster.ViewOfNodeClaim(node).NodeName())
+	pods := clusterpod.BoundTo(c.podsByNode, nodeclaim.ViewOfNodeClaim(node).NodeName())
 	return len(pods) == 0 || lo.EveryBy(pods, pod.IsOwnedByDaemonSet) && lo.NoneBy(pods, func(p *corev1.Pod) bool { return pod.IsDoNotDisruptActive(p, c.clock, c.recorder) })
 }
 
 // podCounts returns the number of pods bound to the node and how many of them DaemonSets own, from the requests cluster
 // state derives about the node. They count pods because cluster state adds a request of exactly one of the pods
 // resource for each pod bound to a node, whatever the pod itself requests (the pod's contribution to its Node).
-func podCounts(node karpentercluster.NodeClaimEntry) (pods, daemonSetPods int64) {
-	view := karpentercluster.ViewOfNodeClaim(node)
+func podCounts(node nodeclaim.Entry) (pods, daemonSetPods int64) {
+	view := nodeclaim.ViewOfNodeClaim(node)
 	requests, daemonSetRequests := view.PodRequests(), view.DaemonSetRequests()
 	return requests.Pods().Value(), daemonSetRequests.Pods().Value()
 }
 
 // resolvedDeprovisioningCandidates returns resolved NodeClaims (those with ProviderID) up to the specified count,
 // prioritizing empty nodes first, then nodes with lowest disruption cost
-func (c *Controller) resolvedDeprovisioningCandidates(ctx context.Context, nodes []karpentercluster.NodeClaimEntry, np *v1.NodePool, count int) []*v1.NodeClaim {
+func (c *Controller) resolvedDeprovisioningCandidates(ctx context.Context, nodes []nodeclaim.Entry, np *v1.NodePool, count int) []*v1.NodeClaim {
 	if len(nodes) == 0 {
 		return nil
 	}
@@ -234,7 +236,7 @@ func (c *Controller) resolvedDeprovisioningCandidates(ctx context.Context, nodes
 	candidates := make([]*v1.NodeClaim, 0, count)
 
 	// Priority 1: Empty nodes
-	emptyNodes := lo.Filter(nodes, func(node karpentercluster.NodeClaimEntry, _ int) bool { return c.isEmpty(node) })
+	emptyNodes := lo.Filter(nodes, func(node nodeclaim.Entry, _ int) bool { return c.isEmpty(node) })
 
 	for _, node := range lo.Slice(emptyNodes, 0, count) {
 		candidates = append(candidates, node.Object)
@@ -248,20 +250,20 @@ func (c *Controller) resolvedDeprovisioningCandidates(ctx context.Context, nodes
 
 	// Get non-empty nodes with their costs
 	type NonEmptyNode struct {
-		node            karpentercluster.NodeClaimEntry
+		node            nodeclaim.Entry
 		pods            []*corev1.Pod
 		hasDoNotDisrupt bool
 	}
 
-	emptyNodesSet := sets.New(lo.Map(emptyNodes, func(node karpentercluster.NodeClaimEntry, _ int) string { return node.Object.Name })...)
-	nonEmptyNodes := lo.FilterMap(nodes, func(node karpentercluster.NodeClaimEntry, _ int) (NonEmptyNode, bool) {
+	emptyNodesSet := sets.New(lo.Map(emptyNodes, func(node nodeclaim.Entry, _ int) string { return node.Object.Name })...)
+	nonEmptyNodes := lo.FilterMap(nodes, func(node nodeclaim.Entry, _ int) (NonEmptyNode, bool) {
 		if emptyNodesSet.Has(node.Object.Name) {
 			return NonEmptyNode{}, false
 		}
 
 		// Ranking needs the pods themselves: their do-not-disrupt annotations against the clock, and their eviction costs,
 		// which DaemonSet pods count toward here, unlike the node's derived DisruptionCost.
-		pods := clusterpod.BoundTo(c.podsByNode, karpentercluster.ViewOfNodeClaim(node).NodeName())
+		pods := clusterpod.BoundTo(c.podsByNode, nodeclaim.ViewOfNodeClaim(node).NodeName())
 
 		return NonEmptyNode{
 			node:            node,

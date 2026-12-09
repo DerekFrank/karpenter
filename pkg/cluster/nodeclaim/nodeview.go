@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package cluster
+package nodeclaim
 
 import (
 	"github.com/samber/lo"
@@ -63,7 +63,7 @@ type NodeView struct {
 // ViewOfNodeClaim returns the view of a managed node: its NodeClaim, its deletion mark, and the Node and usage its
 // entry carries, nil and empty while it's in flight or registering. (A method on NodeClaimEntry would be the natural
 // spelling, but Go defines no methods on an alias of another package's instantiated generic type.)
-func ViewOfNodeClaim(e NodeClaimEntry) NodeView {
+func ViewOfNodeClaim(e Entry) NodeView {
 	return NodeView{nodeClaim: e.Object, node: e.Derived.Linked.Node, usage: &e.Derived.Linked.Usage, requirements: e.Derived.Linked.Requirements,
 		daemonOverhead: e.Derived.Linked.DaemonOverhead,
 		deleting:       e.Derived.Deleting}
@@ -97,7 +97,7 @@ func (v NodeView) Managed() bool { return v.nodeClaim != nil || !node.Unmanaged(
 // managed node's deletion through ViewOfNodeClaim.
 func (v NodeView) Deleting() bool {
 	if v.nodeClaim != nil {
-		return v.deleting || deleted(v.nodeClaim)
+		return v.deleting || Deleted(v.nodeClaim)
 	}
 	return v.node != nil && node.Unmanaged(v.node) && !v.node.DeletionTimestamp.IsZero()
 }
@@ -215,7 +215,7 @@ func (v NodeView) Annotations() map[string]string {
 // committed and hasn't reached a terminal outcome. It advertises the rebooting node's capacity as returning rather
 // than gone, and excludes it from other disruption.
 func (v NodeView) RebootInProgress() bool {
-	return v.nodeClaim != nil && rebooting(v.nodeClaim)
+	return v.nodeClaim != nil && Rebooting(v.nodeClaim)
 }
 
 // Taints are the NodeClaim's until a managed node's Node registers, then the Node's. While a managed node is
@@ -358,3 +358,10 @@ func (v NodeView) HostPortUsage() *scheduling.HostPortUsage {
 // VolumeUsage returns the volumes the pods bound to the Node mount, by driver, against its CSINode's limits, built for
 // the caller, who may add to it.
 func (v NodeView) VolumeUsage() *scheduling.VolumeUsage { return v.usage.VolumeUsage() }
+
+// ViewOfLinked returns the view of a managed node from its NodeClaim, its linked Node and that Node's requirements
+// alone, without the usage, daemon overhead and deletion mark, for a reader that selects on the node's labels, such as
+// a CapacityQuota's selector, from a tile of the NodeClaim's entry.
+func ViewOfLinked(nodeClaim *v1.NodeClaim, node *corev1.Node, requirements scheduling.SharedRequirements) NodeView {
+	return NodeView{nodeClaim: nodeClaim, node: node, requirements: requirements}
+}

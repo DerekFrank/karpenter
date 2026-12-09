@@ -19,6 +19,8 @@ package provisioning
 import (
 	"fmt"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -28,7 +30,6 @@ import (
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	scheduler "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -373,9 +374,9 @@ var _ = Describe("filterVirtualPodMapping", func() {
 
 // makeExistingNode returns an existing node whose NodeClaim is named nodeClaimName, which keys its buffer pod counts.
 func makeExistingNode(nodeClaimName string) *scheduler.ExistingNode {
-	return &scheduler.ExistingNode{NodeView: karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{
+	return &scheduler.ExistingNode{NodeView: nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{
 		Object: &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: nodeClaimName}},
-		Derived: karpentercluster.NodeClaimDerived{Linked: karpentercluster.LinkedNode{Node: &corev1.Node{
+		Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: &corev1.Node{
 			Spec: corev1.NodeSpec{ProviderID: "fake://" + nodeClaimName},
 		}}},
 	})}

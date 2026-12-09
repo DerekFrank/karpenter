@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -208,7 +210,7 @@ func nodeLabelNames() []opmetrics.Label {
 }
 
 type Controller struct {
-	nodeClaims *karpentercluster.NodeClaims
+	nodeClaims *nodeclaim.Store
 	nodes      *clusternode.Store
 	// clusters holds the node count ClusterStateNodesCount publishes, the cluster entry's LaunchedNodeClaims and
 	// UnmanagedNodes.
@@ -226,7 +228,7 @@ func (c *Controller) nodeCount() int {
 
 // NewController returns the node metrics, which read the managed nodes from the NodeClaim store, the unmanaged Nodes
 // from the Node store and the node count from the cluster entry at scrape time.
-func NewController(nodeClaims *karpentercluster.NodeClaims, nodes *clusternode.Store, clusters *karpentercluster.Clusters) *Controller {
+func NewController(nodeClaims *nodeclaim.Store, nodes *clusternode.Store, clusters *karpentercluster.Clusters) *Controller {
 	initializeMetrics()
 	return &Controller{nodeClaims: nodeClaims, nodes: nodes, clusters: clusters, created: time.Now()}
 }
@@ -281,19 +283,19 @@ func (c *Controller) collector() *metrics.Collector {
 func (c *Controller) collect(emit metrics.Emit) {
 	emit.Gauge(ClusterStateNodesCount, float64(c.nodeCount()))
 	allocatable, utilized := corev1.ResourceList{}, corev1.ResourceList{}
-	collect := func(n karpentercluster.NodeView) {
+	collect := func(n nodeclaim.NodeView) {
 		collectNode(emit, n)
 		resources.MergeInto(allocatable, n.Allocatable())
 		resources.MergeInto(utilized, n.PodRequests())
 	}
 	// Each launched NodeClaim's node once its Node links to it, and each unmanaged Node.
 	for _, e := range c.nodeClaims.List(client.UnsafeDisableDeepCopy) {
-		if karpentercluster.Launched(e) && !karpentercluster.InFlight(e) {
-			collect(karpentercluster.ViewOfNodeClaim(e))
+		if nodeclaim.Launched(e) && !nodeclaim.InFlight(e) {
+			collect(nodeclaim.ViewOfNodeClaim(e))
 		}
 	}
 	for _, e := range c.nodes.Unmanaged(client.UnsafeDisableDeepCopy) {
-		collect(karpentercluster.ViewOfNode(e))
+		collect(nodeclaim.ViewOfNode(e))
 	}
 	collectClusterUtilization(emit, allocatable, utilized)
 }
@@ -315,7 +317,7 @@ func collectClusterUtilization(emit metrics.Emit, allocatable, utilized corev1.R
 
 // collectNode emits a node's gauges. Its label values are built once, and each resource's series adds its resource
 // type.
-func collectNode(emit metrics.Emit, n karpentercluster.NodeView) {
+func collectNode(emit metrics.Emit, n nodeclaim.NodeView) {
 	node := n.Node()
 	values := nodeLabelValues(n)
 	for _, g := range []struct {
@@ -338,7 +340,7 @@ func collectNode(emit metrics.Emit, n karpentercluster.NodeView) {
 }
 
 // nodeLabelValues are a node's values for nodeLabelNames, in its order, with room for the resource type.
-func nodeLabelValues(n karpentercluster.NodeView) []string {
+func nodeLabelValues(n nodeclaim.NodeView) []string {
 	node := n.Node()
 	values := make([]string, 0, len(wellKnownLabels)+4)
 	for _, l := range wellKnownLabels {

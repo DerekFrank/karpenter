@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -39,7 +41,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -114,7 +115,7 @@ var _ = Describe("Wakes", func() {
 		ExpectQuiet(wakes)
 
 		// A nominated node is refused its deletion mark, so the nomination lapses first.
-		env.Clock.Step(karpentercluster.NominationWindow(ctx) + time.Second)
+		env.Clock.Step(nodeclaim.NominationWindow(ctx) + time.Second)
 		ExpectMarkedForDeletion(cs, nodeClaim.Name)
 		Expect(drain()).To(BeTrue(), "want a wake for the node's deletion mark")
 	})

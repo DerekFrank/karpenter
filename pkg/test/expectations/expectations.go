@@ -29,6 +29,8 @@ import (
 	"time"
 	"unique"
 
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
@@ -1106,15 +1108,15 @@ func PodSchedulingOf(pods *clusterpod.Store, pod types.NamespacedName) clusterpo
 
 // NodeViews returns the views of every launched NodeClaim's node and every unmanaged Node, deleting or not, so it
 // counts more than the scheduler's existing capacity, which skips deleting nodes. Their objects are the stores'.
-func NodeViews(cluster karpentercluster.State) iter.Seq[karpentercluster.NodeView] {
-	return func(yield func(karpentercluster.NodeView) bool) {
+func NodeViews(cluster karpentercluster.State) iter.Seq[clusternodeclaim.NodeView] {
+	return func(yield func(clusternodeclaim.NodeView) bool) {
 		for _, e := range cluster.NodeClaims.List(client.UnsafeDisableDeepCopy) {
-			if karpentercluster.Launched(e) && !yield(karpentercluster.ViewOfNodeClaim(e)) {
+			if clusternodeclaim.Launched(e) && !yield(clusternodeclaim.ViewOfNodeClaim(e)) {
 				return
 			}
 		}
 		for _, e := range cluster.Nodes.Unmanaged(client.UnsafeDisableDeepCopy) {
-			if !yield(karpentercluster.ViewOfNode(e)) {
+			if !yield(clusternodeclaim.ViewOfNode(e)) {
 				return
 			}
 		}
@@ -1124,19 +1126,19 @@ func NodeViews(cluster karpentercluster.State) iter.Seq[karpentercluster.NodeVie
 // ExpectNodeViewExists returns the view of the node whose Node is node: the launched NodeClaim's entry that links
 // it, or its own entry for an unmanaged Node, once cluster state shows one, since the link settles asynchronously. Its
 // objects are copies.
-func ExpectNodeViewExists(cluster karpentercluster.State, node *corev1.Node) karpentercluster.NodeView {
+func ExpectNodeViewExists(cluster karpentercluster.State, node *corev1.Node) clusternodeclaim.NodeView {
 	GinkgoHelper()
-	var view karpentercluster.NodeView
+	var view clusternodeclaim.NodeView
 	Eventually(func(g Gomega) {
 		for _, e := range cluster.NodeClaims.List() {
-			if karpentercluster.Launched(e) && karpentercluster.ViewOfNodeClaim(e).NodeName() == node.Name {
-				view = karpentercluster.ViewOfNodeClaim(e)
+			if clusternodeclaim.Launched(e) && clusternodeclaim.ViewOfNodeClaim(e).NodeName() == node.Name {
+				view = clusternodeclaim.ViewOfNodeClaim(e)
 				return
 			}
 		}
 		for _, e := range cluster.Nodes.Unmanaged() {
 			if e.Object.Name == node.Name {
-				view = karpentercluster.ViewOfNode(e)
+				view = clusternodeclaim.ViewOfNode(e)
 				return
 			}
 		}
@@ -1165,7 +1167,7 @@ func ExpectNominated(ctx context.Context, cluster karpentercluster.State, nodeCl
 
 // ExpectNodeClaimEntryExists returns the entry of the NodeClaim named nodeClaim's name in the NodeClaim store. Its
 // object is a copy.
-func ExpectNodeClaimEntryExists(cluster karpentercluster.State, nodeClaim *v1.NodeClaim) karpentercluster.NodeClaimEntry {
+func ExpectNodeClaimEntryExists(cluster karpentercluster.State, nodeClaim *v1.NodeClaim) clusternodeclaim.Entry {
 	GinkgoHelper()
 	e, ok := cluster.NodeClaims.Get(nodeClaim.Name)
 	Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaim.Name)

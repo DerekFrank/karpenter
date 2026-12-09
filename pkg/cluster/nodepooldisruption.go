@@ -21,6 +21,7 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/state"
@@ -46,11 +47,11 @@ type NodePoolDisruption struct {
 // countsForDisruption returns whether a NodeClaim counts toward its NodePool's disruption budgets. A rebooted
 // NodeClaim counts until it re-initializes, though it's uninitialized from the reboot's issuance until then. A
 // NodeClaim's instance is terminating only once the node is drained and the cloud provider deleted it.
-func countsForDisruption(e NodeClaimEntry) bool {
-	if !Launched(e) || conditionTrue(e.Object, v1.ConditionTypeInstanceTerminating) {
+func countsForDisruption(e nodeclaim.Entry) bool {
+	if !nodeclaim.Launched(e) || nodeclaim.ConditionTrue(e.Object, v1.ConditionTypeInstanceTerminating) {
 		return false
 	}
-	return conditionTrue(e.Object, v1.ConditionTypeInitialized) || rebootDisrupting(e.Object)
+	return nodeclaim.ConditionTrue(e.Object, v1.ConditionTypeInitialized) || rebootDisrupting(e.Object)
 }
 
 // rebootDisrupting returns whether a NodeClaim's reboot is still disrupting it: the reboot is in progress, or it
@@ -59,10 +60,10 @@ func countsForDisruption(e NodeClaimEntry) bool {
 // This is unbounded: a NodeClaim whose initialization never completes after a reboot holds its NodePool's budget
 // until it initializes or is removed.
 func rebootDisrupting(nodeClaim *v1.NodeClaim) bool {
-	if rebooting(nodeClaim) {
+	if nodeclaim.Rebooting(nodeClaim) {
 		return true
 	}
-	if conditionTrue(nodeClaim, v1.ConditionTypeInitialized) {
+	if nodeclaim.ConditionTrue(nodeClaim, v1.ConditionTypeInitialized) {
 		return false
 	}
 	cond, ok := lo.Find(nodeClaim.Status.Conditions, func(c status.Condition) bool { return c.Type == v1.ConditionTypeRebooting })
@@ -79,7 +80,7 @@ type nodeClaimDisruptionCount struct {
 
 // nodeClaimDisruptionOf returns a NodeClaim's contribution to its NodePool's disruption counts, which reads its linked
 // Node from its own entry: nothing unless it counts for disruption.
-func nodeClaimDisruptionOf(_ string, e NodeClaimEntry) nodeClaimDisruptionCount {
+func nodeClaimDisruptionOf(_ string, e nodeclaim.Entry) nodeClaimDisruptionCount {
 	if !countsForDisruption(e) {
 		return nodeClaimDisruptionCount{}
 	}
@@ -108,8 +109,8 @@ func (c nodeClaimDisruptionCount) Equal(o nodeClaimDisruptionCount) bool { retur
 // nodeClaimDisruption returns a counted NodeClaim's contribution to its NodePool's disruption counts. A NodeClaim
 // without a linked Node reads as not Ready: an initialized NodeClaim's Node has registered, so it has the owner
 // reference that links it, and a missing one is gone.
-func nodeClaimDisruption(e NodeClaimEntry, node *corev1.Node) NodePoolDisruption {
-	if ViewOfNodeClaim(e).Deleting() || rebootDisrupting(e.Object) {
+func nodeClaimDisruption(e nodeclaim.Entry, node *corev1.Node) NodePoolDisruption {
+	if nodeclaim.ViewOfNodeClaim(e).Deleting() || rebootDisrupting(e.Object) {
 		return NodePoolDisruption{Nodes: 1, Disrupting: 1}
 	}
 	if node == nil || nodeutils.GetCondition(node, corev1.NodeReady).Status != corev1.ConditionTrue {

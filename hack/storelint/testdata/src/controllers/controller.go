@@ -22,6 +22,8 @@ import (
 	"context"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
@@ -130,7 +132,7 @@ type untested int // want `untested is a Contribution without a statetest.Expect
 func (u untested) Update(f int, prev untested) int { return f + int(u-prev) }
 
 // disrupt writes a copy of the NodeClaim a store holds, never the NodeClaim itself.
-func disrupt(ctx context.Context, kubeClient client.Writer, node cluster.NodeView) {
+func disrupt(ctx context.Context, kubeClient client.Writer, node nodeclaim.NodeView) {
 	_ = kubeClient.Delete(ctx, node.NodeClaim())       // want `node.NodeClaim\(\) is the informer cache's object, which a client write overwrites`
 	_ = kubeClient.Patch(ctx, (node.NodeClaim()), nil) // want `node.NodeClaim\(\) is the informer cache's object, which a client write overwrites`
 	_ = kubeClient.Delete(ctx, node.NodeClaim().DeepCopy())
@@ -141,7 +143,7 @@ func disrupt(ctx context.Context, kubeClient client.Writer, node cluster.NodeVie
 
 // writeEntries writes the objects of entries read without a copy, which are the store's, and of entries read with one,
 // which are the caller's.
-func writeEntries(ctx context.Context, kubeClient client.Writer, nodeClaims *cluster.NodeClaims, idx *state.Index[string, *cluster.NodeClaim, cluster.NodeClaimDerived, string]) {
+func writeEntries(ctx context.Context, kubeClient client.Writer, nodeClaims *nodeclaim.Store, idx *state.Index[string, *cluster.NodeClaim, nodeclaim.Derived, string]) {
 	copied, _ := nodeClaims.Get("a")
 	_ = kubeClient.Patch(ctx, copied.Object, nil)
 	shared, _ := nodeClaims.Get("a", client.UnsafeDisableDeepCopy)
@@ -152,8 +154,8 @@ func writeEntries(ctx context.Context, kubeClient client.Writer, nodeClaims *clu
 	_ = nc.StatusConditions() // want `nc is the informer cache's object, which StatusConditions\(\) writes`
 	_ = nc.DeepCopy().StatusConditions()
 	for _, e := range nodeClaims.List(client.UnsafeDisableDeepCopy) {
-		_ = kubeClient.Patch(ctx, e.Object, nil)                               // want `e.Object is the informer cache's object, which a client write overwrites`
-		_ = kubeClient.Patch(ctx, cluster.ViewOfNodeClaim(e).NodeClaim(), nil) // want `cluster.ViewOfNodeClaim\(e\).NodeClaim\(\) is the informer cache's object, which a client write overwrites`
+		_ = kubeClient.Patch(ctx, e.Object, nil)                                 // want `e.Object is the informer cache's object, which a client write overwrites`
+		_ = kubeClient.Patch(ctx, nodeclaim.ViewOfNodeClaim(e).NodeClaim(), nil) // want `cluster.ViewOfNodeClaim\(e\).NodeClaim\(\) is the informer cache's object, which a client write overwrites`
 	}
 	for _, e := range nodeClaims.List() {
 		_ = kubeClient.Patch(ctx, e.Object, nil)
@@ -173,13 +175,13 @@ func writeEntries(ctx context.Context, kubeClient client.Writer, nodeClaims *clu
 }
 
 // fromParameter writes the object of an entry it's passed, which may be a store's own.
-func fromParameter(ctx context.Context, kubeClient client.Writer, e cluster.NodeClaimEntry) {
+func fromParameter(ctx context.Context, kubeClient client.Writer, e nodeclaim.Entry) {
 	_ = kubeClient.Delete(ctx, e.Object) // want `e.Object is the informer cache's object, which a client write overwrites`
 	_ = kubeClient.Delete(ctx, e.Object.DeepCopy())
 }
 
 // listByField matches a field with a store's List, which panics on it.
-func listByField(nodeClaims *cluster.NodeClaims, idx *state.Index[string, *cluster.NodeClaim, cluster.NodeClaimDerived, string]) {
+func listByField(nodeClaims *nodeclaim.Store, idx *state.Index[string, *cluster.NodeClaim, nodeclaim.Derived, string]) {
 	for range nodeClaims.List(client.MatchingFields{"status.providerID": "a"}) { // want `client.MatchingFields in a store's List, which panics on it`
 	}
 	for range idx.List("a", client.UnsafeDisableDeepCopy, client.MatchingFields{"x": "y"}) { // want `client.MatchingFields in a store's List`
@@ -190,7 +192,7 @@ func listByField(nodeClaims *cluster.NodeClaims, idx *state.Index[string, *clust
 
 // readFacts reads node facts from a node entry, which readers read through the NodeView, and the NodeClaim's own spec
 // and status, which they read from the entry.
-func readFacts(e cluster.NodeClaimEntry) {
+func readFacts(e nodeclaim.Entry) {
 	_ = e.Object.Labels             // want `e.Object.Labels reads a node fact from a node entry's object`
 	_ = e.Object.Spec.Taints        // want `e.Object.Spec.Taints reads a node fact`
 	_ = e.Object.Status.Capacity    // want `e.Object.Status.Capacity reads a node fact`
@@ -200,5 +202,5 @@ func readFacts(e cluster.NodeClaimEntry) {
 	_ = e.Object.Spec.NodeClassRef
 	_ = e.Object.Status.ProviderID
 	_ = e.Object.DeepCopy()
-	_ = cluster.ViewOfNodeClaim(e).NodeClaim()
+	_ = nodeclaim.ViewOfNodeClaim(e).NodeClaim()
 }

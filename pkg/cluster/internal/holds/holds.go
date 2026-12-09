@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package cluster
+// Package holds counts the holds against limits that expire, for the pkg/cluster subpackages that hold them.
+package holds
 
 import (
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
@@ -39,7 +40,7 @@ var ClaimsExpiredTotal = opmetrics.NewPrometheusCounter(
 	opmetrics.Alpha,
 )
 
-// countHoldExpiry returns a state.OnExpire func that counts each hold that expires against store.
-func countHoldExpiry(store opmetrics.Value) func() {
+// CountExpiry returns a state.OnExpire func that counts each hold that expires against store.
+func CountExpiry(store opmetrics.Value) func() {
 	return func() { ClaimsExpiredTotal.Inc(map[string]string{metrics.ClaimStoreLabel: store.Name}) }
 }

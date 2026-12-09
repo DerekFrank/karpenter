@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"math"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -49,7 +51,7 @@ import (
 type Controller struct {
 	cloudProvider cloudprovider.CloudProvider
 	provisioner   *provisioning.Provisioner
-	nodeClaims    *karpentercluster.NodeClaims
+	nodeClaims    *nodeclaim.Store
 	nodePools     *karpentercluster.NodePools
 	// counts wakes the controller on each static NodePool's nodeCounts, built in Register.
 	counts source.SyncingSource
@@ -85,7 +87,7 @@ func (c *Controller) nodeCountsOf(_ string, e karpentercluster.NodePoolEntry) an
 
 // NewController builds the static provisioning controller on the operator's one Provisioner, whose writes to the
 // pod scheduling, nomination and buffer pod handles are the provisioner's own.
-func NewController(cloudProvider cloudprovider.CloudProvider, nodeClaims *karpentercluster.NodeClaims, nodePools *karpentercluster.NodePools, provisioner *provisioning.Provisioner) *Controller {
+func NewController(cloudProvider cloudprovider.CloudProvider, nodeClaims *nodeclaim.Store, nodePools *karpentercluster.NodePools, provisioner *provisioning.Provisioner) *Controller {
 	return &Controller{
 		cloudProvider: cloudProvider,
 		nodeClaims:    nodeClaims,

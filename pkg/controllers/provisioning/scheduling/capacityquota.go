@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"slices"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -124,7 +126,7 @@ func (s *Scheduler) spendQuotas(nodeClaim *NodeClaim) {
 }
 
 // spendQuotasForNode spends an existing node's capacity, and one resources.Node, from each quota that selects it.
-func (s *Scheduler) spendQuotasForNode(node karpentercluster.NodeView) {
+func (s *Scheduler) spendQuotasForNode(node nodeclaim.NodeView) {
 	for _, l := range s.quotaLimits {
 		if l.quota.Selects(node) {
 			l.remaining = resources.Subtract(l.remaining, lo.Assign(node.Capacity(), corev1.ResourceList{resources.Node: *resources.Quantity("1")}))

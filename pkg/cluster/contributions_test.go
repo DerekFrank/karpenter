@@ -20,6 +20,8 @@ import (
 	"context"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -45,8 +47,8 @@ var _ = Describe("Contributions", func() {
 	It("should compare a linked Node by its Node entry's fields", func() {
 		a, b := badNode("a", "Kernel"), badNode("b", "Other")
 		usage := node.Usage{Pods: 1, Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}
-		linked := func(n *corev1.Node, u node.Usage) state.Value[LinkedNode] {
-			return state.Value[LinkedNode]{V: LinkedNode{Node: n, Usage: u}}
+		linked := func(n *corev1.Node, u node.Usage) state.Value[nodeclaim.LinkedNode] {
+			return state.Value[nodeclaim.LinkedNode]{V: nodeclaim.LinkedNode{Node: n, Usage: u}}
 		}
 		Expect(linked(a, usage).Equal(linked(a, usage))).To(BeTrue(), "the same Node entry's fields")
 		Expect(linked(a, usage).Equal(linked(a, node.Usage{Pods: 1}))).To(BeFalse(), "another usage")

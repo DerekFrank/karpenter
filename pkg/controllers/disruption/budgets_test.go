@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -43,15 +45,15 @@ import (
 // terminating; it's disrupting while it's marked for deletion, deleting, rebooting or re-initializing after a
 // successful reboot; and otherwise it consumes every budget but repair's while the tracked Node whose
 // owner reference names it is missing or isn't Ready.
-func recountNodePoolStats(nodeClaims *karpentercluster.NodeClaims, nodeObjects map[string]*corev1.Node, reason v1.DisruptionReason) (numNodes, disrupting map[string]int) {
+func recountNodePoolStats(nodeClaims *nodeclaim.Store, nodeObjects map[string]*corev1.Node, reason v1.DisruptionReason) (numNodes, disrupting map[string]int) {
 	numNodes = map[string]int{}
 	disrupting = map[string]int{}
 	// The NodeClaims are copies, since StatusConditions sets the missing conditions.
 	for _, e := range nodeClaims.List() {
-		if !karpentercluster.Launched(e) {
+		if !nodeclaim.Launched(e) {
 			continue
 		}
-		node := karpentercluster.ViewOfNodeClaim(e)
+		node := nodeclaim.ViewOfNodeClaim(e)
 		nodeClaim := e.Object
 		initialized := nodeClaim.StatusConditions().Get(v1.ConditionTypeInitialized).IsTrue()
 		reboot := nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting)
@@ -64,7 +66,7 @@ func recountNodePoolStats(nodeClaims *karpentercluster.NodeClaims, nodeObjects m
 		}
 		nodePool := nodeClaim.Labels[v1.NodePoolLabelKey]
 		numNodes[nodePool]++
-		if karpentercluster.ViewOfNodeClaim(e).Deleting() || rebootDisrupting {
+		if nodeclaim.ViewOfNodeClaim(e).Deleting() || rebootDisrupting {
 			disrupting[nodePool]++
 			continue
 		}
@@ -206,7 +208,7 @@ var _ = Describe("NodePoolStats", func() {
 })
 
 var _ = Describe("ValidateNodeDisruptable", func() {
-	nodeEntry := func(rebootStatus metav1.ConditionStatus) karpentercluster.NodeClaimEntry {
+	nodeEntry := func(rebootStatus metav1.ConditionStatus) nodeclaim.Entry {
 		nc := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: "default"}}})
 		n := test.Node(test.NodeOptions{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 			v1.NodePoolLabelKey:        "default",
@@ -218,7 +220,7 @@ var _ = Describe("ValidateNodeDisruptable", func() {
 		} else {
 			nc.StatusConditions().SetFalse(v1.ConditionTypeRebooting, v1.RebootReasonSucceeded, "done")
 		}
-		return karpentercluster.NodeClaimEntry{Object: nc, Derived: karpentercluster.NodeClaimDerived{Linked: karpentercluster.LinkedNode{Node: n}}}
+		return nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: n}}}
 	}
 	It("should reject a rebooting node", func() {
 		err := disruption.ValidateNodeDisruptable(nodeEntry(metav1.ConditionTrue), clock.RealClock{})

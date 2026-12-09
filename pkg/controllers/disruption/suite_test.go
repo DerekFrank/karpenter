@@ -26,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"k8s.io/apimachinery/pkg/types"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
@@ -657,7 +659,7 @@ var _ = Describe("Disruption Taints", func() {
 		env.Clock.Step(time.Hour + time.Second)
 		Eventually(func() bool {
 			e, ok := cs.NodeClaims.Get(nodeClaim.Name)
-			return ok && karpentercluster.ViewOfNodeClaim(e).Deleting()
+			return ok && nodeclaim.ViewOfNodeClaim(e).Deleting()
 		}).Should(BeFalse())
 		ExpectSingletonReconciled(ctx, disruptionController)
 		Expect(ExpectNodeExists(ctx, env.Client, node.Name).Spec.Taints).ToNot(ContainElement(v1.DisruptedNoScheduleTaint))
@@ -2477,10 +2479,10 @@ func driftBackedOff(nodePool *v1.NodePool) bool {
 
 // launchedNodeClaims returns the entries of the launched NodeClaims, the nodes disruption considers, with cluster
 // state's own objects.
-func launchedNodeClaims() []karpentercluster.NodeClaimEntry {
-	var nodes []karpentercluster.NodeClaimEntry
+func launchedNodeClaims() []nodeclaim.Entry {
+	var nodes []nodeclaim.Entry
 	for _, e := range cs.NodeClaims.List(client.UnsafeDisableDeepCopy) {
-		if karpentercluster.Launched(e) {
+		if nodeclaim.Launched(e) {
 			nodes = append(nodes, e)
 		}
 	}
@@ -2489,12 +2491,12 @@ func launchedNodeClaims() []karpentercluster.NodeClaimEntry {
 
 // entryOfNode returns the entry of the launched NodeClaim whose Node is node, with cluster state's own objects, once
 // cluster state links them, since the link settles asynchronously.
-func entryOfNode(node *corev1.Node) karpentercluster.NodeClaimEntry {
+func entryOfNode(node *corev1.Node) nodeclaim.Entry {
 	GinkgoHelper()
-	var entry karpentercluster.NodeClaimEntry
+	var entry nodeclaim.Entry
 	Eventually(func(g Gomega) {
 		for _, e := range launchedNodeClaims() {
-			if karpentercluster.ViewOfNodeClaim(e).NodeName() == node.Name {
+			if nodeclaim.ViewOfNodeClaim(e).NodeName() == node.Name {
 				entry = e
 				return
 			}
@@ -2508,7 +2510,7 @@ func entryOfNode(node *corev1.Node) karpentercluster.NodeClaimEntry {
 // NodeClaim's version, linked to node's version, and, under node's name in PodsByNode, the version of every pod bound
 // to node, and no other pod. A spec calls NewCandidate once on it, so the candidate reads every write the spec made,
 // and its events are published once. node is nil for a NodeClaim without a Node.
-func settledEntry(nodeClaim *v1.NodeClaim, node *corev1.Node) karpentercluster.NodeClaimEntry {
+func settledEntry(nodeClaim *v1.NodeClaim, node *corev1.Node) nodeclaim.Entry {
 	GinkgoHelper()
 	rv := func(obj client.Object) uint64 { return lo.Must(strconv.ParseUint(obj.GetResourceVersion(), 10, 64)) }
 	current := nodeClaim.DeepCopy()
@@ -2526,11 +2528,11 @@ func settledEntry(nodeClaim *v1.NodeClaim, node *corev1.Node) karpentercluster.N
 			}
 		}
 	}
-	var entry karpentercluster.NodeClaimEntry
+	var entry nodeclaim.Entry
 	Eventually(func(g Gomega) {
 		e, ok := cs.NodeClaims.Get(nodeClaim.Name, client.UnsafeDisableDeepCopy)
 		g.Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaim.Name)
-		g.Expect(karpentercluster.Launched(e)).To(BeTrue(), "launched")
+		g.Expect(nodeclaim.Launched(e)).To(BeTrue(), "launched")
 		g.Expect(e.Object.GetUID()).To(Equal(current.UID))
 		g.Expect(rv(e.Object)).To(BeNumerically(">=", rv(current)), "NodeClaim version")
 		if currentNode == nil {
@@ -2555,7 +2557,7 @@ func settledEntry(nodeClaim *v1.NodeClaim, node *corev1.Node) karpentercluster.N
 }
 
 // nodeClaimEntryOf returns the entry of the NodeClaim named nodeClaim's name, with cluster state's own object.
-func nodeClaimEntryOf(nodeClaim *v1.NodeClaim) karpentercluster.NodeClaimEntry {
+func nodeClaimEntryOf(nodeClaim *v1.NodeClaim) nodeclaim.Entry {
 	GinkgoHelper()
 	e, ok := cs.NodeClaims.Get(nodeClaim.Name, client.UnsafeDisableDeepCopy)
 	Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaim.Name)

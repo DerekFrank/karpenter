@@ -20,6 +20,8 @@ import (
 	"context"
 	"time"
 
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/reconciler"
 
 	"github.com/awslabs/operatorpkg/singleton"
@@ -38,7 +40,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
@@ -53,12 +54,12 @@ type Controller struct {
 	cloudProvider cloudprovider.CloudProvider
 	// nodeClaims are the managed NodeClaims, and nodes and nodesByProviderID the Nodes, which find a suspect NodeClaim's
 	// Nodes by its providerID.
-	nodeClaims        *karpentercluster.NodeClaims
+	nodeClaims        *clusternodeclaim.Store
 	nodes             *clusternode.Store
 	nodesByProviderID *clusternode.Index[string]
 }
 
-func NewController(c clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodeClaims *karpentercluster.NodeClaims,
+func NewController(c clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodeClaims *clusternodeclaim.Store,
 	nodes *clusternode.Store, nodesByProviderID *clusternode.Index[string]) *Controller {
 	return &Controller{
 		clock:             c,

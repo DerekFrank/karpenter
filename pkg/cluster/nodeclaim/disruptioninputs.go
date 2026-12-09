@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package cluster
+package nodeclaim
 
 import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
@@ -30,13 +30,13 @@ import (
 // node.Store.RepairSource wakes on. The buffer pods the provisioner's last pass placed on each node are in their own
 // store, which wakes it as a count changes. It's a state.Wake, which enqueues one empty request and folds into another
 // Wake, as each of its controllers folds it.
-func (n *NodeClaims) DisruptionSource() source.SyncingSource {
+func (n *Store) DisruptionSource() source.SyncingSource {
 	return state.Wake(nil, n.Source(n.disruptionInputs), n.bufferPods.Source(nil))
 }
 
 // DisruptionInputs is the Tile of what disruption decides on about each NodeClaim's entry, which DisruptionSource wakes
 // on.
-func (n *NodeClaims) DisruptionInputs() *state.Tile[string, *v1.NodeClaim, NodeClaimDerived, disruptionInputs] {
+func (n *Store) DisruptionInputs() *state.Tile[string, *v1.NodeClaim, Derived, disruptionInputs] {
 	return n.disruptionInputs
 }
 
@@ -66,15 +66,15 @@ type disruptionInputs struct {
 // Equal compares the inputs field by field.
 func (in disruptionInputs) Equal(o disruptionInputs) bool { return in == o }
 
-func disruptionInputsOf(_ string, e NodeClaimEntry) disruptionInputs {
+func disruptionInputsOf(_ string, e Entry) disruptionInputs {
 	nc := e.Object
 	in := disruptionInputs{
 		Launched:       nc.Status.ProviderID != "",
 		Linked:         e.Derived.Linked.Node != nil,
 		Deleting:       ViewOfNodeClaim(e).Deleting(),
-		Drifted:        conditionTrue(nc, v1.ConditionTypeDrifted),
-		Consolidatable: conditionTrue(nc, v1.ConditionTypeConsolidatable),
-		Rebooting:      conditionTrue(nc, v1.ConditionTypeRebooting),
+		Drifted:        ConditionTrue(nc, v1.ConditionTypeDrifted),
+		Consolidatable: ConditionTrue(nc, v1.ConditionTypeConsolidatable),
+		Rebooting:      ConditionTrue(nc, v1.ConditionTypeRebooting),
 		DoNotDisrupt:   nc.Annotations[v1.DoNotDisruptAnnotationKey] == "true",
 	}
 	if node := e.Derived.Linked.Node; node != nil {

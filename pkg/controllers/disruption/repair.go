@@ -24,6 +24,8 @@ import (
 	"sort"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -368,11 +370,11 @@ func (r *Repair) ConsolidationType() string { return "" }
 // no policy applies or none has waited out its toleration yet. Tolerations are measured from no earlier than the end
 // of the last reboot, since a node rejoins uninitialized after a successful reboot and its conditions may not have
 // caught up yet.
-func repairResult(nodes *clusternode.Store, e karpentercluster.NodeClaimEntry, now time.Time) repair.Result {
-	if karpentercluster.InFlight(e) {
+func repairResult(nodes *clusternode.Store, e nodeclaim.Entry, now time.Time) repair.Result {
+	if nodeclaim.InFlight(e) {
 		return repair.Result{}
 	}
-	node, ok := nodes.Get(karpentercluster.ViewOfNodeClaim(e).NodeName(), client.UnsafeDisableDeepCopy)
+	node, ok := nodes.Get(nodeclaim.ViewOfNodeClaim(e).NodeName(), client.UnsafeDisableDeepCopy)
 	if !ok {
 		return repair.Result{}
 	}

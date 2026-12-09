@@ -20,6 +20,8 @@ import (
 	"context"
 	"sync"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"github.com/awslabs/operatorpkg/option"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -60,11 +62,11 @@ func sources(wrapper any) *statetest.Objects {
 	return srcs.(*statetest.Objects)
 }
 
-// Put shows the NodeClaim store a version of the NodeClaim, as its source would.
-func (n *NodeClaims) Put(nodeClaim *v1.NodeClaim) { sources(n).Put(nodeClaim) }
+// putNodeClaim shows the NodeClaim store a version of the NodeClaim, as its source would.
+func putNodeClaim(n *nodeclaim.Store, nodeClaim *v1.NodeClaim) { sources(n).Put(nodeClaim) }
 
-// Remove shows the NodeClaim store that the NodeClaim named name is gone, as its source would.
-func (n *NodeClaims) Remove(name string) {
+// removeNodeClaim shows the NodeClaim store that the NodeClaim named name is gone, as its source would.
+func removeNodeClaim(n *nodeclaim.Store, name string) {
 	sources(n).Remove(&v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}})
 }
 

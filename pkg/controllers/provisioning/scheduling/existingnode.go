@@ -20,10 +20,11 @@ import (
 	"context"
 	"fmt"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	v1 "k8s.io/api/core/v1"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
@@ -31,7 +32,7 @@ import (
 )
 
 type ExistingNode struct {
-	karpentercluster.NodeView
+	nodeclaim.NodeView
 	cachedAvailable v1.ResourceList // Cache so we don't have to re-subtract resources on the node every time
 	cachedTaints    []v1.Taint      // Cache so we don't hae to re-construct the taints each time we attempt to schedule a pod
 	// hostPorts and volumes are the node's own copies of its host port and volume usage, which scheduling adds the
@@ -51,7 +52,7 @@ type ExistingNode struct {
 
 // NewExistingNode returns the scheduler's node of n, with the daemon overhead that remains to schedule to it,
 // daemonRemaining.
-func NewExistingNode(n karpentercluster.NodeView, topology *Topology, taints []v1.Taint, daemonRemaining v1.ResourceList, instanceType *cloudprovider.InstanceType, isUnderConsolidateAfter bool) *ExistingNode {
+func NewExistingNode(n nodeclaim.NodeView, topology *Topology, taints []v1.Taint, daemonRemaining v1.ResourceList, instanceType *cloudprovider.InstanceType, isUnderConsolidateAfter bool) *ExistingNode {
 	// The node's host port and volume usage are its own copies, which scheduling adds pods to; the rest of the view is
 	// cluster state's, read-only.
 	volumes := n.VolumeUsage()
@@ -81,7 +82,7 @@ func NewExistingNode(n karpentercluster.NodeView, topology *Topology, taints []v
 // labelRequirements are the requirements of the labels the node has: a complete node's, derived from its Node's labels
 // and shared, and those of the labels an in-flight NodeClaim has. An in-flight NodeClaim's spec.requirements leave open
 // values its labels don't have yet, such as its zone, which the scheduler mustn't assume a pod bound to it gets.
-func labelRequirements(n karpentercluster.NodeView) scheduling.SharedRequirements {
+func labelRequirements(n nodeclaim.NodeView) scheduling.SharedRequirements {
 	if n.Complete() {
 		return n.Requirements()
 	}

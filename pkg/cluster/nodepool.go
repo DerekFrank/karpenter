@@ -21,6 +21,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/clock"
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/holds"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
@@ -74,7 +76,7 @@ type NodePoolFields struct {
 	Drifted int
 	// Cost is what the NodePool's NodeClaims cost per hour: the sum of their NodeClaimDerived.Cost, each until it's
 	// gone, summed in millionths so that it returns exactly to what it was once the NodeClaims it added are gone.
-	Cost Cost
+	Cost nodeclaim.Cost
 	// NodeHealth counts the NodePool's tracked Nodes by their NodePool label, and those with a condition that matches
 	// a repair policy, fed by the Node store. A Node counts once cluster state tracks it, and until it's gone.
 	NodeHealth NodeCounts
@@ -113,38 +115,38 @@ type NodePools struct {
 	usage      *state.Derivation[string, string, *v1.NodePool, NodePoolFields, nodeClaimUsage]
 	counts     *state.Derivation[string, string, *v1.NodePool, NodePoolFields, nodeClaimCount]
 	disruption *state.Derivation[string, string, *v1.NodePool, NodePoolFields, nodeClaimDisruptionCount]
-	nodeClaims *NodeClaims
+	nodeClaims *nodeclaim.Store
 	// legacyNodeHealth records that DeriveLegacyNodeHealth built LegacyNodeHealth's Derivation.
 	legacyNodeHealth builtOnce
 }
 
 // newNodePools returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store follows
 // from, the newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy.
-func newNodePools(clk clock.Clock, from *overlay.Source, nodeClaims *NodeClaims, nodes *node.Store, matcher *repair.PolicyMatcher) *NodePools {
+func newNodePools(clk clock.Clock, from *overlay.Source, nodeClaims *nodeclaim.Store, nodes *node.Store, matcher *repair.PolicyMatcher) *NodePools {
 	store := state.NewObjectStore[string, *v1.NodePool, NodePoolFields](from, state.WithClock(clk))
-	expired := state.OnExpire(countHoldExpiry(metrics.NodePoolClaimStore))
+	expired := state.OnExpire(holds.CountExpiry(metrics.NodePoolClaimStore))
 	// Usage reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
 	// that moves them recounts it one hop later.
 	usage := state.DeriveFrom(state.EntryTile(nodeClaims.Reader), store, nodePoolOfNodeClaim, nodeClaimUsageOf,
 		func(f *NodePoolFields) *corev1.ResourceList { return &f.Usage }, expired)
-	state.DeriveFrom(nodeClaims.objects, store, nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,
+	state.DeriveFrom(nodeClaims.Objects(), store, nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,
 		func(f *NodePoolFields) *corev1.ResourceList { return &f.StatusUsage })
-	counts := state.DeriveFrom(nodeClaims.objects, store, nodePoolOfNodeClaimObject, nodeClaimCountOf,
+	counts := state.DeriveFrom(nodeClaims.Objects(), store, nodePoolOfNodeClaimObject, nodeClaimCountOf,
 		func(f *NodePoolFields) *NodeClaimCounts { return &f.NodeClaims }, expired)
-	state.DeriveFrom(nodeClaims.objects, store, nodePoolOfNodeClaimObject,
-		func(_ string, t nodeClaimObject) nodeClaimCount {
+	state.DeriveFrom(nodeClaims.Objects(), store, nodePoolOfNodeClaimObject,
+		func(_ string, t nodeclaim.Object) nodeClaimCount {
 			return countOfNodeClaim(t.Object)
 		},
 		func(f *NodePoolFields) *NodeClaimCounts { return &f.CreatedNodeClaims })
-	state.DeriveFrom(nodeClaims.objects, store, nodePoolOfNodeClaimObject, nodeClaimDrifted,
+	state.DeriveFrom(nodeClaims.Objects(), store, nodePoolOfNodeClaimObject, nodeClaimDrifted,
 		func(f *NodePoolFields) *int { return &f.Drifted })
 	// A NodeClaim's disruption counts read its linked Node and its deletion mark, and its cost its own Derived.Cost, so
 	// they recompute on every change of its entry.
 	disruption := state.DeriveFrom(state.EntryTile(nodeClaims.Reader), store, nodePoolOfNodeClaim, nodeClaimDisruptionOf,
 		func(f *NodePoolFields) *NodePoolDisruption { return &f.Disruption }, expired)
 	state.DeriveFrom(state.EntryTile(nodeClaims.Reader), store, nodePoolOfNodeClaim,
-		func(_ string, e NodeClaimEntry) costSum { return costSum(CostOf(e.Derived.Cost)) },
-		func(f *NodePoolFields) *Cost { return &f.Cost })
+		func(_ string, e nodeclaim.Entry) costSum { return costSum(nodeclaim.CostOf(e.Derived.Cost)) },
+		func(f *NodePoolFields) *nodeclaim.Cost { return &f.Cost })
 	state.DeriveFrom(nodes.Objects(), store, nodePoolOfNodeObject,
 		func(_ string, t nodeObject) nodeCount {
 			return newNodeCount(matcher != nil && matcher.MatchesAny(t.Object))
@@ -155,21 +157,17 @@ func newNodePools(clk clock.Clock, from *overlay.Source, nodeClaims *NodeClaims,
 
 // nodePoolOfNodeClaim is the NodePool a NodeClaim counts toward: its NodePool label, for as long as it exists. Each
 // field's contribution decides whether it counts there.
-func nodePoolOfNodeClaim(_ string, e NodeClaimEntry) string {
+func nodePoolOfNodeClaim(_ string, e nodeclaim.Entry) string {
 	return e.Object.Labels[v1.NodePoolLabelKey]
 }
 
 // nodePoolOfNodeClaimObject is nodePoolOfNodeClaim, of the NodeClaim's object tile.
-func nodePoolOfNodeClaimObject(_ string, o nodeClaimObject) string {
+func nodePoolOfNodeClaimObject(_ string, o nodeclaim.Object) string {
 	return o.Object.Labels[v1.NodePoolLabelKey]
 }
 
-// nodeClaimObject and nodeObject are the object tiles of a NodeClaim's and a Node's entry, for a DeriveFrom whose key
-// and contribution read the object alone.
-type (
-	nodeClaimObject = state.Object[*v1.NodeClaim]
-	nodeObject      = state.Object[*corev1.Node]
-)
+// nodeObject is the object tile of a Node's entry, for a DeriveFrom whose key and contribution read the Node alone.
+type nodeObject = state.Object[*corev1.Node]
 
 // nodePoolOfNodeObject is nodePoolOfNode, of the Node's object tile.
 func nodePoolOfNodeObject(name string, o nodeObject) string { return nodePoolOfNode(name, o.Object) }
@@ -180,12 +178,6 @@ func nodePoolOfNode(_ string, n *corev1.Node) string {
 		return ""
 	}
 	return n.Labels[v1.NodePoolLabelKey]
-}
-
-// nodeClaimDeleting returns whether a NodeClaim counts as deleting toward its NodePool's Usage and NodeClaims: it has a
-// deletionTimestamp or its DisruptionReason condition is true.
-func nodeClaimDeleting(nodeClaim *v1.NodeClaim) bool {
-	return !nodeClaim.DeletionTimestamp.IsZero() || conditionTrue(nodeClaim, v1.ConditionTypeDisruptionReason)
 }
 
 // nodeClaimUsage is a NodeClaim's contribution to its NodePool's Usage or StatusUsage: a capacity and one
@@ -208,17 +200,17 @@ func newNodeClaimUsage(capacity corev1.ResourceList) nodeClaimUsage {
 
 // nodeClaimUsageOf is a NodeClaim's contribution to its NodePool's Usage: its launch capacity (launchCapacity) and one
 // resources.Node, while it isn't deleting.
-func nodeClaimUsageOf(_ string, e NodeClaimEntry) nodeClaimUsage {
-	if nodeClaimDeleting(e.Object) {
+func nodeClaimUsageOf(_ string, e nodeclaim.Entry) nodeClaimUsage {
+	if nodeclaim.DeletingForLimits(e.Object) {
 		return nodeClaimUsage{deleting: true}
 	}
-	return newNodeClaimUsage(launchCapacity(e))
+	return newNodeClaimUsage(nodeclaim.LaunchCapacity(e))
 }
 
 // nodeClaimStatusUsageOf is a NodeClaim's contribution to its NodePool's StatusUsage: its status.capacity and one
 // resources.Node, while it isn't deleting.
-func nodeClaimStatusUsageOf(_ string, o nodeClaimObject) nodeClaimUsage {
-	if nodeClaimDeleting(o.Object) {
+func nodeClaimStatusUsageOf(_ string, o nodeclaim.Object) nodeClaimUsage {
+	if nodeclaim.DeletingForLimits(o.Object) {
 		return nodeClaimUsage{deleting: true}
 	}
 	return newNodeClaimUsage(o.Object.Status.Capacity)
@@ -243,10 +235,10 @@ type nodeClaimCount struct {
 	deleting state.Count
 }
 
-func nodeClaimCountOf(_ string, o nodeClaimObject) nodeClaimCount { return countOfNodeClaim(o.Object) }
+func nodeClaimCountOf(_ string, o nodeclaim.Object) nodeClaimCount { return countOfNodeClaim(o.Object) }
 
 func countOfNodeClaim(nodeClaim *v1.NodeClaim) nodeClaimCount {
-	if nodeClaimDeleting(nodeClaim) {
+	if nodeclaim.DeletingForLimits(nodeClaim) {
 		return nodeClaimCount{deleting: 1}
 	}
 	return nodeClaimCount{active: 1}
@@ -266,9 +258,23 @@ func (nodeClaimCount) Covers(nodeClaimCount) bool { return true }
 
 // nodeClaimDrifted is a NodeClaim's contribution to its NodePool's Drifted count: one while its Drifted condition is
 // true and it isn't deleting.
-func nodeClaimDrifted(_ string, t nodeClaimObject) state.Count {
-	if nc := t.Object; !deleted(nc) && conditionTrue(nc, v1.ConditionTypeDrifted) {
+func nodeClaimDrifted(_ string, t nodeclaim.Object) state.Count {
+	if nc := t.Object; !nodeclaim.Deleted(nc) && nodeclaim.ConditionTrue(nc, v1.ConditionTypeDrifted) {
 		return 1
 	}
 	return 0
 }
+
+// costSum is a contribution of a nodeclaim.Cost to a field that sums every source's. The zero costSum contributes
+// nothing.
+type costSum nodeclaim.Cost
+
+// Update returns f with x in place of prev.
+func (x costSum) Update(f nodeclaim.Cost, prev costSum) nodeclaim.Cost {
+	return f + nodeclaim.Cost(x) - nodeclaim.Cost(prev)
+}
+
+// Covers returns false: nothing reserves against the field, and a hold of it ends only by Release or expiry.
+func (costSum) Covers(costSum) bool { return false }
+
+func (x costSum) Equal(o costSum) bool { return x == o }

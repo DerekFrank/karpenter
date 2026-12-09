@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package cluster
+package nodeclaim
 
 import (
 	"maps"
@@ -62,7 +62,7 @@ type offeringSlot struct {
 	zone, capacityType string
 }
 
-// deriveInstanceTypes carries the instance types and offerings each NodeClaim reads onto its own entry, and whether its
+// DeriveInstanceTypes carries the instance types and offerings each NodeClaim reads onto its own entry, and whether its
 // NodeClass is evaluated, so that its contributions to its NodePool's and its quotas' limits and its cost read its
 // entry alone:
 //   - each instance type's LaunchOption to the InstanceTypes of the NodeClaims whose launch options contain it
@@ -75,7 +75,7 @@ type offeringSlot struct {
 //
 // Each resolves in the same commit as a NodeClaim's write that moves what it reads, so a NodeClaim is never written
 // without what it reads.
-func (n *NodeClaims) deriveInstanceTypes(instanceTypes *instancetype.Store, nodeClasses *nodeclass.Store) {
+func (n *Store) DeriveInstanceTypes(instanceTypes *instancetype.Store, nodeClasses *nodeclass.Store) {
 	byLaunchOption := state.NewIndexFrom(n.store, state.TileOf(n.Reader, launchOptionsInputsOf),
 		func(_ string, l launchOptionsInputs) []instancetype.Key { return l.options() })
 	state.DeriveFrom(state.EntryTile(instanceTypes.Reader), n.store,
@@ -89,7 +89,7 @@ func (n *NodeClaims) deriveInstanceTypes(instanceTypes *instancetype.Store, node
 			return state.Keyed[instancetype.Key, LaunchOption]{Key: key, Value: LaunchOption{Capacity: e.Object.Capacity,
 				CapacityOverlays: e.Derived.CapacityOverlays}, Set: true}
 		},
-		func(d *NodeClaimDerived) *state.Map[instancetype.Key, LaunchOption] { return &d.InstanceTypes })
+		func(d *Derived) *state.Map[instancetype.Key, LaunchOption] { return &d.InstanceTypes })
 
 	byPricedInstanceType := state.NewIndexFrom(n.store, n.objects, func(_ string, nc state.Object[*v1.NodeClaim]) []instancetype.Key {
 		if o, ok := pricedOfferingOf(nc.Object); ok {
@@ -108,7 +108,7 @@ func (n *NodeClaims) deriveInstanceTypes(instanceTypes *instancetype.Store, node
 		func(_ instancetype.Key, e instancetype.Entry) state.Value[SharedInstanceType] {
 			return state.Value[SharedInstanceType]{V: SharedInstanceType{e.Object.InstanceType}}
 		},
-		func(d *NodeClaimDerived) *SharedInstanceType { return &d.PricedInstanceType })
+		func(d *Derived) *SharedInstanceType { return &d.PricedInstanceType })
 	byOffering := state.NewIndexFrom(n.store, n.objects, func(_ string, nc state.Object[*v1.NodeClaim]) []offeringSlot {
 		if o, ok := pricedOfferingOf(nc.Object); ok {
 			return []offeringSlot{o.slot()}
@@ -127,7 +127,7 @@ func (n *NodeClaims) deriveInstanceTypes(instanceTypes *instancetype.Store, node
 		func(key instancetype.OfferingKey, e instancetype.OfferingEntry) state.Keyed[instancetype.OfferingKey, instancetype.PriceOverlays] {
 			return state.Keyed[instancetype.OfferingKey, instancetype.PriceOverlays]{Key: key, Value: e.Derived.PriceOverlays, Set: true}
 		},
-		func(d *NodeClaimDerived) *state.Map[instancetype.OfferingKey, instancetype.PriceOverlays] {
+		func(d *Derived) *state.Map[instancetype.OfferingKey, instancetype.PriceOverlays] {
 			return &d.PriceOverlays
 		})
 
@@ -146,7 +146,7 @@ func (n *NodeClaims) deriveInstanceTypes(instanceTypes *instancetype.Store, node
 			func(_ string, e nodeclass.Entry) state.Value[bool] {
 				return state.Value[bool]{V: instanceTypes.Evaluated(e)}
 			},
-			func(d *NodeClaimDerived) *bool { return &d.NodeClassEvaluated })
+			func(d *Derived) *bool { return &d.NodeClassEvaluated })
 	}
 }
 
@@ -154,7 +154,7 @@ func (n *NodeClaims) deriveInstanceTypes(instanceTypes *instancetype.Store, node
 // and before then its own entry's LaunchCapacity, the largest capacity it could launch with (launchInputs.capacity),
 // nil until its InstanceTypes hold every one of its launch options, so that the NodeClaim counts its resources.Node
 // alone, and what's held for it holds.
-func launchCapacity(e NodeClaimEntry) corev1.ResourceList {
+func LaunchCapacity(e Entry) corev1.ResourceList {
 	if capacity := e.Object.Status.Capacity; len(capacity) > 0 {
 		return capacity
 	}
@@ -172,10 +172,10 @@ type launchOptionsInputs struct {
 	requirements []v1.NodeSelectorRequirementWithMinValues
 }
 
-func launchOptionsInputsOf(_ string, e NodeClaimEntry) launchOptionsInputs {
+func launchOptionsInputsOf(_ string, e Entry) launchOptionsInputs {
 	return launchOptionsInputs{
 		launched:     len(e.Object.Status.Capacity) > 0,
-		deleting:     nodeClaimDeleting(e.Object),
+		deleting:     DeletingForLimits(e.Object),
 		nodeClass:    e.Object.Spec.NodeClassRef,
 		requirements: e.Object.Spec.Requirements,
 	}
@@ -186,7 +186,7 @@ func launchOptionsInputsOf(_ string, e NodeClaimEntry) launchOptionsInputs {
 func (l launchOptionsInputs) Equal(o launchOptionsInputs) bool {
 	return l.launched == o.launched && l.deleting == o.deleting &&
 		(l.nodeClass == o.nodeClass || (l.nodeClass != nil && o.nodeClass != nil && *l.nodeClass == *o.nodeClass)) &&
-		sameRequirements(l.requirements, o.requirements)
+		SameRequirements(l.requirements, o.requirements)
 }
 
 // launchInputs is the tile of a NodeClaim its LaunchCapacity reads: what decides its launch options, its labels, which
@@ -199,7 +199,7 @@ type launchInputs struct {
 	instanceTypes state.Map[instancetype.Key, LaunchOption]
 }
 
-func launchInputsOf(name string, e NodeClaimEntry) launchInputs {
+func launchInputsOf(name string, e Entry) launchInputs {
 	return launchInputs{
 		launchOptionsInputs: launchOptionsInputsOf(name, e),
 		labels:              e.Object.Labels,
@@ -280,11 +280,11 @@ func (l launchInputs) capacity() corev1.ResourceList {
 	return resources.MaxResources(capacities...)
 }
 
-// deriveLaunchCapacity keeps each in-flight NodeClaim's LaunchCapacity (launchInputs.capacity) onto its own entry, once
+// DeriveLaunchCapacity keeps each in-flight NodeClaim's LaunchCapacity (launchInputs.capacity) onto its own entry, once
 // per change of what it reads (launchInputs), so that its NodePool's and its quotas' usage share it, and a status patch,
 // such as a condition's heartbeat, computes none: one contributor per key, the NodeClaim itself. A NodeClaim that holds
 // no launch option, such as one that has launched, contributes nothing.
-func (n *NodeClaims) deriveLaunchCapacity() {
+func (n *Store) DeriveLaunchCapacity() {
 	state.DeriveFrom(state.TileOf(n.Reader, launchInputsOf), n.store,
 		func(name string, l launchInputs) string {
 			if l.launched || l.deleting || l.instanceTypes.Len() == 0 {
@@ -295,13 +295,13 @@ func (n *NodeClaims) deriveLaunchCapacity() {
 		func(_ string, t launchInputs) state.Value[resources.Resources] {
 			return state.Value[resources.Resources]{V: resources.Resources(t.capacity())}
 		},
-		func(d *NodeClaimDerived) *resources.Resources { return &d.LaunchCapacity })
+		func(d *Derived) *resources.Resources { return &d.LaunchCapacity })
 }
 
-// sameRequirements returns whether a NodeClaim's spec.requirements are the same as another's, by their keys,
+// SameRequirements returns whether a NodeClaim's spec.requirements are the same as another's, by their keys,
 // operators, values and minValues, in order, which costs less than a semantic compare of many values: at once for the
 // same slice.
-func sameRequirements(a, b []v1.NodeSelectorRequirementWithMinValues) bool {
+func SameRequirements(a, b []v1.NodeSelectorRequirementWithMinValues) bool {
 	if len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0]) {
 		return true
 	}

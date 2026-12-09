@@ -24,6 +24,8 @@ import (
 	"context"
 	"fmt"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay"
@@ -67,7 +69,7 @@ type State struct {
 	CapacityQuotas *CapacityQuotas
 	// NodeClaims are the managed nodes, by NodeClaim name: each NodeClaim with its Node, that Node's usage and the
 	// holds on the node.
-	NodeClaims *NodeClaims
+	NodeClaims *nodeclaim.Store
 	// Nodes are the Nodes, by name, with the usage of the pods bound to each. Unmanaged reads the unmanaged ones.
 	Nodes *node.Store
 	// Pods are the pods, by namespaced name, with what the provisioner decided about each.
@@ -96,7 +98,7 @@ type State struct {
 	// NodeClaimsByProviderID indexes the NodeClaims by providerID, for code that starts from a Node's providerID, before or
 	// without its owner reference: termination, legacy repair, pod events, the eviction queue's reason, and the Node and
 	// ResourceSlice event mapping of the NodeClaim lifecycle and consistency controllers.
-	NodeClaimsByProviderID *NodeClaimIndex[string]
+	NodeClaimsByProviderID *nodeclaim.Index[string]
 	// NodesByProviderID indexes the Nodes by providerID, for code that matches a NodeClaim to its Nodes by providerID,
 	// whether or not they're linked, and every one of them: the NodeClaim garbage collection, consistency and reboot
 	// controllers.
@@ -116,9 +118,9 @@ type State struct {
 	Deletion *Deletion
 	// Nomination is the handle of the nominations of NodeClaims for pending pods, for the provisioner, their one
 	// writer.
-	Nomination *Nomination
+	Nomination *nodeclaim.Nomination
 	// BufferPods is the handle of the buffer pod counts on NodeClaims, for the provisioner, their one writer.
-	BufferPods *BufferPods
+	BufferPods *nodeclaim.BufferPods
 	// PodScheduling is the handle of what the provisioner decides about each pod as it schedules it, for the
 	// provisioner and the provisioning pod controller, which acks the pods it triggers the provisioner for.
 	PodScheduling *pod.Scheduling
@@ -204,7 +206,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		return object.GVK(nodeClass).GroupKind()
 	})
 	pods := pod.New(clk, sources(&corev1.Pod{}))
-	nodeClaims := newNodeClaims(clk, sources(&v1.NodeClaim{}), managed)
+	nodeClaims := nodeclaim.New(clk, sources(&v1.NodeClaim{}), managed)
 	nodes := node.New(sources(&corev1.Node{}))
 	csiNodes := csinode.New(sources(&storagev1.CSINode{}))
 	daemonSets := daemonset.New(sources(&appsv1.DaemonSet{}))
@@ -221,20 +223,20 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	// entry on its NodeClaim's.
 	pods.DeriveVolumes(pvcs)
 	nodes.DerivePodUsage(ctx, pods)
-	nodeClaims.deriveNodes(nodes)
-	nodeClaims.deriveNominations(pods)
+	nodeClaims.DeriveNodes(nodes)
+	nodeClaims.DeriveNominations(pods)
 	clusters.deriveNodeClaims(nodeClaims)
 	clusters.deriveUnmanagedNodes(nodes)
 	nodeClasses := nodeclass.New(clk, sources, cloudProvider.GetSupportedNodeClasses())
 	instanceTypes := instancetype.New(ctx, nodeClasses)
-	nodeClaims.deriveInstanceTypes(instanceTypes, nodeClasses)
-	nodeClaims.deriveLaunchCapacity()
+	nodeClaims.DeriveInstanceTypes(instanceTypes, nodeClasses)
+	nodeClaims.DeriveLaunchCapacity()
 	nodePools := newNodePools(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher)
 	quotaState := newCapacityQuotas(options.FromContext(ctx).FeatureGates.CapacityQuota, clk, quotas, nodeClaims, nodes)
 	nodeOverlays := nodeoverlay.New(overlays)
 	adjustments := nodeoverlay.NewAdjustments(instanceTypes, nodeclass.NewEvaluations(nodeClasses))
-	nodeClaims.deriveCost(ctx)
-	stores := []interface{ Close() }{nodeClaims.store, nodeClaims.bufferPods, nodes, pods, csiNodes, daemonSets, pvcs, clusters.store,
+	nodeClaims.DeriveCost(ctx)
+	stores := []interface{ Close() }{nodeClaims, nodes, pods, csiNodes, daemonSets, pvcs, clusters.store,
 		nodePools.store, quotaState.quotas, instanceTypes, nodeOverlays, adjustments, nodeClasses}
 	return State{
 		NodePools:                nodePools,
@@ -250,15 +252,15 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		InstanceTypes:            instanceTypes,
 		NodeOverlays:             nodeOverlays,
 		RepairPolicyMatcher:      o.repairPolicyMatcher,
-		NodeClaimsByProviderID:   nodeClaims.byProviderID,
+		NodeClaimsByProviderID:   nodeClaims.ByProviderID(),
 		NodesByProviderID:        nodes.ByProviderID(),
 		PodsByNode:               pods.ByNode(),
 		PodsByNamespacedNode:     pods.ByNamespacedNode(),
 		PodsByDaemonSet:          pods.ByDaemonSet(),
 		PodsBySimulatedNodeClaim: pods.BySimulatedNodeClaim(),
-		Deletion:                 newDeletion(clk, nodeClaims, nodePools),
-		Nomination:               newNomination(nodeClaims),
-		BufferPods:               newBufferPods(nodeClaims),
+		Deletion:                 NewDeletion(clk, nodeclaim.NewMarks(nodeClaims), nodePools),
+		Nomination:               nodeclaim.NewNomination(nodeClaims),
+		BufferPods:               nodeclaim.NewBufferPods(nodeClaims),
 		PodScheduling:            pod.NewScheduling(clk, pods),
 		Registrations:            newRegistrations(nodePools),
 		DriftBackoffs:            newDriftBackoffs(nodePools),
@@ -282,7 +284,7 @@ func (s *State) Close() {
 // once the manager's caches sync. A controller reading them declares it with state.Requires, which holds
 // its workers until they're synced. It registers no controller: controllers.NewControllers builds every controller.
 func (s State) Register(m manager.Manager) error {
-	stores := []manager.Runnable{s.NodeClaims.store, s.Nodes, s.Pods, s.csiNodes, s.DaemonSets, s.NodePools.store}
+	stores := []manager.Runnable{s.NodeClaims, s.Nodes, s.Pods, s.csiNodes, s.DaemonSets, s.NodePools.store}
 	stores = append(stores, s.NodeClasses.Runnables()...)
 	// The CapacityQuota store follows its source only with the CapacityQuota feature gate, and the NodeOverlay store only
 	// with the NodeOverlay feature gate.
