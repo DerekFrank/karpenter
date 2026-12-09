@@ -21,9 +21,10 @@ import (
 
 	"k8s.io/utils/clock"
 
+	"github.com/awslabs/operatorpkg/state/statetest"
+
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 )
 
 // emptyState builds cluster state that holds nothing, without the API server, for a benchmark that schedules against

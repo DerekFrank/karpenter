@@ -247,9 +247,9 @@ func (c *Controller) Register(_ context.Context, _ manager.Manager) error {
 }
 
 // synced returns whether the stores the node metrics read hold what the API server held when they started. The
-// NodeClaim and Node stores' sync covers the node count's Derivations from them, LaunchedNodeClaims and UnmanagedNodes,
+// NodeClaim and Node stores' sync covers the node count's DerivedFields from them, LaunchedNodeClaims and UnmanagedNodes,
 // which swept them when cluster.New built them, so the gate doesn't wait on the cluster's entry, whose other
-// Derivations read other stores.
+// DerivedFields read other stores.
 func (c *Controller) synced() bool { return c.nodeClaims.Synced() && c.nodes.Synced() }
 
 // syncedCollector builds whether cluster state is synced, and for how long it hasn't been. It isn't gated on the

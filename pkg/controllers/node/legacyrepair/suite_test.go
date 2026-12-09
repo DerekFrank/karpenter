@@ -97,7 +97,9 @@ var _ = BeforeSuite(func() {
 		test.WithCRDs(v1alpha1.CRDs...),
 		test.WithFieldIndexers(test.VolumeAttachmentFieldIndexer(ctx), test.NodeProviderIDFieldIndexer(ctx)),
 	)
-	ctx = options.ToContext(ctx, test.Options())
+	// The legacy controller runs only with the NodeRepair feature gate and --legacy-node-repair, under which cluster state
+	// counts the node health it guards repair with.
+	ctx = options.ToContext(ctx, test.Options(test.OptionsFields{LegacyNodeRepair: new(true), FeatureGates: test.FeatureGates{NodeRepair: new(true)}}))
 	cloudProvider = fake.NewCloudProvider()
 	recorder = test.NewEventRecorder()
 })

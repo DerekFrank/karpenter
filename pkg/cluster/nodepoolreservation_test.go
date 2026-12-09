@@ -35,9 +35,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/statetest"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
@@ -79,7 +80,7 @@ var _ = Describe("NodePool Reservations", func() {
 			s = newSuiteState(testContext())
 		})
 		held := func() corev1.ResourceList { return nodepool.Held(derivedOf(s.NodePools.Reader, "np")) }
-		usage := func() corev1.ResourceList { return derivedOf(s.NodePools.Reader, "np").Usage }
+		usage := func() corev1.ResourceList { return derivedOf(s.NodePools.Reader, "np").Usage.Resources }
 		statusUsage := func() corev1.ResourceList { return derivedOf(s.NodePools.Reader, "np").StatusUsage }
 		usedCPU := func() string { return cpuOf(usage()).String() }
 
@@ -173,7 +174,7 @@ var _ = Describe("NodePool Reservations", func() {
 					g.Expect(counted+holds).To(BeNumerically("<=", limits.Cpu().Value()), "after %s, counted and held over the limit", step)
 					g.Eventually(func(g Gomega) {
 						f := derivedOf(s.NodePools.Reader, "np")
-						g.Expect(f.Usage.Cpu().Value()).To(Equal(counted+holds), "after %s, counted with what's held", step)
+						g.Expect(f.Usage.Resources.Cpu().Value()).To(Equal(counted+holds), "after %s, counted with what's held", step)
 						g.Expect(f.StatusUsage.Cpu().Value()).To(Equal(counted), "after %s, counted", step)
 					}).Should(Succeed())
 				}
@@ -241,10 +242,10 @@ var _ = Describe("NodePool Reservations", func() {
 				var violations []string
 				apply(test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "np"}}))
 				stop := statetest.Notified(s.NodePools.Source(nil), func(r reconcile.Request) {
-					if e, _ := s.NodePools.Get(r.Name, client.UnsafeDisableDeepCopy); e.Derived.Usage.Cpu().Cmp(*limits.Cpu()) > 0 {
+					if e, _ := s.NodePools.Get(r.Name, client.UnsafeDisableDeepCopy); e.Derived.Usage.Resources.Cpu().Cmp(*limits.Cpu()) > 0 {
 						mu.Lock()
 						defer mu.Unlock()
-						violations = append(violations, fmt.Sprintf("%s counted, over %s", e.Derived.Usage.Cpu(), limits.Cpu()))
+						violations = append(violations, fmt.Sprintf("%s counted, over %s", e.Derived.Usage.Resources.Cpu(), limits.Cpu()))
 					}
 				})
 				defer stop()

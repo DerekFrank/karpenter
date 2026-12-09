@@ -29,10 +29,11 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 // costLabels are the labels a NodeClaim is priced by. A NodeClaim without every one of them costs nothing until it has
@@ -69,18 +70,19 @@ type nodeClaimCost struct {
 	unpriced sync.Map
 }
 
-// DeriveCost prices each NodeClaim with every costLabel onto its entry's Derived.Cost: the price the
+// costOf prices each NodeClaim with every costLabel onto its entry's Derived.Cost: the price the
 // NodeClaimPriceProvider gives for the NodeClaim alone, or else, once its NodeClass's instance types are published,
 // with its NodeOverlays evaluated, for its current generation, and 0 until then, its offering's price with the
 // NodeOverlays its own labels meet applied. A NodeClaim carries its NodePool's name and template labels as labels from
 // its creation, so an overlay whose condition is on the NodePool is decided by the NodeClaim alone, and the cost reads
 // no NodePool. It reads the NodeClaim's own entry alone: its NodeClassEvaluated, PricedInstanceType and
-// PriceOverlays, which DeriveInstanceTypes carries from the NodeClass, instance type and offering stores, so that a
+// PriceOverlays, which instanceTypesOf carries from the NodeClass, instance type and offering stores, so that a
 // publish, an evaluation or a price the provider publishes reprices it one hop later.
-func (n *Store) DeriveCost(ctx context.Context) {
+func costOf(ctx context.Context) *state.DerivedField[string, string, *v1.NodeClaim, Derived, state.Value[float64]] {
 	c := &nodeClaimCost{ctx: ctx, log: log.FromContext(ctx)}
-	state.DeriveFrom(state.EntryTile(n.Reader), n.store,
+	return state.DeriveFromSelf(func(_ string, e Entry) Entry { return e },
 		func(name string, e Entry) string {
+
 			if _, ok := pricedOfferingOf(e.Object); !ok {
 				return ""
 			}

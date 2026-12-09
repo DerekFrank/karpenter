@@ -38,11 +38,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/metrics"
-	"sigs.k8s.io/karpenter/pkg/state"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 )
 
@@ -267,7 +268,7 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 
 // Source enqueues each pod as what a reconcile reads of it to follow it changes.
 func (c *Controller) Source() source.SyncingSource {
-	return c.pods.Source(state.TileOf(c.pods.Reader, observedOf))
+	return c.pods.Source(state.SubsetOf(c.pods.Reader, observedOf))
 }
 
 // observed is what a reconcile reads of a pod to follow it: its phase, and whether it's ready and scheduled.

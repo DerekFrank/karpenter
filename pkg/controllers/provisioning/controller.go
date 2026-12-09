@@ -30,10 +30,11 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
-	"sigs.k8s.io/karpenter/pkg/state"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	"sigs.k8s.io/karpenter/pkg/utils/pod"
 )
@@ -78,7 +79,7 @@ func (c *PodController) Reconcile(ctx context.Context, p *corev1.Pod) (reconcile
 	// not be scheduled as expected if new pods are created while nodes are
 	// coming online. Even if a provisioning loop is successful, the pod may
 	// require another provisioning loop to become schedulable.
-	return reconcile.Result{RequeueAfter: 10 * time.Second}, nil //storelint:poll what can make a pending pod schedulable that no store holds, such as its volumes' topology and the DaemonSets; the instance types and offerings wake the provisioner
+	return reconcile.Result{RequeueAfter: 10 * time.Second}, nil //statelint:poll what can make a pending pod schedulable that no store holds, such as its volumes' topology and the DaemonSets; the instance types and offerings wake the provisioner
 }
 
 func (c *PodController) Register(ctx context.Context, m manager.Manager) error {
@@ -126,14 +127,14 @@ func (c *NodeController) Reconcile(ctx context.Context, n *corev1.Node) (reconci
 	// not be scheduled as expected if new pods are created while nodes are
 	// coming online. Even if a provisioning loop is successful, the pod may
 	// require another provisioning loop to become schedulable.
-	return reconcile.Result{RequeueAfter: 10 * time.Second}, nil //storelint:poll what can make a disrupting node's pods schedulable that no store holds, such as their volumes' topology and the DaemonSets; the instance types and offerings wake the provisioner
+	return reconcile.Result{RequeueAfter: 10 * time.Second}, nil //statelint:poll what can make a disrupting node's pods schedulable that no store holds, such as their volumes' topology and the DaemonSets; the instance types and offerings wake the provisioner
 }
 
 func (c *NodeController) Register(ctx context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		// A Node gaining or losing the disrupted taint, which is all Reconcile reads of it.
-		WatchesRawSource(c.nodes.Source(state.SemanticTileOf(c.nodes.Reader,
+		WatchesRawSource(c.nodes.Source(state.SemanticSubsetOf(c.nodes.Reader,
 			func(_ string, e node.Entry) any { return disrupted(e.Object) }))).
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), minReconciles, maxReconciles)}).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))

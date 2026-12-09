@@ -34,8 +34,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	karpenterstate "github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"

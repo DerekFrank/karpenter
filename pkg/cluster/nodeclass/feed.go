@@ -24,17 +24,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 // Feed is the handle of each NodeClass's published and attempted generations, for the instance type publisher
 // (instancetype.Publisher), their one writer.
 type Feed struct {
 	nodeClasses *Store
+	// published and attempted are the holds on each kind's Derived.Published and Attempted, by the kind's index.
+	published, attempted []*generationHolds
 }
 
-// NewFeed returns the handle of the NodeClasses' published and attempted generations.
-func NewFeed(n *Store) *Feed { return &Feed{nodeClasses: n} }
+// NewFeed returns the handle of the NodeClasses' published and attempted generations, which holds them.
+func NewFeed(n *Store) *Feed {
+	return &Feed{nodeClasses: n, published: n.holds(Fields.Published), attempted: n.holds(Fields.Attempted)}
+}
 
 // Publish records generation as the published generation of the NodeClass ref names, conditioned on e, the NodeClass's
 // entry as the caller read it before it asked the provider, and then as its attempted one. A NodeClass that changed
@@ -43,15 +46,16 @@ func NewFeed(n *Store) *Feed { return &Feed{nodeClasses: n} }
 // published, whatever it attempted.
 func (f *Feed) Publish(ref v1.NodeClassReference, e *Entry, generation int64) error {
 	k := f.nodeClasses.kind(ref)
-	if k == nil {
+	if k < 0 {
 		return nil
 	}
+	gk := f.nodeClasses.kinds[k].gk
 	if ProgressOf(*e).Published == generation {
 		f.Attempt(ref, generation)
 		return nil
 	}
 	var gone bool
-	if _, ok := k.published.Set(ref.Name, []string{ref.Name}, state.Value[int64]{V: generation}, 0,
+	if _, ok := f.published[k].Set(ref.Name, []string{ref.Name}, Generation(generation), 0,
 		func(_ string, cur Entry) bool {
 			gone = cur.Object == nil
 			return !gone && sameVersion(cur.Object, e.Object)
@@ -60,9 +64,9 @@ func (f *Feed) Publish(ref v1.NodeClassReference, e *Entry, generation int64) er
 		return nil
 	}
 	if gone {
-		return apierrors.NewNotFound(nodeClassResource(k.gk), ref.Name)
+		return apierrors.NewNotFound(nodeClassResource(gk), ref.Name)
 	}
-	return apierrors.NewConflict(nodeClassResource(k.gk), ref.Name, errors.New("the NodeClass changed since it was read"))
+	return apierrors.NewConflict(nodeClassResource(gk), ref.Name, errors.New("the NodeClass changed since it was read"))
 }
 
 // Attempt records generation as the generation of the NodeClass ref names that the feed last asked the provider about,
@@ -70,10 +74,10 @@ func (f *Feed) Publish(ref v1.NodeClassReference, e *Entry, generation int64) er
 // gone.
 func (f *Feed) Attempt(ref v1.NodeClassReference, generation int64) {
 	k := f.nodeClasses.kind(ref)
-	if k == nil {
+	if k < 0 {
 		return
 	}
-	k.attempted.Set(ref.Name, []string{ref.Name}, state.Value[int64]{V: generation}, 0,
+	f.attempted[k].Set(ref.Name, []string{ref.Name}, Generation(generation), 0,
 		func(_ string, cur Entry) bool { return cur.Object != nil })
 }
 
@@ -92,28 +96,32 @@ func nodeClassResource(gk schema.GroupKind) schema.GroupResource {
 // (nodeoverlay.Adjustments), its one writer.
 type Evaluations struct {
 	nodeClasses *Store
+	// overlays are the holds on each kind's Derived.OverlaysEvaluated, by the kind's index.
+	overlays []*generationHolds
 }
 
-// NewEvaluations returns the handle of the NodeClasses' OverlaysEvaluated.
-func NewEvaluations(n *Store) *Evaluations { return &Evaluations{nodeClasses: n} }
+// NewEvaluations returns the handle of the NodeClasses' OverlaysEvaluated, which holds them.
+func NewEvaluations(n *Store) *Evaluations {
+	return &Evaluations{nodeClasses: n, overlays: n.holds(Fields.OverlaysEvaluated)}
+}
 
 // Record records, on each NodeClass's entry, the published generation evaluated holds for it, the one whose instance
 // types the NodeOverlays were matched against, or zero for one that wasn't evaluated. A NodeClass's overlays are
 // evaluated while that's its published generation, so a republish reads as unevaluated until it's evaluated again.
 func (v *Evaluations) Record(evaluated map[v1.NodeClassReference]int64) {
-	for _, k := range v.nodeClasses.kinds {
+	for i, k := range v.nodeClasses.kinds {
 		for name := range k.store.List(client.UnsafeDisableDeepCopy) {
-			k.evaluate(name, evaluated[k.ref(name)])
+			evaluate(v.overlays[i], name, evaluated[k.ref(name)])
 		}
 	}
 }
 
 // evaluate records done as the published generation whose instance types the overlays were evaluated against for the
-// NodeClass named name, if the store still holds it.
-func (k *nodeClassKind) evaluate(name string, done int64) {
+// NodeClass named name, if the store still holds it, on overlays.
+func evaluate(overlays *generationHolds, name string, done int64) {
 	if done == 0 {
-		k.overlays.Release(name)
+		overlays.Release(name)
 		return
 	}
-	k.overlays.Set(name, []string{name}, state.Value[int64]{V: done}, 0, func(_ string, e Entry) bool { return e.Object != nil })
+	overlays.Set(name, []string{name}, Generation(done), 0, func(_ string, e Entry) bool { return e.Object != nil })
 }

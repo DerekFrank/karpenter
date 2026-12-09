@@ -25,11 +25,11 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/state"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 )
 
-// NodePoolDisruption counts a NodePool's nodes for its disruption budgets. Each NodeClaim's entry holds the Node its
+// Disruption counts a NodePool's nodes for its disruption budgets, and is a NodeClaim's contribution to them, so that a
+// NodeClaim about to be disrupted is held on it. Each NodeClaim's entry holds the Node its
 // owner reference links, so one source decides all three counts.
 type Disruption struct {
 	// Nodes counts the NodePool's launched NodeClaims that are initialized (their Initialized condition is true),
@@ -71,41 +71,31 @@ func rebootDisrupting(nodeClaim *v1.NodeClaim) bool {
 	return ok && cond.Status == metav1.ConditionFalse && cond.Reason == v1.RebootReasonSucceeded
 }
 
-// nodeClaimDisruptionCount is a NodeClaim's contribution to its NodePool's disruption counts, each written through a
-// state.Count, so the zero one removes prev part by part.
-type nodeClaimDisruptionCount struct {
-	nodes      state.Count
-	disrupting state.Count
-	notReady   state.Count
-}
-
 // nodeClaimDisruptionOf returns a NodeClaim's contribution to its NodePool's disruption counts, which reads its linked
 // Node from its own entry: nothing unless it counts for disruption.
-func nodeClaimDisruptionOf(_ string, e nodeclaim.Entry) nodeClaimDisruptionCount {
+func nodeClaimDisruptionOf(_ string, e nodeclaim.Entry) Disruption {
 	if !countsForDisruption(e) {
-		return nodeClaimDisruptionCount{}
+		return Disruption{}
 	}
-	d := nodeClaimDisruption(e, e.Derived.Linked.Node)
-	return nodeClaimDisruptionCount{nodes: state.Count(d.Nodes), disrupting: state.Count(d.Disrupting), notReady: state.Count(d.NotReady)}
+	return nodeClaimDisruption(e, e.Derived.Linked.Node)
 }
 
-func (c nodeClaimDisruptionCount) Update(f Disruption, prev nodeClaimDisruptionCount) Disruption {
-	f.Nodes = c.nodes.Update(f.Nodes, prev.nodes)
-	f.Disrupting = c.disrupting.Update(f.Disrupting, prev.disrupting)
-	f.NotReady = c.notReady.Update(f.NotReady, prev.notReady)
-	return f
+// Update returns f with c in place of prev, count by count, so the zero Disruption removes prev part by part.
+func (c Disruption) Update(f Disruption, prev Disruption) Disruption {
+	return Disruption{Nodes: f.Nodes + c.Nodes - prev.Nodes, Disrupting: f.Disrupting + c.Disrupting - prev.Disrupting,
+		NotReady: f.NotReady + c.NotReady - prev.NotReady}
 }
 
 // Covers returns whether the NodeClaim counts as disrupting itself, as it does once its deletion mark or its reboot's
 // Rebooting condition reaches cluster state, or counts toward no budget at all, such as once its instance is
 // terminating: what ReserveDisruption holds for it ends in the commit that counts it so, and a NodeClaim that stopped
 // counting toward its budget doesn't keep spending it.
-func (c nodeClaimDisruptionCount) Covers(nodeClaimDisruptionCount) bool {
-	return c.disrupting != 0 || c.nodes == 0
+func (c Disruption) Covers(Disruption) bool {
+	return c.Disrupting != 0 || c.Nodes == 0
 }
 
 // Equal compares the counts directly, so an unchanged contribution costs a comparison and no reflection.
-func (c nodeClaimDisruptionCount) Equal(o nodeClaimDisruptionCount) bool { return c == o }
+func (c Disruption) Equal(o Disruption) bool { return c == o }
 
 // nodeClaimDisruption returns a counted NodeClaim's contribution to its NodePool's disruption counts. A NodeClaim
 // without a linked Node reads as not Ready: an initialized NodeClaim's Node has registered, so it has the owner

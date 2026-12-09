@@ -32,8 +32,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/awslabs/operatorpkg/state/statetest"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -150,7 +151,7 @@ var _ = Describe("Deletion", func() {
 		// A DisruptionHold's two holds, taken apart, as Reserve and Mark take them.
 		budget := s.NodePools.ReserveDisruption("nc-0", time.Hour, withinOne)
 		Expect(budget).ToNot(BeNil())
-		mark := nodeclaim.NewMarks(s.NodeClaims).Mark("nc-0", time.Hour, true)
+		mark := s.Deletion.Marks().Mark("nc-0", time.Hour, true)
 		Expect(mark).ToNot(BeNil())
 		Expect(disruption().Disrupting).To(Equal(1))
 		// The budget hold ended when the mark covered it, so the mark alone keeps the candidate disrupting.
@@ -196,7 +197,7 @@ var _ = Describe("Deletion", func() {
 		markDeleting(nc)
 		Eventually(func() bool {
 			e, _ := s.NodeClaims.Get("nc-1", client.UnsafeDisableDeepCopy)
-			return e.Derived.Deleting && !e.Object.DeletionTimestamp.IsZero()
+			return bool(e.Derived.Deleting) && !e.Object.DeletionTimestamp.IsZero()
 		}).Should(BeTrue())
 		hold.Release()
 		Expect(deleting("nc-1")).To(BeTrue(), "the deletion didn't cover the deletion mark")

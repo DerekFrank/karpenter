@@ -26,24 +26,25 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/overlay"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
-	"sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/state/overlay"
 )
 
-// Entry is a NodeOverlay's entry.
-type Entry = state.Entry[*v1alpha1.NodeOverlay, Derived]
-
-// Reader is the NodeOverlay store's Reader.
-type Reader = state.Reader[string, *v1alpha1.NodeOverlay, Derived]
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
 
 // Derived is what's derived of a NodeOverlay.
+//
+// +state:derived:store=NodeOverlay,key=string,object=*v1alpha1.NodeOverlay
 type Derived struct {
-	// Validation is the evaluation's validation of the NodeOverlay, held on its entry (state.HeldField) by the
-	// evaluation, its one writer, until the NodeOverlay goes or another UID replaces it.
+	// Validation is the evaluation's validation of the NodeOverlay, a held-only field of its entry the evaluation, its
+	// one writer, holds until the NodeOverlay goes or another UID replaces it.
+	//
+	// +state:holds
 	Validation Validation
 }
 
@@ -65,6 +66,15 @@ const (
 	ReasonConflict = "Conflict"
 )
 
+// Equal compares the validations.
+func (v Validation) Equal(o Validation) bool { return v == o }
+
+// Update returns v, which sets the held-only field, as a state.Value does.
+func (v Validation) Update(Validation, Validation) Validation { return v }
+
+// Covers returns whether v validated anything.
+func (v Validation) Covers(Validation) bool { return v != Validation{} }
+
 // Valid returns whether the validation found the NodeOverlay valid.
 func (v Validation) Valid() bool { return v.Reason == "" }
 
@@ -74,14 +84,14 @@ func ValidationOf(e Entry) Validation { return e.Derived.Validation }
 // Store is the NodeOverlays, an object store by name, which follows them with the NodeOverlay feature gate.
 type Store struct {
 	Reader
-	store       *state.Store[string, *v1alpha1.NodeOverlay, Derived]
-	validations *state.Derivation[string, string, *v1alpha1.NodeOverlay, Derived, state.Value[Validation]]
+	store       *objectStore
+	validations *state.Holds[string, string, *v1alpha1.NodeOverlay, Derived, Validation]
 }
 
 // New returns the NodeOverlay store, following from.
 func New(from *overlay.Source) *Store {
 	store := state.NewObjectStore[string, *v1alpha1.NodeOverlay, Derived](from)
-	return &Store{Reader: store.Reader, store: store, validations: state.HeldField(store, func(d *Derived) *Validation { return &d.Validation })}
+	return &Store{Reader: store.Reader, store: store, validations: Fields.Validation.Holds(store)}
 }
 
 // validate holds v on the NodeOverlay named name, if it's still the one of uid at v's generation and its validation
@@ -90,7 +100,7 @@ func (s *Store) validate(name string, uid types.UID, v Validation) bool {
 	if e, ok := s.Get(name, client.UnsafeDisableDeepCopy); ok && e.Object.UID == uid && ValidationOf(e) == v {
 		return true
 	}
-	_, ok := s.validations.Set(name, []string{name}, state.Value[Validation]{V: v}, 0, func(_ string, e Entry) bool {
+	_, ok := s.validations.Set(name, []string{name}, v, 0, func(_ string, e Entry) bool {
 		return e.Object != nil && e.Object.UID == uid && e.Object.Generation == v.Generation
 	})
 	return ok
@@ -105,22 +115,32 @@ func (s *Store) Close() { s.store.Close() }
 // Adjustments is the handle of the NodeOverlays' adjustments of the instance types and offerings, and, through
 // nodeclass.Evaluations, of each NodeClass's overlay evaluation, for the NodeOverlay evaluation, their one writer. The
 // adjustments are synthetic stores keyed as the instance types and offerings are, by NodeClass and name, which
-// instancetype.Store.DeriveOverlays carries onto those entries' CapacityOverlays and PriceOverlays.
+// the instance type store's DerivedFields carry onto those entries' CapacityOverlays and PriceOverlays.
 type Adjustments struct {
 	capacity    *state.Store[instancetype.Key, instancetype.CapacityOverlays, struct{}]
 	price       *state.Store[instancetype.OfferingKey, instancetype.PriceOverlays, struct{}]
 	evaluations *nodeclass.Evaluations
 }
 
-// NewAdjustments returns the handle of the NodeOverlays' adjustments, which it derives onto instanceTypes' entries.
-func NewAdjustments(instanceTypes *instancetype.Store, evaluations *nodeclass.Evaluations) *Adjustments {
-	a := &Adjustments{
+// NewAdjustments returns the handle of the NodeOverlays' adjustments, which the instance type store is built from
+// (Capacity and Price), and of each NodeClass's overlay evaluation, through evaluations.
+func NewAdjustments(evaluations *nodeclass.Evaluations) *Adjustments {
+	return &Adjustments{
 		capacity:    state.NewStore[instancetype.Key, instancetype.CapacityOverlays, struct{}](),
 		price:       state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, struct{}](),
 		evaluations: evaluations,
 	}
-	instanceTypes.DeriveOverlays(a.capacity.Reader, a.price.Reader)
-	return a
+}
+
+// Capacity is the capacity adjustments' Reader, which the instance type store derives each entry's CapacityOverlays
+// from.
+func (a *Adjustments) Capacity() state.Reader[instancetype.Key, instancetype.CapacityOverlays, struct{}] {
+	return a.capacity.Reader
+}
+
+// Price is the price adjustments' Reader, which the offering store derives each entry's PriceOverlays from.
+func (a *Adjustments) Price() state.Reader[instancetype.OfferingKey, instancetype.PriceOverlays, struct{}] {
+	return a.price.Reader
 }
 
 // Close closes the adjustments' stores.

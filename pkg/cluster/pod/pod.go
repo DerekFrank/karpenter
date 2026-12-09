@@ -30,25 +30,32 @@ import (
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/overlay"
+
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/bound"
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
-	"sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/state/overlay"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 	volumeutil "sigs.k8s.io/karpenter/pkg/utils/volume"
 )
 
-// Entry is a pod's entry.
-type Entry = state.Entry[*corev1.Pod, Derived]
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
 
 // Derived are the fields derived about a pod.
+//
+// +state:derived:store=Pod,key=types.NamespacedName,object=*corev1.Pod
 type Derived struct {
 	// Volumes are the CSI drivers of the PVCs the pod mounts, by PVC, from the PVC store (DeriveVolumes): a PVC the store
 	// doesn't hold, one not resolved yet, has none. A pod's contribution to its Node's usage reads its drivers from here.
 	Volumes state.Map[types.NamespacedName, pvc.Driver]
 	// Progress is what the pod metrics have seen of the pod, held on its entry through Progresses: it goes with the pod.
+	//
+	// +state:holds
 	Progress Progress
 	// Scheduling is what the provisioner decided about the pod, held on its entry through the Scheduling handle: it goes
 	// with the pod, or once a pod of another UID takes its name.
+	//
+	// +state:holds
 	Scheduling SchedulingFields
 }
 
@@ -67,8 +74,14 @@ type SchedulingFields struct {
 // Equal reports whether the fields are the same.
 func (f SchedulingFields) Equal(o SchedulingFields) bool { return f == o }
 
-// Index is an Index of the pods by values of type V, such as State.PodsByNode.
-type Index[V comparable] = state.Index[types.NamespacedName, *corev1.Pod, Derived, V]
+// Update returns f, which sets the held-only field, as a state.Value does: the zero SchedulingFields zeroes it.
+func (f SchedulingFields) Update(SchedulingFields, SchedulingFields) SchedulingFields { return f }
+
+// Covers returns whether f sets anything.
+func (f SchedulingFields) Covers(SchedulingFields) bool { return f != SchedulingFields{} }
+
+// Index is an index of the pods by values of type V bound to the pod store, such as State.PodsByNode.
+type Index[V comparable] = bound.Index[types.NamespacedName, *corev1.Pod, Derived, V]
 
 // Progress is what the pod metrics have seen of a pod: whether they saw it pending, and whether they've observed its
 // startup and its bound durations, each observed once.
@@ -81,11 +94,17 @@ type Progress struct {
 // Equal reports whether the progress is the same.
 func (p Progress) Equal(o Progress) bool { return p == o }
 
+// Update returns p, which sets the held-only field, as a state.Value does: the zero Progress zeroes it.
+func (p Progress) Update(Progress, Progress) Progress { return p }
+
+// Covers returns whether p records anything.
+func (p Progress) Covers(Progress) bool { return p != Progress{} }
+
 // Progresses is the handle of what the pod metrics have seen of each pod, for the pod metrics, its one writer: a
-// held-only field of the pod's entry (state.HeldField), read as Derived.Progress, so that it goes with the pod, or once
+// held-only field of the pod's entry (+state:holds), read as Derived.Progress, so that it goes with the pod, or once
 // a pod of another UID takes its name.
 type Progresses struct {
-	held *state.Derivation[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, state.Value[Progress]]
+	held *state.Holds[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Progress]
 }
 
 // Record holds progress on the pod's entry, the zero Progress ending what it held. It records nothing for a pod the
@@ -95,55 +114,82 @@ func (p *Progresses) Record(key types.NamespacedName, progress Progress) {
 		p.held.Release(key)
 		return
 	}
-	p.held.Set(key, []types.NamespacedName{key}, state.Value[Progress]{V: progress}, 0,
+	p.held.Set(key, []types.NamespacedName{key}, progress, 0,
 		func(_ types.NamespacedName, e Entry) bool { return e.Object != nil })
 }
 
 // Store is the pods, by namespaced name: an object store.
 type Store struct {
-	state.Reader[types.NamespacedName, *corev1.Pod, Derived]
-	store *state.Store[types.NamespacedName, *corev1.Pod, Derived]
-	// byNode, byNamespacedNode and byDaemonSet are State.PodsByNode, PodsByNamespacedNode and PodsByDaemonSet.
-	byNode           *Index[string]
-	byNamespacedNode *Index[NamespacedNode]
-	byDaemonSet      *Index[types.NamespacedName]
-	// byClaim indexes the pods by the PVCs they mount (MountedClaims), which a PVC's driver resolves to (DeriveVolumes).
-	byClaim *Index[types.NamespacedName]
-	// bySimulatedNodeClaim indexes the pods by Derived.Scheduling.NodeClaim, State.PodsBySimulatedNodeClaim.
+	Reader
+	store *objectStore
+	// byNode, byNamespacedNode and byDaemonSet are State.PodsByNode, PodsByNamespacedNode and PodsByDaemonSet, and
+	// bySimulatedNodeClaim State.PodsBySimulatedNodeClaim: ByNode, ByNamespacedNode, ByDaemonSet and
+	// BySimulatedNodeClaim, bound to the store.
+	byNode               *Index[string]
+	byNamespacedNode     *Index[NamespacedNode]
+	byDaemonSet          *Index[types.NamespacedName]
 	bySimulatedNodeClaim *Index[string]
 	// scheduling is the held-only field of Derived.Scheduling, which the Scheduling handle writes.
-	scheduling *state.Derivation[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, state.Value[SchedulingFields]]
+	scheduling *state.Holds[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, SchedulingFields]
 	// progresses is the pod metrics' handle of Derived.Progress.
 	progresses *Progresses
 }
 
-// New returns the pod store, which follows from, the newest version of each pod.
-func New(clk clock.Clock, from *overlay.Source) *Store {
-	store := state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived](from, state.WithClock(clk))
-	return &Store{
-		Reader: store.Reader,
-		store:  store,
-		byNode: state.NewIndex(store, func(_ types.NamespacedName, e Entry) []string {
-			return lo.Ternary(e.Object.Spec.NodeName != "", []string{e.Object.Spec.NodeName}, nil)
-		}),
-		byNamespacedNode: state.NewIndex(store, func(_ types.NamespacedName, e Entry) []NamespacedNode {
-			if e.Object.Spec.NodeName == "" {
-				return nil
-			}
-			return []NamespacedNode{{Namespace: e.Object.Namespace, Node: e.Object.Spec.NodeName}}
-		}),
-		byDaemonSet: state.NewIndex(store, func(_ types.NamespacedName, e Entry) []types.NamespacedName {
-			if owner := metav1.GetControllerOf(e.Object); owner != nil && owner.Kind == "DaemonSet" {
-				return []types.NamespacedName{{Namespace: e.Object.Namespace, Name: owner.Name}}
-			}
+var (
+	// ByNode indexes the pods by spec.nodeName.
+	ByNode = state.IndexOn(func(_ types.NamespacedName, e Entry) []string {
+		return lo.Ternary(e.Object.Spec.NodeName != "", []string{e.Object.Spec.NodeName}, nil)
+	})
+	// ByNamespacedNode indexes the pods bound to a Node by their namespace and spec.nodeName. A namespace's bound pods
+	// are those under it on each Node, so a reader of a namespace's pods reads it Node by Node, rather than the index
+	// holding every pod of a namespace under one value, whose keys each pod created or deleted in it would copy.
+	ByNamespacedNode = state.IndexOn(func(_ types.NamespacedName, e Entry) []NamespacedNode {
+		if e.Object.Spec.NodeName == "" {
 			return nil
-		}),
-		byClaim: state.NewIndex(store, MountedClaims),
-		bySimulatedNodeClaim: state.NewIndex(store, func(_ types.NamespacedName, e Entry) []string {
-			return lo.Ternary(e.Derived.Scheduling.NodeClaim != "", []string{e.Derived.Scheduling.NodeClaim}, nil)
-		}),
-		scheduling: state.HeldField(store, func(d *Derived) *SchedulingFields { return &d.Scheduling }),
-		progresses: &Progresses{held: state.HeldField(store, func(d *Derived) *Progress { return &d.Progress })},
+		}
+		return []NamespacedNode{{Namespace: e.Object.Namespace, Node: e.Object.Spec.NodeName}}
+	})
+	// ByDaemonSet indexes the pods by the DaemonSet that controls them, whose newest pod DaemonSetPod samples.
+	ByDaemonSet = state.IndexOn(func(_ types.NamespacedName, e Entry) []types.NamespacedName {
+		if owner := metav1.GetControllerOf(e.Object); owner != nil && owner.Kind == "DaemonSet" {
+			return []types.NamespacedName{{Namespace: e.Object.Namespace, Name: owner.Name}}
+		}
+		return nil
+	})
+	// byClaim indexes the pods by the PVCs they mount (MountedClaims), which a PVC's driver resolves to (Volumes).
+	byClaim = state.IndexOn(MountedClaims)
+	// BySimulatedNodeClaim indexes the pods by Derived.Scheduling.NodeClaim: the NodeClaim the provisioner's most recent
+	// scheduling simulation of each placed it on.
+	BySimulatedNodeClaim = state.IndexOn(func(_ types.NamespacedName, e Entry) []string {
+		return lo.Ternary(e.Derived.Scheduling.NodeClaim != "", []string{e.Derived.Scheduling.NodeClaim}, nil)
+	})
+)
+
+// New returns the pod store, which follows from, the newest version of each pod. It carries each PVC's driver to the
+// Volumes of the pods that mount it: the pods whose mounted claims contain the PVC, a selector the PVC store's
+// DerivedField resolves through byClaim, so that a pod that starts mounting a PVC gets its driver in its own write, and
+// a PVC's driver changes only the pods that mount it.
+func New(clk clock.Clock, from *overlay.Source, pvcs *pvc.Store) *Store {
+	volumes := state.DerivedFieldOf[types.NamespacedName, *corev1.Pod](state.EntrySubset(pvcs.Reader),
+		func(key types.NamespacedName, _ pvc.Entry) state.GenericSelector[types.NamespacedName] {
+			return state.Containing(byClaim, key)
+		},
+		func(key types.NamespacedName, e pvc.Entry) state.Keyed[types.NamespacedName, pvc.Driver] {
+			return state.Keyed[types.NamespacedName, pvc.Driver]{Key: key, Value: e.Object, Set: true}
+		},
+		func(d *Derived) *state.Map[types.NamespacedName, pvc.Driver] { return &d.Volumes })
+	store := state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived](from, state.WithClock(clk),
+		state.WithIndex(ByNode), state.WithIndex(ByNamespacedNode), state.WithIndex(ByDaemonSet), state.WithIndex(byClaim),
+		state.WithIndex(BySimulatedNodeClaim), state.WithDerived(volumes))
+	return &Store{
+		Reader:               store.Reader,
+		store:                store,
+		byNode:               bound.New(ByNode, store.Reader),
+		byNamespacedNode:     bound.New(ByNamespacedNode, store.Reader),
+		byDaemonSet:          bound.New(ByDaemonSet, store.Reader),
+		bySimulatedNodeClaim: bound.New(BySimulatedNodeClaim, store.Reader),
+		scheduling:           Fields.Scheduling.Holds(store),
+		progresses:           &Progresses{held: Fields.Progress.Holds(store)},
 	}
 }
 
@@ -158,20 +204,6 @@ func MountedClaims(_ types.NamespacedName, e Entry) []types.NamespacedName {
 	return claims
 }
 
-// DeriveVolumes carries each PVC's driver to the Volumes of the pods that mount it: the pods whose mounted claims
-// contain the PVC, a selector the PVC store's Derivation resolves through byClaim, so that a pod that starts mounting a
-// PVC gets its driver in its own write, and a PVC's driver changes only the pods that mount it.
-func (p *Store) DeriveVolumes(pvcs *pvc.Store) {
-	state.DeriveFrom(state.EntryTile(pvcs.Reader), p.store,
-		func(key types.NamespacedName, _ pvc.Entry) state.GenericSelector[types.NamespacedName] {
-			return state.Containing(p.byClaim, key)
-		},
-		func(key types.NamespacedName, e pvc.Entry) state.Keyed[types.NamespacedName, pvc.Driver] {
-			return state.Keyed[types.NamespacedName, pvc.Driver]{Key: key, Value: e.Object, Set: true}
-		},
-		func(d *Derived) *state.Map[types.NamespacedName, pvc.Driver] { return &d.Volumes })
-}
-
 // SchedulingOf returns what the provisioner decided about pod: its entry's Derived.Scheduling, if the store holds a pod
 // of its UID, and none otherwise.
 func (p *Store) SchedulingOf(pod *corev1.Pod) SchedulingFields {
@@ -182,14 +214,13 @@ func (p *Store) SchedulingOf(pod *corev1.Pod) SchedulingFields {
 	return e.Derived.Scheduling
 }
 
-// BySimulatedNodeClaim indexes the pods by the NodeClaim the provisioner's most recent scheduling simulation of each
-// placed them on.
+// BySimulatedNodeClaim is BySimulatedNodeClaim bound to the store.
 func (p *Store) BySimulatedNodeClaim() *Index[string] { return p.bySimulatedNodeClaim }
 
 // Progresses is the pod metrics' handle of what they've seen of each pod.
 func (p *Store) Progresses() *Progresses { return p.progresses }
 
-// ByNode indexes the pods by spec.nodeName.
+// ByNode is ByNode bound to the store.
 func (p *Store) ByNode() *Index[string] { return p.byNode }
 
 // NamespacedNode is a namespace on a Node: the pods of the namespace bound to the Node.
@@ -198,12 +229,10 @@ type NamespacedNode struct {
 	Node      string
 }
 
-// ByNamespacedNode indexes the pods bound to a Node by their namespace and spec.nodeName. A namespace's bound pods are
-// those under it on each Node, so a reader of a namespace's pods reads it Node by Node, rather than the index holding
-// every pod of a namespace under one value, whose keys each pod created or deleted in it would copy.
+// ByNamespacedNode is ByNamespacedNode bound to the store.
 func (p *Store) ByNamespacedNode() *Index[NamespacedNode] { return p.byNamespacedNode }
 
-// ByDaemonSet indexes the pods by the DaemonSet that controls them, whose newest pod DaemonSetPod samples.
+// ByDaemonSet is ByDaemonSet bound to the store.
 func (p *Store) ByDaemonSet() *Index[types.NamespacedName] { return p.byDaemonSet }
 
 // Start follows the store's source once the manager's caches sync, as a manager runnable that State.Register adds.
@@ -275,7 +304,7 @@ func (p *Scheduling) write(pod types.NamespacedName, change func(*SchedulingFiel
 		if change(&next); next == e.Derived.Scheduling {
 			return next, true
 		}
-		_, set, err := held.SetAt(held.Version(e), pod, []types.NamespacedName{pod}, state.Value[SchedulingFields]{V: next}, 0,
+		_, set, err := held.SetAt(state.VersionOf(e, Fields.Scheduling.Field), pod, []types.NamespacedName{pod}, next, 0,
 			func(_ types.NamespacedName, e Entry) bool { return e.Object != nil })
 		if err == nil {
 			return next, set

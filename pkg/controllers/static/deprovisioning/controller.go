@@ -42,12 +42,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	karpenterstate "github.com/awslabs/operatorpkg/state"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 
 	disruptionutils "sigs.k8s.io/karpenter/pkg/utils/disruption"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
@@ -160,7 +161,7 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	// active narrows the NodePool fields to the count this controller decides on, so it reconciles a NodePool that may
 	// be over its replicas, and not one whose deleting NodeClaims, reservations, usage or health changed.
-	c.active = c.nodePools.Source(karpenterstate.SemanticTileOf(c.nodePools.Reader, c.activeNodeClaimsOf))
+	c.active = c.nodePools.Source(karpenterstate.SemanticSubsetOf(c.nodePools.Reader, c.activeNodeClaimsOf))
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		// A NodePool appearing or its replicas changing, a NodeClaim being created, or one that stops deleting, can put

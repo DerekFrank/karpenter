@@ -28,8 +28,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/awslabs/operatorpkg/state/statetest"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -41,7 +42,7 @@ var _ = Describe("Nomination", func() {
 	}
 	nominations := func(name string) int {
 		e, _ := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
-		return e.Derived.Nominations
+		return int(e.Derived.Nominations)
 	}
 	BeforeEach(func() {
 		s = newSuiteState(testContext())

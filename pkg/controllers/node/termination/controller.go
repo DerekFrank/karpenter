@@ -49,6 +49,8 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 
+	karpenterstate "github.com/awslabs/operatorpkg/state"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
@@ -57,7 +59,6 @@ import (
 	terminatorevents "sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator/events"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	"sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -245,7 +246,7 @@ func (c *Controller) awaitDrain(
 		}
 		c.recorder.Publish(terminatorevents.NodeFailedToDrain(node, err))
 		// Pods binding to or leaving the node wake the controller, so it only waits on the pods' time-based changes.
-		return reconcile.Result{RequeueAfter: c.requeueBy(lo.Ternary(drainErr.RetryAt.IsZero(), nil, &drainErr.RetryAt))}, nil //storelint:deadline the drain's retry time or termination grace period
+		return reconcile.Result{RequeueAfter: c.requeueBy(lo.Ternary(drainErr.RetryAt.IsZero(), nil, &drainErr.RetryAt))}, nil //statelint:deadline the drain's retry time or termination grace period
 	}
 
 	// If the nodeclaim exists, check if minDrainTime has elapsed. If it hasn't we should requeue.
@@ -254,10 +255,10 @@ func (c *Controller) awaitDrain(
 	if nodeClaim != nil {
 		cond := nodeClaim.StatusConditions().Get(v1.ConditionTypeDrained)
 		if cond == nil {
-			return reconcile.Result{RequeueAfter: MinDrainTime}, nil //storelint:deadline the minimum drain time
+			return reconcile.Result{RequeueAfter: MinDrainTime}, nil //statelint:deadline the minimum drain time
 		}
 		if remaining := MinDrainTime - c.clock.Since(cond.LastTransitionTime.Time); cond.IsUnknown() && remaining > 0 {
-			return reconcile.Result{RequeueAfter: remaining}, nil //storelint:deadline the minimum drain time
+			return reconcile.Result{RequeueAfter: remaining}, nil //statelint:deadline the minimum drain time
 		}
 	}
 
@@ -302,7 +303,7 @@ func (c *Controller) awaitVolumeDetachment(
 			nodeClaim.StatusConditions(status.WithClock(c.clock)).SetUnknownWithReason(v1.ConditionTypeVolumesDetached, "AwaitingVolumeDetachment", "AwaitingVolumeDetachment")
 		}
 		// VolumeAttachments changing wake the controller, so it only waits on the termination grace period elapsing.
-		return reconcile.Result{RequeueAfter: c.requeueBy(nodeTerminationTime)}, nil //storelint:deadline the termination grace period
+		return reconcile.Result{RequeueAfter: c.requeueBy(nodeTerminationTime)}, nil //statelint:deadline the termination grace period
 	}
 
 	// There are volume attachments blocking instance termination remaining, but the nodeclaim's TGP has expired. In this
@@ -332,7 +333,7 @@ func (c *Controller) awaitInstanceTermination(
 	}
 	nodeClaim.StatusConditions(status.WithClock(c.clock)).SetTrue(v1.ConditionTypeInstanceTerminating)
 	if !cloudprovider.IsNodeClaimNotFoundError(deleteErr) {
-		return reconcile.Result{RequeueAfter: 5 * time.Second}, nil //storelint:deadline retry backoff for a failed instance delete
+		return reconcile.Result{RequeueAfter: 5 * time.Second}, nil //statelint:deadline retry backoff for a failed instance delete
 	}
 	return reconcile.Result{}, nil
 }
@@ -459,7 +460,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	// binding to or leaving any other Node, or a pod's status changing, doesn't wake the controller. A Node starting to
 	// delete or becoming managed wakes it, as does its Ready status changing, which decides whether finalize asks the
 	// cloud provider if the instance is gone.
-	c.draining = c.nodes.Source(karpenterstate.SemanticTileOf(c.nodes.Reader, func(_ string, e clusternode.Entry) any {
+	c.draining = c.nodes.Source(karpenterstate.SemanticSubsetOf(c.nodes.Reader, func(_ string, e clusternode.Entry) any {
 		// The Node's own deletion timestamp is what termination finalizes; IsManaged is the provider's check of which
 		// Nodes are its own, which needs no NodeClaim entry.
 		if e.Object.DeletionTimestamp.IsZero() || !nodeutils.IsManaged(e.Object, c.cloudProvider) {

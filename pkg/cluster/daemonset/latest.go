@@ -22,7 +22,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"sigs.k8s.io/karpenter/pkg/state"
+	"github.com/awslabs/operatorpkg/state"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -33,6 +33,8 @@ import (
 // than Latest, by creation time and then key, replaces it; a change of an older pod, or its deletion, leaves it as it
 // is; and the latest pod's deletion keeps it as the sample until a newer pod arrives. Only N is a fold of the current
 // pods, and at N = 0 Latest clears. Each Update is O(1): it replaces the struct, and never copies the requests.
+//
+// +state:equal
 type Latest struct {
 	// Pod is the sampled pod's key, the zero key without one.
 	Pod types.NamespacedName

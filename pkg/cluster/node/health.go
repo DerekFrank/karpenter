@@ -27,7 +27,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
-	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/bound"
+
+	"github.com/awslabs/operatorpkg/state"
 )
 
 // Counts count the Nodes cluster state tracks, with or without a NodeClaim, and the unhealthy ones among them, as a
@@ -77,10 +79,12 @@ type Unhealthy[K comparable] struct {
 	keyOf func(reconcile.Request) K
 }
 
-// NewUnhealthy returns the unhealthy Nodes byKey indexes under the key of the counts counts is the Source of, whose
+// NewUnhealthy returns the unhealthy Nodes byKey, an index the Node store nodes was built with, indexes under the key of
+// the counts counts is the Source of, whose
 // requests keyOf reads the key of.
-func NewUnhealthy[K comparable](byKey *Index[K], counts source.SyncingSource, keyOf func(reconcile.Request) K) *Unhealthy[K] {
-	return &Unhealthy[K]{byKey: byKey, counts: counts, keyOf: keyOf}
+func NewUnhealthy[K comparable](nodes *Store, byKey *state.Index[string, *corev1.Node, Derived, K], counts source.SyncingSource,
+	keyOf func(reconcile.Request) K) *Unhealthy[K] {
+	return &Unhealthy[K]{byKey: bound.New(byKey, nodes.Reader), counts: counts, keyOf: keyOf}
 }
 
 // Source enqueues, by name, the unhealthy Nodes counted under a key whenever that key's counts change, and once each
@@ -122,5 +126,5 @@ func (q unhealthyQueue[K]) Add(r reconcile.Request) {
 	}
 }
 
-// Object is the object tile of a Node's entry, for a DeriveFrom whose key and contribution read the Node alone.
+// Object is the object subset of a Node's entry, for a DerivedField whose key and contribution read the Node alone.
 type Object = state.Object[*corev1.Node]

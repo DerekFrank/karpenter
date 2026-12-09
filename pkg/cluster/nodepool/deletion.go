@@ -21,8 +21,9 @@ import (
 
 	"k8s.io/utils/clock"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
-	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 // Deletion is the handle of the deletion marks on NodeClaims' nodes, which the disruption queue holds while a command
@@ -38,6 +39,10 @@ type Deletion struct {
 func NewDeletion(clk clock.Clock, marks *nodeclaim.Marks, nodePools *Store) *Deletion {
 	return &Deletion{marks: marks, nodePools: nodePools, clock: clk}
 }
+
+// Marks is the handle of the deletion marks the Deletion marks through, for a spec that takes a mark apart from its
+// budget hold.
+func (d *Deletion) Marks() *nodeclaim.Marks { return d.marks }
 
 // DisruptionHold is what's held for one node a disruption command disrupts: its disruption against its NodePool's
 // disruption budget, from Reserve, and then its deletion mark, from Mark. Release ends both.

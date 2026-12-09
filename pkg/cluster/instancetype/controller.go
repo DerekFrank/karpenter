@@ -92,7 +92,7 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if !held {
 		return reconcile.Result{}, nil
 	}
-	return reconcile.Result{RequeueAfter: Resync}, nil //storelint:poll the cloud provider's instance types
+	return reconcile.Result{RequeueAfter: Resync}, nil //statelint:poll the cloud provider's instance types
 }
 
 // result is what reconciling one NodeClass decided: whether to requeue it, and whether the stores hold it.

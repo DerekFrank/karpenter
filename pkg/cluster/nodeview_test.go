@@ -20,6 +20,7 @@ import (
 	"context"
 	"maps"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/bound"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
@@ -34,12 +35,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -489,7 +491,7 @@ var _ = Describe("Node model", func() {
 })
 
 // indexKeys returns the keys of the entries idx lists under v.
-func indexKeys[K comparable, O, D any, V comparable](idx *state.Index[K, O, D, V], v V) []K {
+func indexKeys[K comparable, O, D any, V comparable](idx *bound.Index[K, O, D, V], v V) []K {
 	var keys []K
 	for k := range idx.List(v, client.UnsafeDisableDeepCopy) {
 		keys = append(keys, k)

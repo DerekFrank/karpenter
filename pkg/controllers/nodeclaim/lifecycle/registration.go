@@ -157,7 +157,7 @@ func (r *Registration) checkRegistrationHooks(ctx context.Context, nodeClaim *v1
 			pendingHooks = append(pendingHooks, r.registrationHooks[i].Name())
 			if errs[i] == nil {
 				if mergedResult.RequeueAfter == 0 || (result.RequeueAfter > 0 && result.RequeueAfter < mergedResult.RequeueAfter) {
-					mergedResult.RequeueAfter = result.RequeueAfter //storelint:deadline the earliest of the registration hooks' deadlines
+					mergedResult.RequeueAfter = result.RequeueAfter //statelint:deadline the earliest of the registration hooks' deadlines
 				}
 				mergedResult.Requeue = mergedResult.Requeue || result.Requeue //nolint:staticcheck
 			}

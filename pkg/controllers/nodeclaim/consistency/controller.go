@@ -38,12 +38,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	karpenterstate "github.com/awslabs/operatorpkg/state"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 )
@@ -114,10 +115,10 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 	if lastTime, ok := c.lastScanned.Get(string(nodeClaim.UID)); ok {
 		if lastTime, ok := lastTime.(time.Time); ok {
 			remaining := scanPeriod - c.clock.Since(lastTime)
-			return reconcile.Result{RequeueAfter: remaining}, nil //storelint:poll the Node's consistency with its NodeClaim, re-checked and re-reported each scan period
+			return reconcile.Result{RequeueAfter: remaining}, nil //statelint:poll the Node's consistency with its NodeClaim, re-checked and re-reported each scan period
 		}
 		// the above should always succeed
-		return reconcile.Result{RequeueAfter: scanPeriod}, nil //storelint:poll the Node's consistency with its NodeClaim, re-checked and re-reported each scan period
+		return reconcile.Result{RequeueAfter: scanPeriod}, nil //statelint:poll the Node's consistency with its NodeClaim, re-checked and re-reported each scan period
 	}
 	c.lastScanned.SetDefault(string(nodeClaim.UID), c.clock.Now())
 
@@ -141,7 +142,7 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 			return reconcile.Result{}, err
 		}
 	}
-	return reconcile.Result{RequeueAfter: scanPeriod}, nil //storelint:poll the Node's consistency with its NodeClaim, re-checked and re-reported each scan period
+	return reconcile.Result{RequeueAfter: scanPeriod}, nil //statelint:poll the Node's consistency with its NodeClaim, re-checked and re-reported each scan period
 }
 
 func (c *Controller) checkConsistency(ctx context.Context, nodeClaim *v1.NodeClaim, node *corev1.Node) error {

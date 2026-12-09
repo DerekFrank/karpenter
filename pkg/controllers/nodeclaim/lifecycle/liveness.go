@@ -71,7 +71,7 @@ func (l *Liveness) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reco
 	if !launched.IsTrue() {
 		if timeUntilTimeout := LaunchTimeout - l.clock.Since(launched.LastTransitionTime.Time); timeUntilTimeout > 0 {
 			// This should never occur because if we failed to launch we requeue the object with error instead of this requeueAfter
-			return reconcile.Result{RequeueAfter: timeUntilTimeout}, nil //storelint:deadline launch timeout
+			return reconcile.Result{RequeueAfter: timeUntilTimeout}, nil //statelint:deadline launch timeout
 		}
 		if err := l.recordFailure(ctx, nodeClaim); client.IgnoreNotFound(err) != nil {
 			return reconcile.Result{}, err
@@ -89,7 +89,7 @@ func (l *Liveness) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reco
 	// If the Registered statusCondition hasn't gone True during the timeout since we first updated it, we should terminate the NodeClaim
 	// NOTE: Timeout has to be stored and checked in the same place since l.clock can advance after the check causing a race
 	if timeUntilTimeout := registrationTimeout - l.clock.Since(registered.LastTransitionTime.Time); timeUntilTimeout > 0 {
-		return reconcile.Result{RequeueAfter: timeUntilTimeout}, nil //storelint:deadline registration timeout
+		return reconcile.Result{RequeueAfter: timeUntilTimeout}, nil //statelint:deadline registration timeout
 	}
 	if err := l.recordFailure(ctx, nodeClaim); client.IgnoreNotFound(err) != nil {
 		return reconcile.Result{}, err

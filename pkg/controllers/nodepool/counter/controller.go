@@ -32,9 +32,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
-	"sigs.k8s.io/karpenter/pkg/state"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
@@ -130,7 +131,7 @@ func (t wakeTile) Equal(o wakeTile) bool {
 
 // wakes is the NodePool store narrowed to wakeTile.
 func (c *Controller) wakes() source.SyncingSource {
-	return c.nodePools.Source(state.TileOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) wakeTile {
+	return c.nodePools.Source(state.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) wakeTile {
 		return wakeTile{
 			managed:     nodepoolutils.IsManaged(e.Object, c.cloudProvider),
 			statusUsage: e.Derived.StatusUsage,

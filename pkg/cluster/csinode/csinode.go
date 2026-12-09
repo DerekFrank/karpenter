@@ -22,8 +22,8 @@ import (
 
 	storagev1 "k8s.io/api/storage/v1"
 
-	"sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/state/overlay"
+	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/overlay"
 )
 
 // Entry is a CSINode's entry.

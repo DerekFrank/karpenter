@@ -42,8 +42,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	"github.com/awslabs/operatorpkg/option"
+	"github.com/awslabs/operatorpkg/state/statetest"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -70,12 +72,9 @@ type legacyHealth struct {
 	cluster   *clusternode.Unhealthy[clusterwide.Cluster]
 }
 
-func deriveLegacyHealth(s State, unhealthy func(*corev1.Node) bool) legacyHealth {
-	return legacyHealth{
-		s:         s,
-		nodePools: s.NodePools.DeriveLegacyNodeHealth(s.Nodes, unhealthy),
-		cluster:   s.Cluster.DeriveNodeHealth(s.Nodes, unhealthy),
-	}
+func deriveLegacyHealth(unhealthy func(*corev1.Node) bool, ctx context.Context, opts ...option.Function[Options]) legacyHealth {
+	s := newSuiteState(ctx, append(opts, WithLegacyNodeHealth(unhealthy))...)
+	return legacyHealth{s: s, nodePools: s.NodePools.LegacyUnhealthy(), cluster: s.Cluster.Unhealthy()}
 }
 
 func (h legacyHealth) NodePool(name string) clusternode.Counts {
@@ -149,8 +148,7 @@ var _ = Describe("NodeHealth", func() {
 		Eventually(health("a")).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 0}))
 	})
 	It("should enqueue the unhealthy Nodes counted where the counts change, with Source", func() {
-		s := newSuiteState(testContext())
-		h := deriveLegacyHealth(s, func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 })
+		h := deriveLegacyHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 }, testContext())
 		nodePools("a", "b")
 		apply(suiteNode("a-1", "a", true), suiteNode("a-2", "a", true), suiteNode("a-3", "a", false), suiteNode("b-1", "b", true))
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
@@ -190,8 +188,7 @@ var _ = Describe("NodeHealth", func() {
 		Expect(drain()).To(BeEmpty())
 	})
 	It("should enqueue only the Nodes enqueue accepts, and count every Node", func() {
-		s := newSuiteState(testContext())
-		h := deriveLegacyHealth(s, func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 })
+		h := deriveLegacyHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 }, testContext())
 		nodePools("a")
 		foreign := suiteNode("a-1", "a", true)
 		foreign.Labels["foreign"] = "true"
@@ -219,15 +216,15 @@ var _ = Describe("NodeHealth", func() {
 		Expect(woken).ToNot(ContainElement("a-1"))
 	})
 	It("should enqueue only the unhealthy Nodes counted where the counts change, without reading the other Nodes", func() {
-		s := newSuiteState(testContext())
 		var mu sync.Mutex
 		var read []string
-		h := deriveLegacyHealth(s, func(node *corev1.Node) bool {
+		h := deriveLegacyHealth(func(node *corev1.Node) bool {
 			mu.Lock()
 			defer mu.Unlock()
 			read = append(read, node.Name)
 			return len(node.Status.Conditions) != 0
-		})
+		}, testContext())
+
 		nodePools("a", "b", "c")
 		apply(suiteNode("a-1", "a", true), suiteNode("a-2", "a", true), suiteNode("b-1", "b", true), suiteNode("c-1", "c", true))
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
@@ -266,10 +263,10 @@ var _ = Describe("NodeHealth", func() {
 		Expect(read).To(HaveEach("a-1"), "read Nodes that didn't change")
 	})
 	It("should derive node health that counts with its own predicate and the Nodes already held", func() {
-		s := newSuiteState(testContext(), WithRepairPolicyMatcher(testMatcher()))
 		apply(suiteNode("a-1", "a", true), suiteNode("a-2", "a", false))
 		// Unhealthy here is a Node without the BadNode condition, the opposite of the matcher's.
-		h := deriveLegacyHealth(s, func(node *corev1.Node) bool { return len(node.Status.Conditions) == 0 })
+		h := deriveLegacyHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) == 0 }, testContext(), WithRepairPolicyMatcher(testMatcher()))
+		s := h.s
 		Expect(h.NodePool("a")).To(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
 		apply(suiteNode("a-3", "a", false))
 		Eventually(func() clusternode.Counts { return h.NodePool("a") }).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 2}))

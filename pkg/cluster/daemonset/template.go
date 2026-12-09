@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
-// Template is what a DaemonSet's pods schedule by, the Tile of its entry a node's daemon overhead reads: its pod
+// Template is what a DaemonSet's pods schedule by, the Subset of its entry a node's daemon overhead reads: its pod
 // template's tolerations, node selector and required node affinity, and its requests, Latest's while it samples a pod,
 // and else the template's with its overhead. Its status, which changes as its pods start, isn't part of it.
 //

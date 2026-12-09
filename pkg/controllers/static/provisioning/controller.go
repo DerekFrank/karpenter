@@ -36,10 +36,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	karpenterstate "github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/metrics"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 
@@ -160,7 +161,7 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	// counts narrows the NodePool fields to the ones this controller decides on, so it reconciles a NodePool that may be
 	// short of its replicas, or have room under its node limit again, and not one whose usage, capacity or health changed.
-	c.counts = c.nodePools.Source(karpenterstate.SemanticTileOf(c.nodePools.Reader, c.nodeCountsOf))
+	c.counts = c.nodePools.Source(karpenterstate.SemanticSubsetOf(c.nodePools.Reader, c.nodeCountsOf))
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		// A NodePool appearing, its replicas, node limit or readiness changing, a NodeClaim starting to delete, going away

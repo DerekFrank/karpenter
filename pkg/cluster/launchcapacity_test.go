@@ -50,8 +50,8 @@ var _ = Describe("Launch Capacity", func() {
 		Eventually(s.CapacityQuotas.Synced).Should(BeTrue())
 	})
 	// usage is what counts against the NodePool's limits, and used what counts against the quota's.
-	usage := func() corev1.ResourceList { return DerivedOf(s.NodePools.Reader, nodePool.Name).Usage }
-	used := func() corev1.ResourceList { return DerivedOf(s.CapacityQuotas.Reader, "all").Used }
+	usage := func() corev1.ResourceList { return DerivedOf(s.NodePools.Reader, nodePool.Name).Usage.Resources }
+	used := func() corev1.ResourceList { return corev1.ResourceList(DerivedOf(s.CapacityQuotas.Reader, "all").Used) }
 	cpuMemory := func(l corev1.ResourceList) []string {
 		return []string{l.Cpu().String(), l.Memory().String(), l.Name(resources.Node, resource.DecimalSI).String()}
 	}

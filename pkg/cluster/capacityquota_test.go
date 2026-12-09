@@ -37,12 +37,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/statetest"
+
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
@@ -62,7 +63,9 @@ var _ = Describe("CapacityQuota", func() {
 		GinkgoHelper()
 		remove(&autoscalingv1beta1.CapacityQuota{ObjectMeta: metav1.ObjectMeta{Name: name}})
 	}
-	used := func(name string) corev1.ResourceList { return derivedOf(quotas().Reader, name).Used }
+	used := func(name string) corev1.ResourceList {
+		return corev1.ResourceList(derivedOf(quotas().Reader, name).Used)
+	}
 	reserved := func(name string) corev1.ResourceList { return capacityquota.Held(derivedOf(quotas().Reader, name)) }
 	// held names each hold a spec reserves for a NodeClaim it never creates.
 	var held atomic.Int64
@@ -193,7 +196,7 @@ var _ = Describe("CapacityQuota", func() {
 		var seen []string
 		stop := statetest.Notified(quotas().Source(nil), func(r reconcile.Request) {
 			if e, ok := quotas().Get(r.Name, client.UnsafeDisableDeepCopy); ok && e.Derived.Enforced != nil {
-				seen = append(seen, cpuOf(e.Derived.Used).String())
+				seen = append(seen, cpuOf(corev1.ResourceList(e.Derived.Used)).String())
 			}
 		})
 		putQuota(capacityQuota("q", team("a"), "8"))
@@ -220,9 +223,9 @@ var _ = Describe("CapacityQuota", func() {
 	expectStartupQuotasEnforced := func(c *capacityquota.Store) {
 		GinkgoHelper()
 		Expect(lo.Map(c.Quotas(), func(q *capacityquota.Quota, _ int) string { return q.Name })).To(Equal([]string{"a", "all", "b"}))
-		Expect(cpuOf(derivedOf(c.Reader, "a").Used).String()).To(Equal("4"))
-		Expect(cpuOf(derivedOf(c.Reader, "b").Used).String()).To(Equal("2"))
-		Expect(cpuOf(derivedOf(c.Reader, "all").Used).String()).To(Equal("6"))
+		Expect(cpuOf(corev1.ResourceList(derivedOf(c.Reader, "a").Used)).String()).To(Equal("4"))
+		Expect(cpuOf(corev1.ResourceList(derivedOf(c.Reader, "b").Used)).String()).To(Equal("2"))
+		Expect(cpuOf(corev1.ResourceList(derivedOf(c.Reader, "all").Used)).String()).To(Equal("6"))
 		reservations, refused := c.Reserve(unnamed(), teamA, nodeResources("2"), nil)
 		Expect(refused).To(BeNil())
 		Expect(reservations).ToNot(BeNil())
@@ -360,7 +363,7 @@ var _ = Describe("CapacityQuota", func() {
 		var seen []string
 		stop := statetest.Notified(quotas().Source(nil), func(r reconcile.Request) {
 			if e, ok := quotas().Get(r.Name, client.UnsafeDisableDeepCopy); ok && e.Derived.Enforced != nil && e.Derived.Enforced.Generation() > first {
-				seen = append(seen, cpuOf(e.Derived.Used).String())
+				seen = append(seen, cpuOf(corev1.ResourceList(e.Derived.Used)).String())
 			}
 		})
 		putQuota(capacityQuota("q", team("b"), "8"))
@@ -447,8 +450,8 @@ var _ = Describe("CapacityQuota", func() {
 					g.Expect(counted+holding).To(BeNumerically("<=", limit), "after %s, quota %s counted and held over its limit", step, name)
 					g.Eventually(func(g Gomega) {
 						f := derivedOf(quotas().Reader, name)
-						g.Expect(f.Counted.Cpu().Value()).To(Equal(counted), "after %s, quota %s counted", step, name)
-						g.Expect(f.Used.Cpu().Value()).To(Equal(counted+holding), "after %s, quota %s counted and held", step, name)
+						g.Expect(cpuOf(corev1.ResourceList(f.Counted)).Value()).To(Equal(counted), "after %s, quota %s counted", step, name)
+						g.Expect(cpuOf(corev1.ResourceList(f.Used)).Value()).To(Equal(counted+holding), "after %s, quota %s counted and held", step, name)
 						held := capacityquota.Held(f)
 						g.Expect(held.Cpu().Value()).To(Equal(holding), "after %s, quota %s held", step, name)
 					}).Should(Succeed())
@@ -522,10 +525,10 @@ var _ = Describe("CapacityQuota", func() {
 			var violations []string
 			stop := statetest.Notified(quotas().Source(nil), func(r reconcile.Request) {
 				e, _ := quotas().Get(r.Name, client.UnsafeDisableDeepCopy)
-				if limit := limits[r.Name]; e.Derived.Used.Cpu().Cmp(limit) > 0 {
+				if limit := limits[r.Name]; cpuOf(corev1.ResourceList(e.Derived.Used)).Cmp(limit) > 0 {
 					mu.Lock()
 					defer mu.Unlock()
-					violations = append(violations, fmt.Sprintf("quota %s: %s counted, over %s", r.Name, e.Derived.Used.Cpu(), limit.String()))
+					violations = append(violations, fmt.Sprintf("quota %s: %s counted, over %s", r.Name, cpuOf(corev1.ResourceList(e.Derived.Used)), limit.String()))
 				}
 			})
 			defer stop()

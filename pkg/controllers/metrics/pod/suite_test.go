@@ -285,7 +285,7 @@ var _ = Describe("Pod Metrics", func() {
 		Expect(n).To(Equal(uint64(1)), "startup observed other than once")
 		Expect(sum).To(BeNumerically("~", 30, 0.001))
 		n, sum = count("karpenter_pods_bound_duration_seconds")
-		Expect(n - boundCount).To(Equal(uint64(1)), "bound observed other than once")
+		Expect(n-boundCount).To(Equal(uint64(1)), "bound observed other than once")
 		Expect(sum - boundSum).To(BeNumerically("~", 20, 0.001))
 		_, found := FindMetricWithLabelValues("karpenter_pods_unstarted_time_seconds", map[string]string{"name": p.GetName(), "namespace": p.GetNamespace()})
 		Expect(found).To(BeFalse())

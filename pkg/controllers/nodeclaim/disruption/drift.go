@@ -74,7 +74,7 @@ func (d *Drift) Reconcile(ctx context.Context, nodePool *v1.NodePool, nodeClaim 
 			_ = nodeClaim.StatusConditions(clockOpt).Clear(v1.ConditionTypeDrifted)
 			log.FromContext(ctx).V(1).Info("removing drifted status condition, not drifted")
 		}
-		return reconcile.Result{RequeueAfter: 5 * time.Minute}, nil //storelint:poll the cloud provider's drift
+		return reconcile.Result{RequeueAfter: 5 * time.Minute}, nil //statelint:poll the cloud provider's drift
 	}
 	// 3. Finally, if the NodeClaim is drifted, but doesn't have status condition, add it.
 	nodeClaim.StatusConditions(clockOpt).SetTrueWithReason(v1.ConditionTypeDrifted, string(driftedReason), string(driftedReason))
@@ -82,7 +82,7 @@ func (d *Drift) Reconcile(ctx context.Context, nodePool *v1.NodePool, nodeClaim 
 		log.FromContext(ctx).V(1).WithValues("reason", string(driftedReason)).Info("marking drifted")
 	}
 	// Recheck the cloud provider's drift, which no store holds, every 5 minutes
-	return reconcile.Result{RequeueAfter: 5 * time.Minute}, nil //storelint:poll the cloud provider's drift
+	return reconcile.Result{RequeueAfter: 5 * time.Minute}, nil //statelint:poll the cloud provider's drift
 }
 
 // isDrifted will check if a NodeClaim is drifted from the fields in the NodePool Spec and the CloudProvider

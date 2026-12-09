@@ -65,24 +65,17 @@ var _ = Describe("Cluster", func() {
 		Expect(ungated.Cluster.Synced()).To(BeTrue())
 		Expect(ungated.CapacityQuotas.Synced()).To(BeTrue())
 	})
-	It("should count node health by the policy DeriveNodeHealth and DeriveLegacyNodeHealth are built with, and panic on a second build", func() {
-		s := newSuiteState(testContext())
+	It("should count node health by the policy WithLegacyNodeHealth gives", func() {
+		bad := func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 }
+		ungated := newSuiteState(testContext())
+		s := newSuiteState(testContext(), WithLegacyNodeHealth(bad))
 		nodes := []*corev1.Node{healthNode("a-1", "a", true), healthNode("a-2", "a", false)}
 		for _, node := range nodes {
 			node.UID, node.ResourceVersion = "", ""
 		}
 		apply(nodes[0], nodes[1])
-		Expect(derivedOf(s.Cluster.Reader, clusterwide.TheCluster).NodeHealth).To(BeZero(), "counted before a controller derives it")
-		bad := func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 }
-		s.Cluster.DeriveNodeHealth(s.Nodes, bad)
-		s.NodePools.DeriveLegacyNodeHealth(s.Nodes, bad)
 		Eventually(func() clusternode.Counts { return derivedOf(s.Cluster.Reader, clusterwide.TheCluster).NodeHealth }).Should(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
 		Eventually(func() clusternode.Counts { return derivedOf(s.NodePools.Reader, "a").LegacyNodeHealth }).Should(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
-
-		// A second build of the same field is a double registration.
-		every := func(*corev1.Node) bool { return true }
-		Expect(func() { s.Cluster.DeriveNodeHealth(s.Nodes, every) }).To(PanicWith(ContainSubstring("clusterwide.Derived.NodeHealth")))
-		Expect(func() { s.NodePools.DeriveLegacyNodeHealth(s.Nodes, every) }).To(PanicWith(ContainSubstring("nodepool.Derived.LegacyNodeHealth")))
-		Consistently(func() clusternode.Counts { return derivedOf(s.Cluster.Reader, clusterwide.TheCluster).NodeHealth }).Should(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
+		Consistently(func() clusternode.Counts { return derivedOf(ungated.Cluster.Reader, clusterwide.TheCluster).NodeHealth }).Should(BeZero(), "counted without a policy")
 	})
 })

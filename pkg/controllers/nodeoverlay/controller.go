@@ -31,10 +31,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	karpenterstate "github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	clusternodeoverlay "sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 )
 
 // Controller writes each NodeOverlay's ValidationSucceeded condition, its one writer. It only reports: cluster state
@@ -96,7 +97,7 @@ type validated struct {
 // change, and once the evaluation validates it, and not on its status patches. A NodeOverlay that's gone needs no
 // condition.
 func (c *Controller) validations() source.SyncingSource {
-	return c.overlays.Source(karpenterstate.SemanticTileOf(c.overlays.Reader, func(_ string, e clusternodeoverlay.Entry) any {
+	return c.overlays.Source(karpenterstate.SemanticSubsetOf(c.overlays.Reader, func(_ string, e clusternodeoverlay.Entry) any {
 		return validated{Generation: e.Object.Generation, Validation: clusternodeoverlay.ValidationOf(e)}
 	}))
 }

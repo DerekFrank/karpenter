@@ -21,7 +21,7 @@ package pvc
 import (
 	"k8s.io/apimachinery/pkg/types"
 
-	"sigs.k8s.io/karpenter/pkg/state"
+	"github.com/awslabs/operatorpkg/state"
 )
 
 // Driver is a PersistentVolumeClaim's CSI driver, which Karpenter resolves with I/O from the PVC's

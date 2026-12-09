@@ -22,6 +22,8 @@ import (
 
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/status"
+	"github.com/samber/lo"
+
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
@@ -30,26 +32,46 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/overlay"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/state/overlay"
 )
 
-// Entry is a NodeClass's entry: the provider's NodeClass, and the instance type feed's progress on it.
-type Entry = state.Entry[status.Object, Derived]
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
 
 // Derived are the fields derived about a NodeClass: the instance type feed's progress on it (FeedProgress).
-// Each is a held-only field of the NodeClass's entry (state.HeldField), written by its one writer with a write that
+// Each is a held-only field of the NodeClass's entry (+state:holds), written by its one writer with a write that
 // reads no other: it goes with the NodeClass, so a NodeClass recreated under the name never reads its predecessor's.
 // Read them with ProgressOf.
+//
+// +state:derived:store=NodeClass,key=string,object=status.Object
 type Derived struct {
 	// Published is FeedProgress.Published, held by instancetype.Publisher, through Feed.
-	Published int64
+	//
+	// +state:holds
+	Published Generation
 	// Attempted is FeedProgress.Attempted, held by instancetype.Publisher, through Feed.
-	Attempted int64
+	//
+	// +state:holds
+	Attempted Generation
 	// OverlaysEvaluated is FeedProgress.OverlaysEvaluated, held by the nodeoverlay evaluation, through Evaluations.
-	OverlaysEvaluated int64
+	//
+	// +state:holds
+	OverlaysEvaluated Generation
 }
+
+// Generation is a NodeClass generation the feed's progress is at: a held-only field, and the value Set on it.
+type Generation int64
+
+// Update returns g, which sets the field, as a state.Value does.
+func (g Generation) Update(Generation, Generation) Generation { return g }
+
+// Equal compares the generations.
+func (g Generation) Equal(o Generation) bool { return g == o }
+
+// Covers returns whether g is a generation.
+func (g Generation) Covers(Generation) bool { return g != 0 }
 
 // FeedProgress is the instance type feed's progress on a NodeClass, read from its entry with ProgressOf.
 type FeedProgress struct {
@@ -71,13 +93,12 @@ type FeedProgress struct {
 
 // ProgressOf returns the feed's progress on the NodeClass of e.
 func ProgressOf(e Entry) FeedProgress {
-	return FeedProgress{Published: e.Derived.Published, Attempted: e.Derived.Attempted, OverlaysEvaluated: e.Derived.OverlaysEvaluated}
+	return FeedProgress{Published: int64(e.Derived.Published), Attempted: int64(e.Derived.Attempted),
+		OverlaysEvaluated: int64(e.Derived.OverlaysEvaluated)}
 }
 
-type nodeClassStore = state.Store[string, status.Object, Derived]
-
-// nodeClassHold is a held-only field of a NodeClass's entry, held for the NodeClass by its name.
-type nodeClassHold[V any] = state.Derivation[string, string, status.Object, Derived, state.Value[V]]
+// generationHolds are the holds on a held-only field of a NodeClass's entry, held for the NodeClass by its name.
+type generationHolds = state.Holds[string, string, status.Object, Derived, Generation]
 
 // Store is the provider's NodeClasses: an object store for each kind GetSupportedNodeClasses returns, keyed by
 // name within its kind, and read by the NodeClassReference a NodePool's nodeClassRef holds. The NodeClass objects are
@@ -86,40 +107,35 @@ type Store struct {
 	kinds []*nodeClassKind // bounded: the kinds the provider supports
 }
 
-// nodeClassKind is one kind of NodeClass, its store, and the held-only fields of the feed's progress on each.
+// nodeClassKind is one kind of NodeClass, and its store.
 type nodeClassKind struct {
 	gk    schema.GroupKind
-	store *nodeClassStore
-	// published and attempted hold Derived's, for Feed, and overlays its OverlaysEvaluated, for
-	// Evaluations.
-	published, attempted, overlays *nodeClassHold[int64]
+	store *objectStore
 }
 
-// New returns a store for each of the provider's NodeClass kinds, following sources, with the held-only
-// fields of the feed's progress on each.
+// New returns a store for each of the provider's NodeClass kinds, following sources.
 func New(clk clock.Clock, sources func(client.Object) *overlay.Source, kinds []status.Object) *Store {
 	n := &Store{}
 	for _, example := range kinds {
 		store := state.NewObjectStore[string, status.Object, Derived](sources(example), state.WithClock(clk))
-		n.kinds = append(n.kinds, &nodeClassKind{
-			gk:        object.GVK(example).GroupKind(),
-			store:     store,
-			published: state.HeldField(store, func(d *Derived) *int64 { return &d.Published }),
-			attempted: state.HeldField(store, func(d *Derived) *int64 { return &d.Attempted }),
-			overlays:  state.HeldField(store, func(d *Derived) *int64 { return &d.OverlaysEvaluated }),
-		})
+		n.kinds = append(n.kinds, &nodeClassKind{gk: object.GVK(example).GroupKind(), store: store})
 	}
 	return n
 }
 
-// kind returns the kind ref names, or nil for a kind the provider doesn't support.
-func (n *Store) kind(ref v1.NodeClassReference) *nodeClassKind {
-	for _, k := range n.kinds {
+// kind returns the index among the kinds of the kind ref names, or -1 for a kind the provider doesn't support.
+func (n *Store) kind(ref v1.NodeClassReference) int {
+	for i, k := range n.kinds {
 		if k.gk == ref.GroupKind() {
-			return k
+			return i
 		}
 	}
-	return nil
+	return -1
+}
+
+// holds returns the holds of field in each kind's store, by the kind's index.
+func (n *Store) holds(field state.HoldableField[string, string, status.Object, Derived, Generation]) []*generationHolds {
+	return lo.Map(n.kinds, func(k *nodeClassKind, _ int) *generationHolds { return field.Holds(k.store) })
 }
 
 // ref returns the reference to the NodeClass of this kind named name.
@@ -128,7 +144,7 @@ func (k *nodeClassKind) ref(name string) v1.NodeClassReference {
 }
 
 // Kind is one kind of NodeClass the provider supports: its store's Reader, keyed by name within the kind, for a
-// Derivation from the NodeClasses of each kind, such as a NodeClaim's NodeClassEvaluated.
+// DerivedField from the NodeClasses of each kind, such as a NodeClaim's NodeClassEvaluated.
 type Kind struct {
 	state.Reader[string, status.Object, Derived]
 	k *nodeClassKind
@@ -167,10 +183,10 @@ func (n *Store) Close() {
 // type: never change it.
 func (n *Store) Get(ref v1.NodeClassReference, opts ...client.GetOption) (Entry, bool) {
 	k := n.kind(ref)
-	if k == nil {
+	if k < 0 {
 		return Entry{}, false
 	}
-	return k.store.Get(ref.Name, opts...)
+	return n.kinds[k].store.Get(ref.Name, opts...)
 }
 
 // Refs returns a reference to the NodeClass of each kind the provider supports named name, as a request by name
@@ -223,7 +239,7 @@ func (n *Store) NamedSource(on func(v1.NodeClassReference, Entry) any) source.Sy
 func (n *Store) sources(on func(v1.NodeClassReference, Entry) any) []source.SyncingSource {
 	sources := make([]source.SyncingSource, len(n.kinds))
 	for i, k := range n.kinds {
-		sources[i] = k.store.Source(state.SemanticTileOf(k.store.Reader, func(name string, e Entry) any { return on(k.ref(name), e) }))
+		sources[i] = k.store.Source(state.SemanticSubsetOf(k.store.Reader, func(name string, e Entry) any { return on(k.ref(name), e) }))
 	}
 	return sources
 }

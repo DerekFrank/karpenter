@@ -43,6 +43,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	karpenterstate "github.com/awslabs/operatorpkg/state"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
@@ -50,7 +52,6 @@ import (
 	rebootevents "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/reboot/events"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 )
@@ -149,7 +150,7 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 			result, msg := deadlineResult(nodeClaim)
 			return c.transitionToFailed(ctx, nodeClaim, nil, result, msg)
 		}
-		return reconcile.Result{RequeueAfter: pollInterval}, nil //storelint:poll the Node coming back, which the controller does not wake on, until the reboot deadline
+		return reconcile.Result{RequeueAfter: pollInterval}, nil //statelint:poll the Node coming back, which the controller does not wake on, until the reboot deadline
 	}
 
 	// Fail reboots that exceed their phase deadline instead of retrying indefinitely.
@@ -243,7 +244,7 @@ func (c *Controller) reconcileIssued(ctx context.Context, nodeClaim *v1.NodeClai
 		return c.transitionToSucceeded(ctx, nodeClaim, node)
 	}
 	// Timeout is enforced by Reconcile.
-	return reconcile.Result{RequeueAfter: pollInterval}, nil //storelint:poll the Node's new boot and Ready status, which the controller does not wake on
+	return reconcile.Result{RequeueAfter: pollInterval}, nil //statelint:poll the Node's new boot and Ready status, which the controller does not wake on
 }
 
 // drain evicts pods before reboot, with residual pods allowed to ride the reboot post deadline.
@@ -268,16 +269,16 @@ func (c *Controller) drain(ctx context.Context, nodeClaim *v1.NodeClaim, node *c
 		}
 		// Keep polling while pods are still draining.
 		if deadline == nil {
-			return false, reconcile.Result{RequeueAfter: pollInterval}, nil //storelint:poll the pods still draining, which the controller does not wake on
+			return false, reconcile.Result{RequeueAfter: pollInterval}, nil //statelint:poll the pods still draining, which the controller does not wake on
 		}
 		if remaining := deadline.Sub(c.clock.Now()); remaining > 0 {
-			return false, reconcile.Result{RequeueAfter: min(pollInterval, remaining)}, nil //storelint:poll the pods still draining, which the controller does not wake on, until the drain deadline
+			return false, reconcile.Result{RequeueAfter: min(pollInterval, remaining)}, nil //statelint:poll the pods still draining, which the controller does not wake on, until the drain deadline
 		}
 		return true, reconcile.Result{}, nil // deadline elapsed (always at or past the floor): residual pods ride the reboot
 	}
 	// Hold through the minimum drain window to catch late bindings.
 	if remaining := floor.Sub(c.clock.Now()); remaining > 0 {
-		return false, reconcile.Result{RequeueAfter: remaining}, nil //storelint:deadline the minimum drain window
+		return false, reconcile.Result{RequeueAfter: remaining}, nil //statelint:deadline the minimum drain window
 	}
 	return true, reconcile.Result{}, nil
 }
@@ -338,7 +339,7 @@ func (c *Controller) transitionToIssued(ctx context.Context, nodeClaim *v1.NodeC
 	if err := c.removeInitializedLabel(ctx, node); err != nil {
 		return reconcile.Result{}, err
 	}
-	return reconcile.Result{RequeueAfter: pollInterval}, nil //storelint:poll the Node's new boot and Ready status, which the controller does not wake on
+	return reconcile.Result{RequeueAfter: pollInterval}, nil //statelint:poll the Node's new boot and Ready status, which the controller does not wake on
 }
 
 func (c *Controller) transitionToSucceeded(ctx context.Context, nodeClaim *v1.NodeClaim, node *corev1.Node) (reconcile.Result, error) {

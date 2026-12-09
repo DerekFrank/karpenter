@@ -208,13 +208,19 @@ func String(list v1.ResourceList) string {
 	return pretty.Concise(list)
 }
 
-// Resources is a contribution of a resource list to a ResourceList field that sums every source's, such as a
-// NodeClaim's capacity to its NodePool's usage. The field drops the resources it sums to zero, and is nil once they
-// all are. The zero Resources contributes nothing, so its Update takes prev out.
+// Resources is a contribution of a resource list to a field that sums every source's, such as a NodeClaim's capacity
+// to its CapacityQuotas' usage: a field of its own type, so that it can be held (+state:holds), or, through UpdateList,
+// a ResourceList field. The field drops the resources it sums to zero, and is nil once they all are. The zero Resources
+// contributes nothing, so its Update takes prev out.
 type Resources v1.ResourceList
 
 // Update returns a new f with r in place of prev, or f itself if r and prev are equal.
-func (r Resources) Update(f v1.ResourceList, prev Resources) v1.ResourceList {
+func (r Resources) Update(f Resources, prev Resources) Resources {
+	return Resources(r.UpdateList(v1.ResourceList(f), prev))
+}
+
+// UpdateList is Update of a ResourceList field.
+func (r Resources) UpdateList(f v1.ResourceList, prev Resources) v1.ResourceList {
 	if r.Equal(prev) {
 		return f
 	}

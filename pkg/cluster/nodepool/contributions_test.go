@@ -25,10 +25,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/awslabs/operatorpkg/state/statetest"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
@@ -46,7 +47,7 @@ func nodeResources(q string) corev1.ResourceList {
 // contributionBase is a NodePool's fields with every field set, for the contribution laws to hold against.
 func contributionBase() Derived {
 	return Derived{
-		Usage: nodeResources("8"), NodeClaims: NodeClaimCounts{Active: 3, Deleting: 1},
+		Usage: Usage{Resources: nodeResources("8")}, NodeClaims: NodeClaimCounts{Active: 3, Deleting: 1},
 		Disruption: Disruption{Nodes: 4, Disrupting: 1, NotReady: 2}, Drifted: 1, Cost: nodeclaim.CostOf(1.5),
 		NodeHealth: node.Counts{Nodes: 3, Unhealthy: 1}, StatusUsage: nodeResources("6"), CreatedNodeClaims: NodeClaimCounts{Active: 2, Deleting: 1},
 	}
@@ -55,31 +56,31 @@ func contributionBase() Derived {
 var _ = ginkgo.Describe("NodePool", func() {
 	ginkgo.It("should keep the contribution laws for NodePool contributions", func() {
 		base := contributionBase()
-		launched := nodeClaimUsage{usage: resources.Resources(nodeResources("2")), capacityCounted: true}
-		larger := nodeClaimUsage{usage: resources.Resources(nodeResources("4")), capacityCounted: true}
-		unlaunched := nodeClaimUsage{usage: resources.Resources{resources.Node: resource.MustParse("1")}}
+		launched := Usage{Resources: nodeResources("2"), CapacityCounted: true}
+		larger := Usage{Resources: nodeResources("4"), CapacityCounted: true}
+		unlaunched := Usage{Resources: corev1.ResourceList{resources.Node: resource.MustParse("1")}}
 		// A NodeClaim being deleted contributes no usage.
-		deletingUsage := nodeClaimUsage{deleting: true}
-		for _, b := range []corev1.ResourceList{nil, base.Usage} {
-			for _, pair := range [][2]nodeClaimUsage{{launched, larger}, {larger, deletingUsage}, {unlaunched, launched}, {deletingUsage, unlaunched}} {
-				statetest.ExpectContribution(ginkgo.GinkgoT(), b, pair[0], pair[1])
+		deletingUsage := Usage{Deleting: true}
+		for _, b := range []Usage{{}, base.Usage} {
+			for _, pair := range [][2]Usage{{launched, larger}, {larger, deletingUsage}, {unlaunched, launched}, {deletingUsage, unlaunched}} {
+				statetest.ExpectContributionWith(ginkgo.GinkgoT(), Usage.Equal, b, pair[0], pair[1])
 			}
 		}
 		Expect(launched.Covers(unlaunched)).To(BeTrue(), "a launched NodeClaim's usage covers what's held for it")
 		Expect(deletingUsage.Covers(unlaunched)).To(BeTrue(), "a deleting NodeClaim's usage, which is nothing, covers what's held for it")
 		Expect(unlaunched.Covers(launched)).To(BeFalse(), "an unlaunched NodeClaim's usage covered what's held for it")
-		Expect(nodeClaimUsage{}.Covers(unlaunched)).To(BeFalse(), "the zero usage covered a hold")
+		Expect(Usage{}.Covers(unlaunched)).To(BeFalse(), "the zero usage covered a hold")
 		for _, b := range []NodeClaimCounts{{}, base.NodeClaims} {
-			statetest.ExpectContribution(ginkgo.GinkgoT(), b, nodeClaimCount{active: 1}, nodeClaimCount{deleting: 1})
+			statetest.ExpectContribution(ginkgo.GinkgoT(), b, NodeClaimCounts{Active: 1}, NodeClaimCounts{Deleting: 1})
 		}
-		for _, c := range []nodeClaimCount{{active: 1}, {deleting: 1}} {
-			Expect(c.Covers(nodeClaimCount{active: 1})).To(BeTrue(), "a NodeClaim's count covers the node held for it")
+		for _, c := range []NodeClaimCounts{{Active: 1}, {Deleting: 1}} {
+			Expect(c.Covers(NodeClaimCounts{Active: 1})).To(BeTrue(), "a NodeClaim's count covers the node held for it")
 		}
-		ready := nodeClaimDisruptionCount{nodes: 1}
-		notReady := nodeClaimDisruptionCount{nodes: 1, notReady: 1}
-		disrupting := nodeClaimDisruptionCount{nodes: 1, disrupting: 1}
+		ready := Disruption{Nodes: 1}
+		notReady := Disruption{Nodes: 1, NotReady: 1}
+		disrupting := Disruption{Nodes: 1, Disrupting: 1}
 		for _, b := range []Disruption{{}, base.Disruption} {
-			for _, pair := range [][2]nodeClaimDisruptionCount{{ready, notReady}, {notReady, disrupting}, {disrupting, ready}} {
+			for _, pair := range [][2]Disruption{{ready, notReady}, {notReady, disrupting}, {disrupting, ready}} {
 				statetest.ExpectContribution(ginkgo.GinkgoT(), b, pair[0], pair[1])
 			}
 		}
@@ -87,8 +88,8 @@ var _ = ginkgo.Describe("NodePool", func() {
 			statetest.ExpectContribution(ginkgo.GinkgoT(), b, costSum(nodeclaim.CostOf(0.1)), costSum(nodeclaim.CostOf(0.2)))
 		}
 		// A NodeClaim's whole usage leaving drops the resources it zeroes, and an empty NodePool's usage is nil.
-		f := nodeClaimUsage{}.Update(launched.Update(nil, nodeClaimUsage{}), launched)
-		Expect(f).To(BeNil(), "usage = %+v once its only NodeClaim left, want nil", f)
+		f := Usage{}.Update(launched.Update(Usage{}, Usage{}), launched)
+		Expect(f.Resources).To(BeNil(), "usage = %+v once its only NodeClaim left, want nil", f)
 	})
 })
 

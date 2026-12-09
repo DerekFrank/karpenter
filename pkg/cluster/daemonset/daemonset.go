@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package daemonset holds the DaemonSet store, whose DaemonSets the scheduler counts as overhead on every node they
-// schedule to, each DaemonSet's Latest pod, and the Tile of each one's Template. See pkg/state/AGENTS.md.
+// schedule to, each DaemonSet's Latest pod, and the Subset of each one's Template. See pkg/state/AGENTS.md.
 package daemonset
 
 import (
@@ -26,47 +26,47 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/overlay"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
-	"sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/state/overlay"
 )
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 // Derived are a DaemonSet's derived fields.
+//
+// +state:derived:store=DaemonSet,key=types.NamespacedName,object=*appsv1.DaemonSet
 type Derived struct {
 	// Latest is the DaemonSet's newest pod, contributed by the pod store keyed by each pod's controlling DaemonSet.
 	Latest Latest
 }
 
-// Entry is a DaemonSet's entry.
-type Entry = state.Entry[*appsv1.DaemonSet, Derived]
-
-// PodEntry is a pod's entry in the pod store, which the Latest Derivation reads.
+// PodEntry is a pod's entry in the pod store, which the Latest DerivedField reads.
 type PodEntry = pod.Entry
 
-// Pods is the pod store's Reader, which the Latest Derivation follows.
-type Pods = state.Reader[types.NamespacedName, *corev1.Pod, pod.Derived]
+// Pods is the pod store's Reader, which the Latest DerivedField follows.
+type Pods = pod.Reader
 
-// TemplateTile is the Tile of each DaemonSet's Template.
-type TemplateTile = state.Tile[types.NamespacedName, *appsv1.DaemonSet, Derived, Template]
+// TemplateSubset is the Subset of each DaemonSet's Template.
+type TemplateSubset = state.Subset[types.NamespacedName, *appsv1.DaemonSet, Derived, Template]
 
-// Store is the DaemonSets, by namespaced name: an object store, with each one's Latest pod, and the Tile of each one's
+// Store is the DaemonSets, by namespaced name: an object store, with each one's Latest pod, and the Subset of each one's
 // Template.
 type Store struct {
-	state.Reader[types.NamespacedName, *appsv1.DaemonSet, Derived]
-	store *state.Store[types.NamespacedName, *appsv1.DaemonSet, Derived]
-	// templates is the Tile of each DaemonSet's Template.
-	templates *TemplateTile
+	Reader
+	store *objectStore
+	// templates is the Subset of each DaemonSet's Template.
+	templates *TemplateSubset
 }
 
-// New returns the DaemonSet store, which follows from, the newest version of each DaemonSet.
-func New(from *overlay.Source) *Store {
-	store := state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived](from)
-	return &Store{Reader: store.Reader, store: store, templates: state.TileOf(store.Reader, templateOf)}
-}
-
-// DeriveLatest derives each DaemonSet's Latest pod from pods, keyed by each pod's controlling DaemonSet.
-func (d *Store) DeriveLatest(pods Pods) {
-	state.DeriveFrom(state.ObjectTile(pods), d.store, ownerOf, latestOf, func(f *Derived) *Latest { return &f.Latest })
+// New returns the DaemonSet store, which follows from, the newest version of each DaemonSet, with each one's Latest
+// pod from pods, keyed by each pod's controlling DaemonSet.
+func New(from *overlay.Source, pods Pods) *Store {
+	latest := state.DerivedFieldOf[types.NamespacedName, *appsv1.DaemonSet](state.ObjectSubset(pods), ownerOf, latestOf,
+		func(f *Derived) *Latest { return &f.Latest })
+	store := state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived](from, state.WithDerived(latest))
+	return &Store{Reader: store.Reader, store: store, templates: state.SubsetOf(store.Reader, templateOf)}
 }
 
 // ownerOf is the DaemonSet that controls a pod, or none.
@@ -77,9 +77,9 @@ func ownerOf(_ types.NamespacedName, o state.Object[*corev1.Pod]) types.Namespac
 	return types.NamespacedName{}
 }
 
-// Templates is the Tile of each DaemonSet's Template, which a Node's daemon overhead reads from the DaemonSet's side:
+// Templates is the Subset of each DaemonSet's Template, which a Node's daemon overhead reads from the DaemonSet's side:
 // each DaemonSet's selector resolves the Nodes it schedules to.
-func (d *Store) Templates() *TemplateTile { return d.templates }
+func (d *Store) Templates() *TemplateSubset { return d.templates }
 
 // Start follows the store's source once the manager's caches sync, as a manager runnable that State.Register adds.
 func (d *Store) Start(ctx context.Context) error { return d.store.Start(ctx) }

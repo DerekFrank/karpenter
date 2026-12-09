@@ -195,7 +195,7 @@ func recountNodePools(s State) map[string]nodepool.Derived {
 		// Usage: every NodeClaim's status.capacity and one node, until it's deleting or disrupted.
 		if nc.DeletionTimestamp.IsZero() && !disrupted {
 			update(pool, func(n nodepool.Derived) nodepool.Derived {
-				n.Usage = resources.Merge(n.Usage, nc.Status.Capacity, corev1.ResourceList{resources.Node: resource.MustParse("1")})
+				n.Usage.Resources = resources.Merge(n.Usage.Resources, nc.Status.Capacity, corev1.ResourceList{resources.Node: resource.MustParse("1")})
 				return n
 			})
 		}
@@ -239,7 +239,7 @@ func recountNodePools(s State) map[string]nodepool.Derived {
 	}
 	// StatusUsage and CreatedNodeClaims: Usage and NodeClaims without holds, and nothing here holds.
 	for name, n := range want {
-		n.StatusUsage, n.CreatedNodeClaims = n.Usage, n.NodeClaims
+		n.StatusUsage, n.CreatedNodeClaims = n.Usage.Resources, n.NodeClaims
 		want[name] = n
 	}
 	// The NodePool's node health, from the Node store.
@@ -267,7 +267,7 @@ var nodePoolFieldsEquality = func() conversion.Equalities {
 
 // nonzeroFields drops the zero quantities a sum leaves, so that fields compare by what they count.
 func nonzeroFields(f nodepool.Derived) nodepool.Derived {
-	f.Usage = lo.OmitBy(f.Usage, func(_ corev1.ResourceName, q resource.Quantity) bool { return q.IsZero() })
+	f.Usage.Resources = lo.OmitBy(f.Usage.Resources, func(_ corev1.ResourceName, q resource.Quantity) bool { return q.IsZero() })
 	f.StatusUsage = lo.OmitBy(f.StatusUsage, func(_ corev1.ResourceName, q resource.Quantity) bool { return q.IsZero() })
 	return f
 }

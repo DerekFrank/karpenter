@@ -24,9 +24,9 @@ import (
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/internal/holds"
-	"sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 // ReservationTTL bounds how long what's held against a NodePool or a CapacityQuota for a NodeClaim holds when the
@@ -61,7 +61,7 @@ func NodeClaimName(nodePoolName string) string {
 }
 
 // oneActive is what's held for a NodeClaim about to be created against its NodePool's NodeClaims counts.
-func oneActive(nodeClaimCount, bool) nodeClaimCount { return nodeClaimCount{active: 1} }
+func oneActive(NodeClaimCounts, bool) NodeClaimCounts { return NodeClaimCounts{Active: 1} }
 
 // reserveNodes holds one active node for each of up to wanted NodeClaims, each named anew (NodeClaimName), while admit
 // accepts the NodePool's fields with it held, under one hold of the store's lock, and returns a Reservation for each.
@@ -128,16 +128,14 @@ func (n *Store) ReserveReplacements(nodePoolName string, replicas, limit, wanted
 func (n *Store) ReserveResources(nodeClaimName, nodePoolName string, limits, value corev1.ResourceList, replacing []string) *state.Hold {
 	// A refused Reserve returns a nil hold.
 	hold, _, _ := n.usage.Reserve(nodeClaimName, []string{nodePoolName},
-		func(nodeClaimUsage, bool) nodeClaimUsage { return nodeClaimUsage{usage: resources.Resources(value)} },
-		ReservationTTL, replacing, func(_ string, e Entry) bool { return holds.WithinLimits(limits, e.Derived.Usage) })
+		func(Usage, bool) Usage { return Usage{Resources: value} },
+		ReservationTTL, replacing, func(_ string, e Entry) bool { return holds.WithinLimits(limits, e.Derived.Usage.Resources) })
 	return hold
 }
 
 // disrupting is what's held for a NodeClaim about to be disrupted against its NodePool's Disruption counts: one node,
 // disrupting, as the NodeClaim counts once cluster state sees its deletion mark or its reboot.
-func disrupting(nodeClaimDisruptionCount, bool) nodeClaimDisruptionCount {
-	return nodeClaimDisruptionCount{nodes: 1, disrupting: 1}
-}
+func disrupting(Disruption, bool) Disruption { return Disruption{Nodes: 1, Disrupting: 1} }
 
 // ReserveDisruption holds the NodeClaim nodeClaimName as one node disrupting in its NodePool's Disruption counts, for
 // ttl, for a caller about to disrupt it: to mark it for deletion (Deletion.Reserve), or to write a reboot's Rebooting
@@ -147,7 +145,7 @@ func disrupting(nodeClaimDisruptionCount, bool) nodeClaimDisruptionCount {
 //
 // A NodeClaim that counts toward no budget (countsForDisruption), such as one that hasn't initialized, holds nothing
 // and isn't admitted, nor is one that counts as disrupting already, nor one without a NodePool: each is granted an
-// empty hold. Its own contribution says so under the store's lock (nodeClaimDisruptionCount.Covers). Once the NodeClaim
+// empty hold. Its own contribution says so under the store's lock (Disruption.Covers). Once the NodeClaim
 // counts as disrupting, its own contribution replaces the hold in the commit that counts it. The caller Releases the
 // hold if its write definitely failed, and otherwise leaves it to ttl.
 func (n *Store) ReserveDisruption(nodeClaimName string, ttl time.Duration, allows func(Entry) bool) *state.Hold {
@@ -169,5 +167,5 @@ func (n *Store) ReserveDisruption(nodeClaimName string, ttl time.Duration, allow
 // status.capacity: its Usage less its StatusUsage, which is the most each NodeClaim held for, or in flight, could
 // launch with, less the resources.Node one that exists counts already. It drops the resources it holds none of.
 func Held(f Derived) corev1.ResourceList {
-	return holds.Beyond(f.Usage, f.StatusUsage)
+	return holds.Beyond(f.Usage.Resources, f.StatusUsage)
 }

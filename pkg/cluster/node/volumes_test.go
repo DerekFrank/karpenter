@@ -23,17 +23,22 @@ import (
 
 	"github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/awslabs/operatorpkg/state/statetest"
+
+	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
+	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -66,11 +71,10 @@ var _ = ginkgo.Describe("Volumes", func() {
 	}
 	ginkgo.BeforeEach(func() {
 		srcs, rv, changes = statetest.NewObjects(), 0, map[string]int{}
-		nodes = New(srcs.Source(&corev1.Node{}))
-		pods := pod.New(clock.RealClock{}, srcs.Source(&corev1.Pod{}))
 		pvcs = pvc.New()
-		pods.DeriveVolumes(pvcs)
-		nodes.DerivePodUsage(options.ToContext(context.Background(), test.Options()), pods)
+		pods := pod.New(clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvcs)
+		nodes = New(options.ToContext(context.Background(), test.Options()), srcs.Source(&corev1.Node{}), pods,
+			csinode.New(srcs.Source(&storagev1.CSINode{})), daemonset.New(srcs.Source(&appsv1.DaemonSet{}), pods.Reader), nil)
 		ginkgo.DeferCleanup(statetest.Notified(pods.Source(nil), func(r reconcile.Request) {
 			mu.Lock()
 			defer mu.Unlock()

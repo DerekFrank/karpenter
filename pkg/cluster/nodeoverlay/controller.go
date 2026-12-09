@@ -39,12 +39,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	karpenterstate "github.com/awslabs/operatorpkg/state"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 )
 
 // Controller is the NodeOverlay evaluation: it validates the NodeOverlays, holding each one's validation on its entry,
@@ -231,17 +232,17 @@ type published struct {
 
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
-		c.overlays.Source(karpenterstate.SemanticTileOf(c.overlays.Reader, func(_ string, e Entry) any { return e.Object.Generation })),
-		c.nodePools.Source(karpenterstate.SemanticTileOf(c.nodePools.Reader, func(_ string, e nodepool.Entry) any {
+		c.overlays.Source(karpenterstate.SemanticSubsetOf(c.overlays.Reader, func(_ string, e Entry) any { return e.Object.Generation })),
+		c.nodePools.Source(karpenterstate.SemanticSubsetOf(c.nodePools.Reader, func(_ string, e nodepool.Entry) any {
 			return nodePoolInputs{Labels: e.Object.Spec.Template.Labels, NodeClass: e.Object.Spec.Template.Spec.NodeClassRef}
 		})),
 		c.nodeClasses.Source(func(_ v1.NodeClassReference, e nodeclass.Entry) any {
 			return [2]int64{e.Object.GetGeneration(), nodeclass.ProgressOf(e).Published}
 		}),
-		c.instanceTypes.Source(karpenterstate.SemanticTileOf(c.instanceTypes.Reader, func(_ instancetype.Key, e instancetype.Entry) any {
+		c.instanceTypes.Source(karpenterstate.SemanticSubsetOf(c.instanceTypes.Reader, func(_ instancetype.Key, e instancetype.Entry) any {
 			return published{Object: reflect.ValueOf(e.Object.InstanceType).Pointer(), Generation: e.Object.Generation}
 		})),
-		c.instanceTypes.Offerings.Source(karpenterstate.SemanticTileOf(c.instanceTypes.Offerings, func(_ instancetype.OfferingKey, e instancetype.OfferingEntry) any {
+		c.instanceTypes.Offerings.Source(karpenterstate.SemanticSubsetOf(c.instanceTypes.Offerings, func(_ instancetype.OfferingKey, e instancetype.OfferingEntry) any {
 			return published{Object: reflect.ValueOf(e.Object.Offering).Pointer(), Generation: e.Object.Generation}
 		})),
 	)

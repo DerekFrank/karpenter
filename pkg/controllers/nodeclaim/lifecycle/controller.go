@@ -256,7 +256,7 @@ func (c *Controller) finalize(ctx context.Context, nodeClaim *v1.NodeClaim) (rec
 			}
 		}
 		if !cloudprovider.IsNodeClaimNotFoundError(deleteErr) {
-			return reconcile.Result{RequeueAfter: 5 * time.Second}, nil //storelint:deadline retry backoff for a failed instance delete
+			return reconcile.Result{RequeueAfter: 5 * time.Second}, nil //statelint:deadline retry backoff for a failed instance delete
 		}
 		InstanceTerminationDurationSeconds.Observe(time.Since(nodeClaim.StatusConditions().Get(v1.ConditionTypeInstanceTerminating).LastTransitionTime.Time).Seconds(), map[string]string{
 			metrics.NodePoolLabel: nodeClaim.Labels[v1.NodePoolLabelKey],

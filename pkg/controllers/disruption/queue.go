@@ -166,7 +166,7 @@ func (q *Queue) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconci
 	if err := q.waitOrTerminate(ctx, cmd); err != nil {
 		// If recoverable, re-queue and try again.
 		if !IsUnrecoverableError(err) {
-			return reconcile.Result{RequeueAfter: queueBaseDelay}, nil //storelint:deadline retry backoff for a failed command
+			return reconcile.Result{RequeueAfter: queueBaseDelay}, nil //statelint:deadline retry backoff for a failed command
 		}
 		// If the command failed, bail on the action.
 		// 1. Emit metrics for launch failures

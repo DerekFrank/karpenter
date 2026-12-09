@@ -25,6 +25,7 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -32,11 +33,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/statetest"
+
+	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
+	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -81,14 +85,12 @@ var _ = ginkgo.Describe("DaemonOverhead", func() {
 	}
 	ginkgo.BeforeEach(func() {
 		srcs, rv = statetest.NewObjects(), 0
-		nodes = New(srcs.Source(&corev1.Node{}))
-		pods := pod.New(clock.RealClock{}, srcs.Source(&corev1.Pod{}))
-		daemonSets := daemonset.New(srcs.Source(&appsv1.DaemonSet{}))
-		daemonSets.DeriveLatest(pods.Reader)
-		nodes.DeriveDaemonOverhead(daemonSets)
-		nodes.DerivePodUsage(options.ToContext(context.Background(), test.Options()), pods)
+		pods := pod.New(clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvc.New())
+		daemonSets := daemonset.New(srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
+		nodes = New(options.ToContext(context.Background(), test.Options()), srcs.Source(&corev1.Node{}), pods,
+			csinode.New(srcs.Source(&storagev1.CSINode{})), daemonSets, nil)
 		// A change of an entry that existed and still does counts, and a write of its overhead moves its version.
-		overheadField := state.FieldOf(func(d *Derived) **DaemonOverhead { return &d.DaemonOverhead })
+		overheadField := Fields.DaemonOverhead
 		seen := map[string]uint64{}
 		ginkgo.DeferCleanup(statetest.Notified(nodes.Source(nil), func(r reconcile.Request) {
 			mu.Lock()

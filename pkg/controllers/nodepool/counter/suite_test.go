@@ -197,7 +197,10 @@ var _ = Describe("Counter", func() {
 			corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), resources.Node: resource.MustParse("1")}, nil)
 		Expect(hold).ToNot(BeNil())
 		DeferCleanup(hold.Release)
-		Eventually(func() int64 { q := DerivedOf(nodePools.Reader, nodePool.Name).Usage[resources.Node]; return q.Value() }).Should(Equal(int64(2)))
+		Eventually(func() int64 {
+			q := DerivedOf(nodePools.Reader, nodePool.Name).Usage.Resources[resources.Node]
+			return q.Value()
+		}).Should(Equal(int64(2)))
 
 		expected = resources.MergeInto(expected, nodeClaim.Status.Capacity)
 		expected[resources.Node] = resource.MustParse("1")

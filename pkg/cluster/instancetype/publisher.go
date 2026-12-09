@@ -112,7 +112,7 @@ func (i *Store) publish(ref v1.NodeClassReference, set cloudprovider.InstanceTyp
 			}
 		}
 	}
-	for key, e := range i.byNodeClass.List(ref, client.UnsafeDisableDeepCopy) {
+	for key, e := range byNodeClass.List(i.Reader, ref, client.UnsafeDisableDeepCopy) {
 		if _, kept := names[key.Name]; !kept {
 			changed[key] = offerings{was: e.Object.Offerings}
 		}

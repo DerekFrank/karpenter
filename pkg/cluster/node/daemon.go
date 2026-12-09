@@ -23,9 +23,10 @@ import (
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -83,8 +84,8 @@ func (d daemonRequests) Update(f *DaemonOverhead, prev daemonRequests) *DaemonOv
 	if f != nil {
 		o = *f
 	}
-	o.Requests = resources.Resources(d.requests).Update(o.Requests, resources.Resources(prev.requests))
-	o.WithoutDRA = resources.Resources(d.withoutDRA()).Update(o.WithoutDRA, resources.Resources(prev.withoutDRA()))
+	o.Requests = resources.Resources(d.requests).UpdateList(o.Requests, resources.Resources(prev.requests))
+	o.WithoutDRA = resources.Resources(d.withoutDRA()).UpdateList(o.WithoutDRA, resources.Resources(prev.withoutDRA()))
 	if o.Requests == nil && o.WithoutDRA == nil {
 		return nil
 	}
@@ -135,7 +136,7 @@ func taintsOf(_ string, e Entry) []taint {
 // DaemonSet may not tolerate a taint it can't name.
 type scheduleFilter struct {
 	template daemonset.Template
-	taints   *Index[taint]
+	taints   *state.Index[string, *corev1.Node, Derived, taint]
 }
 
 func (f scheduleFilter) Matches(_ string, e Entry) bool {
@@ -181,18 +182,23 @@ func labelSelectorsOf(requirements []scheduling.Requirements) []labelsel.Selecto
 	return selectors
 }
 
-// DeriveDaemonOverhead derives each Node's DaemonOverhead from the DaemonSets that schedule to it: each DaemonSet's
+// byLabels and byTaints index the Nodes by their labels and their taints, which a DaemonSet's selector resolves through.
+var (
+	byLabels = state.LabelIndexOn[string, *corev1.Node, Derived]()
+	byTaints = state.IndexOn(taintsOf)
+)
+
+// daemonOverhead derives each Node's DaemonOverhead from the DaemonSets that schedule to it: each DaemonSet's
 // Template contributes its requests to the Nodes its selector resolves to, by their labels and taints. A Template change
 // recomputes only the Nodes it scheduled to or schedules to now; a Node's relabel or retaint re-checks that Node alone
 // against the DaemonSets whose selectors reference what it changed; a DaemonSet's status change, or a pod binding to a
 // Node, recomputes nothing.
-func (n *Store) DeriveDaemonOverhead(daemonSets *daemonset.Store) {
-	byLabels := state.NewLabelIndex(n.store, func(_ string, e Entry) map[string]string { return e.Object.Labels })
-	taints := state.NewIndex(n.store, taintsOf)
-	state.DeriveFrom(daemonSets.Templates(), n.store,
+func daemonOverhead(daemonSets *daemonset.Store) *state.DerivedField[types.NamespacedName, string, *corev1.Node, Derived, daemonRequests] {
+	return state.DerivedFieldOf[string, *corev1.Node](daemonSets.Templates(),
 		func(_ types.NamespacedName, t daemonset.Template) state.GenericSelector[string] {
-			return state.MatchingLabels(byLabels, scheduleFilter{template: t, taints: taints}, labelSelectorsOf(t.Requirements())...)
+			return state.MatchingLabels(byLabels, scheduleFilter{template: t, taints: byTaints}, labelSelectorsOf(t.Requirements())...)
 		},
+
 		daemonRequestsOf,
 		func(f *Derived) **DaemonOverhead { return &f.DaemonOverhead })
 }

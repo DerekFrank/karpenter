@@ -28,8 +28,9 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 
+	"github.com/awslabs/operatorpkg/state/statetest"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -804,7 +805,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		nodeClaim.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		Eventually(func() int64 {
-			return new(DerivedOf(cs.NodePools.Reader, nodePool.Name).Usage[corev1.ResourceCPU]).Value()
+			return new(DerivedOf(cs.NodePools.Reader, nodePool.Name).Usage.Resources[corev1.ResourceCPU]).Value()
 		}).Should(Equal(int64(2)))
 
 		node := test.Node(test.NodeOptions{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{

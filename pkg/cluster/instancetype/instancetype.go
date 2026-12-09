@@ -27,12 +27,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 // Key identifies one of a NodeClass's instance types.
@@ -74,7 +75,11 @@ type Offering struct {
 	Generation int64
 }
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 // Derived are the fields derived about an instance type.
+//
+// +state:derived:store=InstanceType,key=Key,object=Object
 type Derived struct {
 	// CapacityOverlays are the capacity adjustments of the NodeOverlays matching the instance type, highest weight
 	// first, from the NodeOverlay evaluation's adjustments. A NodePool's read resolves them against the NodePool.
@@ -85,6 +90,8 @@ type Derived struct {
 }
 
 // OfferingDerived are the fields derived about an offering.
+//
+// +state:derived:store=Offering,key=OfferingKey,object=Offering
 type OfferingDerived struct {
 	// PriceOverlays are the price adjustments of the NodeOverlays matching the offering, highest weight first, from the
 	// NodeOverlay evaluation's adjustments. A NodePool's read resolves them against the NodePool (PriceFor).
@@ -92,20 +99,10 @@ type OfferingDerived struct {
 }
 
 // Entry is an instance type's entry.
-type Entry = state.Entry[Object, Derived]
+type Entry = InstanceTypeEntry
 
-// OfferingEntry is an offering's entry.
-type OfferingEntry = state.Entry[Offering, OfferingDerived]
-
-// Index is an index of the instance types.
-type Index[V comparable] = state.Index[Key, Object, Derived, V]
-
-// OfferingIndex is an index of the offerings.
-type OfferingIndex[V comparable] = state.Index[OfferingKey, Offering, OfferingDerived, V]
-
-type instanceTypeStore = state.Store[Key, Object, Derived]
-
-type offeringStore = state.Store[OfferingKey, Offering, OfferingDerived]
+// Reader reads the instance types.
+type Reader = InstanceTypeReader
 
 // Store is the provider's instance types, by NodeClass and name, and their offerings, by NodeClass, instance
 // type and offering: flat synthetic stores, which the instance type feed publishes entry by entry and is the only
@@ -113,64 +110,81 @@ type offeringStore = state.Store[OfferingKey, Offering, OfferingDerived]
 // references it. Its Reader reads the instance types; Offerings reads the offerings. A NodePool's instance types, with
 // its NodeOverlays applied, are NodePool's.
 type Store struct {
-	state.Reader[Key, Object, Derived]
+	Reader
 	// Offerings reads the offerings.
-	Offerings state.Reader[OfferingKey, Offering, OfferingDerived]
-	// Shapes is the Tile of each instance type's shape, for a source that wakes on what a NodePool's read of it reads,
-	// such as the provisioner's and deletion cost's. Its offerings' terms are Terms.
-	Shapes *state.Tile[Key, Object, Derived, state.Semantic]
-	// Terms is the Tile of each offering's terms, its price, availability, reservation capacity and the NodeOverlays
+	Offerings OfferingReader
+	// Shapes is the Subset of each instance type's shape, for a source that wakes on what a NodePool's read of it
+	// reads, such as the provisioner's and deletion cost's. Its offerings' terms are Terms.
+	Shapes *state.Subset[Key, Object, Derived, state.Semantic]
+	// Terms is the Subset of each offering's terms, its price, availability, reservation capacity and the NodeOverlays
 	// pricing it, for a source that wakes on them, such as consolidation's.
-	Terms *state.Tile[OfferingKey, Offering, OfferingDerived, state.Semantic]
+	Terms *state.Subset[OfferingKey, Offering, OfferingDerived, state.Semantic]
 
-	store     *instanceTypeStore
-	offerings *offeringStore
-	// byNodeClass indexes the instance types by their NodeClass, ordered by name, so that a read of a NodeClass's or a
-	// NodePool's instance types, on every disruption and provisioning pass, doesn't sort them. A publish finds an
-	// instance type's offering entries through its stored object's offerings, which are the ones the feed fed with it.
-	byNodeClass *Index[v1.NodeClassReference]
+	store       *instanceTypeObjectStore
+	offerings   *offeringObjectStore
 	nodeClasses *nodeclass.Store
 	// overlays is the NodeOverlay feature gate, read once in cluster.New, which makes a NodePool's instance types wait
 	// for its NodeClass's NodeOverlays to be evaluated.
 	overlays bool
 }
 
-func New(ctx context.Context, nodeClasses *nodeclass.Store) *Store {
+// byNodeClass indexes the instance types by their NodeClass, ordered by name, so that a read of a NodeClass's or a
+// NodePool's instance types, on every disruption and provisioning pass, doesn't sort them. A publish finds an instance
+// type's offering entries through its stored object's offerings, which are the ones the feed fed with it. An entry the
+// adjustments' DerivedFields keep without an object, for an instance type the provider no longer reports, isn't
+// indexed.
+var byNodeClass = state.OrderedIndexOn(func(k Key, e Entry) []v1.NodeClassReference {
+	if e.Object.InstanceType == nil {
+		return nil
+	}
+	return []v1.NodeClassReference{k.NodeClass}
+}, compareInstanceTypeKeys)
+
+// New returns the instance type and offering stores, with the NodeOverlays' adjustments carried onto their entries'
+// fields from capacity and price, the synthetic stores of the adjustments (nodeoverlay.Adjustments), keyed as the
+// entries are: capacity, by instance type, onto Derived.CapacityOverlays, and price, by offering, onto
+// OfferingDerived.PriceOverlays, each with a one-key DerivedField.
+func New(ctx context.Context, nodeClasses *nodeclass.Store, capacity state.Reader[Key, CapacityOverlays, struct{}],
+	price state.Reader[OfferingKey, PriceOverlays, struct{}]) *Store {
 	// publish feeds the object it holds again for an equal instance type or offering, so identity is equality; a
 	// DeepEqual would walk the provider's Requirements while another publish of the same shared values prints them.
-	store := state.NewStore[Key, Object, Derived](
-		state.WithEqual(func(a, b Object) bool { return a == b }))
 	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived](
-		state.WithEqual(func(a, b Offering) bool { return a == b }))
-	i := &Store{
-		Reader:    store.Reader,
-		Offerings: offerings.Reader,
-		Shapes:    state.SemanticTileOf(store.Reader, shapeOf),
-		Terms:     state.SemanticTileOf(offerings.Reader, termsOf),
-		store:     store,
-		offerings: offerings,
-		// An entry the adjustments' Derivations keep without an object, for an instance type the provider no longer
-		// reports, isn't indexed.
-		byNodeClass: state.NewOrderedIndex(store, func(k Key, e Entry) []v1.NodeClassReference {
-			if e.Object.InstanceType == nil {
-				return nil
-			}
-			return []v1.NodeClassReference{k.NodeClass}
-		}, compareInstanceTypeKeys),
+		state.WithEqual(func(a, b Offering) bool { return a == b }),
+		state.WithDerived(state.DerivedFieldOf[OfferingKey, Offering](state.EntrySubset(price),
+			func(k OfferingKey, _ state.Entry[PriceOverlays, struct{}]) OfferingKey { return k },
+			func(_ OfferingKey, e state.Entry[PriceOverlays, struct{}]) state.Value[PriceOverlays] {
+				return state.Value[PriceOverlays]{V: e.Object}
+			},
+			func(f *OfferingDerived) *PriceOverlays { return &f.PriceOverlays })))
+	store := state.NewStore[Key, Object, Derived](
+		state.WithEqual(func(a, b Object) bool { return a == b }),
+		state.WithIndex(byNodeClass),
+		state.WithDerived(state.DerivedFieldOf[Key, Object](state.EntrySubset(capacity),
+			func(k Key, _ state.Entry[CapacityOverlays, struct{}]) Key { return k },
+			func(_ Key, e state.Entry[CapacityOverlays, struct{}]) state.Value[CapacityOverlays] {
+				return state.Value[CapacityOverlays]{V: e.Object}
+			},
+			func(f *Derived) *CapacityOverlays { return &f.CapacityOverlays })),
+		// An offering with price adjustments counts on its instance type, so that a read knows to read its offerings.
+		state.WithDerived(state.DerivedFieldOf[Key, Object](state.EntrySubset(offerings.Reader),
+			func(k OfferingKey, e OfferingEntry) Key {
+				if e.Object.Offering == nil || len(e.Derived.PriceOverlays) == 0 {
+					return Key{}
+				}
+				return k.InstanceTypeKey()
+			},
+			func(OfferingKey, OfferingEntry) state.Count { return 1 },
+			func(f *Derived) *int { return &f.OverlaidOfferings })))
+	return &Store{
+		Reader:      store.Reader,
+		Offerings:   offerings.Reader,
+		Shapes:      state.SemanticSubsetOf(store.Reader, shapeOf),
+		Terms:       state.SemanticSubsetOf(offerings.Reader, termsOf),
+		store:       store,
+		offerings:   offerings,
 		nodeClasses: nodeClasses,
 		overlays:    options.FromContext(ctx).FeatureGates.NodeOverlay,
 	}
-	// An offering with price adjustments counts on its instance type, so that a read knows to read its offerings.
-	state.DeriveFrom(state.EntryTile(offerings.Reader), store,
-		func(k OfferingKey, e OfferingEntry) Key {
-			if e.Object.Offering == nil || len(e.Derived.PriceOverlays) == 0 {
-				return Key{}
-			}
-			return k.InstanceTypeKey()
-		},
-		func(OfferingKey, OfferingEntry) state.Count { return 1 },
-		func(f *Derived) *int { return &f.OverlaidOfferings })
-	return i
 }
 
 // Synced returns whether the NodeClass's instance types are published for its current generation, so that a read of
@@ -218,24 +232,6 @@ func (i *Store) evaluated(e nodeclass.Entry, ok bool) bool {
 // NodePool's read waits for.
 func (i *Store) Evaluated(e nodeclass.Entry) bool { return i.evaluated(e, true) }
 
-// DeriveOverlays carries the NodeOverlays' adjustments onto the entries' fields: capacity, by instance type, onto
-// Derived.CapacityOverlays, and price, by offering, onto OfferingDerived.PriceOverlays, each with a one-key Derivation
-// from the synthetic store of the adjustments (nodeoverlay.Adjustments), keyed as the entries are.
-func (i *Store) DeriveOverlays(capacity state.Reader[Key, CapacityOverlays, struct{}], price state.Reader[OfferingKey, PriceOverlays, struct{}]) {
-	state.DeriveFrom(state.EntryTile(capacity), i.store,
-		func(k Key, _ state.Entry[CapacityOverlays, struct{}]) Key { return k },
-		func(_ Key, e state.Entry[CapacityOverlays, struct{}]) state.Value[CapacityOverlays] {
-			return state.Value[CapacityOverlays]{V: e.Object}
-		},
-		func(f *Derived) *CapacityOverlays { return &f.CapacityOverlays })
-	state.DeriveFrom(state.EntryTile(price), i.offerings,
-		func(k OfferingKey, _ state.Entry[PriceOverlays, struct{}]) OfferingKey { return k },
-		func(_ OfferingKey, e state.Entry[PriceOverlays, struct{}]) state.Value[PriceOverlays] {
-			return state.Value[PriceOverlays]{V: e.Object}
-		},
-		func(f *OfferingDerived) *PriceOverlays { return &f.PriceOverlays })
-}
-
 // Close closes the instance type and offering stores.
 func (i *Store) Close() {
 	i.store.Close()
@@ -279,7 +275,8 @@ func (i *Store) InstanceType(ref v1.NodeClassReference, name string) (*cloudprov
 func (i *Store) read(ref v1.NodeClassReference, nodePool scheduling.Requirements) cloudprovider.InstanceTypes {
 	var its cloudprovider.InstanceTypes
 	// The index orders the keys by name.
-	for key, e := range i.byNodeClass.List(ref, client.UnsafeDisableDeepCopy) {
+	for key, e := range byNodeClass.List(i.Reader, ref, client.UnsafeDisableDeepCopy) {
+
 		its = append(its, i.overlaid(key, e, nodePool))
 	}
 	return its
@@ -365,7 +362,7 @@ type instanceTypeShape struct {
 	CapacityOverlays CapacityOverlays
 }
 
-// shapeOf narrows an instance type's entry to its shape, the Shapes tile. Its offerings' terms are termsOf's.
+// shapeOf narrows an instance type's entry to its shape, the Shapes subset. Its offerings' terms are termsOf's.
 func shapeOf(_ Key, e Entry) any {
 	if e.Object.InstanceType == nil {
 		return nil
@@ -382,7 +379,7 @@ type offeringTerms struct {
 	PriceOverlays       PriceOverlays
 }
 
-// termsOf narrows an offering's entry to its offeringTerms, the Terms tile.
+// termsOf narrows an offering's entry to its offeringTerms, the Terms subset.
 func termsOf(_ OfferingKey, e OfferingEntry) any {
 	if e.Object.Offering == nil {
 		return nil

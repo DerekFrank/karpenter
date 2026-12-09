@@ -46,6 +46,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
+	"github.com/awslabs/operatorpkg/state/overlay"
+
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
@@ -57,7 +59,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/state/overlay"
 )
 
 // State holds every store's Reader, the indexes on them and the handles that write them. Build it once, with New, where
@@ -150,6 +151,15 @@ type State struct {
 // Options configure the state New builds.
 type Options struct {
 	repairPolicyMatcher *repair.PolicyMatcher
+	legacyUnhealthy     func(*corev1.Node) bool
+}
+
+// WithLegacyNodeHealth makes the NodePool and cluster stores count each NodePool's and the cluster's tracked Nodes, and
+// those unhealthy accepts, into their LegacyNodeHealth and NodeHealth, for the legacy node repair controller, whose
+// policy unhealthy is (repair.LegacyNodeHealthPolicy). A nil unhealthy counts nothing. It must be pure: it runs on
+// every change of a Node.
+func WithLegacyNodeHealth(unhealthy func(*corev1.Node) bool) option.Function[Options] {
+	return func(o *Options) { o.legacyUnhealthy = unhealthy }
 }
 
 // WithRepairPolicyMatcher makes the Node store match each Node against the repair policies as it changes. Node repair
@@ -208,37 +218,30 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	managed := lo.Map(cloudProvider.GetSupportedNodeClasses(), func(nodeClass status.Object, _ int) schema.GroupKind {
 		return object.GVK(nodeClass).GroupKind()
 	})
-	pods := pod.New(clk, sources(&corev1.Pod{}))
-	nodeClaims := nodeclaim.New(clk, sources(&v1.NodeClaim{}), managed)
-	nodes := node.New(sources(&corev1.Node{}))
-	csiNodes := csinode.New(sources(&storagev1.CSINode{}))
-	daemonSets := daemonset.New(sources(&appsv1.DaemonSet{}))
+	// The legacy node repair controller's node health counts, by its policy, and the indexes of the unhealthy Nodes under
+	// them, built into the Node store.
+	legacyUnhealthy := o.legacyUnhealthy
+	byNodePool, nodePoolIndexes := nodepool.NodeIndexes(legacyUnhealthy)
+	byCluster, clusterIndexes := clusterwide.NodeIndexes(legacyUnhealthy)
+	// Each store is built with the DerivedFields from the stores before it: the PVCs' drivers onto the pods that mount
+	// them; each DaemonSet's newest pod; each Node's CSINode drivers, daemon overhead by every DaemonSet's Template, and
+	// the usage of the pods bound to it; then the instance types and offerings, with the NodeOverlays' adjustments;
+	// then each tracked Node's entry, the pods' nominations and the instance types onto each NodeClaim's entry; then
+	// the cluster's, the NodePools' and the CapacityQuotas' counts.
 	pvcs := pvc.New()
-	clusters := clusterwide.New()
-	if o.repairPolicyMatcher != nil {
-		nodes.DeriveRepairMatches(o.repairPolicyMatcher)
-	}
-	nodes.DeriveCSIDrivers(csiNodes)
-	// Each DaemonSet's newest pod, then each Node's daemon overhead, by every DaemonSet's Template.
-	daemonSets.DeriveLatest(pods.Reader)
-	nodes.DeriveDaemonOverhead(daemonSets)
-	// The pods' usage on the Node they're bound to, reading the drivers of the PVCs they mount, then each tracked Node's
-	// entry on its NodeClaim's.
-	pods.DeriveVolumes(pvcs)
-	nodes.DerivePodUsage(ctx, pods)
-	nodeClaims.DeriveNodes(nodes)
-	nodeClaims.DeriveNominations(pods)
-	clusters.DeriveNodeClaims(nodeClaims)
-	clusters.DeriveUnmanagedNodes(nodes)
+	pods := pod.New(clk, sources(&corev1.Pod{}), pvcs)
+	csiNodes := csinode.New(sources(&storagev1.CSINode{}))
+	daemonSets := daemonset.New(sources(&appsv1.DaemonSet{}), pods.Reader)
+	nodes := node.New(ctx, sources(&corev1.Node{}), pods, csiNodes, daemonSets, o.repairPolicyMatcher,
+		append(nodePoolIndexes, clusterIndexes...)...)
 	nodeClasses := nodeclass.New(clk, sources, cloudProvider.GetSupportedNodeClasses())
-	instanceTypes := instancetype.New(ctx, nodeClasses)
-	nodeClaims.DeriveInstanceTypes(instanceTypes, nodeClasses)
-	nodeClaims.DeriveLaunchCapacity()
-	nodePools := nodepool.New(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher)
+	adjustments := nodeoverlay.NewAdjustments(nodeclass.NewEvaluations(nodeClasses))
+	instanceTypes := instancetype.New(ctx, nodeClasses, adjustments.Capacity(), adjustments.Price())
+	nodeClaims := nodeclaim.New(ctx, clk, sources(&v1.NodeClaim{}), managed, nodes, pods, instanceTypes, nodeClasses)
+	clusters := clusterwide.New(nodeClaims, nodes, legacyUnhealthy, byCluster)
+	nodePools := nodepool.New(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher, legacyUnhealthy, byNodePool)
 	quotaState := capacityquota.New(options.FromContext(ctx).FeatureGates.CapacityQuota, clk, quotas, nodeClaims, nodes)
 	nodeOverlays := nodeoverlay.New(overlays)
-	adjustments := nodeoverlay.NewAdjustments(instanceTypes, nodeclass.NewEvaluations(nodeClasses))
-	nodeClaims.DeriveCost(ctx)
 	stores := []interface{ Close() }{nodeClaims, nodes, pods, csiNodes, daemonSets, pvcs, clusters,
 		nodePools, quotaState, instanceTypes, nodeOverlays, adjustments, nodeClasses}
 	return State{
@@ -274,7 +277,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	}
 }
 
-// Close stops every store New built: each stops following the overlay, each Derivation into it stops, and every hold
+// Close stops every store New built: each stops following the overlay, each DerivedField into it stops, and every hold
 // expiry timer stops. The stores keep the entries they hold. The operator closes State once the
 // manager stops; a suite closes the State it builds for each spec. It's idempotent.
 func (s *State) Close() {

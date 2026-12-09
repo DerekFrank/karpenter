@@ -27,10 +27,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -62,7 +63,7 @@ type offeringSlot struct {
 	zone, capacityType string
 }
 
-// DeriveInstanceTypes carries the instance types and offerings each NodeClaim reads onto its own entry, and whether its
+// instanceTypesOf carries the instance types and offerings each NodeClaim reads onto its own entry, and whether its
 // NodeClass is evaluated, so that its contributions to its NodePool's and its quotas' limits and its cost read its
 // entry alone:
 //   - each instance type's LaunchOption to the InstanceTypes of the NodeClaims whose launch options contain it
@@ -74,11 +75,11 @@ type offeringSlot struct {
 //   - each NodeClass's evaluated (InstanceTypes.evaluated) to the NodeClaims whose NodeClassRef names it.
 //
 // Each resolves in the same commit as a NodeClaim's write that moves what it reads, so a NodeClaim is never written
-// without what it reads.
-func (n *Store) DeriveInstanceTypes(instanceTypes *instancetype.Store, nodeClasses *nodeclass.Store) {
-	byLaunchOption := state.NewIndexFrom(n.store, state.TileOf(n.Reader, launchOptionsInputsOf),
-		func(_ string, l launchOptionsInputs) []instancetype.Key { return l.options() })
-	state.DeriveFrom(state.EntryTile(instanceTypes.Reader), n.store,
+// without what it reads. It returns the indexes and DerivedFields the NodeClaim store is built with.
+func instanceTypesOf(instanceTypes *instancetype.Store, nodeClasses *nodeclass.Store) []state.StoreOption {
+	opts := []state.StoreOption{state.WithIndex(byLaunchOption), state.WithIndex(byPricedInstanceType),
+		state.WithIndex(byOffering), state.WithIndex(byNodeClass)}
+	opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(instanceTypes.Reader),
 		func(key instancetype.Key, e instancetype.Entry) state.GenericSelector[string] {
 			if e.Object.InstanceType == nil {
 				return nil
@@ -89,16 +90,9 @@ func (n *Store) DeriveInstanceTypes(instanceTypes *instancetype.Store, nodeClass
 			return state.Keyed[instancetype.Key, LaunchOption]{Key: key, Value: LaunchOption{Capacity: e.Object.Capacity,
 				CapacityOverlays: e.Derived.CapacityOverlays}, Set: true}
 		},
-		func(d *Derived) *state.Map[instancetype.Key, LaunchOption] { return &d.InstanceTypes })
-
-	byPricedInstanceType := state.NewIndexFrom(n.store, n.objects, func(_ string, nc state.Object[*v1.NodeClaim]) []instancetype.Key {
-		if o, ok := pricedOfferingOf(nc.Object); ok {
-			return []instancetype.Key{o.instanceType}
-		}
-		return nil
-	})
+		func(d *Derived) *state.Map[instancetype.Key, LaunchOption] { return &d.InstanceTypes })))
 	// A NodeClaim is priced as one instance type, so one sets its PricedInstanceType, as a Value needs.
-	state.DeriveFrom(state.EntryTile(instanceTypes.Reader), n.store,
+	opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(instanceTypes.Reader),
 		func(key instancetype.Key, e instancetype.Entry) state.GenericSelector[string] {
 			if e.Object.InstanceType == nil {
 				return nil
@@ -108,15 +102,9 @@ func (n *Store) DeriveInstanceTypes(instanceTypes *instancetype.Store, nodeClass
 		func(_ instancetype.Key, e instancetype.Entry) state.Value[SharedInstanceType] {
 			return state.Value[SharedInstanceType]{V: SharedInstanceType{e.Object.InstanceType}}
 		},
-		func(d *Derived) *SharedInstanceType { return &d.PricedInstanceType })
-	byOffering := state.NewIndexFrom(n.store, n.objects, func(_ string, nc state.Object[*v1.NodeClaim]) []offeringSlot {
-		if o, ok := pricedOfferingOf(nc.Object); ok {
-			return []offeringSlot{o.slot()}
-		}
-		return nil
-	})
+		func(d *Derived) *SharedInstanceType { return &d.PricedInstanceType })))
 	// Only an offering an overlay prices contributes, so that a NodeClaim no overlay prices holds none.
-	state.DeriveFrom(state.EntryTile(instanceTypes.Offerings), n.store,
+	opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(instanceTypes.Offerings),
 		func(key instancetype.OfferingKey, e instancetype.OfferingEntry) state.GenericSelector[string] {
 			if e.Object.Offering == nil || len(e.Derived.PriceOverlays) == 0 {
 				return nil
@@ -129,26 +117,48 @@ func (n *Store) DeriveInstanceTypes(instanceTypes *instancetype.Store, nodeClass
 		},
 		func(d *Derived) *state.Map[instancetype.OfferingKey, instancetype.PriceOverlays] {
 			return &d.PriceOverlays
-		})
-
-	byNodeClass := state.NewIndexFrom(n.store, n.objects, func(_ string, nc state.Object[*v1.NodeClaim]) []v1.NodeClassReference {
-		if ref := nc.Object.Spec.NodeClassRef; ref != nil {
-			return []v1.NodeClassReference{*ref}
-		}
-		return nil
-	})
+		})))
 	// A NodeClaim has one NodeClassRef, so one NodeClass of one kind sets its NodeClassEvaluated, as a Value needs.
 	for _, k := range nodeClasses.Kinds() {
-		state.DeriveFrom(state.EntryTile(k.Reader), n.store,
+		opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(k.Reader),
 			func(name string, _ nodeclass.Entry) state.GenericSelector[string] {
 				return state.Containing(byNodeClass, k.Ref(name))
 			},
 			func(_ string, e nodeclass.Entry) state.Value[bool] {
 				return state.Value[bool]{V: instanceTypes.Evaluated(e)}
 			},
-			func(d *Derived) *bool { return &d.NodeClassEvaluated })
+			func(d *Derived) *bool { return &d.NodeClassEvaluated })))
 	}
+	return opts
 }
+
+var (
+	// byLaunchOption indexes the NodeClaims by their launch options, of what decides them, so that the contributions of
+	// a NodeClaim's instance types, each a write of its entry, map its options once.
+	byLaunchOption = state.IndexOnSubset(launchOptionsInputsOf,
+		func(_ string, l launchOptionsInputs) []instancetype.Key { return l.options() })
+	// byPricedInstanceType indexes the NodeClaims by the instance type they're priced as.
+	byPricedInstanceType = state.IndexOnSubset(objectOf, func(_ string, nc Object) []instancetype.Key {
+		if o, ok := pricedOfferingOf(nc.Object); ok {
+			return []instancetype.Key{o.instanceType}
+		}
+		return nil
+	})
+	// byOffering indexes the NodeClaims by what the offerings that may price them share with them.
+	byOffering = state.IndexOnSubset(objectOf, func(_ string, nc Object) []offeringSlot {
+		if o, ok := pricedOfferingOf(nc.Object); ok {
+			return []offeringSlot{o.slot()}
+		}
+		return nil
+	})
+	// byNodeClass indexes the NodeClaims by their NodeClassRef.
+	byNodeClass = state.IndexOnSubset(objectOf, func(_ string, nc Object) []v1.NodeClassReference {
+		if ref := nc.Object.Spec.NodeClassRef; ref != nil {
+			return []v1.NodeClassReference{*ref}
+		}
+		return nil
+	})
+)
 
 // launchCapacity returns the capacity a NodeClaim counts against limits: its status.capacity once it has launched,
 // and before then its own entry's LaunchCapacity, the largest capacity it could launch with (launchInputs.capacity),
@@ -161,9 +171,9 @@ func LaunchCapacity(e Entry) corev1.ResourceList {
 	return corev1.ResourceList(e.Derived.LaunchCapacity)
 }
 
-// launchOptionsInputs is the tile of a NodeClaim that decides its launch options (options): whether it has launched or
+// launchOptionsInputs is the subset of a NodeClaim that decides its launch options (options): whether it has launched or
 // is deleting, its NodeClass and its requirements. A NodeClaim's spec.requirements are immutable, so a write that
-// leaves its launch options, such as a status patch or a Derivation's write of its Derived, compares them and maps
+// leaves its launch options, such as a status patch or a DerivedField's write of its Derived, compares them and maps
 // none.
 type launchOptionsInputs struct {
 	launched, deleting bool
@@ -189,7 +199,7 @@ func (l launchOptionsInputs) Equal(o launchOptionsInputs) bool {
 		SameRequirements(l.requirements, o.requirements)
 }
 
-// launchInputs is the tile of a NodeClaim its LaunchCapacity reads: what decides its launch options, its labels, which
+// launchInputs is the subset of a NodeClaim its LaunchCapacity reads: what decides its launch options, its labels, which
 // decide the NodeOverlays that adjust their capacities, and its InstanceTypes. A change of the NodeClaim that leaves
 // them as they were, such as a status patch of a condition, computes no capacity.
 type launchInputs struct {
@@ -280,23 +290,21 @@ func (l launchInputs) capacity() corev1.ResourceList {
 	return resources.MaxResources(capacities...)
 }
 
-// DeriveLaunchCapacity keeps each in-flight NodeClaim's LaunchCapacity (launchInputs.capacity) onto its own entry, once
+// launchCapacity keeps each in-flight NodeClaim's LaunchCapacity (launchInputs.capacity) onto its own entry, once
 // per change of what it reads (launchInputs), so that its NodePool's and its quotas' usage share it, and a status patch,
 // such as a condition's heartbeat, computes none: one contributor per key, the NodeClaim itself. A NodeClaim that holds
 // no launch option, such as one that has launched, contributes nothing.
-func (n *Store) DeriveLaunchCapacity() {
-	state.DeriveFrom(state.TileOf(n.Reader, launchInputsOf), n.store,
-		func(name string, l launchInputs) string {
-			if l.launched || l.deleting || l.instanceTypes.Len() == 0 {
-				return ""
-			}
-			return name
-		},
-		func(_ string, t launchInputs) state.Value[resources.Resources] {
-			return state.Value[resources.Resources]{V: resources.Resources(t.capacity())}
-		},
-		func(d *Derived) *resources.Resources { return &d.LaunchCapacity })
-}
+var launchCapacity = state.DeriveFromSelf(launchInputsOf,
+	func(name string, l launchInputs) string {
+		if l.launched || l.deleting || l.instanceTypes.Len() == 0 {
+			return ""
+		}
+		return name
+	},
+	func(_ string, t launchInputs) state.Value[resources.Resources] {
+		return state.Value[resources.Resources]{V: resources.Resources(t.capacity())}
+	},
+	func(d *Derived) *resources.Resources { return &d.LaunchCapacity })
 
 // SameRequirements returns whether a NodeClaim's spec.requirements are the same as another's, by their keys,
 // operators, values and minValues, in order, which costs less than a semantic compare of many values: at once for the

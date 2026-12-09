@@ -22,18 +22,28 @@ import (
 	"time"
 
 	"github.com/awslabs/operatorpkg/object"
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/clock"
 
+	"github.com/awslabs/operatorpkg/state/statetest"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
+	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
+	"sigs.k8s.io/karpenter/pkg/cluster/pod"
+	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 )
 
 func TestNodeClaim(t *testing.T) {
@@ -41,12 +51,17 @@ func TestNodeClaim(t *testing.T) {
 	ginkgo.RunSpecs(t, "NodeClaim")
 }
 
-// harness is the NodeClaim store with what its instance type Derivations read, the NodeClasses and the instance types,
-// built over statetest.Objects as cluster.New builds them, for the specs of the NodeClaim's own Derivations.
+// harness is the NodeClaim store with what its instance type DerivedFields read, the NodeClasses and the instance types,
+// built over statetest.Objects as cluster.New builds them, for the specs of the NodeClaim's own DerivedFields.
 type harness struct {
 	NodeClasses           *nodeclass.Store
 	InstanceTypePublisher *instancetype.Publisher
 	NodeClaims            *Store
+	// nodes and pods are the stores the NodeClaims' DerivedFields read, which start starts with them.
+	nodes      *node.Store
+	pods       *pod.Store
+	csiNodes   *csinode.Store
+	daemonSets *daemonset.Store
 }
 
 // newHarness builds the stores over sources that haven't synced.
@@ -56,25 +71,29 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 	kinds := cloudProvider.GetSupportedNodeClasses()
 	managed := lo.Map(kinds, func(nodeClass status.Object, _ int) schema.GroupKind { return object.GVK(nodeClass).GroupKind() })
 	nodeClasses := nodeclass.New(clk, srcs.Source, kinds)
-	instanceTypes := instancetype.New(ctx, nodeClasses)
-	nodeClaims := New(clk, srcs.Source(&v1.NodeClaim{}), managed)
-	nodeClaims.DeriveInstanceTypes(instanceTypes, nodeClasses)
-	nodeClaims.DeriveLaunchCapacity()
-	nodeClaims.DeriveCost(ctx)
+	instanceTypes := instancetype.New(ctx, nodeClasses, state.NewStore[instancetype.Key, instancetype.CapacityOverlays, struct{}]().Reader,
+		state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, struct{}]().Reader)
+	pods := pod.New(clk, srcs.Source(&corev1.Pod{}), pvc.New())
+	csiNodes := csinode.New(srcs.Source(&storagev1.CSINode{}))
+	daemonSets := daemonset.New(srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
+	nodes := node.New(ctx, srcs.Source(&corev1.Node{}), pods, csiNodes, daemonSets, nil)
+	nodeClaims := New(ctx, clk, srcs.Source(&v1.NodeClaim{}), managed, nodes, pods, instanceTypes, nodeClasses)
 	ginkgo.DeferCleanup(func() {
 		nodeClaims.Close()
+		nodes.Close()
+		pods.Close()
 		instanceTypes.Close()
 		nodeClasses.Close()
 	})
 	return harness{NodeClasses: nodeClasses, InstanceTypePublisher: instancetype.NewPublisher(instanceTypes, nodeclass.NewFeed(nodeClasses)),
-		NodeClaims: nodeClaims}, srcs
+		NodeClaims: nodeClaims, nodes: nodes, pods: pods, csiNodes: csiNodes, daemonSets: daemonSets}, srcs
 }
 
 // start starts the object stores, as State.Register does under the manager, marks srcs synced, and returns once they
 // are.
 func (h harness) start(ctx context.Context, srcs *statetest.Objects) {
 	ginkgo.GinkgoHelper()
-	stores := []interface{ Start(context.Context) error }{h.NodeClaims}
+	stores := []interface{ Start(context.Context) error }{h.NodeClaims, h.nodes, h.pods, h.csiNodes, h.daemonSets}
 	for _, r := range h.NodeClasses.Runnables() {
 		stores = append(stores, r)
 	}

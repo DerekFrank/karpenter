@@ -21,8 +21,9 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 // DriftBackoff is a NodePool's drift replacement back-off: how far it has escalated, and the last failure that armed or
@@ -43,6 +44,12 @@ func (b DriftBackoff) Equal(o DriftBackoff) bool {
 	return b.Level == o.Level && b.LastFailure.Equal(o.LastFailure)
 }
 
+// Update returns b, which sets the held-only field, as a state.Value does.
+func (b DriftBackoff) Update(DriftBackoff, DriftBackoff) DriftBackoff { return b }
+
+// Covers returns whether b is a back-off.
+func (b DriftBackoff) Covers(DriftBackoff) bool { return !b.Equal(DriftBackoff{}) }
+
 // DriftWindow is a NodePool's drift back-off window: the back-off level that armed it, and its end. It's held on the
 // NodePool's entry until its end, at which the store expires it.
 type DriftWindow struct {
@@ -54,6 +61,12 @@ type DriftWindow struct {
 func (w DriftWindow) Equal(o DriftWindow) bool {
 	return w.Level == o.Level && w.Until.Equal(o.Until)
 }
+
+// Update returns w, which sets the held-only field, as a state.Value does.
+func (w DriftWindow) Update(DriftWindow, DriftWindow) DriftWindow { return w }
+
+// Covers returns whether w is a window.
+func (w DriftWindow) Covers(DriftWindow) bool { return !w.Equal(DriftWindow{}) }
 
 // DriftBackoffOf returns the NodePool's drift back-off, held until it's reset: its level is 0 for a healthy NodePool.
 func DriftBackoffOf(e Entry) DriftBackoff { return e.Derived.DriftBackoff }
@@ -73,19 +86,6 @@ func DriftBackoffAt(e Entry, now time.Time) (level int, until time.Time, backedO
 	return w.Level, w.Until, true
 }
 
-// nodePoolReader is the NodePool store's Reader.
-type Reader = state.Reader[string, *v1.NodePool, Derived]
-
-// driftHold is the Derivation of a NodePool's held-only drift field (state.HeldField), at most one hold per NodePool,
-// held for the NodePool by its name.
-type driftHold[V any] = state.Derivation[string, string, *v1.NodePool, Derived, state.Value[V]]
-
-// deriveDriftHold builds a held-only drift field of the NodePool store. No NodePool contributes to it, so nothing
-// covers its holds: each ends on its release, at its TTL, with its NodePool, or once another UID replaces it.
-func deriveDriftHold[V any](store *nodePoolStore, field func(*Derived) *V) *driftHold[V] {
-	return state.HeldField(store, field)
-}
-
 // DriftBackoffs holds the drift back-off of the NodePools, for disruption, its one writer: each NodePool's back-off,
 // held until it's reset, and its window, held until it ends. Each write is a Set whose admit accepts only the
 // NodePool it was computed for, by its UID, and only while what it was computed from is still held, a compare-and-swap,
@@ -93,15 +93,18 @@ func deriveDriftHold[V any](store *nodePoolStore, field func(*Derived) *V) *drif
 // Reader.
 type DriftBackoffs struct {
 	Reader
-	backoffs *driftHold[DriftBackoff]
-	windows  *driftHold[DriftWindow]
+	backoffs *state.Holds[string, string, *v1.NodePool, Derived, DriftBackoff]
+	windows  *state.Holds[string, string, *v1.NodePool, Derived, DriftWindow]
 }
 
+// NewDriftBackoffs returns the handle of the drift back-offs, which holds the NodePools' DriftBackoff and DriftWindow:
+// held-only fields, so nothing covers their holds, and each ends on its release, at its TTL, with its NodePool, or once
+// another UID replaces it.
 func NewDriftBackoffs(n *Store) *DriftBackoffs {
 	return &DriftBackoffs{
 		Reader:   n.Reader,
-		backoffs: deriveDriftHold(n.store, func(f *Derived) *DriftBackoff { return &f.DriftBackoff }),
-		windows:  deriveDriftHold(n.store, func(f *Derived) *DriftWindow { return &f.DriftWindow }),
+		backoffs: Fields.DriftBackoff.Holds(n.store),
+		windows:  Fields.DriftWindow.Holds(n.store),
 	}
 }
 
@@ -109,7 +112,7 @@ func NewDriftBackoffs(n *Store) *DriftBackoffs {
 // still the one of uid and its back-off is still read, the back-off the window was computed from. It returns whether it
 // held it. A window it holds replaces the NodePool's window.
 func (h *DriftBackoffs) Arm(nodePoolName string, uid types.UID, read DriftBackoff, window DriftWindow, ttl time.Duration) bool {
-	_, ok := h.windows.Set(nodePoolName, []string{nodePoolName}, state.Value[DriftWindow]{V: window}, ttl,
+	_, ok := h.windows.Set(nodePoolName, []string{nodePoolName}, window, ttl,
 		func(_ string, e Entry) bool {
 			return e.Object != nil && e.Object.UID == uid && DriftBackoffOf(e).Equal(read)
 		})
@@ -119,7 +122,7 @@ func (h *DriftBackoffs) Arm(nodePoolName string, uid types.UID, read DriftBackof
 // Record holds backoff on the NodePool until it's reset, if the NodePool is still the one of uid and window, the window
 // Arm held for this back-off, still holds. It returns whether it held it.
 func (h *DriftBackoffs) Record(nodePoolName string, uid types.UID, window DriftWindow, backoff DriftBackoff) bool {
-	_, ok := h.backoffs.Set(nodePoolName, []string{nodePoolName}, state.Value[DriftBackoff]{V: backoff}, 0,
+	_, ok := h.backoffs.Set(nodePoolName, []string{nodePoolName}, backoff, 0,
 		func(_ string, e Entry) bool {
 			return e.Object != nil && e.Object.UID == uid && DriftWindowOf(e).Equal(window)
 		})

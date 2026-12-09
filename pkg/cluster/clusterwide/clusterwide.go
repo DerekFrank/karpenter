@@ -22,21 +22,25 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/once"
+	"github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
-	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 // Cluster is the cluster as a whole: the key of a singleton entry, which exists while anything counts toward it. A
-// Derivation's zero key contributes to nothing, so the singleton's key is the one non-zero Cluster, TheCluster.
+// DerivedField's zero key contributes to nothing, so the singleton's key is the one non-zero Cluster, TheCluster.
 type Cluster struct{ name string }
 
 // TheCluster is the key of the cluster's entry.
 var TheCluster = Cluster{name: "cluster"}
 
-// Derived are the cluster-wide values: each a named field written by its own Derivation, to which a source
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
+// Derived are the cluster-wide values: each a named field written by its own DerivedField, to which a source
 // contributes under TheCluster while it meets the field's condition, and nothing under the zero key otherwise.
+//
+// +state:derived:store=Cluster,key=Cluster,object=struct{}
 type Derived struct {
 	// UnlaunchedNodeClaims counts the NodeClaims without a providerID, deleting or not, which a decision that counts
 	// the cluster's nodes waits on (NodeClaimsLaunched). It isn't a NodePool's NodeClaims, which split by deletion
@@ -48,50 +52,78 @@ type Derived struct {
 	// UnmanagedNodes counts the Nodes with neither a NodeClaim owner reference nor the NodePool label (Unmanaged), fed
 	// by the Node store.
 	UnmanagedNodes int
-	// NodeHealth counts the tracked Nodes, and those the unhealthy func given to DeriveNodeHealth accepts, fed by the
-	// Node store once a controller calls DeriveNodeHealth from its Register, and zero otherwise.
+	// NodeHealth counts the tracked Nodes, and those the legacy unhealthy policy New was given accepts, fed by the Node
+	// store, and zero without one.
 	NodeHealth node.Counts
 }
 
-// ClusterEntry is the cluster's entry. It exists while something contributes to it, and has no object: its key is
-// TheCluster.
-type Entry = state.Entry[struct{}, Derived]
-
-// Clusters is the store of the cluster's one entry.
+// Store is the store of the cluster's one entry.
 type Store struct {
-	state.Reader[Cluster, struct{}, Derived]
-	store *state.Store[Cluster, struct{}, Derived]
-	// nodeHealth records that DeriveNodeHealth built NodeHealth's Derivation.
-	nodeHealth once.Built
+	Reader
+	store *objectStore
+	// unhealthy are the unhealthy Nodes of NodeHealth, nil without a legacy unhealthy policy.
+	unhealthy *node.Unhealthy[Cluster]
 }
 
-func New() *Store {
-	store := state.NewStore[Cluster, struct{}, Derived]()
-	return &Store{Reader: store.Reader, store: store}
+// NodeIndexes are the indexes the cluster's store puts on the Node store, which the Node store is built with: with a
+// legacy unhealthy policy, the tracked Nodes it accepts under TheCluster.
+func NodeIndexes(legacyUnhealthy func(*corev1.Node) bool) (*state.Index[string, *corev1.Node, node.Derived, Cluster], []state.StoreOption) {
+	if legacyUnhealthy == nil {
+		return nil, nil
+	}
+	idx := state.IndexOn(func(_ string, e node.Entry) []Cluster {
+		if !node.Tracked(e.Object) || !legacyUnhealthy(e.Object) {
+			return nil
+		}
+		return []Cluster{TheCluster}
+	})
+	return idx, []state.StoreOption{state.WithIndex(idx)}
 }
 
-// DeriveNodeClaims keeps the cluster's NodeClaim counts from the NodeClaim store: each NodeClaim counts one toward
-// UnlaunchedNodeClaims until it launches, and toward LaunchedNodeClaims from then on.
-func (c *Store) DeriveNodeClaims(nodeClaims *nodeclaim.Store) {
+// New returns the store of the cluster's one entry, with its counts: of the NodeClaims from nodeClaims, each counting
+// one toward UnlaunchedNodeClaims until it launches and toward LaunchedNodeClaims from then on; of the unmanaged Nodes
+// from nodes; and, with a legacyUnhealthy policy and legacyUnhealthyNodes, the index of the Nodes it accepts that
+// NodeIndexes built the Node store with, NodeHealth: the tracked Nodes, and those it accepts. legacyUnhealthy must be
+// pure: it runs on every change of a Node.
+func New(nodeClaims *nodeclaim.Store, nodes *node.Store, legacyUnhealthy func(*corev1.Node) bool,
+	legacyUnhealthyNodes *state.Index[string, *corev1.Node, node.Derived, Cluster]) *Store {
 	launched := func(o nodeclaim.Object) bool { return nodeclaim.Launched(nodeclaim.Entry{Object: o.Object}) }
-	state.DeriveFrom(nodeClaims.Objects(), c.store,
-		func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), Cluster{}, TheCluster) },
-		countOne[nodeclaim.Object],
-		func(d *Derived) *int { return &d.UnlaunchedNodeClaims })
-	state.DeriveFrom(nodeClaims.Objects(), c.store,
-		func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), TheCluster, Cluster{}) },
-		countOne[nodeclaim.Object],
-		func(d *Derived) *int { return &d.LaunchedNodeClaims })
-}
-
-// DeriveUnmanagedNodes keeps UnmanagedNodes from the Node store: each unmanaged Node counts one.
-func (c *Store) DeriveUnmanagedNodes(nodes *node.Store) {
-	state.DeriveFrom(nodes.Objects(), c.store,
-		func(_ string, o node.Object) Cluster {
-			return lo.Ternary(node.Unmanaged(o.Object), TheCluster, Cluster{})
-		},
-		countOne[node.Object],
-		func(d *Derived) *int { return &d.UnmanagedNodes })
+	opts := []state.StoreOption{
+		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](nodeClaims.Objects(),
+			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), Cluster{}, TheCluster) },
+			countOne[nodeclaim.Object],
+			func(d *Derived) *int { return &d.UnlaunchedNodeClaims })),
+		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](nodeClaims.Objects(),
+			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), TheCluster, Cluster{}) },
+			countOne[nodeclaim.Object],
+			func(d *Derived) *int { return &d.LaunchedNodeClaims })),
+		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](nodes.Objects(),
+			func(_ string, o node.Object) Cluster {
+				return lo.Ternary(node.Unmanaged(o.Object), TheCluster, Cluster{})
+			},
+			countOne[node.Object],
+			func(d *Derived) *int { return &d.UnmanagedNodes })),
+	}
+	if legacyUnhealthy != nil {
+		opts = append(opts, state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](nodes.Objects(),
+			func(_ string, o node.Object) Cluster {
+				return lo.Ternary(node.Tracked(o.Object), TheCluster, Cluster{})
+			},
+			func(_ string, t node.Object) node.Count { return node.NewCount(legacyUnhealthy(t.Object)) },
+			func(d *Derived) *node.Counts { return &d.NodeHealth })))
+	}
+	store := state.NewStore[Cluster, struct{}, Derived](opts...)
+	c := &Store{Reader: store.Reader, store: store}
+	if legacyUnhealthy != nil {
+		c.unhealthy = node.NewUnhealthy(nodes, legacyUnhealthyNodes,
+			// The cluster's store is keyed by the synthetic Cluster{}, a Source only under Wake, whose one empty request
+			// is the cluster's.
+			state.Wake(nil, store.Source(state.SubsetOf(store.Reader, func(_ Cluster, e Entry) node.Counts {
+				return e.Derived.NodeHealth
+			}))),
+			func(reconcile.Request) Cluster { return TheCluster })
+	}
+	return c
 }
 
 // countOne is a DeriveFrom's contribution of one, whatever its source.
@@ -107,40 +139,14 @@ func (c *Store) NodeClaimsLaunched() bool {
 
 // LaunchedSource is the cluster's counts as a source that wakes, under state.Wake, when NodeClaimsLaunched changes. It
 // wakes once the counts hold the change, so a pass it wakes reads NodeClaimsLaunched as the change left it, which a
-// wake on the NodeClaim store, delivered before the counts' Derivation applies the change, doesn't promise.
+// wake on the NodeClaim store, delivered before the counts' DerivedField applies the change, doesn't promise.
 func (c *Store) LaunchedSource() source.SyncingSource {
-	return c.Source(state.SemanticTileOf(c.Reader, func(_ Cluster, e Entry) any { return e.Derived.UnlaunchedNodeClaims == 0 }))
+	return c.Source(state.SemanticSubsetOf(c.Reader, func(_ Cluster, e Entry) any { return e.Derived.UnlaunchedNodeClaims == 0 }))
 }
 
-// DeriveNodeHealth keeps Derived.NodeHealth from now on: the counts of the tracked Nodes, and of those unhealthy
-// accepts, for a controller whose idea of unhealthy is its own policy, such as legacy repair's replace policies. It
-// builds a Derivation and an index, so a controller calls it from its Register, once per State: a second call panics.
-// unhealthy must be pure: it runs on every change of a Node.
-func (c *Store) DeriveNodeHealth(nodes *node.Store, unhealthy func(*corev1.Node) bool) *node.Unhealthy[Cluster] {
-	c.nodeHealth.Build("clusterwide.Derived.NodeHealth")
-	state.DeriveFrom(nodes.Objects(), c.store,
-		func(_ string, o node.Object) Cluster {
-			return lo.Ternary(node.Tracked(o.Object), TheCluster, Cluster{})
-		},
-		func(_ string, t node.Object) node.Count {
-			return node.NewCount(unhealthy(t.Object))
-		},
-		func(d *Derived) *node.Counts { return &d.NodeHealth })
-	return node.NewUnhealthy(
-		node.NewIndex(nodes, func(_ string, e node.Entry) []Cluster {
-			if !node.Tracked(e.Object) || !unhealthy(e.Object) {
-				return nil
-			}
-			return []Cluster{TheCluster}
-		}),
-		// The cluster's store is keyed by the synthetic Cluster{}, a Source only under Wake, whose one empty request is
-		// the cluster's.
-		state.Wake(nil, c.store.Source(state.TileOf(c.store.Reader, func(_ Cluster, e Entry) node.Counts {
-			return e.Derived.NodeHealth
-		}))),
-		func(reconcile.Request) Cluster { return TheCluster },
-	)
-}
+// Unhealthy returns the unhealthy Nodes of NodeHealth, the counts of the tracked Nodes and of those the legacy
+// unhealthy policy New was given accepts, or nil without one.
+func (c *Store) Unhealthy() *node.Unhealthy[Cluster] { return c.unhealthy }
 
 // Close closes the cluster's store.
 func (c *Store) Close() { c.store.Close() }

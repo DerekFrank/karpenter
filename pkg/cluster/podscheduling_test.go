@@ -30,11 +30,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
+	"github.com/awslabs/operatorpkg/state/statetest"
 
+	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/bound"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 )
@@ -390,7 +391,7 @@ func bufferPodCount(nodeClaimName string) int {
 }
 
 // indexKeys returns the keys of the entries idx lists under v.
-func indexKeys[K comparable, O, D any, V comparable](idx *state.Index[K, O, D, V], v V) []K {
+func indexKeys[K comparable, O, D any, V comparable](idx *bound.Index[K, O, D, V], v V) []K {
 	var keys []K
 	for k := range idx.List(v, client.UnsafeDisableDeepCopy) {
 		keys = append(keys, k)

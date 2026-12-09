@@ -75,7 +75,7 @@ var _ = Describe("Hold expiry", func() {
 		env.Clock.Step(1)
 		Eventually(heldResources).Should(BeEmpty())
 		ExpectMetricCounterValue(holds.ClaimsExpiredTotal, 1, map[string]string{metrics.ClaimStoreLabel: metrics.NodePoolClaimStore.Name})
-		Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).Usage).To(HaveKey(resources.Node), "the NodeClaim stopped counting with its hold")
+		Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).Usage.Resources).To(HaveKey(resources.Node), "the NodeClaim stopped counting with its hold")
 	})
 	It("should never expire a resource hold whose NodeClaim launched in its place", func() {
 		nodeClaim := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}}})

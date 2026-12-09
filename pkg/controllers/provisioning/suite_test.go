@@ -1373,7 +1373,7 @@ var _ = Describe("Provisioning", func() {
 				// launches: Usage counts its most capacity and one node, once.
 				fields := DerivedOf(cs.NodePools.Reader, nodePool.Name)
 				Expect(nodepool.Held(fields)).To(HaveKey(corev1.ResourceCPU))
-				Expect(fields.Usage[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
+				Expect(fields.Usage.Resources[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
 				Expect(fields.StatusUsage[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
 			})
 			It("should count a NodeClaim's launched capacity in place of its reservation once it launches", func() {
@@ -1387,7 +1387,7 @@ var _ = Describe("Provisioning", func() {
 
 				Eventually(func(g Gomega) {
 					fields := DerivedOf(cs.NodePools.Reader, nodePool.Name)
-					g.Expect(fields.Usage[corev1.ResourceCPU]).To(BeComparableTo(resource.MustParse("2")))
+					g.Expect(fields.Usage.Resources[corev1.ResourceCPU]).To(BeComparableTo(resource.MustParse("2")))
 					g.Expect(nodepool.Held(fields)).To(BeEmpty())
 				}).Should(Succeed())
 			})

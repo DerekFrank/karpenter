@@ -51,12 +51,15 @@ type NodeView struct {
 	nodeClaim *v1.NodeClaim
 	node      *corev1.Node
 	usage     *node.Usage
+	// csiDrivers are the Node's CSINode's drivers, which limit the volumes it attaches, none without a Node.
+	csiDrivers node.CSIDrivers
+
 	// requirements are the Node's derived requirements, the zero SharedRequirements without a Node.
 	requirements scheduling.SharedRequirements
 	// daemonOverhead is the Node's derived daemon overhead, nil without a Node.
 	daemonOverhead *node.DaemonOverhead
 	// deleting is the NodeClaim entry's Derived.Deleting: whether the disruption queue holds the managed node marked
-	// for deletion, or the self-Derivation saw its NodeClaim deleted.
+	// for deletion, or the self-DerivedField saw its NodeClaim deleted.
 	deleting bool
 }
 
@@ -64,9 +67,9 @@ type NodeView struct {
 // entry carries, nil and empty while it's in flight or registering. (A method on NodeClaimEntry would be the natural
 // spelling, but Go defines no methods on an alias of another package's instantiated generic type.)
 func ViewOfNodeClaim(e Entry) NodeView {
-	return NodeView{nodeClaim: e.Object, node: e.Derived.Linked.Node, usage: &e.Derived.Linked.Usage, requirements: e.Derived.Linked.Requirements,
+	return NodeView{nodeClaim: e.Object, node: e.Derived.Linked.Node, usage: &e.Derived.Linked.Usage, csiDrivers: e.Derived.Linked.CSIDrivers, requirements: e.Derived.Linked.Requirements,
 		daemonOverhead: e.Derived.Linked.DaemonOverhead,
-		deleting:       e.Derived.Deleting}
+		deleting:       bool(e.Derived.Deleting)}
 }
 
 // ViewOfNode returns the view of a Node from its own entry, with the usage of its pods: an unmanaged Node, or a managed
@@ -74,7 +77,7 @@ func ViewOfNodeClaim(e Entry) NodeView {
 // NodeClaim and no deletion mark, so its facts are the Node's own; read the managed node's NodeClaim-backed facts, and
 // address it, through its NodeClaim's entry (ViewOfNodeClaim).
 func ViewOfNode(e node.Entry) NodeView {
-	return NodeView{node: e.Object, usage: &e.Derived.Usage, requirements: e.Derived.Requirements, daemonOverhead: e.Derived.DaemonOverhead}
+	return NodeView{node: e.Object, usage: &e.Derived.Usage, csiDrivers: e.Derived.CSIDrivers, requirements: e.Derived.Requirements, daemonOverhead: e.Derived.DaemonOverhead}
 }
 
 // Key is the node's identity: its NodeClaim's name for a view of a managed node's NodeClaim, and the Node's name for a
@@ -357,11 +360,11 @@ func (v NodeView) HostPortUsage() *scheduling.HostPortUsage {
 
 // VolumeUsage returns the volumes the pods bound to the Node mount, by driver, against its CSINode's limits, built for
 // the caller, who may add to it.
-func (v NodeView) VolumeUsage() *scheduling.VolumeUsage { return v.usage.VolumeUsage() }
+func (v NodeView) VolumeUsage() *scheduling.VolumeUsage { return v.usage.VolumeUsage(v.csiDrivers) }
 
 // ViewOfLinked returns the view of a managed node from its NodeClaim, its linked Node and that Node's requirements
 // alone, without the usage, daemon overhead and deletion mark, for a reader that selects on the node's labels, such as
-// a CapacityQuota's selector, from a tile of the NodeClaim's entry.
+// a CapacityQuota's selector, from a subset of the NodeClaim's entry.
 func ViewOfLinked(nodeClaim *v1.NodeClaim, node *corev1.Node, requirements scheduling.SharedRequirements) NodeView {
 	return NodeView{nodeClaim: nodeClaim, node: node, requirements: requirements}
 }

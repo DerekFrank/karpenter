@@ -75,7 +75,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 			c.store.Reset()
 			c.lastSeen = make(map[types.NamespacedName]string)
 			c.store.MarkHydrated()
-			return reconciler.Result{RequeueAfter: 1 * time.Minute}, nil //storelint:poll VPAs, whose CRD may not be installed
+			return reconciler.Result{RequeueAfter: 1 * time.Minute}, nil //statelint:poll VPAs, whose CRD may not be installed
 		}
 		return reconciler.Result{}, err
 	}
@@ -92,7 +92,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	}
 	c.deleteUnseen(seen)
 	c.store.MarkHydrated()
-	return reconciler.Result{RequeueAfter: 30 * time.Second}, nil //storelint:poll VPAs, whose CRD may not be installed
+	return reconciler.Result{RequeueAfter: 30 * time.Second}, nil //statelint:poll VPAs, whose CRD may not be installed
 }
 
 // deleteUnseen removes predictions of VPAs that no longer exist.

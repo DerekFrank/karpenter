@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package once records that a builder of a pkg/cluster subpackage built its field's Derivation, for the builders a
+// Package once records that a builder of a pkg/cluster subpackage built its field's DerivedField, for the builders a
 // controller calls from its Register, such as clusterwide.Store.DeriveNodeHealth.
 package once
 
@@ -23,7 +23,7 @@ import (
 	"sync"
 )
 
-// Built records that a builder built its field's Derivation, so that a second call, a second controller counting the
+// Built records that a builder built its field's DerivedField, so that a second call, a second controller counting the
 // field by its own policy, panics naming the field rather than replace or double the first's counts.
 type Built struct {
 	mu    sync.Mutex

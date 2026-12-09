@@ -19,11 +19,11 @@ package legacyrepair
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"time"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
@@ -45,6 +45,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	karpenterstate "github.com/awslabs/operatorpkg/state"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
@@ -52,7 +54,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
@@ -94,25 +95,13 @@ type policyCondition struct {
 
 // replacePolicy is a ReplaceNode RepairPolicy. The legacy controller can only replace nodes, so it ignores policies with
 // any other action.
-type replacePolicy struct {
-	cloudprovider.RepairPolicy
-	reasonRegex *regexp.Regexp
-}
+type replacePolicy = repair.ReplacePolicy
 
 // NewController constructs a controller instance
 func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodes *clusternode.Store,
 	nodeClaims *clusternodeclaim.Store, nodeClaimsByProviderID *clusternodeclaim.Index[string],
 	nodePools *nodepool.Store, clusters *clusterwide.Store, clock clock.Clock, recorder events.Recorder) *Controller {
-	var policies []replacePolicy
-	for _, policy := range cloudProvider.RepairPolicies() {
-		if policy.Action != cloudprovider.ReplaceNode {
-			continue
-		}
-		policies = append(policies, replacePolicy{
-			RepairPolicy: policy,
-			reasonRegex:  lo.Ternary(policy.ReasonRegex == "", nil, regexp.MustCompile(policy.ReasonRegex)),
-		})
-	}
+	policies := repair.ReplacePolicies(cloudProvider)
 	return &Controller{
 		clock:                  clock,
 		recorder:               recorder,
@@ -127,42 +116,29 @@ func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudPr
 	}
 }
 
-// unhealthy reports whether one of the policies matches the Node's condition of the policy's type.
-func unhealthy(policies []replacePolicy, node *corev1.Node) bool {
-	return lo.ContainsBy(policies, func(policy replacePolicy) bool {
-		return policy.matches(nodeutils.GetCondition(node, policy.ConditionType))
-	})
-}
-
-// matches reports whether the node's condition for the policy's type has the policy's status and, for a policy with a
-// ReasonRegex, a matching reason.
-func (p replacePolicy) matches(nodeCondition corev1.NodeCondition) bool {
-	return nodeCondition.Status == p.ConditionStatus && (p.reasonRegex == nil || p.reasonRegex.MatchString(nodeCondition.Reason))
-}
-
 func (c *Controller) Name() string {
 	return "node.health"
 }
 
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
-	// The controller's own node health counts, by the replace policies, which aren't the repair policy matcher's: a
-	// change of them wakes the unhealthy managed Nodes they may have held back.
-	byPolicies := func(node *corev1.Node) bool { return unhealthy(c.policies, node) }
+	// The controller's own node health counts, by the replace policies, which aren't the repair policy matcher's and
+	// which cluster.New counts with the same policies: a change of them wakes the unhealthy managed Nodes they may have
+	// held back.
 	managed := func(node *corev1.Node) bool { return nodeutils.IsManaged(node, c.cloudProvider) }
-	nodePoolHealth := c.nodePools.DeriveLegacyNodeHealth(c.nodes, byPolicies).Source(managed)
-	clusterHealth := c.clusters.DeriveNodeHealth(c.nodes, byPolicies).Source(managed)
+	nodePoolHealth := c.nodePools.LegacyUnhealthy().Source(managed)
+	clusterHealth := c.clusters.Unhealthy().Source(managed)
 	// conditions narrows each Node's entry to what the policies read of its conditions of their types while it's
 	// managed: the status and transition time, and the reason for a policy with a ReasonRegex. So a Node becoming
 	// managed, one of those conditions transitioning, or a reason a policy matches on changing wakes the controller, and
 	// a heartbeat doesn't.
-	c.conditions = c.nodes.Source(karpenterstate.SemanticTileOf(c.nodes.Reader, func(_ string, e clusternode.Entry) any {
+	c.conditions = c.nodes.Source(karpenterstate.SemanticSubsetOf(c.nodes.Reader, func(_ string, e clusternode.Entry) any {
 		if !nodeutils.IsManaged(e.Object, c.cloudProvider) {
 			return nil
 		}
 		return lo.Map(c.policies, func(p replacePolicy, _ int) policyCondition {
 			cond := nodeutils.GetCondition(e.Object, p.ConditionType)
 			return policyCondition{Type: p.ConditionType, Status: cond.Status, LastTransitionTime: cond.LastTransitionTime,
-				Reason: lo.Ternary(p.reasonRegex != nil, cond.Reason, "")}
+				Reason: lo.Ternary(p.ReasonRegex != nil, cond.Reason, "")}
 		})
 	}))
 	return controllerruntime.NewControllerManagedBy(m).
@@ -203,7 +179,7 @@ func (c *Controller) Reconcile(ctx context.Context, node *corev1.Node) (reconcil
 	// requeue at the termination time of the unhealthy node
 	terminationTime := unhealthyNodeCondition.LastTransitionTime.Add(policyTerminationDuration)
 	if c.clock.Now().Before(terminationTime) {
-		return reconcile.Result{RequeueAfter: terminationTime.Sub(c.clock.Now())}, nil //storelint:deadline the repair policy's toleration
+		return reconcile.Result{RequeueAfter: terminationTime.Sub(c.clock.Now())}, nil //statelint:deadline the repair policy's toleration
 	}
 
 	// If a nodeclaim does have a nodepool label, validate the nodeclaims inside the nodepool are healthy (i.e bellow the allowed threshold)
@@ -272,7 +248,7 @@ func (c *Controller) findUnhealthyConditions(node *corev1.Node) (nc *corev1.Node
 	for _, policy := range c.policies {
 		// check the status, type, and reason on the condition
 		nodeCondition := nodeutils.GetCondition(node, policy.ConditionType)
-		if policy.matches(nodeCondition) {
+		if policy.Matches(nodeCondition) {
 			terminationTime := nodeCondition.LastTransitionTime.Add(policy.TolerationDuration)
 			// Determine requeue time
 			if requeueTime.IsZero() || requeueTime.After(terminationTime) {

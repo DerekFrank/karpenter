@@ -28,8 +28,9 @@ import (
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	karpenterstate "github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 )
@@ -61,7 +62,7 @@ type changeTracker interface{ trackChanges(*changes) }
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
 		c.clusters.LaunchedSource(),
-		c.nodePools.Source(karpenterstate.SemanticTileOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) any {
+		c.nodePools.Source(karpenterstate.SemanticSubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) any {
 			// The window's level and end, as values the semantic comparison can compare.
 			w := clusternodepool.DriftWindowOf(e)
 			return [2]int64{int64(w.Level), lo.Ternary(w.Until.IsZero(), 0, w.Until.UnixNano())}
@@ -74,7 +75,7 @@ func (c *Controller) wakes() source.SyncingSource {
 // NodePoolSpecSource is the NodePool store narrowed to each managed NodePool's generation, which changes with its spec,
 // for the controllers that decide on the NodePools' specs as disruption does.
 func NodePoolSpecSource(nodePools *clusternodepool.Store, cp cloudprovider.CloudProvider) source.SyncingSource {
-	return nodePools.Source(karpenterstate.SemanticTileOf(nodePools.Reader, func(_ string, e clusternodepool.Entry) any {
+	return nodePools.Source(karpenterstate.SemanticSubsetOf(nodePools.Reader, func(_ string, e clusternodepool.Entry) any {
 		if !nodepoolutils.IsManaged(e.Object, cp) {
 			return nil
 		}

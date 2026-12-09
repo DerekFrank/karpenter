@@ -25,9 +25,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 const (
@@ -85,6 +86,12 @@ type Registration struct {
 func (r Registration) Equal(o Registration) bool {
 	return r.RegistrationKey == o.RegistrationKey && slices.Equal(r.Outcomes, o.Outcomes) && r.Reason == o.Reason && r.Message == o.Message
 }
+
+// Update returns r, which sets the held-only field, as a state.Value does.
+func (r Registration) Update(Registration, Registration) Registration { return r }
+
+// Covers returns whether r records anything.
+func (r Registration) Covers(Registration) bool { return !r.Equal(Registration{}) }
 
 // RegistrationHealth is a NodePool's registration health from its recorded outcomes, with the newest failure's reason
 // and message once it's unhealthy.
@@ -144,7 +151,7 @@ func (r registrationInputs) Equal(o registrationInputs) bool { return r == o }
 // outcome changes its health, and not on the NodePool's every status update: the NodePool store narrowed to its
 // generation and the spec and health of its outcomes. A NodePool that's gone takes its outcomes with it.
 func (n *Store) RegistrationSource() source.SyncingSource {
-	return n.Source(state.TileOf(n.Reader, func(_ string, e Entry) registrationInputs {
+	return n.Source(state.SubsetOf(n.Reader, func(_ string, e Entry) registrationInputs {
 		var generation int64
 		if e.Object != nil {
 			generation = e.Object.Generation
@@ -159,11 +166,11 @@ func (n *Store) RegistrationSource() source.SyncingSource {
 type Registrations struct {
 	nodePools *Store
 	// held is the held-only field of NodePoolFields.Registration.
-	held *state.Derivation[string, string, *v1.NodePool, Derived, state.Value[Registration]]
+	held *state.Holds[string, string, *v1.NodePool, Derived, Registration]
 }
 
 func NewRegistrations(n *Store) *Registrations {
-	return &Registrations{nodePools: n, held: state.HeldField(n.store, func(f *Derived) *Registration { return &f.Registration })}
+	return &Registrations{nodePools: n, held: Fields.Registration.Holds(n.store)}
 }
 
 // recordAttempts bounds the rereads of a Record whose outcomes another Record moved since it read them.
@@ -195,7 +202,7 @@ func (h *Registrations) Record(nodePool *v1.NodePool, nodeClassGeneration int64,
 			next.Reason, next.Message = outcome.Reason, outcome.Message
 		}
 		var set bool
-		if _, set, err = h.held.SetAt(h.held.Version(e), nodePool.Name, []string{nodePool.Name}, state.Value[Registration]{V: next}, 0,
+		if _, set, err = h.held.SetAt(state.VersionOf(e, Fields.Registration.Field), nodePool.Name, []string{nodePool.Name}, next, 0,
 			func(_ string, e Entry) bool { return e.Object != nil }); err == nil {
 			if !set {
 				return apierrors.NewNotFound(nodePoolResource, nodePool.Name)

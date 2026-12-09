@@ -19,24 +19,25 @@ package nodeclaim
 import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/state"
 )
 
 // DisruptionSource is the NodeClaim store narrowed to what disruption decides on, for the controllers that decide on
 // it: disruption, and the pod deletion cost, which ranks the nodes as disruption would disrupt them. It wakes for every
 // NodeClaim it holds, then for each one whose inputs change. A managed node's Node and the pods bound to it are on its
 // NodeClaim's entry, so the one store covers them; the repair policies its Node matches are on the Node's entry, which
-// node.Store.RepairSource wakes on. The buffer pods the provisioner's last pass placed on each node are in their own
-// store, which wakes it as a count changes. It's a state.Wake, which enqueues one empty request and folds into another
+// node.Store.RepairSource wakes on. The buffer pods the provisioner's last pass placed on each node are on its entry
+// too, so a count's change wakes it. It's a state.Wake, which enqueues one empty request and folds into another
 // Wake, as each of its controllers folds it.
 func (n *Store) DisruptionSource() source.SyncingSource {
-	return state.Wake(nil, n.Source(n.disruptionInputs), n.bufferPods.Source(nil))
+	return state.Wake(nil, n.Source(n.disruptionInputs))
 }
 
-// DisruptionInputs is the Tile of what disruption decides on about each NodeClaim's entry, which DisruptionSource wakes
+// DisruptionInputs is the Subset of what disruption decides on about each NodeClaim's entry, which DisruptionSource wakes
 // on.
-func (n *Store) DisruptionInputs() *state.Tile[string, *v1.NodeClaim, Derived, disruptionInputs] {
+func (n *Store) DisruptionInputs() *state.Subset[string, *v1.NodeClaim, Derived, disruptionInputs] {
 	return n.disruptionInputs
 }
 
@@ -55,6 +56,7 @@ type disruptionInputs struct {
 	Consolidatable bool
 	Rebooting      bool
 	DoNotDisrupt   bool
+	BufferPods     int
 
 	Initialized      bool
 	NodeDoNotDisrupt bool
@@ -76,7 +78,9 @@ func disruptionInputsOf(_ string, e Entry) disruptionInputs {
 		Consolidatable: ConditionTrue(nc, v1.ConditionTypeConsolidatable),
 		Rebooting:      ConditionTrue(nc, v1.ConditionTypeRebooting),
 		DoNotDisrupt:   nc.Annotations[v1.DoNotDisruptAnnotationKey] == "true",
+		BufferPods:     int(e.Derived.BufferPods),
 	}
+
 	if node := e.Derived.Linked.Node; node != nil {
 		u := e.Derived.Linked.Usage
 		in.Initialized = node.Labels[v1.NodeInitializedLabelKey] == "true"

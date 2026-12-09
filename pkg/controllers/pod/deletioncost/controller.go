@@ -42,13 +42,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	karpenterstate "github.com/awslabs/operatorpkg/state"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 )
 
@@ -138,7 +139,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	changes := c.changes.Load()
 	if c.ranked && changes == c.rankedChanges && c.clock.Since(c.rankedAt) < revalidationPeriod {
 		log.FromContext(ctx).V(1).Info("no changes detected, skipping pod deletion cost update")
-		return reconciler.Result{RequeueAfter: revalidationPeriod - c.clock.Since(c.rankedAt)}, nil //storelint:poll PodDisruptionBudgets and VPA predictions, which no store holds, and budget schedules
+		return reconciler.Result{RequeueAfter: revalidationPeriod - c.clock.Since(c.rankedAt)}, nil //statelint:poll PodDisruptionBudgets and VPA predictions, which no store holds, and budget schedules
 	}
 
 	// RankNodes reads the nodes from cluster state; skip the NodePool lookups when there are none. A node appearing
@@ -169,7 +170,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	if total > 0 {
 		log.FromContext(ctx).V(1).WithValues("nodeCount", total).Info("enqueued pod deletion cost annotation writes")
 	}
-	return reconciler.Result{RequeueAfter: revalidationPeriod}, nil //storelint:poll PodDisruptionBudgets and VPA predictions, which no store holds, and budget schedules
+	return reconciler.Result{RequeueAfter: revalidationPeriod}, nil //statelint:poll PodDisruptionBudgets and VPA predictions, which no store holds, and budget schedules
 }
 
 // Group A bypasses the per-cycle cap so nodes already being torn down always

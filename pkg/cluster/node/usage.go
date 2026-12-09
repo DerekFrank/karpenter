@@ -19,26 +19,29 @@ package node
 import (
 	"context"
 	"maps"
+	"reflect"
+
 	"slices"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	storagev1 "k8s.io/api/storage/v1"
+
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/state"
 	disruptionutils "sigs.k8s.io/karpenter/pkg/utils/disruption"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
-// Usage is what the pods bound to a Node use of it, and the volumes its CSINode can attach, on the Node's entry and
-// on its NodeClaim's. A pod counts until it's terminal or gone.
+// Usage is what the pods bound to a Node use of it, on the Node's entry and on its NodeClaim's. A pod counts until it's
+// terminal or gone.
 type Usage struct {
 	Pods int
 	// Terminating counts the pods being deleted, which no longer reschedule, and DoNotDisrupt the pods with the
@@ -58,10 +61,20 @@ type Usage struct {
 	Volumes map[Volume]int // bounded: PVCs the pods per node mount
 	// AntiAffinityPods are the pods with required anti-affinity.
 	AntiAffinityPods map[types.NamespacedName]*corev1.Pod // bounded: pods per node
-	// CSIDrivers are the drivers of the Node's CSINode, contributed by the CSINode store, which limit the volumes the
-	// Node attaches.
-	CSIDrivers []storagev1.CSINodeDriver // bounded: CSI drivers per node
 }
+
+// Equal returns whether u and o are the same usage: equal counts, and the same maps by reference. A Usage is never
+// changed once stored, and a contribution that changes a map writes a new one, so the same maps are the same usage;
+// equal ones in new maps compare unequal, which costs only a version.
+func (u Usage) Equal(o Usage) bool {
+	return u.Pods == o.Pods && u.Terminating == o.Terminating && u.DoNotDisrupt == o.DoNotDisrupt &&
+		u.DisruptionCost == o.DisruptionCost && u.HostPorts == o.HostPorts &&
+		same(u.Requests, o.Requests) && same(u.Limits, o.Limits) && same(u.DaemonSetRequests, o.DaemonSetRequests) &&
+		same(u.DaemonSetLimits, o.DaemonSetLimits) && same(u.Volumes, o.Volumes) && same(u.AntiAffinityPods, o.AntiAffinityPods)
+}
+
+// same returns whether two maps are the same one, by reference.
+func same(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }
 
 // Volume is a PersistentVolumeClaim a pod mounts, and its CSI driver.
 type Volume struct {
@@ -73,7 +86,7 @@ type Volume struct {
 // through a shared contribution, but for the host ports, the volumes and the anti-affinity pods, which fold the pod in
 // by its key or its PVCs, a shape no shared contribution has. The pod it holds is the key it folds in by, so the zero
 // podContribution, which holds none, takes out what prev folded in by prev's pod. Its counts are flags it turns into a
-// state.Count as it writes them, which keeps it small: Derivation keeps one per pod, and a map holds a record over 128
+// state.Count as it writes them, which keeps it small: DerivedField keeps one per pod, and a map holds a record over 128
 // bytes apart.
 type podContribution struct {
 	pod            *corev1.Pod
@@ -121,9 +134,6 @@ func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.Entry
 	}
 }
 
-// usageField is the field of a Node's entry a pod contributes to.
-func usageField(d *Derived) *Usage { return &d.Usage }
-
 // count is one for a flag that's set.
 func count(set bool) state.Count { return lo.Ternary[state.Count](set, 1, 0) }
 
@@ -141,10 +151,10 @@ func (p podContribution) daemonSetLimits() resources.Resources {
 // anti-affinity out by prev's pod, and puts p's in by p's, so the zero p removes prev.
 func (p podContribution) Update(f Usage, prev podContribution) Usage {
 	f.Pods = count(p.pod != nil).Update(f.Pods, count(prev.pod != nil))
-	f.Requests = p.requests.Update(f.Requests, prev.requests)
-	f.Limits = p.limits.Update(f.Limits, prev.limits)
-	f.DaemonSetRequests = p.daemonSetRequests().Update(f.DaemonSetRequests, prev.daemonSetRequests())
-	f.DaemonSetLimits = p.daemonSetLimits().Update(f.DaemonSetLimits, prev.daemonSetLimits())
+	f.Requests = p.requests.UpdateList(f.Requests, prev.requests)
+	f.Limits = p.limits.UpdateList(f.Limits, prev.limits)
+	f.DaemonSetRequests = p.daemonSetRequests().UpdateList(f.DaemonSetRequests, prev.daemonSetRequests())
+	f.DaemonSetLimits = p.daemonSetLimits().UpdateList(f.DaemonSetLimits, prev.daemonSetLimits())
 	f.Terminating = count(p.terminating).Update(f.Terminating, count(prev.terminating))
 	f.DoNotDisrupt = count(p.doNotDisrupt).Update(f.DoNotDisrupt, count(prev.doNotDisrupt))
 	f.DisruptionCost = p.disruptionCost.Update(f.DisruptionCost, prev.disruptionCost)
@@ -213,8 +223,9 @@ func podNodeKey(_ types.NamespacedName, e pod.Entry) string {
 	return lo.Ternary(podutils.IsTerminal(e.Object), "", e.Object.Spec.NodeName)
 }
 
-// VolumeUsage returns a new Volume usage of the node: its pods' volumes by driver, against its CSINode's limits.
-func (u Usage) VolumeUsage() *scheduling.VolumeUsage {
+// VolumeUsage returns a new Volume usage of the node: its pods' volumes by driver, against the limits of its CSINode's
+// drivers.
+func (u Usage) VolumeUsage(drivers CSIDrivers) *scheduling.VolumeUsage {
 	usage := scheduling.NewVolumeUsage()
 	if len(u.Volumes) > 0 {
 		volumes := scheduling.Volumes{}
@@ -225,7 +236,7 @@ func (u Usage) VolumeUsage() *scheduling.VolumeUsage {
 		}
 		usage.Insert(volumes)
 	}
-	for _, driver := range u.CSIDrivers {
+	for _, driver := range drivers {
 		if driver.Allocatable == nil || driver.Allocatable.Count == nil {
 			usage.AddUnbounded(driver.Name)
 			continue

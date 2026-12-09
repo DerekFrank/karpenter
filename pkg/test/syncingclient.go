@@ -40,7 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
-	"sigs.k8s.io/karpenter/pkg/state/overlay"
+	"github.com/awslabs/operatorpkg/state/overlay"
 )
 
 // syncTimeout bounds a write's wait for the cache and cluster state to see it. A write the cache never sees fails the
@@ -53,7 +53,7 @@ const syncTimeout = 30 * time.Second
 // once every store following the overlay's Source of the kind holds it, or its removal, then once each Awaiter has
 // settled what follows from it. It learns that by observing the informers the overlay listens to: the overlay handles
 // each event on the informer's goroutine, and notifies each store following its Source, which applies the event's key,
-// and runs the Derivations from it, before the overlay's handler returns, so the client records what the Source served
+// and runs the DerivedFields from it, before the overlay's handler returns, so the client records what the Source served
 // before each event the overlay has finished handling. It never notifies a store itself. It reads through the overlay
 // client, as the controller under test does.
 type SyncingClient struct {

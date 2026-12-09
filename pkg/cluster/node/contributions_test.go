@@ -27,11 +27,13 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/statetest"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
@@ -39,8 +41,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -110,7 +110,7 @@ var _ = ginkgo.Describe("Contributions", func() {
 		}
 		of := podContributionOf(options.ToContext(context.Background(), test.Options()))
 		contribution := func(p *corev1.Pod) podContribution { return of(client.ObjectKeyFromObject(p), pod.Entry{Object: p}) }
-		other := contribution(newPod("other", "1", withPVC, withHostPort, antiAffinity)).Update(Usage{CSIDrivers: []storagev1.CSINodeDriver{{Name: "a"}}}, podContribution{})
+		other := contribution(newPod("other", "1", withPVC, withHostPort, antiAffinity)).Update(Usage{}, podContribution{})
 		for _, base := range []Usage{{}, other} {
 			statetest.ExpectContributionWith(ginkgo.GinkgoT(), nodeUsageEqual, base, contribution(newPod("a", "1")), contribution(newPod("a", "2", withPVC)))
 			statetest.ExpectContributionWith(ginkgo.GinkgoT(), nodeUsageEqual, base, contribution(newPod("a", "2", withPVC, withHostPort)), contribution(newPod("a", "1", terminating)))
@@ -141,8 +141,7 @@ func nodeUsageEqual(x, y Usage) bool {
 	return x.Pods == y.Pods && x.Terminating == y.Terminating && x.DoNotDisrupt == y.DoNotDisrupt && x.DisruptionCost == y.DisruptionCost &&
 		same(x.Requests, y.Requests) && same(x.Limits, y.Limits) && same(x.DaemonSetRequests, y.DaemonSetRequests) &&
 		same(x.DaemonSetLimits, y.DaemonSetLimits) && reflect.DeepEqual(hostPorts(x.HostPorts), hostPorts(y.HostPorts)) &&
-		maps.Equal(x.Volumes, y.Volumes) && maps.Equal(x.AntiAffinityPods, y.AntiAffinityPods) &&
-		equality.Semantic.DeepEqual(x.CSIDrivers, y.CSIDrivers)
+		maps.Equal(x.Volumes, y.Volumes) && maps.Equal(x.AntiAffinityPods, y.AntiAffinityPods)
 }
 
 // testMatcher returns a matcher of one policy: a Node whose BadNode condition is False needs replacing.

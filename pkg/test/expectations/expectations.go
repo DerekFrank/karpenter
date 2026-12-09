@@ -66,6 +66,8 @@ import (
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	karpenterstate "github.com/awslabs/operatorpkg/state"
+
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
@@ -74,13 +76,13 @@ import (
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
+	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	pscheduling "sigs.k8s.io/karpenter/pkg/scheduling"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -1318,7 +1320,8 @@ func WithoutInstanceTypeFeed() option.Function[ClusterStateOptions] {
 func NewClusterState(ctx context.Context, env *test.Environment, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[ClusterStateOptions]) karpentercluster.State {
 	GinkgoHelper()
 	o := option.Resolve(opts...)
-	s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, o.cluster...)
+	s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider,
+		append([]option.Function[karpentercluster.Options]{karpentercluster.WithLegacyNodeHealth(repair.LegacyNodeHealthPolicy(ctx, cloudProvider))}, o.cluster...)...)
 	DeferCleanup(s.Close)
 	if !o.noInstanceTypeFeed {
 		feed, stop := startInstanceTypeFeed(ctx, env, cloudProvider, s)
