@@ -159,7 +159,7 @@ func MountedClaims(_ types.NamespacedName, e Entry) []types.NamespacedName {
 }
 
 // DeriveVolumes carries each PVC's driver to the Volumes of the pods that mount it: the pods whose mounted claims
-// contain the PVC, a selector the PVC store's Derive resolves through byClaim, so that a pod that starts mounting a
+// contain the PVC, a selector the PVC store's Derivation resolves through byClaim, so that a pod that starts mounting a
 // PVC gets its driver in its own write, and a PVC's driver changes only the pods that mount it.
 func (p *Store) DeriveVolumes(pvcs *pvc.Store) {
 	state.DeriveFrom(state.EntryTile(pvcs.Reader), p.store,

@@ -40,10 +40,10 @@ type Derived struct {
 // Entry is a DaemonSet's entry.
 type Entry = state.Entry[*appsv1.DaemonSet, Derived]
 
-// PodEntry is a pod's entry in the pod store, which the Latest Derive reads.
+// PodEntry is a pod's entry in the pod store, which the Latest Derivation reads.
 type PodEntry = pod.Entry
 
-// Pods is the pod store's Reader, which the Latest Derive follows.
+// Pods is the pod store's Reader, which the Latest Derivation follows.
 type Pods = state.Reader[types.NamespacedName, *corev1.Pod, pod.Derived]
 
 // TemplateTile is the Tile of each DaemonSet's Template.

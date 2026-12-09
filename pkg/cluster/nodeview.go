@@ -56,7 +56,7 @@ type NodeView struct {
 	// daemonOverhead is the Node's derived daemon overhead, nil without a Node.
 	daemonOverhead *node.DaemonOverhead
 	// deleting is the NodeClaim entry's Derived.Deleting: whether the disruption queue holds the managed node marked
-	// for deletion, or the self-Derive saw its NodeClaim deleted.
+	// for deletion, or the self-Derivation saw its NodeClaim deleted.
 	deleting bool
 }
 

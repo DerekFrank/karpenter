@@ -252,7 +252,7 @@ func NewIndex[V comparable](n *Store, values func(string, Entry) []V) *Index[V] 
 // Start follows the store's source once the manager's caches sync, as a manager runnable that State.Register adds.
 func (n *Store) Start(ctx context.Context) error { return n.store.Start(ctx) }
 
-// Close stops the store, and each Derive into it.
+// Close stops the store, and each Derivation into it.
 func (n *Store) Close() { n.store.Close() }
 
 // RepairSource is the Node store narrowed to RepairMatches. It enqueues every Node it holds, by name, then each managed

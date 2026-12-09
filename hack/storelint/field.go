@@ -27,9 +27,9 @@ import (
 // fieldArgs are the builders that take a field func, and the index of the argument it is.
 var fieldArgs = map[string]int{"Derive": 4, "DeriveFrom": 4}
 
-// checkFieldFuncs reports a Derive's or DeriveFrom's field func that returns its parameter, the whole Derived, rather
-// than the address of one of its fields: one Derive writes one field. It checks tests too. A field func it can't
-// resolve to a func literal or a declared func, directly or through a variable defined as one, isn't reported.
+// checkFieldFuncs reports a DeriveFrom's field func that returns its parameter, the whole Derived,
+// rather than the address of one of its fields: one Derivation writes one field. It checks tests too. A field func it
+// can't resolve to a func literal or a declared func, directly or through a variable defined as one, isn't reported.
 func checkFieldFuncs(pass *analysis.Pass, in *inspector.Inspector) {
 	in.WithStack([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node, push bool, stack []ast.Node) bool {
 		if !push {

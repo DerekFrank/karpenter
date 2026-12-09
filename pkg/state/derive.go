@@ -27,8 +27,8 @@ import (
 )
 
 // Contribution is what one entry of a store contributes to one field of the Derived fields of an entry of another: the
-// field its Derive names. F is that field's type, never the whole Derived struct.
-// Derive dispatches each change to Update, and removes a contribution with the zero C as the receiver:
+// field its DeriveFrom names. F is that field's type, never the whole Derived struct.
+// DeriveFrom dispatches each change to Update, and removes a contribution with the zero C as the receiver:
 //   - new to a key: next.Update(field, zero);
 //   - same key, contribution changed: next.Update(field, prev);
 //   - same key, contribution equal: nothing;
@@ -38,9 +38,9 @@ import (
 // The zero C contributes nothing: zero.Update(field, zero) is field, zero.Update(c.Update(field, zero), c) is field
 // again, and next.Update(field, prev) equals next.Update(zero.Update(field, prev), zero). So Update is correct on a zero
 // receiver: what it needs to take prev's part out, such as the key of the pod prev holds, it reads from prev, never from
-// the receiver or the Derive's source key. Update returns a new field and leaves the one it gets intact. Count, Sum and
-// Value are shared contributions, as is resources.Resources outside this package; a contribution of its own writes each
-// of its fields through one of them where one fits.
+// the receiver or the DeriveFrom's source key. Update returns a new field and leaves the one it gets intact. Count, Sum
+// and Value are shared contributions, as is resources.Resources outside this package; a contribution of its own writes
+// each of its fields through one of them where one fits.
 type Contribution[F, C any] interface {
 	// Update returns field with the receiver contributing to it in place of prev, the zero C if the source is new to
 	// the key. The zero receiver takes prev out.
@@ -51,16 +51,16 @@ type Contribution[F, C any] interface {
 	// Covers reports whether the receiver, a source's real contribution, counts what a provisional one Reserve holds for
 	// the source counted, such as a NodeClaim's launched capacity for the largest capacity it could launch with, so that
 	// the commit that counts it ends the hold. The shared contributions cover once the real one contributes something,
-	// so a field of a Derive whose real records are always zero, which only its holds move, is never covered.
+	// so a field of a DeriveFrom whose real records are always zero, which only its holds move, is never covered.
 	Covers(provisional C) bool
 }
 
-// Derivation keeps the Derived fields of a store's entries up to date from the entries of another store. Make one with
-// Derive.
+// Derivation keeps one field of the Derived fields of a store's entries up to date from the tiles of another store's
+// entries. Make one with DeriveFrom, or HeldField.
 type Derivation[K1, K2 comparable, O2, D2, C any] struct {
-	// update writes next in place of prev to the field the Derive names.
+	// update writes next in place of prev to the field the DeriveFrom names.
 	update func(fields *D2, next, prev C)
-	// field is the field the Derive names, as the target registers it.
+	// field is the field the DeriveFrom names, as the target registers it.
 	field *derivedField[D2]
 	// equal is the contribution's Equal: whether next would leave the field as prev did.
 	equal func(prev, next C) bool
@@ -79,9 +79,9 @@ type Derivation[K1, K2 comparable, O2, D2, C any] struct {
 
 	// slots are what each source key contributes, under to's lock: its real record, and what Reserve holds for it.
 	slots map[K1]sourceSlot[K2, C]
-	// set is whether the Derive is keyed by a set, as a hold's record is then.
+	// set is whether the Derivation is keyed by a set, as a hold's record is then.
 	set bool
-	// selected is the state of a Derive keyed by GenericSelectors, nil for one keyed by keys.
+	// selected is the state of a Derivation keyed by GenericSelectors, nil for one keyed by keys.
 	selected *selections[K1, K2]
 	// covers is C's Covers.
 	covers func(real, held C) bool
@@ -102,8 +102,8 @@ type Derivation[K1, K2 comparable, O2, D2, C any] struct {
 	unsubscribe func()
 }
 
-// record is what a source contributes: value, to key for a Derive keyed by one, or to each of keys for a Derive keyed by
-// a set.
+// record is what a source contributes: value, to key for a Derivation keyed by one, or to each of keys for a Derivation
+// keyed by a set.
 //
 // A set record's keys are a slice (sliceKeys), which a selector's touch may move a key of in place, or, for a Containing
 // selector, the keys its index holds under its value, a keySet the record shares with the index rather than copies.
@@ -215,14 +215,14 @@ func deriveConfigOf[O1 any](opts []DeriveOption) deriveConfig {
 		case onExpire:
 			cfg.expired = o.fn
 		default:
-			panic(fmt.Sprintf("%T doesn't configure a Derive from a store of %s", opt, reflect.TypeFor[O1]()))
+			panic(fmt.Sprintf("%T doesn't configure a DeriveFrom of a store of %s", opt, reflect.TypeFor[O1]()))
 		}
 	}
 	return cfg
 }
 
-// recordKeys returns the func that computes a source's record, without its value, from a Derive's key, of the source
-// entry, or a DeriveFrom's, of its source tile, and whether the record is keyed by a set.
+// recordKeys returns the func that computes a source's record, without its value, from a DeriveFrom's key, of its
+// source tile, and whether the record is keyed by a set.
 //
 // A key that returns a GenericSelector returns no record func, and the func that returns the selector, whose keys the
 // commit resolves under the target's lock.
@@ -237,13 +237,13 @@ func recordKeys[K1 comparable, A any, K2 comparable, C any](key any) (func(K1, A
 	case func(K1, A) GenericSelector[K2]:
 		return nil, k, true
 	default:
-		panic(fmt.Sprintf("%T isn't the key of a Derive", key))
+		panic(fmt.Sprintf("%T isn't the key of a DeriveFrom", key))
 	}
 }
 
 // recordOf returns the record of source k of a, without its value, from recordKeys' funcs: keyOf's record, or, for a
-// Derive keyed by selectors, a set record whose keys the commit resolves and selOf's selector. It returns whether the
-// source contributes: a record of keys, or a selector that isn't nil.
+// Derivation keyed by selectors, a set record whose keys the commit resolves and selOf's selector. It returns whether
+// the source contributes: a record of keys, or a selector that isn't nil.
 func recordOf[K1, K2 comparable, A, C any](k K1, a A, keyOf func(K1, A) record[K2, C], selOf func(K1, A) GenericSelector[K2]) (record[K2, C], GenericSelector[K2], bool) {
 	if selOf != nil {
 		sel := selOf(k, a)
@@ -323,8 +323,8 @@ func (d *Derivation[K1, K2, O2, D2, C]) apply(k K1) { d.applyFrom(k) }
 // is for the first object that appears. Without a hold, the move compares next with the real record before it, so an
 // equal one moves nothing.
 //
-// A Derive keyed by selectors resolves sel, the source's selector, here, under the lock, so the keys are the target's
-// as of this commit, and registers it on sel's Terms; a hold moves with the keys it resolves to.
+// A Derivation keyed by selectors resolves sel, the source's selector, here, under the lock, so the keys are the
+// target's as of this commit, and registers it on sel's Terms; a hold moves with the keys it resolves to.
 func (d *Derivation[K1, K2, O2, D2, C]) commitLocked(k K1, read any, next record[K2, C], sel GenericSelector[K2], contributes bool) {
 	s := d.slots[k]
 	if d.selected != nil {

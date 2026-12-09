@@ -28,7 +28,7 @@ import (
 
 // checkDerivedWrites reports, outside pkg/state, tests included, an assignment to an entry's Derived or a part of it:
 // e.Derived, e.Derived.X, through a pointer to the entry, or through a local defined as &e.Derived or &e.Derived.X. Only
-// the Derives pkg/state runs write Derived.
+// the Derivations pkg/state runs write Derived.
 func checkDerivedWrites(pass *analysis.Pass, h *held, in *inspector.Inspector) {
 	if pass.Pkg.Path() == statePkg || strings.HasPrefix(pass.Pkg.Path(), statePkg+"/") {
 		return

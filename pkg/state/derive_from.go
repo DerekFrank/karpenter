@@ -22,8 +22,7 @@ import (
 )
 
 // KeysOf is a DeriveFrom's key, of the source tile: the one key in to that a source contributes to, the zero key for
-// none, the set of keys it contributes to, each once, empty for none, or a GenericSelector of them, as Keys is a
-// Derive's.
+// none, the set of keys it contributes to, each once, empty for none, or a GenericSelector of them.
 type KeysOf[K1 comparable, T any, K2 comparable] interface {
 	func(K1, T) K2 | func(K1, T) []K2 | func(K1, T) GenericSelector[K2]
 }
@@ -70,24 +69,37 @@ func (c *committedSlots[K1, O1, D1, T]) store(k K1, v any, exists bool) {
 	h.(*atomic.Pointer[slot[O1, D1]]).Store(v.(*slot[O1, D1]))
 }
 
-// DeriveFrom keeps one field of the Derived fields of to's entries up to date from the tiles of source's entries, as
-// Derive does from a store's entries. key(key, tile) returns the keys in to a source contributes to, of its tile alone,
-// as a Derive's key does, and contribution(key, tile) is its contribution there, reading the tile and nothing else of
-// the store. field and opts are a Derive's; the Tile of the object alone is ObjectTile. A tile that
-// depends on another store's entries reads them from the source's own entry, where a Derive from that store carries
-// them.
+// DeriveFrom keeps one field of the Derived fields of to's entries up to date from the tiles of source's entries, such
+// as each NodeClaim's capacity summed onto its NodePool's Usage. Each source entry contributes contribution(key, tile)
+// to the field that field points to in the Derived fields under each key key(key, tile) returns in to, dispatched to
+// the contribution's Update as Contribution describes. field returns the address of one field of the fields it's
+// given, such as func(f *NodePoolFields) *int { return &f.Drifted }, never the fields themselves: a Derived that is
+// the field alone is a one-field struct. A join is a DeriveFrom onto an entry, such as a Node onto its NodeClaim's
+// entry.
+//
+// key returns one key, a zero key meaning a source contributes to nothing, a set of keys, a single key being a set of
+// one and the zero key the empty set, a key it returns twice counting once, or a GenericSelector, which the commit
+// resolves under to's lock. On each recompute of a source keyed by a set, a key in both its old and new sets takes
+// next.Update(field, prev), one only in the old takes zero.Update(field, prev), and one only in the new takes
+// next.Update(field, zero), all committed once under to's lock.
+//
+// The tile is the part of the source entry key and contribution read, and nothing else of the store: ObjectTile for
+// the object alone, EntryTile for the whole entry, or a TileOf. A tile that depends on another store's entries reads
+// them from the source's own entry, where a DeriveFrom of that store carries them, as a pod's Volumes carry its PVCs'
+// drivers; a key that depends on them is a GenericSelector, which a write of the target re-resolves.
 //
 // A change of a source entry runs the source tile, and only a tile unequal to the one the source's committed record was
-// computed from recomputes key and contribution and commits them, dispatched to the contribution's Update as Derive
-// does; an equal one, which the Derive compares without the target's lock, commits nothing and notifies no one. A change
-// whose entry's tile is equal before and after it is skipped from the change alone. A source that holds a hold Reserve
-// granted skips the comparison and commits on every change, so the hold ends when its object goes. A recompute that
-// read a source slot before it changed is refused at commit, and the change's own recompute holds.
-// An EntryTile is never compared: each change and touch of its source recomputes it.
+// computed from recomputes key and contribution and commits them; an equal one, which the Derivation compares without
+// the target's lock, commits nothing and notifies no one. A change whose entry's tile is equal before and after it is
+// skipped from the change alone, but for a sweep's touch, which is compared with the committed record. A source that
+// holds a hold Reserve granted skips the comparison and commits on every change, so the hold ends when its object
+// goes. A recompute that read a source slot before it changed is refused at commit, and the change's own recompute
+// holds. An EntryTile is never compared: each change and touch of its source recomputes it.
 //
-// key, contribution and the tile are pure and cheap and never block or do I/O, as a Derive's key and value are. The
-// Derivation is a Derive's: Reserve, ReserveEach, Set, Release, Remove and Close treat it as they do one, a hold's
-// value being a contribution, a C.
+// key, contribution, field and the tile are pure and cheap and never block or do I/O. DeriveFrom applies source's
+// entries before it returns, and each change of them after source's lock is released, so to can briefly lag source;
+// to is synced once source is. Reserve, ReserveEach, Set, SetAt, Release, Remove and Close take the Derivation, a
+// hold's value being a contribution, a C.
 func DeriveFrom[K1, K2 comparable, O1, D1 any, T Equaler[T], O2, D2, F any, C Contribution[F, C], KS KeysOf[K1, T, K2]](
 	source *Tile[K1, O1, D1, T], to *Store[K2, O2, D2], key KS, contribution func(K1, T) C, field func(*D2) *F,
 	opts ...DeriveOption) *Derivation[K1, K2, O2, D2, C] {
@@ -100,7 +112,7 @@ func DeriveFrom[K1, K2 comparable, O1, D1 any, T Equaler[T], O2, D2, F any, C Co
 	return derive(source, how, to, keyOf, selOf, set, contribution, field, cfg)
 }
 
-// derive is the Derivation of a Derive and a DeriveFrom, from the tiles of src's entries: keyOf or selOf, whichever
+// derive is the Derivation of a DeriveFrom, from the tiles of src's entries: keyOf or selOf, whichever
 // isn't nil, returns a source's record or selector, of its tile, set is whether the record is keyed by a set, and
 // contribution is the record's value. how is how it compares tiles.
 func derive[K1, K2 comparable, O1, D1 any, T Equaler[T], O2, D2, F any, C Contribution[F, C]](src *Tile[K1, O1, D1, T],
@@ -123,8 +135,8 @@ func derive[K1, K2 comparable, O1, D1 any, T Equaler[T], O2, D2, F any, C Contri
 		set:        set,
 	}
 	if src.core() == any(to.s) {
-		// A Derive from a store onto itself, such as a Node's repair matches onto its entry, is synced once its sweep is:
-		// the store reports its own feed's sync.
+		// A Derivation from a store onto itself, such as a Node's repair matches onto its entry, is synced once its
+		// sweep is: the store reports its own feed's sync.
 		d.fromSynced = func() bool { return true }
 	}
 	if selOf != nil {

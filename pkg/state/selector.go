@@ -34,8 +34,8 @@ type Term struct {
 type anyValue struct{}
 
 // GenericSelector is a source's reference to the entries of a target store: the keys it names now, resolved through
-// the target store's indexes. A Derive whose key returns one contributes to each key it resolves to, and keeps that set
-// current as the source changes its selector and as the target's entries change the index values it reads.
+// the target store's indexes. A Derivation whose key returns one contributes to each key it resolves to, and keeps that
+// set current as the source changes its selector and as the target's entries change the index values it reads.
 //
 // Resolve, Terms and Equal are pure and cheap, never block and do no I/O: Resolve runs under the target store's lock.
 type GenericSelector[K comparable] interface {
@@ -52,7 +52,7 @@ type GenericSelector[K comparable] interface {
 // KeyMatcher is a GenericSelector whose answer for one key reads only that key's entry and its index values, such as a
 // label selector: Matches returns whether Resolve would return key. A target write re-checks only the key it wrote, in
 // place of a whole Resolve, which a selector without it runs on every touch of one of its Terms. Matches agrees with
-// Resolve, or the Derive's keys drift from Resolve's.
+// Resolve, or the Derivation's keys drift from Resolve's.
 type KeyMatcher[K comparable] interface {
 	Matches(l Lookup[K], key K) bool
 }
@@ -171,8 +171,8 @@ func (x *Index[K, O, D, V]) holdsLocked(value any, key K) bool {
 type exact[K comparable] struct{ key K }
 
 // Exact is the selector of key alone, the zero key naming nothing. It resolves through no index and registers no Term,
-// so a target write never re-resolves it, and its contribution waits for an entry that doesn't exist yet, as a Derive's
-// key does. A Derive's key func(K1, T) K2 is this selector's fast path.
+// so a target write never re-resolves it, and its contribution waits for an entry that doesn't exist yet, as a
+// Derivation's key does. A Derivation's key func(K1, T) K2 is this selector's fast path.
 func Exact[K comparable](key K) GenericSelector[K] { return exact[K]{key: key} }
 
 func (e exact[K]) Resolve(Lookup[K]) iter.Seq[K] {
@@ -293,8 +293,8 @@ func (c *core[K, O, D]) removeListenerLocked(l termListener[K]) {
 	c.listeners = slices.DeleteFunc(slices.Clone(c.listeners), func(o termListener[K]) bool { return o == l })
 }
 
-// selections is a selector Derive's state, under the target's lock: each contributing source's selector, and the sources
-// registered on each Term.
+// selections is a selector Derivation's state, under the target's lock: each contributing source's selector, and the
+// sources registered on each Term.
 type selections[K1, K2 comparable] struct {
 	of     map[K1]GenericSelector[K2]
 	byTerm map[Term]map[K1]struct{}
@@ -550,8 +550,8 @@ func sameKeys[K comparable](a, b keySet[K]) bool {
 }
 
 // heldKeysLocked returns the keys a hold Reserve makes for source holds at first: keys, as Reserve's caller resolved
-// them, which admit checks. In a Derive keyed by selectors, a source that exists moves its hold to what its selector
-// resolves to on its next commit or touch, and a source that doesn't exist yet, such as a NodeClaim about to be created,
-// keeps keys until it appears, when its selector takes over. This is the one seam for the hold of a source not yet in
-// its store, which no selector of its own resolves while it isn't.
+// them, which admit checks. In a Derivation keyed by selectors, a source that exists moves its hold to what its
+// selector resolves to on its next commit or touch, and a source that doesn't exist yet, such as a NodeClaim about to
+// be created, keeps keys until it appears, when its selector takes over. This is the one seam for the hold of a source
+// not yet in its store, which no selector of its own resolves while it isn't.
 func (d *Derivation[K1, K2, O2, D2, C]) heldKeysLocked(_ K1, keys []K2) []K2 { return keys }

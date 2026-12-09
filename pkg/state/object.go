@@ -62,8 +62,9 @@ type filterOption[S client.Object] struct{ in func(S) bool }
 
 func (filterOption[S]) storeOption() {}
 
-// WithFilter holds only the objects in accepts: those for which in returns true. A store holds every object of its kind, and a Derive's zero key does
-// the filtering; a filter is for a kind whose objects cost memory to hold, measured first.
+// WithFilter holds only the objects in accepts: those for which in returns true. A store holds every object of its
+// kind, and a Derivation's zero key does the filtering; a filter is for a kind whose objects cost memory to hold,
+// measured first.
 func WithFilter[S client.Object](in func(S) bool) StoreOption { return filterOption[S]{in: in} }
 
 // keyOf returns the func that keys an object of a store keyed by K by its namespaced name: a string K keys a
@@ -164,8 +165,8 @@ func (n *objects[K, S, D]) stop() { n.unsubscribe() }
 // sweep applies every key from holds, then delivers each one's entry to the store's subscribers on its own goroutine
 // before it reports the store swept. A notification can commit a key on another goroutine before the sweep reads it, and
 // notifies that goroutine's subscribers only after its unlock, so the sweep's own apply of the key, which then commits
-// nothing, would otherwise let the store report synced before the Derives from it have run for an object the source held
-// when it synced. Subscribers are level-based, so the extra delivery is a recompute that compares equal.
+// nothing, would otherwise let the store report synced before the Derivations from it have run for an object the source
+// held when it synced. Subscribers are level-based, so the extra delivery is a recompute that compares equal.
 func (n *objects[K, S, D]) sweep() {
 	for _, name := range n.from.Keys() {
 		n.apply(name)

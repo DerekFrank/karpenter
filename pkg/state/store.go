@@ -30,13 +30,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Entry describes one object: the object itself, and the fields Derives compute about it from other stores, holds among
-// them.
+// Entry describes one object: the object itself, and the fields Derivations compute about it from other stores, holds
+// among them.
 type Entry[O, D any] struct {
 	// Object is what the entry is about: an API object in an object store, a Go type a feed reports in a store from
 	// NewStore, or the zero O for an entry of such a store that exists only by its contributions.
 	Object O
-	// Derived are the fields computed from other stores, written only by Derives, and the holds Reserve makes on them.
+	// Derived are the fields computed from other stores, written only by Derivations, and the holds Reserve makes on
+	// them.
 	Derived D
 	// versions are the versions of the Derived fields commits changed, which VersionOf reads.
 	versions fieldVersions
@@ -98,17 +99,18 @@ type core[K comparable, O, D any] struct {
 	pending []Change[K, O, D]
 	// objects follows an object store's source, the overlay's Source of its kind; it's nil in a store from NewStore.
 	objects feed
-	// sources are the Derives into the store, by Derivation; it's synced once they are.
+	// sources are the Derivations into the store, by Derivation; it's synced once they are.
 	sources map[any]func() bool
-	// stops are what Close stops, by owner: each Derive into the store and the expiry timer.
+	// stops are what Close stops, by owner: each Derivation into the store and the expiry timer.
 	stops map[any]func()
-	// gones are told of each key whose object goes, by owner: each Derive into the store, which ends the holds there.
+	// gones are told of each key whose object goes, by owner: each Derivation into the store, which ends the holds
+	// there.
 	gones map[any]func(K)
 	// closed is whether Close ran.
 	closed bool
 	// indexes are the store's Indexes, kept under mu.
 	indexes []indexer[K, O, D]
-	// listeners are the Derives keyed by selectors onto the store, told under mu of the Terms each write touches.
+	// listeners are the Derivations keyed by selectors onto the store, told under mu of the Terms each write touches.
 	listeners []termListener[K]
 	// watched counts the Terms the listeners register on, by each Term's Index, under mu: a write builds the Terms of
 	// only the indexes some selector registers on, so that one that moves an entry under an index no selector reads, such
@@ -120,7 +122,7 @@ type core[K comparable, O, D any] struct {
 	// clock is what holds expire on, through expiry.
 	clock  clock.WithDelayedExecution
 	expiry expiry[K]
-	// fields are the Derived fields the Derives into the store write, each once, under mu.
+	// fields are the Derived fields the Derivations into the store write, each once, under mu.
 	fields []*derivedField[D]
 	// version is the store's newest version, under mu: each object the store applies, and each field a commit changes,
 	// takes the next.
@@ -131,7 +133,7 @@ type core[K comparable, O, D any] struct {
 // store's entries are written only by the writers the model names.
 type Reader[K comparable, O, D any] struct{ s *core[K, O, D] }
 
-// Store is a store and its writes: Feed, of a store from NewStore. A Derive's target and an Index's take a Store; a
+// Store is a store and its writes: Feed, of a store from NewStore. A Derivation's target and an Index's take a Store; a
 // hold is reserved through the *Derivation it holds against.
 type Store[K comparable, O, D any] struct{ Reader[K, O, D] }
 
@@ -144,7 +146,7 @@ func newCore[K comparable, O, D any](clk clock.WithDelayedExecution) *core[K, O,
 
 // NewStore returns a store of Go types a feed reports, such as a PVC's resolved driver, or of keys alone, such as the
 // singleton Cluster{} or a NodePool's unhealthy Node counts: an entry exists while a feed reports its object (Feed) or something
-// contributes to it, a Derive or a hold. An entry that exists only by its contributions holds the zero O, so its
+// contributes to it, a Derivation or a hold. An entry that exists only by its contributions holds the zero O, so its
 // reader reads its key. Its holds expire on the clock WithClock gives, or on the real clock;
 // Feed compares objects by WithEqual's func, or by reflect.DeepEqual. It takes no other option, and panics naming one. An O that's a client.Object panics: an API object's store is an
 // object store, and a NewStore object never reaches a client write.
@@ -256,14 +258,14 @@ func (r Reader[K, O, D]) subscribe(fn func(Change[K, O, D])) func() {
 }
 
 // Synced returns whether the store holds what its sources held when it started: an object store has applied every key
-// its source held once it synced, and every Derive into the store has applied its source's entries.
+// its source held once it synced, and every Derivation into the store has applied its source's entries.
 func (r Reader[K, O, D]) Synced() bool {
 	s := r.s
 	if s.objects != nil && !s.objects.synced() {
 		return false
 	}
-	// A Derive can add a source while a caller polls; read the sources under the lock, and call them after it, since
-	// each reads another store.
+	// A Derivation can add a source while a caller polls; read the sources under the lock, and call them after it,
+	// since each reads another store.
 	s.mu.Lock()
 	sources := make([]func() bool, 0, len(s.sources))
 	for _, synced := range s.sources {
@@ -278,9 +280,9 @@ func (r Reader[K, O, D]) Synced() bool {
 	return true
 }
 
-// touch stores key's entry again in a new slot and notifies its subscribers, so that the Derives from the store
-// recompute key's contribution: a store's sweep does, so that it reports synced only once the Derives from it ran for
-// every object it held.
+// touch stores key's entry again in a new slot and notifies its subscribers, so that the Derivations from the store
+// recompute key's contribution: a store's sweep does, so that it reports synced only once the Derivations from it ran
+// for every object it held.
 func (c *core[K, O, D]) touch(key K) {
 	c.mu.Lock()
 	cur, ok := c.load(key)
@@ -295,9 +297,9 @@ func (c *core[K, O, D]) touch(key K) {
 }
 
 // Close stops everything that keeps the store current or holds a timer on it, and everything that follows it: an
-// object store stops following its source, each Derive into it stops following its source, after which the holds
+// object store stops following its source, each Derivation into it stops following its source, after which the holds
 // against it don't expire, and its expiry timer stops, after which no hold expires. It drops every subscriber, so each
-// Derive from it and each Source a controller follows sees no change from it again, and a later subscriber is never
+// Derivation from it and each Source a controller follows sees no change from it again, and a later subscriber is never
 // added. The entries stay as they were. It's idempotent.
 func (s *Store[K, O, D]) Close() {
 	c := s.s
@@ -404,9 +406,9 @@ func (c *core[K, O, D]) storeLocked(key K, cur, next *slot[O, D]) {
 	if cur.exists || next.exists {
 		touched = c.indexLocked(key, cur, next)
 	}
-	// The selector Derives re-resolve the sources on the Terms the write touched once it's stored, in the same commit,
-	// so that what they contribute to key lands on the slot stored, and is notified after the write: a write that
-	// stores no entry touches nothing.
+	// The selector Derivations re-resolve the sources on the Terms the write touched once it's stored, in the same
+	// commit, so that what they contribute to key lands on the slot stored, and is notified after the write: a write
+	// that stores no entry touches nothing.
 	if next.exists || c.refs[key] != 0 || len(next.gone) != 0 {
 		c.slots.Store(key, next)
 	} else {
@@ -427,8 +429,8 @@ func (c *core[K, O, D]) storeLocked(key K, cur, next *slot[O, D]) {
 }
 
 // appendPendingLocked adds change to what the unlock notifies, merged into the change before it when that's of the same
-// key, which it left existing, and change keeps it existing: one write and what the selector Derives contribute to it
-// in the same commit (touchedLocked) notify as one change, so that a subscriber never sees the entry without them. A
+// key, which it left existing, and change keeps it existing: one write and what the selector Derivations contribute to
+// it in the same commit (touchedLocked) notify as one change, so that a subscriber never sees the entry without them. A
 // change that deletes the entry, or one after it, isn't merged, so that every deletion is notified.
 func (c *core[K, O, D]) appendPendingLocked(change Change[K, O, D]) {
 	if n := len(c.pending); n > 0 {
@@ -440,7 +442,7 @@ func (c *core[K, O, D]) appendPendingLocked(change Change[K, O, D]) {
 	c.pending = append(c.pending, change)
 }
 
-// touchedLocked tells each selector Derive onto the store of the Terms a write of key touched.
+// touchedLocked tells each selector Derivation onto the store of the Terms a write of key touched.
 func (c *core[K, O, D]) touchedLocked(key K, touched []Term) {
 	if len(touched) == 0 {
 		return

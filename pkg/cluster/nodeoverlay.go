@@ -125,8 +125,8 @@ func newNodeOverlays(from *overlay.Source) *NodeOverlays {
 
 // Adjustments is the handle of the NodeOverlays' adjustments of the instance types and offerings, and of each
 // NodeClass's overlay evaluation, for the nodeoverlay controller, their one writer. The adjustments are synthetic
-// stores keyed as the instance types and offerings are, by NodeClass and name, which one-key Derives carry onto those
-// entries' CapacityOverlays and PriceOverlays.
+// stores keyed as the instance types and offerings are, by NodeClass and name, which one-key Derivations carry onto
+// those entries' CapacityOverlays and PriceOverlays.
 type Adjustments struct {
 	capacity    *state.Store[InstanceTypeKey, CapacityOverlays, struct{}]
 	price       *state.Store[OfferingKey, PriceOverlays, struct{}]

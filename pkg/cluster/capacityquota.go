@@ -182,7 +182,7 @@ func nodeClaimCountedUsage(_ string, q quotaInputs) resources.Resources {
 	return quotaUsage(q.nodeClaim.Status.Capacity)
 }
 
-// quotaInputs is the tile of a NodeClaim's entry its quota Derives read: the NodeClaim, its Node and that Node's
+// quotaInputs is the tile of a NodeClaim's entry its quota Derivations read: the NodeClaim, its Node and that Node's
 // requirements, which decide the quotas it counts against (quotaSelector), and its LaunchCapacity, which it counts
 // until it launches (launchCapacity), so that a write of its entry that moves none of them, such as a pod binding to its
 // Node, which moves the Node's usage alone, recomputes neither.
@@ -231,29 +231,29 @@ func quotaUsage(capacity corev1.ResourceList) resources.Resources {
 	return resources.Resources(lo.Assign(capacity, corev1.ResourceList{resources.Node: oneNode}))
 }
 
-// enforcedField, usedField and countedField are the fields of a quota's entry its Derives write.
+// enforcedField, usedField and countedField are the fields of a quota's entry its Derivations write.
 func enforcedField(f *CapacityQuotaFields) **Quota             { return &f.Enforced }
 func usedField(f *CapacityQuotaFields) *corev1.ResourceList    { return &f.Used }
 func countedField(f *CapacityQuotaFields) *corev1.ResourceList { return &f.Counted }
 
-// CapacityQuotas holds each CapacityQuota's entry, by name, and what's held against them. A Derive from the
-// CapacityQuota store onto itself derives each entry's Enforced quota from its spec. A Derive from the NodeClaim store
-// and one from the Node store count each source against every quota whose enforced selector selects it, into Used,
-// keyed by a quotaSelector, and the NodeClaims' holds what's reserved for NodeClaims about to be created, against
+// CapacityQuotas holds each CapacityQuota's entry, by name, and what's held against them. A Derivation from the
+// CapacityQuota store onto itself derives each entry's Enforced quota from its spec. A Derivation from the NodeClaim
+// store and one from the Node store count each source against every quota whose enforced selector selects it, into
+// Used, keyed by a quotaSelector, and the NodeClaims' holds what's reserved for NodeClaims about to be created, against
 // every quota each may match at once; two more count the same into Counted, without holds. A change of an enforced
 // quota, a quota appearing, or going, re-checks every source against that quota in the commit that writes it, so no
 // reader sees a quota enforced without what it selects counted.
 type CapacityQuotas struct {
 	state.Reader[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields]
 	// quotas is the CapacityQuota object store, which follows the overlay once State.Register starts it with the
-	// CapacityQuota feature gate, and which the Derives feed.
+	// CapacityQuota feature gate, and which the Derivations feed.
 	quotas *state.Store[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields]
 	// byEnforced indexes the quotas by their enforced quota, so that a change of one touches the quotaSelectors.
 	byEnforced *state.Index[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, *Quota]
 	// follows is whether State.Register starts the CapacityQuota store, which it does with the CapacityQuota feature
 	// gate, read once as the state is built.
 	follows bool
-	// used is the NodeClaims' Derive of Used, which holds for NodeClaims about to be created.
+	// used is the NodeClaims' Derivation of Used, which holds for NodeClaims about to be created.
 	used *state.Derivation[string, string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields, resources.Resources]
 }
 
@@ -350,7 +350,7 @@ func (s *CapacityQuotas) Quotas() []*Quota {
 	return quotas
 }
 
-// Synced returns whether the CapacityQuota store has applied its first List, which covers its Derives, the enforced
+// Synced returns whether the CapacityQuota store has applied its first List, which covers its Derivations, the enforced
 // quota of each CapacityQuota among them. Each CapacityQuota the store held once synced has its quota derived before
 // the store reports synced, and an enforced quota counts what it selects in the commit that enforces it, so there's
 // no window in which a CapacityQuota is held but not enforced, or enforced but not counting.
@@ -380,7 +380,7 @@ func (r *QuotaRefusal) Error() string {
 // order, that refused: a NotSynced one for a quota that isn't enforced as it admits. Once the
 // NodeClaim counts a capacity, the largest it could launch with or its launched capacity (launchCapacity), its own
 // contribution replaces the hold in the commit that counts it. Until then the hold follows the NodeClaim's
-// quotaSelector once the NodeClaim exists, as every selector Derive's hold follows its source's selector.
+// quotaSelector once the NodeClaim exists, as every selector Derivation's hold follows its source's selector.
 // replacing names NodeClaims that count now and stop counting before the new one launches, such as the candidates a
 // disruption command replaces, so what they count is credited. The caller Releases the hold if the create definitely
 // failed, and otherwise leaves it to ReservationTTL.

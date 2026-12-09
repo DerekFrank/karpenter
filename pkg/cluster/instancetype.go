@@ -148,8 +148,8 @@ func newInstanceTypes(ctx context.Context, nodeClasses *NodeClasses) *InstanceTy
 		Terms:     state.SemanticTileOf(offerings.Reader, termsOf),
 		store:     store,
 		offerings: offerings,
-		// An entry the adjustments' Derives keep without an object, for an instance type the provider no longer reports,
-		// isn't indexed.
+		// An entry the adjustments' Derivations keep without an object, for an instance type the provider no longer
+		// reports, isn't indexed.
 		byNodeClass: state.NewOrderedIndex(store, func(k InstanceTypeKey, e InstanceTypeEntry) []v1.NodeClassReference {
 			if e.Object.InstanceType == nil {
 				return nil

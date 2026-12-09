@@ -33,8 +33,8 @@ import (
 // The timer fires through the clock's AfterFunc, so on a fake clock the deadlines a Step passes expire synchronously in
 // the Step, with the time the Step set as now, and a spec that Steps sees them once it returns. A fake
 // clock runs an AfterFunc under its own lock, so the clock can't be called while it fires: arming the timer at the
-// next deadline after it fires, and any re-arm a write makes while a timer fires anywhere, such as a Derive's commit
-// that an expiry notifies, run on a goroutine instead.
+// next deadline after it fires, and any re-arm a write makes while a timer fires anywhere, such as a Derivation's
+// commit that an expiry notifies, run on a goroutine instead.
 type expiry[K comparable] struct {
 	heap deadlines
 	// due is the heap's head, when the timer is to fire, or zero once nothing expires or the store closed.

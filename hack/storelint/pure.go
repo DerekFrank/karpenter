@@ -30,8 +30,8 @@ var pureArgs = map[string][]int{"Derive": {2, 3}, "DeriveFrom": {2, 3}}
 // storeReads are the methods of a pkg/state store, Reader or Index that read its entries.
 var storeReads = map[string]bool{"Get": true, "List": true, "Keys": true}
 
-// checkPureValues reports a Derive's or DeriveFrom's key or value func that reads a store's entries: a value reads
-// only its source, and nothing recomputes it when another store changes, so what it needs of another store a Derive
+// checkPureValues reports a DeriveFrom's key or value func that reads a store's entries: a value reads
+// only its source, and nothing recomputes it when another store changes, so what it needs of another store a Derivation
 // from that store carries onto the source's own entry. It skips tests, and a func it can't resolve to a func literal or
 // a declared func, directly or through a variable defined as one.
 func checkPureValues(pass *analysis.Pass, in *inspector.Inspector) {

@@ -25,13 +25,13 @@ import (
 )
 
 // Cluster is the cluster as a whole: the key of a singleton entry, which exists while anything counts toward it. A
-// Derive's zero key contributes to nothing, so the singleton's key is the one non-zero Cluster, TheCluster.
+// Derivation's zero key contributes to nothing, so the singleton's key is the one non-zero Cluster, TheCluster.
 type Cluster struct{ name string }
 
 // TheCluster is the key of the cluster's entry.
 var TheCluster = Cluster{name: "cluster"}
 
-// ClusterDerived are the cluster-wide values: each a named field written by its own Derive, to which a source
+// ClusterDerived are the cluster-wide values: each a named field written by its own Derivation, to which a source
 // contributes under TheCluster while it meets the field's condition, and nothing under the zero key otherwise.
 type ClusterDerived struct {
 	// UnlaunchedNodeClaims counts the NodeClaims without a providerID, deleting or not, which a decision that counts
@@ -57,7 +57,7 @@ type ClusterEntry = state.Entry[struct{}, ClusterDerived]
 type Clusters struct {
 	state.Reader[Cluster, struct{}, ClusterDerived]
 	store *state.Store[Cluster, struct{}, ClusterDerived]
-	// nodeHealth records that DeriveNodeHealth built NodeHealth's Derive.
+	// nodeHealth records that DeriveNodeHealth built NodeHealth's Derivation.
 	nodeHealth builtOnce
 }
 
@@ -103,7 +103,7 @@ func (c *Clusters) NodeClaimsLaunched() bool {
 
 // LaunchedSource is the cluster's counts as a source that wakes, under state.Wake, when NodeClaimsLaunched changes. It
 // wakes once the counts hold the change, so a pass it wakes reads NodeClaimsLaunched as the change left it, which a
-// wake on the NodeClaim store, delivered before the counts' Derive applies the change, doesn't promise.
+// wake on the NodeClaim store, delivered before the counts' Derivation applies the change, doesn't promise.
 func (c *Clusters) LaunchedSource() source.SyncingSource {
 	return c.Source(state.SemanticTileOf(c.Reader, func(_ Cluster, e ClusterEntry) any { return e.Derived.UnlaunchedNodeClaims == 0 }))
 }

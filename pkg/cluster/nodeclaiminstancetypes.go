@@ -158,7 +158,8 @@ func launchCapacity(e NodeClaimEntry) corev1.ResourceList {
 
 // launchOptionsInputs is the tile of a NodeClaim that decides its launch options (options): whether it has launched or
 // is deleting, its NodeClass and its requirements. A NodeClaim's spec.requirements are immutable, so a write that
-// leaves its launch options, such as a status patch or a Derive's write of its Derived, compares them and maps none.
+// leaves its launch options, such as a status patch or a Derivation's write of its Derived, compares them and maps
+// none.
 type launchOptionsInputs struct {
 	launched, deleting bool
 	// nodeClass and requirements are the NodeClaim's, the store's own, read-only.

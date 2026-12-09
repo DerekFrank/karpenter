@@ -78,8 +78,8 @@ type UnhealthyNodes[K comparable] struct {
 	keyOf func(reconcile.Request) K
 }
 
-// builtOnce records that a builder built its field's Derive, so that a second call, a second controller counting the
-// field by its own policy, panics naming the field rather than replace or double the first's counts.
+// builtOnce records that a builder built its field's Derivation, so that a second call, a second controller counting
+// the field by its own policy, panics naming the field rather than replace or double the first's counts.
 type builtOnce struct {
 	mu    sync.Mutex
 	built bool
@@ -97,7 +97,7 @@ func (b *builtOnce) build(field string) {
 
 // DeriveNodeHealth keeps ClusterDerived.NodeHealth from now on: the counts of the tracked Nodes, and of those unhealthy
 // accepts, for a controller whose idea of unhealthy is its own policy, such as legacy repair's replace policies. It
-// builds a Derive and an index, so a controller calls it from its Register, once per State: a second call panics.
+// builds a Derivation and an index, so a controller calls it from its Register, once per State: a second call panics.
 // unhealthy must be pure: it runs on every change of a Node.
 func (c *Clusters) DeriveNodeHealth(nodes *node.Store, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[Cluster] {
 	c.nodeHealth.build("ClusterDerived.NodeHealth")
@@ -125,8 +125,8 @@ func (c *Clusters) DeriveNodeHealth(nodes *node.Store, unhealthy func(*corev1.No
 
 // DeriveLegacyNodeHealth keeps NodePoolFields.LegacyNodeHealth from now on: the counts of each NodePool's tracked Nodes
 // by their NodePool label, and of those unhealthy accepts, for a controller whose idea of unhealthy is its own policy,
-// as DeriveNodeHealth keeps the cluster's. It builds a Derive and an index, so a controller calls it from its Register,
-// once per State: a second call panics. unhealthy must be pure: it runs on every change of a Node.
+// as DeriveNodeHealth keeps the cluster's. It builds a Derivation and an index, so a controller calls it from its
+// Register, once per State: a second call panics. unhealthy must be pure: it runs on every change of a Node.
 func (n *NodePools) DeriveLegacyNodeHealth(nodes *node.Store, unhealthy func(*corev1.Node) bool) *UnhealthyNodes[string] {
 	n.legacyNodeHealth.build("NodePoolFields.LegacyNodeHealth")
 	state.DeriveFrom(nodes.Objects(), n.store, nodePoolOfNodeObject,

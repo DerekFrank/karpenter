@@ -266,7 +266,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	}
 }
 
-// Close stops every store New built: each stops following the overlay, each Derive into it stops, and every hold
+// Close stops every store New built: each stops following the overlay, each Derivation into it stops, and every hold
 // expiry timer stops. The stores keep the entries they hold. The operator closes State once the
 // manager stops; a suite closes the State it builds for each spec. It's idempotent.
 func (s *State) Close() {

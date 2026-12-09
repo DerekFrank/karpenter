@@ -65,10 +65,10 @@ func NewIndex[K comparable, O, D any, V comparable](s *Store[K, O, D], values fu
 }
 
 // NewIndexFrom is NewIndex of a Tile of s's entries: values sees only the tile, and runs only when an entry's tile
-// isn't Equal to the one its values were last computed from, so that a write that leaves the tile, such as a Derive's
-// write of the entry's Derived or a status patch, computes and allocates nothing for the index, as a DeriveFrom
-// recomputes nothing. tile is a Tile of s, or NewIndexFrom panics. The index keeps each entry's tile, under the store's
-// lock, until the entry stops existing.
+// isn't Equal to the one its values were last computed from, so that a write that leaves the tile, such as a
+// Derivation's write of the entry's Derived or a status patch, computes and allocates nothing for the index, as a
+// DeriveFrom recomputes nothing. tile is a Tile of s, or NewIndexFrom panics. The index keeps each entry's tile, under
+// the store's lock, until the entry stops existing.
 func NewIndexFrom[K comparable, O, D any, T Equaler[T], V comparable](s *Store[K, O, D], tile *Tile[K, O, D, T], values func(K, T) []V) *Index[K, O, D, V] {
 	if tile.store.s != s.s {
 		panic("NewIndexFrom of a Tile of another store")
@@ -194,8 +194,8 @@ func (x *Index[K, O, D, V]) lookup(v V) keySet[K] {
 }
 
 // indexLocked moves key in each index to the values of next, the slot about to be stored under it from cur, and returns
-// the Terms the move touched, for the store's selector Derives: none while it has none, and none of an index none of
-// them registers on.
+// the Terms the move touched, for the store's selector Derivations: none while it has none, and none of an index none
+// of them registers on.
 func (c *core[K, O, D]) indexLocked(key K, cur, next *slot[O, D]) []Term {
 	if len(c.listeners) == 0 || len(c.watched) == 0 {
 		for _, x := range c.indexes {

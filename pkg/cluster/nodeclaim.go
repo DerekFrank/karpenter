@@ -81,7 +81,7 @@ type NodeClaimDerived struct {
 	// Deleting is whether the NodeClaim is being deleted or its instance is terminating (deleted), derived from its own
 	// object, or the disruption queue holds its node marked for deletion, a hold on this field (Deletion) that the
 	// first covers. It's held, so read it only through ViewOfNodeClaim(e).Deleting, which combines it with deleted, so a
-	// reader never sees the one commit before the self-Derive catches up with the object.
+	// reader never sees the one commit before the self-Derivation catches up with the object.
 	Deleting bool
 	// Nominations counts the pending pods a recent scheduling pass placed on the node, each one the pod Sets for
 	// NominationWindow (Nomination), a held-only field nothing else sets. Read it through Nominated.
@@ -119,7 +119,7 @@ type NodeClaimIndex[V comparable] = state.Index[string, *v1.NodeClaim, NodeClaim
 // NodeClaim's entry and end with it. Disruption, static provisioning, limits and nominations read only this store.
 //
 // It's the one object store with a filter: a NodeClaim of another provider's node class is no node of Karpenter's, and
-// every reader, a Derive's key, a List, a Get and a controller's source, would otherwise have to leave it out.
+// every reader, a Derivation's key, a List, a Get and a controller's source, would otherwise have to leave it out.
 type NodeClaims struct {
 	state.Reader[string, *v1.NodeClaim, NodeClaimDerived]
 	store *nodeClaimStore
@@ -131,8 +131,8 @@ type NodeClaims struct {
 	// bufferPods are the buffer pod counts of the provisioner's last scheduling pass, by NodeClaim name, which the
 	// BufferPods handle feeds and HasBufferPods reads.
 	bufferPods *state.Store[string, BufferPodCount, struct{}]
-	// deleting is the self-Derive of Derived.Deleting, which holds the deletion marks, and nominations the Derive of
-	// Derived.Nominations from the pods, which holds the nominations.
+	// deleting is the self-Derivation of Derived.Deleting, which holds the deletion marks, and nominations the
+	// Derivation of Derived.Nominations from the pods, which holds the nominations.
 	deleting    *deletingDerivation
 	nominations *nominationDerivation
 	// disruptionInputs is DisruptionInputs.
@@ -160,8 +160,8 @@ func newNodeClaims(clk clock.Clock, from *overlay.Source, managed []schema.Group
 		state.WithFilter(func(nodeClaim *v1.NodeClaim) bool {
 			return nodeClaim.Spec.NodeClassRef != nil && slices.Contains(managed, nodeClaim.Spec.NodeClassRef.GroupKind())
 		}))
-	// The indexes read only the object, so a Derive's write of a NodeClaim's Derived, such as each of its launch options'
-	// LaunchOption, indexes nothing.
+	// The indexes read only the object, so a Derivation's write of a NodeClaim's Derived, such as each of its launch
+	// options' LaunchOption, indexes nothing.
 	objects := state.ObjectTile(store.Reader)
 	return &NodeClaims{
 		Reader: store.Reader,

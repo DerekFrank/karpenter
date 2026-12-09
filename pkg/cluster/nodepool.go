@@ -39,7 +39,7 @@ type nodePoolStore = state.Store[string, *v1.NodePool, NodePoolFields]
 // NodePoolFields are the fields derived about each NodePool, on its entry, so that a reservation against the NodePool's
 // node limit is admitted atomically with the counts it checks.
 //
-// The NodeClaim side comes from the NodeClaim store, one Derive per field, each keyed by the NodeClaim's NodePool
+// The NodeClaim side comes from the NodeClaim store, one Derivation per field, each keyed by the NodeClaim's NodePool
 // label. The Node side comes from the Node store, keyed by each Node's NodePool label. The NodeClaim-side field that
 // reads the NodeClaim's Node (Disruption.NotReady) reads it from the NodeClaim's own entry, whose Derived.Linked.Node
 // the Node store contributes, so it sees a Node change one hop after NodeHealth does: for a moment they can disagree,
@@ -106,15 +106,15 @@ type NodeClaimCounts struct {
 // counts toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
 type NodePools struct {
 	state.Reader[string, *v1.NodePool, NodePoolFields]
-	// store is the NodePool object store, which the NodeClaim and Node Derives feed.
+	// store is the NodePool object store, which the NodeClaim and Node Derivations feed.
 	store *nodePoolStore
-	// usage and counts are the Derives of Usage and NodeClaims, which hold for NodeClaims about to be created, and
-	// disruption the Derive of Disruption, which holds for NodeClaims about to be disrupted in place.
+	// usage and counts are the Derivations of Usage and NodeClaims, which hold for NodeClaims about to be created, and
+	// disruption the Derivation of Disruption, which holds for NodeClaims about to be disrupted in place.
 	usage      *state.Derivation[string, string, *v1.NodePool, NodePoolFields, nodeClaimUsage]
 	counts     *state.Derivation[string, string, *v1.NodePool, NodePoolFields, nodeClaimCount]
 	disruption *state.Derivation[string, string, *v1.NodePool, NodePoolFields, nodeClaimDisruptionCount]
 	nodeClaims *NodeClaims
-	// legacyNodeHealth records that DeriveLegacyNodeHealth built LegacyNodeHealth's Derive.
+	// legacyNodeHealth records that DeriveLegacyNodeHealth built LegacyNodeHealth's Derivation.
 	legacyNodeHealth builtOnce
 }
 

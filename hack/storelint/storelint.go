@@ -16,7 +16,7 @@ limitations under the License.
 
 // Package storelint checks the state rules pkg/state/AGENTS.md lays out:
 //
-//   - Stores, Derives and indexes are built in pkg/state itself, in pkg/cluster, or in a test.
+//   - Stores, Derivations and indexes are built in pkg/state itself, in pkg/cluster, or in a test.
 //     A pkg/cluster function or method that builds one, itself or through its package, carries the builds fact,
 //     cluster.New aside, and outside pkg/state and pkg/cluster is called only from a controller's
 //     Register(context.Context, manager.Manager) error method, or a test: a controller passes its policy to a
@@ -32,16 +32,16 @@ limitations under the License.
 //     pkg/state and pkg/utils/resources too.
 //   - A map or slice field of a store's Derived fields says what bounds it with a // bounded: comment.
 //   - pkg/cluster exports no raw *state.Store, only Readers.
-//   - A Derive's target has a reader besides a source: waking a controller on part of an entry is Source's job.
-//   - A Derive's field func returns the address of one field of the Derived it's given (&d.X), never its parameter,
-//     the whole Derived, in tests too: one Derive writes one field.
-//   - A Derive's key and value read no store's entries, outside tests: nothing recomputes them on another store's
-//     change, so a Derive from that store carries what they need onto the source's own entry.
+//   - A Derivation's target has a reader besides a source: waking a controller on part of an entry is Source's job.
+//   - A Derivation's field func returns the address of one field of the Derived it's given (&d.X), never its parameter,
+//     the whole Derived, in tests too: one Derivation writes one field.
+//   - A Derivation's key and value read no store's entries, outside tests: nothing recomputes them on another store's
+//     change, so a Derivation from that store carries what they need onto the source's own entry.
 //   - An object a store holds is written by nobody but its informer: outside pkg/state, tests included, nothing assigns,
 //     increments, stores an element of, deletes from or calls a Set* method of a part of one; checkHeldWrites says what
 //     it follows.
-//   - Only Derives write Derived: outside pkg/state, tests included, nothing assigns an entry's Derived or a part of
-//     it.
+//   - Only Derivations write Derived: outside pkg/state, tests included, nothing assigns an entry's Derived or a part
+//     of it.
 //   - Every hold is handled: outside pkg/state and tests, every path from a Reserve* that returns holds releases
 //     them, returns them, stores them on a field or passes them on, such as to a write that releases them if it
 //     definitely fails, before it returns or loops back to the Reserve*. The check is approximate; checkReservation
@@ -72,7 +72,7 @@ const (
 	clientPkg  = "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// builders are the pkg/state functions that build a store, a Derive or an index.
+// builders are the pkg/state functions that build a store, a Derivation or an index.
 var builders = map[string]bool{
 	"NewObjectStore": true, "NewStore": true, "DeriveFrom": true, "NewIndex": true,
 }
@@ -83,7 +83,7 @@ var derives = map[string]bool{"DeriveFrom": true}
 // writes are the client methods that write the object they're passed with the server's response.
 var writes = map[string]bool{"Create": true, "Update": true, "Patch": true, "Delete": true}
 
-// readOnlyUses are the methods a Derive target can be called with that read nothing: a source, the sync gate and a
+// readOnlyUses are the methods a Derivation target can be called with that read nothing: a source, the sync gate and a
 // close.
 var readOnlyUses = map[string]bool{"Source": true, "Synced": true, "Close": true}
 
@@ -95,7 +95,7 @@ var Analyzer = &analysis.Analyzer{
 	FactTypes: []analysis.Fact{new(builds)},
 }
 
-// builds is the fact of a pkg/cluster function or method that builds a store, a Derive or an index,
+// builds is the fact of a pkg/cluster function or method that builds a store, a Derivation or an index,
 // itself or through a function of its package, such as Clusters.DeriveNodeHealth: a builder, which a controller calls
 // from its Register with its policy. cluster.New, which builds the state every controller is given, carries none.
 type builds struct{ Builder bool }
@@ -199,8 +199,8 @@ func clusterBuilder(pass *analysis.Pass, call *ast.CallExpr) (string, bool) {
 	return types.ExprString(call.Fun), true
 }
 
-// exportBuilders exports the builds fact of each function and method of the package that builds a store, a Derive or
-// an index, itself or through a function or method of the package, or of another package,
+// exportBuilders exports the builds fact of each function and method of the package that builds a store, a Derivation
+// or an index, itself or through a function or method of the package, or of another package,
 // that does. cluster.New builds the state a controller is given, once, where the operator is wired, and carries no
 // fact.
 func exportBuilders(pass *analysis.Pass) {
@@ -589,8 +589,8 @@ func checkResults(pass *analysis.Pass, fn *types.Func) {
 	}
 }
 
-// checkWakeFilters reports a Derive whose target, a variable or field the package declares, is read only as a source:
-// every use of it is the Derive's target, a Source, Synced or Close call, or an assignment.
+// checkWakeFilters reports a Derivation whose target, a variable or field the package declares, is read only as a
+// source: every use of it is the Derivation's target, a Source, Synced or Close call, or an assignment.
 func checkWakeFilters(pass *analysis.Pass, in *inspector.Inspector) {
 	targets := map[types.Object]*ast.CallExpr{}
 	derivations := map[*ast.CallExpr]bool{}
@@ -633,7 +633,7 @@ func checkWakeFilters(pass *analysis.Pass, in *inspector.Inspector) {
 	}
 }
 
-// readOnlyUse returns whether the use of a Derive target at ident reads nothing of its entries.
+// readOnlyUse returns whether the use of a Derivation target at ident reads nothing of its entries.
 func readOnlyUse(pass *analysis.Pass, ident *ast.Ident, stack []ast.Node, derive *ast.CallExpr) bool {
 	// The use is ident itself, or the selector of a field whose Sel is ident.
 	i := len(stack) - 1
