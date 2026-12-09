@@ -14,13 +14,17 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Command storelint runs the storelint analyzer: go run ./hack/storelint/cmd ./...
+// Command storelint runs Karpenter's storelint rules together with operatorpkg's statelint rules, an analyzer each,
+// which -<rule>=false turns off: go run ./hack/storelint/cmd ./...
 package main
 
 import (
-	"golang.org/x/tools/go/analysis/singlechecker"
+	"slices"
+
+	"github.com/awslabs/operatorpkg/state/lint"
+	"golang.org/x/tools/go/analysis/multichecker"
 
 	"sigs.k8s.io/karpenter/hack/storelint"
 )
 
-func main() { singlechecker.Main(storelint.Analyzer) }
+func main() { multichecker.Main(slices.Concat(lint.Analyzers, storelint.Analyzers)...) }

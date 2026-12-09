@@ -21,28 +21,26 @@ import (
 	"go/types"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/ast/inspector"
 	"golang.org/x/tools/go/types/typeutil"
 )
 
-// checkNodeEntryFields reports, outside pkg/cluster and pkg/state, a read of a node fact NodeView owns straight from a
-// node entry: any field of the Node a NodeClaim entry's Derived.Linked.Node holds, and the Labels, Spec.Taints,
-// Status.Capacity or Status.Allocatable of a NodeClaimEntry's or node.Entry's Object. Which object each fact comes from
-// depends on the node's registration and initialization, so a reader reads it through cluster.ViewOfNodeClaim or
-// cluster.ViewOfNode. A NodeClaim's own spec and status, such as its NodeClassRef or conditions, are read from the
-// entry's Object.
-func checkNodeEntryFields(pass *analysis.Pass, in *inspector.Inspector) {
-	if holdsState(pass.Pkg.Path()) {
+// checkNodeEntryFields reports, outside pkg/cluster, a read of a node fact NodeView owns straight from a node entry:
+// any field of the Node a NodeClaim entry's Derived.Linked.Node holds, and the Labels, Spec.Taints, Status.Capacity or
+// Status.Allocatable of a NodeClaim entry's or a node entry's Object. Which object each fact comes from depends on the
+// node's registration and initialization, so a reader reads it through cluster.ViewOfNodeClaim or cluster.ViewOfNode.
+// A NodeClaim's own spec and status, such as its NodeClassRef or conditions, are read from the entry's Object.
+func checkNodeEntryFields(c *checker) {
+	pass := c.pass
+	if inCluster(pass.Pkg.Path()) || inState(pass.Pkg.Path()) {
 		return
 	}
-	in.Preorder([]ast.Node{(*ast.SelectorExpr)(nil)}, func(n ast.Node) {
+	c.in.Preorder([]ast.Node{(*ast.SelectorExpr)(nil)}, func(n ast.Node) {
 		sel := n.(*ast.SelectorExpr)
 		if isTest(pass, sel.Pos()) {
 			return
 		}
-		if inner, ok := fieldOf(pass, sel.X); ok && inner.Obj().Pkg().Path() == clusterPkg && inner.Obj().Name() == "Node" &&
-			named(inner.Recv(), clusterPkg, "LinkedNode") {
-			pass.Reportf(sel.Pos(), "%s reads the Node a NodeClaim entry carries: read it through cluster.ViewOfNodeClaim", types.ExprString(sel))
+		if inner, ok := fieldOf(pass, sel.X); ok && inCluster(inner.Obj().Pkg().Path()) && inner.Obj().Name() == "Node" && linkedNode(inner.Recv()) {
+			c.reportf(sel.Pos(), "%s reads the Node a NodeClaim entry carries: read it through cluster.ViewOfNodeClaim", types.ExprString(sel))
 			return
 		}
 		var object ast.Expr
@@ -59,9 +57,16 @@ func checkNodeEntryFields(pass *analysis.Pass, in *inspector.Inspector) {
 			return
 		}
 		if s, ok := fieldOf(pass, object); ok && s.Obj().Pkg().Path() == statePkg && s.Obj().Name() == "Object" && nodeEntry(s.Recv()) {
-			pass.Reportf(sel.Pos(), "%s reads a node fact from a node entry's object: read it through the node's cluster.NodeView", types.ExprString(sel))
+			c.reportf(sel.Pos(), "%s reads a node fact from a node entry's object: read it through the node's cluster.NodeView", types.ExprString(sel))
 		}
 	})
+}
+
+// linkedNode returns whether t is the LinkedNode, of pkg/cluster or a subpackage, a NodeClaim's Derived links its Node
+// through.
+func linkedNode(t types.Type) bool {
+	n, ok := namedOf(t)
+	return ok && inCluster(n.Obj().Pkg().Path()) && n.Obj().Name() == "LinkedNode"
 }
 
 // fieldOf returns the field selection e is, if it's one.
@@ -74,20 +79,19 @@ func fieldOf(pass *analysis.Pass, e ast.Expr) (*types.Selection, bool) {
 	return s, ok && s.Kind() == types.FieldVal && s.Obj().Pkg() != nil
 }
 
-// nodeEntry returns whether t is a cluster.NodeClaimEntry or node.Entry: a state.Entry whose Derived is
-// cluster.NodeClaimDerived or node.Derived.
+// nodeEntry returns whether t is a NodeClaim's or a Node's entry: a state.Entry whose Derived is
+// cluster.NodeClaimDerived, nodeclaim.Derived or node.Derived.
 func nodeEntry(t types.Type) bool {
 	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != statePkg || n.Obj().Name() != "Entry" || n.TypeArgs().Len() != 2 {
 		return false
 	}
 	d := n.TypeArgs().At(1)
-	return named(d, clusterPkg, "NodeClaimDerived") || named(d, nodePkg, "Derived")
+	return named(d, clusterPkg, "NodeClaimDerived") || named(d, nodeClaimPkg, "Derived") || named(d, nodePkg, "Derived")
 }
 
 // definition is where a local variable gets its value: the expression of an assignment or a declaration, the i-th of
-// its results, or the range expression of a range statement's value. A parameter has none, and is held: its caller may
-// pass a store's own object.
+// its results, or the range expression of a range statement's value. A parameter has none.
 type definition struct {
 	rhs   ast.Expr
 	index int
@@ -151,26 +155,23 @@ func definitions(pass *analysis.Pass) map[*types.Var]definition {
 	return defs
 }
 
-// held decides whether an expression is an object a store holds, which a client write or StatusConditions() would
-// change for every reader.
+// held decides whether an expression is an object a pkg/cluster value shares with a store, which a client write or a
+// write through it would change for every reader. The objects any read of a store returns uncopied are statelint's
+// clientwrite and heldwrite: held follows only what pkg/cluster hands out.
 type held struct {
 	pass *analysis.Pass
 	defs map[*types.Var]definition
 	// ownFields is whether a field of a value of a type pkg/cluster declares is a store's: it is, but in pkg/cluster
-	// itself, whose own values its fields are, for checkHeldWrites.
+	// itself, whose own values its fields are.
 	ownFields bool
-	// assigns, if set, is every assignment of each local, for checkHeldWrites to read a local as its last assignment
-	// before its use.
+	// assigns, if set, is every assignment of each local, for a write to read a local as its last assignment before
+	// its use.
 	assigns map[*types.Var][]assignment
 }
 
-func newHeld(pass *analysis.Pass) *held {
-	return &held{pass: pass, defs: definitions(pass), ownFields: true}
-}
-
-// object returns whether e is an object a store holds: a field of a value of a type pkg/cluster declares, such as a
-// NodeClaim entry's Derived.Linked.Node; the Object of an entry a read returned without a copy; a NodeView's
-// NodeClaim() or Node(); or a local variable holding one of those.
+// object returns whether e is an object a pkg/cluster value shares with a store: a field of a value of a type
+// pkg/cluster declares, such as a NodeClaim entry's Derived.Linked.Node; the Object of an entry a pkg/cluster function
+// returned; a NodeView's NodeClaim() or Node(); or a local variable holding one of those.
 func (h *held) object(e ast.Expr) bool { return h.objectDepth(e, 0) }
 
 func (h *held) objectDepth(e ast.Expr, depth int) bool {
@@ -206,7 +207,7 @@ func (h *held) objectDepth(e ast.Expr, depth int) bool {
 			return false
 		}
 		if d.ranged {
-			// An element of what a pkg/cluster read returns, such as NodePools.UnlaunchedNodeClaims.
+			// An element of what a pkg/cluster function returns, such as NodePools.UnlaunchedNodeClaims.
 			_, object := v.Type().(*types.Pointer)
 			return object && h.sharedEntry(d.rhs, depth+1)
 		}
@@ -215,10 +216,9 @@ func (h *held) objectDepth(e ast.Expr, depth int) bool {
 	return false
 }
 
-// sharedEntry returns whether e is a state.Entry, or holds entries, whose objects are a store's own: one a read
-// returned with client.UnsafeDisableDeepCopy, or a pkg/cluster function returned, such as NodePools.LaunchedNodes;
-// a parameter, which a caller may pass from either; a field of a struct, such as a disruption candidate's entry, built
-// from shared reads; or an element of any of those. An entry a read returned as a copy is the caller's own.
+// sharedEntry returns whether e is a state.Entry, or holds entries, whose objects a pkg/cluster value shares: one a
+// pkg/cluster function returned, such as NodePools.LaunchedNodes, a field of a pkg/cluster value that holds entries,
+// or an element of either.
 func (h *held) sharedEntry(e ast.Expr, depth int) bool {
 	if depth > 8 {
 		return false
@@ -230,81 +230,29 @@ func (h *held) sharedEntry(e ast.Expr, depth int) bool {
 			return false
 		}
 		d, ok := h.defs[v]
-		if !ok || d.param {
-			return holdsEntry(v.Type())
-		}
-		if d.rhs == nil {
+		if !ok || d.param || d.rhs == nil {
 			return false
 		}
 		if call, ok := ast.Unparen(d.rhs).(*ast.CallExpr); ok {
-			return h.sharedRead(call)
+			return h.clusterRead(call)
 		}
 		return h.sharedEntry(d.rhs, depth+1)
 	case *ast.SelectorExpr:
-		if s, ok := h.pass.TypesInfo.Selections[e]; ok && s.Kind() == types.FieldVal {
-			return holdsEntry(s.Type())
+		if s, ok := h.pass.TypesInfo.Selections[e]; ok && s.Kind() == types.FieldVal && s.Obj().Pkg() != nil {
+			return h.ownFields && inCluster(s.Obj().Pkg().Path()) && holdsEntry(s.Type())
 		}
 	case *ast.IndexExpr:
 		return h.sharedEntry(e.X, depth+1)
 	case *ast.CallExpr:
-		return h.sharedRead(e)
+		return h.clusterRead(e)
 	}
 	return false
 }
 
-// sharedRead returns whether a call returns entries whose objects are a store's own: a Get or List of pkg/state, or a
-// method of pkg/cluster that reads like one, such as node.Store.Unmanaged, passed client.UnsafeDisableDeepCopy, and any other
-// function or method of pkg/cluster.
-func (h *held) sharedRead(call *ast.CallExpr) bool {
+// clusterRead returns whether a call is of a pkg/cluster function or method, whose entries are a store's own.
+func (h *held) clusterRead(call *ast.CallExpr) bool {
 	fn, ok := typeutil.Callee(h.pass.TypesInfo, call).(*types.Func)
-	if !ok || fn.Pkg() == nil {
-		return false
-	}
-	switch path := fn.Pkg().Path(); {
-	case path == statePkg:
-		if fn.Name() == "Get" || fn.Name() == "List" {
-			return h.disablesDeepCopy(call)
-		}
-	case inCluster(path):
-		if fn.Name() == "Unmanaged" {
-			return h.disablesDeepCopy(call)
-		}
-		return true
-	}
-	return false
-}
-
-// disablesDeepCopy returns whether one of call's arguments is client.UnsafeDisableDeepCopy.
-func (h *held) disablesDeepCopy(call *ast.CallExpr) bool {
-	for _, arg := range call.Args {
-		sel, ok := ast.Unparen(arg).(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "UnsafeDisableDeepCopy" {
-			continue
-		}
-		if obj := h.pass.TypesInfo.ObjectOf(sel.Sel); obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == clientPkg {
-			return true
-		}
-	}
-	return false
-}
-
-// matchingFields returns the argument of a store Reader's or an Index's List call that is a client.MatchingFields or
-// client.MatchingFieldsSelector, which a store's List panics on: matching a field is an Index's List.
-func matchingFields(pass *analysis.Pass, call *ast.CallExpr) (ast.Expr, bool) {
-	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
-	if !ok || fn.Name() != "List" || fn.Pkg() == nil || fn.Pkg().Path() != statePkg {
-		return nil, false
-	}
-	sig := fn.Type().(*types.Signature)
-	if sig.Recv() == nil {
-		return nil, false
-	}
-	for _, arg := range call.Args {
-		if named(pass.TypesInfo.TypeOf(arg), clientPkg, "MatchingFields") || named(pass.TypesInfo.TypeOf(arg), clientPkg, "MatchingFieldsSelector") {
-			return arg, true
-		}
-	}
-	return nil, false
+	return ok && fn.Pkg() != nil && inCluster(fn.Pkg().Path())
 }
 
 // holdsEntry returns whether t is a state.Entry, or a pointer, slice, array or map of them.

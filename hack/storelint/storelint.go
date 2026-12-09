@@ -14,692 +14,146 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package storelint checks the state rules pkg/state/AGENTS.md lays out:
+// Package storelint checks Karpenter's layout of the state github.com/awslabs/operatorpkg/state holds: the rules that
+// name pkg/cluster and pkg/controllers. The rules that hold for any user of the state package are operatorpkg's
+// statelint (github.com/awslabs/operatorpkg/state/lint), which cmd runs alongside. Each rule is an analyzer of its own,
+// in Analyzers, and Analyzer runs them all:
 //
-//   - Stores, Derivations and indexes are built in pkg/state itself, in pkg/cluster, or in a test.
-//     A pkg/cluster function or method that builds one, itself or through its package, carries the builds fact,
-//     cluster.New aside, and outside pkg/state and pkg/cluster is called only from a controller's
-//     Register(context.Context, manager.Manager) error method, or a test: a controller passes its policy to a
-//     pkg/cluster builder, and builds nothing itself.
-//   - A store pkg/cluster builds is shared, and is added to a manager only by cluster.State.Register; outside
-//     pkg/cluster no store can be reached to add, since pkg/cluster exports only Readers.
-//   - An object a store holds is the informer cache's, so it's never passed to a client write, nor read through
-//     StatusConditions() without options.
-//   - A controller that reads stores requeues after a wall-clock deadline only, on a line that says so with
-//     //storelint:deadline <reason>, or polls what no store holds, on a line that says so with
-//     //storelint:poll <what it polls>.
-//   - Every Contribution has a statetest.ExpectContribution test in the package that declares it, the shared ones in
-//     pkg/state and pkg/utils/resources too.
-//   - A map or slice field of a store's Derived fields says what bounds it with a // bounded: comment.
-//   - pkg/cluster exports no raw *state.Store, only Readers.
-//   - A Derivation's target has a reader besides a source: waking a controller on part of an entry is Source's job.
-//   - A Derivation's field func returns the address of one field of the Derived it's given (&d.X), never its parameter,
-//     the whole Derived, in tests too: one Derivation writes one field.
-//   - A Derivation's key and value read no store's entries, outside tests: nothing recomputes them on another store's
-//     change, so a Derivation from that store carries what they need onto the source's own entry.
-//   - An object a store holds is written by nobody but its informer: outside pkg/state, tests included, nothing assigns,
-//     increments, stores an element of, deletes from or calls a Set* method of a part of one; checkHeldWrites says what
-//     it follows.
-//   - Only Derivations write Derived: outside pkg/state, tests included, nothing assigns an entry's Derived or a part
-//     of it.
-//   - Every hold is handled: outside pkg/state and tests, every path from a Reserve* that returns holds releases
-//     them, returns them, stores them on a field or passes them on, such as to a write that releases them if it
-//     definitely fails, before it returns or loops back to the Reserve*. The check is approximate; checkReservation
-//     says how.
+//   - buildsite: a store, DerivedField or index descriptor is built in pkg/cluster, a subpackage of it, or a test.
+//   - buildercall: outside pkg/cluster, a pkg/cluster builder, a function or method that builds one, itself or through
+//     what it calls (cluster.New aside), is called only from a controller's Register(context.Context, manager.Manager)
+//     error method, or a test.
+//   - storeadd: a shared store is added to a manager only by cluster.State's Register or RegisterControllers.
+//   - clusterwrite: an object a pkg/cluster value shares with a store, such as a NodeClaim entry's Derived.Linked.Node,
+//     a NodeView's NodeClaim() or Node(), or an entry a pkg/cluster function returns, is neither passed to a client
+//     write nor written through.
+//   - nodefacts: outside pkg/cluster, a node fact NodeView owns is read through the NodeView, not from a node entry.
 package storelint
 
 import (
+	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"go/types"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/go/types/typeutil"
 )
 
 const (
-	statePkg   = "sigs.k8s.io/karpenter/pkg/state"
-	clusterPkg = "sigs.k8s.io/karpenter/pkg/cluster"
-	nodePkg    = clusterPkg + "/node"
-	managerPkg = "sigs.k8s.io/controller-runtime/pkg/manager"
-	clientPkg  = "sigs.k8s.io/controller-runtime/pkg/client"
+	statePkg       = "github.com/awslabs/operatorpkg/state"
+	overlayPkg     = statePkg + "/overlay"
+	controllerPkg  = "github.com/awslabs/operatorpkg/controller"
+	karpenterPkg   = "sigs.k8s.io/karpenter"
+	clusterPkg     = karpenterPkg + "/pkg/cluster"
+	controllersPkg = karpenterPkg + "/pkg/controllers"
+	nodePkg        = clusterPkg + "/node"
+	nodeClaimPkg   = clusterPkg + "/nodeclaim"
+	managerPkg     = "sigs.k8s.io/controller-runtime/pkg/manager"
+	clientPkg      = "sigs.k8s.io/controller-runtime/pkg/client"
+	// generatedFile is the file the state generator writes a package's aliases, Fields and Equals to.
+	generatedFile = "zz_generated.state.go"
 )
 
-// builders are the pkg/state functions that build a store, a Derivation or an index.
-var builders = map[string]bool{
-	"NewObjectStore": true, "NewStore": true, "DeriveFrom": true, "NewIndex": true,
+// checker is what a rule checks a package with.
+type checker struct {
+	pass *analysis.Pass
+	in   *inspector.Inspector
+	rule string
 }
 
-// derives are the builders whose second argument is the target they write.
-var derives = map[string]bool{"DeriveFrom": true}
+// reportf reports a diagnostic of the checker's rule at pos.
+func (c *checker) reportf(pos token.Pos, format string, args ...any) {
+	c.pass.Report(analysis.Diagnostic{Pos: pos, Category: c.rule, Message: fmt.Sprintf(format, args...)})
+}
 
-// writes are the client methods that write the object they're passed with the server's response.
-var writes = map[string]bool{"Create": true, "Update": true, "Patch": true, "Delete": true}
+// rule is one of the package's rules: its analyzer's name, what it checks, the facts it exports, and the check.
+type rule struct {
+	name, doc string
+	facts     []analysis.Fact
+	check     func(*checker)
+}
 
-// readOnlyUses are the methods a Derivation target can be called with that read nothing: a source, the sync gate and a
-// close.
-var readOnlyUses = map[string]bool{"Source": true, "Synced": true, "Close": true}
+var rules = []rule{
+	{name: "buildsite", doc: "reports a store, DerivedField or index built outside pkg/cluster and tests", check: checkBuildSites},
+	{name: "buildercall", doc: "reports a pkg/cluster builder called outside a controller's Register and tests", facts: []analysis.Fact{new(builds)}, check: checkBuilderCalls},
+	{name: "storeadd", doc: "reports a shared store added to a manager outside cluster.State's Register", check: checkStoreAdds},
+	{name: "clusterwrite", doc: "reports a client write of, or a write through, an object a pkg/cluster value shares with a store", check: checkClusterWrites},
+	{name: "nodefacts", doc: "reports a node fact NodeView owns read straight from a node entry outside pkg/cluster", check: checkNodeEntryFields},
+}
 
+// Analyzers are the package's rules, an analyzer each.
+var Analyzers = func() []*analysis.Analyzer {
+	out := make([]*analysis.Analyzer, len(rules))
+	for i, r := range rules {
+		out[i] = &analysis.Analyzer{
+			Name:      r.name,
+			Doc:       r.doc,
+			Requires:  []*analysis.Analyzer{inspect.Analyzer},
+			FactTypes: r.facts,
+			Run:       func(pass *analysis.Pass) (any, error) { return nil, runRules(pass, r) },
+		}
+	}
+	return out
+}()
+
+// Analyzer runs every rule of the package.
 var Analyzer = &analysis.Analyzer{
-	Name:      "storelint",
-	Doc:       "checks where state stores are built and started, that the objects they hold aren't written, and the rules of pkg/state/AGENTS.md",
-	Requires:  []*analysis.Analyzer{inspect.Analyzer, buildssa.Analyzer},
-	Run:       run,
-	FactTypes: []analysis.Fact{new(builds)},
+	Name:     "storelint",
+	Doc:      "checks Karpenter's layout of cluster state: where stores are built, registered and written, and how they're named",
+	Requires: []*analysis.Analyzer{inspect.Analyzer},
+	FactTypes: func() []analysis.Fact {
+		var out []analysis.Fact
+		for _, r := range rules {
+			out = append(out, r.facts...)
+		}
+		return out
+	}(),
+	Run: func(pass *analysis.Pass) (any, error) { return nil, runRules(pass, rules...) },
 }
 
-// builds is the fact of a pkg/cluster function or method that builds a store, a Derivation or an index,
-// itself or through a function of its package, such as Clusters.DeriveNodeHealth: a builder, which a controller calls
-// from its Register with its policy. cluster.New, which builds the state every controller is given, carries none.
-type builds struct{ Builder bool }
-
-func (*builds) AFact()         {}
-func (*builds) String() string { return "builds" }
-
-func run(pass *analysis.Pass) (any, error) {
+func runRules(pass *analysis.Pass, rs ...rule) error {
 	in := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-	if holdsState(pass.Pkg.Path()) {
-		exportBuilders(pass)
-	}
-	h := newHeld(pass)
-	readsStores := importsAny(pass.Pkg, statePkg, clusterPkg) && pass.Pkg.Path() != statePkg
-	in.WithStack([]ast.Node{(*ast.CallExpr)(nil), (*ast.KeyValueExpr)(nil), (*ast.AssignStmt)(nil)}, func(n ast.Node, push bool, stack []ast.Node) bool {
-		if !push || isTest(pass, n.Pos()) {
-			return true
-		}
-		switch n := n.(type) {
-		case *ast.CallExpr:
-			checkCall(pass, h, n, stack)
-		case *ast.KeyValueExpr:
-			if key, ok := n.Key.(*ast.Ident); ok && key.Name == "RequeueAfter" && readsStores {
-				checkDeadline(pass, n.Pos())
-			}
-		case *ast.AssignStmt:
-			for _, lhs := range n.Lhs {
-				if sel, ok := ast.Unparen(lhs).(*ast.SelectorExpr); ok && sel.Sel.Name == "RequeueAfter" && readsStores {
-					checkDeadline(pass, n.Pos())
-				}
-			}
-		}
-		return true
-	})
-	checkContributions(pass)
-	checkBounded(pass)
-	checkExports(pass)
-	checkWakeFilters(pass, in)
-	checkNodeEntryFields(pass, in)
-	checkFieldFuncs(pass, in)
-	checkPureValues(pass, in)
-	checkDerivedWrites(pass, h, in)
-	checkHeldWrites(pass, h, in)
-	checkClaims(pass)
-	return nil, nil
-}
-
-func checkCall(pass *analysis.Pass, h *held, call *ast.CallExpr, stack []ast.Node) {
-	fn := enclosingFunc(stack)
-	if name, ok := builder(pass, call); ok && !holdsState(pass.Pkg.Path()) {
-		pass.Reportf(call.Pos(), "state.%s builds a store: build it in pkg/cluster, behind a builder a controller's Register(context.Context, manager.Manager) error calls with its policy", name)
-	}
-	if name, ok := clusterBuilder(pass, call); ok && !holdsState(pass.Pkg.Path()) && !registerMethod(pass, fn) {
-		pass.Reportf(call.Pos(), "%s builds a store: call it from a controller's Register(context.Context, manager.Manager) error", name)
-	}
-	if store, ok := addedSharedStore(pass, call); ok && !stateRegister(pass, fn) {
-		pass.Reportf(call.Pos(), "%s is a shared store: only cluster.State.Register adds it to the manager", types.ExprString(store))
-	}
-	if arg, ok := matchingFields(pass, call); ok {
-		pass.Reportf(arg.Pos(), "%s in a store's List, which panics on it: match a field with an Index's List", types.TypeString(pass.TypesInfo.TypeOf(arg), func(p *types.Package) string { return p.Name() }))
-	}
-	if obj, ok := writtenHeldObject(pass, h, call); ok {
-		pass.Reportf(call.Pos(), "%s is the informer cache's object, which a client write overwrites: write a DeepCopy", types.ExprString(obj))
-	}
-	if obj, ok := conditionsOfHeldObject(pass, h, call); ok {
-		pass.Reportf(call.Pos(), "%s is the informer cache's object, which StatusConditions() writes: pass status.WithObservedOnly()", types.ExprString(obj))
-	}
-}
-
-// builder returns the name of the pkg/state builder call calls, if it calls one.
-func builder(pass *analysis.Pass, call *ast.CallExpr) (string, bool) {
-	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
-	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != statePkg || !builders[fn.Name()] {
-		return "", false
-	}
-	if sig, ok := fn.Type().(*types.Signature); !ok || sig.Recv() != nil {
-		return "", false
-	}
-	return fn.Name(), true
-}
-
-// holdsState returns whether path is pkg/state itself or pkg/cluster, which build the shared state.
-func holdsState(path string) bool {
-	return path == statePkg || inCluster(path)
-}
-
-// inCluster returns whether path is pkg/cluster or one of its subpackages, which hold a kind's store each.
-func inCluster(path string) bool {
-	return path == clusterPkg || strings.HasPrefix(path, clusterPkg+"/")
-}
-
-// clusterBuilder returns the name of the pkg/cluster function or method call calls, if it carries the builds fact.
-func clusterBuilder(pass *analysis.Pass, call *ast.CallExpr) (string, bool) {
-	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
-	if !ok || fn.Pkg() == nil || !holdsState(fn.Pkg().Path()) {
-		return "", false
-	}
-	if !pass.ImportObjectFact(fn.Origin(), new(builds)) {
-		return "", false
-	}
-	return types.ExprString(call.Fun), true
-}
-
-// exportBuilders exports the builds fact of each function and method of the package that builds a store, a Derivation
-// or an index, itself or through a function or method of the package, or of another package,
-// that does. cluster.New builds the state a controller is given, once, where the operator is wired, and carries no
-// fact.
-func exportBuilders(pass *analysis.Pass) {
-	direct := map[*types.Func]bool{}
-	calls := map[*types.Func][]*types.Func{}
-	for _, file := range pass.Files {
-		if isTest(pass, file.Pos()) {
-			continue
-		}
-		for _, decl := range file.Decls {
-			fd, ok := decl.(*ast.FuncDecl)
-			if !ok || fd.Body == nil {
-				continue
-			}
-			obj, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func)
-			if !ok {
-				continue
-			}
-			ast.Inspect(fd.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				if _, ok := builder(pass, call); ok {
-					direct[obj] = true
-				} else if _, ok := clusterBuilder(pass, call); ok {
-					direct[obj] = true
-				} else if callee, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func); ok && callee.Pkg() == pass.Pkg {
-					calls[obj] = append(calls[obj], callee.Origin())
-				}
-				return true
-			})
-		}
-	}
-	for changed := true; changed; {
-		changed = false
-		for caller, callees := range calls {
-			if direct[caller] {
-				continue
-			}
-			for _, callee := range callees {
-				if direct[callee] {
-					direct[caller], changed = true, true
-					break
-				}
-			}
-		}
-	}
-	for fn := range direct {
-		if !stateConstructor(fn) {
-			pass.ExportObjectFact(fn, &builds{Builder: true})
-		}
-	}
-}
-
-// stateConstructor returns whether fn is cluster.New, which builds the State every controller is given.
-func stateConstructor(fn *types.Func) bool {
-	return fn.Name() == "New" && fn.Pkg().Path() == clusterPkg && fn.Type().(*types.Signature).Recv() == nil
-}
-
-// registerMethod returns whether fn is a method Register(context.Context, manager.Manager) error.
-func registerMethod(pass *analysis.Pass, fn *ast.FuncDecl) bool {
-	if fn == nil || fn.Recv == nil || fn.Name.Name != "Register" {
-		return false
-	}
-	obj, ok := pass.TypesInfo.Defs[fn.Name].(*types.Func)
-	if !ok {
-		return false
-	}
-	sig := obj.Type().(*types.Signature)
-	if sig.Params().Len() != 2 || sig.Results().Len() != 1 {
-		return false
-	}
-	return named(sig.Params().At(0).Type(), "context", "Context") &&
-		named(sig.Params().At(1).Type(), managerPkg, "Manager") &&
-		types.Identical(sig.Results().At(0).Type(), types.Universe.Lookup("error").Type())
-}
-
-// stateRegister returns whether fn is cluster.State's Register.
-func stateRegister(pass *analysis.Pass, fn *ast.FuncDecl) bool {
-	if pass.Pkg.Path() != clusterPkg || fn == nil || fn.Recv == nil || fn.Name.Name != "Register" || len(fn.Recv.List) != 1 {
-		return false
-	}
-	return named(pass.TypesInfo.TypeOf(fn.Recv.List[0].Type), clusterPkg, "State")
-}
-
-// addedSharedStore returns the shared store a manager.Manager's Add call adds: a raw store pkg/cluster builds, which
-// only pkg/cluster can reach, since it exports only Readers, which checkExports enforces; or a kind's Store, such as
-// *node.Store, which a pkg/cluster subpackage declares and which runs as a manager runnable.
-func addedSharedStore(pass *analysis.Pass, call *ast.CallExpr) (ast.Expr, bool) {
-	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
-	if !ok || fn.Name() != "Add" || fn.Pkg() == nil || fn.Pkg().Path() != managerPkg || len(call.Args) != 1 {
-		return nil, false
-	}
-	arg := ast.Unparen(call.Args[0])
-	t := pass.TypesInfo.TypeOf(arg)
-	return arg, (inCluster(pass.Pkg.Path()) && named(t, statePkg, "Store")) || kindStore(t)
-}
-
-// kindStore returns whether t is a kind's Store, which a pkg/cluster subpackage declares, such as *node.Store.
-func kindStore(t types.Type) bool {
-	if p, ok := t.(*types.Pointer); ok {
-		t = p.Elem()
-	}
-	n, ok := types.Unalias(t).(*types.Named)
-	return ok && n.Obj().Pkg() != nil && strings.HasPrefix(n.Obj().Pkg().Path(), clusterPkg+"/") && n.Obj().Name() == "Store"
-}
-
-// writtenHeldObject returns the object a client write is passed, if it's an object a store holds.
-func writtenHeldObject(pass *analysis.Pass, h *held, call *ast.CallExpr) (ast.Expr, bool) {
-	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
-	if !ok || !writes[fn.Name()] || fn.Pkg() == nil || fn.Pkg().Path() != clientPkg || len(call.Args) < 2 {
-		return nil, false
-	}
-	return ast.Unparen(call.Args[1]), h.object(call.Args[1])
-}
-
-// conditionsOfHeldObject returns the object StatusConditions() is called on without options, if it's an object a store
-// holds.
-func conditionsOfHeldObject(pass *analysis.Pass, h *held, call *ast.CallExpr) (ast.Expr, bool) {
-	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != "StatusConditions" || len(call.Args) != 0 {
-		return nil, false
-	}
-	return ast.Unparen(sel.X), h.object(sel.X)
-}
-
-// checkDeadline reports a RequeueAfter at pos unless its line carries //storelint:deadline with a reason, or
-// //storelint:poll with what it polls.
-func checkDeadline(pass *analysis.Pass, pos token.Pos) {
-	if !lineHas(pass, pos, "//storelint:deadline ") && !lineHas(pass, pos, "//storelint:poll ") {
-		pass.Reportf(pos, "RequeueAfter in a controller that reads stores: wake on a source, mark a wall-clock deadline with //storelint:deadline <reason>, or a poll of what no store holds with //storelint:poll <what it polls>")
-	}
-}
-
-// lineHas returns whether a comment on the line at pos, or the line before it, starts with directive.
-func lineHas(pass *analysis.Pass, pos token.Pos, directive string) bool {
-	line := pass.Fset.Position(pos).Line
-	for _, f := range pass.Files {
-		if pass.Fset.File(f.Pos()) != pass.Fset.File(pos) {
-			continue
-		}
-		for _, group := range f.Comments {
-			for _, c := range group.List {
-				if l := pass.Fset.Position(c.Pos()).Line; (l == line || l == line-1) && strings.HasPrefix(c.Text, directive) {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// checkContributions reports each type of the package that implements state.Contribution without a
-// statetest.ExpectContribution or ExpectContributionWith call in the package's tests. It reads the test files of the
-// package's directory, so a Contribution an external test checks through an export_test.go alias counts too. A shared
-// contribution, such as state.Count or resources.Resources, is checked once, in the package that declares it,
-// pkg/state included; a package that only uses one declares no Contribution and owes no test of it.
-func checkContributions(pass *analysis.Pass) {
-	if len(pass.Files) == 0 {
-		return
-	}
-	covered := testedNames(pass)
-	for _, name := range pass.Pkg.Scope().Names() {
-		tn, ok := pass.Pkg.Scope().Lookup(name).(*types.TypeName)
-		if !ok || tn.IsAlias() || isTest(pass, tn.Pos()) || covered[tn.Name()] || !contribution(tn) {
-			continue
-		}
-		pass.Reportf(tn.Pos(), "%s is a Contribution without a statetest.ExpectContribution test in its package", tn.Name())
-	}
-}
-
-// testedNames returns the names in the arguments of the statetest.ExpectContribution and ExpectContributionWith calls
-// of the test files in the package's directory, and the types the test files alias them to.
-func testedNames(pass *analysis.Pass) map[string]bool {
-	names := map[string]bool{}
-	aliases := map[string]string{}
-	dir := filepath.Dir(pass.Fset.File(pass.Files[0].Pos()).Name())
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return names
-	}
-	fset := token.NewFileSet()
-	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), "_test.go") {
-			continue
-		}
-		f, err := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, parser.SkipObjectResolution)
-		if err != nil {
-			continue
-		}
-		// A law check names the contributions it checks in its call or in the test function around it, such as a
-		// table of contributions it ranges over.
-		var funcs []ast.Node
-		ast.Inspect(f, func(n ast.Node) bool {
-			if n == nil {
-				funcs = funcs[:len(funcs)-1]
-				return true
-			}
-			funcs = append(funcs, n)
-			switch n := n.(type) {
-			case *ast.TypeSpec:
-				if id, ok := n.Type.(*ast.Ident); ok && n.Assign.IsValid() {
-					aliases[n.Name.Name] = id.Name
-				}
-			case *ast.CallExpr:
-				fun := n.Fun
-				if index, ok := fun.(*ast.IndexListExpr); ok {
-					fun = index.X
-				}
-				if sel, ok := fun.(*ast.SelectorExpr); !ok || !strings.HasPrefix(sel.Sel.Name, "ExpectContribution") {
-					return true
-				}
-				var scope ast.Node = n
-				for i := len(funcs) - 1; i >= 0; i-- {
-					if _, ok := funcs[i].(*ast.FuncLit); ok {
-						scope = funcs[i]
-						break
-					}
-					if _, ok := funcs[i].(*ast.FuncDecl); ok {
-						scope = funcs[i]
-						break
-					}
-				}
-				ast.Inspect(scope, func(n ast.Node) bool {
-					switch n := n.(type) {
-					case *ast.Ident:
-						names[n.Name] = true
-					case *ast.SelectorExpr:
-						names[n.Sel.Name] = true
-					}
-					return true
-				})
-			}
-			return true
-		})
-	}
-	for alias, target := range aliases {
-		if names[alias] {
-			names[target] = true
-		}
-	}
-	return names
-}
-
-// contribution returns whether the named type implements state.Contribution: Update(D, Self) D.
-func contribution(tn *types.TypeName) bool {
-	n, ok := tn.Type().(*types.Named)
-	if !ok {
-		return false
-	}
-	if _, ok := n.Underlying().(*types.Interface); ok {
-		return false
-	}
-	var update *types.Signature
-	for i := range n.NumMethods() {
-		if m := n.Method(i); m.Name() == "Update" {
-			update = m.Type().(*types.Signature)
-		}
-	}
-	if update == nil || update.Params().Len() != 2 || update.Results().Len() != 1 {
-		return false
-	}
-	self, ok := types.Unalias(update.Params().At(1).Type()).(*types.Named)
-	return ok && self.Origin() == n.Origin() && types.Identical(update.Results().At(0).Type(), update.Params().At(0).Type())
-}
-
-// checkBounded reports a map or slice field, declared in the package, of a type the package uses as a store's Derived
-// fields, without a // bounded: comment, and of the structs those fields nest.
-func checkBounded(pass *analysis.Pass) {
-	fields := map[*types.Var]*ast.Field{}
-	for _, f := range pass.Files {
-		ast.Inspect(f, func(n ast.Node) bool {
-			if field, ok := n.(*ast.Field); ok {
-				for _, name := range field.Names {
-					if v, ok := pass.TypesInfo.Defs[name].(*types.Var); ok {
-						fields[v] = field
-					}
-				}
-			}
-			return true
-		})
-	}
-	seen := map[types.Type]bool{}
-	var check func(t types.Type)
-	check = func(t types.Type) {
-		t = types.Unalias(t)
-		if seen[t] {
-			return
-		}
-		seen[t] = true
-		n, ok := t.(*types.Named)
-		if !ok || n.Obj().Pkg() == nil {
-			return
-		}
-		if n.Obj().Pkg().Path() == statePkg {
-			// A pkg/state type, such as a Value[V], holds its type arguments.
-			for i := range n.TypeArgs().Len() {
-				check(n.TypeArgs().At(i))
-			}
-			return
-		}
-		s, ok := n.Underlying().(*types.Struct)
-		if !ok || n.Obj().Pkg() != pass.Pkg {
-			return
-		}
-		for i := range s.NumFields() {
-			v := s.Field(i)
-			switch types.Unalias(v.Type()).Underlying().(type) {
-			case *types.Map, *types.Slice:
-				if field, ok := fields[v]; ok && !bounded(field) && !isTest(pass, v.Pos()) {
-					pass.Reportf(v.Pos(), "%s.%s is a collection in a store's fields: say what bounds it with a // bounded: <what> comment", n.Obj().Name(), v.Name())
-				}
-			}
-			check(v.Type())
-		}
-	}
-	for _, inst := range pass.TypesInfo.Instances {
-		n, ok := types.Unalias(inst.Type).(*types.Named)
-		if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != statePkg {
-			continue
-		}
-		switch n.Obj().Name() {
-		case "Store", "Reader", "Entry":
-		default:
-			continue
-		}
-		// Store and Reader are [K, O, D]; Entry is [O, D].
-		if args := n.TypeArgs(); args.Len() > 0 {
-			check(args.At(args.Len() - 1))
-		}
-	}
-}
-
-func bounded(field *ast.Field) bool {
-	for _, group := range []*ast.CommentGroup{field.Doc, field.Comment} {
-		if group != nil && strings.Contains(group.Text(), "bounded:") {
-			return true
-		}
-	}
-	return false
-}
-
-// checkExports reports an exported field, function result or method result of pkg/cluster or a subpackage whose type is a raw
-// *state.Store, which would let any holder write it.
-func checkExports(pass *analysis.Pass) {
-	if !inCluster(pass.Pkg.Path()) {
-		return
-	}
-	for _, name := range pass.Pkg.Scope().Names() {
-		obj := pass.Pkg.Scope().Lookup(name)
-		if isTest(pass, obj.Pos()) {
-			continue
-		}
-		switch obj := obj.(type) {
-		case *types.Func:
-			checkResults(pass, obj)
-		case *types.TypeName:
-			n, ok := obj.Type().(*types.Named)
-			if !ok {
-				continue
-			}
-			if s, ok := n.Underlying().(*types.Struct); ok {
-				for i := range s.NumFields() {
-					if f := s.Field(i); f.Exported() && named(f.Type(), statePkg, "Store") {
-						pass.Reportf(f.Pos(), "%s.%s exports a raw store: export its Reader", obj.Name(), f.Name())
-					}
-				}
-			}
-			for i := range n.NumMethods() {
-				checkResults(pass, n.Method(i))
-			}
-		}
-	}
-}
-
-func checkResults(pass *analysis.Pass, fn *types.Func) {
-	if !fn.Exported() {
-		return
-	}
-	results := fn.Type().(*types.Signature).Results()
-	for i := range results.Len() {
-		if named(results.At(i).Type(), statePkg, "Store") {
-			pass.Reportf(fn.Pos(), "%s returns a raw store: return its Reader", fn.Name())
-		}
-	}
-}
-
-// checkWakeFilters reports a Derivation whose target, a variable or field the package declares, is read only as a
-// source: every use of it is the Derivation's target, a Source, Synced or Close call, or an assignment.
-func checkWakeFilters(pass *analysis.Pass, in *inspector.Inspector) {
-	targets := map[types.Object]*ast.CallExpr{}
-	derivations := map[*ast.CallExpr]bool{}
-	in.WithStack([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node, push bool, stack []ast.Node) bool {
-		call := n.(*ast.CallExpr)
-		name, ok := builder(pass, call)
-		if !push || !ok || !derives[name] || len(call.Args) < 2 || isTest(pass, call.Pos()) {
-			return true
-		}
-		if obj := objectOf(pass, call.Args[1]); obj != nil && obj.Pkg() == pass.Pkg {
-			targets[obj] = call
-			// A Derivation whose result is kept is kept for its Reserve or its Remove, which read the target.
-			if len(stack) > 1 {
-				if _, ok := stack[len(stack)-2].(*ast.ExprStmt); !ok {
-					derivations[call] = true
-				}
-			}
-		}
-		return true
-	})
-	read := map[types.Object]bool{}
-	in.WithStack([]ast.Node{(*ast.Ident)(nil)}, func(n ast.Node, push bool, stack []ast.Node) bool {
-		ident := n.(*ast.Ident)
-		obj := pass.TypesInfo.Uses[ident]
-		if !push || obj == nil {
-			return true
-		}
-		if _, ok := targets[obj]; !ok {
-			return true
-		}
-		if !readOnlyUse(pass, ident, stack, targets[obj]) {
-			read[obj] = true
-		}
-		return true
-	})
-	for obj, call := range targets {
-		if !read[obj] && !derivations[call] {
-			pass.Reportf(call.Pos(), "%s is read only as a source: wake on the source store's Source, narrowed, instead of deriving a store to filter wakes", obj.Name())
-		}
-	}
-}
-
-// readOnlyUse returns whether the use of a Derivation target at ident reads nothing of its entries.
-func readOnlyUse(pass *analysis.Pass, ident *ast.Ident, stack []ast.Node, derive *ast.CallExpr) bool {
-	// The use is ident itself, or the selector of a field whose Sel is ident.
-	i := len(stack) - 1
-	var use ast.Node = ident
-	if i > 0 {
-		if sel, ok := stack[i-1].(*ast.SelectorExpr); ok && sel.Sel == ident {
-			use, i = sel, i-1
-		}
-	}
-	if i == 0 {
-		return false
-	}
-	switch parent := stack[i-1].(type) {
-	case *ast.CallExpr:
-		return parent == derive && len(parent.Args) > 1 && ast.Unparen(parent.Args[1]) == use
-	case *ast.AssignStmt:
-		for _, lhs := range parent.Lhs {
-			if lhs == use {
-				return true
-			}
-		}
-	case *ast.SelectorExpr:
-		if parent.X == use && readOnlyUses[parent.Sel.Name] && i > 1 {
-			_, called := stack[i-2].(*ast.CallExpr)
-			return called
-		}
-	case *ast.KeyValueExpr:
-		// A composite literal's field initialized with the store, as a constructor does.
-		return parent.Value == use
-	}
-	return false
-}
-
-// objectOf returns the variable or field e names, or nil.
-func objectOf(pass *analysis.Pass, e ast.Expr) types.Object {
-	switch e := ast.Unparen(e).(type) {
-	case *ast.Ident:
-		return pass.TypesInfo.Uses[e]
-	case *ast.SelectorExpr:
-		if s, ok := pass.TypesInfo.Selections[e]; ok && s.Kind() == types.FieldVal {
-			return s.Obj()
-		}
+	for _, r := range rs {
+		r.check(&checker{pass: pass, in: in, rule: r.name})
 	}
 	return nil
 }
 
-// importsAny returns whether pkg imports any of paths directly.
-func importsAny(pkg *types.Package, paths ...string) bool {
-	for _, imp := range pkg.Imports() {
-		for _, path := range paths {
-			if imp.Path() == path {
-				return true
-			}
-		}
-	}
-	return false
+// inCluster returns whether path is pkg/cluster or one of its subpackages, which hold the shared state.
+func inCluster(path string) bool {
+	return path == clusterPkg || strings.HasPrefix(path, clusterPkg+"/")
 }
+
+// inControllers returns whether path is pkg/controllers or one of its subpackages.
+func inControllers(path string) bool {
+	return path == controllersPkg || strings.HasPrefix(path, controllersPkg+"/")
+}
+
+// inState returns whether path is the state package or one of its subpackages.
+func inState(path string) bool {
+	return path == statePkg || strings.HasPrefix(path, statePkg+"/")
+}
+
+// pkgPath returns the path of pkg, without the test variant's suffix.
+func pkgPath(pkg *types.Package) string { return strings.TrimSuffix(pkg.Path(), "_test") }
 
 func isTest(pass *analysis.Pass, pos token.Pos) bool {
 	f := pass.Fset.File(pos)
 	return f != nil && strings.HasSuffix(f.Name(), "_test.go")
 }
 
+// isGenerated returns whether pos is in the state generator's file.
+func isGenerated(fset *token.FileSet, pos token.Pos) bool {
+	f := fset.File(pos)
+	return f != nil && strings.HasSuffix(f.Name(), "/"+generatedFile)
+}
+
 // named returns whether t, or what it points to, is a named type of pkg called name, or of any name if name is empty.
 func named(t types.Type, pkg, name string) bool {
-	if p, ok := t.(*types.Pointer); ok {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
 		t = p.Elem()
 	}
 	n, ok := types.Unalias(t).(*types.Named)
@@ -707,6 +161,15 @@ func named(t types.Type, pkg, name string) bool {
 		return false
 	}
 	return n.Obj().Pkg().Path() == pkg && (name == "" || n.Obj().Name() == name)
+}
+
+// namedOf returns the named type t is, or points to.
+func namedOf(t types.Type) (*types.Named, bool) {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := types.Unalias(t).(*types.Named)
+	return n, ok && n.Obj().Pkg() != nil
 }
 
 // enclosingFunc returns the function declaration the innermost node of stack is in, or nil at package level.
@@ -717,4 +180,42 @@ func enclosingFunc(stack []ast.Node) *ast.FuncDecl {
 		}
 	}
 	return nil
+}
+
+// docHas returns whether a doc comment carries a line that starts with directive: a //-directive, such as
+// //storelint:hydrator, as the comment itself, or a marker, such as +state:equal, as its text.
+func docHas(doc *ast.CommentGroup, directive string) bool {
+	if doc == nil {
+		return false
+	}
+	for _, c := range doc.List {
+		text := c.Text
+		if !strings.HasPrefix(directive, "//") {
+			text = strings.TrimSpace(strings.TrimPrefix(text, "//"))
+		}
+		if text == directive || strings.HasPrefix(text, directive+" ") || strings.HasPrefix(text, directive+",") || strings.HasPrefix(text, directive+":") || strings.HasPrefix(text, directive+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+// typeSpecs calls fn with each type declaration of the package's files and its doc comment.
+func typeSpecs(pass *analysis.Pass, fn func(ts *ast.TypeSpec, doc *ast.CommentGroup)) {
+	for _, f := range pass.Files {
+		for _, decl := range f.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				ts := spec.(*ast.TypeSpec)
+				doc := ts.Doc
+				if doc == nil && len(gd.Specs) == 1 {
+					doc = gd.Doc
+				}
+				fn(ts, doc)
+			}
+		}
+	}
 }
