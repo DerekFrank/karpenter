@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"github.com/awslabs/operatorpkg/serrors"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -31,7 +33,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 )
@@ -41,7 +42,7 @@ type Liveness struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
 	// registrations records the NodeClaim's launch outcome on its NodePool.
-	registrations *karpentercluster.Registrations
+	registrations *nodepool.Registrations
 }
 
 // registrationTimeout is a heuristic time that we expect the node to register within
@@ -106,7 +107,7 @@ func (l *Liveness) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reco
 // recordFailure records that the NodeClaim failed to launch or register, with the launch failure's reason and message
 // when it didn't launch.
 func (l *Liveness) recordFailure(ctx context.Context, nodeClaim *v1.NodeClaim) error {
-	outcome := karpentercluster.RegistrationOutcome{Reason: "RegistrationFailed", Message: "Failed to register node"}
+	outcome := nodepool.RegistrationOutcome{Reason: "RegistrationFailed", Message: "Failed to register node"}
 	if launched := nodeClaim.StatusConditions().Get(v1.ConditionTypeLaunched); !launched.IsTrue() {
 		outcome.Reason, outcome.Message = launched.Reason, launched.Message
 	}

@@ -23,6 +23,10 @@ import (
 	"sync"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -62,8 +66,8 @@ func healthNode(name, nodePool string, bad bool) *corev1.Node {
 // cluster, as legacy repair's Register does.
 type legacyHealth struct {
 	s         State
-	nodePools *UnhealthyNodes[string]
-	cluster   *UnhealthyNodes[Cluster]
+	nodePools *clusternode.Unhealthy[string]
+	cluster   *clusternode.Unhealthy[clusterwide.Cluster]
 }
 
 func deriveLegacyHealth(s State, unhealthy func(*corev1.Node) bool) legacyHealth {
@@ -74,11 +78,11 @@ func deriveLegacyHealth(s State, unhealthy func(*corev1.Node) bool) legacyHealth
 	}
 }
 
-func (h legacyHealth) NodePool(name string) NodeCounts {
+func (h legacyHealth) NodePool(name string) clusternode.Counts {
 	return derivedOf(h.s.NodePools.Reader, name).LegacyNodeHealth
 }
-func (h legacyHealth) Cluster() NodeCounts {
-	return derivedOf(h.s.Cluster.Reader, TheCluster).NodeHealth
+func (h legacyHealth) Cluster() clusternode.Counts {
+	return derivedOf(h.s.Cluster.Reader, clusterwide.TheCluster).NodeHealth
 }
 
 // start starts both counts' sources on queue, and waits for them to sync.
@@ -120,29 +124,29 @@ var _ = Describe("NodeHealth", func() {
 			Status:     v1.NodeClaimStatus{ProviderID: "fake://launching"},
 		}))
 
-		health := func(name string) func() NodeCounts {
-			return func() NodeCounts { return derivedOf(nodePools.Reader, name).NodeHealth }
+		health := func(name string) func() clusternode.Counts {
+			return func() clusternode.Counts { return derivedOf(nodePools.Reader, name).NodeHealth }
 		}
-		Eventually(health("a")).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 1}))
-		Eventually(health("b")).Should(Equal(NodeCounts{Nodes: 1, Unhealthy: 1}))
-		Expect(derivedOf(nodePools.Reader, "missing").NodeHealth).To(Equal(NodeCounts{}))
+		Eventually(health("a")).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 1}))
+		Eventually(health("b")).Should(Equal(clusternode.Counts{Nodes: 1, Unhealthy: 1}))
+		Expect(derivedOf(nodePools.Reader, "missing").NodeHealth).To(Equal(clusternode.Counts{}))
 
 		// A Node that recovers stops counting as unhealthy.
 		apply(suiteNode("a-1", "a", false))
-		Eventually(health("a")).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 0}))
+		Eventually(health("a")).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 0}))
 		// A Node that moves between NodePools moves its count.
 		b1 := suiteNode("b-1", "a", true)
 		apply(b1)
-		Eventually(health("a")).Should(Equal(NodeCounts{Nodes: 4, Unhealthy: 1}))
-		Eventually(health("b")).Should(Equal(NodeCounts{}))
+		Eventually(health("a")).Should(Equal(clusternode.Counts{Nodes: 4, Unhealthy: 1}))
+		Eventually(health("b")).Should(Equal(clusternode.Counts{}))
 
 		// A Node that's gone stops counting, and a NodePool without Nodes leaves nothing behind.
 		remove(b1)
-		Eventually(func() NodePoolFields {
+		Eventually(func() nodepool.Derived {
 			e, _ := nodePools.Get("b")
 			return e.Derived
 		}).Should(BeZero(), "NodePool b has fields after its last Node went")
-		Eventually(health("a")).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 0}))
+		Eventually(health("a")).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 0}))
 	})
 	It("should enqueue the unhealthy Nodes counted where the counts change, with Source", func() {
 		s := newSuiteState(testContext())
@@ -201,8 +205,8 @@ var _ = Describe("NodeHealth", func() {
 		// a-3 turning unhealthy changes NodePool a's counts and the cluster's, which count the foreign a-1: the unhealthy
 		// Nodes enqueue accepts are enqueued, and a-1 isn't.
 		apply(suiteNode("a-3", "a", true))
-		Eventually(func() NodeCounts { return h.NodePool("a") }).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 3}))
-		Eventually(h.Cluster).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 3}))
+		Eventually(func() clusternode.Counts { return h.NodePool("a") }).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 3}))
+		Eventually(h.Cluster).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 3}))
 		var woken []string
 		Eventually(func() []string {
 			for queue.Len() > 0 {
@@ -266,11 +270,11 @@ var _ = Describe("NodeHealth", func() {
 		apply(suiteNode("a-1", "a", true), suiteNode("a-2", "a", false))
 		// Unhealthy here is a Node without the BadNode condition, the opposite of the matcher's.
 		h := deriveLegacyHealth(s, func(node *corev1.Node) bool { return len(node.Status.Conditions) == 0 })
-		Expect(h.NodePool("a")).To(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
+		Expect(h.NodePool("a")).To(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
 		apply(suiteNode("a-3", "a", false))
-		Eventually(func() NodeCounts { return h.NodePool("a") }).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 2}))
-		Eventually(func() NodeCounts { return derivedOf(s.NodePools.Reader, "a").NodeHealth }).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 1}))
-		Eventually(h.Cluster).Should(Equal(NodeCounts{Nodes: 3, Unhealthy: 2}))
+		Eventually(func() clusternode.Counts { return h.NodePool("a") }).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 2}))
+		Eventually(func() clusternode.Counts { return derivedOf(s.NodePools.Reader, "a").NodeHealth }).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 1}))
+		Eventually(h.Cluster).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 2}))
 	})
 	// Writers race through env.Client, creating, changing and removing Nodes under a few names, and the counts settle
 	// on a recount of the Node store.
@@ -319,7 +323,7 @@ var _ = Describe("NodeHealth", func() {
 		}
 		wg.Wait()
 		Eventually(func(g Gomega) {
-			want := map[string]NodeCounts{}
+			want := map[string]clusternode.Counts{}
 			for _, e := range c.Nodes.List() {
 				node := e.Object
 				bad := len(c.RepairPolicyMatcher.Match(node)) > 0
@@ -332,9 +336,9 @@ var _ = Describe("NodeHealth", func() {
 				counts.Unhealthy += lo.Ternary(bad, 1, 0)
 				want[name] = counts
 			}
-			got := map[string]NodeCounts{}
+			got := map[string]clusternode.Counts{}
 			for _, name := range pools[1:] {
-				if health := derivedOf(c.NodePools.Reader, name).NodeHealth; health != (NodeCounts{}) {
+				if health := derivedOf(c.NodePools.Reader, name).NodeHealth; health != (clusternode.Counts{}) {
 					got[name] = health
 				}
 			}
@@ -342,9 +346,9 @@ var _ = Describe("NodeHealth", func() {
 		}).Should(Succeed())
 	})
 	It("should keep the contribution laws for node counts", func() {
-		for _, base := range []NodeCounts{{}, {Nodes: 3, Unhealthy: 1}} {
-			statetest.ExpectContribution(GinkgoT(), base, newNodeCount(false), newNodeCount(true))
-			statetest.ExpectContribution(GinkgoT(), base, newNodeCount(true), newNodeCount(false))
+		for _, base := range []clusternode.Counts{{}, {Nodes: 3, Unhealthy: 1}} {
+			statetest.ExpectContribution(GinkgoT(), base, clusternode.NewCount(false), clusternode.NewCount(true))
+			statetest.ExpectContribution(GinkgoT(), base, clusternode.NewCount(true), clusternode.NewCount(false))
 		}
 	})
 })

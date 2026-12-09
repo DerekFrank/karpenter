@@ -26,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -260,7 +262,7 @@ var _ = Describe("Simulate Scheduling", func() {
 		nodePoolMap, nodePoolToInstanceTypesMap := disruption.BuildNodePoolMap(ctx, cs.NodePools, cloudProvider, cs.InstanceTypes)
 
 		// Mark all nodeclaims as marked for deletion
-		marks := lo.Map(nodeClaims, func(nc *v1.NodeClaim, _ int) *karpentercluster.DisruptionHold {
+		marks := lo.Map(nodeClaims, func(nc *v1.NodeClaim, _ int) *nodepool.DisruptionHold {
 			return ExpectMarkedForDeletion(cs, nc.Name)
 		})
 		marks[0].Release()
@@ -648,7 +650,7 @@ var _ = Describe("Disruption Taints", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 		// A command marked the NodeClaim, as the queue does, and never released its hold.
-		hold, ok := cs.Deletion.Reserve(nodeClaim.Name, time.Hour, func(karpentercluster.NodePoolEntry) bool { return true })
+		hold, ok := cs.Deletion.Reserve(nodeClaim.Name, time.Hour, func(nodepool.Entry) bool { return true })
 		Expect(ok).To(BeTrue())
 		Expect(hold.Mark(true)).To(BeTrue())
 

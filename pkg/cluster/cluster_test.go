@@ -21,6 +21,8 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -40,16 +42,16 @@ var _ = Describe("Cluster", func() {
 		}
 		apply(unlaunched, launched, deleting, unmanaged, managed)
 		markDeleting(deleting)
-		Eventually(func() ClusterDerived { return derivedOf(s.Cluster.Reader, TheCluster) }).Should(Equal(ClusterDerived{UnlaunchedNodeClaims: 1, LaunchedNodeClaims: 2, UnmanagedNodes: 1}))
+		Eventually(func() clusterwide.Derived { return derivedOf(s.Cluster.Reader, clusterwide.TheCluster) }).Should(Equal(clusterwide.Derived{UnlaunchedNodeClaims: 1, LaunchedNodeClaims: 2, UnmanagedNodes: 1}))
 
 		// A NodeClaim that launches moves its count, and a Node that gains the NodePool label is no longer unmanaged.
 		unlaunched.Status.ProviderID = "fake://unlaunched"
 		unmanaged.Labels[v1.NodePoolLabelKey] = "a"
 		apply(unlaunched, unmanaged)
-		Eventually(func() ClusterDerived { return derivedOf(s.Cluster.Reader, TheCluster) }).Should(Equal(ClusterDerived{LaunchedNodeClaims: 3}))
+		Eventually(func() clusterwide.Derived { return derivedOf(s.Cluster.Reader, clusterwide.TheCluster) }).Should(Equal(clusterwide.Derived{LaunchedNodeClaims: 3}))
 
 		remove(unlaunched, launched, deleting)
-		Eventually(func() ClusterDerived { return derivedOf(s.Cluster.Reader, TheCluster) }).Should(BeZero())
+		Eventually(func() clusterwide.Derived { return derivedOf(s.Cluster.Reader, clusterwide.TheCluster) }).Should(BeZero())
 	})
 	It("should enforce CapacityQuotas with the CapacityQuota feature gate, and be synced without it", func() {
 		gated := newSuiteState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}))
@@ -70,17 +72,17 @@ var _ = Describe("Cluster", func() {
 			node.UID, node.ResourceVersion = "", ""
 		}
 		apply(nodes[0], nodes[1])
-		Expect(derivedOf(s.Cluster.Reader, TheCluster).NodeHealth).To(BeZero(), "counted before a controller derives it")
+		Expect(derivedOf(s.Cluster.Reader, clusterwide.TheCluster).NodeHealth).To(BeZero(), "counted before a controller derives it")
 		bad := func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 }
 		s.Cluster.DeriveNodeHealth(s.Nodes, bad)
 		s.NodePools.DeriveLegacyNodeHealth(s.Nodes, bad)
-		Eventually(func() NodeCounts { return derivedOf(s.Cluster.Reader, TheCluster).NodeHealth }).Should(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
-		Eventually(func() NodeCounts { return derivedOf(s.NodePools.Reader, "a").LegacyNodeHealth }).Should(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
+		Eventually(func() clusternode.Counts { return derivedOf(s.Cluster.Reader, clusterwide.TheCluster).NodeHealth }).Should(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
+		Eventually(func() clusternode.Counts { return derivedOf(s.NodePools.Reader, "a").LegacyNodeHealth }).Should(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
 
 		// A second build of the same field is a double registration.
 		every := func(*corev1.Node) bool { return true }
-		Expect(func() { s.Cluster.DeriveNodeHealth(s.Nodes, every) }).To(PanicWith(ContainSubstring("ClusterDerived.NodeHealth")))
-		Expect(func() { s.NodePools.DeriveLegacyNodeHealth(s.Nodes, every) }).To(PanicWith(ContainSubstring("NodePoolFields.LegacyNodeHealth")))
-		Consistently(func() NodeCounts { return derivedOf(s.Cluster.Reader, TheCluster).NodeHealth }).Should(Equal(NodeCounts{Nodes: 2, Unhealthy: 1}))
+		Expect(func() { s.Cluster.DeriveNodeHealth(s.Nodes, every) }).To(PanicWith(ContainSubstring("clusterwide.Derived.NodeHealth")))
+		Expect(func() { s.NodePools.DeriveLegacyNodeHealth(s.Nodes, every) }).To(PanicWith(ContainSubstring("nodepool.Derived.LegacyNodeHealth")))
+		Consistently(func() clusternode.Counts { return derivedOf(s.Cluster.Reader, clusterwide.TheCluster).NodeHealth }).Should(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
 	})
 })

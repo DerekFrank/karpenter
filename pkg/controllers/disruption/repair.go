@@ -24,6 +24,8 @@ import (
 	"sort"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/awslabs/operatorpkg/status"
@@ -37,7 +39,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
@@ -210,7 +211,7 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 			// reservation; a non-zero result's slot is consumed by the replacement staged below. Full reservations are
 			// checked first so the delete-only path never takes a slot. The reservation checks replicas again,
 			// atomically, against the nodes other reservers hold too.
-			var reservations karpentercluster.Reservations
+			var reservations nodepool.Reservations
 			if !reservationsFull {
 				var overReplicas bool
 				reservations, overReplicas = r.nodePools.ReserveReplacements(np.Name, lo.FromPtr(np.Spec.Replicas), nodeLimit, 1)
@@ -291,7 +292,7 @@ func (r *Repair) commitReboot(ctx context.Context, candidate *Candidate) (bool, 
 		return false, nil
 	}
 	// A node that counts toward no budget, such as one that hasn't initialized, holds nothing and is always admitted.
-	hold := r.nodePools.ReserveDisruption(nodeClaim.Name, karpentercluster.ReservationTTL, budgetAllows(r.clock, r.Reason()))
+	hold := r.nodePools.ReserveDisruption(nodeClaim.Name, nodepool.ReservationTTL, budgetAllows(r.clock, r.Reason()))
 	if hold == nil {
 		return false, nil
 	}

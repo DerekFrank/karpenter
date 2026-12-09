@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"github.com/awslabs/operatorpkg/object"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -32,7 +34,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	nodeclaimlifecycle "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -514,7 +515,7 @@ var _ = Describe("Registration", func() {
 		ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
 		Expect(ExpectExists(ctx, env.Client, nodeClaim).StatusConditions().Get(v1.ConditionTypeRegistered).IsTrue()).To(BeTrue())
 
-		expectRegistrationHealth(nodePool, karpentercluster.RegistrationHealthy)
+		expectRegistrationHealth(nodePool, nodepool.RegistrationHealthy)
 		stored := ExpectExists(ctx, env.Client, nodePool)
 		Expect(stored.ResourceVersion).To(Equal(nodePool.ResourceVersion), "the lifecycle controller wrote the NodePool")
 		Expect(stored.StatusConditions().Get(v1.ConditionTypeNodeRegistrationHealthy).IsUnknown()).To(BeTrue())
@@ -599,7 +600,7 @@ var _ = Describe("Registration", func() {
 		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim2)
 
 		// NodeClaim registration failed twice which is greater than our threshold so update the NodeRegistrationHealthy status condition
-		expectRegistrationHealth(nodePool, karpentercluster.RegistrationUnhealthy)
+		expectRegistrationHealth(nodePool, nodepool.RegistrationUnhealthy)
 		expectNodeRegistrationHealthy(nodePool, metav1.ConditionFalse)
 		ExpectFinalizersRemoved(ctx, env.Client, nodeClaim1, nodeClaim2)
 		ExpectNotFound(ctx, env.Client, nodeClaim1, nodeClaim2)
@@ -633,7 +634,7 @@ var _ = Describe("Registration", func() {
 		Expect(nodeClaim3.StatusConditions().Get(v1.ConditionTypeRegistered).IsTrue()).To(BeTrue())
 		Expect(nodeClaim3.Status.NodeName).To(Equal(node.Name))
 
-		expectRegistrationHealth(nodePool, karpentercluster.RegistrationUnhealthy)
+		expectRegistrationHealth(nodePool, nodepool.RegistrationUnhealthy)
 		expectNodeRegistrationHealthy(nodePool, metav1.ConditionFalse)
 	})
 	It("should not update NodeRegistrationHealthy status condition if nodePool owning the nodeClaim is deleted", func() {
@@ -681,7 +682,7 @@ var _ = Describe("Registration", func() {
 		node := test.Node(test.NodeOptions{ProviderID: nodeClaim.Status.ProviderID, Taints: []corev1.Taint{v1.UnregisteredNoExecuteTaint}})
 		ExpectApplied(ctx, env.Client, node)
 		ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
-		expectRegistrationHealth(nodePool, karpentercluster.RegistrationUnknown)
+		expectRegistrationHealth(nodePool, nodepool.RegistrationUnknown)
 		expectNodeRegistrationHealthy(nodePool, metav1.ConditionUnknown)
 
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)

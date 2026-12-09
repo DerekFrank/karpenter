@@ -25,6 +25,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
@@ -42,7 +44,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -67,7 +68,7 @@ type Controller struct {
 	cloudProvider cloudprovider.CloudProvider
 	nodeClaims    *nodeclaim.Store
 	podsByNode    *clusterpod.Index[string]
-	nodePools     *karpentercluster.NodePools
+	nodePools     *nodepool.Store
 	instanceTypes *instancetype.Store
 	queue         *Queue
 
@@ -85,7 +86,7 @@ func NewController(
 	cloudProvider cloudprovider.CloudProvider,
 	nodeClaims *nodeclaim.Store,
 	podsByNode *clusterpod.Index[string],
-	nodePools *karpentercluster.NodePools,
+	nodePools *nodepool.Store,
 	instanceTypes *instancetype.Store,
 	queue *Queue,
 ) *Controller {

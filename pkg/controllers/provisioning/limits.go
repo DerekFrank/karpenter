@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
+
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -30,7 +32,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	scheduler "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
@@ -103,7 +104,7 @@ func (p *Provisioner) reserveLimits(ctx context.Context, nodePool *v1.NodePool, 
 		reservations.Release()
 		return nil, ErrCapacityQuotasNotSynced
 	}
-	quotaReservation, refused := p.capacityQuotas.Reserve(n.Name, karpentercluster.LaunchRequirements(n.Requirements, n.InstanceTypeOptions), value, replacing)
+	quotaReservation, refused := p.capacityQuotas.Reserve(n.Name, capacityquota.LaunchRequirements(n.Requirements, n.InstanceTypeOptions), value, replacing)
 	if refused != nil {
 		// A refused Reserve holds nothing; releasing what it returned keeps that true if it ever returns some.
 		quotaReservation.Release()

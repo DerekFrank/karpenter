@@ -20,7 +20,8 @@ import (
 	"context"
 	"testing"
 
-	"sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/controllers/nodepool/registrationhealth"
 
 	"github.com/awslabs/operatorpkg/object"
@@ -49,8 +50,8 @@ var (
 	cloudProvider *fake.CloudProvider
 	nodePool      *v1.NodePool
 	nodeClass     *v1alpha1.TestNodeClass
-	registrations *cluster.Registrations
-	nodePools     *cluster.NodePools
+	registrations *nodepool.Registrations
+	nodePools     *nodepool.Store
 )
 
 func TestAPIs(t *testing.T) {
@@ -80,7 +81,7 @@ var _ = AfterSuite(func() {
 
 // record records a launch outcome for the NodePool's current spec, as the NodeClaim lifecycle controller does.
 func record(registered bool) {
-	outcome := cluster.RegistrationOutcome{Registered: registered}
+	outcome := nodepool.RegistrationOutcome{Registered: registered}
 	if !registered {
 		outcome.Reason, outcome.Message = "InsufficientCapacity", "no capacity"
 	}
@@ -157,7 +158,7 @@ var _ = Describe("RegistrationHealth", func() {
 		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
 		expectCondition(metav1.ConditionTrue)
 
-		Expect(registrations.Record(nodePool, nodeClass.GetGeneration(), cluster.RegistrationOutcome{Reason: "RegistrationFailed", Message: "Failed to register node"})).To(Succeed())
+		Expect(registrations.Record(nodePool, nodeClass.GetGeneration(), nodepool.RegistrationOutcome{Reason: "RegistrationFailed", Message: "Failed to register node"})).To(Succeed())
 		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
 		expectCondition(metav1.ConditionFalse)
 		cond := nodePool.StatusConditions().Get(v1.ConditionTypeNodeRegistrationHealthy)
@@ -209,7 +210,7 @@ var _ = Describe("RegistrationHealth", func() {
 		apply()
 		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
 		expectCondition(metav1.ConditionUnknown)
-		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnknown))
+		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnknown))
 	})
 	// After a restart nothing is recorded, and a condition observed for the current spec stands.
 	DescribeTable("should keep a persisted NodeRegistrationHealthy status condition when no outcomes are recorded",
@@ -235,10 +236,10 @@ var _ = Describe("RegistrationHealth", func() {
 		apply()
 		record(false)
 		record(false)
-		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnhealthy))
+		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnhealthy))
 
 		ExpectDeleted(ctx, env.Client, nodePool)
-		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnknown))
+		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnknown))
 	})
 	It("should drop the launch outcomes of a NodePool replaced by another of the same name", func() {
 		apply()
@@ -254,8 +255,8 @@ var _ = Describe("RegistrationHealth", func() {
 		})
 		ExpectApplied(ctx, env.Client, replacement)
 		replacement = ExpectExists(ctx, env.Client, replacement)
-		Expect(nodePools.RegistrationHealth(replacement, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnknown))
-		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(cluster.RegistrationUnknown))
+		Expect(nodePools.RegistrationHealth(replacement, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnknown))
+		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnknown))
 	})
 })
 
@@ -285,16 +286,16 @@ var _ = Describe("RegistrationHealth Wakes", func() {
 
 		// Each step drains the queue until it's quiet first, so a late wake of the step before can't stand in for its own.
 		ExpectQuiet(queue)
-		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Registered: true})).To(Succeed())
+		Expect(registrations.Record(np, 1, nodepool.RegistrationOutcome{Registered: true})).To(Succeed())
 		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once an outcome makes it healthy")
 		ExpectQuiet(queue)
-		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Registered: true})).To(Succeed())
-		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
+		Expect(registrations.Record(np, 1, nodepool.RegistrationOutcome{Registered: true})).To(Succeed())
+		Expect(registrations.Record(np, 1, nodepool.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
 		Consistently(drain).Should(BeEmpty(), "want nothing for outcomes that leave its health")
-		Expect(registrations.Record(np, 1, cluster.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
+		Expect(registrations.Record(np, 1, nodepool.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
 		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once an outcome makes it unhealthy")
 		ExpectQuiet(queue)
-		Expect(registrations.Record(np, 2, cluster.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
+		Expect(registrations.Record(np, 2, nodepool.RegistrationOutcome{Reason: "Failed"})).To(Succeed())
 		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once outcomes are recorded for a new spec")
 
 		ExpectQuiet(queue)

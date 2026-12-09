@@ -20,6 +20,8 @@ import (
 	"context"
 	"strings"
 
+	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/samber/lo"
@@ -30,7 +32,6 @@ import (
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 )
@@ -87,14 +88,14 @@ var (
 )
 
 type Controller struct {
-	nodePools     *karpentercluster.NodePools
+	nodePools     *clusternodepool.Store
 	cloudProvider cloudprovider.CloudProvider
 	clock         clock.Clock
 }
 
 // NewController returns the NodePool metrics, which read cluster state's NodePools and their cost at scrape time, as
 // of clk.
-func NewController(clk clock.Clock, nodePools *karpentercluster.NodePools, cloudProvider cloudprovider.CloudProvider) *Controller {
+func NewController(clk clock.Clock, nodePools *clusternodepool.Store, cloudProvider cloudprovider.CloudProvider) *Controller {
 	return &Controller{nodePools: nodePools, cloudProvider: cloudProvider, clock: clk}
 }
 
@@ -122,7 +123,7 @@ func (c *Controller) collect(emit metrics.Emit) {
 			continue
 		}
 		emit.Gauge(ClusterCost, e.Derived.Cost.PerHour(), nodePool.Name)
-		if _, until, backedOff := karpentercluster.DriftBackoffAt(e, now); backedOff {
+		if _, until, backedOff := clusternodepool.DriftBackoffAt(e, now); backedOff {
 			emit.Gauge(DriftBackoffSeconds, until.Sub(now).Seconds(), nodePool.Name)
 		}
 		for _, g := range []struct {

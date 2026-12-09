@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -38,15 +40,15 @@ import (
 var _ = Describe("Deletion", func() {
 	var s State
 	// withinOne admits while at most one of the NodePool's nodes counts as disrupting, with the hold counted.
-	withinOne := func(e NodePoolEntry) bool { return e.Derived.Disruption.Disrupting <= 1 }
-	disruption := func() NodePoolDisruption { return derivedOf(s.NodePools.Reader, "np").Disruption }
+	withinOne := func(e nodepool.Entry) bool { return e.Derived.Disruption.Disrupting <= 1 }
+	disruption := func() nodepool.Disruption { return derivedOf(s.NodePools.Reader, "np").Disruption }
 	deleting := func(name string) bool {
 		e, _ := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
 		return nodeclaim.ViewOfNodeClaim(e).Deleting()
 	}
 	// reserveAndMark takes both of a candidate's holds, as the disruption queue does, and returns them, or nil if
 	// either was refused.
-	reserveAndMark := func(name string, ttl time.Duration) *DisruptionHold {
+	reserveAndMark := func(name string, ttl time.Duration) *nodepool.DisruptionHold {
 		hold, ok := s.Deletion.Reserve(name, ttl, withinOne)
 		if !ok || !hold.Mark(true) {
 			return nil
@@ -127,7 +129,7 @@ var _ = Describe("Deletion", func() {
 		for i := range 50 {
 			pod := types.NamespacedName{Namespace: "default", Name: fmt.Sprint("pending-", i)}
 			var nominated bool
-			var mark *DisruptionHold
+			var mark *nodepool.DisruptionHold
 			var wg sync.WaitGroup
 			wg.Go(func() { nominated = s.Nomination.Nominate(testContext(), "nc-0", pod) })
 			wg.Go(func() { mark = reserveAndMark("nc-0", time.Hour) })
@@ -145,11 +147,14 @@ var _ = Describe("Deletion", func() {
 		}
 	})
 	It("should end the budget hold once the deletion mark counts the candidate as disrupting", func() {
-		hold := reserveAndMark("nc-0", time.Hour)
-		Expect(hold).ToNot(BeNil())
+		// A DisruptionHold's two holds, taken apart, as Reserve and Mark take them.
+		budget := s.NodePools.ReserveDisruption("nc-0", time.Hour, withinOne)
+		Expect(budget).ToNot(BeNil())
+		mark := nodeclaim.NewMarks(s.NodeClaims).Mark("nc-0", time.Hour, true)
+		Expect(mark).ToNot(BeNil())
 		Expect(disruption().Disrupting).To(Equal(1))
 		// The budget hold ended when the mark covered it, so the mark alone keeps the candidate disrupting.
-		hold.mark.Release()
+		mark.Release()
 		Expect(deleting("nc-0")).To(BeFalse())
 		Expect(disruption().Disrupting).To(BeZero(), "the budget hold outlived the mark that covered it")
 	})
@@ -164,12 +169,12 @@ var _ = Describe("Deletion", func() {
 	It("should hold no budget for a candidate that counts toward none", func() {
 		apply(disruptableNodeClaim("uninitialized", false))
 		Eventually(func() bool { _, ok := s.NodeClaims.Get("uninitialized", client.UnsafeDisableDeepCopy); return ok }).Should(BeTrue())
-		hold, ok := s.Deletion.Reserve("uninitialized", time.Hour, func(NodePoolEntry) bool { return false })
+		hold, ok := s.Deletion.Reserve("uninitialized", time.Hour, func(nodepool.Entry) bool { return false })
 		Expect(ok).To(BeTrue(), "admitted a candidate that counts toward no budget")
-		Expect(disruption()).To(Equal(NodePoolDisruption{Nodes: nodes, NotReady: nodes}), "held budget for a candidate that counts toward none")
+		Expect(disruption()).To(Equal(nodepool.Disruption{Nodes: nodes, NotReady: nodes}), "held budget for a candidate that counts toward none")
 		Expect(hold.Mark(true)).To(BeTrue())
 		Expect(deleting("uninitialized")).To(BeTrue())
-		Expect(disruption()).To(Equal(NodePoolDisruption{Nodes: nodes, NotReady: nodes}))
+		Expect(disruption()).To(Equal(nodepool.Disruption{Nodes: nodes, NotReady: nodes}))
 	})
 	It("should be covered by the NodeClaim's deletion, never by its disruption condition", func() {
 		hold := reserveAndMark("nc-0", time.Hour)
@@ -210,18 +215,18 @@ func disruptableNodeClaim(name string, initialized bool) *v1.NodeClaim {
 
 var _ = Describe("Reboot disruption", func() {
 	var s State
-	withinOne := func(e NodePoolEntry) bool { return e.Derived.Disruption.Disrupting <= 1 }
-	disruption := func() NodePoolDisruption { return derivedOf(s.NodePools.Reader, "np").Disruption }
+	withinOne := func(e nodepool.Entry) bool { return e.Derived.Disruption.Disrupting <= 1 }
+	disruption := func() nodepool.Disruption { return derivedOf(s.NodePools.Reader, "np").Disruption }
 	BeforeEach(func() {
 		s = newSuiteState(testContext())
 		apply(disruptableNodeClaim("a", true), disruptableNodeClaim("b", true))
 		Eventually(func() int { return disruption().Nodes }).Should(Equal(2))
 	})
 	It("should count a held reboot against the budget until its Rebooting condition covers it", func() {
-		hold := s.NodePools.ReserveDisruption("a", ReservationTTL, withinOne)
+		hold := s.NodePools.ReserveDisruption("a", nodepool.ReservationTTL, withinOne)
 		Expect(hold).ToNot(BeNil())
 		Expect(disruption().Disrupting).To(Equal(1))
-		Expect(s.NodePools.ReserveDisruption("b", ReservationTTL, withinOne)).To(BeNil(), "spent the budget's last disruption twice")
+		Expect(s.NodePools.ReserveDisruption("b", nodepool.ReservationTTL, withinOne)).To(BeNil(), "spent the budget's last disruption twice")
 
 		nc := disruptableNodeClaim("a", true)
 		nc.StatusConditions().SetTrueWithReason(v1.ConditionTypeRebooting, v1.RebootReasonRequested, "rebooting")
@@ -231,10 +236,10 @@ var _ = Describe("Reboot disruption", func() {
 		Expect(disruption().Disrupting).To(Equal(1))
 	})
 	It("should free a held reboot's budget on Release", func() {
-		hold := s.NodePools.ReserveDisruption("a", ReservationTTL, withinOne)
+		hold := s.NodePools.ReserveDisruption("a", nodepool.ReservationTTL, withinOne)
 		Expect(hold).ToNot(BeNil())
 		hold.Release()
 		Expect(disruption().Disrupting).To(BeZero())
-		Expect(s.NodePools.ReserveDisruption("b", ReservationTTL, withinOne)).ToNot(BeNil())
+		Expect(s.NodePools.ReserveDisruption("b", nodepool.ReservationTTL, withinOne)).ToNot(BeNil())
 	})
 })

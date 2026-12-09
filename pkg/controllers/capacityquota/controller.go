@@ -21,6 +21,8 @@ package capacityquota
 import (
 	"context"
 
+	clustercapacityquota "sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
+
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -33,7 +35,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
-	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 )
@@ -49,12 +50,12 @@ const (
 type Controller struct {
 	clock      clock.Clock
 	kubeClient client.Client
-	quotas     *cluster.CapacityQuotas
+	quotas     *clustercapacityquota.Store
 }
 
 // NewController returns the controller that reports each CapacityQuota's SelectorValid condition, which
 // controllers.NewControllers adds with the CapacityQuota feature gate.
-func NewController(clk clock.Clock, kubeClient client.Client, quotas *cluster.CapacityQuotas) *Controller {
+func NewController(clk clock.Clock, kubeClient client.Client, quotas *clustercapacityquota.Store) *Controller {
 	return &Controller{clock: clk, kubeClient: kubeClient, quotas: quotas}
 }
 
@@ -72,7 +73,7 @@ func (c *Controller) Reconcile(ctx context.Context, capacityQuota *autoscalingv1
 		ObservedGeneration: capacityQuota.Generation,
 		LastTransitionTime: metav1.NewTime(c.clock.Now()),
 	}
-	if err := cluster.SelectorError(capacityQuota); err != nil {
+	if err := clustercapacityquota.SelectorError(capacityQuota); err != nil {
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, ReasonInvalidSelector, err.Error()
 	}
 	apimeta.SetStatusCondition(&capacityQuota.Status.Conditions, condition)
@@ -100,7 +101,7 @@ type validity struct {
 // change, and once its enforced quota is derived or dropped, and not on its status patches. A CapacityQuota that's gone
 // needs no condition.
 func (c *Controller) validities() source.SyncingSource {
-	return c.quotas.Source(karpenterstate.SemanticTileOf(c.quotas.Reader, func(_ string, e cluster.CapacityQuotaEntry) any {
+	return c.quotas.Source(karpenterstate.SemanticTileOf(c.quotas.Reader, func(_ string, e clustercapacityquota.Entry) any {
 		return validity{Generation: e.Object.Generation, Valid: e.Derived.Enforced != nil}
 	}))
 }

@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -32,7 +34,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -110,7 +111,7 @@ var _ = Describe("NodePoolStats", func() {
 			}
 			return nodes
 		}
-		marks := map[string]*karpentercluster.DisruptionHold{}
+		marks := map[string]*nodepool.DisruptionHold{}
 		for i := range 2000 {
 			id := r.IntN(30)
 			name, providerID := fmt.Sprintf("node-%d", id), fmt.Sprintf("fake:///node-%d", id)
@@ -121,7 +122,7 @@ var _ = Describe("NodePoolStats", func() {
 			case op == 1:
 				remove(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
 			case op == 2:
-				if hold, ok := cs.Deletion.Reserve(name, 0, func(karpentercluster.NodePoolEntry) bool { return true }); ok && hold.Mark(true) {
+				if hold, ok := cs.Deletion.Reserve(name, 0, func(nodepool.Entry) bool { return true }); ok && hold.Mark(true) {
 					marks[name] = hold
 				}
 			case op == 3:

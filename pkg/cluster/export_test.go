@@ -19,6 +19,8 @@ package cluster
 import (
 	"context"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"github.com/awslabs/operatorpkg/option"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -41,9 +43,9 @@ func derivedOf[K comparable, O, D any](r state.Reader[K, O, D], key K) D {
 
 // markForDeletion marks the NodeClaim's node for deletion as the disruption queue marks a command's candidate, outside
 // its NodePool's disruption budget and with no TTL, and returns the hold, which Release unmarks.
-func markForDeletion(s State, nodeClaimName string) *DisruptionHold {
+func markForDeletion(s State, nodeClaimName string) *nodepool.DisruptionHold {
 	GinkgoHelper()
-	hold, ok := s.Deletion.Reserve(nodeClaimName, 0, func(NodePoolEntry) bool { return true })
+	hold, ok := s.Deletion.Reserve(nodeClaimName, 0, func(nodepool.Entry) bool { return true })
 	Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaimName)
 	Expect(hold.Mark(true)).To(BeTrue(), "expected to mark NodeClaim %s for deletion", nodeClaimName)
 	return hold

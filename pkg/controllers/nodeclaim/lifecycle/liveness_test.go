@@ -19,6 +19,8 @@ package lifecycle_test
 import (
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/status"
 
@@ -31,7 +33,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	nodeclaimlifecycle "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -354,7 +355,7 @@ var _ = Describe("Liveness", func() {
 		// The lifecycle controller records the failures, and leaves the NodePool's status to the registration health
 		// controller.
 		Expect(ExpectExists(ctx, env.Client, nodePool).ResourceVersion).To(Equal(stored.ResourceVersion), "the lifecycle controller wrote the NodePool")
-		expectRegistrationHealth(nodePool, karpentercluster.RegistrationUnhealthy)
+		expectRegistrationHealth(nodePool, nodepool.RegistrationUnhealthy)
 		// NodeClaim registration failed twice which is greater than our threshold so update the NodeRegistrationHealthy status condition
 		expectNodeRegistrationHealthy(nodePool, metav1.ConditionFalse)
 		cond := ExpectExists(ctx, env.Client, nodePool).StatusConditions().Get(v1.ConditionTypeNodeRegistrationHealthy)

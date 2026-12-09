@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	. "github.com/onsi/ginkgo/v2"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
@@ -825,7 +827,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		ExpectQuiet(queue)
 
 		// They expire at their TTL with nothing reading them, which changes the counts that wake the controller.
-		env.Clock.Step(karpentercluster.ReservationTTL)
+		env.Clock.Step(nodepool.ReservationTTL)
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 0)
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}))
 		ExpectObjectReconciled(ctx, env.Client, controller, nodePool)

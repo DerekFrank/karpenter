@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -60,8 +62,8 @@ var (
 	cloudProvider       *fake.CloudProvider
 	cs                  karpentercluster.State
 	recorder            *test.EventRecorder
-	nodePools           *karpentercluster.NodePools
-	registrations       *karpentercluster.Registrations
+	nodePools           *nodepool.Store
+	registrations       *nodepool.Registrations
 	// registrationHealthController derives the NodeRegistrationHealthy condition from the outcomes lifecycle records.
 	registrationHealthController *registrationhealth.Controller
 )
@@ -116,7 +118,7 @@ func expectNodeRegistrationHealthy(nodePool *v1.NodePool, want metav1.ConditionS
 }
 
 // expectRegistrationHealth expects the launch outcomes recorded for the NodePool's current spec to give want.
-func expectRegistrationHealth(nodePool *v1.NodePool, want karpentercluster.RegistrationStatus) {
+func expectRegistrationHealth(nodePool *v1.NodePool, want nodepool.RegistrationStatus) {
 	GinkgoHelper()
 	nodePool = ExpectExists(ctx, env.Client, nodePool)
 	nodeClass := ExpectExists(ctx, env.Client, registrationNodeClass(nodePool))

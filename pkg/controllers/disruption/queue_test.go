@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/google/uuid"
@@ -140,7 +142,7 @@ var _ = Describe("Queue", func() {
 			Expect(ExpectNodeExists(ctx, env.Client, node1.Name).Spec.Taints).ToNot(ContainElement(v1.DisruptedNoScheduleTaint))
 			Expect(ExpectExists(ctx, env.Client, nodeClaim1).StatusConditions().Get(v1.ConditionTypeDisruptionReason)).To(BeNil())
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
-			Expect(karpentercluster.Held(DerivedOf(cs.NodePools.Reader, nodePool.Name))).To(BeEmpty())
+			Expect(nodepool.Held(DerivedOf(cs.NodePools.Reader, nodePool.Name))).To(BeEmpty())
 		})
 	})
 	Context("Budgets", func() {

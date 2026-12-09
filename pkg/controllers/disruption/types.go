@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/awslabs/operatorpkg/option"
@@ -37,7 +39,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
@@ -93,7 +94,7 @@ type Candidate struct {
 
 	// disruption is what the queue holds for the candidate while its command disrupts it: its disruption against its
 	// NodePool's budget, and then its deletion mark.
-	disruption *karpentercluster.DisruptionHold
+	disruption *nodepool.DisruptionHold
 	// nominationUnchecked is whether NewCandidate made the candidate without checking that it isn't nominated for a
 	// pending pod, as repair makes an uninitialized one pods wait for, so the queue marks it though it's nominated.
 	nominationUnchecked bool

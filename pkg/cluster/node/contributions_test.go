@@ -50,6 +50,11 @@ func TestNode(t *testing.T) {
 }
 
 var _ = ginkgo.Describe("Contributions", func() {
+	ginkgo.It("should keep the contribution laws for the node counts", func() {
+		for _, b := range []Counts{{}, {Nodes: 3, Unhealthy: 1}} {
+			statetest.ExpectContribution(ginkgo.GinkgoT(), b, Count{nodes: 1}, Count{nodes: 1, unhealthy: 1})
+		}
+	})
 	ginkgo.It("should compare a Node's repair matches by the policies they match", func() {
 		matcher := testMatcher()
 		kernel, other := badNode("a", "Kernel"), badNode("a", "Other")

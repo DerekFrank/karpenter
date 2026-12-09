@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"slices"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/awslabs/operatorpkg/serrors"
@@ -29,7 +31,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
@@ -38,22 +39,22 @@ import (
 // NodeClaims that haven't launched, and each existing node the quota selects and each new NodeClaim that may match it
 // spends from it, as a NodePool's remaining resources do.
 type quotaLimit struct {
-	quota     *karpentercluster.Quota
+	quota     *capacityquota.Quota
 	remaining corev1.ResourceList
 }
 
 // newQuotaLimits returns what each enforced quota has left before the solve spends any, and, for each NodeClaim
 // template, the quotas each of its instance types may match.
-func newQuotaLimits(capacityQuotas *karpentercluster.CapacityQuotas, templates []*NodeClaimTemplate) ([]*quotaLimit, []map[string][]int) {
-	limits := lo.Map(capacityQuotas.Quotas(), func(q *karpentercluster.Quota, _ int) *quotaLimit {
+func newQuotaLimits(capacityQuotas *capacityquota.Store, templates []*NodeClaimTemplate) ([]*quotaLimit, []map[string][]int) {
+	limits := lo.Map(capacityQuotas.Quotas(), func(q *capacityquota.Quota, _ int) *quotaLimit {
 		e, _ := capacityQuotas.Get(q.Name, client.UnsafeDisableDeepCopy)
-		return &quotaLimit{quota: q, remaining: resources.Subtract(q.Limits, karpentercluster.QuotaHeld(e.Derived))}
+		return &quotaLimit{quota: q, remaining: resources.Subtract(q.Limits, capacityquota.Held(e.Derived))}
 
 	})
 	matches := lo.Map(templates, func(t *NodeClaimTemplate, _ int) map[string][]int {
 		byInstanceType := map[string][]int{}
 		for _, it := range t.InstanceTypeOptions {
-			requirements := karpentercluster.LaunchRequirements(t.Requirements, []*cloudprovider.InstanceType{it})[0]
+			requirements := capacityquota.LaunchRequirements(t.Requirements, []*cloudprovider.InstanceType{it})[0]
 			for i, l := range limits {
 				if l.quota.MayMatch(requirements) {
 					byInstanceType[it.Name] = append(byInstanceType[it.Name], i)
@@ -78,7 +79,7 @@ func (s *Scheduler) filterByQuotas(template int, instanceTypes []*cloudprovider.
 				continue
 			}
 			// The template may match the quota; the pod may rule it out, such as by requiring another zone.
-			requirements := karpentercluster.LaunchRequirements(s.nodeClaimTemplates[template].Requirements, []*cloudprovider.InstanceType{it})[0]
+			requirements := capacityquota.LaunchRequirements(s.nodeClaimTemplates[template].Requirements, []*cloudprovider.InstanceType{it})[0]
 			requirements.Add(podRequirements.Values()...)
 			if s.quotaLimits[i].quota.MayMatch(requirements) {
 				exceeded[s.quotaLimits[i].quota.Name] = struct{}{}
@@ -113,7 +114,7 @@ func (s *Scheduler) spendQuotas(nodeClaim *NodeClaim) {
 	if len(s.quotaLimits) == 0 {
 		return
 	}
-	launches := karpentercluster.LaunchRequirements(nodeClaim.Requirements, nodeClaim.InstanceTypeOptions)
+	launches := capacityquota.LaunchRequirements(nodeClaim.Requirements, nodeClaim.InstanceTypeOptions)
 	for _, l := range s.quotaLimits {
 		matching := lo.Filter(nodeClaim.InstanceTypeOptions, func(_ *cloudprovider.InstanceType, j int) bool {
 			return l.quota.MayMatch(launches[j])

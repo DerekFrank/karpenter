@@ -20,9 +20,11 @@ package holds
 import (
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
 	"github.com/prometheus/client_golang/prometheus"
+	corev1 "k8s.io/api/core/v1"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"sigs.k8s.io/karpenter/pkg/metrics"
+	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 // ClaimsExpiredTotal counts holds that expired: what they were reserved for never counted itself in their place, nor
@@ -43,4 +45,26 @@ var ClaimsExpiredTotal = opmetrics.NewPrometheusCounter(
 // CountExpiry returns a state.OnExpire func that counts each hold that expires against store.
 func CountExpiry(store opmetrics.Value) func() {
 	return func() { ClaimsExpiredTotal.Inc(map[string]string{metrics.ClaimStoreLabel: store.Name}) }
+}
+
+// Beyond returns what a field counts with holds beyond what it counts without, dropping each resource it holds
+// none of, or less of, where a hold is held on another key than its source's own contribution.
+func Beyond(with, without corev1.ResourceList) corev1.ResourceList {
+	held := resources.Subtract(with, without)
+	for name, q := range held {
+		if q.Sign() <= 0 {
+			delete(held, name)
+		}
+	}
+	return held
+}
+
+// WithinLimits returns whether used, which counts what's held, is within every limit.
+func WithinLimits(limits, used corev1.ResourceList) bool {
+	for name, limit := range limits {
+		if q := used[name]; q.Cmp(limit) > 0 {
+			return false
+		}
+	}
+	return true
 }

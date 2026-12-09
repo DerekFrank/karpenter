@@ -22,13 +22,14 @@ import (
 	"math/rand"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"github.com/awslabs/operatorpkg/serrors"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -60,7 +61,7 @@ const (
 // See designs/drift-per-nodepool-backoff.md.
 type DriftBackoff struct {
 	// backoffs holds the back-off's level and its window, and reads the NodePools' entries they're held on.
-	backoffs *karpentercluster.DriftBackoffs
+	backoffs *nodepool.DriftBackoffs
 	clock    clock.Clock
 	base     time.Duration
 	max      time.Duration
@@ -68,7 +69,7 @@ type DriftBackoff struct {
 }
 
 // NewDriftBackoff returns the drift back-off of the NodePools, held through backoffs.
-func NewDriftBackoff(clk clock.Clock, backoffs *karpentercluster.DriftBackoffs) *DriftBackoff {
+func NewDriftBackoff(clk clock.Clock, backoffs *nodepool.DriftBackoffs) *DriftBackoff {
 	return &DriftBackoff{
 		backoffs: backoffs,
 		clock:    clk,
@@ -92,21 +93,21 @@ func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (
 			return false, nil
 		}
 		now := b.clock.Now()
-		current := karpentercluster.DriftBackoffOf(e)
+		current := nodepool.DriftBackoffOf(e)
 		if !current.LastFailure.IsZero() && !attemptStartedAt.After(current.LastFailure) {
 			return false, nil
 		}
-		if _, _, backedOff := karpentercluster.DriftBackoffAt(e, now); backedOff {
+		if _, _, backedOff := nodepool.DriftBackoffAt(e, now); backedOff {
 			return false, nil
 		}
 		level := min(current.Level+1, b.maxLevel)
 		ttl := b.jitteredWindow(level)
-		window := karpentercluster.DriftWindow{Level: level, Until: now.Add(ttl)}
+		window := nodepool.DriftWindow{Level: level, Until: now.Add(ttl)}
 		// The window is held before the level: a level that's refused leaves a window with no level, which is harmless.
 		if !b.backoffs.Arm(nodePool.Name, nodePool.UID, current, window, ttl) {
 			continue
 		}
-		if b.backoffs.Record(nodePool.Name, nodePool.UID, window, karpentercluster.DriftBackoff{Level: level, LastFailure: now}) {
+		if b.backoffs.Record(nodePool.Name, nodePool.UID, window, nodepool.DriftBackoff{Level: level, LastFailure: now}) {
 			return true, nil
 		}
 	}
@@ -126,7 +127,7 @@ func (b *DriftBackoff) Reset(nodePoolName string) {
 // reset holds and the NodePool's next failure starts over from the first level.
 func (b *DriftBackoff) ResetUndrifted() {
 	for name, e := range b.backoffs.List(client.UnsafeDisableDeepCopy) {
-		if karpentercluster.DriftBackoffOf(e).Level == 0 || e.Derived.Drifted != 0 {
+		if nodepool.DriftBackoffOf(e).Level == 0 || e.Derived.Drifted != 0 {
 			continue
 		}
 		b.backoffs.Reset(name)
@@ -140,8 +141,8 @@ func (b *DriftBackoff) Get(nodePool *v1.NodePool) (level int, until time.Time, b
 	if !ok || e.Object.UID != nodePool.UID {
 		return 0, time.Time{}, false
 	}
-	_, until, backedOff = karpentercluster.DriftBackoffAt(e, b.clock.Now())
-	return karpentercluster.DriftBackoffOf(e).Level, until, backedOff
+	_, until, backedOff = nodepool.DriftBackoffAt(e, b.clock.Now())
+	return nodepool.DriftBackoffOf(e).Level, until, backedOff
 }
 
 // window returns the back-off window for a level, before jitter: base doubled for each level after the first, up to max.

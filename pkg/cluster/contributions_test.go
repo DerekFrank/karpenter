@@ -34,16 +34,10 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/state"
-	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
 var _ = Describe("Contributions", func() {
-	It("should keep the contribution laws for the node counts", func() {
-		for _, b := range []NodeCounts{{}, {Nodes: 3, Unhealthy: 1}} {
-			statetest.ExpectContribution(GinkgoT(), b, nodeCount{nodes: 1}, nodeCount{nodes: 1, unhealthy: 1})
-		}
-	})
 	It("should compare a linked Node by its Node entry's fields", func() {
 		a, b := badNode("a", "Kernel"), badNode("b", "Other")
 		usage := node.Usage{Pods: 1, Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}

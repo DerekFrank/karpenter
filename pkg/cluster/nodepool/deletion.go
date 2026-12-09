@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package cluster
+package nodepool
 
 import (
 	"time"
@@ -30,12 +30,12 @@ import (
 // the node's disruption against its NodePool's disruption budget (DisruptionHold).
 type Deletion struct {
 	marks     *nodeclaim.Marks
-	nodePools *NodePools
+	nodePools *Store
 	clock     clock.Clock
 }
 
 // NewDeletion returns the handle of the deletion marks, which marks through marks and holds budgets on nodePools.
-func NewDeletion(clk clock.Clock, marks *nodeclaim.Marks, nodePools *NodePools) *Deletion {
+func NewDeletion(clk clock.Clock, marks *nodeclaim.Marks, nodePools *Store) *Deletion {
 	return &Deletion{marks: marks, nodePools: nodePools, clock: clk}
 }
 
@@ -53,7 +53,7 @@ type DisruptionHold struct {
 // NodePool's entry with it counted, as NodePools.ReserveDisruption does, for ttl, for a command about to disrupt the
 // node, which Marks it once its replacements launch. It returns false, holding nothing, if allows refused or cluster
 // state doesn't hold the NodeClaim.
-func (d *Deletion) Reserve(nodeClaimName string, ttl time.Duration, allows func(NodePoolEntry) bool) (*DisruptionHold, bool) {
+func (d *Deletion) Reserve(nodeClaimName string, ttl time.Duration, allows func(Entry) bool) (*DisruptionHold, bool) {
 	budget := d.nodePools.ReserveDisruption(nodeClaimName, ttl, allows)
 	if budget == nil {
 		return nil, false

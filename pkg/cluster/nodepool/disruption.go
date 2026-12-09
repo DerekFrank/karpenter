@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package cluster
+package nodepool
 
 import (
 	"github.com/awslabs/operatorpkg/status"
@@ -30,7 +30,7 @@ import (
 
 // NodePoolDisruption counts a NodePool's nodes for its disruption budgets. Each NodeClaim's entry holds the Node its
 // owner reference links, so one source decides all three counts.
-type NodePoolDisruption struct {
+type Disruption struct {
 	// Nodes counts the NodePool's launched NodeClaims that are initialized (their Initialized condition is true),
 	// rebooting, or re-initializing after a reboot, until the instance is terminating. A NodeClaim still initializing
 	// has no pods scheduled to it yet and counts toward no budget, so that a replacement doesn't round a percentage
@@ -88,7 +88,7 @@ func nodeClaimDisruptionOf(_ string, e nodeclaim.Entry) nodeClaimDisruptionCount
 	return nodeClaimDisruptionCount{nodes: state.Count(d.Nodes), disrupting: state.Count(d.Disrupting), notReady: state.Count(d.NotReady)}
 }
 
-func (c nodeClaimDisruptionCount) Update(f NodePoolDisruption, prev nodeClaimDisruptionCount) NodePoolDisruption {
+func (c nodeClaimDisruptionCount) Update(f Disruption, prev nodeClaimDisruptionCount) Disruption {
 	f.Nodes = c.nodes.Update(f.Nodes, prev.nodes)
 	f.Disrupting = c.disrupting.Update(f.Disrupting, prev.disrupting)
 	f.NotReady = c.notReady.Update(f.NotReady, prev.notReady)
@@ -109,12 +109,12 @@ func (c nodeClaimDisruptionCount) Equal(o nodeClaimDisruptionCount) bool { retur
 // nodeClaimDisruption returns a counted NodeClaim's contribution to its NodePool's disruption counts. A NodeClaim
 // without a linked Node reads as not Ready: an initialized NodeClaim's Node has registered, so it has the owner
 // reference that links it, and a missing one is gone.
-func nodeClaimDisruption(e nodeclaim.Entry, node *corev1.Node) NodePoolDisruption {
+func nodeClaimDisruption(e nodeclaim.Entry, node *corev1.Node) Disruption {
 	if nodeclaim.ViewOfNodeClaim(e).Deleting() || rebootDisrupting(e.Object) {
-		return NodePoolDisruption{Nodes: 1, Disrupting: 1}
+		return Disruption{Nodes: 1, Disrupting: 1}
 	}
 	if node == nil || nodeutils.GetCondition(node, corev1.NodeReady).Status != corev1.ConditionTrue {
-		return NodePoolDisruption{Nodes: 1, NotReady: 1}
+		return Disruption{Nodes: 1, NotReady: 1}
 	}
-	return NodePoolDisruption{Nodes: 1}
+	return Disruption{Nodes: 1}
 }

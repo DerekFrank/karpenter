@@ -22,10 +22,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -103,13 +104,13 @@ var _ = Describe("CapacityQuota", func() {
 
 		_, err := prov.CreateNodeClaims(ctx, first.NewNodeClaims)
 		Expect(err).ToNot(HaveOccurred())
-		heldByFirst := karpentercluster.Held(DerivedOf(cs.NodePools.Reader, "a"))
+		heldByFirst := nodepool.Held(DerivedOf(cs.NodePools.Reader, "a"))
 
 		// The second fits the NodePool's limits but not the quota, so its NodePool reservation is released.
 		_, err = prov.CreateNodeClaims(ctx, second.NewNodeClaims)
 		Expect(err).To(MatchError(ContainSubstring("capacityquota")))
 		Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
-		Expect(karpentercluster.Held(DerivedOf(cs.NodePools.Reader, "a"))[corev1.ResourceCPU]).To(BeComparableTo(heldByFirst[corev1.ResourceCPU]))
+		Expect(nodepool.Held(DerivedOf(cs.NodePools.Reader, "a"))[corev1.ResourceCPU]).To(BeComparableTo(heldByFirst[corev1.ResourceCPU]))
 	})
 	It("should hold a quota on a zone against a NodeClaim that may launch in it", func() {
 		nodePool("a")
@@ -130,7 +131,7 @@ var _ = Describe("CapacityQuota", func() {
 		Expect(nodeClaims).To(HaveLen(1))
 		Eventually(func(g Gomega) {
 			fields := DerivedOf(cs.CapacityQuotas.Reader, "team-a")
-			g.Expect(karpentercluster.QuotaHeld(fields)).To(BeEmpty())
+			g.Expect(capacityquota.Held(fields)).To(BeEmpty())
 			g.Expect(fields.Used[corev1.ResourceCPU]).To(BeComparableTo(nodeClaims[0].Status.Capacity[corev1.ResourceCPU]))
 		}).Should(Succeed())
 	})
@@ -145,6 +146,6 @@ var _ = Describe("CapacityQuota", func() {
 		quotas = nil
 		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, blocked)
 		ExpectScheduled(ctx, env.Client, blocked)
-		Eventually(func() karpentercluster.CapacityQuotaFields { return DerivedOf(cs.CapacityQuotas.Reader, "team-a") }).Should(BeZero())
+		Eventually(func() capacityquota.Derived { return DerivedOf(cs.CapacityQuotas.Reader, "team-a") }).Should(BeZero())
 	})
 })

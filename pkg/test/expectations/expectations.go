@@ -29,6 +29,8 @@ import (
 	"time"
 	"unique"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
@@ -1149,9 +1151,9 @@ func ExpectNodeViewExists(cluster karpentercluster.State, node *corev1.Node) clu
 
 // ExpectMarkedForDeletion marks the NodeClaim's node for deletion as the disruption queue marks a command's candidate,
 // outside its NodePool's disruption budget and with no TTL, and returns the hold, which Release unmarks.
-func ExpectMarkedForDeletion(cluster karpentercluster.State, nodeClaimName string) *karpentercluster.DisruptionHold {
+func ExpectMarkedForDeletion(cluster karpentercluster.State, nodeClaimName string) *nodepool.DisruptionHold {
 	GinkgoHelper()
-	hold, ok := cluster.Deletion.Reserve(nodeClaimName, 0, func(karpentercluster.NodePoolEntry) bool { return true })
+	hold, ok := cluster.Deletion.Reserve(nodeClaimName, 0, func(nodepool.Entry) bool { return true })
 	Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaimName)
 	Expect(hold.Mark(true)).To(BeTrue(), "expected to mark NodeClaim %s for deletion", nodeClaimName)
 	return hold
@@ -1243,19 +1245,19 @@ func ExpectParallelized(fs ...func()) {
 // ExpectNodePoolCounts expects the NodePool's running, deleting and reserved node counts, once they settle. It passes as
 // soon as the counts match, so a caller that expects what it did to leave the counts unchanged uses
 // ConsistentlyExpectNodePoolCounts instead.
-func ExpectNodePoolCounts(nodePools *karpentercluster.NodePools, npName string, r, d, reservedNodes int) {
+func ExpectNodePoolCounts(nodePools *nodepool.Store, npName string, r, d, reservedNodes int) {
 	GinkgoHelper()
 	Eventually(nodePoolCounts(nodePools, npName, r, d, reservedNodes)).Should(Succeed())
 }
 
 // ConsistentlyExpectNodePoolCounts expects the NodePool's running, deleting and reserved node counts to hold, for a
 // caller that expects what it did to leave them unchanged, such as a reconcile that shouldn't launch or delete a node.
-func ConsistentlyExpectNodePoolCounts(nodePools *karpentercluster.NodePools, npName string, r, d, reservedNodes int) {
+func ConsistentlyExpectNodePoolCounts(nodePools *nodepool.Store, npName string, r, d, reservedNodes int) {
 	GinkgoHelper()
 	Consistently(nodePoolCounts(nodePools, npName, r, d, reservedNodes)).Should(Succeed())
 }
 
-func nodePoolCounts(nodePools *karpentercluster.NodePools, npName string, r, d, reservedNodes int) func(Gomega) {
+func nodePoolCounts(nodePools *nodepool.Store, npName string, r, d, reservedNodes int) func(Gomega) {
 	return func(g Gomega) {
 		e, _ := nodePools.Get(npName)
 		// What's held for NodeClaims about to be created counts as active in NodeClaims, and not in CreatedNodeClaims.

@@ -23,6 +23,8 @@ import (
 	"slices"
 	"strings"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
@@ -44,7 +46,6 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/cluster"
 	clusternodeoverlay "sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -57,7 +58,7 @@ import (
 type Controller struct {
 	kubeClient    client.Client
 	overlays      *clusternodeoverlay.Store
-	nodePools     *cluster.NodePools
+	nodePools     *nodepool.Store
 	nodeClasses   *nodeclass.Store
 	instanceTypes *instancetype.Store
 	adjustments   *clusternodeoverlay.Adjustments
@@ -71,7 +72,7 @@ func (c *Controller) Name() string {
 // NewController constructs a controller for node overlay validation, which reads the NodeOverlays, the NodePools and
 // their NodeClasses' instance types from cluster state, writes the overlays' status through kubeClient, and writes
 // their adjustments through adjustments.
-func NewController(clk clock.Clock, kubeClient client.Client, overlays *clusternodeoverlay.Store, nodePools *cluster.NodePools,
+func NewController(clk clock.Clock, kubeClient client.Client, overlays *clusternodeoverlay.Store, nodePools *nodepool.Store,
 	nodeClasses *nodeclass.Store, instanceTypes *instancetype.Store, adjustments *clusternodeoverlay.Adjustments) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
@@ -248,7 +249,7 @@ type published struct {
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
 		c.overlays.Source(karpenterstate.SemanticTileOf(c.overlays.Reader, func(_ string, e clusternodeoverlay.Entry) any { return e.Object.Generation })),
-		c.nodePools.Source(karpenterstate.SemanticTileOf(c.nodePools.Reader, func(_ string, e cluster.NodePoolEntry) any {
+		c.nodePools.Source(karpenterstate.SemanticTileOf(c.nodePools.Reader, func(_ string, e nodepool.Entry) any {
 			return nodePoolInputs{Labels: e.Object.Spec.Template.Labels, NodeClass: e.Object.Spec.Template.Spec.NodeClassRef}
 		})),
 		c.nodeClasses.Source(func(_ v1.NodeClassReference, e nodeclass.Entry) any {

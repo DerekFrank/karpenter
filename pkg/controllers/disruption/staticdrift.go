@@ -20,13 +20,14 @@ import (
 	"context"
 	"math"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
@@ -38,13 +39,13 @@ import (
 
 // StaticDrift is a subreconciler that deletes drifted static candidates.
 type StaticDrift struct {
-	nodePools   *karpentercluster.NodePools
+	nodePools   *nodepool.Store
 	provisioner *provisioning.Provisioner
 	recorder    events.Recorder
 	backoff     *DriftBackoff
 }
 
-func NewStaticDrift(nodePools *karpentercluster.NodePools, provisioner *provisioning.Provisioner, recorder events.Recorder, backoff *DriftBackoff) *StaticDrift {
+func NewStaticDrift(nodePools *nodepool.Store, provisioner *provisioning.Provisioner, recorder events.Recorder, backoff *DriftBackoff) *StaticDrift {
 	return &StaticDrift{
 		nodePools:   nodePools,
 		provisioner: provisioner,

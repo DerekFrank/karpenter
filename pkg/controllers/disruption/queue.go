@@ -25,6 +25,8 @@ import (
 	"sync"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/awslabs/operatorpkg/serrors"
@@ -52,7 +54,6 @@ import (
 	operatorlogging "sigs.k8s.io/karpenter/pkg/operator/logging"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -107,7 +108,7 @@ type Queue struct {
 	clock              clock.Clock
 	provisioner        *provisioning.Provisioner
 	// deletion is the handle of the deletion marks, which the queue holds while a command disrupts its candidates.
-	deletion *karpentercluster.Deletion
+	deletion *nodepool.Deletion
 	// backoff is the NodePools' drift back-off, which the queue records each drift command's outcome in.
 	backoff *DriftBackoff
 }
@@ -115,7 +116,7 @@ type Queue struct {
 // NewQueue creates a queue that will asynchronously orchestrate disruption commands, marking their candidates for
 // deletion with deletion, and recording drift outcomes in backoff.
 func NewQueue(kubeClient client.Client, recorder events.Recorder, nodeClaims *clusternodeclaim.Store, clock clock.Clock,
-	provisioner *provisioning.Provisioner, deletion *karpentercluster.Deletion, backoff *DriftBackoff,
+	provisioner *provisioning.Provisioner, deletion *nodepool.Deletion, backoff *DriftBackoff,
 ) *Queue {
 	queue := &Queue{
 		// nolint:staticcheck

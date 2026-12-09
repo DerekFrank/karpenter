@@ -19,6 +19,8 @@ package registrationhealth
 import (
 	"context"
 
+	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"github.com/awslabs/operatorpkg/status"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -37,7 +39,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/cluster"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 )
@@ -49,12 +50,12 @@ type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
 	// nodePools holds each NodePool's recorded launch outcomes, which go once the NodePool does.
-	nodePools *cluster.NodePools
+	nodePools *clusternodepool.Store
 	clock     clock.Clock
 }
 
 // NewController returns the controller that sets each NodePool's NodeRegistrationHealthy condition.
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodePools *cluster.NodePools) *Controller {
+func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodePools *clusternodepool.Store) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
@@ -83,9 +84,9 @@ func (c *Controller) Reconcile(ctx context.Context, nodePool *v1.NodePool) (reco
 	// The outcomes count only for the spec they were recorded against, so a new NodePool or NodeClass spec has none.
 	health := c.nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration())
 	switch health.Status {
-	case cluster.RegistrationHealthy:
+	case clusternodepool.RegistrationHealthy:
 		nodePool.StatusConditions(status.WithClock(c.clock)).SetTrue(v1.ConditionTypeNodeRegistrationHealthy)
-	case cluster.RegistrationUnhealthy:
+	case clusternodepool.RegistrationUnhealthy:
 		nodePool.StatusConditions(status.WithClock(c.clock)).SetFalse(v1.ConditionTypeNodeRegistrationHealthy, health.Reason, health.Message)
 	default:
 		// Without outcomes for the current spec, such as after a restart, a condition observed for the current spec

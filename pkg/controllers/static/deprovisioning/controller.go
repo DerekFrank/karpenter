@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"slices"
 
+	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/samber/lo"
@@ -42,7 +44,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
@@ -61,7 +62,7 @@ const (
 type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
-	nodePools     *karpentercluster.NodePools
+	nodePools     *clusternodepool.Store
 	// nodeClaims and pods are the stores the NodePool's members and the pods bound to a candidate's Node are read from,
 	// which the controller requires.
 	nodeClaims *nodeclaim.Store
@@ -82,7 +83,7 @@ type activeNodeClaims struct {
 }
 
 // activeNodeClaimsOf is the activeNodeClaims of a static NodePool of the cloud provider, and nil for any other.
-func (c *Controller) activeNodeClaimsOf(_ string, e karpentercluster.NodePoolEntry) any {
+func (c *Controller) activeNodeClaimsOf(_ string, e clusternodepool.Entry) any {
 	np := e.Object
 	if np == nil || !nodepoolutils.IsManaged(np, c.cloudProvider) || !nodepoolutils.IsStatic(np) {
 		return nil
@@ -90,7 +91,7 @@ func (c *Controller) activeNodeClaimsOf(_ string, e karpentercluster.NodePoolEnt
 	return activeNodeClaims{Active: e.Derived.CreatedNodeClaims.Active, Replicas: lo.FromPtr(np.Spec.Replicas)}
 }
 
-func NewController(kubeClient client.Client, nodePools *karpentercluster.NodePools, nodeClaims *nodeclaim.Store, pods *clusterpod.Store,
+func NewController(kubeClient client.Client, nodePools *clusternodepool.Store, nodeClaims *nodeclaim.Store, pods *clusterpod.Store,
 	podsByNode *clusterpod.Index[string], cloudProvider cloudprovider.CloudProvider, clock clock.Clock, recorder events.Recorder) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,

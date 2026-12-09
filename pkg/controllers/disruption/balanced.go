@@ -19,6 +19,8 @@ package disruption
 import (
 	"context"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/samber/lo"
@@ -26,7 +28,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -48,7 +49,7 @@ type NodePoolTotals struct {
 // For candidate nodes, we use the accurate RescheduleDisruptionCost already
 // computed from pod objects. For non-candidate nodes, we use the exact
 // disruption cost maintained incrementally on the node's usage.
-func computeNodePoolTotals(_ context.Context, allCandidates []*Candidate, allNodes []nodeclaim.NodeView, nodePools *karpentercluster.NodePools) map[string]NodePoolTotals {
+func computeNodePoolTotals(_ context.Context, allCandidates []*Candidate, allNodes []nodeclaim.NodeView, nodePools *nodepool.Store) map[string]NodePoolTotals {
 	// Build candidate lookup by node key for O(1) access.
 	candidateByKey := make(map[nodeclaim.NodeKey]*Candidate, len(allCandidates))
 	for _, c := range allCandidates {

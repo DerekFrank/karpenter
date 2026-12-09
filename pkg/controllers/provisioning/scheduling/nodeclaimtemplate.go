@@ -19,6 +19,8 @@ package scheduling
 import (
 	"fmt"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -29,7 +31,6 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 )
 
@@ -100,7 +101,7 @@ func NewNodeClaimTemplate(nodePool *v1.NodePool) *NodeClaimTemplate {
 // by several. A NodeClaim the template doesn't name, such as a simulation's, gets the generateName <nodepool>-.
 func (i *NodeClaimTemplate) EnsureName() string {
 	if i.Name == "" {
-		i.Name = karpentercluster.NodeClaimName(i.NodePoolName)
+		i.Name = nodepool.NodeClaimName(i.NodePoolName)
 	}
 	return i.Name
 }

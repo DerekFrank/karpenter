@@ -20,12 +20,13 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 )
@@ -152,7 +153,7 @@ var _ = Describe("NodePoolState", func() {
 			Expect(cs.NodePools.ReserveReplicas(np.Name, 2, 2)).To(HaveLen(1))
 			Expect(cs.NodePools.ReserveReplicas(np.Name, 3, 2)).To(BeEmpty())
 
-			env.Clock.Step(karpentercluster.ReservationTTL)
+			env.Clock.Step(nodepool.ReservationTTL)
 			ExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 0)
 			Expect(cs.NodePools.ReserveReplicas(np.Name, 2, 2)).To(HaveLen(2))
 		})

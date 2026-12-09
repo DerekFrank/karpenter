@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"strings"
 
+	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/awslabs/operatorpkg/status"
@@ -41,7 +43,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -53,7 +54,7 @@ type Registration struct {
 	kubeClient        client.Client
 	cloudProvider     cloudprovider.CloudProvider
 	recorder          events.Recorder
-	registrations     *karpentercluster.Registrations
+	registrations     *clusternodepool.Registrations
 	registrationHooks []cloudprovider.NodeLifecycleHook
 	clock             clock.Clock
 }
@@ -125,7 +126,7 @@ func (r *Registration) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (
 		metrics.NodePoolLabel: nodeClaim.Labels[v1.NodePoolLabelKey],
 		metrics.ZoneLabel:     nodeClaim.Labels[corev1.LabelTopologyZone],
 	})
-	if err := recordLaunchOutcome(ctx, r.kubeClient, r.cloudProvider, r.registrations, nodeClaim, karpentercluster.RegistrationOutcome{Registered: true}); client.IgnoreNotFound(err) != nil {
+	if err := recordLaunchOutcome(ctx, r.kubeClient, r.cloudProvider, r.registrations, nodeClaim, clusternodepool.RegistrationOutcome{Registered: true}); client.IgnoreNotFound(err) != nil {
 		return reconcile.Result{}, err
 	}
 	return reconcile.Result{}, nil
@@ -175,8 +176,8 @@ func (r *Registration) checkRegistrationHooks(ctx context.Context, nodeClaim *v1
 // NodeClass. It writes only the NodePool's Registration record: the registration health controller derives the
 // NodePool's NodeRegistrationHealthy condition from it. A NodeClaim whose NodePool is gone, or was replaced by another
 // of the same name, records nothing.
-func recordLaunchOutcome(ctx context.Context, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, registrations *karpentercluster.Registrations,
-	nodeClaim *v1.NodeClaim, outcome karpentercluster.RegistrationOutcome) error {
+func recordLaunchOutcome(ctx context.Context, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, registrations *clusternodepool.Registrations,
+	nodeClaim *v1.NodeClaim, outcome clusternodepool.RegistrationOutcome) error {
 	nodePoolName := nodeClaim.Labels[v1.NodePoolLabelKey]
 	if nodePoolName == "" {
 		return nil

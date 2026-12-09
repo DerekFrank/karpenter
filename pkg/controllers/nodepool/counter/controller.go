@@ -19,6 +19,8 @@ package counter
 import (
 	"context"
 
+	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -31,7 +33,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/state"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
@@ -44,7 +45,7 @@ type Controller struct {
 	// kubeClient only writes: NodePools are read through nodePools.
 	kubeClient    writer
 	cloudProvider cloudprovider.CloudProvider
-	nodePools     *cluster.NodePools
+	nodePools     *clusternodepool.Store
 }
 
 var BaseResources = corev1.ResourceList{
@@ -62,7 +63,7 @@ type writer interface {
 
 // NewController is a constructor. The controller reconciles a NodePool when it's created and whenever its fields
 // change.
-func NewController(kubeClient writer, cloudProvider cloudprovider.CloudProvider, nodePools *cluster.NodePools) *Controller {
+func NewController(kubeClient writer, cloudProvider cloudprovider.CloudProvider, nodePools *clusternodepool.Store) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
@@ -105,7 +106,7 @@ type published struct {
 
 // statusOf returns the status the controller publishes for a NodePool: its StatusUsage over BaseResources, and its node
 // count.
-func statusOf(nodePool cluster.NodePoolEntry) published {
+func statusOf(nodePool clusternodepool.Entry) published {
 	res := lo.Assign(BaseResources, nodePool.Derived.StatusUsage)
 	nodes := res[resources.Node]
 	return published{Resources: res, Nodes: new(nodes.Value())}
@@ -129,7 +130,7 @@ func (t wakeTile) Equal(o wakeTile) bool {
 
 // wakes is the NodePool store narrowed to wakeTile.
 func (c *Controller) wakes() source.SyncingSource {
-	return c.nodePools.Source(state.TileOf(c.nodePools.Reader, func(_ string, e cluster.NodePoolEntry) wakeTile {
+	return c.nodePools.Source(state.TileOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) wakeTile {
 		return wakeTile{
 			managed:     nodepoolutils.IsManaged(e.Object, c.cloudProvider),
 			statusUsage: e.Derived.StatusUsage,

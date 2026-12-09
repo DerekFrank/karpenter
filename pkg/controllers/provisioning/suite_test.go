@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
@@ -1370,7 +1372,7 @@ var _ = Describe("Provisioning", func() {
 				// The refused NodeClaim's reservation is released, and the created one's still holds in its place until it
 				// launches: Usage counts its most capacity and one node, once.
 				fields := DerivedOf(cs.NodePools.Reader, nodePool.Name)
-				Expect(karpentercluster.Held(fields)).To(HaveKey(corev1.ResourceCPU))
+				Expect(nodepool.Held(fields)).To(HaveKey(corev1.ResourceCPU))
 				Expect(fields.Usage[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
 				Expect(fields.StatusUsage[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
 			})
@@ -1386,7 +1388,7 @@ var _ = Describe("Provisioning", func() {
 				Eventually(func(g Gomega) {
 					fields := DerivedOf(cs.NodePools.Reader, nodePool.Name)
 					g.Expect(fields.Usage[corev1.ResourceCPU]).To(BeComparableTo(resource.MustParse("2")))
-					g.Expect(karpentercluster.Held(fields)).To(BeEmpty())
+					g.Expect(nodepool.Held(fields)).To(BeEmpty())
 				}).Should(Succeed())
 			})
 		})
@@ -2218,7 +2220,7 @@ var _ = Describe("Provisioning", func() {
 			_, err := prov.CreateNodeClaims(ctx, results.NewNodeClaims)
 			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "created a NodeClaim under a name another has: %v", err)
 			Eventually(func(g Gomega) {
-				g.Expect(karpentercluster.Held(DerivedOf(cs.NodePools.Reader, nodePool.Name))).To(BeEmpty())
+				g.Expect(nodepool.Held(DerivedOf(cs.NodePools.Reader, nodePool.Name))).To(BeEmpty())
 			}).Should(Succeed())
 		})
 		It("should create a nodeclaim request with expected requirements", func() {

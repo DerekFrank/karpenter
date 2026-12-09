@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package cluster
+package nodepool
 
 import (
 	"cmp"
@@ -30,7 +30,7 @@ import (
 // LaunchedNodes returns the entries of the NodePool's launched NodeClaims, sorted by providerID, read from the
 // NodeClaims' index by NodePool rather than a scan of every node. Their objects are the store's, so they must not be
 // modified.
-func (n *NodePools) LaunchedNodes(nodePoolName string) []nodeclaim.Entry {
+func (n *Store) LaunchedNodes(nodePoolName string) []nodeclaim.Entry {
 	var nodes []nodeclaim.Entry
 	for _, e := range n.nodeClaims.ByNodePool().List(nodePoolName, client.UnsafeDisableDeepCopy) {
 		// An entry that changed since the index read its keys may have left the NodePool.
@@ -47,7 +47,7 @@ func (n *NodePools) LaunchedNodes(nodePoolName string) []nodeclaim.Entry {
 // UnlaunchedNodeClaims returns the NodePool's NodeClaims that have neither a providerID nor a deletionTimestamp, sorted
 // by name, read from the NodeClaims' index by NodePool. They are shared with cluster state, so they must not be
 // modified.
-func (n *NodePools) UnlaunchedNodeClaims(nodePoolName string) []*v1.NodeClaim {
+func (n *Store) UnlaunchedNodeClaims(nodePoolName string) []*v1.NodeClaim {
 	var nodeClaims []*v1.NodeClaim
 	for _, e := range n.nodeClaims.ByNodePool().List(nodePoolName, client.UnsafeDisableDeepCopy) {
 		if unlaunched(e) && e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName {

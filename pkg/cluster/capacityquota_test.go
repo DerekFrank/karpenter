@@ -25,6 +25,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
+
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -46,18 +48,11 @@ import (
 )
 
 var _ = Describe("CapacityQuota", func() {
-	It("should count a NodeClaim's launched capacity once its usage holds more than its one node", func() {
-		held := quotaUsage(nodeResources("8"))
-		Expect(quotaUsage(nil).Covers(held)).To(BeFalse(), "an unlaunched NodeClaim's one node")
-		Expect(quotaUsage(nodeResources("2")).Covers(held)).To(BeTrue(), "a launched NodeClaim's capacity")
-		Expect(resources.Resources{corev1.ResourceCPU: resource.MustParse("1")}.Covers(held)).To(BeTrue(), "capacity without the node")
-	})
-
 	var s State
 	BeforeEach(func() {
 		s = newSuiteState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}))
 	})
-	quotas := func() *CapacityQuotas { return s.CapacityQuotas }
+	quotas := func() *capacityquota.Store { return s.CapacityQuotas }
 	// putQuota applies the CapacityQuota, which enforces it: its quota is derived from its spec.
 	putQuota := func(q *autoscalingv1beta1.CapacityQuota) {
 		GinkgoHelper()
@@ -68,7 +63,7 @@ var _ = Describe("CapacityQuota", func() {
 		remove(&autoscalingv1beta1.CapacityQuota{ObjectMeta: metav1.ObjectMeta{Name: name}})
 	}
 	used := func(name string) corev1.ResourceList { return derivedOf(quotas().Reader, name).Used }
-	reserved := func(name string) corev1.ResourceList { return QuotaHeld(derivedOf(quotas().Reader, name)) }
+	reserved := func(name string) corev1.ResourceList { return capacityquota.Held(derivedOf(quotas().Reader, name)) }
 	// held names each hold a spec reserves for a NodeClaim it never creates.
 	var held atomic.Int64
 	unnamed := func() string { return fmt.Sprint("never-created-", held.Add(1)) }
@@ -161,7 +156,7 @@ var _ = Describe("CapacityQuota", func() {
 		apply(quotaNodeClaim("nc", "a", "4"))
 		apply(capacityQuota("q", team("a"), "8"))
 		Expect(quotas().Quotas()).To(HaveLen(1), "applying the CapacityQuota enforces it")
-		e, _ := quotas().quotas.Get("q")
+		e, _ := quotas().Get("q")
 		Expect(e.Derived.Enforced).To(BeIdenticalTo(quotas().Quotas()[0]), "the enforced quota is the CapacityQuota's derived field")
 		Expect(quotas().Synced()).To(BeTrue())
 		Expect(cpuOf(used("q")).String()).To(Equal("4"))
@@ -180,8 +175,8 @@ var _ = Describe("CapacityQuota", func() {
 	It("should not enforce a quota with an invalid selector", func() {
 		invalid := capacityQuota("q", &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "team", Operator: "Bogus"}}}, "0")
 		putQuota(invalid)
-		Expect(SelectorError(invalid)).To(MatchError(ContainSubstring("Bogus")))
-		e, ok := quotas().quotas.Get("q")
+		Expect(capacityquota.SelectorError(invalid)).To(MatchError(ContainSubstring("Bogus")))
+		e, ok := quotas().Get("q")
 		Expect(ok).To(BeTrue())
 		Expect(e.Derived.Enforced).To(BeNil())
 		Expect(quotas().Quotas()).To(BeEmpty())
@@ -208,7 +203,7 @@ var _ = Describe("CapacityQuota", func() {
 		Expect(quotas().Synced()).To(BeTrue())
 		Expect(cpuOf(used("q")).String()).To(Equal("4"))
 		_, refused := quotas().Reserve(unnamed(), teamA, nodeResources("5"), nil)
-		Expect(refused).To(Equal(&QuotaRefusal{Quota: "q"}), "admitted over the quota's limit")
+		Expect(refused).To(Equal(&capacityquota.Refusal{Quota: "q"}), "admitted over the quota's limit")
 		reservations, refused := quotas().Reserve(unnamed(), teamA, nodeResources("4"), nil)
 		Expect(refused).To(BeNil())
 		Expect(reservations).ToNot(BeNil())
@@ -222,9 +217,9 @@ var _ = Describe("CapacityQuota", func() {
 	}
 	// expectStartupQuotasEnforced expects every startup quota derived and counting what it selects, read once,
 	// without waiting: what a controller that Requires the CapacityQuotas sees once it runs.
-	expectStartupQuotasEnforced := func(c *CapacityQuotas) {
+	expectStartupQuotasEnforced := func(c *capacityquota.Store) {
 		GinkgoHelper()
-		Expect(lo.Map(c.Quotas(), func(q *Quota, _ int) string { return q.Name })).To(Equal([]string{"a", "all", "b"}))
+		Expect(lo.Map(c.Quotas(), func(q *capacityquota.Quota, _ int) string { return q.Name })).To(Equal([]string{"a", "all", "b"}))
 		Expect(cpuOf(derivedOf(c.Reader, "a").Used).String()).To(Equal("4"))
 		Expect(cpuOf(derivedOf(c.Reader, "b").Used).String()).To(Equal("2"))
 		Expect(cpuOf(derivedOf(c.Reader, "all").Used).String()).To(Equal("6"))
@@ -233,7 +228,7 @@ var _ = Describe("CapacityQuota", func() {
 		Expect(reservations).ToNot(BeNil())
 		reservations.Release()
 		_, refused = c.Reserve(unnamed(), teamA, nodeResources("3"), nil)
-		Expect(refused).To(Equal(&QuotaRefusal{Quota: "all"}), "admitted over the cluster-wide quota's limit")
+		Expect(refused).To(Equal(&capacityquota.Refusal{Quota: "all"}), "admitted over the cluster-wide quota's limit")
 	}
 	It("should be synced only once every CapacityQuota that existed before it started is derived and counting", func() {
 		startupQuotas()
@@ -249,7 +244,7 @@ var _ = Describe("CapacityQuota", func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		DeferCleanup(cancel)
 		// The store starts as State.Register's runnable, and a controller's workers wait as Requires holds them.
-		go func() { _ = c.quotas.Start(ctx) }()
+		go func() { _ = c.Start(ctx) }()
 		waited := make(chan error, 1)
 		go func() { waited <- state.Requires(c).WaitForSync(ctx) }()
 		Consistently(waited, "300ms").ShouldNot(Receive(), "synced before the CapacityQuota source did")
@@ -272,7 +267,7 @@ var _ = Describe("CapacityQuota", func() {
 
 		// Fits team a's quota, but not the cluster-wide one, so it holds against neither.
 		reservations, refused := quotas().Reserve(unnamed(), teamA, nodeResources("6"), nil)
-		Expect(refused).To(Equal(&QuotaRefusal{Quota: "all"}))
+		Expect(refused).To(Equal(&capacityquota.Refusal{Quota: "all"}))
 		Expect(reservations).To(BeNil())
 		Expect(reserved("a")).To(BeEmpty())
 
@@ -337,7 +332,7 @@ var _ = Describe("CapacityQuota", func() {
 		apply(quotaNodeClaim("candidate", "a", "8"))
 		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("8"))
 		_, refused := quotas().Reserve(unnamed(), teamA, nodeResources("8"), nil)
-		Expect(refused).To(Equal(&QuotaRefusal{Quota: "a"}))
+		Expect(refused).To(Equal(&capacityquota.Refusal{Quota: "a"}))
 		reservations, refused := quotas().Reserve(unnamed(), teamA, nodeResources("8"), []string{"candidate"})
 		Expect(refused).To(BeNil())
 		Expect(reservations).ToNot(BeNil())
@@ -349,7 +344,7 @@ var _ = Describe("CapacityQuota", func() {
 		putQuota(capacityQuota("a", team("a"), "16"))
 		Expect(cpuOf(reserved("a")).String()).To(Equal("8"), "the reservation, held across the quota's change")
 		_, refused := quotas().Reserve(unnamed(), teamA, nodeResources("16"), nil)
-		Expect(refused).To(Equal(&QuotaRefusal{Quota: "a"}))
+		Expect(refused).To(Equal(&capacityquota.Refusal{Quota: "a"}))
 		reservations, refused = quotas().Reserve(unnamed(), teamA, nodeResources("8"), nil)
 		Expect(refused).To(BeNil())
 		Expect(reservations).ToNot(BeNil())
@@ -359,12 +354,12 @@ var _ = Describe("CapacityQuota", func() {
 		apply(quotaNodeClaim("nc-a", "a", "4"))
 		apply(quotaNodeClaim("nc-b", "b", "2"))
 		Eventually(func() string { return cpuOf(used("q")).String() }).Should(Equal("4"))
-		first := quotas().Quotas()[0].generation
+		first := quotas().Quotas()[0].Generation()
 		// Each change of the quota that enforces the new selector already counts what it selects, and not what the old
 		// one did.
 		var seen []string
 		stop := statetest.Notified(quotas().Source(nil), func(r reconcile.Request) {
-			if e, ok := quotas().Get(r.Name, client.UnsafeDisableDeepCopy); ok && e.Derived.Enforced != nil && e.Derived.Enforced.generation > first {
+			if e, ok := quotas().Get(r.Name, client.UnsafeDisableDeepCopy); ok && e.Derived.Enforced != nil && e.Derived.Enforced.Generation() > first {
 				seen = append(seen, cpuOf(e.Derived.Used).String())
 			}
 		})
@@ -454,7 +449,7 @@ var _ = Describe("CapacityQuota", func() {
 						f := derivedOf(quotas().Reader, name)
 						g.Expect(f.Counted.Cpu().Value()).To(Equal(counted), "after %s, quota %s counted", step, name)
 						g.Expect(f.Used.Cpu().Value()).To(Equal(counted+holding), "after %s, quota %s counted and held", step, name)
-						held := QuotaHeld(f)
+						held := capacityquota.Held(f)
 						g.Expect(held.Cpu().Value()).To(Equal(holding), "after %s, quota %s held", step, name)
 					}).Should(Succeed())
 				}

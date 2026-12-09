@@ -25,6 +25,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
+	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
+	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
@@ -58,7 +62,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
@@ -105,7 +108,7 @@ type Provisioner struct {
 	nodeClaims      *nodeclaim.Store
 	nodes           *node.Store
 	pods            *clusterpod.Store
-	clusters        *karpentercluster.Clusters
+	clusters        *clusterwide.Store
 	podsByNode      *clusterpod.Index[string]
 	podsByDaemonSet *clusterpod.Index[types.NamespacedName]
 	// daemonSets are the DaemonSets, each counted on the nodes it schedules to by its newest pod, or its template.
@@ -114,8 +117,8 @@ type Provisioner struct {
 	// pass that waits for a NodePool's pending instance types.
 	instanceTypes              *instancetype.Store
 	nodeClasses                *nodeclass.Store
-	nodePools                  *karpentercluster.NodePools
-	capacityQuotas             *karpentercluster.CapacityQuotas
+	nodePools                  *clusternodepool.Store
+	capacityQuotas             *capacityquota.Store
 	recorder                   events.Recorder
 	cm                         *pretty.ChangeMonitor
 	clock                      clock.Clock
@@ -136,10 +139,10 @@ type Provisioner struct {
 }
 
 func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
-	nodeClaims *nodeclaim.Store, nodes *node.Store, pods *clusterpod.Store, clusters *karpentercluster.Clusters,
+	nodeClaims *nodeclaim.Store, nodes *node.Store, pods *clusterpod.Store, clusters *clusterwide.Store,
 	podsByNode *clusterpod.Index[string], podsByDaemonSet *clusterpod.Index[types.NamespacedName], daemonSets *daemonset.Store,
-	instanceTypes *instancetype.Store, nodeClasses *nodeclass.Store, nodePools *karpentercluster.NodePools,
-	capacityQuotas *karpentercluster.CapacityQuotas, clock clock.Clock, deviceAllocationController *deviceallocation.Controller,
+	instanceTypes *instancetype.Store, nodeClasses *nodeclass.Store, nodePools *clusternodepool.Store,
+	capacityQuotas *capacityquota.Store, clock clock.Clock, deviceAllocationController *deviceallocation.Controller,
 	virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, nomination *nodeclaim.Nomination,
 	bufferPods *nodeclaim.BufferPods, podScheduling *clusterpod.Scheduling,
 ) *Provisioner {

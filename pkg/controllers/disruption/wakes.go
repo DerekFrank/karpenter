@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
 	"github.com/samber/lo"
@@ -27,7 +29,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
@@ -60,9 +61,9 @@ type changeTracker interface{ trackChanges(*changes) }
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
 		c.clusters.LaunchedSource(),
-		c.nodePools.Source(karpenterstate.SemanticTileOf(c.nodePools.Reader, func(_ string, e karpentercluster.NodePoolEntry) any {
+		c.nodePools.Source(karpenterstate.SemanticTileOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) any {
 			// The window's level and end, as values the semantic comparison can compare.
-			w := karpentercluster.DriftWindowOf(e)
+			w := clusternodepool.DriftWindowOf(e)
 			return [2]int64{int64(w.Level), lo.Ternary(w.Until.IsZero(), 0, w.Until.UnixNano())}
 		})),
 		karpenterstate.Wake(c.changes.add, c.nodeClaims.DisruptionSource(), c.nodes.RepairSource(), NodePoolSpecSource(c.nodePools, c.cloudProvider),
@@ -72,8 +73,8 @@ func (c *Controller) wakes() source.SyncingSource {
 
 // NodePoolSpecSource is the NodePool store narrowed to each managed NodePool's generation, which changes with its spec,
 // for the controllers that decide on the NodePools' specs as disruption does.
-func NodePoolSpecSource(nodePools *karpentercluster.NodePools, cp cloudprovider.CloudProvider) source.SyncingSource {
-	return nodePools.Source(karpenterstate.SemanticTileOf(nodePools.Reader, func(_ string, e karpentercluster.NodePoolEntry) any {
+func NodePoolSpecSource(nodePools *clusternodepool.Store, cp cloudprovider.CloudProvider) source.SyncingSource {
+	return nodePools.Source(karpenterstate.SemanticTileOf(nodePools.Reader, func(_ string, e clusternodepool.Entry) any {
 		if !nodepoolutils.IsManaged(e.Object, cp) {
 			return nil
 		}

@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
@@ -35,7 +37,6 @@ import (
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
@@ -214,21 +215,21 @@ type Controller struct {
 	nodes      *clusternode.Store
 	// clusters holds the node count ClusterStateNodesCount publishes, the cluster entry's LaunchedNodeClaims and
 	// UnmanagedNodes.
-	clusters *karpentercluster.Clusters
+	clusters *clusterwide.Store
 	// created is when the controller was built, from which ClusterStateUnsyncedTimeSeconds counts until the stores sync.
 	created time.Time
 }
 
 // nodeCount is how many nodes cluster state reads: the launched NodeClaims, and the unmanaged Nodes.
 func (c *Controller) nodeCount() int {
-	cluster, _ := c.clusters.Get(karpentercluster.TheCluster)
+	cluster, _ := c.clusters.Get(clusterwide.TheCluster)
 	counts := cluster.Derived
 	return counts.LaunchedNodeClaims + counts.UnmanagedNodes
 }
 
 // NewController returns the node metrics, which read the managed nodes from the NodeClaim store, the unmanaged Nodes
 // from the Node store and the node count from the cluster entry at scrape time.
-func NewController(nodeClaims *nodeclaim.Store, nodes *clusternode.Store, clusters *karpentercluster.Clusters) *Controller {
+func NewController(nodeClaims *nodeclaim.Store, nodes *clusternode.Store, clusters *clusterwide.Store) *Controller {
 	initializeMetrics()
 	return &Controller{nodeClaims: nodeClaims, nodes: nodes, clusters: clusters, created: time.Now()}
 }

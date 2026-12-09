@@ -22,6 +22,8 @@ import (
 	"math/rand/v2"
 	"sync"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -50,7 +52,7 @@ var _ = Describe("NodePool Reservations", func() {
 			Expect(replacement).To(HaveLen(1))
 			Expect(s.NodePools.ReserveReplicas("np", 4, math.MaxInt64)).To(HaveLen(2), "reserved past 1 active and 1 held of 4 replicas")
 			Expect(s.NodePools.ReserveReplicas("np", 4, math.MaxInt64)).To(BeEmpty())
-			Expect(derivedOf(s.NodePools.Reader, "np").CreatedNodeClaims).To(Equal(NodeClaimCounts{Active: 1}), "counted what's held as created")
+			Expect(derivedOf(s.NodePools.Reader, "np").CreatedNodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 1}), "counted what's held as created")
 			replacement.Release()
 			Expect(s.NodePools.ReserveReplicas("np", 4, 3)).To(BeEmpty(), "reserved past the node limit")
 			Expect(s.NodePools.ReserveReplicas("np", 4, 4)).To(HaveLen(1))
@@ -58,15 +60,15 @@ var _ = Describe("NodePool Reservations", func() {
 		It("should name each reservation anew, and hold it until the NodeClaim of its name counts", func() {
 			s := newSuiteState(testContext())
 			reservations := s.NodePools.ReserveReplicas("np", 2, math.MaxInt64)
-			names := lo.Map(reservations, func(r Reservation, _ int) string { return r.NodeClaimName })
+			names := lo.Map(reservations, func(r nodepool.Reservation, _ int) string { return r.NodeClaimName })
 			Expect(names).To(HaveEach(MatchRegexp(`^np-[a-z0-9]{5}$`)))
 			Expect(lo.Uniq(names)).To(HaveLen(2))
-			Expect(derivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(NodeClaimCounts{Active: 2}))
+			Expect(derivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 2}))
 			apply(limitNodeClaim(names[0], "", false))
-			Eventually(func() NodeClaimCounts { return derivedOf(s.NodePools.Reader, "np").CreatedNodeClaims }).Should(Equal(NodeClaimCounts{Active: 1}))
-			Expect(derivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(NodeClaimCounts{Active: 2}), "counted a NodeClaim and its hold both, or neither")
+			Eventually(func() nodepool.NodeClaimCounts { return derivedOf(s.NodePools.Reader, "np").CreatedNodeClaims }).Should(Equal(nodepool.NodeClaimCounts{Active: 1}))
+			Expect(derivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 2}), "counted a NodeClaim and its hold both, or neither")
 			reservations.Release()
-			Expect(derivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(NodeClaimCounts{Active: 1}), "a covered hold's Release took its NodeClaim out")
+			Expect(derivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 1}), "a covered hold's Release took its NodeClaim out")
 		})
 	})
 
@@ -76,7 +78,7 @@ var _ = Describe("NodePool Reservations", func() {
 		BeforeEach(func() {
 			s = newSuiteState(testContext())
 		})
-		held := func() corev1.ResourceList { return Held(derivedOf(s.NodePools.Reader, "np")) }
+		held := func() corev1.ResourceList { return nodepool.Held(derivedOf(s.NodePools.Reader, "np")) }
 		usage := func() corev1.ResourceList { return derivedOf(s.NodePools.Reader, "np").Usage }
 		statusUsage := func() corev1.ResourceList { return derivedOf(s.NodePools.Reader, "np").StatusUsage }
 		usedCPU := func() string { return cpuOf(usage()).String() }
@@ -144,7 +146,7 @@ var _ = Describe("NodePool Reservations", func() {
 		It("should expire a hold for a NodeClaim that never counts", func() {
 			s.NodePools.ReserveResources("a", "np", limits, nodeResources("10"), nil)
 			Expect(s.NodePools.ReserveResources("b", "np", limits, nodeResources("1"), nil)).To(BeNil())
-			env.Clock.Step(ReservationTTL)
+			env.Clock.Step(nodepool.ReservationTTL)
 			Eventually(held).Should(BeEmpty())
 			Expect(s.NodePools.ReserveResources("b", "np", limits, nodeResources("1"), nil)).ToNot(BeNil())
 		})

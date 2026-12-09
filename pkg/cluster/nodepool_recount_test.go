@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -88,7 +90,7 @@ var _ = Describe("NodePoolState Recount", func() {
 				putNodeClaim(c.NodeClaims, nc)
 				latest[name] = nc
 			}
-			want := map[string]NodeClaimCounts{}
+			want := map[string]nodepool.NodeClaimCounts{}
 			wantDrifted := map[string]int{}
 			for _, nc := range latest {
 				np := nc.Labels[v1.NodePoolLabelKey]
@@ -110,7 +112,7 @@ var _ = Describe("NodePoolState Recount", func() {
 			for _, np := range []string{"a", "b", "stale"} {
 				counts := derivedOf(cs.NodePools.Reader, np).NodeClaims
 				active, deleting := counts.Active, counts.Deleting
-				Expect(NodeClaimCounts{Active: active, Deleting: deleting}).To(Equal(want[np]),
+				Expect(nodepool.NodeClaimCounts{Active: active, Deleting: deleting}).To(Equal(want[np]),
 					"after change %d, %s counts %d active and %d deleting, want %+v", i, np, active, deleting, want[np])
 				Expect(derivedOf(cs.NodePools.Reader, np).Drifted).To(Equal(wantDrifted[np]),
 					"after change %d, %s counts %d drifted, want %d", i, np, derivedOf(cs.NodePools.Reader, np).Drifted, wantDrifted[np])

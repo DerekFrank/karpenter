@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -213,9 +215,9 @@ var _ = Describe("Metrics", func() {
 			now := env.Clock.Now()
 			e, ok := cs.NodePools.Get(nodePool.Name)
 			Expect(ok).To(BeTrue())
-			window := karpentercluster.DriftWindow{Level: 1, Until: now.Add(time.Minute)}
-			Expect(cs.DriftBackoffs.Arm(nodePool.Name, e.Object.UID, karpentercluster.DriftBackoff{}, window, time.Minute)).To(BeTrue())
-			Expect(cs.DriftBackoffs.Record(nodePool.Name, e.Object.UID, window, karpentercluster.DriftBackoff{Level: 1, LastFailure: now})).To(BeTrue())
+			window := clusternodepool.DriftWindow{Level: 1, Until: now.Add(time.Minute)}
+			Expect(cs.DriftBackoffs.Arm(nodePool.Name, e.Object.UID, clusternodepool.DriftBackoff{}, window, time.Minute)).To(BeTrue())
+			Expect(cs.DriftBackoffs.Record(nodePool.Name, e.Object.UID, window, clusternodepool.DriftBackoff{Level: 1, LastFailure: now})).To(BeTrue())
 		}
 		expectRemaining := func(seconds float64) {
 			GinkgoHelper()

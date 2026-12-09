@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -32,7 +34,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -266,7 +267,7 @@ var _ = Describe("DriftBackoff", func() {
 		// The real delays, base and max, with the real jitter: each window is asserted within its bounds.
 		backoff = disruption.NewDriftBackoff(env.Clock, cs.DriftBackoffs)
 	})
-	entry := func(nodePool *v1.NodePool) karpentercluster.NodePoolEntry {
+	entry := func(nodePool *v1.NodePool) nodepool.Entry {
 		GinkgoHelper()
 		e, ok := cs.NodePools.Get(nodePool.Name, client.UnsafeDisableDeepCopy)
 		Expect(ok).To(BeTrue())
@@ -359,14 +360,14 @@ var _ = Describe("DriftBackoff", func() {
 	It("should hold the window on the NodePool's entry until its end, and expire it there", func() {
 		Expect(backoff.Fail(spark, env.Clock.Now())).To(BeTrue())
 		_, until, _ := backoff.Get(spark)
-		Expect(karpentercluster.DriftWindowOf(entry(spark))).To(Equal(karpentercluster.DriftWindow{Level: 1, Until: until}))
-		Expect(karpentercluster.DriftBackoffOf(entry(spark)).Level).To(Equal(1))
+		Expect(nodepool.DriftWindowOf(entry(spark))).To(Equal(nodepool.DriftWindow{Level: 1, Until: until}))
+		Expect(nodepool.DriftBackoffOf(entry(spark)).Level).To(Equal(1))
 
 		env.Clock.Step(until.Sub(env.Clock.Now()) - time.Nanosecond)
-		Expect(karpentercluster.DriftWindowOf(entry(spark)).Level).To(Equal(1), "expired before its end")
+		Expect(nodepool.DriftWindowOf(entry(spark)).Level).To(Equal(1), "expired before its end")
 		env.Clock.Step(time.Nanosecond)
-		Expect(karpentercluster.DriftWindowOf(entry(spark))).To(BeZero(), "the store expired the window at its end")
-		Expect(karpentercluster.DriftBackoffOf(entry(spark)).Level).To(Equal(1), "the level expired with the window")
+		Expect(nodepool.DriftWindowOf(entry(spark))).To(BeZero(), "the store expired the window at its end")
+		Expect(nodepool.DriftBackoffOf(entry(spark)).Level).To(Equal(1), "the level expired with the window")
 	})
 	It("should advance the level by one for each window under concurrent failures, never skipping or losing one", func() {
 		const failures = 8
@@ -392,7 +393,7 @@ var _ = Describe("DriftBackoff", func() {
 			level, until, b := backoff.Get(spark)
 			Expect(level).To(Equal(want))
 			Expect(b).To(BeTrue())
-			Expect(karpentercluster.DriftWindowOf(entry(spark))).To(Equal(karpentercluster.DriftWindow{Level: want, Until: until}),
+			Expect(nodepool.DriftWindowOf(entry(spark))).To(Equal(nodepool.DriftWindow{Level: want, Until: until}),
 				"the window isn't the one the recorded level armed")
 		}
 	})

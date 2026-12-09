@@ -24,6 +24,10 @@ import (
 	"context"
 	"fmt"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
+	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
@@ -63,10 +67,10 @@ import (
 // manager stops.
 type State struct {
 	// NodePools keeps the fields of each NodePool, by name, and the reservations against its node limit.
-	NodePools *NodePools
+	NodePools *nodepool.Store
 	// CapacityQuotas keeps the quota enforced from each CapacityQuota, by name, what counts against it, and the
 	// reservations against them.
-	CapacityQuotas *CapacityQuotas
+	CapacityQuotas *capacityquota.Store
 	// NodeClaims are the managed nodes, by NodeClaim name: each NodeClaim with its Node, that Node's usage and the
 	// holds on the node.
 	NodeClaims *nodeclaim.Store
@@ -82,7 +86,7 @@ type State struct {
 	// PVCs are the PVCs' resolved CSI drivers, which the PVC driver controller feeds.
 	PVCs *pvc.Store
 	// Cluster is the cluster-wide values, the fields of its one entry.
-	Cluster *Clusters
+	Cluster *clusterwide.Store
 	// NodeClasses are the provider's NodeClasses, by reference: each with the count of the NodePools that reference it
 	// and the generation whose instance types are published.
 	NodeClasses *nodeclass.Store
@@ -115,7 +119,7 @@ type State struct {
 	PodsBySimulatedNodeClaim *pod.Index[string]
 
 	// Deletion is the handle of the deletion marks on NodeClaims, for the disruption queue, their one writer.
-	Deletion *Deletion
+	Deletion *nodepool.Deletion
 	// Nomination is the handle of the nominations of NodeClaims for pending pods, for the provisioner, their one
 	// writer.
 	Nomination *nodeclaim.Nomination
@@ -126,9 +130,9 @@ type State struct {
 	PodScheduling *pod.Scheduling
 	// Registrations is the handle of the launch outcomes recorded on NodePools, for the NodeClaim lifecycle controller,
 	// their one writer.
-	Registrations *Registrations
+	Registrations *nodepool.Registrations
 	// DriftBackoffs holds the drift back-off level and window on NodePools, for disruption, their one writer.
-	DriftBackoffs *DriftBackoffs
+	DriftBackoffs *nodepool.DriftBackoffs
 
 	// Adjustments is the handle of the NodeOverlays' adjustments of the instance types and offerings, and of each
 	// NodeClass's overlay evaluation, for the nodeoverlay controller, their one writer.
@@ -211,7 +215,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	csiNodes := csinode.New(sources(&storagev1.CSINode{}))
 	daemonSets := daemonset.New(sources(&appsv1.DaemonSet{}))
 	pvcs := pvc.New()
-	clusters := newClusters()
+	clusters := clusterwide.New()
 	if o.repairPolicyMatcher != nil {
 		nodes.DeriveRepairMatches(o.repairPolicyMatcher)
 	}
@@ -225,19 +229,19 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	nodes.DerivePodUsage(ctx, pods)
 	nodeClaims.DeriveNodes(nodes)
 	nodeClaims.DeriveNominations(pods)
-	clusters.deriveNodeClaims(nodeClaims)
-	clusters.deriveUnmanagedNodes(nodes)
+	clusters.DeriveNodeClaims(nodeClaims)
+	clusters.DeriveUnmanagedNodes(nodes)
 	nodeClasses := nodeclass.New(clk, sources, cloudProvider.GetSupportedNodeClasses())
 	instanceTypes := instancetype.New(ctx, nodeClasses)
 	nodeClaims.DeriveInstanceTypes(instanceTypes, nodeClasses)
 	nodeClaims.DeriveLaunchCapacity()
-	nodePools := newNodePools(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher)
-	quotaState := newCapacityQuotas(options.FromContext(ctx).FeatureGates.CapacityQuota, clk, quotas, nodeClaims, nodes)
+	nodePools := nodepool.New(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher)
+	quotaState := capacityquota.New(options.FromContext(ctx).FeatureGates.CapacityQuota, clk, quotas, nodeClaims, nodes)
 	nodeOverlays := nodeoverlay.New(overlays)
 	adjustments := nodeoverlay.NewAdjustments(instanceTypes, nodeclass.NewEvaluations(nodeClasses))
 	nodeClaims.DeriveCost(ctx)
-	stores := []interface{ Close() }{nodeClaims, nodes, pods, csiNodes, daemonSets, pvcs, clusters.store,
-		nodePools.store, quotaState.quotas, instanceTypes, nodeOverlays, adjustments, nodeClasses}
+	stores := []interface{ Close() }{nodeClaims, nodes, pods, csiNodes, daemonSets, pvcs, clusters,
+		nodePools, quotaState, instanceTypes, nodeOverlays, adjustments, nodeClasses}
 	return State{
 		NodePools:                nodePools,
 		CapacityQuotas:           quotaState,
@@ -258,12 +262,12 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		PodsByNamespacedNode:     pods.ByNamespacedNode(),
 		PodsByDaemonSet:          pods.ByDaemonSet(),
 		PodsBySimulatedNodeClaim: pods.BySimulatedNodeClaim(),
-		Deletion:                 NewDeletion(clk, nodeclaim.NewMarks(nodeClaims), nodePools),
+		Deletion:                 nodepool.NewDeletion(clk, nodeclaim.NewMarks(nodeClaims), nodePools),
 		Nomination:               nodeclaim.NewNomination(nodeClaims),
 		BufferPods:               nodeclaim.NewBufferPods(nodeClaims),
 		PodScheduling:            pod.NewScheduling(clk, pods),
-		Registrations:            newRegistrations(nodePools),
-		DriftBackoffs:            newDriftBackoffs(nodePools),
+		Registrations:            nodepool.NewRegistrations(nodePools),
+		DriftBackoffs:            nodepool.NewDriftBackoffs(nodePools),
 		Adjustments:              adjustments,
 		InstanceTypePublisher:    instancetype.NewPublisher(instanceTypes, nodeclass.NewFeed(nodeClasses)),
 		stores:                   stores,
@@ -284,12 +288,12 @@ func (s *State) Close() {
 // once the manager's caches sync. A controller reading them declares it with state.Requires, which holds
 // its workers until they're synced. It registers no controller: controllers.NewControllers builds every controller.
 func (s State) Register(m manager.Manager) error {
-	stores := []manager.Runnable{s.NodeClaims, s.Nodes, s.Pods, s.csiNodes, s.DaemonSets, s.NodePools.store}
+	stores := []manager.Runnable{s.NodeClaims, s.Nodes, s.Pods, s.csiNodes, s.DaemonSets, s.NodePools}
 	stores = append(stores, s.NodeClasses.Runnables()...)
 	// The CapacityQuota store follows its source only with the CapacityQuota feature gate, and the NodeOverlay store only
 	// with the NodeOverlay feature gate.
-	if s.CapacityQuotas.follows {
-		stores = append(stores, s.CapacityQuotas.quotas)
+	if s.CapacityQuotas.Follows() {
+		stores = append(stores, s.CapacityQuotas)
 	}
 	if s.followsOverlays {
 		stores = append(stores, s.NodeOverlays)

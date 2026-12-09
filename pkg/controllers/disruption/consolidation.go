@@ -23,6 +23,8 @@ import (
 	"sort"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
@@ -37,7 +39,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
@@ -66,7 +67,7 @@ type consolidation struct {
 	nodes         *node.Store
 	podsByNode    *pod.Index[string]
 	instanceTypes *instancetype.Store
-	nodePools     *karpentercluster.NodePools
+	nodePools     *nodepool.Store
 	kubeClient    client.Client
 	provisioner   *provisioning.Provisioner
 	cloudProvider cloudprovider.CloudProvider
@@ -93,7 +94,7 @@ func (c *consolidation) SetNodePoolTotals(totals map[string]NodePoolTotals) {
 }
 
 func MakeConsolidation(clock clock.Clock, nodeClaims *nodeclaim.Store, nodes *node.Store, podsByNode *pod.Index[string],
-	instanceTypes *instancetype.Store, nodePools *karpentercluster.NodePools, kubeClient client.Client, provisioner *provisioning.Provisioner,
+	instanceTypes *instancetype.Store, nodePools *nodepool.Store, kubeClient client.Client, provisioner *provisioning.Provisioner,
 	cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, queue *Queue) consolidation {
 	return consolidation{
 		queue:         queue,

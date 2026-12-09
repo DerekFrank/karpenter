@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"math"
 
+	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/awslabs/operatorpkg/status"
@@ -34,7 +36,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -52,7 +53,7 @@ type Controller struct {
 	cloudProvider cloudprovider.CloudProvider
 	provisioner   *provisioning.Provisioner
 	nodeClaims    *nodeclaim.Store
-	nodePools     *karpentercluster.NodePools
+	nodePools     *clusternodepool.Store
 	// counts wakes the controller on each static NodePool's nodeCounts, built in Register.
 	counts source.SyncingSource
 }
@@ -61,14 +62,14 @@ type Controller struct {
 // both of which count against its node limit, the nodes reserved for NodeClaims being created, its replicas, its node
 // limit, and whether it's Ready. The counts come from NodePools, which counts a NodeClaim until it's gone.
 type nodeCounts struct {
-	NodeClaims karpentercluster.NodeClaimCounts
+	NodeClaims clusternodepool.NodeClaimCounts
 	Replicas   int64
 	NodeLimit  *resource.Quantity
 	Ready      bool
 }
 
 // nodeCountsOf is the nodeCounts of a static NodePool of the cloud provider, and nil for any other.
-func (c *Controller) nodeCountsOf(_ string, e karpentercluster.NodePoolEntry) any {
+func (c *Controller) nodeCountsOf(_ string, e clusternodepool.Entry) any {
 	np := e.Object
 	if np == nil || !nodepoolutils.IsManaged(np, c.cloudProvider) || !nodepoolutils.IsStatic(np) {
 		return nil
@@ -87,7 +88,7 @@ func (c *Controller) nodeCountsOf(_ string, e karpentercluster.NodePoolEntry) an
 
 // NewController builds the static provisioning controller on the operator's one Provisioner, whose writes to the
 // pod scheduling, nomination and buffer pod handles are the provisioner's own.
-func NewController(cloudProvider cloudprovider.CloudProvider, nodeClaims *nodeclaim.Store, nodePools *karpentercluster.NodePools, provisioner *provisioning.Provisioner) *Controller {
+func NewController(cloudProvider cloudprovider.CloudProvider, nodeClaims *nodeclaim.Store, nodePools *clusternodepool.Store, provisioner *provisioning.Provisioner) *Controller {
 	return &Controller{
 		cloudProvider: cloudProvider,
 		nodeClaims:    nodeClaims,

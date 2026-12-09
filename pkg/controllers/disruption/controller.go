@@ -25,6 +25,9 @@ import (
 	"sync"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
+	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
@@ -51,7 +54,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
@@ -97,13 +99,13 @@ type Controller struct {
 	// nodeClaims are the managed nodes, and nodes the Nodes, whose repair policy matches wake the controller.
 	nodeClaims *nodeclaim.Store
 	nodes      *node.Store
-	clusters   *karpentercluster.Clusters
+	clusters   *clusterwide.Store
 	podsByNode *pod.Index[string]
 	// instanceTypes are read for each candidate's NodePool's instance types, and nodeClasses wake a pass that waits for
 	// a NodePool's pending instance types.
 	instanceTypes *instancetype.Store
 	nodeClasses   *nodeclass.Store
-	nodePools     *karpentercluster.NodePools
+	nodePools     *clusternodepool.Store
 	provisioner   *provisioning.Provisioner
 	recorder      events.Recorder
 	clock         clock.Clock
@@ -128,8 +130,8 @@ func WithMethods(methods ...Method) option.Function[ControllerOptions] {
 
 func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Client, provisioner *provisioning.Provisioner,
 	cp cloudprovider.CloudProvider, recorder events.Recorder, nodeClaims *nodeclaim.Store, nodes *node.Store,
-	clusters *karpentercluster.Clusters, podsByNode *pod.Index[string], instanceTypes *instancetype.Store,
-	nodeClasses *nodeclass.Store, repairPolicyMatcher *repair.PolicyMatcher, nodePools *karpentercluster.NodePools, queue *Queue,
+	clusters *clusterwide.Store, podsByNode *pod.Index[string], instanceTypes *instancetype.Store,
+	nodeClasses *nodeclass.Store, repairPolicyMatcher *repair.PolicyMatcher, nodePools *clusternodepool.Store, queue *Queue,
 	opts ...option.Function[ControllerOptions]) *Controller {
 
 	o := option.Resolve(append([]option.Function[ControllerOptions]{WithMethods(NewMethods(ctx, clk, nodeClaims, nodes, podsByNode, instanceTypes,
@@ -158,7 +160,7 @@ func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Clien
 // matches Nodes with, nil when node repair is disabled.
 func NewMethods(ctx context.Context, clk clock.Clock, nodeClaims *nodeclaim.Store, nodes *node.Store,
 	podsByNode *pod.Index[string], instanceTypes *instancetype.Store, repairPolicyMatcher *repair.PolicyMatcher,
-	nodePools *karpentercluster.NodePools, kubeClient client.Client, provisioner *provisioning.Provisioner, cp cloudprovider.CloudProvider,
+	nodePools *clusternodepool.Store, kubeClient client.Client, provisioner *provisioning.Provisioner, cp cloudprovider.CloudProvider,
 	recorder events.Recorder, queue *Queue) []Method {
 	c := MakeConsolidation(clk, nodeClaims, nodes, podsByNode, instanceTypes, nodePools, kubeClient, provisioner, cp, recorder, queue)
 	methods := []Method{}

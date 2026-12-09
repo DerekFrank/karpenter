@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package cluster
+package nodepool
 
 import (
 	"fmt"
@@ -24,6 +24,7 @@ import (
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/holds"
 	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
@@ -64,7 +65,7 @@ func oneActive(nodeClaimCount, bool) nodeClaimCount { return nodeClaimCount{acti
 
 // reserveNodes holds one active node for each of up to wanted NodeClaims, each named anew (NodeClaimName), while admit
 // accepts the NodePool's fields with it held, under one hold of the store's lock, and returns a Reservation for each.
-func (n *NodePools) reserveNodes(nodePoolName string, wanted int64, admit func(NodePoolFields) bool) Reservations {
+func (n *Store) reserveNodes(nodePoolName string, wanted int64, admit func(Derived) bool) Reservations {
 	var names []string
 	holds := n.counts.ReserveEach(func(yield func(string) bool) {
 		for range max(0, wanted) {
@@ -73,7 +74,7 @@ func (n *NodePools) reserveNodes(nodePoolName string, wanted int64, admit func(N
 				return
 			}
 		}
-	}, []string{nodePoolName}, oneActive, ReservationTTL, nil, func(_ string, e NodePoolEntry) bool { return admit(e.Derived) })
+	}, []string{nodePoolName}, oneActive, ReservationTTL, nil, func(_ string, e Entry) bool { return admit(e.Derived) })
 	reservations := make(Reservations, len(holds))
 	for i, hold := range holds {
 		reservations[i] = Reservation{NodeClaimName: names[i], Hold: hold}
@@ -86,8 +87,8 @@ func (n *NodePools) reserveNodes(nodePoolName string, wanted int64, admit func(N
 // exceeding limit, and returns a Reservation for each. Each admit checks both bounds under the store's lock, and the
 // reservations are granted under one hold of it, so a node another controller reserves meanwhile, such as a disruption
 // replacement, counts against replicas however the two interleave.
-func (n *NodePools) ReserveReplicas(nodePoolName string, replicas, limit int64) Reservations {
-	return n.reserveNodes(nodePoolName, replicas, func(f NodePoolFields) bool {
+func (n *Store) ReserveReplicas(nodePoolName string, replicas, limit int64) Reservations {
+	return n.reserveNodes(nodePoolName, replicas, func(f Derived) bool {
 		return int64(f.NodeClaims.Active) <= replicas && int64(f.NodeClaims.Active+f.NodeClaims.Deleting) <= limit
 	})
 }
@@ -99,10 +100,10 @@ func (n *NodePools) ReserveReplicas(nodePoolName string, replicas, limit int64) 
 // replacement is never staged while a scale-down is due or another reserver's nodes already fill replicas. A
 // replacement's own hold, and those granted before it, aren't counted against replicas, since each replaces a node that
 // counts as active until it's marked.
-func (n *NodePools) ReserveReplacements(nodePoolName string, replicas, limit, wanted int64) (Reservations, bool) {
+func (n *Store) ReserveReplacements(nodePoolName string, replicas, limit, wanted int64) (Reservations, bool) {
 	var granted int
 	var overReplicas bool
-	reservations := n.reserveNodes(nodePoolName, wanted, func(f NodePoolFields) bool {
+	reservations := n.reserveNodes(nodePoolName, wanted, func(f Derived) bool {
 		if int64(f.NodeClaims.Active+f.NodeClaims.Deleting) > limit {
 			return false
 		}
@@ -124,11 +125,11 @@ func (n *NodePools) ReserveReplacements(nodePoolName string, replicas, limit, wa
 // now and stop counting before the new one launches, such as the candidates a disruption command replaces, so what
 // they count is credited. The caller Releases the hold if the create definitely failed, and otherwise leaves it to
 // ReservationTTL.
-func (n *NodePools) ReserveResources(nodeClaimName, nodePoolName string, limits, value corev1.ResourceList, replacing []string) *state.Hold {
+func (n *Store) ReserveResources(nodeClaimName, nodePoolName string, limits, value corev1.ResourceList, replacing []string) *state.Hold {
 	// A refused Reserve returns a nil hold.
 	hold, _, _ := n.usage.Reserve(nodeClaimName, []string{nodePoolName},
 		func(nodeClaimUsage, bool) nodeClaimUsage { return nodeClaimUsage{usage: resources.Resources(value)} },
-		ReservationTTL, replacing, func(_ string, e NodePoolEntry) bool { return withinLimits(limits, e.Derived.Usage) })
+		ReservationTTL, replacing, func(_ string, e Entry) bool { return holds.WithinLimits(limits, e.Derived.Usage) })
 	return hold
 }
 
@@ -149,7 +150,7 @@ func disrupting(nodeClaimDisruptionCount, bool) nodeClaimDisruptionCount {
 // empty hold. Its own contribution says so under the store's lock (nodeClaimDisruptionCount.Covers). Once the NodeClaim
 // counts as disrupting, its own contribution replaces the hold in the commit that counts it. The caller Releases the
 // hold if its write definitely failed, and otherwise leaves it to ttl.
-func (n *NodePools) ReserveDisruption(nodeClaimName string, ttl time.Duration, allows func(NodePoolEntry) bool) *state.Hold {
+func (n *Store) ReserveDisruption(nodeClaimName string, ttl time.Duration, allows func(Entry) bool) *state.Hold {
 	e, ok := n.nodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
 	if !ok {
 		return nil
@@ -160,35 +161,13 @@ func (n *NodePools) ReserveDisruption(nodeClaimName string, ttl time.Duration, a
 	}
 	// A refused Reserve returns a nil hold.
 	hold, _, _ := n.disruption.Reserve(nodeClaimName, []string{nodePoolName}, disrupting, ttl, nil,
-		func(_ string, e NodePoolEntry) bool { return allows(e) })
+		func(_ string, e Entry) bool { return allows(e) })
 	return hold
 }
 
 // Held returns what counts against the NodePool's resource limits beyond what its NodeClaims count by their
 // status.capacity: its Usage less its StatusUsage, which is the most each NodeClaim held for, or in flight, could
 // launch with, less the resources.Node one that exists counts already. It drops the resources it holds none of.
-func Held(f NodePoolFields) corev1.ResourceList {
-	return heldBeyond(f.Usage, f.StatusUsage)
-}
-
-// heldBeyond returns what a field counts with holds beyond what it counts without, dropping each resource it holds
-// none of, or less of, where a hold is held on another key than its source's own contribution.
-func heldBeyond(with, without corev1.ResourceList) corev1.ResourceList {
-	held := resources.Subtract(with, without)
-	for name, q := range held {
-		if q.Sign() <= 0 {
-			delete(held, name)
-		}
-	}
-	return held
-}
-
-// withinLimits returns whether used, which counts what's held, is within every limit.
-func withinLimits(limits, used corev1.ResourceList) bool {
-	for name, limit := range limits {
-		if q := used[name]; q.Cmp(limit) > 0 {
-			return false
-		}
-	}
-	return true
+func Held(f Derived) corev1.ResourceList {
+	return holds.Beyond(f.Usage, f.StatusUsage)
 }

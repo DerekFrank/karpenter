@@ -22,6 +22,9 @@ import (
 	"regexp"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/awslabs/operatorpkg/reasonable"
@@ -44,7 +47,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -74,8 +76,8 @@ type Controller struct {
 	policies               []replacePolicy
 	// nodePools and clusters hold the counts of the Nodes, and of those a replace policy matches, per NodePool
 	// (LegacyNodeHealth) and across the cluster (NodeHealth), which Register derives with the policies.
-	nodePools *karpentercluster.NodePools
-	clusters  *karpentercluster.Clusters
+	nodePools *nodepool.Store
+	clusters  *clusterwide.Store
 	// conditions is the Node store as a source narrowed to the policy conditions of each managed Node, built in
 	// Register.
 	conditions source.SyncingSource
@@ -100,7 +102,7 @@ type replacePolicy struct {
 // NewController constructs a controller instance
 func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodes *clusternode.Store,
 	nodeClaims *clusternodeclaim.Store, nodeClaimsByProviderID *clusternodeclaim.Index[string],
-	nodePools *karpentercluster.NodePools, clusters *karpentercluster.Clusters, clock clock.Clock, recorder events.Recorder) *Controller {
+	nodePools *nodepool.Store, clusters *clusterwide.Store, clock clock.Clock, recorder events.Recorder) *Controller {
 	var policies []replacePolicy
 	for _, policy := range cloudProvider.RepairPolicies() {
 		if policy.Action != cloudprovider.ReplaceNode {
@@ -315,11 +317,11 @@ func (c *Controller) isNodePoolHealthy(nodePoolName string) bool {
 
 // isClusterHealthy checks the same threshold across every Node in the cluster, managed or not.
 func (c *Controller) isClusterHealthy() bool {
-	e, _ := c.clusters.Get(karpentercluster.TheCluster)
+	e, _ := c.clusters.Get(clusterwide.TheCluster)
 	return healthy(e.Derived.NodeHealth)
 }
 
-func healthy(counts karpentercluster.NodeCounts) bool {
+func healthy(counts clusternode.Counts) bool {
 	threshold := lo.Must(intstr.GetScaledValueFromIntOrPercent(new(allowedUnhealthyPercent), counts.Nodes, true))
 	return counts.Unhealthy <= threshold
 }

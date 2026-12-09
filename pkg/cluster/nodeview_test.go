@@ -20,6 +20,8 @@ import (
 	"context"
 	"maps"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -453,23 +455,23 @@ var _ = Describe("Node model", func() {
 	It("should count an initialized NodeClaim whose Node is missing as NotReady for disruption budgets", func() {
 		nc := nodeClaim("nc", "fake://p1")
 		nc.StatusConditions().SetTrue(v1.ConditionTypeInitialized)
-		disruption := func() NodePoolDisruption { return derivedOf(s.NodePools.Reader, "default").Disruption }
+		disruption := func() nodepool.Disruption { return derivedOf(s.NodePools.Reader, "default").Disruption }
 		apply(nc)
 		n := registeredNode("n1", "fake://p1", "nc")
 		n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
 		apply(n)
-		Eventually(disruption).Should(Equal(NodePoolDisruption{Nodes: 1}))
+		Eventually(disruption).Should(Equal(nodepool.Disruption{Nodes: 1}))
 
 		n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse}}
 		apply(n)
-		Eventually(disruption).Should(Equal(NodePoolDisruption{Nodes: 1, NotReady: 1}))
+		Eventually(disruption).Should(Equal(nodepool.Disruption{Nodes: 1, NotReady: 1}))
 
 		remove(n)
-		Eventually(disruption).Should(Equal(NodePoolDisruption{Nodes: 1, NotReady: 1}))
+		Eventually(disruption).Should(Equal(nodepool.Disruption{Nodes: 1, NotReady: 1}))
 
 		// A disrupting NodeClaim counts as Disrupting, not NotReady.
 		markForDeletion(s, "nc")
-		Expect(derivedOf(s.NodePools.Reader, "default").Disruption).To(Equal(NodePoolDisruption{Nodes: 1, Disrupting: 1}))
+		Expect(derivedOf(s.NodePools.Reader, "default").Disruption).To(Equal(nodepool.Disruption{Nodes: 1, Disrupting: 1}))
 	})
 	It("should end the holds on a NodeClaim once it's gone", func() {
 		nc := nodeClaim("nc", "fake://p1")

@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
@@ -43,7 +45,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
@@ -244,7 +245,7 @@ func instanceTypesAreSubset(lhs []*cloudprovider.InstanceType, rhs []*cloudprovi
 // GetCandidates returns nodes that appear to be currently deprovisionable based off of their nodePool.
 // The candidates are the launched NodeClaims, with the pods bound to their Nodes, and their NodePools' instance types.
 func GetCandidates(ctx context.Context, nodeClaims *nodeclaim.Store, podsByNode *pod.Index[string],
-	instanceTypes *instancetype.Store, nodePools *karpentercluster.NodePools, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+	instanceTypes *instancetype.Store, nodePools *clusternodepool.Store, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
 	candidates, _, err := GetCandidatesWithTotals(ctx, nodeClaims, podsByNode, instanceTypes, kubeClient, recorder, clk, cloudProvider, shouldDisrupt, disruptionClass, queue, nodePools)
@@ -257,7 +258,7 @@ func GetCandidates(ctx context.Context, nodeClaims *nodeclaim.Store, podsByNode 
 // derived Cost rather than re-summed from candidates.
 func GetCandidatesWithTotals(ctx context.Context, nodeClaims *nodeclaim.Store, podsByNode *pod.Index[string],
 	instanceTypes *instancetype.Store, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
-	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, nodePools *karpentercluster.NodePools,
+	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, nodePools *clusternodepool.Store,
 ) ([]*Candidate, map[string]NodePoolTotals, error) {
 	nodePoolMap, nodePoolToInstanceTypesMap := BuildNodePoolMap(ctx, nodePools, cloudProvider, instanceTypes)
 	pdbs, err := pdb.NewLimits(ctx, kubeClient)
@@ -289,7 +290,7 @@ func GetCandidatesWithTotals(ctx context.Context, nodeClaims *nodeclaim.Store, p
 // from the store as it is now, such as a command's candidates as it's validated, without building a candidate of every
 // other node.
 func GetCandidatesOf(ctx context.Context, names []string, nodeClaims *nodeclaim.Store, podsByNode *pod.Index[string],
-	instanceTypes *instancetype.Store, nodePools *karpentercluster.NodePools, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+	instanceTypes *instancetype.Store, nodePools *clusternodepool.Store, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
 	nodePoolMap, nodePoolToInstanceTypesMap := BuildNodePoolMap(ctx, nodePools, cloudProvider, instanceTypes)
@@ -326,7 +327,7 @@ func (c fixedNowClock) Since(t time.Time) time.Duration { return c.now.Sub(t) }
 // BuildNodePoolMap builds a provName -> nodePool map and a provName -> instanceName -> instance type map, each
 // NodePool's instance types read from instanceTypes with its NodeOverlays applied. The NodePools are the NodePool
 // store's own, which the candidates only read.
-func BuildNodePoolMap(ctx context.Context, nodePools *karpentercluster.NodePools, cloudProvider cloudprovider.CloudProvider, instanceTypes *instancetype.Store) (map[string]*v1.NodePool, map[string]map[string]*cloudprovider.InstanceType) {
+func BuildNodePoolMap(ctx context.Context, nodePools *clusternodepool.Store, cloudProvider cloudprovider.CloudProvider, instanceTypes *instancetype.Store) (map[string]*v1.NodePool, map[string]map[string]*cloudprovider.InstanceType) {
 	nodePoolMap := map[string]*v1.NodePool{}
 	nodePoolToInstanceTypesMap := map[string]map[string]*cloudprovider.InstanceType{}
 	for _, np := range nodepoolutils.ManagedFrom(nodePools.Reader, cloudProvider) {
@@ -363,14 +364,14 @@ func BuildNodePoolMap(ctx context.Context, nodePools *karpentercluster.NodePools
 // Other reasons keep the reason-agnostic "unhealthy nodes consume budget" semantics introduced for consolidation/drift
 // (kubernetes-sigs/karpenter#981). Cluster state derives the counts as nodes change; karpentercluster.NodePoolFields.Disruption
 // says which nodes count.
-func NodePoolStats(nodePools *karpentercluster.NodePools, nodePool string, reason v1.DisruptionReason) (numNodes, disrupting int) {
+func NodePoolStats(nodePools *clusternodepool.Store, nodePool string, reason v1.DisruptionReason) (numNodes, disrupting int) {
 	e, _ := nodePools.Get(nodePool, client.UnsafeDisableDeepCopy)
 	return budgetStats(e.Derived.Disruption, reason)
 }
 
 // budgetStats returns the nodes d counts toward a NodePool's disruption budgets, and how many of them consume the
 // budget for reason, as NodePoolStats says.
-func budgetStats(d karpentercluster.NodePoolDisruption, reason v1.DisruptionReason) (numNodes, disrupting int) {
+func budgetStats(d clusternodepool.Disruption, reason v1.DisruptionReason) (numNodes, disrupting int) {
 	return d.Nodes, d.Disrupting + lo.Ternary(reason == v1.DisruptionReasonUnhealthy, 0, d.NotReady)
 }
 
@@ -378,9 +379,9 @@ func budgetStats(d karpentercluster.NodePoolDisruption, reason v1.DisruptionReas
 // (karpentercluster.NodePools.ReserveDisruption): it accepts the NodePool's entry while the nodes it counts as consuming
 // the budget, the held one among them, are within what the NodePool's budgets allow. It reads each budget's schedule at
 // the time it's made, so that it never reads the clock under the store's lock.
-func budgetAllows(clk clock.Clock, reason v1.DisruptionReason) func(karpentercluster.NodePoolEntry) bool {
+func budgetAllows(clk clock.Clock, reason v1.DisruptionReason) func(clusternodepool.Entry) bool {
 	at := frozenClock{Clock: clk, now: clk.Now()}
-	return func(e karpentercluster.NodePoolEntry) bool {
+	return func(e clusternodepool.Entry) bool {
 		if e.Object == nil {
 			return false
 		}
@@ -414,7 +415,7 @@ type frozenClock struct {
 func (c frozenClock) Now() time.Time { return c.now }
 
 // NodePoolBudgetMap returns the disruptions each NodePool still allows for reason, clamped to zero.
-func NodePoolBudgetMap(ctx context.Context, clk clock.Clock, nodePools *karpentercluster.NodePools, managed map[string]*v1.NodePool, reason v1.DisruptionReason) map[string]int {
+func NodePoolBudgetMap(ctx context.Context, clk clock.Clock, nodePools *clusternodepool.Store, managed map[string]*v1.NodePool, reason v1.DisruptionReason) map[string]int {
 	out := map[string]int{}
 	for name, np := range managed {
 		numNodes, disrupting := NodePoolStats(nodePools, name, reason)
@@ -436,7 +437,7 @@ func NodePoolBudgetMap(ctx context.Context, clk clock.Clock, nodePools *karpente
 
 // BuildDisruptionBudgets prepares our disruption budget mapping. The disruption budget maps each disruption reason to the number of allowed disruptions.
 // We calculate allowed disruptions by taking the max disruptions allowed by disruption reason and subtracting the number of nodes that are NotReady and already being deleted by that disruption reason.
-func BuildDisruptionBudgetMapping(nodePools *karpentercluster.NodePools, clk clock.Clock, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, reason v1.DisruptionReason) map[string]int {
+func BuildDisruptionBudgetMapping(nodePools *clusternodepool.Store, clk clock.Clock, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, reason v1.DisruptionReason) map[string]int {
 	disruptionBudgetMapping := map[string]int{}
 	for _, nodePool := range nodepoolutils.ManagedFrom(nodePools.Reader, cloudProvider) {
 		numNodes, disrupting := NodePoolStats(nodePools, nodePool.Name, reason)

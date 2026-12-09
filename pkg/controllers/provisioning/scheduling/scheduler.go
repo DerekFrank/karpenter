@@ -27,6 +27,9 @@ import (
 	"sync"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/awslabs/operatorpkg/option"
@@ -46,7 +49,6 @@ import (
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -149,8 +151,8 @@ func NewScheduler(
 	kubeClient client.Client,
 	pools []*v1.NodePool,
 	deletingNodeNames sets.Set[string],
-	nodePools *karpentercluster.NodePools,
-	capacityQuotas *karpentercluster.CapacityQuotas,
+	nodePools *nodepool.Store,
+	capacityQuotas *capacityquota.Store,
 	nodeViews []nodeclaim.NodeView,
 	topology *Topology,
 	instanceTypes map[string][]*cloudprovider.InstanceType,
@@ -215,7 +217,7 @@ func NewScheduler(
 		// starts out spent. The reservation is the admission; planning around it only avoids refusals.
 		remainingResources: lo.SliceToMap(pools, func(np *v1.NodePool) (string, corev1.ResourceList) {
 			e, _ := nodePools.Get(np.Name, client.UnsafeDisableDeepCopy)
-			return np.Name, resources.Subtract(corev1.ResourceList(np.Spec.Limits), karpentercluster.Held(e.Derived))
+			return np.Name, resources.Subtract(corev1.ResourceList(np.Spec.Limits), nodepool.Held(e.Derived))
 
 		}),
 		clock:                     clock,

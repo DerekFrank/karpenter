@@ -20,6 +20,8 @@ import (
 	"context"
 	"testing"
 
+	clustercapacityquota "sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -29,7 +31,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
-	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/capacityquota"
 	coreoptions "sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -43,7 +44,7 @@ var (
 	ctx           context.Context
 	env           *test.Environment
 	cloudProvider *fake.CloudProvider
-	quotas        *cluster.CapacityQuotas
+	quotas        *clustercapacityquota.Store
 )
 
 func TestAPIs(t *testing.T) {

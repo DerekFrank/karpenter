@@ -20,6 +20,8 @@ import (
 	"context"
 	"sync"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/awslabs/operatorpkg/option"
@@ -78,4 +80,5 @@ func removeNode(n *node.Store, name string) {
 	sources(n).Remove(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
 }
 
-func (n *NodePools) Put(nodePool *v1.NodePool) { sources(n).Put(nodePool) }
+// putNodePool shows the NodePool store a version of the NodePool, as its source would.
+func putNodePool(n *nodepool.Store, nodePool *v1.NodePool) { sources(n).Put(nodePool) }
