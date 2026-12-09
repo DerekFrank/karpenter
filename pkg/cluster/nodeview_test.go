@@ -20,7 +20,7 @@ import (
 	"context"
 	"maps"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/bound"
+	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
@@ -41,6 +41,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
+	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
@@ -103,7 +104,7 @@ var _ = Describe("Node model", func() {
 	}
 	unmanaged := func() []string {
 		var names []string
-		for name := range s.Nodes.Unmanaged() {
+		for name := range clusternode.UnmanagedNodes(s.Nodes.Reader) {
 			names = append(names, name)
 		}
 		return names
@@ -168,12 +169,12 @@ var _ = Describe("Node model", func() {
 		woken := func() {
 			for queue.Len() > 0 {
 				req, _ := queue.Get()
-				launched = append(launched, s.Cluster.NodeClaimsLaunched())
+				launched = append(launched, clusterwide.NodeClaimsLaunched(s.Cluster.Reader))
 				queue.Done(req)
 				queue.Forget(req)
 			}
 		}
-		Expect(state.Wake(nil, s.Cluster.LaunchedSource()).Start(ctx, queue)).To(Succeed())
+		Expect(state.Wake(nil, clusterwide.LaunchedSource(s.Cluster.Reader)).Start(ctx, queue)).To(Succeed())
 		woken()
 		launched = nil
 
@@ -319,7 +320,7 @@ var _ = Describe("Node model", func() {
 	It("should index the NodeClaims by providerID and the pods by their Node", func() {
 		a := nodeClaim("a", "fake://p1")
 		byProviderID := func(providerID string) func() []string {
-			return func() []string { return indexKeys(s.NodeClaimsByProviderID, providerID) }
+			return func() []string { return indexKeys(nodeclaim.ByProviderID, s.NodeClaims.Reader, providerID) }
 		}
 		apply(a, unlaunched("b"))
 		Eventually(byProviderID("fake://p1")).Should(ConsistOf("a"))
@@ -337,12 +338,12 @@ var _ = Describe("Node model", func() {
 			return out
 		}
 		on := func(nodeName string) func() []string {
-			return func() []string { return names(clusterpod.BoundTo(s.PodsByNode, nodeName)) }
+			return func() []string { return names(clusterpod.BoundTo(s.Pods.Reader, nodeName)) }
 		}
 		Eventually(on("n1")).Should(ConsistOf("x", "y"))
-		Expect(clusterpod.BoundTo(s.PodsByNode, "")).To(BeEmpty(), "a node in flight has no pods")
+		Expect(clusterpod.BoundTo(s.Pods.Reader, "")).To(BeEmpty(), "a node in flight has no pods")
 		held, _ := s.Pods.Get(types.NamespacedName{Namespace: "default", Name: "x"}, client.UnsafeDisableDeepCopy)
-		for _, p := range clusterpod.BoundTo(s.PodsByNode, "n1") {
+		for _, p := range clusterpod.BoundTo(s.Pods.Reader, "n1") {
 			Expect(p).ToNot(BeIdenticalTo(held.Object), "BoundTo copies")
 		}
 		// A pod's spec.nodeName is set once, so a pod moves to another Node as a new pod under its name.
@@ -371,11 +372,11 @@ var _ = Describe("Node model", func() {
 		apply(sc, claim)
 		driver, err := scheduling.ResolveDriver(testContext(), env.Client, nil, "", claim, sc.Name)
 		Expect(err).ToNot(HaveOccurred())
-		s.PVCs.Feed(pvc, driver)
+		s.PVCs.Feed(pvc, clusterpvc.Driver{Driver: driver, Resolved: true})
 		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the NodeClaim once the driver resolves")
 		n, _ := s.Nodes.Get("n1")
 		Expect(n.Derived.Usage.Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the Node")
-		s.PVCs.Drop(pvc)
+		s.PVCs.Feed(pvc, clusterpvc.Driver{})
 		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc}: 1}), "once the driver is dropped")
 	})
 	// viewCount counts the nodes as the scheduler reads them: each launched NodeClaim's node, and each unmanaged Node.
@@ -407,7 +408,7 @@ var _ = Describe("Node model", func() {
 		apply(node("n1", "fake://p1", "", nil))
 
 		Eventually(viewCount).Should(BeZero())
-		Eventually(func() []nodeclaim.Entry { return s.NodePools.LaunchedNodes("default") }).Should(BeEmpty())
+		Eventually(func() []nodeclaim.Entry { return nodepool.LaunchedNodes(s.NodeClaims.Reader, "default") }).Should(BeEmpty())
 	})
 	It("should read an unmanaged Node, with no owning NodeClaim and no NodePool label, as its own node", func() {
 		plain := plainNode()
@@ -443,7 +444,7 @@ var _ = Describe("Node model", func() {
 		// A deletion mark and a nomination refuse each other, so each is kept on its own NodeClaim.
 		markForDeletion(s, "marked")
 		nominate(s, ctx, "nc")
-		s.BufferPods.Replace(map[string]int{"nc": 2})
+		BufferPods(s).Replace(map[string]int{"nc": 2})
 
 		apply(nodeClaim("nc", "fake://p1"), registeredNode("n1", "fake://p1", "nc"),
 			nodeClaim("marked", "fake://p2"), registeredNode("n2", "fake://p2", "marked"))
@@ -451,7 +452,7 @@ var _ = Describe("Node model", func() {
 		Eventually(viewCount).Should(Equal(2))
 		e := entry("nc")
 		Expect(nodeclaim.Nominated(e)).To(BeTrue())
-		Expect(s.NodeClaims.BufferPodCount(e)).To(Equal(2))
+		Expect(nodeclaim.BufferPodsOf(e)).To(Equal(2))
 		Expect(nodeclaim.ViewOfNodeClaim(entry("marked")).Deleting()).To(BeTrue())
 	})
 	It("should count an initialized NodeClaim whose Node is missing as NotReady for disruption budgets", func() {
@@ -491,9 +492,9 @@ var _ = Describe("Node model", func() {
 })
 
 // indexKeys returns the keys of the entries idx lists under v.
-func indexKeys[K comparable, O, D any, V comparable](idx *bound.Index[K, O, D, V], v V) []K {
+func indexKeys[K comparable, O, D any, V comparable](idx *state.Index[K, O, D, V], r state.Reader[K, O, D], v V) []K {
 	var keys []K
-	for k := range idx.List(v, client.UnsafeDisableDeepCopy) {
+	for k := range idx.List(r, v, client.UnsafeDisableDeepCopy) {
 		keys = append(keys, k)
 	}
 	return keys

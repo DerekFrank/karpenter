@@ -30,11 +30,9 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/tools/record"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	nodeclaimlifecycle "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -691,16 +689,14 @@ var _ = Describe("Registration", func() {
 	})
 	Context("RegistrationHooks", func() {
 		It("should complete registration when a single hook passes", func() {
-			hookController := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider,
-				events.NewRecorder(&record.FakeRecorder{}), cs.PodsBySimulatedNodeClaim, cs.NodeClaimsByProviderID, registrations,
-				[]cloudprovider.NodeLifecycleHook{
-					testHook{
-						name: "always-pass",
-						fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
-							return cloudprovider.NodeLifecycleHookResult{}, nil
-						},
+			hookController := newHookController([]cloudprovider.NodeLifecycleHook{
+				testHook{
+					name: "always-pass",
+					fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
+						return cloudprovider.NodeLifecycleHookResult{}, nil
 					},
 				},
+			},
 			)
 			nodeClaim := test.NodeClaim(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{
@@ -720,16 +716,14 @@ var _ = Describe("Registration", func() {
 			Expect(nodeClaim.Status.NodeName).To(Equal(node.Name))
 		})
 		It("should defer registration when a hook returns false", func() {
-			hookController := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider,
-				events.NewRecorder(&record.FakeRecorder{}), cs.PodsBySimulatedNodeClaim, cs.NodeClaimsByProviderID, registrations,
-				[]cloudprovider.NodeLifecycleHook{
-					testHook{
-						name: "capacity-reservation",
-						fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
-							return cloudprovider.NodeLifecycleHookResult{RequeueAfter: 5 * time.Second}, nil
-						},
+			hookController := newHookController([]cloudprovider.NodeLifecycleHook{
+				testHook{
+					name: "capacity-reservation",
+					fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
+						return cloudprovider.NodeLifecycleHookResult{RequeueAfter: 5 * time.Second}, nil
 					},
 				},
+			},
 			)
 			nodeClaim := test.NodeClaim(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{
@@ -756,16 +750,14 @@ var _ = Describe("Registration", func() {
 			Expect(node.Spec.Taints).To(ContainElement(v1.UnregisteredNoExecuteTaint))
 		})
 		It("should return error when a hook returns an error", func() {
-			hookController := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider,
-				events.NewRecorder(&record.FakeRecorder{}), cs.PodsBySimulatedNodeClaim, cs.NodeClaimsByProviderID, registrations,
-				[]cloudprovider.NodeLifecycleHook{
-					testHook{
-						name: "failing-hook",
-						fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
-							return cloudprovider.NodeLifecycleHookResult{}, fmt.Errorf("cloud provider API error")
-						},
+			hookController := newHookController([]cloudprovider.NodeLifecycleHook{
+				testHook{
+					name: "failing-hook",
+					fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
+						return cloudprovider.NodeLifecycleHookResult{}, fmt.Errorf("cloud provider API error")
 					},
 				},
+			},
 			)
 			nodeClaim := test.NodeClaim(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{
@@ -785,22 +777,20 @@ var _ = Describe("Registration", func() {
 			Expect(nodeClaim.Status.NodeName).To(Equal(""))
 		})
 		It("should defer registration when the second hook returns false with multiple hooks", func() {
-			hookController := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider,
-				events.NewRecorder(&record.FakeRecorder{}), cs.PodsBySimulatedNodeClaim, cs.NodeClaimsByProviderID, registrations,
-				[]cloudprovider.NodeLifecycleHook{
-					testHook{
-						name: "pass-hook",
-						fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
-							return cloudprovider.NodeLifecycleHookResult{}, nil
-						},
-					},
-					testHook{
-						name: "fail-hook",
-						fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
-							return cloudprovider.NodeLifecycleHookResult{RequeueAfter: 5 * time.Second}, nil
-						},
+			hookController := newHookController([]cloudprovider.NodeLifecycleHook{
+				testHook{
+					name: "pass-hook",
+					fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
+						return cloudprovider.NodeLifecycleHookResult{}, nil
 					},
 				},
+				testHook{
+					name: "fail-hook",
+					fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
+						return cloudprovider.NodeLifecycleHookResult{RequeueAfter: 5 * time.Second}, nil
+					},
+				},
+			},
 			)
 			nodeClaim := test.NodeClaim(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{
@@ -822,22 +812,20 @@ var _ = Describe("Registration", func() {
 			Expect(nodeClaim.Status.NodeName).To(Equal(""))
 		})
 		It("should complete registration when multiple hooks all pass", func() {
-			hookController := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider,
-				events.NewRecorder(&record.FakeRecorder{}), cs.PodsBySimulatedNodeClaim, cs.NodeClaimsByProviderID, registrations,
-				[]cloudprovider.NodeLifecycleHook{
-					testHook{
-						name: "hook-one",
-						fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
-							return cloudprovider.NodeLifecycleHookResult{}, nil
-						},
-					},
-					testHook{
-						name: "hook-two",
-						fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
-							return cloudprovider.NodeLifecycleHookResult{}, nil
-						},
+			hookController := newHookController([]cloudprovider.NodeLifecycleHook{
+				testHook{
+					name: "hook-one",
+					fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
+						return cloudprovider.NodeLifecycleHookResult{}, nil
 					},
 				},
+				testHook{
+					name: "hook-two",
+					fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
+						return cloudprovider.NodeLifecycleHookResult{}, nil
+					},
+				},
+			},
 			)
 			nodeClaim := test.NodeClaim(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{
@@ -858,23 +846,21 @@ var _ = Describe("Registration", func() {
 		})
 		It("should call all hooks in parallel and list all pending hooks in status", func() {
 			var secondHookCalls atomic.Int32
-			hookController := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider,
-				events.NewRecorder(&record.FakeRecorder{}), cs.PodsBySimulatedNodeClaim, cs.NodeClaimsByProviderID, registrations,
-				[]cloudprovider.NodeLifecycleHook{
-					testHook{
-						name: "blocking-hook",
-						fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
-							return cloudprovider.NodeLifecycleHookResult{RequeueAfter: 5 * time.Second}, nil
-						},
-					},
-					testHook{
-						name: "also-blocking",
-						fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
-							secondHookCalls.Add(1)
-							return cloudprovider.NodeLifecycleHookResult{RequeueAfter: 10 * time.Second}, nil
-						},
+			hookController := newHookController([]cloudprovider.NodeLifecycleHook{
+				testHook{
+					name: "blocking-hook",
+					fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
+						return cloudprovider.NodeLifecycleHookResult{RequeueAfter: 5 * time.Second}, nil
 					},
 				},
+				testHook{
+					name: "also-blocking",
+					fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
+						secondHookCalls.Add(1)
+						return cloudprovider.NodeLifecycleHookResult{RequeueAfter: 10 * time.Second}, nil
+					},
+				},
+			},
 			)
 			nodeClaim := test.NodeClaim(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{
@@ -900,19 +886,17 @@ var _ = Describe("Registration", func() {
 		})
 		It("should complete registration after a hook transitions from not ready to ready", func() {
 			ready := atomic.Bool{}
-			hookController := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider,
-				events.NewRecorder(&record.FakeRecorder{}), cs.PodsBySimulatedNodeClaim, cs.NodeClaimsByProviderID, registrations,
-				[]cloudprovider.NodeLifecycleHook{
-					testHook{
-						name: "eventually-ready",
-						fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
-							if ready.Load() {
-								return cloudprovider.NodeLifecycleHookResult{}, nil
-							}
-							return cloudprovider.NodeLifecycleHookResult{RequeueAfter: 5 * time.Second}, nil
-						},
+			hookController := newHookController([]cloudprovider.NodeLifecycleHook{
+				testHook{
+					name: "eventually-ready",
+					fn: func(_ context.Context, _ *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
+						if ready.Load() {
+							return cloudprovider.NodeLifecycleHookResult{}, nil
+						}
+						return cloudprovider.NodeLifecycleHookResult{RequeueAfter: 5 * time.Second}, nil
 					},
 				},
+			},
 			)
 			nodeClaim := test.NodeClaim(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{
@@ -940,8 +924,7 @@ var _ = Describe("Registration", func() {
 			Expect(nodeClaim.Status.NodeName).To(Equal(node.Name))
 		})
 		It("should complete registration with empty hooks slice", func() {
-			hookController := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider,
-				events.NewRecorder(&record.FakeRecorder{}), cs.PodsBySimulatedNodeClaim, cs.NodeClaimsByProviderID, registrations, []cloudprovider.NodeLifecycleHook{})
+			hookController := newHookController([]cloudprovider.NodeLifecycleHook{})
 			nodeClaim := test.NodeClaim(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name},
@@ -960,8 +943,7 @@ var _ = Describe("Registration", func() {
 			Expect(nodeClaim.Status.NodeName).To(Equal(node.Name))
 		})
 		It("should complete registration with nil hooks slice", func() {
-			hookController := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider,
-				events.NewRecorder(&record.FakeRecorder{}), cs.PodsBySimulatedNodeClaim, cs.NodeClaimsByProviderID, registrations, nil)
+			hookController := newHookController(nil)
 			nodeClaim := test.NodeClaim(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name},
@@ -980,17 +962,15 @@ var _ = Describe("Registration", func() {
 			Expect(nodeClaim.Status.NodeName).To(Equal(node.Name))
 		})
 		It("should propagate labels added by a registration hook to both the node and the nodeclaim", func() {
-			hookController := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider,
-				events.NewRecorder(&record.FakeRecorder{}), cs.PodsBySimulatedNodeClaim, cs.NodeClaimsByProviderID, registrations,
-				[]cloudprovider.NodeLifecycleHook{
-					testHook{
-						name: "label-mutating-hook",
-						fn: func(_ context.Context, nc *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
-							nc.Labels["test.karpenter.sh/hook-label"] = "resolved-value"
-							return cloudprovider.NodeLifecycleHookResult{}, nil
-						},
+			hookController := newHookController([]cloudprovider.NodeLifecycleHook{
+				testHook{
+					name: "label-mutating-hook",
+					fn: func(_ context.Context, nc *v1.NodeClaim) (cloudprovider.NodeLifecycleHookResult, error) {
+						nc.Labels["test.karpenter.sh/hook-label"] = "resolved-value"
+						return cloudprovider.NodeLifecycleHookResult{}, nil
 					},
 				},
+			},
 			)
 			nodeClaim := test.NodeClaim(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{

@@ -48,7 +48,7 @@ var _ = Describe("Suite Clock Wiring", func() {
 
 		// nominationWindow is max(2*BatchMaxDuration, 10s), so 20s at the suite's
 		// default BatchMaxDuration of 10s.
-		ExpectNominated(ctx, cs, nodeClaim.Name)
+		ExpectNominated(ctx, nomination, nodeClaim.Name)
 		// nominated reads the nomination as the entry holds it, without a clock of the spec's own: it holds until the
 		// cluster's clock lapses it.
 		nominated := func() bool {

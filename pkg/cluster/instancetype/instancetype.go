@@ -104,28 +104,35 @@ type Entry = InstanceTypeEntry
 // Reader reads the instance types.
 type Reader = InstanceTypeReader
 
-// Store is the provider's instance types, by NodeClass and name, and their offerings, by NodeClass, instance
-// type and offering: flat synthetic stores, which the instance type feed publishes entry by entry and is the only
-// writer of. A NodeClass's entries drop when the provider stops reporting them, the NodeClass goes, or no NodePool
-// references it. Its Reader reads the instance types; Offerings reads the offerings. A NodePool's instance types, with
-// its NodeOverlays applied, are NodePool's.
-type Store struct {
-	Reader
-	// Offerings reads the offerings.
-	Offerings OfferingReader
-	// Shapes is the Subset of each instance type's shape, for a source that wakes on what a NodePool's read of it
-	// reads, such as the provisioner's and deletion cost's. Its offerings' terms are Terms.
-	Shapes *state.Subset[Key, Object, Derived, state.Semantic]
-	// Terms is the Subset of each offering's terms, its price, availability, reservation capacity and the NodeOverlays
-	// pricing it, for a source that wakes on them, such as consolidation's.
-	Terms *state.Subset[OfferingKey, Offering, OfferingDerived, state.Semantic]
+// Store is the instance type store. Hand-written until state-gen generates it (B3).
+type Store = instanceTypeObjectStore
 
-	store       *instanceTypeObjectStore
-	offerings   *offeringObjectStore
-	nodeClasses *nodeclass.Store
-	// overlays is the NodeOverlay feature gate, read once in cluster.New, which makes a NodePool's instance types wait
-	// for its NodeClass's NodeOverlays to be evaluated.
-	overlays bool
+// OfferingStore is the offering store. Hand-written until state-gen generates it (B3).
+type OfferingStore = offeringObjectStore
+
+// Stores are the provider's instance types, by NodeClass and name, and their offerings, by NodeClass, instance type
+// and offering: flat synthetic stores, which the instance type feed publishes entry by entry and is the only writer of.
+// A NodeClass's entries drop when the provider stops reporting them, the NodeClass goes, or no NodePool references it.
+// A NodePool's instance types, with its NodeOverlays applied, are NodePool's. They hold the NodeClass stores their reads
+// wait on, and the NodeOverlay feature gate, read once in cluster.New, which makes a NodePool's instance types wait for
+// its NodeClass's NodeOverlays to be evaluated.
+type Stores struct {
+	InstanceTypes *Store
+	Offerings     *OfferingStore
+	NodeClasses   *nodeclass.Stores
+	overlays      bool
+}
+
+// Shapes is the Subset of each instance type's shape, for a source that wakes on what a NodePool's read of it reads,
+// such as the provisioner's and deletion cost's. Its offerings' terms are Terms.
+func Shapes(instanceTypes Reader) *state.Subset[Key, Object, Derived, state.Semantic] {
+	return state.SemanticSubsetOf(instanceTypes, shapeOf)
+}
+
+// Terms is the Subset of each offering's terms, its price, availability, reservation capacity and the NodeOverlays
+// pricing it, for a source that wakes on them, such as consolidation's.
+func Terms(offerings OfferingReader) *state.Subset[OfferingKey, Offering, OfferingDerived, state.Semantic] {
+	return state.SemanticSubsetOf(offerings, termsOf)
 }
 
 // byNodeClass indexes the instance types by their NodeClass, ordered by name, so that a read of a NodeClass's or a
@@ -144,8 +151,8 @@ var byNodeClass = state.OrderedIndexOn(func(k Key, e Entry) []v1.NodeClassRefere
 // fields from capacity and price, the synthetic stores of the adjustments (nodeoverlay.Adjustments), keyed as the
 // entries are: capacity, by instance type, onto Derived.CapacityOverlays, and price, by offering, onto
 // OfferingDerived.PriceOverlays, each with a one-key DerivedField.
-func New(ctx context.Context, nodeClasses *nodeclass.Store, capacity state.Reader[Key, CapacityOverlays, struct{}],
-	price state.Reader[OfferingKey, PriceOverlays, struct{}]) *Store {
+func New(ctx context.Context, nodeClasses *nodeclass.Stores, capacity state.Reader[Key, CapacityOverlays, struct{}],
+	price state.Reader[OfferingKey, PriceOverlays, struct{}]) *Stores {
 	// publish feeds the object it holds again for an equal instance type or offering, so identity is equality; a
 	// DeepEqual would walk the provider's Requirements while another publish of the same shared values prints them.
 	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived](
@@ -175,33 +182,25 @@ func New(ctx context.Context, nodeClasses *nodeclass.Store, capacity state.Reade
 			},
 			func(OfferingKey, OfferingEntry) state.Count { return 1 },
 			func(f *Derived) *int { return &f.OverlaidOfferings })))
-	return &Store{
-		Reader:      store.Reader,
-		Offerings:   offerings.Reader,
-		Shapes:      state.SemanticSubsetOf(store.Reader, shapeOf),
-		Terms:       state.SemanticSubsetOf(offerings.Reader, termsOf),
-		store:       store,
-		offerings:   offerings,
-		nodeClasses: nodeClasses,
-		overlays:    options.FromContext(ctx).FeatureGates.NodeOverlay,
-	}
+	return &Stores{InstanceTypes: store, Offerings: offerings, NodeClasses: nodeClasses,
+		overlays: options.FromContext(ctx).FeatureGates.NodeOverlay}
 }
 
 // Synced returns whether the NodeClass's instance types are published for its current generation, so that a read of
 // them reflects its spec. It's checked on every read: a NodeClass falls out of sync each time its spec changes, until
 // the feed publishes its new generation.
-func (i *Store) Synced(ref v1.NodeClassReference) bool {
-	e, ok := i.nodeClasses.Get(ref, client.UnsafeDisableDeepCopy)
+func Synced(i *Stores, ref v1.NodeClassReference) bool {
+	e, ok := nodeclass.Get(i.NodeClasses, ref, client.UnsafeDisableDeepCopy)
 	return ok && nodeclass.Published(e)
 }
 
 // NodeClass returns the NodeClass's instance types, as the provider reported them, without NodeOverlays, ordered by
 // name, and whether they're synced. They're shared and immutable: never change one.
-func (i *Store) NodeClass(ref v1.NodeClassReference) (cloudprovider.InstanceTypes, bool) {
-	if !i.Synced(ref) {
+func NodeClass(i *Stores, ref v1.NodeClassReference) (cloudprovider.InstanceTypes, bool) {
+	if !Synced(i, ref) {
 		return nil, false
 	}
-	return i.read(ref, nil), true
+	return read(i, ref, nil), true
 }
 
 // NodePool returns the NodePool's instance types: its NodeClass's, ordered by name, each with the NodeOverlays matching
@@ -209,51 +208,45 @@ func (i *Store) NodeClass(ref v1.NodeClassReference) (cloudprovider.InstanceType
 // NodePool isn't synced: its NodeClass's instance types aren't published for its current generation, or, with the
 // NodeOverlay feature gate, its NodeClass's NodeOverlays aren't evaluated at its published generation yet. An instance type no overlay adjusts is
 // the provider's own; one an overlay adjusts is a copy for the read. Either is shared and immutable: never change one.
-func (i *Store) NodePool(nodePool *v1.NodePool) (cloudprovider.InstanceTypes, bool) {
+func NodePool(i *Stores, nodePool *v1.NodePool) (cloudprovider.InstanceTypes, bool) {
 	ref := nodePool.Spec.Template.Spec.NodeClassRef
 	if ref == nil {
 		return nil, false
 	}
-	if !i.evaluated(i.nodeClasses.Get(*ref, client.UnsafeDisableDeepCopy)) {
+	if e, ok := nodeclass.Get(i.NodeClasses, *ref, client.UnsafeDisableDeepCopy); !evaluated(i, e, ok) {
 		return nil, false
 	}
-	return i.read(*ref, nodePoolRequirements(nodePool)), true
+	return read(i, *ref, nodePoolRequirements(nodePool)), true
 }
 
 // evaluated returns whether the NodeClass of e, which the store held if ok, has its instance types published for its
 // current generation and, with the NodeOverlay feature gate, its NodeOverlays evaluated at that generation: whether its
 // instance types, with the overlays applied, reflect its spec.
-func (i *Store) evaluated(e nodeclass.Entry, ok bool) bool {
+func evaluated(i *Stores, e nodeclass.Entry, ok bool) bool {
 	return ok && nodeclass.Published(e) && (!i.overlays || nodeclass.ProgressOf(e).OverlaysEvaluated == nodeclass.ProgressOf(e).Published)
 }
 
 // Evaluated returns whether the NodeClass of e, an entry of the NodeClass stores, has its instance types published for
 // its current generation and, with the NodeOverlay feature gate, its NodeOverlays evaluated at that generation, as a
 // NodePool's read waits for.
-func (i *Store) Evaluated(e nodeclass.Entry) bool { return i.evaluated(e, true) }
-
-// Close closes the instance type and offering stores.
-func (i *Store) Close() {
-	i.store.Close()
-	i.offerings.Close()
-}
+func Evaluated(i *Stores, e nodeclass.Entry) bool { return evaluated(i, e, true) }
 
 // FeedStatus returns where the instance type feed stands on the NodePool's NodeClass (FeedStatusOf), FeedMissing for a
 // NodePool without one. A pass that decides across NodePools waits while one it would decide on is FeedPending, and
 // skips one that's FeedFailed or FeedMissing, so that one broken NodeClass can't block every NodePool.
-func (i *Store) FeedStatus(nodePool *v1.NodePool) nodeclass.FeedStatus {
+func FeedStatus(i *Stores, nodePool *v1.NodePool) nodeclass.FeedStatus {
 	ref := nodePool.Spec.Template.Spec.NodeClassRef
 	if ref == nil {
 		return nodeclass.FeedMissing
 	}
-	return nodeclass.FeedStatusOf(i.nodeClasses.Get(*ref, client.UnsafeDisableDeepCopy))
+	return nodeclass.FeedStatusOf(nodeclass.Get(i.NodeClasses, *ref, client.UnsafeDisableDeepCopy))
 }
 
 // Pending returns a NodePool of nodePools whose NodeClass is FeedPending, and whether there's one: a pass deciding
-// across them waits, returning without a RequeueAfter, and wakes on NodeClasses.Source(FeedInputs).
-func (i *Store) Pending(nodePools []*v1.NodePool) (*v1.NodePool, bool) {
+// across them waits, returning without a RequeueAfter, and wakes on nodeclass.Source(nodeClasses, FeedInputs).
+func Pending(i *Stores, nodePools []*v1.NodePool) (*v1.NodePool, bool) {
 	for _, np := range nodePools {
-		if i.FeedStatus(np) == nodeclass.FeedPending {
+		if FeedStatus(i, np) == nodeclass.FeedPending {
 			return np, true
 		}
 	}
@@ -262,8 +255,8 @@ func (i *Store) Pending(nodePools []*v1.NodePool) (*v1.NodePool, bool) {
 
 // InstanceType returns the NodeClass's instance type named name, as the provider reported it, and whether the
 // NodeClass's instance types have it. It reads the one entry, for a reader that looks up a node's instance type.
-func (i *Store) InstanceType(ref v1.NodeClassReference, name string) (*cloudprovider.InstanceType, bool) {
-	e, ok := i.Get(Key{NodeClass: ref, Name: name}, client.UnsafeDisableDeepCopy)
+func InstanceType(i *Stores, ref v1.NodeClassReference, name string) (*cloudprovider.InstanceType, bool) {
+	e, ok := i.InstanceTypes.Get(Key{NodeClass: ref, Name: name}, client.UnsafeDisableDeepCopy)
 	if !ok || e.Object.InstanceType == nil {
 		return nil, false
 	}
@@ -272,12 +265,11 @@ func (i *Store) InstanceType(ref v1.NodeClassReference, name string) (*cloudprov
 
 // read returns the NodeClass's instance types, ordered by name, with the overlays nodePool meets applied, or none for a
 // nil nodePool.
-func (i *Store) read(ref v1.NodeClassReference, nodePool scheduling.Requirements) cloudprovider.InstanceTypes {
+func read(i *Stores, ref v1.NodeClassReference, nodePool scheduling.Requirements) cloudprovider.InstanceTypes {
 	var its cloudprovider.InstanceTypes
 	// The index orders the keys by name.
-	for key, e := range byNodeClass.List(i.Reader, ref, client.UnsafeDisableDeepCopy) {
-
-		its = append(its, i.overlaid(key, e, nodePool))
+	for key, e := range byNodeClass.List(i.InstanceTypes.Reader, ref, client.UnsafeDisableDeepCopy) {
+		its = append(its, overlaid(i, key, e, nodePool))
 	}
 	return its
 }
@@ -290,7 +282,7 @@ func compareInstanceTypeKeys(a, b Key) int {
 
 // overlaid returns the instance type of e with the overlays nodePool meets applied: the provider's own when none
 // applies, and otherwise a copy that shares what the overlays leave as they were.
-func (i *Store) overlaid(key Key, e Entry, nodePool scheduling.Requirements) *cloudprovider.InstanceType {
+func overlaid(i *Stores, key Key, e Entry, nodePool scheduling.Requirements) *cloudprovider.InstanceType {
 	it := e.Object.InstanceType
 	if nodePool == nil || (len(e.Derived.CapacityOverlays) == 0 && e.Derived.OverlaidOfferings == 0) {
 		return it
@@ -301,7 +293,7 @@ func (i *Store) overlaid(key Key, e Entry, nodePool scheduling.Requirements) *cl
 	if e.Derived.OverlaidOfferings > 0 {
 		offerings = make(cloudprovider.Offerings, len(it.Offerings))
 		for n, o := range it.Offerings {
-			oe, _ := i.offerings.Get(OfferingKeyOf(key, o), client.UnsafeDisableDeepCopy)
+			oe, _ := i.Offerings.Get(OfferingKeyOf(key, o), client.UnsafeDisableDeepCopy)
 			if price, ok := oe.Derived.PriceOverlays.For(nodePool); ok {
 				copied := *o
 				copied.ApplyPriceOverlay(price)

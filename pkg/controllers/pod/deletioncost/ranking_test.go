@@ -108,7 +108,7 @@ var _ = Describe("Ranking", func() {
 				}
 				ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-				controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+				controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 				_, err := controller.Reconcile(ctx)
 				Expect(err).ToNot(HaveOccurred())
 
@@ -142,7 +142,7 @@ var _ = Describe("Ranking", func() {
 			}
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -179,7 +179,7 @@ var _ = Describe("Ranking", func() {
 			ExpectApplied(ctx, env.Client, stsPod, normalPod)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -215,7 +215,7 @@ var _ = Describe("Ranking", func() {
 			ExpectApplied(ctx, env.Client, pdb)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -241,7 +241,7 @@ var _ = Describe("Ranking", func() {
 			ExpectApplied(ctx, env.Client, taintedPod, normalPod)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.PodsByNode, cs.NodePools, map[string]*v1.NodePool{nodePool.Name: nodePool}, nil)
+			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, map[string]*v1.NodePool{nodePool.Name: nodePool}, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(totalRanked(groupA, groupBC, groupD)).To(Equal(2))
 
@@ -295,7 +295,7 @@ var _ = Describe("Ranking", func() {
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -345,7 +345,7 @@ var _ = Describe("Ranking", func() {
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -372,7 +372,7 @@ var _ = Describe("Ranking", func() {
 			Expect(view.Managed()).To(BeFalse())
 			Expect(view.Node().DeletionTimestamp.IsZero()).To(BeFalse())
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -408,7 +408,7 @@ var _ = Describe("Ranking", func() {
 			ExpectApplied(ctx, env.Client, podA, podB)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{nA, nB}, []*v1.NodeClaim{ncA, ncB})
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -439,7 +439,7 @@ var _ = Describe("Ranking", func() {
 			ExpectApplied(ctx, env.Client, podFirst, podSecond)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -492,7 +492,7 @@ var _ = Describe("Ranking", func() {
 			ExpectApplied(ctx, env.Client, podNil, podActive)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{nNil, nActive}, []*v1.NodeClaim{ncNil, ncActive})
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -518,7 +518,7 @@ var _ = Describe("Ranking", func() {
 			ExpectApplied(ctx, env.Client, pod)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nc})
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 			ExpectObjectReconciled(ctx, env.Client, queue, pod)
@@ -563,7 +563,7 @@ var _ = Describe("Ranking", func() {
 			nodePoolMap[staticName] = staticPool
 			nodePoolToInstanceTypesMap[staticName] = nodePoolToInstanceTypesMap[activePool.Name]
 
-			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.PodsByNode, cs.NodePools, nodePoolMap, nodePoolToInstanceTypesMap)
+			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, nodePoolMap, nodePoolToInstanceTypesMap)
 			Expect(err).ToNot(HaveOccurred())
 
 			infoActive := rankInfoFor(nodeActive.Name, groupA, groupBC, groupD)
@@ -602,7 +602,7 @@ var _ = Describe("Ranking", func() {
 			}
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -658,7 +658,7 @@ var _ = Describe("Ranking", func() {
 			}
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -712,7 +712,7 @@ var _ = Describe("Ranking", func() {
 			}
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -771,7 +771,7 @@ var _ = Describe("Ranking", func() {
 			}
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -787,7 +787,7 @@ var _ = Describe("Ranking", func() {
 
 	Context("Edge: direct-helper partition checks", func() {
 		It("should _Edge_ leave RankNodes a no-op on empty node list", func() {
-			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.PodsByNode, cs.NodePools, map[string]*v1.NodePool{nodePool.Name: nodePool}, nil)
+			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, map[string]*v1.NodePool{nodePool.Name: nodePool}, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(totalRanked(groupA, groupBC, groupD)).To(Equal(0))
 		})
@@ -813,7 +813,7 @@ var _ = Describe("Ranking", func() {
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.PodsByNode, cs.NodePools, map[string]*v1.NodePool{nodePool.Name: nodePool}, nil)
+			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, map[string]*v1.NodePool{nodePool.Name: nodePool}, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(totalRanked(groupA, groupBC, groupD)).To(Equal(2))
 
@@ -868,7 +868,7 @@ var _ = Describe("Ranking", func() {
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.PodsByNode, cs.NodePools, map[string]*v1.NodePool{nodePool.Name: nodePool}, nil)
+			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, map[string]*v1.NodePool{nodePool.Name: nodePool}, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(totalRanked(groupA, groupBC, groupD)).To(Equal(3))
 
@@ -906,7 +906,7 @@ var _ = Describe("Ranking", func() {
 
 				ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-				groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.PodsByNode, cs.NodePools, map[string]*v1.NodePool{nodePool.Name: nodePool}, nil)
+				groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, map[string]*v1.NodePool{nodePool.Name: nodePool}, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(totalRanked(groupA, groupBC, groupD)).To(Equal(2))
 
@@ -988,7 +988,7 @@ var _ = Describe("Ranking", func() {
 			}
 			nodePoolMap := map[string]*v1.NodePool{nodePool.Name: nodePool, unmappedPool.Name: unmappedPool}
 
-			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.PodsByNode, cs.NodePools, nodePoolMap, itMap)
+			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, nodePoolMap, itMap)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(totalRanked(groupA, groupBC, groupD)).To(Equal(3))
 
@@ -1034,7 +1034,7 @@ var _ = Describe("Ranking", func() {
 			ExpectApplied(ctx, env.Client, pdb)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -1095,7 +1095,7 @@ var _ = Describe("Ranking", func() {
 				}},
 			}
 
-			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.PodsByNode, cs.NodePools, map[string]*v1.NodePool{nodePool.Name: nodePool}, itMap)
+			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, map[string]*v1.NodePool{nodePool.Name: nodePool}, itMap)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(totalRanked(groupA, groupBC, groupD)).To(Equal(2))
 
@@ -1126,7 +1126,7 @@ var _ = Describe("Ranking", func() {
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.PodsByNode, cs.NodePools, map[string]*v1.NodePool{nodePool.Name: nodePool}, nil)
+			groupA, groupBC, groupD, err := deletioncost.RankNodes(ctx, env.Overlay, env.Clock, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, map[string]*v1.NodePool{nodePool.Name: nodePool}, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(totalRanked(groupA, groupBC, groupD)).To(Equal(2))
 			Expect(groupA).To(BeEmpty(), "kube-system bare pods must not push a node to Group A")
@@ -1135,7 +1135,7 @@ var _ = Describe("Ranking", func() {
 
 	Context("Edge: Reconcile early-return paths", func() {
 		It("should _Edge_ short-circuit cleanly when the cluster has no nodes", func() {
-			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.PodsByNode, cs.NodePools, cs.InstanceTypes, queue)
+			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			result, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(result.RequeueAfter).To(BeZero(), "a node appearing wakes the controller")

@@ -79,27 +79,36 @@ type Controller struct {
 	initialization *Initialization
 	liveness       *Liveness
 
-	// nodeClaimsByProviderID maps a Node's and a ResourceSlice's events to the NodeClaim with the Node's providerID.
-	nodeClaimsByProviderID *clusternodeclaim.Index[string]
+	// nodeClaims maps a Node's and a ResourceSlice's events to the NodeClaim with the Node's providerID, and nodePools
+	// are the NodePools whose registration outcomes Register claims.
+	nodeClaims clusternodeclaim.Reader
+	nodePools  *nodepool.Store
 }
 
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, podsBySimulatedNodeClaim *pod.Index[string],
-	nodeClaimsByProviderID *clusternodeclaim.Index[string], registrations *nodepool.Registrations, registrationHooks []cloudprovider.NodeLifecycleHook) *Controller {
+// NewController returns the NodeClaim lifecycle controller, which reads the pods simulated on a NodeClaim from pods,
+// the NodeClaim of a Node from nodeClaims, and holds the NodePools' registration outcomes on nodePools.
+func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, pods pod.Reader,
+	nodeClaims clusternodeclaim.Reader, nodePools *nodepool.Store, registrationHooks []cloudprovider.NodeLifecycleHook) *Controller {
 	return &Controller{
-		nodeClaimsByProviderID: nodeClaimsByProviderID,
-		clock:                  clk,
-		kubeClient:             kubeClient,
-		cloudProvider:          cloudProvider,
-		recorder:               recorder,
+		nodeClaims:    nodeClaims,
+		nodePools:     nodePools,
+		clock:         clk,
+		kubeClient:    kubeClient,
+		cloudProvider: cloudProvider,
+		recorder:      recorder,
 
-		launch:         &Launch{kubeClient: kubeClient, cloudProvider: cloudProvider, simulated: podsBySimulatedNodeClaim, cache: cache.New(time.Hour, time.Minute), recorder: recorder, clock: clk},
-		registration:   &Registration{kubeClient: kubeClient, cloudProvider: cloudProvider, recorder: recorder, registrations: registrations, registrationHooks: registrationHooks, clock: clk},
+		launch:         &Launch{kubeClient: kubeClient, cloudProvider: cloudProvider, simulated: pods, cache: cache.New(time.Hour, time.Minute), recorder: recorder, clock: clk},
+		registration:   &Registration{kubeClient: kubeClient, cloudProvider: cloudProvider, recorder: recorder, registrationHooks: registrationHooks, clock: clk},
 		initialization: &Initialization{kubeClient: kubeClient, clock: clk},
-		liveness:       &Liveness{clock: clk, kubeClient: kubeClient, cloudProvider: cloudProvider, registrations: registrations},
+		liveness:       &Liveness{clock: clk, kubeClient: kubeClient, cloudProvider: cloudProvider},
 	}
 }
 
+// Register claims the NodePools' registration outcomes, which registration and liveness hold, and starts the controller.
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
+	registrations := nodepool.NewRegistrations(c.nodePools.Reader, nodepool.Fields.Registration.Holds(c.nodePools))
+	c.registration.registrations = registrations
+	c.liveness.registrations = registrations
 	// higher concurrency limit since we want fast reaction to node syncing and launch
 	maxConcurrentReconciles := utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), minReconciles, maxReconciles)
 	qps, bucketSize := utilscontroller.GetTypedBucketConfigs(10, minReconciles, maxConcurrentReconciles)
@@ -108,13 +117,13 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 		For(&v1.NodeClaim{}, builder.WithPredicates(nodeclaimutils.IsManagedPredicateFuncs(c.cloudProvider))).
 		// A Node wakes the NodeClaim with its providerID, before registration links them and after, through the
 		// NodeClaim store's providerID index.
-		Watches(&corev1.Node{}, nodeclaimutils.NodeEventHandler(c.nodeClaimsByProviderID))
+		Watches(&corev1.Node{}, nodeclaimutils.NodeEventHandler(c.nodeClaims))
 	// When DRA is enabled, watch ResourceSlices so a NodeClaim is re-evaluated for initialization as its DRA drivers
 	// publish their pools. The watch (and its resource.k8s.io RBAC) is only wired up when DRA support is on.
 	if !options.FromContext(ctx).IgnoreDRARequests {
 		b = b.Watches(
 			&resourcev1.ResourceSlice{},
-			nodeclaimutils.ResourceSliceEventHandler(c.kubeClient, c.nodeClaimsByProviderID),
+			nodeclaimutils.ResourceSliceEventHandler(c.kubeClient, c.nodeClaims),
 		)
 	}
 	return b.

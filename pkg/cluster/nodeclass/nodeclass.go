@@ -22,13 +22,11 @@ import (
 
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/status"
-	"github.com/samber/lo"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -97,114 +95,83 @@ func ProgressOf(e Entry) FeedProgress {
 		OverlaysEvaluated: int64(e.Derived.OverlaysEvaluated)}
 }
 
-// generationHolds are the holds on a held-only field of a NodeClass's entry, held for the NodeClass by its name.
-type generationHolds = state.Holds[string, string, status.Object, Derived, Generation]
+// GenerationHolds are the holds on a held-only field of a NodeClass's entry, held for the NodeClass by its name.
+type GenerationHolds = state.Holds[string, string, status.Object, Derived, Generation]
 
-// Store is the provider's NodeClasses: an object store for each kind GetSupportedNodeClasses returns, keyed by
-// name within its kind, and read by the NodeClassReference a NodePool's nodeClassRef holds. The NodeClass objects are
-// the store's own, read-only: they aren't API objects of a kind core knows to copy.
-type Store struct {
-	kinds []*nodeClassKind // bounded: the kinds the provider supports
+// Store is one kind of NodeClass's object store, keyed by name within the kind. Hand-written until state-gen generates
+// it (B3).
+type Store = objectStore
+
+// Stores are the provider's NodeClasses: an object store for each kind GetSupportedNodeClasses returns, keyed by name
+// within its kind, and read by the NodeClassReference a NodePool's nodeClassRef holds. The NodeClass objects are the
+// stores' own, read-only: they aren't API objects of a kind core knows to copy.
+type Stores struct {
+	kinds []Kind // bounded: the kinds the provider supports
 }
 
-// nodeClassKind is one kind of NodeClass, and its store.
-type nodeClassKind struct {
-	gk    schema.GroupKind
-	store *objectStore
+// Kind is one kind of NodeClass the provider supports, and its store, keyed by name within the kind, for a
+// DerivedField from the NodeClasses of each kind, such as a NodeClaim's NodeClassEvaluated, and a writer that claims a
+// field's holds in each kind's store.
+type Kind struct {
+	Store     *Store
+	GroupKind schema.GroupKind
+}
+
+// Ref returns the reference to the NodeClass of this kind named name.
+func (k Kind) Ref(name string) v1.NodeClassReference {
+	return v1.NodeClassReference{Group: k.GroupKind.Group, Kind: k.GroupKind.Kind, Name: name}
 }
 
 // New returns a store for each of the provider's NodeClass kinds, following sources.
-func New(clk clock.Clock, sources func(client.Object) *overlay.Source, kinds []status.Object) *Store {
-	n := &Store{}
+func New(clk clock.Clock, sources func(client.Object) *overlay.Source, kinds []status.Object) *Stores {
+	n := &Stores{}
 	for _, example := range kinds {
 		store := state.NewObjectStore[string, status.Object, Derived](sources(example), state.WithClock(clk))
-		n.kinds = append(n.kinds, &nodeClassKind{gk: object.GVK(example).GroupKind(), store: store})
+		n.kinds = append(n.kinds, Kind{Store: store, GroupKind: object.GVK(example).GroupKind()})
 	}
 	return n
 }
 
-// kind returns the index among the kinds of the kind ref names, or -1 for a kind the provider doesn't support.
-func (n *Store) kind(ref v1.NodeClassReference) int {
+// Kinds returns each kind of NodeClass the provider supports, in the provider's order.
+func (n *Stores) Kinds() []Kind { return n.kinds }
+
+// Kind returns the kind of NodeClass ref names, its index among Kinds, and whether the provider supports it.
+func (n *Stores) Kind(ref v1.NodeClassReference) (Kind, int, bool) {
 	for i, k := range n.kinds {
-		if k.gk == ref.GroupKind() {
-			return i
+		if k.GroupKind == ref.GroupKind() {
+			return k, i, true
 		}
 	}
-	return -1
+	return Kind{}, -1, false
 }
 
-// holds returns the holds of field in each kind's store, by the kind's index.
-func (n *Store) holds(field state.HoldableField[string, string, status.Object, Derived, Generation]) []*generationHolds {
-	return lo.Map(n.kinds, func(k *nodeClassKind, _ int) *generationHolds { return field.Holds(k.store) })
-}
-
-// ref returns the reference to the NodeClass of this kind named name.
-func (k *nodeClassKind) ref(name string) v1.NodeClassReference {
-	return v1.NodeClassReference{Group: k.gk.Group, Kind: k.gk.Kind, Name: name}
-}
-
-// Kind is one kind of NodeClass the provider supports: its store's Reader, keyed by name within the kind, for a
-// DerivedField from the NodeClasses of each kind, such as a NodeClaim's NodeClassEvaluated.
-type Kind struct {
-	state.Reader[string, status.Object, Derived]
-	k *nodeClassKind
-}
-
-// Ref returns the reference to the NodeClass of this kind named name.
-func (k Kind) Ref(name string) v1.NodeClassReference { return k.k.ref(name) }
-
-// Kinds returns each kind of NodeClass the provider supports.
-func (n *Store) Kinds() []Kind {
-	kinds := make([]Kind, len(n.kinds))
-	for i, k := range n.kinds {
-		kinds[i] = Kind{Reader: k.store.Reader, k: k}
-	}
-	return kinds
-}
-
-// Runnables are each kind's store, which State.Register adds to the manager.
-func (n *Store) Runnables() []manager.Runnable {
-	runnables := make([]manager.Runnable, len(n.kinds))
-	for i, k := range n.kinds {
-		runnables[i] = k.store
-	}
-	return runnables
-}
-
-// Close closes each kind's store.
-func (n *Store) Close() {
-	for _, k := range n.kinds {
-		k.store.Close()
-	}
-}
-
-// Get returns the NodeClass ref names, and whether the store holds it, as a Reader's Get does. The object is the store's
-// own with or without client.UnsafeDisableDeepCopy, since a provider's NodeClass has no DeepCopy of the interface's
-// type: never change it.
-func (n *Store) Get(ref v1.NodeClassReference, opts ...client.GetOption) (Entry, bool) {
-	k := n.kind(ref)
-	if k < 0 {
+// Get returns the NodeClass ref names, and whether the stores hold it, as a Reader's Get does. The object is the
+// store's own with or without client.UnsafeDisableDeepCopy, since a provider's NodeClass has no DeepCopy of the
+// interface's type: never change it.
+func Get(n *Stores, ref v1.NodeClassReference, opts ...client.GetOption) (Entry, bool) {
+	k, _, ok := n.Kind(ref)
+	if !ok {
 		return Entry{}, false
 	}
-	return n.kinds[k].store.Get(ref.Name, opts...)
+	return k.Store.Get(ref.Name, opts...)
 }
 
 // Refs returns a reference to the NodeClass of each kind the provider supports named name, as a request by name
 // names it.
-func (n *Store) Refs(name string) []v1.NodeClassReference {
+func Refs(n *Stores, name string) []v1.NodeClassReference {
 	refs := make([]v1.NodeClassReference, len(n.kinds))
 	for i, k := range n.kinds {
-		refs[i] = k.ref(name)
+		refs[i] = k.Ref(name)
 	}
 	return refs
 }
 
 // List returns every NodeClass the stores hold, by reference. The objects are the stores' own: never change one.
-func (n *Store) List() iter.Seq2[v1.NodeClassReference, Entry] {
+func List(n *Stores) iter.Seq2[v1.NodeClassReference, Entry] {
 	return func(yield func(v1.NodeClassReference, Entry) bool) {
 		for _, k := range n.kinds {
-			for name, e := range k.store.List(client.UnsafeDisableDeepCopy) {
-				if !yield(k.ref(name), e) {
+			for name, e := range k.Store.List(client.UnsafeDisableDeepCopy) {
+				if !yield(k.Ref(name), e) {
 					return
 				}
 			}
@@ -213,9 +180,9 @@ func (n *Store) List() iter.Seq2[v1.NodeClassReference, Entry] {
 }
 
 // Synced returns whether every kind's store has applied its first List.
-func (n *Store) Synced() bool {
+func Synced(n *Stores) bool {
 	for _, k := range n.kinds {
-		if !k.store.Synced() {
+		if !k.Store.Synced() {
 			return false
 		}
 	}
@@ -225,23 +192,23 @@ func (n *Store) Synced() bool {
 // Source wakes on each NodeClass, of every kind, that appears, goes, or whose on changes, folded into one empty
 // request as state.Wake folds its sources, for a controller that decides across NodeClasses. It's a state.Wake, so it
 // folds into another Wake too.
-func (n *Store) Source(on func(v1.NodeClassReference, Entry) any) source.SyncingSource {
-	return state.Wake(nil, n.sources(on)...)
+func Source(n *Stores, on func(v1.NodeClassReference, Entry) any) source.SyncingSource {
+	return state.Wake(nil, sources(n, on)...)
 }
 
 // NamedSource enqueues each NodeClass, by name, that appears, goes, or whose on changes, of every kind: a request names
 // a NodeClass of each kind of that name, for a controller keyed by NodeClass name. Wake can't fold it.
-func (n *Store) NamedSource(on func(v1.NodeClassReference, Entry) any) source.SyncingSource {
-	return multiSource(n.sources(on))
+func NamedSource(n *Stores, on func(v1.NodeClassReference, Entry) any) source.SyncingSource {
+	return multiSource(sources(n, on))
 }
 
 // sources are each kind's store's Source, narrowed to on.
-func (n *Store) sources(on func(v1.NodeClassReference, Entry) any) []source.SyncingSource {
-	sources := make([]source.SyncingSource, len(n.kinds))
+func sources(n *Stores, on func(v1.NodeClassReference, Entry) any) []source.SyncingSource {
+	srcs := make([]source.SyncingSource, len(n.kinds))
 	for i, k := range n.kinds {
-		sources[i] = k.store.Source(state.SemanticSubsetOf(k.store.Reader, func(name string, e Entry) any { return on(k.ref(name), e) }))
+		srcs[i] = k.Store.Source(state.SemanticSubsetOf(k.Store.Reader, func(name string, e Entry) any { return on(k.Ref(name), e) }))
 	}
-	return sources
+	return srcs
 }
 
 // Published returns whether the NodeClass's instance types are published for its current generation: the feed has fed

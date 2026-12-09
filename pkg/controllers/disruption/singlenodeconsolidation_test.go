@@ -89,7 +89,7 @@ var _ = Describe("SingleNodeConsolidation", func() {
 		}
 
 		// Create a single node consolidation controller
-		c := disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
+		c := disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 		consolidation = disruption.NewSingleNodeConsolidation(c)
 	})
 
@@ -259,7 +259,7 @@ func createCandidates(disruptionCost float64, nodesPerNodePool ...int) ([]*disru
 		nodeEntry := nodeClaimEntryOf(nodeClaim)
 		candidate, err := disruption.NewCandidate(
 			ctx,
-			cs.PodsByNode,
+			cs.Pods.Reader,
 			recorder,
 			env.Clock,
 			nodeEntry,

@@ -68,7 +68,9 @@ var _ = BeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	cs := NewClusterState(ctx, env, cloudProvider)
-	nodePools, registrations = cs.NodePools, cs.Registrations
+	nodePools = cs.NodePools
+	// The suite records launch outcomes itself, as the NodeClaim lifecycle controller does, so it claims them.
+	registrations = nodepool.NewRegistrations(nodePools.Reader, nodepool.Fields.Registration.Holds(nodePools))
 	controller = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
 })
 var _ = AfterEach(func() {
@@ -93,7 +95,7 @@ func expectRecordUntouched() {
 	GinkgoHelper()
 	_, ok := nodePools.Get(nodePool.Name)
 	Expect(ok).To(BeTrue())
-	Expect(nodePools.Registration(nodePool.Name)).To(BeZero(), "the controller recorded launch outcomes")
+	Expect(nodepool.RegistrationOf(nodePools.Reader, nodePool.Name)).To(BeZero(), "the controller recorded launch outcomes")
 }
 
 func expectCondition(want metav1.ConditionStatus) {
@@ -210,7 +212,7 @@ var _ = Describe("RegistrationHealth", func() {
 		apply()
 		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
 		expectCondition(metav1.ConditionUnknown)
-		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnknown))
+		Expect(nodepool.RegistrationHealthOf(nodePools.Reader, nodePool, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnknown))
 	})
 	// After a restart nothing is recorded, and a condition observed for the current spec stands.
 	DescribeTable("should keep a persisted NodeRegistrationHealthy status condition when no outcomes are recorded",
@@ -236,10 +238,10 @@ var _ = Describe("RegistrationHealth", func() {
 		apply()
 		record(false)
 		record(false)
-		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnhealthy))
+		Expect(nodepool.RegistrationHealthOf(nodePools.Reader, nodePool, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnhealthy))
 
 		ExpectDeleted(ctx, env.Client, nodePool)
-		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnknown))
+		Expect(nodepool.RegistrationHealthOf(nodePools.Reader, nodePool, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnknown))
 	})
 	It("should drop the launch outcomes of a NodePool replaced by another of the same name", func() {
 		apply()
@@ -255,8 +257,8 @@ var _ = Describe("RegistrationHealth", func() {
 		})
 		ExpectApplied(ctx, env.Client, replacement)
 		replacement = ExpectExists(ctx, env.Client, replacement)
-		Expect(nodePools.RegistrationHealth(replacement, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnknown))
-		Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnknown))
+		Expect(nodepool.RegistrationHealthOf(nodePools.Reader, replacement, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnknown))
+		Expect(nodepool.RegistrationHealthOf(nodePools.Reader, nodePool, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnknown))
 	})
 })
 

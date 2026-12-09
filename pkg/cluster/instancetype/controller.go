@@ -51,17 +51,22 @@ const Resync = time.Hour
 const Timeout = time.Minute
 
 // Controller is the instance type feed: it publishes each NodeClass's instance types from the provider into cluster
-// state through the InstanceTypePublisher handle, with one workqueue keyed by NodeClass name. Every trigger enqueues,
+// state through its Publisher, which its Register claims the NodeClasses' published and attempted generations for, with
+// one workqueue keyed by NodeClass name. Every trigger enqueues,
 // and nothing recomputes inline. controller-runtime never reconciles one key concurrently, so a slow recompute against
 // an old NodeClass can't land after a newer one.
 type Controller struct {
-	provider    cloudprovider.CloudProvider
-	nodeClasses *nodeclass.Store
-	publisher   *Publisher
+	provider      cloudprovider.CloudProvider
+	nodeClasses   *nodeclass.Stores
+	instanceTypes *Stores
+	// publisher is the handle of the instance types and offerings and of each NodeClass's published and attempted
+	// generations, which Register builds.
+	publisher *Publisher
 }
 
-func NewController(provider cloudprovider.CloudProvider, nodeClasses *nodeclass.Store, publisher *Publisher) *Controller {
-	return &Controller{provider: provider, nodeClasses: nodeClasses, publisher: publisher}
+// NewController returns the instance type feed of instanceTypes, from provider, for the NodeClasses of nodeClasses.
+func NewController(provider cloudprovider.CloudProvider, nodeClasses *nodeclass.Stores, instanceTypes *Stores) *Controller {
+	return &Controller{provider: provider, nodeClasses: nodeClasses, instanceTypes: instanceTypes}
 }
 
 func (c *Controller) Name() string { return "nodeclass.instancetypes" }
@@ -75,7 +80,7 @@ func (c *Controller) Name() string { return "nodeclass.instancetypes" }
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	var errs []error
 	requeue, held := false, false
-	for _, ref := range c.nodeClasses.Refs(req.Name) {
+	for _, ref := range nodeclass.Refs(c.nodeClasses, req.Name) {
 		r, err := c.reconcile(ctx, ref)
 		if err != nil {
 			errs = append(errs, err)
@@ -105,7 +110,7 @@ type result struct {
 func (c *Controller) reconcile(ctx context.Context, ref v1.NodeClassReference) (result, error) {
 	// The entry, read with a copy before the provider is, is what the published generation's write is conditioned on:
 	// a NodeClass that changes meanwhile conflicts it, and the change, which also enqueues the NodeClass, recomputes.
-	nc, ok := c.nodeClasses.Get(ref)
+	nc, ok := nodeclass.Get(c.nodeClasses, ref)
 	if !ok {
 		c.publisher.Drop(ref)
 		return result{}, nil
@@ -137,8 +142,15 @@ func requeueOnConflict(err error, held bool) (result, error) {
 	return result{held: held}, err
 }
 
-// Register wakes the controller on its Sources.
+// Register claims the holds of each NodeClass's published and attempted generations, which the controller publishes
+// through, and wakes the controller on its Sources.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
+	var published, attempted []*nodeclass.GenerationHolds
+	for _, k := range c.nodeClasses.Kinds() {
+		published = append(published, nodeclass.Fields.Published.Holds(k.Store))
+		attempted = append(attempted, nodeclass.Fields.Attempted.Holds(k.Store))
+	}
+	c.publisher = NewPublisher(c.instanceTypes, nodeclass.NewFeed(c.nodeClasses, published, attempted))
 	b := controllerruntime.NewControllerManagedBy(m).Named(c.Name())
 	for _, src := range c.Sources() {
 		b = b.WatchesRawSource(src)
@@ -153,7 +165,7 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 // status, and the provider's out-of-band changes.
 func (c *Controller) Sources() []source.TypedSource[reconcile.Request] {
 	return []source.TypedSource[reconcile.Request]{
-		c.nodeClasses.NamedSource(func(_ v1.NodeClassReference, e nodeclass.Entry) any {
+		nodeclass.NamedSource(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) any {
 			return e.Object.GetResourceVersion()
 		}),
 		everyNodeClass{changes: c.provider.InstanceTypeChanges(), nodeClasses: c.nodeClasses},
@@ -164,7 +176,7 @@ func (c *Controller) Sources() []source.TypedSource[reconcile.Request] {
 // state holds, so that each is reconciled under its own key.
 type everyNodeClass struct {
 	changes     source.TypedSource[reconcile.Request]
-	nodeClasses *nodeclass.Store
+	nodeClasses *nodeclass.Stores
 }
 
 func (e everyNodeClass) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
@@ -173,7 +185,7 @@ func (e everyNodeClass) Start(ctx context.Context, queue workqueue.TypedRateLimi
 
 type everyNodeClassQueue struct {
 	workqueue.TypedRateLimitingInterface[reconcile.Request]
-	nodeClasses *nodeclass.Store
+	nodeClasses *nodeclass.Stores
 }
 
 func (q everyNodeClassQueue) Add(r reconcile.Request) {
@@ -195,7 +207,7 @@ func (q everyNodeClassQueue) each(r reconcile.Request, add func(reconcile.Reques
 		add(r)
 		return
 	}
-	for ref := range q.nodeClasses.List() {
+	for ref := range nodeclass.List(q.nodeClasses) {
 		add(reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}})
 	}
 }

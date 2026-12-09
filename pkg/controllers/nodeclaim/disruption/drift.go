@@ -48,7 +48,7 @@ const (
 type Drift struct {
 	clock         clock.Clock
 	cloudProvider cloudprovider.CloudProvider
-	instanceTypes *instancetype.Store
+	instanceTypes *instancetype.Stores
 }
 
 func (d *Drift) Reconcile(ctx context.Context, nodePool *v1.NodePool, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {
@@ -98,8 +98,8 @@ func (d *Drift) isDrifted(ctx context.Context, nodePool *v1.NodePool, nodeClaim 
 	// instance types are read from the InstanceTypes store, by the NodeClaim's NodeClass and instance type, and only once
 	// they're published for the NodeClass's current generation, so that a NodeClass the provider hasn't caught up with
 	// drifts nothing.
-	if ref := nodeClaim.Spec.NodeClassRef; ref != nil && d.clock.Since(nodeClaim.CreationTimestamp.Time) > time.Hour && d.instanceTypes.Synced(*ref) {
-		it, _ := d.instanceTypes.InstanceType(*ref, nodeClaim.Labels[corev1.LabelInstanceTypeStable])
+	if ref := nodeClaim.Spec.NodeClassRef; ref != nil && d.clock.Since(nodeClaim.CreationTimestamp.Time) > time.Hour && instancetype.Synced(d.instanceTypes, *ref) {
+		it, _ := instancetype.InstanceType(d.instanceTypes, *ref, nodeClaim.Labels[corev1.LabelInstanceTypeStable])
 		if reason := instanceTypeNotFound(it, nodeClaim); reason != "" {
 			return reason, nil
 		}

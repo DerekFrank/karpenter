@@ -94,7 +94,7 @@ var _ = Describe("CapacityQuota status", func() {
 	It("should report a valid selector, which cluster state enforces", func() {
 		q := capacityQuota(&metav1.LabelSelector{MatchLabels: map[string]string{"team": "a"}})
 		ExpectApplied(ctx, env.Client, q)
-		Expect(quotas.Quotas()).To(HaveLen(1), "applying the CapacityQuota enforces it")
+		Expect(clustercapacityquota.Quotas(quotas.Reader)).To(HaveLen(1), "applying the CapacityQuota enforces it")
 		ExpectObjectReconciled(ctx, env.Client, controller, q)
 		cond := selectorValid(q)
 		Expect(cond).ToNot(BeNil())
@@ -105,7 +105,7 @@ var _ = Describe("CapacityQuota status", func() {
 	It("should report an invalid selector, which cluster state doesn't enforce, until it's fixed", func() {
 		q := capacityQuota(invalid)
 		ExpectApplied(ctx, env.Client, q)
-		Expect(quotas.Quotas()).To(BeEmpty(), "enforced an invalid selector")
+		Expect(clustercapacityquota.Quotas(quotas.Reader)).To(BeEmpty(), "enforced an invalid selector")
 		ExpectObjectReconciled(ctx, env.Client, controller, q)
 		cond := selectorValid(q)
 		Expect(cond).ToNot(BeNil())
@@ -116,7 +116,7 @@ var _ = Describe("CapacityQuota status", func() {
 		q = ExpectExists(ctx, env.Client, q)
 		q.Spec.Selector = nil
 		ExpectApplied(ctx, env.Client, q)
-		Expect(quotas.Quotas()).To(HaveLen(1))
+		Expect(clustercapacityquota.Quotas(quotas.Reader)).To(HaveLen(1))
 		ExpectObjectReconciled(ctx, env.Client, controller, q)
 		cond = selectorValid(q)
 		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
@@ -125,7 +125,7 @@ var _ = Describe("CapacityQuota status", func() {
 	It("should leave the quota enforced as it was across its own status patch", func() {
 		q := capacityQuota(nil)
 		ExpectApplied(ctx, env.Client, q)
-		enforced := quotas.Quotas()
+		enforced := clustercapacityquota.Quotas(quotas.Reader)
 		Expect(enforced).To(HaveLen(1))
 		ExpectObjectReconciled(ctx, env.Client, controller, q)
 		Eventually(func(g Gomega) {
@@ -133,7 +133,7 @@ var _ = Describe("CapacityQuota status", func() {
 			g.Expect(ok).To(BeTrue())
 			g.Expect(apimeta.FindStatusCondition(e.Object.Status.Conditions, autoscalingv1beta1.SelectorValidCondition)).ToNot(BeNil())
 		}).Should(Succeed())
-		Expect(quotas.Quotas()[0]).To(BeIdenticalTo(enforced[0]), "a status patch rebuilt the enforced quota")
+		Expect(clustercapacityquota.Quotas(quotas.Reader)[0]).To(BeIdenticalTo(enforced[0]), "a status patch rebuilt the enforced quota")
 		Expect(quotas.Synced()).To(BeTrue())
 	})
 })

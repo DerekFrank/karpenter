@@ -46,20 +46,20 @@ var _ = Describe("Repair Method Registration", func() {
 	})
 
 	It("registers repair when the feature gate is enabled", func() {
-		methods := disruption.NewMethods(enabledCtx, env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
+		methods := disruption.NewMethods(enabledCtx, env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 		Expect(repairMethodCount(methods)).To(Equal(1))
 	})
 
 	It("panics when repair is enabled on cluster state built without a matcher", func() {
 		unmatched := NewClusterState(ctx, env, cloudProvider)
 		Expect(func() {
-			disruption.NewMethods(enabledCtx, env.Clock, unmatched.NodeClaims, unmatched.Nodes, unmatched.PodsByNode, unmatched.InstanceTypes,
+			disruption.NewMethods(enabledCtx, env.Clock, unmatched.NodeClaims, unmatched.Nodes, unmatched.Pods.Reader, unmatched.InstanceTypes,
 				unmatched.RepairPolicyMatcher, unmatched.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 		}).To(PanicWith("node repair requires cluster state built with a repair policy matcher"))
 	})
 
 	It("does not register repair when the feature gate is disabled", func() {
-		methods := disruption.NewMethods(disabledCtx, env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
+		methods := disruption.NewMethods(disabledCtx, env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 		Expect(repairMethodCount(methods)).To(BeZero())
 	})
 
@@ -99,7 +99,7 @@ func repairMethodCount(methods []disruption.Method) int {
 }
 
 func NewMethodsWithRealValidator() []disruption.Method {
-	return disruption.NewMethods(ctx, validationClock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
+	return disruption.NewMethods(ctx, validationClock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 }
 
 type NopValidator struct{}
@@ -109,12 +109,12 @@ func (n NopValidator) Validate(_ context.Context, command disruption.Command, _ 
 }
 
 func NewMethodsWithNopValidator() []disruption.Method {
-	c := disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
+	c := disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 	emptiness := disruption.NewEmptiness(c, disruption.WithValidator(NopValidator{}))
 	multiNodeConsolidation := disruption.NewMultiNodeConsolidation(c, disruption.WithValidator(NopValidator{}))
 	singleNodeConsolidation := disruption.NewSingleNodeConsolidation(c, disruption.WithValidator(NopValidator{}))
 	return []disruption.Method{
-		disruption.NewStaticDrift(cs.NodePools, prov, recorder, driftBackoff),
+		disruption.NewStaticDrift(cs.NodePools, cs.Replicas, prov, recorder, driftBackoff),
 		disruption.NewDrift(env.Overlay, prov, recorder, env.Clock, driftBackoff),
 		emptiness,
 		multiNodeConsolidation,
@@ -157,7 +157,7 @@ func NewTestEmptinessValidator(nodes []*corev1.Node, nodeClaims []*v1.NodeClaim,
 		nodes:      nodes,
 		nodeClaims: nodeClaims,
 		nodePool:   nodePool,
-		emptiness:  disruption.NewEmptinessValidator(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)),
+		emptiness:  disruption.NewEmptinessValidator(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)),
 	}
 	for _, opt := range opts {
 		opt(v)
@@ -207,11 +207,11 @@ func WithUnderutilizedNodeNomination() TestConsolidationValidatorOption {
 }
 
 func NewTestSingleConsolidationValidator(nodePool *v1.NodePool, opts ...TestConsolidationValidatorOption) disruption.Validator {
-	return newTestConsolidationValidator(nodePool, disruption.NewSingleConsolidationValidator(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)), opts...)
+	return newTestConsolidationValidator(nodePool, disruption.NewSingleConsolidationValidator(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)), opts...)
 }
 
 func NewTestMultiConsolidationValidator(nodePool *v1.NodePool, opts ...TestConsolidationValidatorOption) disruption.Validator {
-	return newTestConsolidationValidator(nodePool, disruption.NewMultiConsolidationValidator(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)), opts...)
+	return newTestConsolidationValidator(nodePool, disruption.NewMultiConsolidationValidator(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)), opts...)
 }
 
 func newTestConsolidationValidator(nodePool *v1.NodePool, c *disruption.ConsolidationValidator, opts ...TestConsolidationValidatorOption) disruption.Validator {
@@ -275,7 +275,7 @@ func churn(nodes []*corev1.Node, nodeClaims []*v1.NodeClaim) {
 	// The callers may order nodes and nodeClaims differently, so find the NodeClaim of nodes[0] by its providerID.
 	for _, nodeClaim := range nodeClaims {
 		if nodeClaim.Status.ProviderID == nodes[0].Spec.ProviderID {
-			ExpectNominated(ctx, cs, nodeClaim.Name)
+			expectNominated(nodeClaim.Name)
 		}
 	}
 }
@@ -291,7 +291,7 @@ func blockingBudget(nodes []*corev1.Node, nodeClaims []*v1.NodeClaim, nodePool *
 func nominated(nodes []*corev1.Node, nodeClaims []*v1.NodeClaim) {
 	ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 	for i := range nodes {
-		ExpectNominated(ctx, cs, nodeClaims[i].Name)
-		ExpectNominated(ctx, cs, nodeClaims[i].Name)
+		expectNominated(nodeClaims[i].Name)
+		expectNominated(nodeClaims[i].Name)
 	}
 }

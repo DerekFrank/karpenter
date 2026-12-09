@@ -52,6 +52,9 @@ var env *test.Environment
 var cp *fake.CloudProvider
 var cs karpentercluster.State
 
+// driftBackoffs is the handle of the NodePools' drift back-off, which the suite holds as disruption does, so it claims it.
+var driftBackoffs *clusternodepool.DriftBackoffs
+
 func TestAPIs(t *testing.T) {
 	ctx = TestContextWithLogger(t)
 	RegisterFailHandler(Fail)
@@ -66,6 +69,8 @@ var _ = BeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cp)
+	driftBackoffs = clusternodepool.NewDriftBackoffs(cs.NodePools.Reader, clusternodepool.Fields.DriftBackoff.Holds(cs.NodePools),
+		clusternodepool.Fields.DriftWindow.Holds(cs.NodePools))
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 	nodePoolController = nodepool.NewController(env.Clock, cs.NodePools, cp)
@@ -216,8 +221,8 @@ var _ = Describe("Metrics", func() {
 			e, ok := cs.NodePools.Get(nodePool.Name)
 			Expect(ok).To(BeTrue())
 			window := clusternodepool.DriftWindow{Level: 1, Until: now.Add(time.Minute)}
-			Expect(cs.DriftBackoffs.Arm(nodePool.Name, e.Object.UID, clusternodepool.DriftBackoff{}, window, time.Minute)).To(BeTrue())
-			Expect(cs.DriftBackoffs.Record(nodePool.Name, e.Object.UID, window, clusternodepool.DriftBackoff{Level: 1, LastFailure: now})).To(BeTrue())
+			Expect(driftBackoffs.Arm(nodePool.Name, e.Object.UID, clusternodepool.DriftBackoff{}, window, time.Minute)).To(BeTrue())
+			Expect(driftBackoffs.Record(nodePool.Name, e.Object.UID, window, clusternodepool.DriftBackoff{Level: 1, LastFailure: now})).To(BeTrue())
 		}
 		expectRemaining := func(seconds float64) {
 			GinkgoHelper()
@@ -244,7 +249,7 @@ var _ = Describe("Metrics", func() {
 			backOff()
 			expectRemaining(60)
 
-			cs.DriftBackoffs.Reset(nodePool.Name)
+			driftBackoffs.Reset(nodePool.Name)
 			expectAbsent()
 		})
 		It("should delete the metric when the backoff window expires", func() {

@@ -232,7 +232,7 @@ func setupScheduler(ctx context.Context, b *testing.B, pods []*corev1.Pod, opts 
 	clock := &clock.RealClock{}
 	cs := emptyState(ctx, clock, cloudProvider)
 	b.Cleanup(cs.Close)
-	topology, err := scheduling.NewTopology(ctx, client, cs.Nodes, cs.PodsByNamespacedNode, nil, []*v1.NodePool{nodePool}, map[string][]*cloudprovider.InstanceType{
+	topology, err := scheduling.NewTopology(ctx, client, cs.Nodes.Reader, cs.Pods.Reader, nil, []*v1.NodePool{nodePool}, map[string][]*cloudprovider.InstanceType{
 		nodePool.Name: instanceTypes,
 	}, pods, opts...)
 	if err != nil {

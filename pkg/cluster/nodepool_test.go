@@ -25,6 +25,8 @@ import (
 	"sync"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
@@ -115,7 +117,7 @@ func changeAtRandom(r *rand.Rand, s State, marks *deletionMarks, rv string) {
 	case 1:
 		removeNode(s.Nodes, "node-"+name)
 	case 2:
-		if hold, ok := s.Deletion.Reserve(name, 0, func(nodepool.Entry) bool { return true }); ok && hold.Mark(true) {
+		if hold, ok := Deletion(s).Reserve(name, 0, func(nodepool.Entry) bool { return true }); ok && hold.Mark(true) {
 			marks.Lock()
 			marks.holds[name] = hold
 			marks.Unlock()
@@ -288,10 +290,10 @@ func publishCostInstanceTypes(s State) {
 			Price:        price, Available: true, Compatible: true,
 		})
 	}
-	e, ok := s.NodeClasses.Get(ref)
+	e, ok := nodeclass.Get(s.NodeClasses, ref)
 	Expect(ok).To(BeTrue())
-	Expect(s.InstanceTypePublisher.Publish(ref, &e, cloudprovider.InstanceTypeSet{
+	Expect(Publisher(s).Publish(ref, &e, cloudprovider.InstanceTypeSet{
 		Items: cloudprovider.InstanceTypes{fake.NewInstanceType("small", fake.WithOfferings(offerings...))}, ObservedGeneration: 1,
 	})).To(Succeed())
-	Expect(s.InstanceTypes.Synced(ref)).To(BeTrue())
+	Expect(instancetype.Synced(s.InstanceTypes, ref)).To(BeTrue())
 }

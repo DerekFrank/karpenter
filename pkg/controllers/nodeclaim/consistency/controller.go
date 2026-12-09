@@ -56,11 +56,10 @@ type Controller struct {
 	checks        []Check
 	recorder      events.Recorder
 	lastScanned   *cache.Cache
-	// nodeClaimsByProviderID maps a Node's events to the NodeClaim with its providerID, and nodes and nodesByProviderID
+	// nodeClaims maps a Node's events to the NodeClaim with its providerID, and nodes
 	// find a NodeClaim's Nodes by its providerID.
-	nodeClaimsByProviderID *clusternodeclaim.Index[string]
-	nodes                  *clusternode.Store
-	nodesByProviderID      *clusternode.Index[string]
+	nodeClaims clusternodeclaim.Reader
+	nodes      *clusternode.Store
 }
 
 type Issue string
@@ -77,16 +76,15 @@ const scanPeriod = 10 * time.Minute
 // NewController returns the NodeClaim consistency controller, which reconciles a NodeClaim when it or the Node with its
 // providerID changes, finding the NodeClaim of a Node through the node state.
 func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder,
-	nodeClaimsByProviderID *clusternodeclaim.Index[string], nodes *clusternode.Store, nodesByProviderID *clusternode.Index[string]) *Controller {
+	nodeClaims clusternodeclaim.Reader, nodes *clusternode.Store) *Controller {
 	return &Controller{
-		nodeClaimsByProviderID: nodeClaimsByProviderID,
-		nodes:                  nodes,
-		nodesByProviderID:      nodesByProviderID,
-		clock:                  clk,
-		kubeClient:             kubeClient,
-		cloudProvider:          cloudProvider,
-		recorder:               recorder,
-		lastScanned:            cache.New(scanPeriod, 1*time.Minute),
+		nodeClaims:    nodeClaims,
+		nodes:         nodes,
+		clock:         clk,
+		kubeClient:    kubeClient,
+		cloudProvider: cloudProvider,
+		recorder:      recorder,
+		lastScanned:   cache.New(scanPeriod, 1*time.Minute),
 		checks: []Check{
 			NewNodeShape(),
 		},
@@ -124,7 +122,7 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 
 	// We assume the invariant that there is a single node for a single nodeClaim. If this invariant is violated,
 	// then we assume this is bubbled up through the nodeClaim lifecycle controller and don't perform consistency checks
-	node, err := nodeclaimutils.NodeForNodeClaimFrom(c.nodesByProviderID, nodeClaim)
+	node, err := nodeclaimutils.NodeForNodeClaimFrom(c.nodes.Reader, nodeClaim)
 	if err != nil {
 		return reconcile.Result{}, nodeclaimutils.IgnoreDuplicateNodeError(nodeclaimutils.IgnoreNodeNotFoundError(err))
 	}
@@ -173,7 +171,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		For(&v1.NodeClaim{}, builder.WithPredicates(nodeclaimutils.IsManagedPredicateFuncs(c.cloudProvider))).
-		Watches(&corev1.Node{}, nodeclaimutils.NodeEventHandler(c.nodeClaimsByProviderID)).
+		Watches(&corev1.Node{}, nodeclaimutils.NodeEventHandler(c.nodeClaims)).
 		// A NodeClaim's Node is read from the Node store, so the controller scans only once it's whole.
 		WatchesRawSource(karpenterstate.Requires(c.nodes)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000)}).

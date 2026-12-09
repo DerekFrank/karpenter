@@ -75,9 +75,8 @@ type Controller struct {
 	cloudProvider cloudprovider.CloudProvider
 	terminator    *terminator.Terminator
 	recorder      events.Recorder
-	// nodes and nodesByProviderID find a NodeClaim's Nodes by its providerID.
-	nodes             *clusternode.Store
-	nodesByProviderID *clusternode.Index[string]
+	// nodes find a NodeClaim's Nodes by its providerID.
+	nodes *clusternode.Store
 
 	// Tracks when each NodeClaim's provider-accept retry window started.
 	// Process-local; a restart re-seeds the timeout in reconcileRequested.
@@ -86,16 +85,15 @@ type Controller struct {
 }
 
 func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, t *terminator.Terminator, recorder events.Recorder,
-	nodes *clusternode.Store, nodesByProviderID *clusternode.Index[string]) *Controller {
+	nodes *clusternode.Store) *Controller {
 	return &Controller{
-		clock:             clk,
-		kubeClient:        kubeClient,
-		cloudProvider:     cloudProvider,
-		terminator:        t,
-		recorder:          recorder,
-		nodes:             nodes,
-		nodesByProviderID: nodesByProviderID,
-		issuanceStarted:   map[types.UID]time.Time{},
+		clock:           clk,
+		kubeClient:      kubeClient,
+		cloudProvider:   cloudProvider,
+		terminator:      t,
+		recorder:        recorder,
+		nodes:           nodes,
+		issuanceStarted: map[types.UID]time.Time{},
 	}
 }
 
@@ -135,7 +133,7 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 		return reconcile.Result{}, nil
 	}
 
-	node, err := nodeclaimutils.NodeForNodeClaimFrom(c.nodesByProviderID, nodeClaim)
+	node, err := nodeclaimutils.NodeForNodeClaimFrom(c.nodes.Reader, nodeClaim)
 	if err != nil {
 		if !nodeclaimutils.IsNodeNotFoundError(err) {
 			return reconcile.Result{}, err

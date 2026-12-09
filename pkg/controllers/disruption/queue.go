@@ -105,18 +105,25 @@ type Queue struct {
 	kubeClient         client.Client
 	recorder           events.Recorder
 	nodeClaims         *clusternodeclaim.Store
+	nodePools          *nodepool.Store
 	clock              clock.Clock
 	provisioner        *provisioning.Provisioner
-	// deletion is the handle of the deletion marks, which the queue holds while a command disrupts its candidates.
+	// deletion is the handle of the deletion marks, which the queue holds while a command disrupts its candidates, and
+	// repair holds a reboot's budget with. Register claims it.
 	deletion *nodepool.Deletion
-	// backoff is the NodePools' drift back-off, which the queue records each drift command's outcome in.
+	// replicas is the handle of what's held against the NodePools' NodeClaims counts, which repair and static drift
+	// reserve their replacements against.
+	replicas *nodepool.Replicas
+	// backoff is the NodePools' drift back-off, which the queue records each drift command's outcome in. Register binds
+	// it to the holds it claims.
 	backoff *DriftBackoff
 }
 
-// NewQueue creates a queue that will asynchronously orchestrate disruption commands, marking their candidates for
-// deletion with deletion, and recording drift outcomes in backoff.
-func NewQueue(kubeClient client.Client, recorder events.Recorder, nodeClaims *clusternodeclaim.Store, clock clock.Clock,
-	provisioner *provisioning.Provisioner, deletion *nodepool.Deletion, backoff *DriftBackoff,
+// NewQueue creates a queue that will asynchronously orchestrate disruption commands, marking their candidates on
+// nodeClaims for deletion and holding their budgets on nodePools, and recording drift outcomes in backoff. Repair and
+// static drift reserve their replacements through replicas.
+func NewQueue(kubeClient client.Client, recorder events.Recorder, nodeClaims *clusternodeclaim.Store, nodePools *nodepool.Store,
+	clock clock.Clock, provisioner *provisioning.Provisioner, replicas *nodepool.Replicas, backoff *DriftBackoff,
 ) *Queue {
 	queue := &Queue{
 		// nolint:staticcheck
@@ -126,9 +133,10 @@ func NewQueue(kubeClient client.Client, recorder events.Recorder, nodeClaims *cl
 		kubeClient:         kubeClient,
 		recorder:           recorder,
 		nodeClaims:         nodeClaims,
+		nodePools:          nodePools,
 		clock:              clock,
 		provisioner:        provisioner,
-		deletion:           deletion,
+		replicas:           replicas,
 		backoff:            backoff,
 	}
 	return queue
@@ -138,7 +146,11 @@ func (q *Queue) Name() string {
 	return "disruption.queue"
 }
 
+// Register claims the deletion marks, the disruption budgets and the drift back-offs the queue holds, and starts it.
 func (q *Queue) Register(ctx context.Context, m manager.Manager) error {
+	marks := clusternodeclaim.NewMarks(clusternodeclaim.Fields.Deleting.Holds(q.nodeClaims))
+	q.deletion = nodepool.NewDeletion(q.clock, q.nodeClaims.Reader, marks, nodepool.Fields.Disruption.Holds(q.nodePools))
+	q.backoff.bind(nodepool.Fields.DriftBackoff.Holds(q.nodePools), nodepool.Fields.DriftWindow.Holds(q.nodePools))
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(q.Name()).
 		WatchesRawSource(source.Channel(q.source, &handler.TypedEnqueueRequestForObject[*v1.NodeClaim]{})).

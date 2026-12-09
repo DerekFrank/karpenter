@@ -40,43 +40,25 @@ func (d Driver) Equal(o Driver) bool { return d == o }
 // Entry is a PVC's entry.
 type Entry = state.Entry[Driver, struct{}]
 
-// Store is the resolved CSI drivers of the PersistentVolumeClaims, by namespaced name, which a feed reports. Each PVC's
-// driver carries to the Volumes of the pods that mount it (pod's DeriveVolumes), which a pod's contribution to its
-// Node's usage reads.
-type Store struct {
-	state.Reader[types.NamespacedName, Driver, struct{}]
-	store *state.Store[types.NamespacedName, Driver, struct{}]
-}
+// Reader reads the PVC driver store. Hand-written until state-gen generates it (B3).
+type Reader = state.Reader[types.NamespacedName, Driver, struct{}]
+
+// Store is the resolved CSI drivers of the PersistentVolumeClaims, by namespaced name, which the PVC driver controller
+// feeds. Each PVC's driver carries to the Volumes of the pods that mount it (pod's DeriveVolumes), which a pod's
+// contribution to its Node's usage reads. Hand-written until state-gen generates it (B3).
+type Store = state.Store[types.NamespacedName, Driver, struct{}]
 
 // New returns the PVC driver store.
-func New() *Store {
-	store := state.NewStore[types.NamespacedName, Driver, struct{}]()
-	return &Store{Reader: store.Reader, store: store}
-}
-
-// Close stops the store.
-func (p *Store) Close() { p.store.Close() }
-
-// Feed feeds the PVC's CSI driver, which the PVC driver controller resolves from the PVC's PersistentVolume or
-// StorageClass. "" is a PVC whose volume no driver limits, and is held, because Resolved makes it other than the zero
-// object.
-func (p *Store) Feed(pvc types.NamespacedName, driver string) {
-	p.store.Feed(pvc, Driver{Driver: driver, Resolved: true})
-}
-
-// Drop drops the driver of a PVC that's gone: the feed of the zero Driver.
-func (p *Store) Drop(pvc types.NamespacedName) {
-	p.store.Feed(pvc, Driver{})
-}
+func New() *Store { return state.NewStore[types.NamespacedName, Driver, struct{}]() }
 
 // Resolved returns whether cluster state holds the PVC's driver.
-func (p *Store) Resolved(pvc types.NamespacedName) bool {
-	_, ok := p.Get(pvc)
+func Resolved(r Reader, pvc types.NamespacedName) bool {
+	_, ok := r.Get(pvc)
 	return ok
 }
 
-// Driver returns the PVC's resolved driver, or "" for one the store doesn't hold.
-func (p *Store) Driver(pvc types.NamespacedName) string {
-	e, _ := p.Get(pvc)
+// DriverOf returns the PVC's resolved driver, or "" for one the store doesn't hold.
+func DriverOf(r Reader, pvc types.NamespacedName) string {
+	e, _ := r.Get(pvc)
 	return e.Object.Driver
 }

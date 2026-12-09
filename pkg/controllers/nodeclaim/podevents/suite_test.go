@@ -66,7 +66,7 @@ var _ = BeforeEach(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	env.Clock.SetTime(time.Now())
 	cs := NewClusterState(ctx, env, cp)
-	podEventsController = podevents.NewController(env.Clock, env.Overlay, cp, cs.NodeClaims, cs.NodeClaimsByProviderID)
+	podEventsController = podevents.NewController(env.Clock, env.Overlay, cp, cs.NodeClaims)
 })
 
 var _ = AfterEach(func() {

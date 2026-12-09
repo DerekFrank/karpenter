@@ -108,18 +108,15 @@ func ListManaged(ctx context.Context, c client.Client, cloudProvider cloudprovid
 	}), nil
 }
 
-// ProviderIDIndex is an index of the managed NodeClaims by providerID, such as cluster.State's NodeClaimsByProviderID.
-type ProviderIDIndex = clusternodeclaim.Index[string]
-
-// WithProviderID returns the NodeClaims byProviderID holds under providerID, copied unless opts hold
+// WithProviderID returns the NodeClaims managed holds under providerID (ByProviderID), copied unless opts hold
 // client.UnsafeDisableDeepCopy, or none for an empty providerID, which a NodeClaim being created also has. It re-checks
 // each NodeClaim's providerID, since an entry read after the index may have changed.
-func WithProviderID(byProviderID *ProviderIDIndex, providerID string, opts ...client.ListOption) []*v1.NodeClaim {
+func WithProviderID(managed clusternodeclaim.Reader, providerID string, opts ...client.ListOption) []*v1.NodeClaim {
 	if providerID == "" {
 		return nil
 	}
 	var nodeClaims []*v1.NodeClaim
-	for _, e := range byProviderID.List(providerID, opts...) {
+	for _, e := range clusternodeclaim.ByProviderID.List(managed, providerID, opts...) {
 		if e.Object.Status.ProviderID == providerID {
 			nodeClaims = append(nodeClaims, e.Object)
 		}
@@ -128,19 +125,19 @@ func WithProviderID(byProviderID *ProviderIDIndex, providerID string, opts ...cl
 }
 
 // NodeEventHandler is a watcher on corev1.Node that maps a Node to the NodeClaims with its providerID, through
-// byProviderID, and enqueues reconcile.Requests for them, so a controller that acts on a NodeClaim's Node before
+// managed's ByProviderID, and enqueues reconcile.Requests for them, so a controller that acts on a NodeClaim's Node before
 // registration links them maps its events here.
-func NodeEventHandler(byProviderID *ProviderIDIndex) handler.EventHandler {
+func NodeEventHandler(managed clusternodeclaim.Reader) handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
-		return requestsFor(WithProviderID(byProviderID, o.(*corev1.Node).Spec.ProviderID, client.UnsafeDisableDeepCopy))
+		return requestsFor(WithProviderID(managed, o.(*corev1.Node).Spec.ProviderID, client.UnsafeDisableDeepCopy))
 	})
 }
 
 // ResourceSliceEventHandler is a watcher on resourcev1.ResourceSlice that maps a slice to the NodeClaim(s) backing the
-// node the slice is local to (via spec.nodeName or a Node owner reference), through byProviderID, and enqueues
+// node the slice is local to (via spec.nodeName or a Node owner reference), through managed's ByProviderID, and enqueues
 // reconcile.Requests for them. It lets the lifecycle controller re-evaluate initialization when a DRA driver publishes
 // its slices.
-func ResourceSliceEventHandler(c client.Client, byProviderID *ProviderIDIndex) handler.EventHandler {
+func ResourceSliceEventHandler(c client.Client, managed clusternodeclaim.Reader) handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []reconcile.Request {
 		slice := o.(*resourcev1.ResourceSlice)
 		nodeName := lo.FromPtr(slice.Spec.NodeName)
@@ -159,7 +156,7 @@ func ResourceSliceEventHandler(c client.Client, byProviderID *ProviderIDIndex) h
 		if err := c.Get(ctx, types.NamespacedName{Name: nodeName}, node); err != nil {
 			return nil
 		}
-		return requestsFor(WithProviderID(byProviderID, node.Spec.ProviderID, client.UnsafeDisableDeepCopy))
+		return requestsFor(WithProviderID(managed, node.Spec.ProviderID, client.UnsafeDisableDeepCopy))
 	})
 }
 
@@ -287,14 +284,10 @@ func AllNodesForNodeClaim(ctx context.Context, c client.Client, nodeClaim *v1.No
 	return lo.ToSlicePtr(nodeList.Items), nil
 }
 
-// NodeProviderIDIndex is an index of the Nodes by providerID, such as cluster.State's NodesByProviderID.
-type NodeProviderIDIndex = clusternode.Index[string]
-
-// NodeForNodeClaimFrom returns a copy of the Node with the NodeClaim's providerID, read through byProviderID, such as
-// cluster.State's NodesByProviderID. It returns the errors NodeForNodeClaim does: a NodeNotFoundError when no Node has
+// NodeForNodeClaimFrom returns a copy of the Node with the NodeClaim's providerID, read from from's ByProviderID. It returns the errors NodeForNodeClaim does: a NodeNotFoundError when no Node has
 // the providerID, or the NodeClaim has none, and a DuplicateNodeError when more than one does.
-func NodeForNodeClaimFrom(byProviderID *NodeProviderIDIndex, nodeClaim *v1.NodeClaim) (*corev1.Node, error) {
-	nodes := AllNodesForNodeClaimFrom(byProviderID, nodeClaim)
+func NodeForNodeClaimFrom(from clusternode.Reader, nodeClaim *v1.NodeClaim) (*corev1.Node, error) {
+	nodes := AllNodesForNodeClaimFrom(from, nodeClaim)
 	if len(nodes) > 1 {
 		return nil, &DuplicateNodeError{ProviderID: nodeClaim.Status.ProviderID}
 	}
@@ -304,16 +297,16 @@ func NodeForNodeClaimFrom(byProviderID *NodeProviderIDIndex, nodeClaim *v1.NodeC
 	return nodes[0], nil
 }
 
-// AllNodesForNodeClaimFrom returns copies of every Node with the NodeClaim's providerID, read through byProviderID, or
+// AllNodesForNodeClaimFrom returns copies of every Node with the NodeClaim's providerID, read from from's ByProviderID, or
 // none for a NodeClaim with no providerID, as AllNodesForNodeClaim does. It re-checks each Node's providerID, since an
 // entry read after the index may have changed.
-func AllNodesForNodeClaimFrom(byProviderID *NodeProviderIDIndex, nodeClaim *v1.NodeClaim) []*corev1.Node {
+func AllNodesForNodeClaimFrom(from clusternode.Reader, nodeClaim *v1.NodeClaim) []*corev1.Node {
 	providerID := nodeClaim.Status.ProviderID
 	if providerID == "" {
 		return nil
 	}
 	var nodes []*corev1.Node
-	for _, e := range byProviderID.List(providerID) {
+	for _, e := range clusternode.ByProviderID.List(from, providerID) {
 		if e.Object.Spec.ProviderID == providerID {
 			nodes = append(nodes, e.Object)
 		}

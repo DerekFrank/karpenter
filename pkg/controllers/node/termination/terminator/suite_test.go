@@ -19,6 +19,7 @@ package terminator_test
 import (
 	"context"
 	"errors"
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"testing"
 	"time"
 
@@ -68,7 +69,7 @@ var _ = BeforeSuite(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	recorder = test.NewEventRecorder()
 	// Each spec replaces the queue in place with one over its own cluster state.
-	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, nil)
+	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, clusternodeclaim.Reader{})
 })
 
 var _ = AfterSuite(func() {
@@ -81,7 +82,7 @@ var _ = BeforeEach(func() {
 	recorder.Reset() // Reset the events that we captured during the run
 	cs = NewClusterState(ctx, env, fake.NewCloudProvider())
 	// Shut down the queue and restart it to ensure no races
-	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, cs.NodeClaimsByProviderID))
+	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, cs.NodeClaims.Reader))
 })
 
 var _ = AfterEach(func() {

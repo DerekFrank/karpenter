@@ -45,15 +45,21 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
 	corev1helpers "k8s.io/component-helpers/scheduling/corev1"
 	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
+	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakecr "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/awslabs/operatorpkg/state/statetest"
@@ -672,10 +678,13 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 	nodeClass.SetName(ref.Name)
 	nodeClass.SetGeneration(1)
 	srcs.Put(np.DeepCopy(), nodeClass)
-	if _, err := instancetype.NewController(cp, cs.NodeClasses, cs.InstanceTypePublisher).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}}); err != nil {
+	feed := instancetype.NewController(cp, cs.NodeClasses, cs.InstanceTypes)
+	prov := provisioning.NewProvisioner(kubeClient, events.NewRecorder(&record.FakeRecorder{}), cp, cs.NodeClaims, cs.Nodes.Reader, cs.Pods,
+		cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, clock.RealClock{}, nil, nil, nil)
+	register(ctx, t, feed, prov)
+	if _, err := feed.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}}); err != nil {
 		t.Fatalf("publishing instance types, %v", err)
 	}
-	prov := provisioning.NewProvisioner(kubeClient, events.NewRecorder(&record.FakeRecorder{}), cp, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, clock.RealClock{}, nil, nil, nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 	opts := *options.FromContext(ctx)
 	opts.MinValuesPolicy = s.minValuesPolicy
 	// Scheduling logs bury the failure report.
@@ -687,6 +696,27 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 		*t.scheduled = true
 	}
 	return results, prov
+}
+
+// register registers each of cs, so that each claims the holds it writes, on a manager that's never started, over a
+// rest.Config no API server answers: solve schedules over an in-memory client, and Register only builds controllers,
+// whose sources aren't started, so nothing dials it.
+func register(ctx context.Context, t *caseT, cs ...interface {
+	Register(context.Context, manager.Manager) error
+}) {
+	m, err := controllerruntime.NewManager(&rest.Config{Host: "https://127.0.0.1:1"}, controllerruntime.Options{
+		Scheme:     scheme.Scheme,
+		Metrics:    metricsserver.Options{BindAddress: "0"},
+		Controller: config.Controller{SkipNameValidation: lo.ToPtr(true)},
+	})
+	if err != nil {
+		t.Fatalf("building a manager, %v", err)
+	}
+	for _, c := range cs {
+		if err := c.Register(ctx, m); err != nil {
+			t.Fatalf("registering, %v", err)
+		}
+	}
 }
 
 // supportedNodeClass returns the first NodeClass kind the cloud provider supports.

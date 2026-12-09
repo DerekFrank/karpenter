@@ -45,8 +45,8 @@ type quotaLimit struct {
 
 // newQuotaLimits returns what each enforced quota has left before the solve spends any, and, for each NodeClaim
 // template, the quotas each of its instance types may match.
-func newQuotaLimits(capacityQuotas *capacityquota.Store, templates []*NodeClaimTemplate) ([]*quotaLimit, []map[string][]int) {
-	limits := lo.Map(capacityQuotas.Quotas(), func(q *capacityquota.Quota, _ int) *quotaLimit {
+func newQuotaLimits(capacityQuotas capacityquota.Reader, templates []*NodeClaimTemplate) ([]*quotaLimit, []map[string][]int) {
+	limits := lo.Map(capacityquota.Quotas(capacityQuotas), func(q *capacityquota.Quota, _ int) *quotaLimit {
 		e, _ := capacityQuotas.Get(q.Name, client.UnsafeDisableDeepCopy)
 		return &quotaLimit{quota: q, remaining: resources.Subtract(q.Limits, capacityquota.Held(e.Derived))}
 

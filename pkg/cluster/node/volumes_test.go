@@ -72,9 +72,9 @@ var _ = ginkgo.Describe("Volumes", func() {
 	ginkgo.BeforeEach(func() {
 		srcs, rv, changes = statetest.NewObjects(), 0, map[string]int{}
 		pvcs = pvc.New()
-		pods := pod.New(clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvcs)
-		nodes = New(options.ToContext(context.Background(), test.Options()), srcs.Source(&corev1.Node{}), pods,
-			csinode.New(srcs.Source(&storagev1.CSINode{})), daemonset.New(srcs.Source(&appsv1.DaemonSet{}), pods.Reader), nil)
+		pods := pod.New(clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvcs.Reader)
+		nodes = New(options.ToContext(context.Background(), test.Options()), srcs.Source(&corev1.Node{}), pods.Reader,
+			csinode.New(srcs.Source(&storagev1.CSINode{})).Reader, daemonset.New(srcs.Source(&appsv1.DaemonSet{}), pods.Reader).Reader, nil)
 		ginkgo.DeferCleanup(statetest.Notified(pods.Source(nil), func(r reconcile.Request) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -83,7 +83,7 @@ var _ = ginkgo.Describe("Volumes", func() {
 		srcs.Put(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n", UID: "n"}})
 	})
 	ginkgo.It("should carry a resolved PVC's driver to a pod that mounts it later, in the pod's own write", func() {
-		pvcs.Feed(claim("a"), "csi")
+		pvcs.Feed(claim("a"), pvc.Driver{Driver: "csi", Resolved: true})
 		srcs.Put(mounting("p", "a"))
 		Expect(changes).To(Equal(map[string]int{"p": 1}), "the pod's driver is on its first write")
 		Expect(volumes()).To(Equal(map[Volume]int{{PVC: claim("a"), Driver: "csi"}: 1}))
@@ -94,10 +94,10 @@ var _ = ginkgo.Describe("Volumes", func() {
 		srcs.Put(mounting("p", "a"), mounting("q", "b"))
 		Expect(volumes()).To(Equal(map[Volume]int{{PVC: claim("a")}: 1, {PVC: claim("b")}: 1}))
 		changes = map[string]int{}
-		pvcs.Feed(claim("a"), "csi")
+		pvcs.Feed(claim("a"), pvc.Driver{Driver: "csi", Resolved: true})
 		Expect(changes).To(Equal(map[string]int{"p": 1}), "q doesn't mount a")
 		Expect(volumes()).To(Equal(map[Volume]int{{PVC: claim("a"), Driver: "csi"}: 1, {PVC: claim("b")}: 1}))
-		pvcs.Drop(claim("a"))
+		pvcs.Feed(claim("a"), pvc.Driver{})
 		Expect(volumes()).To(Equal(map[Volume]int{{PVC: claim("a")}: 1, {PVC: claim("b")}: 1}), "once the driver is dropped")
 	})
 })

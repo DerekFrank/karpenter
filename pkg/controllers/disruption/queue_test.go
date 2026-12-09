@@ -34,7 +34,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 
@@ -166,7 +165,7 @@ var _ = Describe("Queue", func() {
 			}
 		})
 		It("should refuse a command whose NodePool's budget was spent since it was computed, before writing anything", func() {
-			ExpectMarkedForDeletion(cs, nodeClaim2.Name)
+			ExpectMarkedForDeletion(queue.Deletion(), nodeClaim2.Name)
 			err := queue.StartCommand(ctx, command(nodeClaim1))
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("disruption budget"))
@@ -176,18 +175,19 @@ var _ = Describe("Queue", func() {
 		})
 		It("should free its candidates' budget when its replacement fails to launch", func() {
 			failing := &nodeClaimCreateErrorClient{Client: env.Overlay}
-			p := provisioning.NewProvisioner(failing, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(failing), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
-			q := disruption.NewQueue(failing, recorder, cs.NodeClaims, env.Clock, p, cs.Deletion, driftBackoff)
-			err := q.StartCommand(ctx, command(nodeClaim1))
+			suiteClient.Use(failing)
+			err := queue.StartCommand(ctx, command(nodeClaim1))
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("launching replacement nodeclaim"))
 			Expect(disrupting()).To(BeZero(), "the failed command kept its candidate's budget")
 			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeFalse())
+			// The next command launches its replacement.
+			suiteClient.Use(env.Overlay)
 			Expect(queue.StartCommand(ctx, command(nodeClaim2))).To(Succeed())
 			Expect(disrupting()).To(Equal(1))
 		})
 		It("should refuse a candidate nominated since the command was computed, and free its budget", func() {
-			ExpectNominated(ctx, cs, nodeClaim1.Name)
+			expectNominated(nodeClaim1.Name)
 			cmd := command(nodeClaim1)
 			cmd.Replacements = nil
 			err := queue.StartCommand(ctx, cmd)
@@ -241,7 +241,8 @@ var _ = Describe("Queue", func() {
 				stored.StatusConditions().SetTrue(concurrentConditionType)
 				ExpectApplied(ctx, env.Client, stored)
 			}}
-			q := disruption.NewQueue(concurrent, recorder, cs.NodeClaims, env.Clock, prov, cs.Deletion, driftBackoff)
+			suiteClient.Use(concurrent)
+			q := queue
 			cmd := &disruption.Command{
 				Method:            disruption.NewDrift(concurrent, prov, recorder, env.Clock, driftBackoff),
 				CreationTimestamp: env.Clock.Now(),
@@ -387,7 +388,7 @@ var _ = Describe("Queue", func() {
 			// A single-node consolidation command's Decision() is "replace" (it has both
 			// candidates and replacements) while its ConsolidationType() is "single". The
 			// failures metric must report the consolidation type, not the decision.
-			c := disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
+			c := disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 			cmd := &disruption.Command{
 				Method:            disruption.NewSingleNodeConsolidation(c),
 				CreationTimestamp: env.Clock.Now(),
@@ -661,7 +662,7 @@ var _ = Describe("Queue", func() {
 				return disruption.NewDrift(env.Overlay, prov, recorder, env.Clock, driftBackoff)
 			}
 			emptinessMethod := func() disruption.Method {
-				return disruption.NewEmptiness(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue))
+				return disruption.NewEmptiness(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue))
 			}
 			withReplacement := func(nodePool *v1.NodePool) []*disruption.Replacement {
 				nct := scheduling.NewNodeClaimTemplate(nodePool)
@@ -682,9 +683,9 @@ var _ = Describe("Queue", func() {
 				// fails before the command ever enters the queue: the failure is never observed by Queue.Reconcile, so
 				// StartCommand itself must arm back-off.
 				failing := &nodeClaimCreateErrorClient{Client: env.Overlay}
-				p := provisioning.NewProvisioner(failing, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(failing), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
-				q := disruption.NewQueue(failing, recorder, cs.NodeClaims, env.Clock, p, cs.Deletion, driftBackoff)
-				err := q.StartCommand(ctx, cmd)
+				suiteClient.Use(failing)
+				err := queue.StartCommand(ctx, cmd)
+				suiteClient.Use(env.Overlay)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("launching replacement nodeclaim"))
 				// The launch failure arms back-off and increments the counter exactly once (the pool's
@@ -744,13 +745,13 @@ var _ = Describe("Queue", func() {
 				Entry("leaves back-off untouched for a successful non-drift (consolidation) command",
 					emptinessMethod, nil, true, completeViaSuccess, true),
 			)
-			// startRefused starts a drift command whose replacement the provisioner p refuses against limits.
-			startRefused := func(p *provisioning.Provisioner) {
+			// startRefused starts a drift command, of the drift method backing off through backoff, on the queue q, whose
+			// provisioner refuses its replacement against limits.
+			startRefused := func(q *disruption.Queue, p *provisioning.Provisioner, backoff *disruption.DriftBackoff) {
 				ExpectApplied(ctx, env.Client, nodeClaim1, node1, nodePool)
 				ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node1}, []*v1.NodeClaim{nodeClaim1})
-				q := disruption.NewQueue(env.Overlay, recorder, cs.NodeClaims, env.Clock, p, cs.Deletion, driftBackoff)
 				err := q.StartCommand(ctx, &disruption.Command{
-					Method:            driftMethod(),
+					Method:            disruption.NewDrift(env.Overlay, p, recorder, env.Clock, backoff),
 					CreationTimestamp: env.Clock.Now(),
 					ID:                uuid.New(),
 					Results:           scheduling.Results{},
@@ -762,7 +763,7 @@ var _ = Describe("Queue", func() {
 			}
 			It("arms back-off when a drift replacement doesn't fit its NodePool's limits", func() {
 				nodePool.Spec.Limits = v1.Limits{corev1.ResourceCPU: resource.MustParse("1m")}
-				startRefused(prov)
+				startRefused(queue, prov, driftBackoff)
 				Expect(driftBackedOff(nodePool)).To(BeTrue())
 			})
 			It("doesn't back off when the CapacityQuotas haven't synced", func() {
@@ -771,9 +772,15 @@ var _ = Describe("Queue", func() {
 				overlaid, _ := env.UnsyncedOverlay(ctx, karpentercluster.Kinds(ctx), &autoscalingv1beta1.CapacityQuota{})
 				unsynced := karpentercluster.New(ctx, env.Clock, overlaid, cloudProvider)
 				DeferCleanup(unsynced.Close)
-				p := provisioning.NewProvisioner(env.Overlay, recorder, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, unsynced.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), store, cs.Nomination, cs.BufferPods, cs.PodScheduling)
-				startRefused(p)
-				Expect(driftBackedOff(nodePool)).To(BeFalse())
+				// The provisioner and the queue claim their holds once per cluster state, so the spec's are over the
+				// unsynced State, whose stores follow the same overlay.
+				p := newProvisioner(unsynced, env.Overlay, store)
+				backoff := disruption.NewDriftBackoff(env.Clock, unsynced.NodePools.Reader)
+				q := disruption.NewQueue(env.Overlay, recorder, unsynced.NodeClaims, unsynced.NodePools, env.Clock, p, unsynced.Replicas, backoff)
+				ExpectRegistered(ctx, env, p, q)
+				startRefused(q, p, backoff)
+				_, _, backedOff := backoff.Get(nodePool)
+				Expect(backedOff).To(BeFalse())
 			})
 			It("does not back off the NodePool when NodePoolDriftBackoff is disabled", func() {
 				ExpectApplied(ctx, env.Client, nodeClaim1, node1, nodePool)
@@ -797,7 +804,7 @@ var _ = Describe("Queue", func() {
 		Context("CalculateRetryDuration", func() {
 			DescribeTable("should calculate correct timeout based on queue length",
 				func(numCommands int, expectedDuration time.Duration) {
-					q := disruption.NewQueue(env.Overlay, recorder, cs.NodeClaims, env.Clock, prov, cs.Deletion, driftBackoff)
+					q := queue
 					q.Lock()
 					for i := range numCommands {
 						q.NodeClaimToCommand[strconv.Itoa(i)] = &disruption.Command{}

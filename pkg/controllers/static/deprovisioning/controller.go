@@ -68,8 +68,6 @@ type Controller struct {
 	// which the controller requires.
 	nodeClaims *nodeclaim.Store
 	pods       *clusterpod.Store
-	// podsByNode reads the pods bound to a candidate's Node.
-	podsByNode *clusterpod.Index[string]
 	clock      clock.Clock
 	recorder   events.Recorder
 	// active wakes the controller on each static NodePool's activeNodeClaims, built in Register.
@@ -93,14 +91,13 @@ func (c *Controller) activeNodeClaimsOf(_ string, e clusternodepool.Entry) any {
 }
 
 func NewController(kubeClient client.Client, nodePools *clusternodepool.Store, nodeClaims *nodeclaim.Store, pods *clusterpod.Store,
-	podsByNode *clusterpod.Index[string], cloudProvider cloudprovider.CloudProvider, clock clock.Clock, recorder events.Recorder) *Controller {
+	cloudProvider cloudprovider.CloudProvider, clock clock.Clock, recorder events.Recorder) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
 		nodePools:     nodePools,
 		nodeClaims:    nodeClaims,
 		pods:          pods,
-		podsByNode:    podsByNode,
 		clock:         clock,
 		recorder:      recorder,
 	}
@@ -182,7 +179,7 @@ func (c *Controller) getDeprovisioningCandidates(ctx context.Context, np *v1.Nod
 	candidates := make([]*v1.NodeClaim, 0, count)
 
 	// Unresolved NodeClaims (haven't launched yet or that failed Create call), from the NodePool's index in cluster state
-	for _, nc := range lo.Slice(c.nodePools.UnlaunchedNodeClaims(np.Name), 0, count) {
+	for _, nc := range lo.Slice(clusternodepool.UnlaunchedNodeClaims(c.nodeClaims.Reader, np.Name), 0, count) {
 		candidates = append(candidates, nc.DeepCopy())
 	}
 	remaining := count - len(candidates)
@@ -192,7 +189,7 @@ func (c *Controller) getDeprovisioningCandidates(ctx context.Context, np *v1.Nod
 	}
 
 	// The NodePool's launched NodeClaims, from the NodeClaims' index by NodePool
-	nodes := lo.Filter(c.nodePools.LaunchedNodes(np.Name), func(n nodeclaim.Entry, _ int) bool {
+	nodes := lo.Filter(clusternodepool.LaunchedNodes(c.nodeClaims.Reader, np.Name), func(n nodeclaim.Entry, _ int) bool {
 		return !nodeclaim.ViewOfNodeClaim(n).Deleting()
 	})
 
@@ -215,7 +212,7 @@ func (c *Controller) isEmpty(node nodeclaim.Entry) bool {
 	if daemonSet < bound {
 		return false
 	}
-	pods := clusterpod.BoundTo(c.podsByNode, nodeclaim.ViewOfNodeClaim(node).NodeName())
+	pods := clusterpod.BoundTo(c.pods.Reader, nodeclaim.ViewOfNodeClaim(node).NodeName())
 	return len(pods) == 0 || lo.EveryBy(pods, pod.IsOwnedByDaemonSet) && lo.NoneBy(pods, func(p *corev1.Pod) bool { return pod.IsDoNotDisruptActive(p, c.clock, c.recorder) })
 }
 
@@ -265,7 +262,7 @@ func (c *Controller) resolvedDeprovisioningCandidates(ctx context.Context, nodes
 
 		// Ranking needs the pods themselves: their do-not-disrupt annotations against the clock, and their eviction costs,
 		// which DaemonSet pods count toward here, unlike the node's derived DisruptionCost.
-		pods := clusterpod.BoundTo(c.podsByNode, nodeclaim.ViewOfNodeClaim(node).NodeName())
+		pods := clusterpod.BoundTo(c.pods.Reader, nodeclaim.ViewOfNodeClaim(node).NodeName())
 
 		return NonEmptyNode{
 			node:            node,

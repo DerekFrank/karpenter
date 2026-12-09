@@ -49,7 +49,7 @@ import (
 // has its annotations cleared. nodeClaims holds the nodes it ranks, podsByNode
 // their pods, and nodePools count the same managed nodes per NodePool for the
 // disruption budgets bounding groupBC.
-func RankNodes(ctx context.Context, kubeClient client.Client, clk clock.Clock, nodeClaims *nodeclaim.Store, podsByNode *clusterpod.Index[string], nodePools *clusternodepool.Store, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType) (groupA, groupBC, groupD []nodeclaim.Entry, err error) {
+func RankNodes(ctx context.Context, kubeClient client.Client, clk clock.Clock, nodeClaims *nodeclaim.Store, podsByNode clusterpod.Reader, nodePools *clusternodepool.Store, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType) (groupA, groupBC, groupD []nodeclaim.Entry, err error) {
 	// PDC only annotates pods on nodes Karpenter owns, the nodes the budgets
 	// count: the launched NodeClaims. An unmanaged node with a deletion
 	// timestamp would otherwise reach Group A and get MinInt32 written on every
@@ -130,7 +130,7 @@ const (
 	partitionCleanupOnly
 )
 
-func classifyNode(podsByNode *clusterpod.Index[string], clk clock.Clock, node nodeclaim.Entry, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType, pdbs pdb.Limits) nodePartition {
+func classifyNode(podsByNode clusterpod.Reader, clk clock.Clock, node nodeclaim.Entry, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType, pdbs pdb.Limits) nodePartition {
 	if isGoingAway(node) {
 		return partitionDisrupted
 	}
@@ -140,7 +140,7 @@ func classifyNode(podsByNode *clusterpod.Index[string], clk clock.Clock, node no
 	return classifyDisruptableNode(podsByNode, clk, node, nodePoolMap, nodePoolToInstanceTypesMap, pdbs)
 }
 
-func classifyDisruptableNode(podsByNode *clusterpod.Index[string], clk clock.Clock, node nodeclaim.Entry, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType, pdbs pdb.Limits) nodePartition {
+func classifyDisruptableNode(podsByNode clusterpod.Reader, clk clock.Clock, node nodeclaim.Entry, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType, pdbs pdb.Limits) nodePartition {
 	pods, verr := disruption.ValidatePodsDisruptable(podsByNode, node, pdbs, clk, nil)
 	if verr != nil {
 		return partitionCleanupOnly
@@ -260,7 +260,7 @@ func hasPinningPods(pods []*corev1.Pod) bool {
 
 // sortBySavingsRatio mirrors disruption.consolidation.sortCandidates so PDC and
 // consolidation prefer the same node.
-func sortBySavingsRatio(ctx context.Context, podsByNode *clusterpod.Index[string], nodes []nodeclaim.Entry, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType) {
+func sortBySavingsRatio(ctx context.Context, podsByNode clusterpod.Reader, nodes []nodeclaim.Entry, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType) {
 	if len(nodes) <= 1 {
 		return
 	}

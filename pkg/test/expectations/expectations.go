@@ -415,7 +415,7 @@ func ExpectPVCDriversResolved(ctx context.Context, c client.Client, pvcs *cluste
 			}
 			driver, err := pscheduling.ResolveDriver(ctx, c, nil, "", pvc, lo.FromPtr(pvc.Spec.StorageClassName))
 			Expect(err).ToNot(HaveOccurred())
-			pvcs.Feed(client.ObjectKeyFromObject(pvc), driver)
+			pvcs.Feed(client.ObjectKeyFromObject(pvc), clusterpvc.Driver{Driver: driver, Resolved: true})
 		}
 	}
 }
@@ -529,7 +529,7 @@ func ExpectNodeClaimDeployedNoNode(ctx context.Context, c client.Client, cloudPr
 // ExpectNodeClaimDeployed launches the NodeClaim and registers its Node, then publishes the ResourceSlices of the devices
 // it launched with, which it reads from the instance type of the NodeClaim's NodeClass that instanceTypes, the spec's
 // cluster state's, publishes. A suite that builds no cluster state passes nil, and publishes no devices.
-func ExpectNodeClaimDeployed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *instancetype.Store, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node, error) {
+func ExpectNodeClaimDeployed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *instancetype.Stores, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node, error) {
 	GinkgoHelper()
 
 	nc, err := ExpectNodeClaimDeployedNoNode(ctx, c, cloudProvider, nc)
@@ -552,7 +552,7 @@ func ExpectNodeClaimDeployed(ctx context.Context, c client.Client, cloudProvider
 
 // expectResourceSlicesCreated publishes the ResourceSlices of the devices the NodeClaim launched with, from its
 // instance type as instanceTypes publishes it, which it fails unless it does, or none for nil instanceTypes.
-func expectResourceSlicesCreated(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *instancetype.Store, nc *v1.NodeClaim, node *corev1.Node) {
+func expectResourceSlicesCreated(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *instancetype.Stores, nc *v1.NodeClaim, node *corev1.Node) {
 	GinkgoHelper()
 
 	instanceTypeName := nc.Labels[corev1.LabelInstanceTypeStable]
@@ -571,7 +571,7 @@ func expectResourceSlicesCreated(ctx context.Context, c client.Client, cloudProv
 		return
 	}
 	// The NodeClaim launched from its NodeClass's instance types, as the spec's cluster state published them.
-	it, found := instanceTypes.InstanceType(lo.FromPtr(nc.Spec.NodeClassRef), instanceTypeName)
+	it, found := instancetype.InstanceType(instanceTypes, lo.FromPtr(nc.Spec.NodeClassRef), instanceTypeName)
 	Expect(found).To(BeTrue(), "instance type %q of NodeClass %s isn't published in cluster state", instanceTypeName, lo.FromPtr(nc.Spec.NodeClassRef).Name)
 	// Only the sets the node was launched with are published: unscoped sets, and sets whose requirements the node's
 	// labels satisfy.
@@ -823,7 +823,7 @@ func resolvedClaimName(pod *corev1.Pod, pc *corev1.PodResourceClaim) (string, bo
 
 // ExpectNodeClaimDeployedOrFailed launches the NodeClaim and registers its Node, as ExpectNodeClaimDeployed does, and
 // returns the Node, or nil if the launch failed. Cluster state holds both once it returns, since c's writes wait for it.
-func ExpectNodeClaimDeployedOrFailed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *instancetype.Store, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node) {
+func ExpectNodeClaimDeployedOrFailed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *instancetype.Stores, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node) {
 	GinkgoHelper()
 
 	nc, node, err := ExpectNodeClaimDeployed(ctx, c, cloudProvider, instanceTypes, nc)
@@ -1119,7 +1119,7 @@ func NodeViews(cluster karpentercluster.State) iter.Seq[clusternodeclaim.NodeVie
 				return
 			}
 		}
-		for _, e := range cluster.Nodes.Unmanaged(client.UnsafeDisableDeepCopy) {
+		for _, e := range clusternode.UnmanagedNodes(cluster.Nodes.Reader, client.UnsafeDisableDeepCopy) {
 			if !yield(clusternodeclaim.ViewOfNode(e)) {
 				return
 			}
@@ -1140,7 +1140,7 @@ func ExpectNodeViewExists(cluster karpentercluster.State, node *corev1.Node) clu
 				return
 			}
 		}
-		for _, e := range cluster.Nodes.Unmanaged() {
+		for _, e := range clusternode.UnmanagedNodes(cluster.Nodes.Reader) {
 			if e.Object.Name == node.Name {
 				view = clusternodeclaim.ViewOfNode(e)
 				return
@@ -1151,21 +1151,23 @@ func ExpectNodeViewExists(cluster karpentercluster.State, node *corev1.Node) clu
 	return view
 }
 
-// ExpectMarkedForDeletion marks the NodeClaim's node for deletion as the disruption queue marks a command's candidate,
-// outside its NodePool's disruption budget and with no TTL, and returns the hold, which Release unmarks.
-func ExpectMarkedForDeletion(cluster karpentercluster.State, nodeClaimName string) *nodepool.DisruptionHold {
+// ExpectMarkedForDeletion marks the NodeClaim's node for deletion through deletion, the handle of the deletion marks
+// the spec or the disruption queue it registered claimed, as the queue marks a command's candidate, outside its
+// NodePool's disruption budget and with no TTL, and returns the hold, which Release unmarks.
+func ExpectMarkedForDeletion(deletion *nodepool.Deletion, nodeClaimName string) *nodepool.DisruptionHold {
 	GinkgoHelper()
-	hold, ok := cluster.Deletion.Reserve(nodeClaimName, 0, func(nodepool.Entry) bool { return true })
+	hold, ok := deletion.Reserve(nodeClaimName, 0, func(nodepool.Entry) bool { return true })
 	Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaimName)
 	Expect(hold.Mark(true)).To(BeTrue(), "expected to mark NodeClaim %s for deletion", nodeClaimName)
 	return hold
 }
 
-// ExpectNominated nominates the NodeClaim's node for a pending pod, as a scheduling pass does, for the nomination window
-// of ctx's options. The pod is a name no pod has, so only the TTL ends the nomination.
-func ExpectNominated(ctx context.Context, cluster karpentercluster.State, nodeClaimName string) {
+// ExpectNominated nominates the NodeClaim's node for a pending pod through nomination, the handle of the nominations
+// the spec or the provisioner it registered claimed, as a scheduling pass does, for the nomination window of ctx's
+// options. The pod is a name no pod has, so only the TTL ends the nomination.
+func ExpectNominated(ctx context.Context, nomination *clusternodeclaim.Nomination, nodeClaimName string) {
 	GinkgoHelper()
-	Expect(cluster.Nomination.Nominate(ctx, nodeClaimName, types.NamespacedName{Namespace: "nominations", Name: "pending-for-" + nodeClaimName})).
+	Expect(nomination.Nominate(ctx, nodeClaimName, types.NamespacedName{Namespace: "nominations", Name: "pending-for-" + nodeClaimName})).
 		To(BeTrue(), "expected to nominate NodeClaim %s", nodeClaimName)
 }
 

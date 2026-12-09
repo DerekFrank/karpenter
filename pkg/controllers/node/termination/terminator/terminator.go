@@ -123,7 +123,7 @@ func (t *Terminator) Drain(ctx context.Context, node *corev1.Node, nodeGracePeri
 		opt(o)
 	}
 	timeout := o.leaveResidualPods && nodeGracePeriodExpirationTime != nil
-	pods := clusterpod.BoundTo(t.pods.ByNode(), node.Name)
+	pods := clusterpod.BoundTo(t.pods.Reader, node.Name)
 	waiting := lo.Filter(pods, func(p *corev1.Pod, _ int) bool {
 		return podutil.IsWaitingEviction(p, t.clock) && (!o.skipDaemonSets || !podutil.IsOwnedByDaemonSet(p))
 	})

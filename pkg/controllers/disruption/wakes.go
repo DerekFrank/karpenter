@@ -22,6 +22,10 @@ import (
 
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
 	"github.com/samber/lo"
@@ -61,14 +65,15 @@ type changeTracker interface{ trackChanges(*changes) }
 // inputs, and neither does a NodePool's drift back-off window arming or expiring, which only drift reads.
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
-		c.clusters.LaunchedSource(),
+		clusterwide.LaunchedSource(c.clusters),
 		c.nodePools.Source(karpenterstate.SemanticSubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) any {
 			// The window's level and end, as values the semantic comparison can compare.
 			w := clusternodepool.DriftWindowOf(e)
 			return [2]int64{int64(w.Level), lo.Ternary(w.Until.IsZero(), 0, w.Until.UnixNano())}
 		})),
-		karpenterstate.Wake(c.changes.add, c.nodeClaims.DisruptionSource(), c.nodes.RepairSource(), NodePoolSpecSource(c.nodePools, c.cloudProvider),
-			c.instanceTypes.Offerings.Source(c.instanceTypes.Terms), c.instanceTypes.Source(c.instanceTypes.Shapes), c.nodeClasses.Source(nodeclass.FeedInputs)),
+		karpenterstate.Wake(c.changes.add, nodeclaim.DisruptionSource(c.nodeClaims.Reader), node.RepairSource(c.nodes.Reader), NodePoolSpecSource(c.nodePools, c.cloudProvider),
+			c.instanceTypes.Offerings.Source(instancetype.Terms(c.instanceTypes.Offerings.Reader)),
+			c.instanceTypes.InstanceTypes.Source(instancetype.Shapes(c.instanceTypes.InstanceTypes.Reader)), nodeclass.Source(c.nodeClasses, nodeclass.FeedInputs)),
 	)
 }
 

@@ -122,7 +122,7 @@ var _ = Describe("NodePoolStats", func() {
 			case op == 1:
 				remove(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
 			case op == 2:
-				if hold, ok := cs.Deletion.Reserve(name, 0, func(nodepool.Entry) bool { return true }); ok && hold.Mark(true) {
+				if hold, ok := queue.Deletion().Reserve(name, 0, func(nodepool.Entry) bool { return true }); ok && hold.Mark(true) {
 					marks[name] = hold
 				}
 			case op == 3:

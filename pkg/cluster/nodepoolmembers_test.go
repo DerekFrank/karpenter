@@ -20,6 +20,7 @@ import (
 	"slices"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -37,7 +38,6 @@ var _ = Describe("NodePool Members", func() {
 	// NodePools and go away.
 	It("should index each NodePool's Nodes and unlaunched NodeClaims as its members", func() {
 		cs := newSuiteState(testContext())
-		nodePools := cs.NodePools
 		nodeClaim := func(name, nodePool, providerID string) *v1.NodeClaim {
 			nc := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{v1.NodePoolLabelKey: nodePool}}})
 			nc.Status.ProviderID = providerID
@@ -68,7 +68,7 @@ var _ = Describe("NodePool Members", func() {
 		expect()
 		// LaunchedNodes(a) is the launched NodeClaims, the first linked to n1 by its owner reference.
 		Eventually(func(g Gomega) {
-			launched := nodePools.LaunchedNodes("a")
+			launched := nodepool.LaunchedNodes(cs.NodeClaims.Reader, "a")
 			g.Expect(launched).To(HaveLen(2))
 			g.Expect(launched[0].Derived.Linked.Node).ToNot(BeNil())
 			g.Expect(launched[0].Derived.Linked.Node.Name).To(Equal("n1"))
@@ -94,7 +94,7 @@ func checkNodePoolMembers(g Gomega, s State, np string) {
 			want = append(want, nodeclaim.ViewOfNodeClaim(e).ProviderID())
 		}
 	}
-	for _, n := range s.NodePools.LaunchedNodes(np) {
+	for _, n := range nodepool.LaunchedNodes(s.NodeClaims.Reader, np) {
 		got = append(got, nodeclaim.ViewOfNodeClaim(n).ProviderID())
 	}
 	// Both reads return their members sorted.
@@ -106,7 +106,7 @@ func checkNodePoolMembers(g Gomega, s State, np string) {
 			want = append(want, nc.Name)
 		}
 	}
-	for _, nc := range s.NodePools.UnlaunchedNodeClaims(np) {
+	for _, nc := range nodepool.UnlaunchedNodeClaims(s.NodeClaims.Reader, np) {
 		got = append(got, nc.Name)
 	}
 	slices.Sort(want)

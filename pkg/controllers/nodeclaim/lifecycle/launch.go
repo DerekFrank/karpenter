@@ -50,7 +50,7 @@ const (
 type Launch struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
-	simulated     *clusterpod.Index[string]
+	simulated     clusterpod.Reader
 	cache         *cache.Cache // exists due to eventual consistency on the cache
 	recorder      events.Recorder
 	clock         clock.Clock
@@ -145,7 +145,7 @@ func (l *Launch) launchNodeClaim(ctx context.Context, nodeClaim *v1.NodeClaim) (
 // against the NodeClaim, so that users can discover that insufficient capacity is preventing their pods from
 // scheduling without requiring access to the Karpenter logs.
 func (l *Launch) publishPodInsufficientCapacityEvents(ctx context.Context, nodeClaim *v1.NodeClaim, launchErr error) {
-	for podKey := range l.simulated.List(nodeClaim.Name, client.UnsafeDisableDeepCopy) {
+	for podKey := range clusterpod.BySimulatedNodeClaim.List(l.simulated, nodeClaim.Name, client.UnsafeDisableDeepCopy) {
 		pod := &corev1.Pod{}
 		// This also skips CapacityBuffer virtual pods since they never exist in the API server
 		if err := l.kubeClient.Get(ctx, podKey, pod); err != nil {

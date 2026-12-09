@@ -198,7 +198,8 @@ var _ = Describe("Cost", func() {
 		BeforeEach(func() {
 			ctx := options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodeOverlay: new(true)}}))
 			gated = NewClusterState(ctx, env, cloudProvider)
-			overlays = nodeoverlay.NewController(gated.NodeOverlays, gated.NodePools, gated.NodeClasses, gated.InstanceTypes, gated.Adjustments)
+			overlays = nodeoverlay.NewController(gated.NodeOverlays, gated.NodePools.Reader, gated.NodeClasses, gated.InstanceTypes, gated.Adjustments)
+			ExpectRegistered(ctx, env, overlays)
 			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
 		})
 		It("should apply an overlay's price adjustment by the NodeClaim's own labels, which carry its NodePool's", func() {

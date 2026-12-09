@@ -117,22 +117,22 @@ func (r Registration) Health() RegistrationHealth {
 	return RegistrationHealth{Status: status, Reason: r.Reason, Message: r.Message}
 }
 
-// RegistrationHealth returns the NodePool's registration health from the outcomes recorded for its current spec, with
+// RegistrationHealthOf returns the NodePool's registration health from the outcomes recorded for its current spec, with
 // its NodeClass at nodeClassGeneration. With none recorded, such as after a restart or a spec change, it's
 // RegistrationUnknown.
-func (n *Store) RegistrationHealth(nodePool *v1.NodePool, nodeClassGeneration int64) RegistrationHealth {
-	r := n.Registration(nodePool.Name)
+func RegistrationHealthOf(nodePools Reader, nodePool *v1.NodePool, nodeClassGeneration int64) RegistrationHealth {
+	r := RegistrationOf(nodePools, nodePool.Name)
 	if r.outcomes(RegistrationKeyOf(nodePool, nodeClassGeneration)) == nil {
 		return RegistrationHealth{}
 	}
 	return r.Health()
 }
 
-// Registration returns the launch outcomes recorded about the NodePool named name, of whichever NodePool and spec
+// RegistrationOf returns the launch outcomes recorded about the NodePool named name, of whichever NodePool and spec
 // they're of: RegistrationHealth reads only those of a NodePool's current spec. Its Outcomes are the store's own, never
 // modified.
-func (n *Store) Registration(name string) Registration {
-	e, _ := n.Get(name, client.UnsafeDisableDeepCopy)
+func RegistrationOf(nodePools Reader, name string) Registration {
+	e, _ := nodePools.Get(name, client.UnsafeDisableDeepCopy)
 	return e.Derived.Registration
 }
 
@@ -150,8 +150,8 @@ func (r registrationInputs) Equal(o registrationInputs) bool { return r == o }
 // RegistrationSource enqueues each NodePool, by name, at startup, on a NodePool spec change, and when a recorded
 // outcome changes its health, and not on the NodePool's every status update: the NodePool store narrowed to its
 // generation and the spec and health of its outcomes. A NodePool that's gone takes its outcomes with it.
-func (n *Store) RegistrationSource() source.SyncingSource {
-	return n.Source(state.SubsetOf(n.Reader, func(_ string, e Entry) registrationInputs {
+func RegistrationSource(nodePools Reader) source.SyncingSource {
+	return nodePools.Source(state.SubsetOf(nodePools, func(_ string, e Entry) registrationInputs {
 		var generation int64
 		if e.Object != nil {
 			generation = e.Object.Generation
@@ -164,13 +164,15 @@ func (n *Store) RegistrationSource() source.SyncingSource {
 // Registrations is the handle of the launch outcomes recorded about NodePools, which the NodeClaim lifecycle
 // controller, their one writer, holds.
 type Registrations struct {
-	nodePools *Store
+	nodePools Reader
 	// held is the held-only field of NodePoolFields.Registration.
 	held *state.Holds[string, string, *v1.NodePool, Derived, Registration]
 }
 
-func NewRegistrations(n *Store) *Registrations {
-	return &Registrations{nodePools: n, held: Fields.Registration.Holds(n.store)}
+// NewRegistrations returns the handle of the NodePools' launch outcomes, read from nodePools and written through held,
+// the holds of Fields.Registration its writer claimed.
+func NewRegistrations(nodePools Reader, held *state.Holds[string, string, *v1.NodePool, Derived, Registration]) *Registrations {
+	return &Registrations{nodePools: nodePools, held: held}
 }
 
 // recordAttempts bounds the rereads of a Record whose outcomes another Record moved since it read them.

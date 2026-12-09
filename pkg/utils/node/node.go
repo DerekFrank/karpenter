@@ -39,6 +39,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
 	"sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -158,19 +159,18 @@ func NodeClaimForNode(ctx context.Context, c client.Client, node *corev1.Node) (
 	return nodeClaims[0], nil
 }
 
-// NodeClaimForNodeFrom returns a copy of the NodeClaim with the Node's providerID, read through byProviderID, such as
-// cluster.State's NodeClaimsByProviderID, which holds the managed NodeClaims. It returns the errors NodeClaimForNode
-// does: a NodeClaimNotFoundError when no NodeClaim has the providerID, or the Node has none, and a
+// NodeClaimForNodeFrom returns a copy of the NodeClaim with the Node's providerID, read from nodeClaims' ByProviderID,
+// the managed NodeClaims. It returns the errors NodeClaimForNode does: a NodeClaimNotFoundError when no NodeClaim has the providerID, or the Node has none, and a
 // DuplicateNodeClaimError when more than one does.
-func NodeClaimForNodeFrom(byProviderID *nodeclaimutils.ProviderIDIndex, node *corev1.Node) (*v1.NodeClaim, error) {
-	nodeClaims := nodeclaimutils.WithProviderID(byProviderID, node.Spec.ProviderID)
-	if len(nodeClaims) > 1 {
-		return nil, NewDuplicateNodeClaimError(node.Spec.ProviderID, nodeClaims...)
+func NodeClaimForNodeFrom(nodeClaims clusternodeclaim.Reader, node *corev1.Node) (*v1.NodeClaim, error) {
+	matches := nodeclaimutils.WithProviderID(nodeClaims, node.Spec.ProviderID)
+	if len(matches) > 1 {
+		return nil, NewDuplicateNodeClaimError(node.Spec.ProviderID, matches...)
 	}
-	if len(nodeClaims) == 0 {
+	if len(matches) == 0 {
 		return nil, NewNodeClaimNotFoundError(node.Spec.ProviderID)
 	}
-	return nodeClaims[0], nil
+	return matches[0], nil
 }
 
 // ReschedulablePods returns all pods bound to the named nodes that satisfy the

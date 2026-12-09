@@ -25,6 +25,9 @@ import (
 	"sync"
 	"time"
 
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+
+	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -767,7 +770,7 @@ var _ = Describe("Node Resource Level", func() {
 		})
 		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 
-		ExpectNominated(ctx, cs, nodeClaim.Name)
+		ExpectNominated(ctx, karpentercluster.Nomination(cs), nodeClaim.Name)
 
 		// Expect that the node is now nominated
 		Expect(nodeclaim.Nominated(nodeClaimEntryOf(node))).To(BeTrue())
@@ -961,7 +964,7 @@ var _ = Describe("NodeClaimsLaunched", func() {
 			}()
 		}
 		wg.Wait()
-		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeTrue())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
 	})
 	It("should be true once every NodeClaim has launched, alongside registered and unmanaged Nodes", func() {
 		// Deploy 250 nodes to the cluster that also have nodeclaims
@@ -1011,7 +1014,7 @@ var _ = Describe("NodeClaimsLaunched", func() {
 			}()
 		}
 		wg.Wait()
-		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeTrue())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
 	})
 	It("should be true once every registered NodeClaim has launched", func() {
 		// Deploy 500 nodeClaims to the cluster, apply the linked nodes, but don't sync them
@@ -1033,7 +1036,7 @@ var _ = Describe("NodeClaimsLaunched", func() {
 			}()
 		}
 		wg.Wait()
-		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeTrue())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
 	})
 	It("should be false while a NodeClaim has no providerID", func() {
 		// Deploy 1000 nodeClaims and sync them all with the cluster
@@ -1056,24 +1059,24 @@ var _ = Describe("NodeClaimsLaunched", func() {
 			}(i)
 		}
 		wg.Wait()
-		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeFalse())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 	})
 	It("should be false while a NodeClaim hasn't launched", func() {
 		nodeClaim := test.NodeClaim()
 		nodeClaim.Status.ProviderID = ""
 
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeFalse())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 	})
 	It("should be true once an unlaunched NodeClaim is deleted", func() {
 		nodeClaim := test.NodeClaim(v1.NodeClaim{})
 		nodeClaim.Status.ProviderID = ""
 
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeFalse())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 
 		ExpectDeleted(ctx, env.Client, nodeClaim)
-		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeTrue())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
 	})
 })
 
@@ -1085,7 +1088,7 @@ var _ = Describe("DaemonSet Pods", func() {
 			}},
 		)
 		ExpectApplied(ctx, env.Client, daemonset)
-		Consistently(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
+		Consistently(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset) }).Should(BeNil())
 	})
 	It("should return a DaemonSet's pod once it's created", func() {
 		daemonset := test.DaemonSet(
@@ -1183,7 +1186,7 @@ var _ = Describe("DaemonSet Pods", func() {
 
 		// The DaemonSet goes with its last pod, though the DaemonSet itself remains.
 		ExpectDeleted(ctx, env.Client, older)
-		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
+		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset) }).Should(BeNil())
 	})
 	It("should drop the DaemonSet's pod once the pod is orphaned", func() {
 		daemonset := test.DaemonSet()
@@ -1192,13 +1195,13 @@ var _ = Describe("DaemonSet Pods", func() {
 			APIVersion: "apps/v1", Kind: "DaemonSet", Name: daemonset.Name, UID: daemonset.UID, Controller: new(true),
 		}}}})
 		ExpectApplied(ctx, env.Client, pod)
-		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).ShouldNot(BeNil())
+		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset) }).ShouldNot(BeNil())
 
 		// The garbage collector orphans a deleted DaemonSet's pods by dropping their owner reference.
 		ExpectDeleted(ctx, env.Client, daemonset)
 		pod.OwnerReferences = nil
 		ExpectApplied(ctx, env.Client, pod)
-		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
+		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset) }).Should(BeNil())
 	})
 	It("should have no pod for a DaemonSet once it and its pod are deleted", func() {
 		daemonset := test.DaemonSet(
@@ -1229,7 +1232,7 @@ var _ = Describe("DaemonSet Pods", func() {
 
 		ExpectDeleted(ctx, env.Client, daemonset, daemonsetPod)
 
-		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
+		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset) }).Should(BeNil())
 	})
 	It("should return only pods the DaemonSet owns", func() {
 		daemonset := test.DaemonSet(
@@ -1244,7 +1247,7 @@ var _ = Describe("DaemonSet Pods", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, lo.Map(otherPods, func(p *corev1.Pod, _ int) client.Object { return p })...)
-		Consistently(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset) }).Should(BeNil())
+		Consistently(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset) }).Should(BeNil())
 	})
 })
 
@@ -1266,7 +1269,7 @@ var _ = Describe("Data Races", func() {
 			defer GinkgoRecover()
 			defer wg.Done()
 			for {
-				_ = cs.Cluster.NodeClaimsLaunched()
+				_ = clusterwide.NodeClaimsLaunched(cs.Cluster.Reader)
 				if cancelCtx.Err() != nil {
 					return
 				}
@@ -1552,7 +1555,7 @@ func expectViewResources(node *corev1.Node, want corev1.ResourceList, read func(
 func expectDaemonSetPod(daemonset *appsv1.DaemonSet, pod *corev1.Pod) {
 	GinkgoHelper()
 	Eventually(func(g Gomega) {
-		got := clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset)
+		got := clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset)
 		g.Expect(got).ToNot(BeNil())
 		g.Expect(got.ObjectMeta).To(Equal(pod.ObjectMeta))
 		g.Expect(got.Spec).To(Equal(pod.Spec))
@@ -1561,7 +1564,7 @@ func expectDaemonSetPod(daemonset *appsv1.DaemonSet, pod *corev1.Pod) {
 
 // daemonSetPodName is the name of cluster state's newest pod of the DaemonSet, or "" for none.
 func daemonSetPodName(daemonset *appsv1.DaemonSet) string {
-	if pod := clusterpod.DaemonSetPod(cs.PodsByDaemonSet, daemonset); pod != nil {
+	if pod := clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset); pod != nil {
 		return pod.Name
 	}
 	return ""
@@ -1570,7 +1573,7 @@ func daemonSetPodName(daemonset *appsv1.DaemonSet) string {
 // antiAffinityPods are the names of the pods with required anti-affinity cluster state tracks.
 func antiAffinityPods() []string {
 	var names []string
-	cs.Nodes.ForPodsWithAntiAffinity(func(p *corev1.Pod, _ *corev1.Node) bool {
+	clusternode.ForPodsWithAntiAffinity(cs.Nodes.Reader, func(p *corev1.Pod, _ *corev1.Node) bool {
 		names = append(names, p.Name)
 		return true
 	})
@@ -1585,7 +1588,7 @@ func nodeViews() iter.Seq[nodeclaim.NodeView] {
 				return
 			}
 		}
-		for _, e := range cs.Nodes.Unmanaged() {
+		for _, e := range clusternode.UnmanagedNodes(cs.Nodes.Reader) {
 			if !yield(nodeclaim.ViewOfNode(e)) {
 				return
 			}
@@ -1606,5 +1609,5 @@ func nodeClaimEntryOf(node *corev1.Node) nodeclaim.Entry {
 
 func hasBufferPods(nodeClaimName string) bool {
 	e, _ := cs.NodeClaims.Get(nodeClaimName)
-	return cs.NodeClaims.HasBufferPods(e)
+	return nodeclaim.HasBufferPods(e)
 }

@@ -232,6 +232,8 @@ type progress = clusterpod.Progress
 type Controller struct {
 	pods  *clusterpod.Store
 	nodes *node.Store
+	// progresses is the handle of what the controller has seen of each pod, held on its entry, which Register claims.
+	progresses *clusterpod.Progresses
 	// started is when the controller was built, to the second, as a pod's creationTimestamp is.
 	started time.Time
 }
@@ -254,8 +256,9 @@ func (c *Controller) Name() string {
 	return "metrics.pod"
 }
 
-// Register registers the Collector, and reconciles each pod as what its durations read of it changes.
+// Register claims the pods' progress, registers the Collector, and reconciles each pod as what its durations read of it changes.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
+	c.progresses = clusterpod.NewProgresses(clusterpod.Fields.Progress.Holds(c.pods))
 	if err := crmetrics.Registry.Register(c.collector()); err != nil {
 		return err
 	}
@@ -320,7 +323,7 @@ func (c *Controller) Reconcile(_ context.Context, req reconcile.Request) (reconc
 		}
 	}
 	if next != p {
-		c.pods.Progresses().Record(req.NamespacedName, next)
+		c.progresses.Record(req.NamespacedName, next)
 	}
 	return reconcile.Result{}, nil
 }
@@ -369,7 +372,7 @@ func (c *Controller) collectPod(emit metrics.Emit, now time.Time, e clusterpod.E
 	emit.Gauge(PodState, 1, c.podLabelValues(values, pod)...)
 
 	cond, scheduled := condition(pod, corev1.PodScheduled)
-	sched := c.pods.SchedulingOf(pod)
+	sched := clusterpod.SchedulingOf(c.pods.Reader, pod)
 	if sched.DecidedAt.IsZero() && !scheduled && pod.Spec.NodeName == "" && !podutils.IsTerminal(pod) && !sched.AckedAt.IsZero() {
 		emit.Gauge(PodSchedulingUndecidedTimeSeconds, now.Sub(sched.AckedAt).Seconds(), pod.Name, pod.Namespace)
 	}

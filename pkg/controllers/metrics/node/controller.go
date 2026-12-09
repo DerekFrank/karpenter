@@ -295,7 +295,7 @@ func (c *Controller) collect(emit metrics.Emit) {
 			collect(nodeclaim.ViewOfNodeClaim(e))
 		}
 	}
-	for _, e := range c.nodes.Unmanaged(client.UnsafeDisableDeepCopy) {
+	for _, e := range clusternode.UnmanagedNodes(c.nodes.Reader, client.UnsafeDisableDeepCopy) {
 		collect(nodeclaim.ViewOfNode(e))
 	}
 	collectClusterUtilization(emit, allocatable, utilized)

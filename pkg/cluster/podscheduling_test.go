@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -30,11 +32,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/statetest"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/bound"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -49,7 +52,7 @@ var _ = Describe("Pod Ack", func() {
 		setTime := PodSchedulingOf(cs.Pods, nn).SchedulableAt
 		Expect(setTime.IsZero()).To(BeTrue())
 
-		cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"n1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
+		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"n1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
 		setTime = PodSchedulingOf(cs.Pods, nn).SchedulableAt
 		Expect(setTime.IsZero()).To(BeFalse())
 
@@ -64,11 +67,11 @@ var _ = Describe("Pod Ack", func() {
 
 		setTime := PodSchedulingOf(cs.Pods, nn).SchedulableAt
 		Expect(setTime.IsZero()).To(BeTrue())
-		cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"n1": {pod}}, nil)
+		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"n1": {pod}}, nil)
 		setTime = PodSchedulingOf(cs.Pods, nn).SchedulableAt
 		Expect(setTime.IsZero()).To(BeFalse())
 
-		cs.PodScheduling.MarkDecisions(map[*corev1.Pod]error{
+		karpentercluster.PodScheduling(cs).MarkDecisions(map[*corev1.Pod]error{
 			pod: fmt.Errorf("ignoring pod"),
 		}, nil, nil)
 		Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
@@ -81,7 +84,7 @@ var _ = Describe("Pod Ack", func() {
 
 		nn := client.ObjectKeyFromObject(pod)
 		// This will store the pod mappings
-		cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
+		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
 		Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeFalse())
 		Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt.IsZero()).To(BeFalse())
 		Expect(PodSchedulingOf(cs.Pods, nn).NodeClaim).To(BeEquivalentTo("nc1"))
@@ -92,7 +95,7 @@ var _ = Describe("Pod Ack", func() {
 			g.Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
 			g.Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt.IsZero()).To(BeTrue())
 			g.Expect(PodSchedulingOf(cs.Pods, nn).NodeClaim).To(BeEquivalentTo(""))
-			g.Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(BeEmpty())
+			g.Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc1")).To(BeEmpty())
 		}).Should(Succeed())
 	})
 	It("should notify the pod's record of each write", func() {
@@ -109,8 +112,8 @@ var _ = Describe("Pod Ack", func() {
 			}
 		}))
 
-		cs.PodScheduling.Ack(pod)
-		cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
+		karpentercluster.PodScheduling(cs).Ack(pod)
+		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
 		mu.Lock()
 		defer mu.Unlock()
 		Expect(seen).ToNot(BeEmpty())
@@ -130,9 +133,9 @@ var _ = Describe("Pod Ack", func() {
 		start := env.Clock.Now()
 		for _, pod := range pods {
 			var wg sync.WaitGroup
-			wg.Go(func() { cs.PodScheduling.Ack(pod) })
+			wg.Go(func() { karpentercluster.PodScheduling(cs).Ack(pod) })
 			wg.Go(func() {
-				cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
+				karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
 			})
 			wg.Wait()
 		}
@@ -147,15 +150,17 @@ var _ = Describe("Pod Ack", func() {
 		env.Clock.Step(time.Minute)
 		for _, pod := range pods {
 			var wg sync.WaitGroup
-			wg.Go(func() { cs.PodScheduling.Ack(pod) })
-			wg.Go(func() { cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, nil) })
+			wg.Go(func() { karpentercluster.PodScheduling(cs).Ack(pod) })
+			wg.Go(func() {
+				karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, nil)
+			})
 			wg.Wait()
 			got := PodSchedulingOf(cs.Pods, client.ObjectKeyFromObject(pod))
 			Expect(got.AckedAt).To(Equal(start))
 			Expect(got.DecidedAt).To(Equal(start))
 			Expect(got.SchedulableAt).To(Equal(start))
 		}
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(HaveLen(len(pods)))
+		Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc1")).To(HaveLen(len(pods)))
 	})
 	It("should observe a pod's decision latency once when two decisions race", func() {
 		clusterpod.SchedulingDecisionSeconds.Reset()
@@ -167,11 +172,13 @@ var _ = Describe("Pod Ack", func() {
 		Eventually(func() bool {
 			return lo.EveryBy(pods, func(p *corev1.Pod) bool { _, ok := cs.Pods.Get(client.ObjectKeyFromObject(p)); return ok })
 		}).Should(BeTrue())
-		cs.PodScheduling.Ack(pods...)
+		karpentercluster.PodScheduling(cs).Ack(pods...)
 		for _, pod := range pods {
 			var wg sync.WaitGroup
 			for range 2 {
-				wg.Go(func() { cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, nil) })
+				wg.Go(func() {
+					karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, nil)
+				})
 			}
 			wg.Wait()
 			Expect(PodSchedulingOf(cs.Pods, client.ObjectKeyFromObject(pod)).DecidedAt.IsZero()).To(BeFalse())
@@ -182,9 +189,9 @@ var _ = Describe("Pod Ack", func() {
 		pod := test.Pod()
 		ExpectApplied(ctx, env.Client, pod)
 		nn := client.ObjectKeyFromObject(pod)
-		cs.PodScheduling.Ack(pod)
-		cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(ConsistOf(nn))
+		karpentercluster.PodScheduling(cs).Ack(pod)
+		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
+		Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc1")).To(ConsistOf(nn))
 		uid := ExpectExists(ctx, env.Client, pod).UID
 
 		ExpectDeleted(ctx, env.Client, pod)
@@ -198,22 +205,24 @@ var _ = Describe("Pod Ack", func() {
 			return e.Object.UID
 		}).ShouldNot(Or(BeEmpty(), Equal(uid)))
 		Expect(PodSchedulingOf(cs.Pods, nn)).To(BeZero())
-		Eventually(func() []types.NamespacedName { return indexKeys(cs.PodsBySimulatedNodeClaim, "nc1") }).Should(BeEmpty())
+		Eventually(func() []types.NamespacedName {
+			return indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc1")
+		}).Should(BeEmpty())
 
 		// Its own writes count from none.
-		cs.PodScheduling.MapToNodeClaims(map[string][]*corev1.Pod{"nc2": {recreated}})
+		karpentercluster.PodScheduling(cs).MapToNodeClaims(map[string][]*corev1.Pod{"nc2": {recreated}})
 		Expect(PodSchedulingOf(cs.Pods, nn).NodeClaim).To(Equal("nc2"))
 		Expect(PodSchedulingOf(cs.Pods, nn).AckedAt.IsZero()).To(BeTrue())
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc2")).To(ConsistOf(nn))
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(BeEmpty())
+		Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc2")).To(ConsistOf(nn))
+		Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc1")).To(BeEmpty())
 	})
 	It("should keep nothing for a pod the pod store doesn't hold", func() {
 		pod := test.Pod()
 		nn := client.ObjectKeyFromObject(pod)
-		cs.PodScheduling.Ack(pod)
-		cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
+		karpentercluster.PodScheduling(cs).Ack(pod)
+		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
 		Expect(PodSchedulingOf(cs.Pods, nn)).To(BeZero())
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(BeEmpty())
+		Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc1")).To(BeEmpty())
 
 		// A pod created afterwards starts with no scheduling fields.
 		ExpectApplied(ctx, env.Client, pod)
@@ -222,7 +231,7 @@ var _ = Describe("Pod Ack", func() {
 	It("should not store scheduling times for pods that are already bound to a node", func() {
 		pod := test.Pod(test.PodOptions{NodeName: "test-node"})
 		ExpectApplied(ctx, env.Client, pod)
-		cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{nodePool.Name: {pod}}, nil)
+		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{nodePool.Name: {pod}}, nil)
 		nn := client.ObjectKeyFromObject(pod)
 		Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
 		Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt.IsZero()).To(BeTrue())
@@ -231,26 +240,26 @@ var _ = Describe("Pod Ack", func() {
 		pod := test.Pod()
 		ExpectApplied(ctx, env.Client, pod)
 		nn := client.ObjectKeyFromObject(pod)
-		cs.PodScheduling.Ack(pod)
+		karpentercluster.PodScheduling(cs).Ack(pod)
 		ackedAt := PodSchedulingOf(cs.Pods, nn).AckedAt
-		cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, nil)
+		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, nil)
 		decidedAt, schedulableAt := PodSchedulingOf(cs.Pods, nn).DecidedAt, PodSchedulingOf(cs.Pods, nn).SchedulableAt
 		Expect(ackedAt.IsZero()).To(BeFalse())
 		Expect(decidedAt.IsZero()).To(BeFalse())
 		Expect(schedulableAt.IsZero()).To(BeFalse())
 
 		env.Clock.Step(time.Minute)
-		cs.PodScheduling.Ack(pod)
-		cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, nil)
+		karpentercluster.PodScheduling(cs).Ack(pod)
+		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, nil)
 		Expect(PodSchedulingOf(cs.Pods, nn).AckedAt).To(Equal(ackedAt))
 		Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt).To(Equal(decidedAt))
 		Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt).To(Equal(schedulableAt))
 
 		// A failed decision clears the schedulable time, and the next success sets it anew; the decision time stays.
-		cs.PodScheduling.MarkDecisions(map[*corev1.Pod]error{pod: fmt.Errorf("ignoring pod")}, nil, nil)
+		karpentercluster.PodScheduling(cs).MarkDecisions(map[*corev1.Pod]error{pod: fmt.Errorf("ignoring pod")}, nil, nil)
 		Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
 		env.Clock.Step(time.Minute)
-		cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, nil)
+		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, nil)
 		Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt).To(Equal(env.Clock.Now()))
 		Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt).To(Equal(decidedAt))
 	})
@@ -260,28 +269,28 @@ var _ = Describe("Pods Mapped To NodeClaim", func() {
 	It("should look up the pods mapped to each NodeClaim, following a pod that moves", func() {
 		a, b, c := test.Pod(), test.Pod(), test.Pod()
 		ExpectApplied(ctx, env.Client, a, b, c)
-		cs.PodScheduling.MapToNodeClaims(map[string][]*corev1.Pod{"nc1": {a, b}, "nc2": {c}})
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(ConsistOf(client.ObjectKeyFromObject(a), client.ObjectKeyFromObject(b)))
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc2")).To(ConsistOf(client.ObjectKeyFromObject(c)))
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc3")).To(BeEmpty())
+		karpentercluster.PodScheduling(cs).MapToNodeClaims(map[string][]*corev1.Pod{"nc1": {a, b}, "nc2": {c}})
+		Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc1")).To(ConsistOf(client.ObjectKeyFromObject(a), client.ObjectKeyFromObject(b)))
+		Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc2")).To(ConsistOf(client.ObjectKeyFromObject(c)))
+		Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc3")).To(BeEmpty())
 
 		// The most recent scheduling decision for a pod moves it to its new NodeClaim.
-		cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {b}}, map[string][]*corev1.Pod{"nc2": {b}})
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(ConsistOf(client.ObjectKeyFromObject(a)))
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc2")).To(ConsistOf(client.ObjectKeyFromObject(b), client.ObjectKeyFromObject(c)))
+		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {b}}, map[string][]*corev1.Pod{"nc2": {b}})
+		Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc1")).To(ConsistOf(client.ObjectKeyFromObject(a)))
+		Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc2")).To(ConsistOf(client.ObjectKeyFromObject(b), client.ObjectKeyFromObject(c)))
 
 		// A pod that fails to schedule maps to no NodeClaim.
-		cs.PodScheduling.MarkDecisions(map[*corev1.Pod]error{a: fmt.Errorf("ignoring pod")}, nil, nil)
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(BeEmpty())
+		karpentercluster.PodScheduling(cs).MarkDecisions(map[*corev1.Pod]error{a: fmt.Errorf("ignoring pod")}, nil, nil)
+		Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc1")).To(BeEmpty())
 		Expect(PodSchedulingOf(cs.Pods, client.ObjectKeyFromObject(a)).NodeClaim).To(BeEmpty())
 	})
 	It("should drop every scheduling field of a deleted pod, and its NodeClaim mapping", func() {
 		pod, other := test.Pod(), test.Pod()
 		ExpectApplied(ctx, env.Client, pod, other)
 		nn := client.ObjectKeyFromObject(pod)
-		cs.PodScheduling.Ack(pod, other)
-		cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod, other}}, map[string][]*corev1.Pod{"nc1": {pod, other}})
-		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(HaveLen(2))
+		karpentercluster.PodScheduling(cs).Ack(pod, other)
+		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod, other}}, map[string][]*corev1.Pod{"nc1": {pod, other}})
+		Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc1")).To(HaveLen(2))
 
 		ExpectDeleted(ctx, env.Client, pod)
 		Eventually(func(g Gomega) {
@@ -289,13 +298,13 @@ var _ = Describe("Pods Mapped To NodeClaim", func() {
 			g.Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt.IsZero()).To(BeTrue())
 			g.Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
 			g.Expect(PodSchedulingOf(cs.Pods, nn).NodeClaim).To(BeEmpty())
-			g.Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(ConsistOf(client.ObjectKeyFromObject(other)))
+			g.Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc1")).To(ConsistOf(client.ObjectKeyFromObject(other)))
 		}).Should(Succeed())
 		Expect(PodSchedulingOf(cs.Pods, client.ObjectKeyFromObject(other)).AckedAt.IsZero()).To(BeFalse())
 
 		ExpectDeleted(ctx, env.Client, other)
 		Eventually(func(g Gomega) {
-			g.Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(BeEmpty())
+			g.Expect(indexKeys(clusterpod.BySimulatedNodeClaim, cs.Pods.Reader, "nc1")).To(BeEmpty())
 			g.Expect(PodSchedulingOf(cs.Pods, client.ObjectKeyFromObject(other)).AckedAt.IsZero()).To(BeTrue())
 		}).Should(Succeed())
 	})
@@ -314,18 +323,18 @@ var _ = Describe("Buffer Pod Counts", func() {
 		Expect(bufferPodCount("unknown-nodeclaim")).To(Equal(0))
 	})
 	It("should not keep counts for a NodeClaim cluster state doesn't hold", func() {
-		cs.BufferPods.Replace(map[string]int{"unknown-nodeclaim": 2})
+		karpentercluster.BufferPods(cs).Replace(map[string]int{"unknown-nodeclaim": 2})
 		Expect(bufferPodCount("unknown-nodeclaim")).To(Equal(0))
 	})
 	It("should drop a NodeClaim's counts once the NodeClaim is gone", func() {
-		cs.BufferPods.Replace(map[string]int{"provider-a": 2})
+		karpentercluster.BufferPods(cs).Replace(map[string]int{"provider-a": 2})
 		nodeClaim := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "provider-a"}}
 		ExpectFinalizersRemoved(ctx, env.Client, nodeClaim)
 		ExpectDeleted(ctx, env.Client, nodeClaim)
 		Eventually(func() int { return bufferPodCount("provider-a") }).Should(Equal(0))
 	})
 	It("should not count a NodeClaim's counts for another NodeClaim recreated under its name", func() {
-		cs.BufferPods.Replace(map[string]int{"provider-a": 2})
+		karpentercluster.BufferPods(cs).Replace(map[string]int{"provider-a": 2})
 		Expect(bufferPodCount("provider-a")).To(Equal(2))
 		nodeClaim := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "provider-a"}}
 		ExpectFinalizersRemoved(ctx, env.Client, nodeClaim)
@@ -337,7 +346,7 @@ var _ = Describe("Buffer Pod Counts", func() {
 	})
 
 	It("should track buffer pods after UpdateBufferPodCounts", func() {
-		cs.BufferPods.Replace(map[string]int{
+		karpentercluster.BufferPods(cs).Replace(map[string]int{
 			"provider-a": 3,
 			"provider-b": 1,
 		})
@@ -349,13 +358,13 @@ var _ = Describe("Buffer Pod Counts", func() {
 	})
 
 	It("should clear old entries when UpdateBufferPodCounts is called with new map", func() {
-		cs.BufferPods.Replace(map[string]int{
+		karpentercluster.BufferPods(cs).Replace(map[string]int{
 			"provider-a": 5,
 		})
 		Expect(hasBufferPods("provider-a")).To(BeTrue())
 
 		// Update with a map that doesn't contain provider-a
-		cs.BufferPods.Replace(map[string]int{
+		karpentercluster.BufferPods(cs).Replace(map[string]int{
 			"provider-b": 2,
 		})
 		Expect(hasBufferPods("provider-a")).To(BeFalse())
@@ -365,17 +374,17 @@ var _ = Describe("Buffer Pod Counts", func() {
 	})
 
 	It("should clear all entries when called with empty map", func() {
-		cs.BufferPods.Replace(map[string]int{
+		karpentercluster.BufferPods(cs).Replace(map[string]int{
 			"provider-a": 3,
 			"provider-b": 1,
 		})
-		cs.BufferPods.Replace(map[string]int{})
+		karpentercluster.BufferPods(cs).Replace(map[string]int{})
 		Expect(hasBufferPods("provider-a")).To(BeFalse())
 		Expect(hasBufferPods("provider-b")).To(BeFalse())
 	})
 
 	It("should not store entries with count zero", func() {
-		cs.BufferPods.Replace(map[string]int{
+		karpentercluster.BufferPods(cs).Replace(map[string]int{
 			"provider-a": 0,
 			"provider-b": 3,
 		})
@@ -387,13 +396,13 @@ var _ = Describe("Buffer Pod Counts", func() {
 // bufferPodCount returns the buffer pods counted on the NodeClaim.s node.
 func bufferPodCount(nodeClaimName string) int {
 	e, _ := cs.NodeClaims.Get(nodeClaimName)
-	return cs.NodeClaims.BufferPodCount(e)
+	return nodeclaim.BufferPodsOf(e)
 }
 
 // indexKeys returns the keys of the entries idx lists under v.
-func indexKeys[K comparable, O, D any, V comparable](idx *bound.Index[K, O, D, V], v V) []K {
+func indexKeys[K comparable, O, D any, V comparable](idx *state.Index[K, O, D, V], r state.Reader[K, O, D], v V) []K {
 	var keys []K
-	for k := range idx.List(v, client.UnsafeDisableDeepCopy) {
+	for k := range idx.List(r, v, client.UnsafeDisableDeepCopy) {
 		keys = append(keys, k)
 	}
 	return keys

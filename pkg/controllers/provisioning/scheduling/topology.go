@@ -59,29 +59,29 @@ type Topology struct {
 	// excludedPods are the pod UIDs of pods that are excluded from counting.  This is used so we can simulate
 	// moving pods to prevent them from being double counted.
 	excludedPods sets.Set[string]
-	// nodes and podsByNamespacedNode are the Node store and the pods bound to each Node by namespace, from which each
-	// group counts the pods it selects on each Node, so that it reads the pods and their Nodes from stores alike.
-	nodes                *clusternode.Store
-	podsByNamespacedNode *clusterpod.Index[clusterpod.NamespacedNode]
-	nodeViews            []nodeclaim.NodeView
+	// nodes and pods are the Node and pod stores, the pods read by namespace and Node (ByNamespacedNode), from which
+	// each group counts the pods it selects on each Node, so that it reads the pods and their Nodes from stores alike.
+	nodes     clusternode.Reader
+	pods      clusterpod.Reader
+	nodeViews []nodeclaim.NodeView
 }
 
 func NewTopology(
 	ctx context.Context,
 	kubeClient client.Client,
-	nodes *clusternode.Store,
-	podsByNamespacedNode *clusterpod.Index[clusterpod.NamespacedNode],
+	nodes clusternode.Reader,
+	pods clusterpod.Reader,
 	nodeViews []nodeclaim.NodeView,
 	nodePools []*v1.NodePool,
 	instanceTypes map[string][]*cloudprovider.InstanceType,
-	pods []*corev1.Pod,
+	pending []*corev1.Pod,
 	opts ...Options,
 ) (*Topology, error) {
 	t := &Topology{
 		kubeClient:            kubeClient,
 		preferencePolicy:      option.Resolve(opts...).preferencePolicy,
 		nodes:                 nodes,
-		podsByNamespacedNode:  podsByNamespacedNode,
+		pods:                  pods,
 		nodeViews:             nodeViews,
 		domainGroups:          buildDomainGroups(nodePools, instanceTypes),
 		topologyGroups:        map[uint64]*TopologyGroup{},
@@ -91,13 +91,13 @@ func NewTopology(
 
 	// these are the pods that we intend to schedule, so if they are currently in the cluster we shouldn't count them for
 	// topology purposes
-	for _, p := range pods {
+	for _, p := range pending {
 		t.excludedPods.Insert(string(p.UID))
 	}
 
 	errs := t.updateInverseAffinities(ctx)
-	for i := range pods {
-		errs = multierr.Append(errs, t.Update(ctx, pods[i]))
+	for i := range pending {
+		errs = multierr.Append(errs, t.Update(ctx, pending[i]))
 	}
 	if errs != nil {
 		return nil, errs
@@ -315,7 +315,7 @@ func (t *Topology) Unregister(topologyKey string, domain string) {
 // have to look at every pod in the cluster as there is no way to query for a pod with anti-affinity terms.
 func (t *Topology) updateInverseAffinities(ctx context.Context) error {
 	var errs error
-	t.nodes.ForPodsWithAntiAffinity(func(pod *corev1.Pod, node *corev1.Node) bool {
+	clusternode.ForPodsWithAntiAffinity(t.nodes, func(pod *corev1.Pod, node *corev1.Node) bool {
 		// don't count the pod we are excluding
 		if t.excludedPods.Has(string(pod.UID)) {
 			return true
@@ -394,7 +394,7 @@ func (t *Topology) countDomains(ctx context.Context, tg *TopologyGroup) error {
 	for name, e := range t.nodes.List(client.UnsafeDisableDeepCopy) {
 		counted := 0
 		for ns := range tg.namespaces {
-			for _, p := range t.podsByNamespacedNode.List(clusterpod.NamespacedNode{Namespace: ns, Node: name}, selector, client.UnsafeDisableDeepCopy) {
+			for _, p := range clusterpod.ByNamespacedNode.List(t.pods, clusterpod.NamespacedNode{Namespace: ns, Node: name}, selector, client.UnsafeDisableDeepCopy) {
 				// the index's keys may be older than the pod: re-check that it's still bound here
 				if p.Object.Spec.NodeName != name || IgnoredForTopology(p.Object) {
 					continue

@@ -39,7 +39,6 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/bound"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
@@ -81,29 +80,16 @@ type CSIDrivers []storagev1.CSINodeDriver
 // nothing.
 func (d CSIDrivers) Equal(o CSIDrivers) bool { return equality.Semantic.DeepEqual(d, o) }
 
-// Index is an index of the Nodes by values of type V bound to the Node store, such as State.NodesByProviderID.
-type Index[V comparable] = bound.Index[string, *corev1.Node, Derived, V]
-
 // Store is the Nodes, by name: an object store of every Node. It's the source of each NodeClaim entry's Derived, and
 // only the scheduler, the metrics and the controllers keyed by Node read it. A managed Node is read through its
 // NodeClaim's entry, which carries it; an unmanaged Node has no owning NodeClaim and no karpenter.sh/nodepool label, and
-// is read from this store, through Unmanaged. A controller that matches a NodeClaim to its Nodes by providerID, and so
-// needs every Node with it, linked or not, reads them through ByProviderID.
-type Store struct {
-	Reader
-	store *objectStore
-	// byProviderID is ByProviderID, bound to the store.
-	byProviderID *Index[string]
-	// objects and repairMatches are Objects and RepairMatches.
-	objects       *ObjectSubset
-	repairMatches *state.Subset[string, *corev1.Node, Derived, repairMatches]
-}
+// is read from this store, through UnmanagedNodes. A controller that matches a NodeClaim to its Nodes by providerID,
+// and so needs every Node with it, linked or not, reads them through ByProviderID. Hand-written until state-gen
+// generates it (B3).
+type Store = objectStore
 
 // ObjectSubset is the Subset of each Node's entry that is the Node.
 type ObjectSubset = state.Subset[string, *corev1.Node, Derived, state.Object[*corev1.Node]]
-
-// Objects is the Subset of each Node's entry that is the Node, for a reader of the Node alone.
-func (n *Store) Objects() *ObjectSubset { return n.objects }
 
 var (
 	// byUnmanaged indexes the unmanaged Nodes under true.
@@ -123,7 +109,7 @@ var (
 // pods, reading the options ctx carries, which decide a pod's disruption cost; and, with a matcher, its
 // RepairPolicyMatches. opts are the indexes a pkg/cluster builder whose index is on the Nodes adds, such as the
 // unhealthy Nodes of a controller's node health counts. A Node is cluster-scoped, so its name is its key.
-func New(ctx context.Context, from *overlay.Source, pods *pod.Store, csiNodes *csinode.Store, daemonSets *daemonset.Store,
+func New(ctx context.Context, from *overlay.Source, pods pod.Reader, csiNodes csinode.Reader, daemonSets daemonset.Reader,
 	matcher *repair.PolicyMatcher, opts ...state.StoreOption) *Store {
 	options := []state.StoreOption{
 		state.WithIndex(byUnmanaged), state.WithIndex(ByProviderID), state.WithIndex(byLabels), state.WithIndex(byTaints),
@@ -134,25 +120,15 @@ func New(ctx context.Context, from *overlay.Source, pods *pod.Store, csiNodes *c
 	}
 	options = append(options, state.WithDerived(csiDrivers(csiNodes)), state.WithDerived(daemonOverhead(daemonSets)),
 		state.WithDerived(podUsage(ctx, pods)))
-	store := state.NewObjectStore[string, *corev1.Node, Derived](from, append(options, opts...)...)
-	return &Store{
-		Reader:        store.Reader,
-		store:         store,
-		byProviderID:  bound.New(ByProviderID, store.Reader),
-		objects:       state.ObjectSubset(store.Reader),
-		repairMatches: state.SubsetOf(store.Reader, repairMatchesOf),
-	}
+	return state.NewObjectStore[string, *corev1.Node, Derived](from, append(options, opts...)...)
 }
 
-// ByProviderID is ByProviderID bound to the store.
-func (n *Store) ByProviderID() *Index[string] { return n.byProviderID }
-
-// Unmanaged returns the entries of the unmanaged Nodes, those with neither a NodeClaim owner reference nor the
+// UnmanagedNodes returns the entries// Unmanaged returns the entries of the unmanaged Nodes, those with neither a NodeClaim owner reference nor the
 // karpenter.sh/nodepool label, that opts select, as List does. A registering Node, labeled and without its owner
 // reference yet, isn't one: its NodeClaim's entry, in flight, already counts it, so the node counts once.
-func (n *Store) Unmanaged(opts ...client.ListOption) iter.Seq2[string, Entry] {
+func UnmanagedNodes(nodes Reader, opts ...client.ListOption) iter.Seq2[string, Entry] {
 	return func(yield func(string, Entry) bool) {
-		for name, e := range byUnmanaged.List(n.Reader, true, opts...) {
+		for name, e := range byUnmanaged.List(nodes, true, opts...) {
 			// An entry that changed since the index read its keys may have become managed.
 			if Unmanaged(e.Object) && !yield(name, e) {
 				return
@@ -237,8 +213,8 @@ func repairMatchesOfPolicies(matcher *repair.PolicyMatcher) *state.DerivedField[
 
 // csiDrivers carries each CSINode's drivers to its Node's entry: one contributor per key, the CSINode of the Node's
 // name.
-func csiDrivers(csiNodes *csinode.Store) *state.DerivedField[string, string, *corev1.Node, Derived, state.Value[CSIDrivers]] {
-	return state.DerivedFieldOf[string, *corev1.Node](state.ObjectSubset(csiNodes.Reader),
+func csiDrivers(csiNodes csinode.Reader) *state.DerivedField[string, string, *corev1.Node, Derived, state.Value[CSIDrivers]] {
+	return state.DerivedFieldOf[string, *corev1.Node](state.ObjectSubset(csiNodes),
 		func(name string, _ state.Object[*storagev1.CSINode]) string { return name },
 		func(_ string, t state.Object[*storagev1.CSINode]) state.Value[CSIDrivers] {
 			return state.Value[CSIDrivers]{V: t.Object.Spec.Drivers}
@@ -249,9 +225,9 @@ func csiDrivers(csiNodes *csinode.Store) *state.DerivedField[string, string, *co
 // podUsage carries the usage of the pods bound to each Node to its entry, reading only each pod's subset of
 // podUsageInputs: the drivers of the PVCs a pod mounts are on its Volumes (pod.Derived.Volumes), so that a PVC's change
 // recomputes the pods that mount it one hop later. ctx carries the options that decide a pod's disruption cost.
-func podUsage(ctx context.Context, pods *pod.Store) *state.DerivedField[types.NamespacedName, string, *corev1.Node, Derived, podContribution] {
+func podUsage(ctx context.Context, pods pod.Reader) *state.DerivedField[types.NamespacedName, string, *corev1.Node, Derived, podContribution] {
 	contribution := podContributionOf(ctx)
-	return state.DerivedFieldOf[string, *corev1.Node](state.SubsetOf(pods.Reader, podUsageInputsOf),
+	return state.DerivedFieldOf[string, *corev1.Node](state.SubsetOf(pods, podUsageInputsOf),
 		func(key types.NamespacedName, t podUsageInputs) string { return podNodeKey(key, t.entry) },
 		func(key types.NamespacedName, t podUsageInputs) podContribution { return contribution(key, t.entry) },
 		func(d *Derived) *Usage { return &d.Usage })
@@ -271,21 +247,13 @@ func podUsageInputsOf(_ types.NamespacedName, e pod.Entry) podUsageInputs {
 	return podUsageInputs{entry: e}
 }
 
-// Start follows the store's source once the manager's caches sync, as a manager runnable that State.Register adds.
-func (n *Store) Start(ctx context.Context) error { return n.store.Start(ctx) }
-
-// Close stops the store, and each DerivedField into it.
-func (n *Store) Close() { n.store.Close() }
-
 // RepairSource is the Node store narrowed to RepairMatches. It enqueues every Node it holds, by name, then each managed
 // one whose count of matches changes.
-func (n *Store) RepairSource() source.SyncingSource { return n.Source(n.repairMatches) }
+func RepairSource(nodes Reader) source.SyncingSource { return nodes.Source(RepairMatches.In(nodes)) }
 
-// RepairMatches is the Subset of how many repair policies each managed Node's conditions match, which disruption's repair
-// reads from the Node's entry by following its NodeClaim's link, and 0 for an unmanaged Node.
-func (n *Store) RepairMatches() *state.Subset[string, *corev1.Node, Derived, repairMatches] {
-	return n.repairMatches
-}
+// RepairMatches is how many repair policies each managed Node's conditions match, which disruption's repair reads from
+// the Node's entry by following its NodeClaim's link, and 0 for an unmanaged Node. Its In is its Subset of a Node store.
+var RepairMatches = state.SubsetSpec[string, *corev1.Node, Derived, repairMatches]{Of: repairMatchesOf}
 
 // repairMatches is how many repair policies a managed Node's conditions match.
 type repairMatches int
@@ -299,8 +267,8 @@ func repairMatchesOf(_ string, e Entry) repairMatches {
 // ForPodsWithAntiAffinity calls fn with each pod with required anti-affinity terms bound to a tracked Node, and the
 // Node, until fn returns false. A pod may not be up to date with respect to its status, but its anti-affinity terms
 // can't change. The pods and Nodes are the stores': fn reads them.
-func (n *Store) ForPodsWithAntiAffinity(fn func(p *corev1.Pod, n *corev1.Node) bool) {
-	for _, e := range n.List(client.UnsafeDisableDeepCopy) {
+func ForPodsWithAntiAffinity(nodes Reader, fn func(p *corev1.Pod, n *corev1.Node) bool) {
+	for _, e := range nodes.List(client.UnsafeDisableDeepCopy) {
 		if len(e.Derived.Usage.AntiAffinityPods) == 0 || !Tracked(e.Object) {
 			continue
 		}

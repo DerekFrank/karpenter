@@ -108,18 +108,18 @@ type Queue struct {
 	clock      clock.Clock
 	kubeClient client.Client
 	recorder   events.Recorder
-	// nodeClaimsByProviderID finds an evicted pod's NodeClaim, whose disruption reason is the eviction's.
-	nodeClaimsByProviderID *nodeclaim.Index[string]
+	// nodeClaims finds an evicted pod's NodeClaim, whose disruption reason is the eviction's.
+	nodeClaims nodeclaim.Reader
 }
 
-func NewQueue(clk clock.Clock, kubeClient client.Client, recorder events.Recorder, nodeClaimsByProviderID *nodeclaim.Index[string]) *Queue {
+func NewQueue(clk clock.Clock, kubeClient client.Client, recorder events.Recorder, nodeClaims nodeclaim.Reader) *Queue {
 	return &Queue{
-		source:                 make(chan event.TypedGenericEvent[*corev1.Pod], 10000),
-		items:                  map[QueueKey]queueItem{},
-		clock:                  clk,
-		kubeClient:             kubeClient,
-		recorder:               recorder,
-		nodeClaimsByProviderID: nodeClaimsByProviderID,
+		source:     make(chan event.TypedGenericEvent[*corev1.Pod], 10000),
+		items:      map[QueueKey]queueItem{},
+		clock:      clk,
+		kubeClient: kubeClient,
+		recorder:   recorder,
+		nodeClaims: nodeClaims,
 	}
 }
 
@@ -325,7 +325,7 @@ func (q *Queue) evict(ctx context.Context, pod *corev1.Pod) (reconcile.Result, e
 		return reconcile.Result{}, err
 	}
 	PodsEvictionRequestsTotal.Inc(map[string]string{CodeLabel: "200"})
-	reason := evictionReason(ctx, pod, q.kubeClient, q.nodeClaimsByProviderID)
+	reason := evictionReason(ctx, pod, q.kubeClient, q.nodeClaims)
 	q.recorder.Publish(terminatorevents.EvictPod(pod, reason))
 	PodsDrainedTotal.Inc(map[string]string{metrics.ReasonLabel: reason})
 	q.complete(pod)
@@ -361,7 +361,7 @@ func (q *Queue) deleteByDeadline(ctx context.Context, pod *corev1.Pod, nodeTermi
 		"delete.gracePeriodSeconds", lo.FromPtr(gracePeriodSeconds),
 		"nodeclaim.terminationTime", lo.FromPtr(nodeTerminationTime),
 	).V(1).Info("deleting pod")
-	PodsDrainedTotal.Inc(map[string]string{metrics.ReasonLabel: evictionReason(ctx, pod, q.kubeClient, q.nodeClaimsByProviderID)})
+	PodsDrainedTotal.Inc(map[string]string{metrics.ReasonLabel: evictionReason(ctx, pod, q.kubeClient, q.nodeClaims)})
 	q.complete(pod)
 	return reconcile.Result{}, nil
 }
@@ -373,13 +373,13 @@ func (q *Queue) complete(pod *corev1.Pod) {
 	delete(q.items, NewQueueKey(pod))
 }
 
-func evictionReason(ctx context.Context, pod *corev1.Pod, kubeClient client.Client, nodeClaimsByProviderID *nodeclaim.Index[string]) string {
+func evictionReason(ctx context.Context, pod *corev1.Pod, kubeClient client.Client, nodeClaims nodeclaim.Reader) string {
 	node, err := podutils.NodeForPod(ctx, kubeClient, pod)
 	if err != nil {
 		log.FromContext(ctx).V(1).Error(err, "pod has no node, failed looking up pod eviction reason")
 		return ""
 	}
-	nodeClaim, err := nodeutils.NodeClaimForNodeFrom(nodeClaimsByProviderID, node)
+	nodeClaim, err := nodeutils.NodeClaimForNodeFrom(nodeClaims, node)
 	if err != nil {
 		log.FromContext(ctx).V(1).Error(err, "node has no nodeclaim, failed looking up pod eviction reason")
 		return ""

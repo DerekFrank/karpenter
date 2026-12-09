@@ -91,7 +91,7 @@ func (p *Provisioner) reserveLimits(ctx context.Context, nodePool *v1.NodePool, 
 	var reservations scheduler.Reservations
 	// A static NodePool only limits its node count, which its NodeClaims' node count reservations hold.
 	if nodePool.Spec.Replicas == nil && len(nodePool.Spec.Limits) > 0 {
-		reservation := p.nodePools.ReserveResources(n.Name, nodePool.Name, corev1.ResourceList(nodePool.Spec.Limits), value, replacing)
+		reservation := p.usage.ReserveResources(n.Name, nodePool.Name, corev1.ResourceList(nodePool.Spec.Limits), value, replacing)
 		if reservation == nil {
 			return nil, serrors.Wrap(fmt.Errorf("all available instance types exceed limits for nodepool"), "NodePool", klog.KObj(nodePool))
 		}
@@ -104,7 +104,7 @@ func (p *Provisioner) reserveLimits(ctx context.Context, nodePool *v1.NodePool, 
 		reservations.Release()
 		return nil, ErrCapacityQuotasNotSynced
 	}
-	quotaReservation, refused := p.capacityQuotas.Reserve(n.Name, capacityquota.LaunchRequirements(n.Requirements, n.InstanceTypeOptions), value, replacing)
+	quotaReservation, refused := p.quotas.Reserve(n.Name, capacityquota.LaunchRequirements(n.Requirements, n.InstanceTypeOptions), value, replacing)
 	if refused != nil {
 		// A refused Reserve holds nothing; releasing what it returned keeps that true if it ever returns some.
 		quotaReservation.Release()

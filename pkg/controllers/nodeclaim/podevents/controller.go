@@ -52,20 +52,18 @@ type Controller struct {
 	clock         clock.Clock
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
-	// nodeClaims and nodeClaimsByProviderID find the NodeClaim of a pod's Node by its providerID.
-	nodeClaims             *clusternodeclaim.Store
-	nodeClaimsByProviderID *clusternodeclaim.Index[string]
+	// nodeClaims find the NodeClaim of a pod's Node by its providerID.
+	nodeClaims *clusternodeclaim.Store
 }
 
 // NewController constructs a nodeclaim disruption controller
 func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider,
-	nodeClaims *clusternodeclaim.Store, nodeClaimsByProviderID *clusternodeclaim.Index[string]) *Controller {
+	nodeClaims *clusternodeclaim.Store) *Controller {
 	return &Controller{
-		clock:                  clk,
-		kubeClient:             kubeClient,
-		cloudProvider:          cloudProvider,
-		nodeClaims:             nodeClaims,
-		nodeClaimsByProviderID: nodeClaimsByProviderID,
+		clock:         clk,
+		kubeClient:    kubeClient,
+		cloudProvider: cloudProvider,
+		nodeClaims:    nodeClaims,
 	}
 }
 
@@ -81,7 +79,7 @@ func (c *Controller) Reconcile(ctx context.Context, pod *corev1.Pod) (reconcile.
 		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("getting node, %w", err))
 	}
 	// If there's no associated node claim, it's not a karpenter owned node.
-	nc, err := nodeutils.NodeClaimForNodeFrom(c.nodeClaimsByProviderID, node)
+	nc, err := nodeutils.NodeClaimForNodeFrom(c.nodeClaims.Reader, node)
 	if err != nil {
 		// if the nodeclaim doesn't exist, or has duplicates, ignore.
 		return reconcile.Result{}, nodeutils.IgnoreDuplicateNodeClaimError(nodeutils.IgnoreNodeClaimNotFoundError(fmt.Errorf("getting nodeclaims for node, %w", err)))

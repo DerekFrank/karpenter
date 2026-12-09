@@ -50,6 +50,9 @@ type nodeRankInfo struct {
 // for B/C, math.MinInt32 for A, cleanup=true for D.
 var cs karpentercluster.State
 
+// nomination nominates nodes for pending pods, as the provisioner does.
+var nomination *nodeclaim.Nomination
+
 func rankInfoFor(name string, groupA, groupBC, groupD []nodeclaim.Entry) nodeRankInfo {
 	for _, n := range groupA {
 		if nodeNameOf(n) == name {
@@ -109,6 +112,8 @@ var _ = BeforeEach(func() {
 	cloudProvider.SetInstanceTypes(fake.InstanceTypesAssorted())
 	queue = deletioncost.NewQueue(env.Overlay)
 	cs = NewClusterState(ctx, env, cloudProvider)
+	// Nothing in the suite registers the provisioner, the writer of the nominations, so the suite nominates nodes itself.
+	nomination = nodeclaim.NewNomination(nodeclaim.Fields.Nominations.Holds(cs.NodeClaims))
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 })

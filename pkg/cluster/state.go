@@ -41,7 +41,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -61,10 +60,11 @@ import (
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 )
 
-// State holds every store's Reader, the indexes on them and the handles that write them. Build it once, with New, where
-// the operator is wired, start its stores with Register, give each controller the Readers it reads and the handles it
-// writes through, never State itself, so that each constructor says what it reads and writes, and Close it once the
-// manager stops.
+// State holds every store, built once with New where the operator is wired, the unhealthy Nodes of the legacy node
+// health counts, and the handles of the holds more than one writer shares. Start its stores with Register, give each
+// controller the Readers it reads and the stores it writes or claims holds on, never State itself, so that each
+// constructor says what it reads and writes, and Close it once the manager stops. A controller that writes a hold
+// claims the field's Holds in its Register.
 type State struct {
 	// NodePools keeps the fields of each NodePool, by name, and the reservations against its node limit.
 	NodePools *nodepool.Store
@@ -74,7 +74,8 @@ type State struct {
 	// NodeClaims are the managed nodes, by NodeClaim name: each NodeClaim with its Node, that Node's usage and the
 	// holds on the node.
 	NodeClaims *nodeclaim.Store
-	// Nodes are the Nodes, by name, with the usage of the pods bound to each. Unmanaged reads the unmanaged ones.
+	// Nodes are the Nodes, by name, with the usage of the pods bound to each. node.UnmanagedNodes reads the unmanaged
+	// ones.
 	Nodes *node.Store
 	// Pods are the pods, by namespaced name, with what the provisioner decided about each.
 	Pods *pod.Store
@@ -87,65 +88,34 @@ type State struct {
 	PVCs *pvc.Store
 	// Cluster is the cluster-wide values, the fields of its one entry.
 	Cluster *clusterwide.Store
-	// NodeClasses are the provider's NodeClasses, by reference: each with the count of the NodePools that reference it
-	// and the generation whose instance types are published.
-	NodeClasses *nodeclass.Store
+	// NodeClasses are the provider's NodeClasses, a store per kind: each with the generation whose instance types are
+	// published.
+	NodeClasses *nodeclass.Stores
 	// InstanceTypes are the provider's instance types and offerings, by NodeClass and name, which the instance type
-	// feed publishes through InstanceTypePublisher. Its NodePool reads a NodePool's, with its NodeOverlays applied.
-	InstanceTypes *instancetype.Store
+	// feed publishes. instancetype.NodePool reads a NodePool's, with its NodeOverlays applied.
+	InstanceTypes *instancetype.Stores
 	// NodeOverlays are the NodeOverlays, by name, which the store follows with the NodeOverlay feature gate.
 	NodeOverlays *nodeoverlay.Store
 	// RepairPolicyMatcher is the matcher the Node store matches each Node's conditions with, or nil when node repair is
 	// disabled.
 	RepairPolicyMatcher *repair.PolicyMatcher
+	// ClusterUnhealthy and NodePoolsUnhealthy are the unhealthy Nodes of the cluster's NodeHealth and of each
+	// NodePool's LegacyNodeHealth, counted by the legacy unhealthy policy New was given, nil without one.
+	ClusterUnhealthy   *node.Unhealthy[clusterwide.Cluster]
+	NodePoolsUnhealthy *node.Unhealthy[string]
 
-	// NodeClaimsByProviderID indexes the NodeClaims by providerID, for code that starts from a Node's providerID, before or
-	// without its owner reference: termination, legacy repair, pod events, the eviction queue's reason, and the Node and
-	// ResourceSlice event mapping of the NodeClaim lifecycle and consistency controllers.
-	NodeClaimsByProviderID *nodeclaim.Index[string]
-	// NodesByProviderID indexes the Nodes by providerID, for code that matches a NodeClaim to its Nodes by providerID,
-	// whether or not they're linked, and every one of them: the NodeClaim garbage collection, consistency and reboot
-	// controllers.
-	NodesByProviderID *node.Index[string]
-	// PodsByNode indexes the pods by spec.nodeName.
-	PodsByNode *pod.Index[string]
-	// PodsByNamespacedNode indexes the pods bound to a Node by their namespace and Node, which the scheduler's topology
-	// reads Node by Node with each group's namespaces and selector.
-	PodsByNamespacedNode *pod.Index[pod.NamespacedNode]
-	// PodsByDaemonSet indexes the pods by the DaemonSet that controls them, whose newest pod DaemonSetPod samples.
-	PodsByDaemonSet *pod.Index[types.NamespacedName]
-	// PodsBySimulatedNodeClaim indexes the pods by the NodeClaim the provisioner's most recent scheduling simulation of
-	// each placed it on.
-	PodsBySimulatedNodeClaim *pod.Index[string]
-
-	// Deletion is the handle of the deletion marks on NodeClaims, for the disruption queue, their one writer.
-	Deletion *nodepool.Deletion
-	// Nomination is the handle of the nominations of NodeClaims for pending pods, for the provisioner, their one
-	// writer.
-	Nomination *nodeclaim.Nomination
-	// BufferPods is the handle of the buffer pod counts on NodeClaims, for the provisioner, their one writer.
-	BufferPods *nodeclaim.BufferPods
-	// PodScheduling is the handle of what the provisioner decides about each pod as it schedules it, for the
-	// provisioner and the provisioning pod controller, which acks the pods it triggers the provisioner for.
-	PodScheduling *pod.Scheduling
-	// Registrations is the handle of the launch outcomes recorded on NodePools, for the NodeClaim lifecycle controller,
-	// their one writer.
-	Registrations *nodepool.Registrations
-	// DriftBackoffs holds the drift back-off level and window on NodePools, for disruption, their one writer.
-	DriftBackoffs *nodepool.DriftBackoffs
-
-	// Adjustments is the handle of the NodeOverlays' adjustments of the instance types and offerings, and of each
-	// NodeClass's overlay evaluation, for the NodeOverlay evaluation, their one writer.
+	// Replicas is the handle of what's held against the NodePools' NodeClaims counts, for static provisioning and
+	// disruption, its two writers, so New claims it.
+	Replicas *nodepool.Replicas
+	// Adjustments is the handle of the NodeOverlays' adjustments of the instance types and offerings, plain stores, for
+	// the NodeOverlay evaluation, their one writer.
 	Adjustments *nodeoverlay.Adjustments
-
-	// InstanceTypePublisher is the handle of the instance type and offering stores and of each NodeClass's published
-	// generation, for the instance type feed, their one writer.
-	InstanceTypePublisher *instancetype.Publisher
 
 	// stores are every store New built, which Close closes.
 	stores []interface{ Close() }
-	// followsOverlays is the NodeOverlay feature gate, with which Register starts the NodeOverlay store.
-	followsOverlays bool
+	// followsQuotas and followsOverlays are the CapacityQuota and NodeOverlay feature gates, with which Register starts
+	// the CapacityQuota and NodeOverlay stores.
+	followsQuotas, followsOverlays bool
 }
 
 // Options configure the state New builds.
@@ -229,51 +199,46 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	// then each tracked Node's entry, the pods' nominations and the instance types onto each NodeClaim's entry; then
 	// the cluster's, the NodePools' and the CapacityQuotas' counts.
 	pvcs := pvc.New()
-	pods := pod.New(clk, sources(&corev1.Pod{}), pvcs)
+	pods := pod.New(clk, sources(&corev1.Pod{}), pvcs.Reader)
 	csiNodes := csinode.New(sources(&storagev1.CSINode{}))
 	daemonSets := daemonset.New(sources(&appsv1.DaemonSet{}), pods.Reader)
-	nodes := node.New(ctx, sources(&corev1.Node{}), pods, csiNodes, daemonSets, o.repairPolicyMatcher,
+	nodes := node.New(ctx, sources(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, o.repairPolicyMatcher,
 		append(nodePoolIndexes, clusterIndexes...)...)
 	nodeClasses := nodeclass.New(clk, sources, cloudProvider.GetSupportedNodeClasses())
-	adjustments := nodeoverlay.NewAdjustments(nodeclass.NewEvaluations(nodeClasses))
+	adjustments := nodeoverlay.NewAdjustments()
 	instanceTypes := instancetype.New(ctx, nodeClasses, adjustments.Capacity(), adjustments.Price())
-	nodeClaims := nodeclaim.New(ctx, clk, sources(&v1.NodeClaim{}), managed, nodes, pods, instanceTypes, nodeClasses)
-	clusters := clusterwide.New(nodeClaims, nodes, legacyUnhealthy, byCluster)
-	nodePools := nodepool.New(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher, legacyUnhealthy, byNodePool)
-	quotaState := capacityquota.New(options.FromContext(ctx).FeatureGates.CapacityQuota, clk, quotas, nodeClaims, nodes)
+	nodeClaims := nodeclaim.New(ctx, clk, sources(&v1.NodeClaim{}), managed, nodes.Reader, pods.Reader, instanceTypes)
+	clusters, clusterUnhealthy := clusterwide.New(nodeClaims.Reader, nodes.Reader, legacyUnhealthy, byCluster)
+	nodePools, nodePoolsUnhealthy := nodepool.New(clk, sources(&v1.NodePool{}), nodeClaims.Reader, nodes.Reader, o.repairPolicyMatcher,
+		legacyUnhealthy, byNodePool)
+	quotaState := capacityquota.New(clk, quotas, nodeClaims.Reader, nodes.Reader)
 	nodeOverlays := nodeoverlay.New(overlays)
 	stores := []interface{ Close() }{nodeClaims, nodes, pods, csiNodes, daemonSets, pvcs, clusters,
-		nodePools, quotaState, instanceTypes, nodeOverlays, adjustments, nodeClasses}
+		nodePools, quotaState, instanceTypes.InstanceTypes, instanceTypes.Offerings, nodeOverlays, adjustments}
+	for _, k := range nodeClasses.Kinds() {
+		stores = append(stores, k.Store)
+	}
 	return State{
-		NodePools:                nodePools,
-		CapacityQuotas:           quotaState,
-		NodeClaims:               nodeClaims,
-		Nodes:                    nodes,
-		Pods:                     pods,
-		DaemonSets:               daemonSets,
-		csiNodes:                 csiNodes,
-		PVCs:                     pvcs,
-		Cluster:                  clusters,
-		NodeClasses:              nodeClasses,
-		InstanceTypes:            instanceTypes,
-		NodeOverlays:             nodeOverlays,
-		RepairPolicyMatcher:      o.repairPolicyMatcher,
-		NodeClaimsByProviderID:   nodeClaims.ByProviderID(),
-		NodesByProviderID:        nodes.ByProviderID(),
-		PodsByNode:               pods.ByNode(),
-		PodsByNamespacedNode:     pods.ByNamespacedNode(),
-		PodsByDaemonSet:          pods.ByDaemonSet(),
-		PodsBySimulatedNodeClaim: pods.BySimulatedNodeClaim(),
-		Deletion:                 nodepool.NewDeletion(clk, nodeclaim.NewMarks(nodeClaims), nodePools),
-		Nomination:               nodeclaim.NewNomination(nodeClaims),
-		BufferPods:               nodeclaim.NewBufferPods(nodeClaims),
-		PodScheduling:            pod.NewScheduling(clk, pods),
-		Registrations:            nodepool.NewRegistrations(nodePools),
-		DriftBackoffs:            nodepool.NewDriftBackoffs(nodePools),
-		Adjustments:              adjustments,
-		InstanceTypePublisher:    instancetype.NewPublisher(instanceTypes, nodeclass.NewFeed(nodeClasses)),
-		stores:                   stores,
-		followsOverlays:          options.FromContext(ctx).FeatureGates.NodeOverlay,
+		NodePools:           nodePools,
+		CapacityQuotas:      quotaState,
+		NodeClaims:          nodeClaims,
+		Nodes:               nodes,
+		Pods:                pods,
+		DaemonSets:          daemonSets,
+		csiNodes:            csiNodes,
+		PVCs:                pvcs,
+		Cluster:             clusters,
+		NodeClasses:         nodeClasses,
+		InstanceTypes:       instanceTypes,
+		NodeOverlays:        nodeOverlays,
+		RepairPolicyMatcher: o.repairPolicyMatcher,
+		ClusterUnhealthy:    clusterUnhealthy,
+		NodePoolsUnhealthy:  nodePoolsUnhealthy,
+		Replicas:            nodepool.NewReplicas(nodepool.Fields.NodeClaims.Holds(nodePools)),
+		Adjustments:         adjustments,
+		stores:              stores,
+		followsQuotas:       options.FromContext(ctx).FeatureGates.CapacityQuota,
+		followsOverlays:     options.FromContext(ctx).FeatureGates.NodeOverlay,
 	}
 }
 
@@ -291,10 +256,12 @@ func (s *State) Close() {
 // its workers until they're synced. It registers no controller: controllers.NewControllers builds every controller.
 func (s State) Register(m manager.Manager) error {
 	stores := []manager.Runnable{s.NodeClaims, s.Nodes, s.Pods, s.csiNodes, s.DaemonSets, s.NodePools}
-	stores = append(stores, s.NodeClasses.Runnables()...)
+	for _, k := range s.NodeClasses.Kinds() {
+		stores = append(stores, k.Store)
+	}
 	// The CapacityQuota store follows its source only with the CapacityQuota feature gate, and the NodeOverlay store only
 	// with the NodeOverlay feature gate.
-	if s.CapacityQuotas.Follows() {
+	if s.followsQuotas {
 		stores = append(stores, s.CapacityQuotas)
 	}
 	if s.followsOverlays {

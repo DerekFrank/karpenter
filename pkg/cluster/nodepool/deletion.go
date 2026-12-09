@@ -23,21 +23,27 @@ import (
 
 	"github.com/awslabs/operatorpkg/state"
 
+	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 )
 
 // Deletion is the handle of the deletion marks on NodeClaims' nodes, which the disruption queue holds while a command
 // disrupts the nodes. A mark is a hold on the NodeClaim's Derived.Deleting (nodeclaim.Marks), taken only with a hold of
-// the node's disruption against its NodePool's disruption budget (DisruptionHold).
+// the node's disruption against its NodePool's disruption budget (DisruptionHold), a hold on its NodePool's
+// Derived.Disruption, which ReserveDisruption also holds alone, for a reboot.
 type Deletion struct {
-	marks     *nodeclaim.Marks
-	nodePools *Store
-	clock     clock.Clock
+	marks      *nodeclaim.Marks
+	nodeClaims nodeclaim.Reader
+	disruption *state.Holds[string, string, *v1.NodePool, Derived, Disruption]
+	clock      clock.Clock
 }
 
-// NewDeletion returns the handle of the deletion marks, which marks through marks and holds budgets on nodePools.
-func NewDeletion(clk clock.Clock, marks *nodeclaim.Marks, nodePools *Store) *Deletion {
-	return &Deletion{marks: marks, nodePools: nodePools, clock: clk}
+// NewDeletion returns the handle of the deletion marks, which marks through marks and holds budgets through disruption,
+// the holds of Fields.Disruption its writer claimed, for the NodePools of the NodeClaims nodeClaims holds.
+func NewDeletion(clk clock.Clock, nodeClaims nodeclaim.Reader, marks *nodeclaim.Marks,
+	disruption *state.Holds[string, string, *v1.NodePool, Derived, Disruption]) *Deletion {
+	return &Deletion{marks: marks, nodeClaims: nodeClaims, disruption: disruption, clock: clk}
 }
 
 // Marks is the handle of the deletion marks the Deletion marks through, for a spec that takes a mark apart from its
@@ -55,11 +61,11 @@ type DisruptionHold struct {
 }
 
 // Reserve holds the NodeClaim's node as one disrupting in its NodePool's Disruption counts while allows accepts the
-// NodePool's entry with it counted, as NodePools.ReserveDisruption does, for ttl, for a command about to disrupt the
+// NodePool's entry with it counted, as ReserveDisruption does, for ttl, for a command about to disrupt the
 // node, which Marks it once its replacements launch. It returns false, holding nothing, if allows refused or cluster
 // state doesn't hold the NodeClaim.
 func (d *Deletion) Reserve(nodeClaimName string, ttl time.Duration, allows func(Entry) bool) (*DisruptionHold, bool) {
-	budget := d.nodePools.ReserveDisruption(nodeClaimName, ttl, allows)
+	budget := d.ReserveDisruption(nodeClaimName, ttl, allows)
 	if budget == nil {
 		return nil, false
 	}

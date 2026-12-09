@@ -23,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
 	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -60,7 +61,7 @@ var _ = Describe("Cluster", func() {
 		apply(q)
 		DeferCleanup(func() { remove(q) })
 		Eventually(func() bool { _, ok := gated.CapacityQuotas.Get("q"); return ok }).Should(BeTrue())
-		Expect(gated.CapacityQuotas.Quotas()).To(HaveLen(1))
+		Expect(capacityquota.Quotas(gated.CapacityQuotas.Reader)).To(HaveLen(1))
 		Expect(gated.CapacityQuotas.Synced()).To(BeTrue())
 		Expect(ungated.Cluster.Synced()).To(BeTrue())
 		Expect(ungated.CapacityQuotas.Synced()).To(BeTrue())

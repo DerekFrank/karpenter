@@ -82,7 +82,7 @@ func (c *Controller) Reconcile(ctx context.Context, nodePool *v1.NodePool) (reco
 	stored := nodePool.DeepCopy()
 
 	// The outcomes count only for the spec they were recorded against, so a new NodePool or NodeClass spec has none.
-	health := c.nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration())
+	health := clusternodepool.RegistrationHealthOf(c.nodePools.Reader, nodePool, nodeClass.GetGeneration())
 	switch health.Status {
 	case clusternodepool.RegistrationHealthy:
 		nodePool.StatusConditions(status.WithClock(c.clock)).SetTrue(v1.ConditionTypeNodeRegistrationHealthy)
@@ -117,7 +117,7 @@ func (c *Controller) Reconcile(ctx context.Context, nodePool *v1.NodePool) (reco
 // health, and not on the NodePool's every status update. A NodePool that's gone takes its outcomes with it, and needs
 // no reconcile.
 func (c *Controller) registrations() source.SyncingSource {
-	return c.nodePools.RegistrationSource()
+	return clusternodepool.RegistrationSource(c.nodePools.Reader)
 }
 
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {

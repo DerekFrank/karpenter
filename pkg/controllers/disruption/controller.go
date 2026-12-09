@@ -91,7 +91,7 @@ func nominated(nodeClaims *nodeclaim.Store, nodeClaimName string) bool {
 // from the store as it is now.
 func hasBufferPods(nodeClaims *nodeclaim.Store, nodeClaimName string) bool {
 	e, _ := nodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
-	return nodeClaims.HasBufferPods(e)
+	return nodeclaim.HasBufferPods(e)
 }
 
 type Controller struct {
@@ -100,12 +100,12 @@ type Controller struct {
 	// nodeClaims are the managed nodes, and nodes the Nodes, whose repair policy matches wake the controller.
 	nodeClaims *nodeclaim.Store
 	nodes      *node.Store
-	clusters   *clusterwide.Store
-	podsByNode *pod.Index[string]
+	clusters   clusterwide.Reader
+	podsByNode pod.Reader
 	// instanceTypes are read for each candidate's NodePool's instance types, and nodeClasses wake a pass that waits for
 	// a NodePool's pending instance types.
-	instanceTypes *instancetype.Store
-	nodeClasses   *nodeclass.Store
+	instanceTypes *instancetype.Stores
+	nodeClasses   *nodeclass.Stores
 	nodePools     *clusternodepool.Store
 	provisioner   *provisioning.Provisioner
 	recorder      events.Recorder
@@ -131,8 +131,8 @@ func WithMethods(methods ...Method) option.Function[ControllerOptions] {
 
 func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Client, provisioner *provisioning.Provisioner,
 	cp cloudprovider.CloudProvider, recorder events.Recorder, nodeClaims *nodeclaim.Store, nodes *node.Store,
-	clusters *clusterwide.Store, podsByNode *pod.Index[string], instanceTypes *instancetype.Store,
-	nodeClasses *nodeclass.Store, repairPolicyMatcher *repair.PolicyMatcher, nodePools *clusternodepool.Store, queue *Queue,
+	clusters clusterwide.Reader, podsByNode pod.Reader, instanceTypes *instancetype.Stores,
+	repairPolicyMatcher *repair.PolicyMatcher, nodePools *clusternodepool.Store, queue *Queue,
 	opts ...option.Function[ControllerOptions]) *Controller {
 
 	o := option.Resolve(append([]option.Function[ControllerOptions]{WithMethods(NewMethods(ctx, clk, nodeClaims, nodes, podsByNode, instanceTypes,
@@ -146,7 +146,7 @@ func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Clien
 		clusters:      clusters,
 		podsByNode:    podsByNode,
 		instanceTypes: instanceTypes,
-		nodeClasses:   nodeClasses,
+		nodeClasses:   instanceTypes.NodeClasses,
 		nodePools:     nodePools,
 		provisioner:   provisioner,
 		recorder:      recorder,
@@ -160,7 +160,7 @@ func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Clien
 // NewMethods returns the disruption methods, in the order they run. repairPolicyMatcher is the matcher cluster state
 // matches Nodes with, nil when node repair is disabled.
 func NewMethods(ctx context.Context, clk clock.Clock, nodeClaims *nodeclaim.Store, nodes *node.Store,
-	podsByNode *pod.Index[string], instanceTypes *instancetype.Store, repairPolicyMatcher *repair.PolicyMatcher,
+	podsByNode pod.Reader, instanceTypes *instancetype.Stores, repairPolicyMatcher *repair.PolicyMatcher,
 	nodePools *clusternodepool.Store, kubeClient client.Client, provisioner *provisioning.Provisioner, cp cloudprovider.CloudProvider,
 	recorder events.Recorder, queue *Queue) []Method {
 	c := MakeConsolidation(clk, nodeClaims, nodes, podsByNode, instanceTypes, nodePools, kubeClient, provisioner, cp, recorder, queue)
@@ -175,7 +175,7 @@ func NewMethods(ctx context.Context, clk clock.Clock, nodeClaims *nodeclaim.Stor
 		// Delete empty nodes across all consolidation policies (WhenEmpty, WhenEmptyOrUnderutilized, Balanced).
 		NewEmptiness(c),
 		// Terminate and create replacement for drifted NodeClaims in Static NodePool
-		NewStaticDrift(nodePools, provisioner, recorder, queue.backoff),
+		NewStaticDrift(nodePools, queue.replicas, provisioner, recorder, queue.backoff),
 		// Terminate any NodeClaims that have drifted from provisioning specifications, allowing the pods to reschedule.
 		NewDrift(kubeClient, provisioner, recorder, clk, queue.backoff),
 		// Attempt to identify multiple NodeClaims that we can consolidate simultaneously to reduce pod churn
@@ -240,14 +240,14 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 
 	// A NodeClaim that's launching isn't a node in cluster state yet, so a decision made now would be made off a
 	// smaller subset of nodes than actually exist. The cluster's counts wake the controller once they launch.
-	if !c.clusters.NodeClaimsLaunched() {
+	if !clusterwide.NodeClaimsLaunched(c.clusters) {
 		return reconciler.Result{}, nil
 	}
 	// A NodePool whose NodeClass's instance types are pending, which the feed hasn't asked the provider about at its
 	// current generation, would be left out of every simulation, so a decision made now could replace nodes onto the
 	// other NodePools. The NodeClasses wake the controller once the feed publishes them or fails to; a NodePool whose
 	// NodeClass failed is left out, so that one broken NodeClass can't block disruption.
-	if np, pending := c.instanceTypes.Pending(nodepoolutils.ManagedFrom(c.nodePools.Reader, c.cloudProvider)); pending {
+	if np, pending := instancetype.Pending(c.instanceTypes, nodepoolutils.ManagedFrom(c.nodePools.Reader, c.cloudProvider)); pending {
 		log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("waiting for the nodepool's instance types")
 		return reconciler.Result{}, nil
 	}

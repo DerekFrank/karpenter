@@ -204,7 +204,7 @@ func buildScenario(tb testing.TB, s Scenario) *ScenarioFixture {
 	for _, np := range nodePools {
 		itsByNP[np.Name] = instanceTypes
 	}
-	topology, err := scheduling.NewTopology(ctx, c, cl, cs.PodsByNamespacedNode, nil, nodePools, itsByNP, makeDiversePods(s.Nodes*s.PodsPerNode))
+	topology, err := scheduling.NewTopology(ctx, c, cl, cs.Pods.Reader, nil, nodePools, itsByNP, makeDiversePods(s.Nodes*s.PodsPerNode))
 	if err != nil {
 		tb.Fatalf("creating topology: %s", err)
 	}
@@ -227,8 +227,8 @@ func newSchedulerFromScenario(f *ScenarioFixture) *scheduling.Scheduler {
 		f.client,
 		f.nodePools,
 		nil, // deletingNodeNames
-		f.clusterState.NodePools,
-		f.clusterState.CapacityQuotas,
+		f.clusterState.NodePools.Reader,
+		f.clusterState.CapacityQuotas.Reader,
 		f.nodeViews,
 		f.topology,
 		f.itsByNP,

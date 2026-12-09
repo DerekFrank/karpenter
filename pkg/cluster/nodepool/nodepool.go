@@ -17,8 +17,6 @@ limitations under the License.
 package nodepool
 
 import (
-	"context"
-
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -130,24 +128,12 @@ func (c NodeClaimCounts) Equal(o NodeClaimCounts) bool { return c == o }
 // Covers returns true: a NodeClaim counts against the node limit from the moment it exists, active or deleting.
 func (NodeClaimCounts) Covers(NodeClaimCounts) bool { return true }
 
-// NodePools holds each NodePool's entry, by name: the NodePool and its NodePoolFields, and what's held against each
-// NodePool's node and resource limits for NodeClaims about to be created. Read NodePools through its Reader: Get and
-// List return the NodePool, a deep copy unless client.UnsafeDisableDeepCopy, with its fields. Its fields count what
-// counts toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
-type Store struct {
-	Reader
-	// store is the NodePool object store, which the NodeClaim and Node DerivedFields feed.
-	store *objectStore
-	// usage and counts hold Usage and NodeClaims for NodeClaims about to be created, and disruption holds Disruption
-	// for NodeClaims about to be disrupted in place.
-	usage      *state.Holds[string, string, *v1.NodePool, Derived, Usage]
-	counts     *state.Holds[string, string, *v1.NodePool, Derived, NodeClaimCounts]
-	disruption *state.Holds[string, string, *v1.NodePool, Derived, Disruption]
-	nodeClaims *nodeclaim.Store
-	// LegacyNodeHealth and NodeHealth are the unhealthy Nodes of the legacy repair counts, nil without a legacy
-	// unhealthy policy.
-	legacyUnhealthy *node.Unhealthy[string]
-}
+// Store holds each NodePool's entry, by name: the NodePool and its Derived fields, and what's held against each
+// NodePool's node and resource limits for NodeClaims about to be created. Read it through its Reader: Get and List
+// return the NodePool, a deep copy unless client.UnsafeDisableDeepCopy, with its fields. Its fields count what counts
+// toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
+// Hand-written until state-gen generates it (B3).
+type Store = objectStore
 
 // legacyUnhealthyByNodePool indexes each tracked Node that the legacy unhealthy policy accepts under its NodePool.
 func legacyUnhealthyByNodePool(unhealthy func(*corev1.Node) bool) *state.Index[string, *corev1.Node, node.Derived, string] {
@@ -174,50 +160,49 @@ func NodeIndexes(legacyUnhealthy func(*corev1.Node) bool) (*state.Index[string, 
 // newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy. A legacyUnhealthy
 // policy, with legacyByNodePool, the index of the Nodes it accepts that NodeIndexes built the Node store with, keeps
 // LegacyNodeHealth: the counts of each NodePool's tracked Nodes, and of those it accepts. It must be pure: it runs on
-// every change of a Node.
-func New(clk clock.Clock, from *overlay.Source, nodeClaims *nodeclaim.Store, nodes *node.Store, matcher *repair.PolicyMatcher,
-	legacyUnhealthy func(*corev1.Node) bool, legacyByNodePool *state.Index[string, *corev1.Node, node.Derived, string]) *Store {
+// every change of a Node. With a legacyUnhealthy policy, it also returns the unhealthy Nodes of LegacyNodeHealth, and
+// nil without one.
+func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader, matcher *repair.PolicyMatcher,
+	legacyUnhealthy func(*corev1.Node) bool, legacyByNodePool *state.Index[string, *corev1.Node, node.Derived, string]) (*Store, *node.Unhealthy[string]) {
 	expired := state.OnExpire(holds.CountExpiry(metrics.NodePoolClaimStore))
 	// Usage reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
 	// that moves them recounts it one hop later.
 	opts := []state.StoreOption{state.WithClock(clk),
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims.Reader), nodePoolOfNodeClaim, nodeClaimUsageOf,
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim, nodeClaimUsageOf,
 			func(f *Derived) *Usage { return &f.Usage }, expired)),
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](nodeClaims.Objects(), nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,
 			func(f *Derived) *corev1.ResourceList { return &f.StatusUsage })),
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](nodeClaims.Objects(), nodePoolOfNodeClaimObject, nodeClaimCountOf,
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimCountOf,
 			func(f *Derived) *NodeClaimCounts { return &f.NodeClaims }, expired)),
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](nodeClaims.Objects(), nodePoolOfNodeClaimObject, nodeClaimCountOf,
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimCountOf,
 			func(f *Derived) *NodeClaimCounts { return &f.CreatedNodeClaims })),
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](nodeClaims.Objects(), nodePoolOfNodeClaimObject, nodeClaimDrifted,
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimDrifted,
 			func(f *Derived) *int { return &f.Drifted })),
 		// A NodeClaim's disruption counts read its linked Node and its deletion mark, and its cost its own Derived.Cost,
 		// so they recompute on every change of its entry.
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims.Reader), nodePoolOfNodeClaim, nodeClaimDisruptionOf,
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim, nodeClaimDisruptionOf,
 			func(f *Derived) *Disruption { return &f.Disruption }, expired)),
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims.Reader), nodePoolOfNodeClaim,
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim,
 			func(_ string, e nodeclaim.Entry) costSum { return costSum(nodeclaim.CostOf(e.Derived.Cost)) },
 			func(f *Derived) *nodeclaim.Cost { return &f.Cost })),
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](nodes.Objects(), nodePoolOfNodeObject,
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodes), nodePoolOfNodeObject,
 			func(_ string, t node.Object) node.Count {
 				return node.NewCount(matcher != nil && matcher.MatchesAny(t.Object))
 			},
 			func(f *Derived) *node.Counts { return &f.NodeHealth })),
 	}
 	if legacyUnhealthy != nil {
-		opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](nodes.Objects(), nodePoolOfNodeObject,
+		opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodes), nodePoolOfNodeObject,
 			func(_ string, t node.Object) node.Count { return node.NewCount(legacyUnhealthy(t.Object)) },
 			func(f *Derived) *node.Counts { return &f.LegacyNodeHealth })))
 	}
 	store := state.NewObjectStore[string, *v1.NodePool, Derived](from, opts...)
-	n := &Store{Reader: store.Reader, store: store, usage: Fields.Usage.Holds(store), counts: Fields.NodeClaims.Holds(store),
-		disruption: Fields.Disruption.Holds(store), nodeClaims: nodeClaims}
-	if legacyUnhealthy != nil {
-		n.legacyUnhealthy = node.NewUnhealthy(nodes, legacyByNodePool,
-			store.Source(state.SubsetOf(store.Reader, func(_ string, e Entry) node.Counts { return e.Derived.LegacyNodeHealth })),
-			func(r reconcile.Request) string { return r.Name })
+	if legacyUnhealthy == nil {
+		return store, nil
 	}
-	return n
+	return store, node.NewUnhealthy(nodes, legacyByNodePool,
+		store.Source(state.SubsetOf(store.Reader, func(_ string, e Entry) node.Counts { return e.Derived.LegacyNodeHealth })),
+		func(r reconcile.Request) string { return r.Name })
 }
 
 // nodePoolOfNodeClaim is the NodePool a NodeClaim counts toward: its NodePool label, for as long as it exists. Each
@@ -338,13 +323,3 @@ func (x costSum) Update(f nodeclaim.Cost, prev costSum) nodeclaim.Cost {
 func (costSum) Covers(costSum) bool { return false }
 
 func (x costSum) Equal(o costSum) bool { return x == o }
-
-// LegacyUnhealthy returns the unhealthy Nodes of LegacyNodeHealth, the counts of each NodePool's tracked Nodes by their
-// NodePool label, and of those the legacy unhealthy policy New was given accepts, or nil without one.
-func (n *Store) LegacyUnhealthy() *node.Unhealthy[string] { return n.legacyUnhealthy }
-
-// Start runs the NodePool object store, which State.Register adds to the manager.
-func (n *Store) Start(ctx context.Context) error { return n.store.Start(ctx) }
-
-// Close closes the NodePool store.
-func (n *Store) Close() { n.store.Close() }

@@ -27,12 +27,12 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 )
 
-// LaunchedNodes returns the entries of the NodePool's launched NodeClaims, sorted by providerID, read from the
+// LaunchedNodes returns the entries of the NodePool's launched NodeClaims in nodeClaims, sorted by providerID, read from the
 // NodeClaims' index by NodePool rather than a scan of every node. Their objects are the store's, so they must not be
 // modified.
-func (n *Store) LaunchedNodes(nodePoolName string) []nodeclaim.Entry {
+func LaunchedNodes(nodeClaims nodeclaim.Reader, nodePoolName string) []nodeclaim.Entry {
 	var nodes []nodeclaim.Entry
-	for _, e := range n.nodeClaims.ByNodePool().List(nodePoolName, client.UnsafeDisableDeepCopy) {
+	for _, e := range nodeclaim.ByNodePool.List(nodeClaims, nodePoolName, client.UnsafeDisableDeepCopy) {
 		// An entry that changed since the index read its keys may have left the NodePool.
 		if nodeclaim.Launched(e) && e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName {
 			nodes = append(nodes, e)
@@ -44,18 +44,18 @@ func (n *Store) LaunchedNodes(nodePoolName string) []nodeclaim.Entry {
 	return nodes
 }
 
-// UnlaunchedNodeClaims returns the NodePool's NodeClaims that have neither a providerID nor a deletionTimestamp, sorted
+// UnlaunchedNodeClaims returns the NodePool's NodeClaims in nodeClaims that have neither a providerID nor a deletionTimestamp, sorted
 // by name, read from the NodeClaims' index by NodePool. They are shared with cluster state, so they must not be
 // modified.
-func (n *Store) UnlaunchedNodeClaims(nodePoolName string) []*v1.NodeClaim {
-	var nodeClaims []*v1.NodeClaim
-	for _, e := range n.nodeClaims.ByNodePool().List(nodePoolName, client.UnsafeDisableDeepCopy) {
+func UnlaunchedNodeClaims(nodeClaims nodeclaim.Reader, nodePoolName string) []*v1.NodeClaim {
+	var unlaunchedNodeClaims []*v1.NodeClaim
+	for _, e := range nodeclaim.ByNodePool.List(nodeClaims, nodePoolName, client.UnsafeDisableDeepCopy) {
 		if unlaunched(e) && e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName {
-			nodeClaims = append(nodeClaims, e.Object)
+			unlaunchedNodeClaims = append(unlaunchedNodeClaims, e.Object)
 		}
 	}
-	slices.SortFunc(nodeClaims, func(a, b *v1.NodeClaim) int { return cmp.Compare(a.Name, b.Name) })
-	return nodeClaims
+	slices.SortFunc(unlaunchedNodeClaims, func(a, b *v1.NodeClaim) int { return cmp.Compare(a.Name, b.Name) })
+	return unlaunchedNodeClaims
 }
 
 func unlaunched(e nodeclaim.Entry) bool {

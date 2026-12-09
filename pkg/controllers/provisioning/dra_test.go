@@ -134,11 +134,15 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		// DRA support is gated off by default; enable it for these tests.
 		ctx = options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(false)}))
 		nodePool = test.NodePool()
+		// The DRA provisioner claims the holds a provisioner writes, which the suite's provisioner claimed of the suite's cluster
+		// state, so it gets a cluster state of its own.
+		cs = NewClusterState(ctx, env, cloudProvider)
 		// Use a provisioner backed by a fresh deviceallocation controller so each test starts with clean
 		// allocated-device tracking state. The controller must be reconciled (hydrated) before a provisioning round
 		// that relies on the in-cluster allocated-device set — see provisionDRA.
 		draController = deviceallocation.NewController(env.Overlay)
-		draProvisioner = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+		draProvisioner = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), nil)
+		ExpectRegistered(ctx, env, draProvisioner)
 	})
 
 	// provisionDRA reconciles the deviceallocation controller (so the allocator sees the current in-cluster allocated

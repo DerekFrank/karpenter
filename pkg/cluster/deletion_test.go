@@ -50,7 +50,7 @@ var _ = Describe("Deletion", func() {
 	// reserveAndMark takes both of a candidate's holds, as the disruption queue does, and returns them, or nil if
 	// either was refused.
 	reserveAndMark := func(name string, ttl time.Duration) *nodepool.DisruptionHold {
-		hold, ok := s.Deletion.Reserve(name, ttl, withinOne)
+		hold, ok := Deletion(s).Reserve(name, ttl, withinOne)
 		if !ok || !hold.Mark(true) {
 			return nil
 		}
@@ -105,7 +105,7 @@ var _ = Describe("Deletion", func() {
 	})
 	It("should release the budget of a candidate refused its mark for a nomination", func() {
 		nominate(s, testContext(), "nc-0")
-		hold, ok := s.Deletion.Reserve("nc-0", time.Hour, withinOne)
+		hold, ok := Deletion(s).Reserve("nc-0", time.Hour, withinOne)
 		Expect(ok).To(BeTrue())
 		Expect(disruption().Disrupting).To(Equal(1), "the budget held for the candidate")
 		Expect(hold.Mark(true)).To(BeFalse(), "marked a nominated NodeClaim")
@@ -116,13 +116,13 @@ var _ = Describe("Deletion", func() {
 	It("should refuse a nomination onto a node marked for deletion, and hold none for it", func() {
 		hold := reserveAndMark("nc-0", time.Hour)
 		Expect(hold).ToNot(BeNil())
-		Expect(s.Nomination.Nominate(testContext(), "nc-0", types.NamespacedName{Namespace: "default", Name: "pending"})).To(BeFalse(),
+		Expect(Nomination(s).Nominate(testContext(), "nc-0", types.NamespacedName{Namespace: "default", Name: "pending"})).To(BeFalse(),
 			"nominated a node marked for deletion")
 		e, _ := s.NodeClaims.Get("nc-0", client.UnsafeDisableDeepCopy)
 		Expect(nodeclaim.Nominated(e)).To(BeFalse())
 		// Once the mark ends, the node is nominatable again.
 		hold.Release()
-		Expect(s.Nomination.Nominate(testContext(), "nc-0", types.NamespacedName{Namespace: "default", Name: "pending"})).To(BeTrue())
+		Expect(Nomination(s).Nominate(testContext(), "nc-0", types.NamespacedName{Namespace: "default", Name: "pending"})).To(BeTrue())
 	})
 	// A nomination and a deletion mark race for the same node, again and again: whichever lands first refuses the other,
 	// so the node is never both nominated and marked.
@@ -132,7 +132,7 @@ var _ = Describe("Deletion", func() {
 			var nominated bool
 			var mark *nodepool.DisruptionHold
 			var wg sync.WaitGroup
-			wg.Go(func() { nominated = s.Nomination.Nominate(testContext(), "nc-0", pod) })
+			wg.Go(func() { nominated = Nomination(s).Nominate(testContext(), "nc-0", pod) })
 			wg.Go(func() { mark = reserveAndMark("nc-0", time.Hour) })
 			wg.Wait()
 			Expect(!nominated || mark == nil).To(BeTrue(), "the node was both nominated and marked")
@@ -149,9 +149,9 @@ var _ = Describe("Deletion", func() {
 	})
 	It("should end the budget hold once the deletion mark counts the candidate as disrupting", func() {
 		// A DisruptionHold's two holds, taken apart, as Reserve and Mark take them.
-		budget := s.NodePools.ReserveDisruption("nc-0", time.Hour, withinOne)
+		budget := Deletion(s).ReserveDisruption("nc-0", time.Hour, withinOne)
 		Expect(budget).ToNot(BeNil())
-		mark := s.Deletion.Marks().Mark("nc-0", time.Hour, true)
+		mark := Deletion(s).Marks().Mark("nc-0", time.Hour, true)
 		Expect(mark).ToNot(BeNil())
 		Expect(disruption().Disrupting).To(Equal(1))
 		// The budget hold ended when the mark covered it, so the mark alone keeps the candidate disrupting.
@@ -170,7 +170,7 @@ var _ = Describe("Deletion", func() {
 	It("should hold no budget for a candidate that counts toward none", func() {
 		apply(disruptableNodeClaim("uninitialized", false))
 		Eventually(func() bool { _, ok := s.NodeClaims.Get("uninitialized", client.UnsafeDisableDeepCopy); return ok }).Should(BeTrue())
-		hold, ok := s.Deletion.Reserve("uninitialized", time.Hour, func(nodepool.Entry) bool { return false })
+		hold, ok := Deletion(s).Reserve("uninitialized", time.Hour, func(nodepool.Entry) bool { return false })
 		Expect(ok).To(BeTrue(), "admitted a candidate that counts toward no budget")
 		Expect(disruption()).To(Equal(nodepool.Disruption{Nodes: nodes, NotReady: nodes}), "held budget for a candidate that counts toward none")
 		Expect(hold.Mark(true)).To(BeTrue())
@@ -224,10 +224,10 @@ var _ = Describe("Reboot disruption", func() {
 		Eventually(func() int { return disruption().Nodes }).Should(Equal(2))
 	})
 	It("should count a held reboot against the budget until its Rebooting condition covers it", func() {
-		hold := s.NodePools.ReserveDisruption("a", nodepool.ReservationTTL, withinOne)
+		hold := Deletion(s).ReserveDisruption("a", nodepool.ReservationTTL, withinOne)
 		Expect(hold).ToNot(BeNil())
 		Expect(disruption().Disrupting).To(Equal(1))
-		Expect(s.NodePools.ReserveDisruption("b", nodepool.ReservationTTL, withinOne)).To(BeNil(), "spent the budget's last disruption twice")
+		Expect(Deletion(s).ReserveDisruption("b", nodepool.ReservationTTL, withinOne)).To(BeNil(), "spent the budget's last disruption twice")
 
 		nc := disruptableNodeClaim("a", true)
 		nc.StatusConditions().SetTrueWithReason(v1.ConditionTypeRebooting, v1.RebootReasonRequested, "rebooting")
@@ -237,10 +237,10 @@ var _ = Describe("Reboot disruption", func() {
 		Expect(disruption().Disrupting).To(Equal(1))
 	})
 	It("should free a held reboot's budget on Release", func() {
-		hold := s.NodePools.ReserveDisruption("a", nodepool.ReservationTTL, withinOne)
+		hold := Deletion(s).ReserveDisruption("a", nodepool.ReservationTTL, withinOne)
 		Expect(hold).ToNot(BeNil())
 		hold.Release()
 		Expect(disruption().Disrupting).To(BeZero())
-		Expect(s.NodePools.ReserveDisruption("b", nodepool.ReservationTTL, withinOne)).ToNot(BeNil())
+		Expect(Deletion(s).ReserveDisruption("b", nodepool.ReservationTTL, withinOne)).ToNot(BeNil())
 	})
 })

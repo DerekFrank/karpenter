@@ -33,7 +33,6 @@ import (
 	"github.com/awslabs/operatorpkg/state"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
-	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	"sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -46,18 +45,16 @@ const (
 
 // PodController for the resource
 type PodController struct {
-	kubeClient    client.Client
-	provisioner   *Provisioner
-	podScheduling *clusterpod.Scheduling
+	kubeClient  client.Client
+	provisioner *Provisioner
 }
 
-// NewPodController constructs a controller instance. It acks each provisionable pod through podScheduling, the
-// provisioner's handle of what it decides about each pod.
-func NewPodController(kubeClient client.Client, provisioner *Provisioner, podScheduling *clusterpod.Scheduling) *PodController {
+// NewPodController constructs a controller instance. It acks each provisionable pod through the provisioner's handle of
+// what it decides about each pod, which the provisioner's Register claims.
+func NewPodController(kubeClient client.Client, provisioner *Provisioner) *PodController {
 	return &PodController{
-		kubeClient:    kubeClient,
-		provisioner:   provisioner,
-		podScheduling: podScheduling,
+		kubeClient:  kubeClient,
+		provisioner: provisioner,
 	}
 }
 
@@ -74,7 +71,7 @@ func (c *PodController) Reconcile(ctx context.Context, p *corev1.Pod) (reconcile
 	}
 	c.provisioner.Trigger(p.UID)
 	// ACK the pending pod when first observed so that total time spent pending due to Karpenter is tracked.
-	c.podScheduling.Ack(p)
+	c.provisioner.podScheduling.Ack(p)
 	// Continue to requeue until the pod is no longer provisionable. Pods may
 	// not be scheduled as expected if new pods are created while nodes are
 	// coming online. Even if a provisioning loop is successful, the pod may

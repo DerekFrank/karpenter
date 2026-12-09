@@ -31,11 +31,16 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
 	clocktesting "k8s.io/utils/clock/testing"
+	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakecr "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/awslabs/operatorpkg/state/statetest"
 
@@ -43,6 +48,8 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
@@ -95,8 +102,15 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 		Budgets: []v1.Budget{{Nodes: "100%"}},
 	}}})
 	put(nodePool)
-	e, _ := cs.NodeClasses.Get(*nodeClass)
-	if err := cs.InstanceTypePublisher.Publish(*nodeClass, &e, cloudprovider.InstanceTypeSet{Items: cloudprovider.InstanceTypes{it}, ObservedGeneration: 1}); err != nil {
+	e, _ := nodeclass.Get(cs.NodeClasses, *nodeClass)
+	// No instance type feed runs on the bench's State, so it publishes the instance types through the feed's holds.
+	var published, attempted []*nodeclass.GenerationHolds
+	for _, k := range cs.NodeClasses.Kinds() {
+		published = append(published, nodeclass.Fields.Published.Holds(k.Store))
+		attempted = append(attempted, nodeclass.Fields.Attempted.Holds(k.Store))
+	}
+	publisher := instancetype.NewPublisher(cs.InstanceTypes, nodeclass.NewFeed(cs.NodeClasses, published, attempted))
+	if err := publisher.Publish(*nodeClass, &e, cloudprovider.InstanceTypeSet{Items: cloudprovider.InstanceTypes{it}, ObservedGeneration: 1}); err != nil {
 		b.Fatal(err)
 	}
 	for d := range nDaemonSets {
@@ -150,18 +164,34 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 		return o
 	})...).WithStatusSubresource(&v1.NodeClaim{}, &v1.NodePool{}).Build()
 	recorder := events.NewRecorder(&record.FakeRecorder{})
-	prov := provisioning.NewProvisioner(kubeClient, recorder, cp, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets,
-		cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, clk, deviceallocation.NewController(kubeClient),
-		virtualpods.NewVirtualPodCache(kubeClient), nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
-	queue := disruption.NewQueue(kubeClient, recorder, cs.NodeClaims, clk, prov, cs.Deletion, disruption.NewDriftBackoff(clk, cs.DriftBackoffs))
-	c := disruption.MakeConsolidation(clk, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, kubeClient, prov, cp, recorder, queue)
+	prov := provisioning.NewProvisioner(kubeClient, recorder, cp, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader,
+		cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, clk, deviceallocation.NewController(kubeClient),
+		virtualpods.NewVirtualPodCache(kubeClient), nil)
+	queue := disruption.NewQueue(kubeClient, recorder, cs.NodeClaims, cs.NodePools, clk, prov, cs.Replicas, disruption.NewDriftBackoff(clk, cs.NodePools.Reader))
+	// The provisioner and the queue claim the holds they write in Register, on a manager that's never started, as the
+	// operator registers them before it starts its manager. Nothing serves the manager's config: it never connects.
+	m, err := controllerruntime.NewManager(&rest.Config{Host: "http://127.0.0.1:0"}, controllerruntime.Options{
+		Scheme:     scheme.Scheme,
+		Metrics:    metricsserver.Options{BindAddress: "0"},
+		Controller: config.Controller{SkipNameValidation: lo.ToPtr(true)},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := prov.Register(ctx, m); err != nil {
+		b.Fatal(err)
+	}
+	if err := queue.Register(ctx, m); err != nil {
+		b.Fatal(err)
+	}
+	c := disruption.MakeConsolidation(clk, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, kubeClient, prov, cp, recorder, queue)
 	var method disruption.Method
 	if multi {
 		method = disruption.NewMultiNodeConsolidation(c)
 	} else {
 		method = disruption.NewSingleNodeConsolidation(c)
 	}
-	candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, kubeClient, recorder, clk, cp, method.ShouldDisrupt, method.Class(), queue)
+	candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, kubeClient, recorder, clk, cp, method.ShouldDisrupt, method.Class(), queue)
 	if err != nil {
 		b.Fatal(err)
 	}

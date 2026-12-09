@@ -52,6 +52,8 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
@@ -72,6 +74,9 @@ var prov *provisioning.Provisioner
 var predictionStore *prediction.Store
 var env *test.Environment
 var cs karpentercluster.State
+
+// deletion marks nodes for deletion, as the disruption queue does.
+var deletion *clusternodepool.Deletion
 var cloudProvider *fake.CloudProvider
 var podController *provisioning.PodController
 
@@ -100,10 +105,14 @@ var _ = BeforeSuite(func() {
 // controller that read it.
 func newState() {
 	cs = NewClusterState(ctx, env, cloudProvider)
+	// Nothing in the suite registers the disruption queue, the writer of the deletion marks, so the suite marks nodes itself.
+	deletion = clusternodepool.NewDeletion(env.Clock, cs.NodeClaims.Reader, clusternodeclaim.NewMarks(clusternodeclaim.Fields.Deleting.Holds(cs.NodeClaims)),
+		clusternodepool.Fields.Disruption.Holds(cs.NodePools))
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
-	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
-	podController = provisioning.NewPodController(env.Overlay, prov, cs.PodScheduling)
+	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore)
+	ExpectRegistered(ctx, env, prov)
+	podController = provisioning.NewPodController(env.Overlay, prov)
 }
 
 var _ = AfterSuite(func() {
@@ -432,7 +441,7 @@ var _ = Context("Scheduling", func() {
 						}})
 					nn := client.ObjectKeyFromObject(pod)
 					ExpectApplied(ctx, env.Client, pod)
-					cs.PodScheduling.Ack(pod)
+					ack(pod)
 					ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 					ExpectNotScheduled(ctx, env.Client, pod)
 					Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
@@ -4321,7 +4330,7 @@ var _ = Context("Scheduling", func() {
 			Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("small-instance-type"))
 
 			// Mark for deletion so that we consider all pods on this node for reschedulability
-			ExpectMarkedForDeletion(cs, ExpectNodeViewExists(cs, node).NodeClaim().Name)
+			ExpectMarkedForDeletion(deletion, ExpectNodeViewExists(cs, node).NodeClaim().Name)
 
 			// Trigger a provisioning loop and expect another node to get created
 			ExpectProvisioned(ctx, env.Client, cloudProvider, prov)
@@ -4347,7 +4356,7 @@ var _ = Context("Scheduling", func() {
 			Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("small-instance-type"))
 
 			// Mark for deletion so that we consider all pods on this node for reschedulability
-			ExpectMarkedForDeletion(cs, ExpectNodeViewExists(cs, node).NodeClaim().Name)
+			ExpectMarkedForDeletion(deletion, ExpectNodeViewExists(cs, node).NodeClaim().Name)
 
 			// Trigger an eviction to set the deletion timestamp but not delete the pod
 			ExpectEvicted(ctx, env.Client, pod)
@@ -4404,7 +4413,7 @@ var _ = Context("Scheduling", func() {
 			ExpectManualBinding(ctx, env.Client, pod, node)
 
 			// Mark for deletion so that we consider all pods on this node for reschedulability
-			ExpectMarkedForDeletion(cs, nodeClaim.Name)
+			ExpectMarkedForDeletion(deletion, nodeClaim.Name)
 
 			// Trigger an eviction to set the deletion timestamp but not delete the pod
 			ExpectEvicted(ctx, env.Client, pod)
@@ -4448,7 +4457,7 @@ var _ = Context("Scheduling", func() {
 			Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("small-instance-type"))
 
 			// Mark for deletion so that we consider all pods on this node for reschedulability
-			ExpectMarkedForDeletion(cs, ExpectNodeViewExists(cs, node).NodeClaim().Name)
+			ExpectMarkedForDeletion(deletion, ExpectNodeViewExists(cs, node).NodeClaim().Name)
 
 			// Trigger an eviction to set the deletion timestamp but not delete the pod
 			ExpectEvicted(ctx, env.Client, pod)
@@ -4492,7 +4501,7 @@ var _ = Context("Scheduling", func() {
 			Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("small-instance-type"))
 
 			// Mark for deletion so that we consider all pods on this node for reschedulability
-			ExpectMarkedForDeletion(cs, ExpectNodeViewExists(cs, node).NodeClaim().Name)
+			ExpectMarkedForDeletion(deletion, ExpectNodeViewExists(cs, node).NodeClaim().Name)
 
 			// Trigger an eviction to set the deletion timestamp but not delete the pod
 			ExpectEvicted(ctx, env.Client, pod)
@@ -4528,7 +4537,7 @@ var _ = Context("Scheduling", func() {
 				Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("small-instance-type"))
 
 				// Mark for deletion so that we consider all pods on this node for reschedulability
-				ExpectMarkedForDeletion(cs, ExpectNodeViewExists(cs, node).NodeClaim().Name)
+				ExpectMarkedForDeletion(deletion, ExpectNodeViewExists(cs, node).NodeClaim().Name)
 
 				// Trigger a provisioning loop and expect that we don't create more nodes
 				ExpectProvisioned(ctx, env.Client, cloudProvider, prov)
@@ -5776,10 +5785,10 @@ var _ = Context("Scheduling", func() {
 
 			// When IgnoreDRARequests = true (default): only appPod counts (1 CPU total)
 			ctx1 := options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(true)}))
-			topology1, err := scheduling.NewTopology(ctx1, env.Overlay, cs.Nodes, cs.PodsByNamespacedNode, nil, []*v1.NodePool{nodePool},
+			topology1, err := scheduling.NewTopology(ctx1, env.Overlay, cs.Nodes.Reader, cs.Pods.Reader, nil, []*v1.NodePool{nodePool},
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList()}, []*corev1.Pod{appPod})
 			Expect(err).ToNot(HaveOccurred())
-			scheduler1 := scheduling.NewScheduler(ctx1, env.Overlay, []*v1.NodePool{nodePool}, nil, cs.NodePools, cs.CapacityQuotas, nil, topology1,
+			scheduler1 := scheduling.NewScheduler(ctx1, env.Overlay, []*v1.NodePool{nodePool}, nil, cs.NodePools.Reader, cs.CapacityQuotas.Reader, nil, topology1,
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList()},
 				[]*corev1.Pod{draDaemonPod}, events.NewRecorder(&record.FakeRecorder{}), env.Clock, nil, nil, nil, nil)
 			results1, err := scheduler1.Solve(ctx1, []*corev1.Pod{appPod})
@@ -5789,10 +5798,10 @@ var _ = Context("Scheduling", func() {
 
 			// When IgnoreDRARequests = false: both draDaemonPod + appPod count (3+1=4 CPU total)
 			ctx2 := options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(false)}))
-			topology2, err := scheduling.NewTopology(ctx2, env.Overlay, cs.Nodes, cs.PodsByNamespacedNode, nil, []*v1.NodePool{nodePool},
+			topology2, err := scheduling.NewTopology(ctx2, env.Overlay, cs.Nodes.Reader, cs.Pods.Reader, nil, []*v1.NodePool{nodePool},
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList()}, []*corev1.Pod{appPod})
 			Expect(err).ToNot(HaveOccurred())
-			scheduler2 := scheduling.NewScheduler(ctx2, env.Overlay, []*v1.NodePool{nodePool}, nil, cs.NodePools, cs.CapacityQuotas, nil, topology2,
+			scheduler2 := scheduling.NewScheduler(ctx2, env.Overlay, []*v1.NodePool{nodePool}, nil, cs.NodePools.Reader, cs.CapacityQuotas.Reader, nil, topology2,
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList()},
 				[]*corev1.Pod{draDaemonPod}, events.NewRecorder(&record.FakeRecorder{}), env.Clock, nil, nil, nil, nil)
 			results2, err := scheduler2.Solve(ctx2, []*corev1.Pod{appPod})
@@ -6027,4 +6036,11 @@ func ExpectInstancesWithLabel(instanceTypes []*cloudprovider.InstanceType, label
 			Fail(fmt.Sprintf("unsupported label %s in test", label))
 		}
 	}
+}
+
+// ack acks the pod as the provisioning pod controller does when it triggers the provisioner for it, through the
+// provisioner's Scheduling handle.
+func ack(pod *corev1.Pod) {
+	GinkgoHelper()
+	ExpectObjectReconciled(ctx, env.Client, podController, pod)
 }

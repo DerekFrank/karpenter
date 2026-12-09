@@ -214,7 +214,7 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 			var reservations nodepool.Reservations
 			if !reservationsFull {
 				var overReplicas bool
-				reservations, overReplicas = r.nodePools.ReserveReplacements(np.Name, lo.FromPtr(np.Spec.Replicas), nodeLimit, 1)
+				reservations, overReplicas = r.queue.replicas.ReserveReplacements(np.Name, lo.FromPtr(np.Spec.Replicas), nodeLimit, 1)
 				if overReplicas {
 					// A refusal grants nothing here, since repair wants one; release whatever was granted all the same.
 					reservations.Release()
@@ -292,7 +292,7 @@ func (r *Repair) commitReboot(ctx context.Context, candidate *Candidate) (bool, 
 		return false, nil
 	}
 	// A node that counts toward no budget, such as one that hasn't initialized, holds nothing and is always admitted.
-	hold := r.nodePools.ReserveDisruption(nodeClaim.Name, nodepool.ReservationTTL, budgetAllows(r.clock, r.Reason()))
+	hold := r.queue.deletion.ReserveDisruption(nodeClaim.Name, nodepool.ReservationTTL, budgetAllows(r.clock, r.Reason()))
 	if hold == nil {
 		return false, nil
 	}

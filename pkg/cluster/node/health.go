@@ -27,8 +27,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/bound"
-
 	"github.com/awslabs/operatorpkg/state"
 )
 
@@ -71,7 +69,9 @@ func (n Count) Equal(o Count) bool { return n == o }
 // hold back from repair, or release.
 type Unhealthy[K comparable] struct {
 	// byKey indexes each unhealthy Node under the key whose counts count it.
-	byKey *Index[K]
+	byKey *state.Index[string, *corev1.Node, Derived, K]
+	// nodes is the Node store byKey is built into.
+	nodes Reader
 	// counts is the Source of the store the counts are on, narrowed to the counts: it enqueues a request for the key
 	// whose counts changed, which keyOf reads back.
 	counts source.SyncingSource
@@ -82,9 +82,9 @@ type Unhealthy[K comparable] struct {
 // NewUnhealthy returns the unhealthy Nodes byKey, an index the Node store nodes was built with, indexes under the key of
 // the counts counts is the Source of, whose
 // requests keyOf reads the key of.
-func NewUnhealthy[K comparable](nodes *Store, byKey *state.Index[string, *corev1.Node, Derived, K], counts source.SyncingSource,
+func NewUnhealthy[K comparable](nodes Reader, byKey *state.Index[string, *corev1.Node, Derived, K], counts source.SyncingSource,
 	keyOf func(reconcile.Request) K) *Unhealthy[K] {
-	return &Unhealthy[K]{byKey: bound.New(byKey, nodes.Reader), counts: counts, keyOf: keyOf}
+	return &Unhealthy[K]{byKey: byKey, nodes: nodes, counts: counts, keyOf: keyOf}
 }
 
 // Source enqueues, by name, the unhealthy Nodes counted under a key whenever that key's counts change, and once each
@@ -118,7 +118,7 @@ type unhealthyQueue[K comparable] struct {
 }
 
 func (q unhealthyQueue[K]) Add(r reconcile.Request) {
-	for name, e := range q.src.u.byKey.List(q.src.u.keyOf(r), client.UnsafeDisableDeepCopy) {
+	for name, e := range q.src.u.byKey.List(q.src.u.nodes, q.src.u.keyOf(r), client.UnsafeDisableDeepCopy) {
 		if q.src.enqueue != nil && !q.src.enqueue(e.Object) {
 			continue
 		}

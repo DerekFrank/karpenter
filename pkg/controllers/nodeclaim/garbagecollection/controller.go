@@ -53,22 +53,20 @@ type Controller struct {
 	clock         clock.Clock
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
-	// nodeClaims are the managed NodeClaims, and nodes and nodesByProviderID the Nodes, which find a suspect NodeClaim's
+	// nodeClaims are the managed NodeClaims, and nodes the Nodes, which find a suspect NodeClaim's
 	// Nodes by its providerID.
-	nodeClaims        *clusternodeclaim.Store
-	nodes             *clusternode.Store
-	nodesByProviderID *clusternode.Index[string]
+	nodeClaims *clusternodeclaim.Store
+	nodes      *clusternode.Store
 }
 
 func NewController(c clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodeClaims *clusternodeclaim.Store,
-	nodes *clusternode.Store, nodesByProviderID *clusternode.Index[string]) *Controller {
+	nodes *clusternode.Store) *Controller {
 	return &Controller{
-		clock:             c,
-		kubeClient:        kubeClient,
-		cloudProvider:     cloudProvider,
-		nodeClaims:        nodeClaims,
-		nodes:             nodes,
-		nodesByProviderID: nodesByProviderID,
+		clock:         c,
+		kubeClient:    kubeClient,
+		cloudProvider: cloudProvider,
+		nodeClaims:    nodeClaims,
+		nodes:         nodes,
 	}
 }
 
@@ -106,7 +104,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 
 	errs := make([]error, len(nodeClaims))
 	workqueue.ParallelizeUntil(ctx, 20, len(nodeClaims), func(i int) {
-		node, err := nodeclaimutils.NodeForNodeClaimFrom(c.nodesByProviderID, nodeClaims[i])
+		node, err := nodeclaimutils.NodeForNodeClaimFrom(c.nodes.Reader, nodeClaims[i])
 		// Ignore these errors since a registered NodeClaim should only have a NotFound node when
 		// the Node was deleted out from under us and a Duplicate Node is an invalid state
 		if nodeclaimutils.IgnoreDuplicateNodeError(nodeclaimutils.IgnoreNodeNotFoundError(err)) != nil {

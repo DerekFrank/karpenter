@@ -19,8 +19,6 @@ limitations under the License.
 package daemonset
 
 import (
-	"context"
-
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -51,22 +49,16 @@ type Pods = pod.Reader
 // TemplateSubset is the Subset of each DaemonSet's Template.
 type TemplateSubset = state.Subset[types.NamespacedName, *appsv1.DaemonSet, Derived, Template]
 
-// Store is the DaemonSets, by namespaced name: an object store, with each one's Latest pod, and the Subset of each one's
-// Template.
-type Store struct {
-	Reader
-	store *objectStore
-	// templates is the Subset of each DaemonSet's Template.
-	templates *TemplateSubset
-}
+// Store is the DaemonSets, by namespaced name: an object store, with each one's Latest pod. Hand-written until
+// state-gen generates it (B3).
+type Store = objectStore
 
 // New returns the DaemonSet store, which follows from, the newest version of each DaemonSet, with each one's Latest
 // pod from pods, keyed by each pod's controlling DaemonSet.
 func New(from *overlay.Source, pods Pods) *Store {
 	latest := state.DerivedFieldOf[types.NamespacedName, *appsv1.DaemonSet](state.ObjectSubset(pods), ownerOf, latestOf,
 		func(f *Derived) *Latest { return &f.Latest })
-	store := state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived](from, state.WithDerived(latest))
-	return &Store{Reader: store.Reader, store: store, templates: state.SubsetOf(store.Reader, templateOf)}
+	return state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived](from, state.WithDerived(latest))
 }
 
 // ownerOf is the DaemonSet that controls a pod, or none.
@@ -77,12 +69,6 @@ func ownerOf(_ types.NamespacedName, o state.Object[*corev1.Pod]) types.Namespac
 	return types.NamespacedName{}
 }
 
-// Templates is the Subset of each DaemonSet's Template, which a Node's daemon overhead reads from the DaemonSet's side:
-// each DaemonSet's selector resolves the Nodes it schedules to.
-func (d *Store) Templates() *TemplateSubset { return d.templates }
-
-// Start follows the store's source once the manager's caches sync, as a manager runnable that State.Register adds.
-func (d *Store) Start(ctx context.Context) error { return d.store.Start(ctx) }
-
-// Close stops the store.
-func (d *Store) Close() { d.store.Close() }
+// Templates is each DaemonSet's Template, which a Node's daemon overhead reads from the DaemonSet's side: each
+// DaemonSet's selector resolves the Nodes it schedules to. Its In is its Subset of a DaemonSet store.
+var Templates = state.SubsetSpec[types.NamespacedName, *appsv1.DaemonSet, Derived, Template]{Of: templateOf}

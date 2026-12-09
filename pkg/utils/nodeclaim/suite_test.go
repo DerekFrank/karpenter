@@ -211,13 +211,13 @@ var _ = Describe("NodeClaimUtils", func() {
 			cs := NewClusterState(options.ToContext(ctx, test.Options()), env, cloudProvider)
 			nodeClaim := test.NodeClaim(v1.NodeClaim{Status: v1.NodeClaimStatus{ProviderID: node.Spec.ProviderID}})
 
-			_, err := nodeclaimutils.NodeForNodeClaimFrom(cs.NodesByProviderID, nodeClaim)
+			_, err := nodeclaimutils.NodeForNodeClaimFrom(cs.Nodes.Reader, nodeClaim)
 			Expect(nodeclaimutils.IsNodeNotFoundError(err)).To(BeTrue(), "want NotFound with no Node")
-			_, err = nodeclaimutils.NodeForNodeClaimFrom(cs.NodesByProviderID, test.NodeClaim())
+			_, err = nodeclaimutils.NodeForNodeClaimFrom(cs.Nodes.Reader, test.NodeClaim())
 			Expect(nodeclaimutils.IsNodeNotFoundError(err)).To(BeTrue(), "want NotFound for a NodeClaim with no providerID")
 
 			ExpectApplied(ctx, env.Client, node)
-			found, err := nodeclaimutils.NodeForNodeClaimFrom(cs.NodesByProviderID, nodeClaim)
+			found, err := nodeclaimutils.NodeForNodeClaimFrom(cs.Nodes.Reader, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(found.Name).To(Equal(node.Name))
 			// The Node is a copy, not the store's own.
@@ -227,12 +227,12 @@ var _ = Describe("NodeClaimUtils", func() {
 
 			duplicate := test.Node(test.NodeOptions{ProviderID: node.Spec.ProviderID})
 			ExpectApplied(ctx, env.Client, duplicate)
-			_, err = nodeclaimutils.NodeForNodeClaimFrom(cs.NodesByProviderID, nodeClaim)
+			_, err = nodeclaimutils.NodeForNodeClaimFrom(cs.Nodes.Reader, nodeClaim)
 			Expect(nodeclaimutils.IsDuplicateNodeError(err)).To(BeTrue(), "want Duplicate with two Nodes")
-			Expect(nodeclaimutils.AllNodesForNodeClaimFrom(cs.NodesByProviderID, nodeClaim)).To(HaveLen(2))
+			Expect(nodeclaimutils.AllNodesForNodeClaimFrom(cs.Nodes.Reader, nodeClaim)).To(HaveLen(2))
 
 			ExpectDeleted(ctx, env.Client, duplicate)
-			found, err = nodeclaimutils.NodeForNodeClaimFrom(cs.NodesByProviderID, nodeClaim)
+			found, err = nodeclaimutils.NodeForNodeClaimFrom(cs.Nodes.Reader, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(found.Name).To(Equal(node.Name))
 		})

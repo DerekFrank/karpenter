@@ -19,6 +19,7 @@ package pod_test
 import (
 	"context"
 	"fmt"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"testing"
 	"time"
 
@@ -46,6 +47,7 @@ var podController *pod.Controller
 var ctx context.Context
 var env *test.Environment
 var cluster karpentercluster.State
+var podScheduling *clusterpod.Scheduling
 var cloudProvider *fake.CloudProvider
 
 func TestAPIs(t *testing.T) {
@@ -64,7 +66,9 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	cluster = NewClusterState(ctx, env, cloudProvider)
 	podController = pod.NewController(cluster.Pods, cluster.Nodes)
-	Expect(crmetrics.Registry.Register(podController.Collector())).To(Succeed())
+	ExpectRegistered(ctx, env, podController)
+	// The suite decides about pods itself, as the provisioner does, so it claims what the provisioner decides.
+	podScheduling = clusterpod.NewScheduling(env.Clock, cluster.Pods.Reader, clusterpod.Fields.Scheduling.Holds(cluster.Pods))
 	DeferCleanup(func() { crmetrics.Registry.Unregister(podController.Collector()) })
 })
 
@@ -140,7 +144,7 @@ var _ = Describe("Pod Metrics", func() {
 
 		env.Clock.Step(1 * time.Hour)
 		expectApplied(p)
-		cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
+		podScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
 
 		// PodScheduled condition does not exist, emit pods_unbound_time_seconds metric
 		expectApplied(p)
@@ -221,7 +225,7 @@ var _ = Describe("Pod Metrics", func() {
 
 			env.Clock.Step(1 * time.Hour)
 			expectApplied(pod)
-			cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
+			podScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
 
 			// PodScheduled condition does not exist yet, so the unbound metrics are emitted labeled by dynamic_resources.
 			expectApplied(pod)
@@ -296,7 +300,7 @@ var _ = Describe("Pod Metrics", func() {
 
 		env.Clock.Step(1 * time.Hour)
 		expectApplied(p)
-		cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
+		podScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
 		expectApplied(p)
 		_, found := FindMetricWithLabelValues("karpenter_pods_unstarted_time_seconds", map[string]string{
 			"name":      p.GetName(),
@@ -363,7 +367,7 @@ var _ = Describe("Pod Metrics", func() {
 
 		env.Clock.Step(1 * time.Hour)
 		expectApplied(p)
-		cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
+		podScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
 		expectApplied(p)
 		_, found := FindMetricWithLabelValues("karpenter_pods_unstarted_time_seconds", map[string]string{
 			"name":      p.GetName(),
@@ -405,7 +409,7 @@ var _ = Describe("Pod Metrics", func() {
 
 		env.Clock.Step(1 * time.Hour)
 		expectApplied(p)
-		cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
+		podScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
 		expectApplied(p)
 		_, found := FindMetricWithLabelValues("karpenter_pods_unstarted_time_seconds", map[string]string{
 			"name":      p.GetName(),
@@ -454,7 +458,7 @@ var _ = Describe("Pod Metrics", func() {
 		Expect(found).To(BeFalse())
 
 		// Expect the metric to exist now that we've ack'd the pod
-		cluster.PodScheduling.Ack(p)
+		podScheduling.Ack(p)
 		env.Clock.Step(1 * time.Hour)
 
 		_, found = FindMetricWithLabelValues("karpenter_pods_provisioning_scheduling_undecided_time_seconds", map[string]string{
@@ -463,7 +467,7 @@ var _ = Describe("Pod Metrics", func() {
 		})
 		Expect(found).To(BeTrue())
 
-		cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
+		podScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
 
 		_, found = FindMetricWithLabelValues("karpenter_pods_provisioning_scheduling_undecided_time_seconds", map[string]string{
 			"name":      p.GetName(),
@@ -484,7 +488,7 @@ var _ = Describe("Pod Metrics", func() {
 		Expect(found).To(BeFalse())
 
 		// Expect the metric to exist now that we've ack'd the pod
-		cluster.PodScheduling.Ack(p)
+		podScheduling.Ack(p)
 		env.Clock.Step(1 * time.Hour)
 
 		_, found = FindMetricWithLabelValues("karpenter_pods_provisioning_scheduling_undecided_time_seconds", map[string]string{
@@ -506,7 +510,7 @@ var _ = Describe("Pod Metrics", func() {
 		p.Status.Phase = corev1.PodPending
 		expectApplied(p)
 
-		cluster.PodScheduling.Ack(p)
+		podScheduling.Ack(p)
 		env.Clock.Step(1 * time.Hour)
 
 		_, found := FindMetricWithLabelValues("karpenter_pods_provisioning_scheduling_undecided_time_seconds", map[string]string{
@@ -529,7 +533,7 @@ var _ = Describe("Pod Metrics", func() {
 		p.Status.Phase = corev1.PodPending
 		expectApplied(p)
 
-		cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
+		podScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
 
 		_, found := FindMetricWithLabelValues("karpenter_pods_unbound_time_seconds", map[string]string{
 			"name":      p.GetName(),
@@ -579,7 +583,7 @@ var _ = Describe("Pod Metrics", func() {
 		p.Status.Phase = corev1.PodPending
 		expectApplied(p)
 
-		cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
+		podScheduling.MarkDecisions(map[*corev1.Pod]error{}, map[string][]*corev1.Pod{"n1": {p}}, map[string][]*corev1.Pod{"nc1": {p}})
 		_, found := FindMetricWithLabelValues("karpenter_pods_provisioning_unbound_time_seconds", map[string]string{
 			"name":      p.GetName(),
 			"namespace": p.GetNamespace(),
@@ -590,7 +594,7 @@ var _ = Describe("Pod Metrics", func() {
 			"namespace": p.GetNamespace(),
 		})
 		Expect(found).To(BeTrue())
-		cluster.PodScheduling.MarkDecisions(map[*corev1.Pod]error{p: fmt.Errorf("ignoring pod")}, map[string][]*corev1.Pod{}, map[string][]*corev1.Pod{"nc1": {p}})
+		podScheduling.MarkDecisions(map[*corev1.Pod]error{p: fmt.Errorf("ignoring pod")}, map[string][]*corev1.Pod{}, map[string][]*corev1.Pod{"nc1": {p}})
 		_, found = FindMetricWithLabelValues("karpenter_pods_provisioning_unbound_time_seconds", map[string]string{
 			"name":      p.GetName(),
 			"namespace": p.GetNamespace(),
@@ -609,7 +613,7 @@ var _ = Describe("Pod Metrics", func() {
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", LastTransitionTime: metav1.Now()}}
 		expectApplied(node, p)
 
-		cluster.PodScheduling.Ack(p)
+		podScheduling.Ack(p)
 
 		_, found := FindMetricWithLabelValues("karpenter_pods_provisioning_scheduling_undecided_time_seconds", map[string]string{
 			"name":      p.GetName(),
@@ -631,7 +635,7 @@ var _ = Describe("Pod Metrics", func() {
 		p.Status.Phase = corev1.PodPending
 		expectApplied(p)
 
-		cluster.PodScheduling.Ack(p)
+		podScheduling.Ack(p)
 
 		_, found := FindMetricWithLabelValues("karpenter_pods_provisioning_scheduling_undecided_time_seconds", map[string]string{
 			"name":      p.GetName(),

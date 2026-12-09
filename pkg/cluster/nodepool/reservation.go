@@ -26,6 +26,7 @@ import (
 
 	"github.com/awslabs/operatorpkg/state"
 
+	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/internal/holds"
 )
 
@@ -63,11 +64,24 @@ func NodeClaimName(nodePoolName string) string {
 // oneActive is what's held for a NodeClaim about to be created against its NodePool's NodeClaims counts.
 func oneActive(NodeClaimCounts, bool) NodeClaimCounts { return NodeClaimCounts{Active: 1} }
 
+// Replicas is the handle of what's held against the NodePools' NodeClaims counts, their node limits and replicas, for
+// NodeClaims about to be created: the static NodePools' replicas and their replacements. It's shared by static
+// provisioning and disruption, so cluster.New claims Fields.NodeClaims and hands it to both.
+type Replicas struct {
+	held *state.Holds[string, string, *v1.NodePool, Derived, NodeClaimCounts]
+}
+
+// NewReplicas returns the handle of the NodePools' NodeClaims counts' holds, written through held, the holds of
+// Fields.NodeClaims its writer claimed.
+func NewReplicas(held *state.Holds[string, string, *v1.NodePool, Derived, NodeClaimCounts]) *Replicas {
+	return &Replicas{held: held}
+}
+
 // reserveNodes holds one active node for each of up to wanted NodeClaims, each named anew (NodeClaimName), while admit
 // accepts the NodePool's fields with it held, under one hold of the store's lock, and returns a Reservation for each.
-func (n *Store) reserveNodes(nodePoolName string, wanted int64, admit func(Derived) bool) Reservations {
+func (n *Replicas) reserveNodes(nodePoolName string, wanted int64, admit func(Derived) bool) Reservations {
 	var names []string
-	holds := n.counts.ReserveEach(func(yield func(string) bool) {
+	holds := n.held.ReserveEach(func(yield func(string) bool) {
 		for range max(0, wanted) {
 			names = append(names, NodeClaimName(nodePoolName))
 			if !yield(names[len(names)-1]) {
@@ -87,7 +101,7 @@ func (n *Store) reserveNodes(nodePoolName string, wanted int64, admit func(Deriv
 // exceeding limit, and returns a Reservation for each. Each admit checks both bounds under the store's lock, and the
 // reservations are granted under one hold of it, so a node another controller reserves meanwhile, such as a disruption
 // replacement, counts against replicas however the two interleave.
-func (n *Store) ReserveReplicas(nodePoolName string, replicas, limit int64) Reservations {
+func (n *Replicas) ReserveReplicas(nodePoolName string, replicas, limit int64) Reservations {
 	return n.reserveNodes(nodePoolName, replicas, func(f Derived) bool {
 		return int64(f.NodeClaims.Active) <= replicas && int64(f.NodeClaims.Active+f.NodeClaims.Deleting) <= limit
 	})
@@ -100,7 +114,7 @@ func (n *Store) ReserveReplicas(nodePoolName string, replicas, limit int64) Rese
 // replacement is never staged while a scale-down is due or another reserver's nodes already fill replicas. A
 // replacement's own hold, and those granted before it, aren't counted against replicas, since each replaces a node that
 // counts as active until it's marked.
-func (n *Store) ReserveReplacements(nodePoolName string, replicas, limit, wanted int64) (Reservations, bool) {
+func (n *Replicas) ReserveReplacements(nodePoolName string, replicas, limit, wanted int64) (Reservations, bool) {
 	var granted int
 	var overReplicas bool
 	reservations := n.reserveNodes(nodePoolName, wanted, func(f Derived) bool {
@@ -117,6 +131,18 @@ func (n *Store) ReserveReplacements(nodePoolName string, replicas, limit, wanted
 	return reservations, overReplicas
 }
 
+// UsageReservations is the handle of what's held against the NodePools' Usage, their resource limits, for NodeClaims
+// about to be created, for the provisioner, its one writer.
+type UsageReservations struct {
+	held *state.Holds[string, string, *v1.NodePool, Derived, Usage]
+}
+
+// NewUsageReservations returns the handle of the NodePools' Usage holds, written through held, the holds of
+// Fields.Usage its writer claimed.
+func NewUsageReservations(held *state.Holds[string, string, *v1.NodePool, Derived, Usage]) *UsageReservations {
+	return &UsageReservations{held: held}
+}
+
 // ReserveResources holds value, the most a NodeClaim could launch with and one resources.Node, as the contribution of
 // the NodeClaim nodeClaimName, which a caller is about to create, to its NodePool's Usage, without Usage exceeding a
 // limit, and returns the hold, or nil if it doesn't fit. Once the NodeClaim counts a capacity, the largest it could
@@ -125,9 +151,9 @@ func (n *Store) ReserveReplacements(nodePoolName string, replicas, limit, wanted
 // now and stop counting before the new one launches, such as the candidates a disruption command replaces, so what
 // they count is credited. The caller Releases the hold if the create definitely failed, and otherwise leaves it to
 // ReservationTTL.
-func (n *Store) ReserveResources(nodeClaimName, nodePoolName string, limits, value corev1.ResourceList, replacing []string) *state.Hold {
+func (n *UsageReservations) ReserveResources(nodeClaimName, nodePoolName string, limits, value corev1.ResourceList, replacing []string) *state.Hold {
 	// A refused Reserve returns a nil hold.
-	hold, _, _ := n.usage.Reserve(nodeClaimName, []string{nodePoolName},
+	hold, _, _ := n.held.Reserve(nodeClaimName, []string{nodePoolName},
 		func(Usage, bool) Usage { return Usage{Resources: value} },
 		ReservationTTL, replacing, func(_ string, e Entry) bool { return holds.WithinLimits(limits, e.Derived.Usage.Resources) })
 	return hold
@@ -139,7 +165,7 @@ func disrupting(Disruption, bool) Disruption { return Disruption{Nodes: 1, Disru
 
 // ReserveDisruption holds the NodeClaim nodeClaimName as one node disrupting in its NodePool's Disruption counts, for
 // ttl, for a caller about to disrupt it: to mark it for deletion (Deletion.Reserve), or to write a reboot's Rebooting
-// condition. allows accepts the NodePool's entry with it counted, under the store's lock, so two decisions can't both
+// condition. It's the Deletion handle's, which holds Fields.Disruption. allows accepts the NodePool's entry with it counted, under the store's lock, so two decisions can't both
 // spend a budget's last disruption; it's pure, cheap and never blocks, and sees the NodePool's object, nil if cluster
 // state doesn't hold it. It returns the hold, or nil if allows refused or cluster state doesn't hold the NodeClaim.
 //
@@ -148,8 +174,8 @@ func disrupting(Disruption, bool) Disruption { return Disruption{Nodes: 1, Disru
 // empty hold. Its own contribution says so under the store's lock (Disruption.Covers). Once the NodeClaim
 // counts as disrupting, its own contribution replaces the hold in the commit that counts it. The caller Releases the
 // hold if its write definitely failed, and otherwise leaves it to ttl.
-func (n *Store) ReserveDisruption(nodeClaimName string, ttl time.Duration, allows func(Entry) bool) *state.Hold {
-	e, ok := n.nodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
+func (d *Deletion) ReserveDisruption(nodeClaimName string, ttl time.Duration, allows func(Entry) bool) *state.Hold {
+	e, ok := d.nodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
 	if !ok {
 		return nil
 	}
@@ -158,7 +184,7 @@ func (n *Store) ReserveDisruption(nodeClaimName string, ttl time.Duration, allow
 		return &state.Hold{}
 	}
 	// A refused Reserve returns a nil hold.
-	hold, _, _ := n.disruption.Reserve(nodeClaimName, []string{nodePoolName}, disrupting, ttl, nil,
+	hold, _, _ := d.disruption.Reserve(nodeClaimName, []string{nodePoolName}, disrupting, ttl, nil,
 		func(_ string, e Entry) bool { return allows(e) })
 	return hold
 }

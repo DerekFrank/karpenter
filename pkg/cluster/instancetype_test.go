@@ -71,10 +71,10 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("b"), fake.NewInstanceType("a")})
 		Expect(publish()).To(Equal(reconcile.Result{RequeueAfter: instancetype.Resync}))
 
-		its, ok := cs.InstanceTypes.NodeClass(ref)
+		its, ok := instancetype.NodeClass(cs.InstanceTypes, ref)
 		Expect(ok).To(BeTrue())
 		Expect(names(its)).To(Equal([]string{"a", "b"}))
-		e, ok := cs.InstanceTypes.Get(instancetype.Key{NodeClass: ref, Name: "a"})
+		e, ok := cs.InstanceTypes.InstanceTypes.Get(instancetype.Key{NodeClass: ref, Name: "a"})
 		Expect(ok).To(BeTrue())
 		Expect(e.Object.Generation).To(Equal(nodeClass.Generation))
 		count := 0
@@ -84,7 +84,7 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 			count++
 		}
 		Expect(count).To(Equal(len(e.Object.Offerings)))
-		nc, ok := cs.NodeClasses.Get(ref)
+		nc, ok := nodeclass.Get(cs.NodeClasses, ref)
 		Expect(ok).To(BeTrue())
 		Expect(nodeclass.ProgressOf(nc).Published).To(Equal(nodeClass.Generation))
 		Expect(nodeclass.Published(nc)).To(BeTrue())
@@ -92,33 +92,33 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 	It("should not read a recreated NodeClass as published until its new generation is", func() {
 		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("a")})
 		publish()
-		nc, ok := cs.NodeClasses.Get(ref)
+		nc, ok := nodeclass.Get(cs.NodeClasses, ref)
 		Expect(ok).To(BeTrue())
 		Expect(nodeclass.Published(nc)).To(BeTrue())
 		uid, generation := nodeClass.UID, nodeClass.Generation
 
 		ExpectDeleted(ctx, env.Client, nodeClass)
-		Eventually(func() bool { _, ok := cs.NodeClasses.Get(ref); return ok }).Should(BeFalse())
+		Eventually(func() bool { _, ok := nodeclass.Get(cs.NodeClasses, ref); return ok }).Should(BeFalse())
 		recreated := test.DefaultNodeClass()
 		ExpectApplied(ctx, env.Client, recreated)
 		Eventually(func() types.UID {
-			e, ok := cs.NodeClasses.Get(ref)
+			e, ok := nodeclass.Get(cs.NodeClasses, ref)
 			if !ok {
 				return ""
 			}
 			return e.Object.GetUID()
 		}).ShouldNot(Or(BeEmpty(), Equal(uid)))
-		nc, _ = cs.NodeClasses.Get(ref)
+		nc, _ = nodeclass.Get(cs.NodeClasses, ref)
 		// The recreated NodeClass starts at the generation its predecessor was published at.
 		Expect(nc.Object.GetGeneration()).To(Equal(generation))
 		Expect(nodeclass.Published(nc)).To(BeFalse(), "the recreated NodeClass reads its predecessor's published generation")
 		Expect(nodeclass.FeedStatusOf(nc, true)).To(Equal(nodeclass.FeedPending))
 		Expect(nodeclass.ProgressOf(nc)).To(BeZero())
-		_, synced := cs.InstanceTypes.NodeClass(ref)
+		_, synced := instancetype.NodeClass(cs.InstanceTypes, ref)
 		Expect(synced).To(BeFalse())
 
 		publish()
-		nc, _ = cs.NodeClasses.Get(ref)
+		nc, _ = nodeclass.Get(cs.NodeClasses, ref)
 		Expect(nodeclass.Published(nc)).To(BeTrue())
 	})
 	It("should keep the published set while the provider hasn't observed the NodeClass's generation", func() {
@@ -128,7 +128,7 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 		cloudProvider.SetObservedGeneration(ref.Name, nodeClass.Generation-1)
 		Expect(publish().Requeue).To(BeTrue()) //nolint:staticcheck // the feed requeues with backoff
 
-		its, ok := cs.InstanceTypes.NodeClass(ref)
+		its, ok := instancetype.NodeClass(cs.InstanceTypes, ref)
 		Expect(ok).To(BeTrue())
 		Expect(names(its)).To(Equal([]string{"a"}))
 	})
@@ -137,7 +137,7 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 		publish()
 		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("b")})
 		publish()
-		its, _ := cs.InstanceTypes.NodeClass(ref)
+		its, _ := instancetype.NodeClass(cs.InstanceTypes, ref)
 		Expect(names(its)).To(Equal([]string{"b"}))
 		for range offeringsOf(cs, instancetype.Key{NodeClass: ref, Name: "a"}) {
 			Fail("an offering of a dropped instance type remains")
@@ -145,7 +145,7 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 
 		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{})
 		publish()
-		its, ok := cs.InstanceTypes.NodeClass(ref)
+		its, ok := instancetype.NodeClass(cs.InstanceTypes, ref)
 		Expect(ok).To(BeTrue(), "an empty set is published")
 		Expect(its).To(BeEmpty())
 		for range cs.InstanceTypes.Offerings.List() {
@@ -156,9 +156,9 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 		resources := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
 		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("a", fake.WithResources(resources))})
 		publish()
-		before, _ := cs.InstanceTypes.Get(instancetype.Key{NodeClass: ref, Name: "a"})
+		before, _ := cs.InstanceTypes.InstanceTypes.Get(instancetype.Key{NodeClass: ref, Name: "a"})
 		var changes atomic.Int64
-		stop := statetest.Notified(state.Wake(nil, cs.InstanceTypes.Source(nil), cs.InstanceTypes.Offerings.Source(nil)), func(reconcile.Request) {
+		stop := statetest.Notified(state.Wake(nil, cs.InstanceTypes.InstanceTypes.Source(nil), cs.InstanceTypes.Offerings.Source(nil)), func(reconcile.Request) {
 			changes.Add(1)
 		})
 		defer stop()
@@ -167,20 +167,20 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("a", fake.WithResources(resources))})
 		publish()
 		Expect(changes.Load()).To(BeZero())
-		after, _ := cs.InstanceTypes.Get(instancetype.Key{NodeClass: ref, Name: "a"})
+		after, _ := cs.InstanceTypes.InstanceTypes.Get(instancetype.Key{NodeClass: ref, Name: "a"})
 		Expect(after.Object.InstanceType).To(BeIdenticalTo(before.Object.InstanceType), "the stored instance type, and what it caches, stays")
 	})
 	It("should keep a NodeClass's instance types published once no NodePool references it, and drop them once it's deleted", func() {
 		publish()
-		Expect(cs.InstanceTypes.Synced(ref)).To(BeTrue())
+		Expect(instancetype.Synced(cs.InstanceTypes, ref)).To(BeTrue())
 		ExpectDeleted(ctx, env.Client, nodePool)
 		Expect(publish()).To(Equal(reconcile.Result{RequeueAfter: instancetype.Resync}), "a NodeClass no NodePool references is polled")
-		Expect(cs.InstanceTypes.Synced(ref)).To(BeTrue())
+		Expect(instancetype.Synced(cs.InstanceTypes, ref)).To(BeTrue())
 		Expect(instanceTypesOf(cs, ref)).ToNot(BeEmpty())
 
 		ExpectDeleted(ctx, env.Client, nodeClass)
 		Expect(publish()).To(Equal(reconcile.Result{}), "a NodeClass that's gone isn't polled")
-		Expect(cs.InstanceTypes.Synced(ref)).To(BeFalse())
+		Expect(instancetype.Synced(cs.InstanceTypes, ref)).To(BeFalse())
 		Expect(instanceTypesOf(cs, ref)).To(BeEmpty())
 	})
 	It("should keep the published set when the provider fails", func() {
@@ -189,7 +189,7 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 		cloudProvider.SetErrorForNodeClass(ref.Name, errors.New("unavailable"))
 		_, err := feedOf(cs).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}})
 		Expect(err).To(HaveOccurred())
-		its, ok := cs.InstanceTypes.NodeClass(ref)
+		its, ok := instancetype.NodeClass(cs.InstanceTypes, ref)
 		Expect(ok).To(BeTrue())
 		Expect(names(its)).To(Equal([]string{"a"}))
 	})
@@ -201,16 +201,16 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 		}}
 		s := karpentercluster.New(ctx, env.Clock, env.Overlay, provider)
 		DeferCleanup(s.Close)
-		Eventually(func() bool { _, ok := s.NodeClasses.Get(ref); return ok }).Should(BeTrue())
-		result, err := instancetype.NewController(provider, s.NodeClasses, s.InstanceTypePublisher).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}})
+		Eventually(func() bool { _, ok := nodeclass.Get(s.NodeClasses, ref); return ok }).Should(BeTrue())
+		result, err := karpentercluster.Feed(s, provider).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(result.Requeue).To(BeTrue()) //nolint:staticcheck // the conflict requeues
-		Expect(s.InstanceTypes.Synced(ref)).To(BeFalse())
+		Expect(instancetype.Synced(s.InstanceTypes, ref)).To(BeFalse())
 		// The change woke the feed again; this time the NodeClass holds still.
 		provider.change = nil
-		Expect(lo.Must(instancetype.NewController(provider, s.NodeClasses, s.InstanceTypePublisher).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}}))).
+		Expect(lo.Must(karpentercluster.Feed(s, provider).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}}))).
 			To(Equal(reconcile.Result{RequeueAfter: instancetype.Resync}))
-		Expect(s.InstanceTypes.Synced(ref)).To(BeTrue())
+		Expect(instancetype.Synced(s.InstanceTypes, ref)).To(BeTrue())
 	})
 	Context("NodePool", func() {
 		var s karpentercluster.State
@@ -219,40 +219,43 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 			s = karpentercluster.New(gated, env.Clock, env.Overlay, cloudProvider)
 			DeferCleanup(s.Close)
 			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("a", fake.WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}))})
-			Eventually(func() bool { _, ok := s.NodeClasses.Get(ref); return ok }).Should(BeTrue())
+			Eventually(func() bool { _, ok := nodeclass.Get(s.NodeClasses, ref); return ok }).Should(BeTrue())
 			Expect(lo.Must(feedOf(s).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}})).Requeue).To(BeFalse()) //nolint:staticcheck // publishes once
 		})
 		key := func() instancetype.Key {
 			return instancetype.Key{NodeClass: ref, Name: "a"}
 		}
 		It("should wait for the NodeClass's overlays to be evaluated with the NodeOverlay feature gate", func() {
-			_, ok := s.InstanceTypes.NodePool(nodePool)
+			_, ok := instancetype.NodePool(s.InstanceTypes, nodePool)
 			Expect(ok).To(BeFalse())
-			s.Adjustments.Publish(nil, nil, map[v1.NodeClassReference]int64{ref: publishedOf(s, ref)})
-			its, ok := s.InstanceTypes.NodePool(nodePool)
+			s.Adjustments.Publish(nil, nil)
+			karpentercluster.Evaluations(s).Record(map[v1.NodeClassReference]int64{ref: publishedOf(s, ref)})
+			its, ok := instancetype.NodePool(s.InstanceTypes, nodePool)
 			Expect(ok).To(BeTrue())
 			Expect(its[0]).To(BeIdenticalTo(cloudProvider.InstanceTypeList()[0]), "an instance type no overlay adjusts is the provider's own")
 		})
 		It("should read a republished NodeClass's overlays as unevaluated until they're evaluated at its new generation", func() {
 			evaluated := publishedOf(s, ref)
-			s.Adjustments.Publish(nil, nil, map[v1.NodeClassReference]int64{ref: evaluated})
-			_, ok := s.InstanceTypes.NodePool(nodePool)
+			s.Adjustments.Publish(nil, nil)
+			karpentercluster.Evaluations(s).Record(map[v1.NodeClassReference]int64{ref: evaluated})
+			_, ok := instancetype.NodePool(s.InstanceTypes, nodePool)
 			Expect(ok).To(BeTrue())
 
 			stored := nodeClass.DeepCopy()
 			nodeClass.Spec.Tags = map[string]string{"republish": test.RandomName()}
 			Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
 			Eventually(func(g Gomega) {
-				nc, _ := s.NodeClasses.Get(ref)
+				nc, _ := nodeclass.Get(s.NodeClasses, ref)
 				g.Expect(nc.Object.GetGeneration()).To(BeNumerically(">", evaluated))
 			}).Should(Succeed())
 			Expect(lo.Must(feedOf(s).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}})).Requeue).To(BeFalse()) //nolint:staticcheck // publishes once
 			Expect(publishedOf(s, ref)).To(BeNumerically(">", evaluated))
-			_, ok = s.InstanceTypes.NodePool(nodePool)
+			_, ok = instancetype.NodePool(s.InstanceTypes, nodePool)
 			Expect(ok).To(BeFalse(), "the overlays were evaluated at the generation the republish replaced")
 
-			s.Adjustments.Publish(nil, nil, map[v1.NodeClassReference]int64{ref: publishedOf(s, ref)})
-			_, ok = s.InstanceTypes.NodePool(nodePool)
+			s.Adjustments.Publish(nil, nil)
+			karpentercluster.Evaluations(s).Record(map[v1.NodeClassReference]int64{ref: publishedOf(s, ref)})
+			_, ok = instancetype.NodePool(s.InstanceTypes, nodePool)
 			Expect(ok).To(BeTrue())
 		})
 		It("should apply the highest weight adjustments whose condition the NodePool meets", func() {
@@ -269,10 +272,10 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 				map[instancetype.OfferingKey]instancetype.PriceOverlays{instancetype.OfferingKeyOf(key(), offering): {
 					{Overlay: "other", Weight: 30, Condition: other, Price: "100"},
 					{Overlay: "mine", Weight: 20, Condition: mine, Price: "+1"},
-				}},
-				map[v1.NodeClassReference]int64{ref: publishedOf(s, ref)})
+				}})
+			karpentercluster.Evaluations(s).Record(map[v1.NodeClassReference]int64{ref: publishedOf(s, ref)})
 			Eventually(func(g Gomega) {
-				its, ok := s.InstanceTypes.NodePool(nodePool)
+				its, ok := instancetype.NodePool(s.InstanceTypes, nodePool)
 				g.Expect(ok).To(BeTrue())
 				g.Expect(its[0].Capacity.Cpu().String()).To(Equal("4"))
 				g.Expect(its[0].Capacity.Memory().String()).To(Equal("1Gi"))
@@ -282,14 +285,15 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 			Expect(offering.Price).ToNot(BeNumerically("~", 101, 0.0001))
 			// Another NodePool meets neither condition and reads the provider's own.
 			np := test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "unadjusted"}})
-			its, ok := s.InstanceTypes.NodePool(np)
+			its, ok := instancetype.NodePool(s.InstanceTypes, np)
 			Expect(ok).To(BeTrue())
 			Expect(its[0]).To(BeIdenticalTo(it))
 
 			// Dropping the adjustments leaves the provider's own.
-			s.Adjustments.Publish(nil, nil, map[v1.NodeClassReference]int64{ref: publishedOf(s, ref)})
+			s.Adjustments.Publish(nil, nil)
+			karpentercluster.Evaluations(s).Record(map[v1.NodeClassReference]int64{ref: publishedOf(s, ref)})
 			Eventually(func(g Gomega) {
-				its, _ := s.InstanceTypes.NodePool(nodePool)
+				its, _ := instancetype.NodePool(s.InstanceTypes, nodePool)
 				g.Expect(its[0]).To(BeIdenticalTo(it))
 			}).Should(Succeed())
 		})
@@ -310,7 +314,7 @@ func offeringsOf(s karpentercluster.State, key instancetype.Key) map[instancetyp
 // instanceTypesOf returns the instance types of the NodeClass ref names that s holds, by key, synced or not.
 func instanceTypesOf(s karpentercluster.State, ref v1.NodeClassReference) map[instancetype.Key]instancetype.Entry {
 	its := map[instancetype.Key]instancetype.Entry{}
-	for k, e := range s.InstanceTypes.List() {
+	for k, e := range s.InstanceTypes.InstanceTypes.List() {
 		if k.NodeClass == ref && e.Object.InstanceType != nil {
 			its[k] = e
 		}
@@ -320,13 +324,13 @@ func instanceTypesOf(s karpentercluster.State, ref v1.NodeClassReference) map[in
 
 // publishedOf returns the NodeClass's published generation, which the NodeOverlay evaluation evaluates the overlays at.
 func publishedOf(s karpentercluster.State, ref v1.NodeClassReference) int64 {
-	e, _ := s.NodeClasses.Get(ref)
+	e, _ := nodeclass.Get(s.NodeClasses, ref)
 	return nodeclass.ProgressOf(e).Published
 }
 
 // feedOf is an instance type feed of s, publishing the suite's provider's instance types.
 func feedOf(s karpentercluster.State) *instancetype.Controller {
-	return instancetype.NewController(cloudProvider, s.NodeClasses, s.InstanceTypePublisher)
+	return karpentercluster.Feed(s, cloudProvider)
 }
 
 // changingProvider calls change, if it's set, each time it reports instance types, as a NodeClass that changes while

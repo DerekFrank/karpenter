@@ -34,10 +34,8 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/bound"
 	"sigs.k8s.io/karpenter/pkg/cluster/internal/holds"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -98,7 +96,7 @@ type Derived struct {
 	Nominations Nominations
 	// BufferPods is how many virtual CapacityBuffer pods the provisioner's last scheduling pass placed on the node, a
 	// held-only field the BufferPods handle sets, which goes with the NodeClaim, so that a NodeClaim recreated under the
-	// name doesn't read it. Read it through BufferPodCount.
+	// name doesn't read it. Read it through BufferPodsOf.
 	//
 	// +state:holds
 	BufferPods BufferPodCount
@@ -160,10 +158,6 @@ type LinkedNode struct {
 	DaemonOverhead *node.DaemonOverhead
 }
 
-// Index is an index of the NodeClaims by values of type V bound to the NodeClaim store, such as
-// NodeClaimsByProviderID.
-type Index[V comparable] = bound.Index[string, *v1.NodeClaim, Derived, V]
-
 // Store is the NodeClaims of the cloud provider's node classes, by name: an object store over the newest version of
 // each NodeClaim, and the store of managed nodes, launched or in flight. The NodeClaim is the source of truth for
 // Karpenter's view of the nodes it manages, so the holds on a node, its deletion mark, nominations and buffer pods, live
@@ -172,24 +166,15 @@ type Index[V comparable] = bound.Index[string, *v1.NodeClaim, Derived, V]
 //
 // It's the one object store with a filter: a NodeClaim of another provider's node class is no node of Karpenter's, and
 // every reader, a DerivedField's key, a List, a Get and a controller's source, would otherwise have to leave it out.
-type Store struct {
-	Reader
-	store *objectStore
-	// byProviderID and byNodePool are ByProviderID and ByNodePool, bound to the store.
-	byProviderID *Index[string]
-	byNodePool   *Index[string]
-	// disruptionInputs is DisruptionInputs.
-	disruptionInputs *state.Subset[string, *v1.NodeClaim, Derived, disruptionInputs]
-	// objects is the Subset of each NodeClaim's entry that is the NodeClaim, for a DerivedField that reads it alone.
-	objects *ObjectSubset
-}
+// Hand-written until state-gen generates it (B3).
+type Store = objectStore
 
 // objectOf is the object subset of a NodeClaim's entry, for an index or a DerivedField that reads the NodeClaim alone,
 // so that a write of the NodeClaim's Derived, such as each of its launch options' LaunchOption, indexes nothing.
 func objectOf(_ string, e Entry) Object { return Object{Object: e.Object} }
 
 var (
-	// ByProviderID indexes the NodeClaims by providerID (State.NodeClaimsByProviderID).
+	// ByProviderID indexes the NodeClaims by providerID.
 	ByProviderID = state.IndexOnSubset(objectOf, func(_ string, o Object) []string {
 		return lo.Ternary(o.Object.Status.ProviderID != "", []string{o.Object.Status.ProviderID}, nil)
 	})
@@ -212,9 +197,9 @@ var deleting = state.DeriveFromSelf(objectOf, func(name string, _ Object) string
 // New returns the NodeClaim store, which follows from, the newest version of each NodeClaim of a NodeClass kind in
 // managed, with the fields derived about each: its Deleting, from its own object; its Linked Node, from nodes; its
 // Nominations, from pods; its InstanceTypes, PricedInstanceType, PriceOverlays and NodeClassEvaluated, from
-// instanceTypes and nodeClasses; its LaunchCapacity, from those; and its Cost, priced with ctx.
-func New(ctx context.Context, clk clock.Clock, from *overlay.Source, managed []schema.GroupKind, nodes *node.Store, pods *pod.Store,
-	instanceTypes *instancetype.Store, nodeClasses *nodeclass.Store) *Store {
+// instanceTypes and its NodeClasses; its LaunchCapacity, from those; and its Cost, priced with ctx.
+func New(ctx context.Context, clk clock.Clock, from *overlay.Source, managed []schema.GroupKind, nodes node.Reader, pods pod.Reader,
+	instanceTypes *instancetype.Stores) *Store {
 	opts := []state.StoreOption{state.WithClock(clk),
 		state.WithFilter(func(nodeClaim *v1.NodeClaim) bool {
 			return nodeClaim.Spec.NodeClassRef != nil && slices.Contains(managed, nodeClaim.Spec.NodeClassRef.GroupKind())
@@ -222,25 +207,17 @@ func New(ctx context.Context, clk clock.Clock, from *overlay.Source, managed []s
 		state.WithIndex(ByProviderID), state.WithIndex(byUID), state.WithIndex(ByNodePool),
 		state.WithDerived(deleting), state.WithDerived(linked(nodes)), state.WithDerived(nominations(pods)),
 	}
-	opts = append(opts, instanceTypesOf(instanceTypes, nodeClasses)...)
+	opts = append(opts, instanceTypesOf(instanceTypes)...)
 	opts = append(opts, state.WithDerived(launchCapacity), state.WithDerived(costOf(ctx)))
-	store := state.NewObjectStore[string, *v1.NodeClaim, Derived](from, opts...)
-	return &Store{
-		Reader:           store.Reader,
-		store:            store,
-		byProviderID:     bound.New(ByProviderID, store.Reader),
-		byNodePool:       bound.New(ByNodePool, store.Reader),
-		disruptionInputs: state.SubsetOf(store.Reader, disruptionInputsOf),
-		objects:          state.ObjectSubset(store.Reader),
-	}
+	return state.NewObjectStore[string, *v1.NodeClaim, Derived](from, opts...)
 }
 
 // nominations derives Derived.Nominations from the pods, a held-only field only Set moves: a pod's own contribution is
 // to no NodeClaim, since a nomination holds until its TTL and is never covered, and what it Sets is keyed by the
 // NodeClaim the scheduling pass placed the pod on, an in-flight one among them, which no key from the pod could find.
 // The pod is the source, so a pod that goes, or is recreated, ends its nomination.
-func nominations(pods *pod.Store) *state.DerivedField[types.NamespacedName, string, *v1.NodeClaim, Derived, Nominations] {
-	return state.DerivedFieldOf[string, *v1.NodeClaim](state.ObjectSubset(pods.Reader),
+func nominations(pods pod.Reader) *state.DerivedField[types.NamespacedName, string, *v1.NodeClaim, Derived, Nominations] {
+	return state.DerivedFieldOf[string, *v1.NodeClaim](state.ObjectSubset(pods),
 		func(types.NamespacedName, state.Object[*corev1.Pod]) string { return "" },
 		func(types.NamespacedName, state.Object[*corev1.Pod]) Nominations { return 0 },
 		func(f *Derived) *Nominations { return &f.Nominations })
@@ -250,8 +227,8 @@ func nominations(pods *pod.Store) *state.DerivedField[types.NamespacedName, stri
 // names, by its UID (linkedNodeKey). It reads the Node's whole entry, so a pod bound to the Node changes the
 // NodeClaim's entry too, and its selector resolves through the NodeClaims' UIDs, so a NodeClaim that appears, or is
 // recreated under the name, is joined in its own write.
-func linked(nodes *node.Store) *state.DerivedField[string, string, *v1.NodeClaim, Derived, state.Value[LinkedNode]] {
-	return state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(nodes.Reader), linkedNodeKey, linkedNodeOf,
+func linked(nodes node.Reader) *state.DerivedField[string, string, *v1.NodeClaim, Derived, state.Value[LinkedNode]] {
+	return state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(nodes), linkedNodeKey, linkedNodeOf,
 		func(f *Derived) *LinkedNode { return &f.Linked })
 }
 
@@ -270,11 +247,11 @@ func Nominated(e Entry) bool { return e.Derived.Nominations > 0 }
 
 // HasBufferPods returns whether the provisioner's last scheduling pass placed a virtual buffer pod on the managed node
 // of e, the NodeClaim's entry.
-func (n *Store) HasBufferPods(e Entry) bool { return n.BufferPodCount(e) > 0 }
+func HasBufferPods(e Entry) bool { return BufferPodsOf(e) > 0 }
 
-// BufferPodCount returns how many virtual buffer pods the provisioner's last scheduling pass placed on the managed node
+// BufferPodsOf returns how many virtual buffer pods the provisioner's last scheduling pass placed on the managed node
 // of e, the NodeClaim's entry: a count set for another NodeClaim of the same name went with it.
-func (n *Store) BufferPodCount(e Entry) int { return int(e.Derived.BufferPods) }
+func BufferPodsOf(e Entry) int { return int(e.Derived.BufferPods) }
 
 // linkedNodeKey is the NodeClaim a tracked Node links to: the one whose UID its owner reference names. A Node
 // whose owner reference names another UID, such as one left from an earlier NodeClaim of the same name, links to
@@ -339,21 +316,6 @@ type Object = state.Object[*v1.NodeClaim]
 // ObjectSubset is the Subset of each NodeClaim's entry that is the NodeClaim (Objects).
 type ObjectSubset = state.Subset[string, *v1.NodeClaim, Derived, Object]
 
-// Objects is the Subset of each NodeClaim's entry that is the NodeClaim, for a DerivedField that reads it alone.
-func (n *Store) Objects() *ObjectSubset { return n.objects }
-
-// ByProviderID is ByProviderID bound to the store (State.NodeClaimsByProviderID).
-func (n *Store) ByProviderID() *Index[string] { return n.byProviderID }
-
-// ByNodePool is ByNodePool bound to the store.
-func (n *Store) ByNodePool() *Index[string] { return n.byNodePool }
-
-// Start runs the NodeClaim object store, which State.Register adds to the manager.
-func (n *Store) Start(ctx context.Context) error { return n.store.Start(ctx) }
-
-// Close closes the NodeClaim store.
-func (n *Store) Close() { n.store.Close() }
-
 // DeletingForLimits returns whether a NodeClaim counts as deleting toward its NodePool's Usage and NodeClaims and its
 // quotas' usage: it has a deletionTimestamp or its DisruptionReason condition is true.
 func DeletingForLimits(nodeClaim *v1.NodeClaim) bool {
@@ -367,8 +329,11 @@ type Marks struct {
 	held *state.Holds[string, string, *v1.NodeClaim, Derived, Deleting]
 }
 
-// NewMarks returns the handle of the deletion marks on the NodeClaims' nodes, which holds Derived.Deleting.
-func NewMarks(n *Store) *Marks { return &Marks{held: Fields.Deleting.Holds(n.store)} }
+// NewMarks returns the handle of the deletion marks on the NodeClaims' nodes, written through held, the holds of
+// Fields.Deleting its writer claimed.
+func NewMarks(held *state.Holds[string, string, *v1.NodeClaim, Derived, Deleting]) *Marks {
+	return &Marks{held: held}
+}
 
 // Mark marks the NodeClaim's node for deletion, for ttl from now, so it reads as Deleting and its pods as reschedulable,
 // and returns the mark, which Release ends. It refuses, returning nil, a NodeClaim cluster state no longer holds, and,
@@ -399,8 +364,11 @@ func NominationWindow(ctx context.Context) time.Duration {
 	return max(2*options.FromContext(ctx).BatchMaxDuration, minNominationWindow)
 }
 
-// NewNomination returns the handle of the nominations, which holds Derived.Nominations.
-func NewNomination(n *Store) *Nomination { return &Nomination{held: Fields.Nominations.Holds(n.store)} }
+// NewNomination returns the handle of the nominations, written through held, the holds of Fields.Nominations its
+// writer claimed.
+func NewNomination(held *state.Holds[types.NamespacedName, string, *v1.NodeClaim, Derived, Nominations]) *Nomination {
+	return &Nomination{held: held}
+}
 
 // Nominate records that a scheduling pass placed the pending pods on the NodeClaim's node, each for the
 // NominationWindow of ctx's options from now: a pod nominated again for the same node extends its nomination, without
@@ -424,13 +392,14 @@ func (n *Nomination) Nominate(ctx context.Context, nodeClaimName string, pods ..
 // (Derived.BufferPods), which the provisioner, its one writer, holds: virtual pods never bind, and each pass replaces
 // the whole set.
 type BufferPods struct {
-	nodeClaims *Store
+	nodeClaims Reader
 	held       *state.Holds[string, string, *v1.NodeClaim, Derived, BufferPodCount]
 }
 
-// NewBufferPods returns the handle of the buffer pod counts, which holds Derived.BufferPods.
-func NewBufferPods(n *Store) *BufferPods {
-	return &BufferPods{nodeClaims: n, held: Fields.BufferPods.Holds(n.store)}
+// NewBufferPods returns the handle of the buffer pod counts, read from nodeClaims and written through held, the holds
+// of Fields.BufferPods its writer claimed.
+func NewBufferPods(nodeClaims Reader, held *state.Holds[string, string, *v1.NodeClaim, Derived, BufferPodCount]) *BufferPods {
+	return &BufferPods{nodeClaims: nodeClaims, held: held}
 }
 
 // Replace replaces the buffer pod counts with counts, by NodeClaim name. The provisioner calls it after each

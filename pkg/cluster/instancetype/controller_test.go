@@ -100,12 +100,18 @@ type recordingProvider struct {
 	asked map[string]int
 	items map[string][]*cloudprovider.InstanceType
 	err   error
+	// override, when set, answers every ask in its place, for a spec of a provider the feed can't be rebuilt over: the
+	// feed claims the NodeClasses' feed status once per cluster state.
+	override cloudprovider.CloudProvider
 }
 
-func (p *recordingProvider) InstanceTypes(_ context.Context, nodeClass client.Object) (cloudprovider.InstanceTypeSet, error) {
+func (p *recordingProvider) InstanceTypes(ctx context.Context, nodeClass client.Object) (cloudprovider.InstanceTypeSet, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.asked[nodeClass.GetName()]++
+	if p.override != nil {
+		return p.override.InstanceTypes(ctx, nodeClass)
+	}
 	if p.err != nil {
 		return cloudprovider.InstanceTypeSet{}, p.err
 	}
@@ -155,13 +161,13 @@ func nodePoolFor(name string) *v1.NodePool {
 
 // feedStatus is the feed's status of the NodeClass named name in s.
 func feedStatus(name string) nodeclass.FeedStatus {
-	return nodeclass.FeedStatusOf(s.NodeClasses.Get(refOf(name)))
+	return nodeclass.FeedStatusOf(nodeclass.Get(s.NodeClasses, refOf(name)))
 }
 
 // instanceTypeNames are the names of the NodeClass's instance types s holds, synced or not.
 func instanceTypeNames(name string) []string {
 	var names []string
-	for k, e := range s.InstanceTypes.List() {
+	for k, e := range s.InstanceTypes.InstanceTypes.List() {
 		if k.NodeClass == refOf(name) && e.Object.InstanceType != nil {
 			names = append(names, k.Name)
 		}
@@ -172,7 +178,7 @@ func instanceTypeNames(name string) []string {
 // held waits for s to hold the NodeClass named name.
 func held(name string) {
 	GinkgoHelper()
-	Eventually(func() bool { _, ok := s.NodeClasses.Get(refOf(name)); return ok }).Should(BeTrue())
+	Eventually(func() bool { _, ok := nodeclass.Get(s.NodeClasses, refOf(name)); return ok }).Should(BeTrue())
 }
 
 func request(name string) reconcile.Request {
@@ -184,7 +190,7 @@ var _ = Describe("Feed", func() {
 	var feed *instancetype.Controller
 	BeforeEach(func() {
 		nodeClass = test.NodeClass()
-		feed = instancetype.NewController(provider, s.NodeClasses, s.InstanceTypePublisher)
+		feed = instancetype.NewController(provider, s.NodeClasses, s.InstanceTypes)
 	})
 
 	Context("Under a manager", func() {
@@ -234,7 +240,7 @@ var _ = Describe("Feed", func() {
 			ExpectApplied(ctx, env.Client, nodeClass)
 			Expect(nodeClass.Generation).To(BeNumerically(">", generation))
 			Eventually(func(g Gomega) {
-				e, _ := s.NodeClasses.Get(refOf(nodeClass.Name))
+				e, _ := nodeclass.Get(s.NodeClasses, refOf(nodeClass.Name))
 				g.Expect(nodeclass.ProgressOf(e).Published).To(Equal(nodeClass.Generation))
 				g.Expect(instanceTypeNames(nodeClass.Name)).To(ConsistOf("changed"))
 			}).Should(Succeed())
@@ -285,6 +291,8 @@ var _ = Describe("Feed", func() {
 			nodePool = nodePoolFor(nodeClass.Name)
 			ExpectApplied(ctx, env.Client, nodeClass, nodePool)
 			held(nodeClass.Name)
+			// The feed claims the NodeClasses' feed status in its Register, which the manager doesn't run here.
+			Expect(test.RegisterUnstarted(ctx, feed)).To(Succeed())
 		})
 		It("should ask about and poll every NodeClass, referenced or not, and not one that's gone", func() {
 			Expect(lo.Must(feed.Reconcile(ctx, request(nodeClass.Name)))).To(Equal(reconcile.Result{RequeueAfter: instancetype.Resync}))
@@ -302,7 +310,7 @@ var _ = Describe("Feed", func() {
 			provider.set(nodeClass.Name)
 			Expect(lo.Must(feed.Reconcile(ctx, request(nodeClass.Name)))).To(Equal(reconcile.Result{RequeueAfter: instancetype.Resync}))
 			Expect(feedStatus(nodeClass.Name)).To(Equal(nodeclass.FeedPublished))
-			e, _ := s.NodeClasses.Get(refOf(nodeClass.Name))
+			e, _ := nodeclass.Get(s.NodeClasses, refOf(nodeClass.Name))
 			Expect(nodeclass.ProgressOf(e).Attempted).To(Equal(nodeClass.Generation))
 			Expect(instanceTypeNames(nodeClass.Name)).To(BeEmpty())
 		})
@@ -315,15 +323,16 @@ var _ = Describe("Feed", func() {
 		})
 		It("should leave a NodeClass failed, not pending, when the provider is behind its generation", func() {
 			cloudProvider.SetObservedGeneration(nodeClass.Name, nodeClass.Generation-1)
-			behind := instancetype.NewController(cloudProvider, s.NodeClasses, s.InstanceTypePublisher)
-			result, err := behind.Reconcile(ctx, request(nodeClass.Name))
+			provider.override = cloudProvider
+			result, err := feed.Reconcile(ctx, request(nodeClass.Name))
 			Expect(err).ToNot(HaveOccurred())
 			Expect(result.Requeue).To(BeTrue()) //nolint:staticcheck // the feed requeues with backoff
 			Expect(feedStatus(nodeClass.Name)).To(Equal(nodeclass.FeedFailed))
 		})
 		It("should bound the provider's ask by Timeout, and leave a NodeClass failed, not pending, when it times out", func() {
 			timingOut := &timingOutProvider{CloudProvider: cloudProvider}
-			_, err := instancetype.NewController(timingOut, s.NodeClasses, s.InstanceTypePublisher).Reconcile(ctx, request(nodeClass.Name))
+			provider.override = timingOut
+			_, err := feed.Reconcile(ctx, request(nodeClass.Name))
 			after := time.Now()
 			Expect(err).To(MatchError(context.DeadlineExceeded))
 			deadline := timingOut.deadline.Load()
@@ -346,12 +355,12 @@ var _ = Describe("Feed", func() {
 			lo.Must(feed.Reconcile(ctx, request(nodeClass.Name)))
 			Expect(feedStatus(nodeClass.Name)).To(Equal(nodeclass.FeedPublished))
 			ExpectDeleted(ctx, env.Client, nodeClass)
-			Eventually(func() bool { _, ok := s.NodeClasses.Get(refOf(nodeClass.Name)); return ok }).Should(BeFalse())
+			Eventually(func() bool { _, ok := nodeclass.Get(s.NodeClasses, refOf(nodeClass.Name)); return ok }).Should(BeFalse())
 
 			var drops, publishedAtDrop atomic.Int64
 			var mu sync.Mutex
 			held := len(instanceTypeNames(nodeClass.Name))
-			stop := statetest.Notified(state.Wake(nil, s.InstanceTypes.Source(nil)), func(reconcile.Request) {
+			stop := statetest.Notified(state.Wake(nil, s.InstanceTypes.InstanceTypes.Source(nil)), func(reconcile.Request) {
 				mu.Lock()
 				defer mu.Unlock()
 				n := len(instanceTypeNames(nodeClass.Name))
@@ -361,7 +370,7 @@ var _ = Describe("Feed", func() {
 				}
 				held = n
 				drops.Add(1)
-				if e, _ := s.NodeClasses.Get(refOf(nodeClass.Name), client.UnsafeDisableDeepCopy); nodeclass.ProgressOf(e).Published != 0 {
+				if e, _ := nodeclass.Get(s.NodeClasses, refOf(nodeClass.Name), client.UnsafeDisableDeepCopy); nodeclass.ProgressOf(e).Published != 0 {
 					publishedAtDrop.Add(1)
 				}
 			})
@@ -379,7 +388,7 @@ var _ = Describe("Feed", func() {
 			ExpectApplied(ctx, env.Client, nodeClass, other)
 			Eventually(func() int {
 				n := 0
-				for range s.NodeClasses.List() {
+				for range nodeclass.List(s.NodeClasses) {
 					n++
 				}
 				return n

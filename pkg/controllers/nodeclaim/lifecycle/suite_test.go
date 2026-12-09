@@ -19,6 +19,9 @@ package lifecycle_test
 import (
 	"context"
 	"fmt"
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/events"
 	"strings"
 	"testing"
 	"time"
@@ -63,7 +66,6 @@ var (
 	cs                  karpentercluster.State
 	recorder            *test.EventRecorder
 	nodePools           *nodepool.Store
-	registrations       *nodepool.Registrations
 	// registrationHealthController derives the NodeRegistrationHealthy condition from the outcomes lifecycle records.
 	registrationHealthController *registrationhealth.Controller
 )
@@ -97,10 +99,24 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cloudProvider)
 	nodePools = cs.NodePools
-	registrations = cs.Registrations
-	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cs.PodsBySimulatedNodeClaim, cs.NodeClaimsByProviderID, registrations, nil)
+	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cs.Pods.Reader, cs.NodeClaims.Reader, cs.NodePools, nil)
+	ExpectRegistered(ctx, env, nodeClaimController)
 	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
 })
+
+// newHookController returns a lifecycle controller with hooks, registered on a cluster state of its own, which the
+// suite's cluster state, registration health controller and NodePool store become: the suite's controller claimed the
+// registration outcomes of the cluster state it was built on, and a field's holds have one claimant.
+func newHookController(hooks []cloudprovider.NodeLifecycleHook) *nodeclaimlifecycle.Controller {
+	GinkgoHelper()
+	cs = NewClusterState(ctx, env, cloudProvider)
+	nodePools = cs.NodePools
+	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
+	c := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, events.NewRecorder(&record.FakeRecorder{}),
+		cs.Pods.Reader, cs.NodeClaims.Reader, cs.NodePools, hooks)
+	ExpectRegistered(ctx, env, c)
+	return c
+}
 
 // registrationNodeClass returns the NodeClass the NodePool references, which launch outcomes are recorded against.
 func registrationNodeClass(nodePool *v1.NodePool) *v1alpha1.TestNodeClass {
@@ -122,7 +138,7 @@ func expectRegistrationHealth(nodePool *v1.NodePool, want nodepool.RegistrationS
 	GinkgoHelper()
 	nodePool = ExpectExists(ctx, env.Client, nodePool)
 	nodeClass := ExpectExists(ctx, env.Client, registrationNodeClass(nodePool))
-	Expect(nodePools.RegistrationHealth(nodePool, nodeClass.GetGeneration()).Status).To(Equal(want))
+	Expect(nodepool.RegistrationHealthOf(nodePools.Reader, nodePool, nodeClass.GetGeneration()).Status).To(Equal(want))
 }
 
 var _ = AfterSuite(func() {

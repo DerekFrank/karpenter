@@ -40,14 +40,19 @@ import (
 // StaticDrift is a subreconciler that deletes drifted static candidates.
 type StaticDrift struct {
 	nodePools   *nodepool.Store
+	replicas    *nodepool.Replicas
 	provisioner *provisioning.Provisioner
 	recorder    events.Recorder
 	backoff     *DriftBackoff
 }
 
-func NewStaticDrift(nodePools *nodepool.Store, provisioner *provisioning.Provisioner, recorder events.Recorder, backoff *DriftBackoff) *StaticDrift {
+// NewStaticDrift returns the static drift method, which reserves its replacements against nodePools' NodeClaims counts
+// through replicas.
+func NewStaticDrift(nodePools *nodepool.Store, replicas *nodepool.Replicas, provisioner *provisioning.Provisioner, recorder events.Recorder,
+	backoff *DriftBackoff) *StaticDrift {
 	return &StaticDrift{
 		nodePools:   nodePools,
+		replicas:    replicas,
 		provisioner: provisioner,
 		recorder:    recorder,
 		backoff:     backoff,
@@ -118,7 +123,7 @@ func (d *StaticDrift) ComputeCommands(ctx context.Context, disruptionBudgetMappi
 		// while staging a replacement for each without exceeding the NodePool's node limit; 0 means the pool is at its
 		// limit and can't stage any replacement.
 		// The reservation checks replicas again, atomically, against the nodes other reservers hold too.
-		reservations, overReplicas := d.nodePools.ReserveReplacements(npName, lo.FromPtr(np.Spec.Replicas), nodeLimit, maxDrifts)
+		reservations, overReplicas := d.replicas.ReserveReplacements(npName, lo.FromPtr(np.Spec.Replicas), nodeLimit, maxDrifts)
 		if overReplicas {
 			// Each admit compares the same counts, under the store's lock, so a refusal over replicas comes before any
 			// grant; release whatever was granted all the same.

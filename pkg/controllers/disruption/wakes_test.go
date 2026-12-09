@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
@@ -82,8 +84,8 @@ var _ = Describe("Wakes", func() {
 		Expect(cmds).To(BeEmpty())
 	}
 	BeforeEach(func() {
-		emptiness = disruption.NewEmptiness(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue), disruption.WithValidator(NopValidator{}))
-		controller = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(emptiness))
+		emptiness = disruption.NewEmptiness(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue), disruption.WithValidator(NopValidator{}))
+		controller = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster.Reader, cs.Pods.Reader, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(emptiness))
 		register(controller)
 		wakes = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		DeferCleanup(wakes.ShutDown)
@@ -106,7 +108,7 @@ var _ = Describe("Wakes", func() {
 
 		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 		Expect(env.Client.Status().Update(ctx, pod)).To(Succeed())
-		ExpectNominated(ctx, cs, nodeClaim.Name)
+		expectNominated(nodeClaim.Name)
 		Consistently(drain, 200*time.Millisecond).Should(BeFalse(), "want nothing for the pod's status or the node's nomination")
 
 		pod.Annotations = map[string]string{v1.DoNotDisruptAnnotationKey: "true"}
@@ -116,7 +118,7 @@ var _ = Describe("Wakes", func() {
 
 		// A nominated node is refused its deletion mark, so the nomination lapses first.
 		env.Clock.Step(nodeclaim.NominationWindow(ctx) + time.Second)
-		ExpectMarkedForDeletion(cs, nodeClaim.Name)
+		ExpectMarkedForDeletion(queue.Deletion(), nodeClaim.Name)
 		Expect(drain()).To(BeTrue(), "want a wake for the node's deletion mark")
 	})
 	It("should wake when a NodePool's drift back-off window arms, read it as ended at its end, and wake when the store lapses it", func() {
@@ -161,7 +163,7 @@ var _ = Describe("Wakes", func() {
 		Expect(emptiness.IsConsolidated()).To(BeFalse(), "want consolidation revalidated after the price change")
 	})
 	It("should not skip consolidation on a method the controller didn't register", func() {
-		unregistered := disruption.NewEmptiness(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue), disruption.WithValidator(NopValidator{}))
+		unregistered := disruption.NewEmptiness(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue), disruption.WithValidator(NopValidator{}))
 		_, err := unregistered.ComputeCommands(ctx, map[string]int{})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(unregistered.IsConsolidated()).To(BeFalse())
@@ -170,12 +172,12 @@ var _ = Describe("Wakes", func() {
 		launching := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}}})
 		launching.Status.ProviderID = ""
 		ExpectApplied(ctx, env.Client, launching)
-		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeFalse())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 
 		// Each wake records what NodeClaimsLaunched reads as it's enqueued: the pass it wakes reads no older counts.
 		var wokeLaunched atomic.Bool
 		observed := &observingQueue{TypedRateLimitingInterface: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]()),
-			observe: func() { wokeLaunched.Store(wokeLaunched.Load() || cs.Cluster.NodeClaimsLaunched()) }}
+			observe: func() { wokeLaunched.Store(wokeLaunched.Load() || clusterwide.NodeClaimsLaunched(cs.Cluster.Reader)) }}
 		DeferCleanup(observed.ShutDown)
 		started, stop := context.WithCancel(ctx)
 		DeferCleanup(stop)
@@ -246,13 +248,13 @@ var _ = Describe("Wakes", func() {
 		stored := nodeClass.DeepCopy()
 		nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
 		Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
-		Eventually(func() nodeclass.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(nodeclass.FeedPending))
+		Eventually(func() nodeclass.FeedStatus { return instancetype.FeedStatus(cs.InstanceTypes, nodePool) }).Should(Equal(nodeclass.FeedPending))
 		Eventually(drain).Should(BeTrue(), "want a wake for the NodeClass's generation")
 		ExpectQuiet(wakes)
 		Expect(emptiness.IsConsolidated()).To(BeFalse(), "want the change counted for consolidation")
 
 		release()
-		Eventually(func() nodeclass.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(nodeclass.FeedPublished))
+		Eventually(func() nodeclass.FeedStatus { return instancetype.FeedStatus(cs.InstanceTypes, nodePool) }).Should(Equal(nodeclass.FeedPublished))
 		Eventually(drain).Should(BeTrue(), "want a wake for the publish, which ends the wait on pending instance types")
 	})
 	It("should run at least every revalidation period", func() {

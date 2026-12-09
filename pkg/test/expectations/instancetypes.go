@@ -77,9 +77,12 @@ func startInstanceTypeFeed(ctx context.Context, env *test.Environment, cloudProv
 		ctx:        ctx,
 		state:      s,
 		provider:   cloudProvider,
-		controller: instancetype.NewController(cloudProvider, s.NodeClasses, s.InstanceTypePublisher),
+		controller: instancetype.NewController(cloudProvider, s.NodeClasses, s.InstanceTypes),
 		settled:    map[string]uint64{},
 	}
+	// Register claims the NodeClasses' feed status, and builds the publisher, on a manager that never starts: the feed
+	// runs as the unmanaged controller below.
+	ExpectRegistered(ctx, env, f.controller)
 	c, err := controller.NewTypedUnmanaged[reconcile.Request](f.controller.Name(), controller.TypedOptions[reconcile.Request]{
 		Reconciler:              f,
 		RateLimiter:             reasonable.RateLimiter(),
@@ -147,7 +150,7 @@ func (f *instanceTypeFeed) AwaitWrite(ctx context.Context, obj client.Object) er
 func (f *instanceTypeFeed) awaitPublished(ctx context.Context) {
 	GinkgoHelper()
 	var refs []v1.NodeClassReference
-	for ref := range f.state.NodeClasses.List() {
+	for ref := range nodeclass.List(f.state.NodeClasses) {
 		refs = append(refs, ref)
 	}
 	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
@@ -165,11 +168,11 @@ func (f *instanceTypeFeed) awaitChange(name string) func() {
 		GinkgoHelper()
 		var refs []v1.NodeClassReference
 		if name == "" {
-			for ref := range f.state.NodeClasses.List() {
+			for ref := range nodeclass.List(f.state.NodeClasses) {
 				refs = append(refs, ref)
 			}
 		} else {
-			refs = f.state.NodeClasses.Refs(name)
+			refs = nodeclass.Refs(f.state.NodeClasses, name)
 		}
 		ctx, cancel := context.WithTimeout(f.ctx, publishTimeout)
 		defer cancel()
@@ -202,7 +205,7 @@ func (f *instanceTypeFeed) await(ctx context.Context, refs []v1.NodeClassReferen
 // generation, not held, with no error and no observed generation behind it, whether or not a NodePool references it:
 // its publish, Published at its generation by a reconcile that started after after.
 func (f *instanceTypeFeed) unpublished(ref v1.NodeClassReference, after uint64) string {
-	e, ok := f.state.NodeClasses.Get(ref)
+	e, ok := nodeclass.Get(f.state.NodeClasses, ref)
 	if !ok {
 		return ""
 	}

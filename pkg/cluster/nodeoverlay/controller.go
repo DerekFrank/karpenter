@@ -54,10 +54,14 @@ import (
 // instance types it matched them against. It writes nothing to the API server.
 type Controller struct {
 	overlays      *Store
-	nodePools     *nodepool.Store
-	nodeClasses   *nodeclass.Store
-	instanceTypes *instancetype.Store
+	nodePools     nodepool.Reader
+	nodeClasses   *nodeclass.Stores
+	instanceTypes *instancetype.Stores
 	adjustments   *Adjustments
+	// validations and evaluations are the handles of the overlays' validations and of each NodeClass's overlay
+	// evaluation, which Register claims.
+	validations *Validations
+	evaluations *nodeclass.Evaluations
 }
 
 func (c *Controller) Name() string {
@@ -66,8 +70,9 @@ func (c *Controller) Name() string {
 
 // NewController constructs the NodeOverlay evaluation, which reads the NodeOverlays, the NodePools and their
 // NodeClasses' instance types from cluster state, holds the overlays' validations on their entries, and writes their
-// adjustments through adjustments.
-func NewController(overlays *Store, nodePools *nodepool.Store, nodeClasses *nodeclass.Store, instanceTypes *instancetype.Store,
+// adjustments through adjustments, and, once Register claims them, the overlays' validations and each NodeClass's
+// overlay evaluation.
+func NewController(overlays *Store, nodePools nodepool.Reader, nodeClasses *nodeclass.Stores, instanceTypes *instancetype.Stores,
 	adjustments *Adjustments) *Controller {
 	return &Controller{
 		overlays:      overlays,
@@ -103,9 +108,9 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		ok := ref != nil
 		var published int64
 		if ok {
-			nc, _ := c.nodeClasses.Get(*ref, client.UnsafeDisableDeepCopy)
+			nc, _ := nodeclass.Get(c.nodeClasses, *ref, client.UnsafeDisableDeepCopy)
 			published = nodeclass.ProgressOf(nc).Published
-			its, ok = c.instanceTypes.NodeClass(*ref)
+			its, ok = instancetype.NodeClass(c.instanceTypes, *ref)
 		}
 		if !ok {
 			// A NodePool whose NodeClass's instance types aren't synced, such as one whose NodeClass doesn't exist yet,
@@ -135,11 +140,14 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			valid = append(valid, *overlay)
 		}
 		// A NodeOverlay that moved on since the list is validated again once its generation wakes the controller.
-		c.overlays.validate(overlay.Name, overlay.UID, validation)
+		c.validations.Validate(overlay.Name, overlay.UID, validation)
 	}
 
 	capacity, price := adjustmentsOf(valid, nodeClassInstanceTypes)
-	c.adjustments.Publish(capacity, price, evaluated)
+	c.adjustments.Publish(capacity, price)
+	// Each NodeClass records the published generation whose instance types the overlays were matched against, or zero
+	// for one that wasn't evaluated, once its adjustments are published.
+	c.evaluations.Record(evaluated)
 
 	// If some NodePools' instance types aren't synced, return the aggregated errors so controller-runtime logs them via
 	// its standard "Reconciler error" path and retries through the rate limiter; the controller also wakes once they
@@ -206,10 +214,16 @@ func adjustmentsOf(overlays []v1alpha1.NodeOverlay, nodeClasses map[v1.NodeClass
 // names, template labels and NodeClasses, the NodeClasses' generations and published generations, and the instance
 // types' and offerings' objects, but not on the adjustments it writes onto their entries.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
+	c.validations = NewValidations(c.overlays.Reader, Fields.Validation.Holds(c.overlays))
+	var evaluations []*nodeclass.GenerationHolds
+	for _, k := range c.nodeClasses.Kinds() {
+		evaluations = append(evaluations, nodeclass.Fields.OverlaysEvaluated.Holds(k.Store))
+	}
+	c.evaluations = nodeclass.NewEvaluations(c.nodeClasses, evaluations)
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(c.wakes()).
-		WatchesRawSource(karpenterstate.Requires(c.overlays, c.nodePools, c.nodeClasses)).
+		WatchesRawSource(karpenterstate.Requires(c.required()...)).
 		WithOptions(controller.Options{
 			MaxConcurrentReconciles: 1,
 			RateLimiter:             reasonable.RateLimiter(),
@@ -230,19 +244,28 @@ type published struct {
 	Generation int64
 }
 
+// required are the stores the controller reads: the NodeOverlays, the NodePools and each kind of NodeClass.
+func (c *Controller) required() []karpenterstate.Synced {
+	required := []karpenterstate.Synced{c.overlays, c.nodePools}
+	for _, k := range c.nodeClasses.Kinds() {
+		required = append(required, k.Store)
+	}
+	return required
+}
+
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
 		c.overlays.Source(karpenterstate.SemanticSubsetOf(c.overlays.Reader, func(_ string, e Entry) any { return e.Object.Generation })),
-		c.nodePools.Source(karpenterstate.SemanticSubsetOf(c.nodePools.Reader, func(_ string, e nodepool.Entry) any {
+		c.nodePools.Source(karpenterstate.SemanticSubsetOf(c.nodePools, func(_ string, e nodepool.Entry) any {
 			return nodePoolInputs{Labels: e.Object.Spec.Template.Labels, NodeClass: e.Object.Spec.Template.Spec.NodeClassRef}
 		})),
-		c.nodeClasses.Source(func(_ v1.NodeClassReference, e nodeclass.Entry) any {
+		nodeclass.Source(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) any {
 			return [2]int64{e.Object.GetGeneration(), nodeclass.ProgressOf(e).Published}
 		}),
-		c.instanceTypes.Source(karpenterstate.SemanticSubsetOf(c.instanceTypes.Reader, func(_ instancetype.Key, e instancetype.Entry) any {
+		c.instanceTypes.InstanceTypes.Source(karpenterstate.SemanticSubsetOf(c.instanceTypes.InstanceTypes.Reader, func(_ instancetype.Key, e instancetype.Entry) any {
 			return published{Object: reflect.ValueOf(e.Object.InstanceType).Pointer(), Generation: e.Object.Generation}
 		})),
-		c.instanceTypes.Offerings.Source(karpenterstate.SemanticSubsetOf(c.instanceTypes.Offerings, func(_ instancetype.OfferingKey, e instancetype.OfferingEntry) any {
+		c.instanceTypes.Offerings.Source(karpenterstate.SemanticSubsetOf(c.instanceTypes.Offerings.Reader, func(_ instancetype.OfferingKey, e instancetype.OfferingEntry) any {
 			return published{Object: reflect.ValueOf(e.Object.Offering).Pointer(), Generation: e.Object.Generation}
 		})),
 	)

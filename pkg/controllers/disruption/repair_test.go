@@ -34,16 +34,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
-	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
-	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	karpenterevents "sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -184,8 +181,8 @@ var _ = Describe("Repair", func() {
 	// newRepairController builds an isolated repair-only disruption controller around the suite's repair policy matcher,
 	// which useRepairPolicies recompiles in place, so a spec that changes policies needn't build the controller again.
 	newRepairController := func() {
-		repair = disruption.NewRepair(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue), cs.RepairPolicyMatcher)
-		repairController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue,
+		repair = disruption.NewRepair(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue), cs.RepairPolicyMatcher)
+		repairController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster.Reader, cs.Pods.Reader, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, queue,
 			disruption.WithMethods(repair))
 	}
 
@@ -301,8 +298,8 @@ var _ = Describe("Repair", func() {
 				{ConditionType: "BadNode", ConditionStatus: corev1.ConditionFalse, TolerationDuration: 30 * time.Minute, Action: cloudprovider.ReplaceNode},
 			})
 			failingClient := &rebootStatusPatchErrorClient{Client: env.Overlay, err: err}
-			failingRepair := disruption.NewRepair(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, failingClient, prov, cloudProvider, recorder, queue), cs.RepairPolicyMatcher)
-			failingController := disruption.NewController(ctx, env.Clock, failingClient, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, queue,
+			failingRepair := disruption.NewRepair(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, failingClient, prov, cloudProvider, recorder, queue), cs.RepairPolicyMatcher)
+			failingController := disruption.NewController(ctx, env.Clock, failingClient, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster.Reader, cs.Pods.Reader, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, queue,
 				disruption.WithMethods(failingRepair))
 			initNode(nodeClaim, node)
 			markUnhealthyWithReason(node, "BadNode", "RebootMe")
@@ -769,7 +766,7 @@ var _ = Describe("Repair", func() {
 		// Wait past the 30 minute toleration, so repair can act on both.
 		env.Clock.Step(31 * time.Minute)
 
-		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, env.Clock, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
+		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, env.Clock, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(candidates).To(HaveLen(2))
 		// candidates[0] has the name that sorts first, so it should win the tie.
@@ -810,7 +807,7 @@ var _ = Describe("Repair", func() {
 		// Use a clock that moves forward every time it's read, like a real clock does.
 		clk := tickingClock{FakeClock: clocktesting.NewFakeClock(env.Clock.Now())}
 
-		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, clk, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
+		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, clk, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(candidates).To(HaveLen(2))
 		// Both nodes must get the same cost, even though the clock moved on between them.
@@ -986,9 +983,10 @@ var _ = Describe("Repair", func() {
 		})
 		injectedErr := errors.New("injected termination timestamp patch failure")
 		failingClient := &terminationTimestampPatchErrorClient{Client: env.Overlay, err: injectedErr, failNext: true}
-		failingQueue := disruption.NewQueue(failingClient, recorder, cs.NodeClaims, env.Clock, prov, cs.Deletion, driftBackoff)
-		failingRepair := disruption.NewRepair(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, failingClient, prov, cloudProvider, recorder, failingQueue), cs.RepairPolicyMatcher)
-		failingController := disruption.NewController(ctx, env.Clock, failingClient, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster, cs.PodsByNode, cs.InstanceTypes, cs.NodeClasses, cs.RepairPolicyMatcher, cs.NodePools, failingQueue,
+		suiteClient.Use(failingClient)
+		failingQueue := queue
+		failingRepair := disruption.NewRepair(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, failingClient, prov, cloudProvider, recorder, failingQueue), cs.RepairPolicyMatcher)
+		failingController := disruption.NewController(ctx, env.Clock, failingClient, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster.Reader, cs.Pods.Reader, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, failingQueue,
 			disruption.WithMethods(failingRepair))
 
 		nodeClaim.Finalizers = append(nodeClaim.Finalizers, "karpenter.sh/test-finalizer")
@@ -1169,7 +1167,7 @@ var _ = Describe("Repair", func() {
 		env.Clock.Step(31 * time.Minute)
 		// Another reserver holds a node against the NodePool before the repair pass starts.
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 5, 0, 0)
-		held := cs.NodePools.ReserveReplicas(nodePool.Name, 6, math.MaxInt64)
+		held := cs.Replicas.ReserveReplicas(nodePool.Name, 6, math.MaxInt64)
 		Expect(held).To(HaveLen(1))
 		DeferCleanup(held.Release)
 
@@ -1218,7 +1216,7 @@ var _ = Describe("Repair", func() {
 		}
 		markUnhealthy(nodes[0], "BadNode")
 		env.Clock.Step(31 * time.Minute)
-		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, env.Clock, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
+		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, env.Clock, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(candidates).To(HaveLen(1))
 		commands, err := repair.ComputeCommands(ctx, map[string]int{nodePool.Name: 1}, candidates...)
@@ -1233,7 +1231,7 @@ var _ = Describe("Repair", func() {
 		delete(queue.NodeClaimToCommand, candidates[0].NodeClaim.Name)
 		queue.Unlock()
 
-		reservations := cs.NodePools.ReserveReplicas(nodePool.Name, 10, 6)
+		reservations := cs.Replicas.ReserveReplicas(nodePool.Name, 10, 6)
 		Expect(reservations).To(HaveLen(1))
 		reservations.Release()
 	})
@@ -1242,7 +1240,7 @@ var _ = Describe("Repair", func() {
 		initNode(nodeClaim, node)
 		markUnhealthy(node, "BadNode")
 		env.Clock.Step(31 * time.Minute)
-		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.PodsByNode, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, env.Clock, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
+		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, env.Clock, cloudProvider, repair.ShouldDisrupt, disruption.RepairDisruptionClass, queue)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(candidates).To(HaveLen(1))
 
@@ -1250,24 +1248,13 @@ var _ = Describe("Repair", func() {
 		// through the client.
 		injectedErr := errors.New("injected resourceslice list failure")
 		failingClient := &resourceSliceListErrorClient{Client: env.Overlay, err: injectedErr}
-		failingProvisioner := provisioning.NewProvisioner(
-			failingClient,
-			recorder,
-			cloudProvider,
-			cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses,
-			cs.NodePools,
-			cs.CapacityQuotas,
-			env.Clock,
-			deviceallocation.NewController(failingClient),
-			virtualpods.NewVirtualPodCache(failingClient),
-			store,
-			cs.Nomination,
-			cs.BufferPods,
-			cs.PodScheduling,
-		)
+		// The suite's provisioner claimed its holds over cs, so it's the one the failing repair simulates with, writing
+		// through the failing client.
+		suiteClient.Use(failingClient)
+		failingProvisioner := prov
 		failingRepair := disruption.NewRepair(disruption.MakeConsolidation(
 			env.Clock,
-			cs.NodeClaims, cs.Nodes, cs.PodsByNode, cs.InstanceTypes,
+			cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes,
 			cs.NodePools,
 			failingClient,
 			failingProvisioner,
@@ -1443,12 +1430,15 @@ var _ = Describe("Repair", func() {
 			registerNode(nodeClaim, node)
 			markUnhealthy(node, "BadNode")
 			env.Clock.Step(31 * time.Minute)
-			ExpectNominated(ctx, cs, nodeClaim.Name)
+			expectNominated(nodeClaim.Name)
 
 			ExpectSingletonReconciled(ctx, repairController)
 			Expect(queue.GetCommands()).To(HaveLen(1))
-			// Once the node is marked, a pending pod is no longer nominated to it.
-			Expect(cs.Nomination.Nominate(ctx, nodeClaim.Name, types.NamespacedName{Namespace: "default", Name: "pending"})).To(BeFalse())
+			// Once the node is marked, a pending pod is no longer nominated to it: past the first nomination's window, a
+			// scheduling pass that places a pod on it nominates nothing.
+			env.Clock.Step(nodeclaim.NominationWindow(ctx) + time.Second)
+			recordNomination(nodeClaim.Name, "pending")
+			Expect(nodeclaim.Nominated(nodeClaimEntryOf(nodeClaim))).To(BeFalse())
 		})
 
 		It("should not repair a node carrying the do-not-repair annotation", func() {

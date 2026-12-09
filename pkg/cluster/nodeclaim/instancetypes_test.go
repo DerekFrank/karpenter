@@ -35,6 +35,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	cpfake "sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -66,7 +67,7 @@ var _ = ginkgo.Describe("NodeClaim instance types", func() {
 			its = append(its, cpfake.NewInstanceType(name, cpfake.WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu)}),
 				cpfake.WithOfferings(offering)))
 		}
-		e, _ := s.NodeClasses.Get(ref)
+		e, _ := nodeclass.Get(s.NodeClasses, ref)
 		Expect(s.InstanceTypePublisher.Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: its, ObservedGeneration: 1})).To(Succeed())
 	}
 	cpuOf := func(l corev1.ResourceList) string {
@@ -87,7 +88,7 @@ var _ = ginkgo.Describe("NodeClaim instance types", func() {
 		s.start(ctx, ss)
 		ref = *test.NodeClaim().Spec.NodeClassRef
 		put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
-		Eventually(func() bool { _, ok := s.NodeClasses.Get(ref); return ok }).Should(BeTrue())
+		Eventually(func() bool { _, ok := nodeclass.Get(s.NodeClasses, ref); return ok }).Should(BeTrue())
 		seen := map[string]bool{}
 		for name := range s.NodeClaims.List(client.UnsafeDisableDeepCopy) {
 			seen[name] = true

@@ -193,8 +193,8 @@ var (
 // recomputes only the Nodes it scheduled to or schedules to now; a Node's relabel or retaint re-checks that Node alone
 // against the DaemonSets whose selectors reference what it changed; a DaemonSet's status change, or a pod binding to a
 // Node, recomputes nothing.
-func daemonOverhead(daemonSets *daemonset.Store) *state.DerivedField[types.NamespacedName, string, *corev1.Node, Derived, daemonRequests] {
-	return state.DerivedFieldOf[string, *corev1.Node](daemonSets.Templates(),
+func daemonOverhead(daemonSets daemonset.Reader) *state.DerivedField[types.NamespacedName, string, *corev1.Node, Derived, daemonRequests] {
+	return state.DerivedFieldOf[string, *corev1.Node](daemonset.Templates.In(daemonSets),
 		func(_ types.NamespacedName, t daemonset.Template) state.GenericSelector[string] {
 			return state.MatchingLabels(byLabels, scheduleFilter{template: t, taints: byTaints}, labelSelectorsOf(t.Requirements())...)
 		},

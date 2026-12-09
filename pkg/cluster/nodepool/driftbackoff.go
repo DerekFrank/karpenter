@@ -97,15 +97,13 @@ type DriftBackoffs struct {
 	windows  *state.Holds[string, string, *v1.NodePool, Derived, DriftWindow]
 }
 
-// NewDriftBackoffs returns the handle of the drift back-offs, which holds the NodePools' DriftBackoff and DriftWindow:
-// held-only fields, so nothing covers their holds, and each ends on its release, at its TTL, with its NodePool, or once
-// another UID replaces it.
-func NewDriftBackoffs(n *Store) *DriftBackoffs {
-	return &DriftBackoffs{
-		Reader:   n.Reader,
-		backoffs: Fields.DriftBackoff.Holds(n.store),
-		windows:  Fields.DriftWindow.Holds(n.store),
-	}
+// NewDriftBackoffs returns the handle of the drift back-offs, which reads nodePools and holds their DriftBackoff and
+// DriftWindow through backoffs and windows, the holds of Fields.DriftBackoff and Fields.DriftWindow its writer
+// claimed: held-only fields, so nothing covers their holds, and each ends on its release, at its TTL, with its
+// NodePool, or once another UID replaces it.
+func NewDriftBackoffs(nodePools Reader, backoffs *state.Holds[string, string, *v1.NodePool, Derived, DriftBackoff],
+	windows *state.Holds[string, string, *v1.NodePool, Derived, DriftWindow]) *DriftBackoffs {
+	return &DriftBackoffs{Reader: nodePools, backoffs: backoffs, windows: windows}
 }
 
 // Arm holds window on the NodePool for ttl on the store's clock, window.Until being when that ends, if the NodePool is

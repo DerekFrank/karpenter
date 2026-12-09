@@ -29,7 +29,9 @@ import (
 	"testing"
 	"time"
 
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 
@@ -146,7 +148,7 @@ func (f *storeFixture) snapshot() []clusternodeclaim.NodeView {
 			nodes = append(nodes, clusternodeclaim.ViewOfNodeClaim(e))
 		}
 	}
-	for _, e := range f.cs.Nodes.Unmanaged(client.UnsafeDisableDeepCopy) {
+	for _, e := range clusternode.UnmanagedNodes(f.cs.Nodes.Reader, client.UnsafeDisableDeepCopy) {
 		nodes = append(nodes, clusternodeclaim.ViewOfNode(e))
 	}
 	return nodes
@@ -227,8 +229,8 @@ func (f *storeFixture) price(b *testing.B, overlay bool) {
 		Price:        1, Available: true, Compatible: true,
 	}
 	it := fakecp.NewInstanceType("m5.large", fakecp.WithOfferings(offering))
-	e, _ := f.cs.NodeClasses.Get(ref)
-	if err := f.cs.InstanceTypePublisher.Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: cloudprovider.InstanceTypes{it}, ObservedGeneration: 1}); err != nil {
+	e, _ := nodeclass.Get(f.cs.NodeClasses, ref)
+	if err := karpentercluster.Publisher(f.cs).Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: cloudprovider.InstanceTypes{it}, ObservedGeneration: 1}); err != nil {
 		b.Fatal(err)
 	}
 	if !overlay {
@@ -237,7 +239,8 @@ func (f *storeFixture) price(b *testing.B, overlay bool) {
 	key := instancetype.OfferingKeyOf(instancetype.Key{NodeClass: ref, Name: it.Name}, it.Offerings[0])
 	f.cs.Adjustments.Publish(nil, map[instancetype.OfferingKey]instancetype.PriceOverlays{key: {{
 		Overlay: "bench", Weight: 10, Condition: scheduling.NewLabelRequirements(map[string]string{"team": "a"}), Price: "+1",
-	}}}, map[v1.NodeClassReference]int64{ref: 1})
+	}}})
+	karpentercluster.Evaluations(f.cs).Record(map[v1.NodeClassReference]int64{ref: 1})
 }
 
 // benchConditionUpdate returns the pod with a changed condition, the most common pod update, which can't change usage.
@@ -441,7 +444,7 @@ func BenchmarkPodsBoundTo(b *testing.B) {
 			b.ReportAllocs()
 			i := 0
 			for b.Loop() {
-				if got := len(clusterpod.BoundTo(f.cs.PodsByNode, f.nodes[i%len(f.nodes)].Name)); got != pods {
+				if got := len(clusterpod.BoundTo(f.cs.Pods.Reader, f.nodes[i%len(f.nodes)].Name)); got != pods {
 					b.Fatalf("got %d pods, want %d", got, pods)
 				}
 				i++

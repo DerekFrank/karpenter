@@ -55,6 +55,9 @@ type Controller struct {
 	provisioner   *provisioning.Provisioner
 	nodeClaims    *nodeclaim.Store
 	nodePools     *clusternodepool.Store
+	// replicas is the handle of what's held against the NodePools' NodeClaims counts, which the controller reserves the
+	// NodeClaims it creates against.
+	replicas *clusternodepool.Replicas
 	// counts wakes the controller on each static NodePool's nodeCounts, built in Register.
 	counts source.SyncingSource
 }
@@ -89,11 +92,13 @@ func (c *Controller) nodeCountsOf(_ string, e clusternodepool.Entry) any {
 
 // NewController builds the static provisioning controller on the operator's one Provisioner, whose writes to the
 // pod scheduling, nomination and buffer pod handles are the provisioner's own.
-func NewController(cloudProvider cloudprovider.CloudProvider, nodeClaims *nodeclaim.Store, nodePools *clusternodepool.Store, provisioner *provisioning.Provisioner) *Controller {
+func NewController(cloudProvider cloudprovider.CloudProvider, nodeClaims *nodeclaim.Store, nodePools *clusternodepool.Store,
+	replicas *clusternodepool.Replicas, provisioner *provisioning.Provisioner) *Controller {
 	return &Controller{
 		cloudProvider: cloudProvider,
 		nodeClaims:    nodeClaims,
 		nodePools:     nodePools,
+		replicas:      replicas,
 		provisioner:   provisioner,
 	}
 }
@@ -126,7 +131,7 @@ func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.
 	// The shortfall read above can be stale by the time it reserves, such as once the disruption controller reserves a
 	// replacement, so the reservation admits against replicas as well as the node limit.
 	// Each reservation names the NodeClaim it holds for.
-	reservations := c.nodePools.ReserveReplicas(np.Name, desiredReplicas, nodeLimit)
+	reservations := c.replicas.ReserveReplicas(np.Name, desiredReplicas, nodeLimit)
 	countNodeClaimsToProvision := len(reservations)
 
 	if countNodeClaimsToProvision <= 0 {

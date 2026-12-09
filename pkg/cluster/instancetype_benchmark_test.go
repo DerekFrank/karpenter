@@ -64,7 +64,7 @@ func newInstanceTypeFixture(b *testing.B) *instanceTypeFixture {
 }
 
 func (f *instanceTypeFixture) publish(b *testing.B) {
-	if _, err := instancetype.NewController(f.provider, f.cs.NodeClasses, f.cs.InstanceTypePublisher).Reconcile(options.ToContext(context.Background(), test.Options()), f.request); err != nil {
+	if _, err := karpentercluster.Feed(f.cs, f.provider).Reconcile(options.ToContext(context.Background(), test.Options()), f.request); err != nil {
 		b.Fatal(err)
 	}
 }
@@ -155,7 +155,7 @@ func BenchmarkInstanceTypeRead(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				its, ok := f.cs.InstanceTypes.NodePool(f.nodePool)
+				its, ok := instancetype.NodePool(f.cs.InstanceTypes, f.nodePool)
 				if !ok || len(its) != 800 {
 					b.Fatalf("read %d instance types, synced %t", len(its), ok)
 				}

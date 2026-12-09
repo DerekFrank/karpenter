@@ -461,7 +461,7 @@ var _ = Describe("Liveness", func() {
 		// The failure is the deleted NodePool's, so the recreated one records none.
 		_, ok := nodePools.Get(nodePool.Name)
 		Expect(ok).To(BeTrue())
-		Expect(nodePools.Registration(nodePool.Name)).To(BeZero(), "recorded a launch outcome for the recreated NodePool")
+		Expect(nodepool.RegistrationOf(nodePools.Reader, nodePool.Name)).To(BeZero(), "recorded a launch outcome for the recreated NodePool")
 		expectNodeRegistrationHealthy(nodePool, metav1.ConditionUnknown)
 		ExpectFinalizersRemoved(ctx, env.Client, nodeClaim)
 		ExpectNotFound(ctx, env.Client, nodeClaim)

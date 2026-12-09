@@ -17,7 +17,6 @@ limitations under the License.
 package capacityquota
 
 import (
-	"context"
 	"fmt"
 	"reflect"
 	"slices"
@@ -257,17 +256,9 @@ func countedField(f *Derived) *resources.Resources { return &f.Counted }
 // every quota each may match at once; two more count the same into Counted, without holds. A change of an enforced
 // quota, a quota appearing, or going, re-checks every source against that quota in the commit that writes it, so no
 // reader sees a quota enforced without what it selects counted.
-type Store struct {
-	Reader
-	// quotas is the CapacityQuota object store, which follows the overlay once State.Register starts it with the
-	// CapacityQuota feature gate, and which the DerivedFields feed.
-	quotas *objectStore
-	// follows is whether State.Register starts the CapacityQuota store, which it does with the CapacityQuota feature
-	// gate, read once as the state is built.
-	follows bool
-	// used holds Used for NodeClaims about to be created.
-	used *state.Holds[string, string, *autoscalingv1beta1.CapacityQuota, Derived, resources.Resources]
-}
+//
+// Hand-written until state-gen generates it (B3).
+type Store = objectStore
 
 var (
 	// byEnforced indexes the quotas by their enforced quota, so that a change of one re-checks the quotaSelectors.
@@ -284,21 +275,21 @@ var (
 )
 
 // New returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores. Its CapacityQuota store follows
-// from, the newest version of each CapacityQuota, only with the CapacityQuota feature gate.
-func New(follows bool, clk clock.Clock, from *overlay.Source, nodeClaims *nodeclaim.Store, nodes *node.Store) *Store {
+// from, the newest version of each CapacityQuota: State.Register starts it only with the CapacityQuota feature gate.
+func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader) *Store {
 	// Used reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
 	// that moves them recounts it one hop later. The NodeClaims' DerivedField of Used is the first, so it's the one
 	// Used's holds are for.
-	inputs := state.SubsetOf(nodeClaims.Reader, quotaInputsOf)
+	inputs := state.SubsetOf(nodeClaims, quotaInputsOf)
 	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, Derived](from, state.WithClock(clk),
 		state.WithIndex(byEnforced), state.WithIndex(byLabels),
 		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimQuotaUsage, usedField,
 			state.OnExpire(holds.CountExpiry(metrics.CapacityQuotaClaimStore)))),
-		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes.Reader), nodeQuotas, nodeQuotaUsage, usedField)),
+		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes), nodeQuotas, nodeQuotaUsage, usedField)),
 		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimCountedUsage, countedField)),
-		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes.Reader), nodeQuotas, nodeQuotaUsage, countedField)),
+		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes), nodeQuotas, nodeQuotaUsage, countedField)),
 		state.WithDerived(enforced))
-	return &Store{Reader: quotas.Reader, quotas: quotas, follows: follows, used: Fields.Used.Holds(quotas)}
+	return quotas
 }
 
 // nodeClaimQuotas are the quotas a NodeClaim counts against: those whose enforced selector selects its node, while it
@@ -350,9 +341,9 @@ func (q quotaFilter) Equal(x quotaFilter) bool {
 }
 
 // Quotas returns the quotas Karpenter enforces, sorted by name. They're shared; never modify one.
-func (s *Store) Quotas() []*Quota {
+func Quotas(capacityQuotas Reader) []*Quota {
 	var quotas []*Quota
-	for _, e := range s.quotas.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range capacityQuotas.List(client.UnsafeDisableDeepCopy) {
 		if q := e.Derived.Enforced; q != nil {
 			quotas = append(quotas, q)
 		}
@@ -360,12 +351,6 @@ func (s *Store) Quotas() []*Quota {
 	slices.SortFunc(quotas, func(a, b *Quota) int { return strings.Compare(a.Name, b.Name) })
 	return quotas
 }
-
-// Synced returns whether the CapacityQuota store has applied its first List, which covers its DerivedFields, the enforced
-// quota of each CapacityQuota among them. Each CapacityQuota the store held once synced has its quota derived before
-// the store reports synced, and an enforced quota counts what it selects in the commit that enforces it, so there's
-// no window in which a CapacityQuota is held but not enforced, or enforced but not counting.
-func (s *Store) Synced() bool { return s.quotas.Synced() }
 
 // QuotaRefusal is why Reserve refused: the quota's limits, or, with NotSynced, a quota that was enforced as Reserve
 // chose it and isn't as it admits, such as one whose spec changed to an invalid selector. A caller retries a refusal
@@ -384,6 +369,19 @@ func (r *Refusal) Error() string {
 	return fmt.Sprintf("capacityquota %s refused", r.Quota)
 }
 
+// Reservations is the handle of what's held against the CapacityQuotas' Used for NodeClaims about to be created, for
+// the provisioner, its one writer.
+type Reservations struct {
+	quotas Reader
+	used   *state.Holds[string, string, *autoscalingv1beta1.CapacityQuota, Derived, resources.Resources]
+}
+
+// NewReservations returns the handle of the CapacityQuotas' Used holds, read from quotas and written through used, the
+// holds of Fields.Used its writer claimed.
+func NewReservations(quotas Reader, used *state.Holds[string, string, *autoscalingv1beta1.CapacityQuota, Derived, resources.Resources]) *Reservations {
+	return &Reservations{quotas: quotas, used: used}
+}
+
 // Reserve holds value, the most a NodeClaim could launch with and one resources.Node, as the contribution of the
 // NodeClaim nodeClaimName, which a caller is about to create, to the Used of every enforced quota a NodeClaim launched
 // with any of requirements may match, all or none, under the quota store's lock, without a quota's Used exceeding a
@@ -395,9 +393,9 @@ func (r *Refusal) Error() string {
 // replacing names NodeClaims that count now and stop counting before the new one launches, such as the candidates a
 // disruption command replaces, so what they count is credited. The caller Releases the hold if the create definitely
 // failed, and otherwise leaves it to ReservationTTL.
-func (s *Store) Reserve(nodeClaimName string, requirements []scheduling.Requirements, value corev1.ResourceList, replacing []string) (*state.Hold, *Refusal) {
+func (s *Reservations) Reserve(nodeClaimName string, requirements []scheduling.Requirements, value corev1.ResourceList, replacing []string) (*state.Hold, *Refusal) {
 	var names []string
-	for _, q := range s.Quotas() {
+	for _, q := range Quotas(s.quotas) {
 		if q.MayMatchAny(requirements) {
 			names = append(names, q.Name)
 		}
@@ -433,13 +431,3 @@ func Held(f Derived) corev1.ResourceList {
 
 // same returns whether two maps or two slices are the same one, by reference.
 func same(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }
-
-// Follows returns whether the store follows its source, with the CapacityQuota feature gate, so that State.Register
-// starts it.
-func (s *Store) Follows() bool { return s.follows }
-
-// Start runs the CapacityQuota object store, which State.Register adds to the manager while it Follows.
-func (s *Store) Start(ctx context.Context) error { return s.quotas.Start(ctx) }
-
-// Close closes the CapacityQuota store.
-func (s *Store) Close() { s.quotas.Close() }

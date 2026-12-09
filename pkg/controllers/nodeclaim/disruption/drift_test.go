@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"slices"
 	"time"
 
@@ -111,7 +112,7 @@ var _ = Describe("Drift", func() {
 		nodeClass := ExpectExists(ctx, env.Client, test.DefaultNodeClass())
 		nodeClass.Spec.Tags = map[string]string{"changed": "true"}
 		ExpectApplied(ctx, env.Client, nodeClass, nodePool, nodeClaim)
-		Expect(cs.InstanceTypes.Synced(*nodeClaim.Spec.NodeClassRef)).To(BeFalse())
+		Expect(instancetype.Synced(cs.InstanceTypes, *nodeClaim.Spec.NodeClassRef)).To(BeFalse())
 		env.Clock.Step(time.Hour * 2)
 		ExpectObjectReconciled(ctx, env.Client, nodeClaimDisruptionController, nodeClaim)
 

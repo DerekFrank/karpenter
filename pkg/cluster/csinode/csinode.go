@@ -18,8 +18,6 @@ limitations under the License.
 package csinode
 
 import (
-	"context"
-
 	storagev1 "k8s.io/api/storage/v1"
 
 	"github.com/awslabs/operatorpkg/state"
@@ -29,21 +27,14 @@ import (
 // Entry is a CSINode's entry.
 type Entry = state.Entry[*storagev1.CSINode, struct{}]
 
+// Reader reads the CSINode store. Hand-written until state-gen generates it (B3).
+type Reader = state.Reader[string, *storagev1.CSINode, struct{}]
+
 // Store is the CSINodes, by name, which is their Node's: an object store. Each one's drivers count the volumes its Node
-// can attach, on its Node's entry.
-type Store struct {
-	state.Reader[string, *storagev1.CSINode, struct{}]
-	store *state.Store[string, *storagev1.CSINode, struct{}]
-}
+// can attach, on its Node's entry. Hand-written until state-gen generates it (B3).
+type Store = state.Store[string, *storagev1.CSINode, struct{}]
 
 // New returns the CSINode store, which follows from, the newest version of each CSINode.
 func New(from *overlay.Source) *Store {
-	store := state.NewObjectStore[string, *storagev1.CSINode, struct{}](from)
-	return &Store{Reader: store.Reader, store: store}
+	return state.NewObjectStore[string, *storagev1.CSINode, struct{}](from)
 }
-
-// Start follows the store's source once the manager's caches sync, as a manager runnable that State.Register adds.
-func (c *Store) Start(ctx context.Context) error { return c.store.Start(ctx) }
-
-// Close stops the store.
-func (c *Store) Close() { c.store.Close() }

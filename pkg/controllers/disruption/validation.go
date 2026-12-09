@@ -105,8 +105,8 @@ type Validator interface {
 type validation struct {
 	clock         clock.Clock
 	nodeClaims    *nodeclaim.Store
-	podsByNode    *pod.Index[string]
-	instanceTypes *instancetype.Store
+	podsByNode    pod.Reader
+	instanceTypes *instancetype.Stores
 	nodePools     *nodepool.Store
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider

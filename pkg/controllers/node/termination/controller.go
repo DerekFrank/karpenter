@@ -86,10 +86,9 @@ type Controller struct {
 	recorder      events.Recorder
 	nodes         *clusternode.Store
 	// podsByNode finds the pods bound to a deleting Node, whose volumes are left attached.
-	podsByNode *clusterpod.Index[string]
-	// nodeClaims and nodeClaimsByProviderID find a deleting Node's NodeClaim by its providerID.
-	nodeClaims             *nodeclaim.Store
-	nodeClaimsByProviderID *nodeclaim.Index[string]
+	podsByNode clusterpod.Reader
+	// nodeClaims find a deleting Node's NodeClaim by its providerID.
+	nodeClaims *nodeclaim.Store
 	// draining is the Node store as a source narrowed to the pod count of each deleting managed Node, built in Register.
 	draining source.SyncingSource
 }
@@ -97,17 +96,16 @@ type Controller struct {
 // NewController constructs a controller instance. It reconciles a deleting Node when it changes, when a pod binds to it
 // or leaves it, as the node state's pod store sees them, and when a VolumeAttachment of it changes.
 func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, terminator *terminator.Terminator, recorder events.Recorder, nodes *clusternode.Store,
-	podsByNode *clusterpod.Index[string], nodeClaims *nodeclaim.Store, nodeClaimsByProviderID *nodeclaim.Index[string]) *Controller {
+	podsByNode clusterpod.Reader, nodeClaims *nodeclaim.Store) *Controller {
 	return &Controller{
-		clock:                  clk,
-		kubeClient:             kubeClient,
-		cloudProvider:          cloudProvider,
-		terminator:             terminator,
-		recorder:               recorder,
-		nodes:                  nodes,
-		podsByNode:             podsByNode,
-		nodeClaims:             nodeClaims,
-		nodeClaimsByProviderID: nodeClaimsByProviderID,
+		clock:         clk,
+		kubeClient:    kubeClient,
+		cloudProvider: cloudProvider,
+		terminator:    terminator,
+		recorder:      recorder,
+		nodes:         nodes,
+		podsByNode:    podsByNode,
+		nodeClaims:    nodeClaims,
 	}
 }
 
@@ -130,7 +128,7 @@ func (c *Controller) finalize(ctx context.Context, node *corev1.Node) (reconcile
 	// We're not guaranteed to find a NodeClaim for the node (e.g. if we failed to persist the provider ID to the nodeclaim
 	// at launch). If there are duplicate NodeClaims, we will treat it as though there is no NodeClaim since there is no
 	// longer a single source of truth.
-	nodeClaim, err := nodeutils.NodeClaimForNodeFrom(c.nodeClaimsByProviderID, node)
+	nodeClaim, err := nodeutils.NodeClaimForNodeFrom(c.nodeClaims.Reader, node)
 	if nodeutils.IgnoreDuplicateNodeClaimError(nodeutils.IgnoreNodeClaimNotFoundError(err)) != nil {
 		return reconcile.Result{}, err
 	}
@@ -368,7 +366,7 @@ func (c *Controller) pendingVolumeAttachments(ctx context.Context, node *corev1.
 
 // filterVolumeAttachments filters out storagev1.VolumeAttachments that should not block the termination
 // of the passed corev1.Node
-func filterVolumeAttachments(ctx context.Context, kubeClient client.Client, podsByNode *clusterpod.Index[string], node *corev1.Node, volumeAttachments []*storagev1.VolumeAttachment, clk clock.Clock) ([]*storagev1.VolumeAttachment, error) {
+func filterVolumeAttachments(ctx context.Context, kubeClient client.Client, podsByNode clusterpod.Reader, node *corev1.Node, volumeAttachments []*storagev1.VolumeAttachment, clk clock.Clock) ([]*storagev1.VolumeAttachment, error) {
 	// No need to filter empty VolumeAttachments list
 	if len(volumeAttachments) == 0 {
 		return volumeAttachments, nil

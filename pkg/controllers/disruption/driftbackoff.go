@@ -22,6 +22,8 @@ import (
 	"math/rand"
 	"time"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"github.com/awslabs/operatorpkg/serrors"
@@ -60,22 +62,25 @@ const (
 // each of its holds admits only while what it read is still held, so that of failures read together only one applies.
 // See designs/drift-per-nodepool-backoff.md.
 type DriftBackoff struct {
-	// backoffs holds the back-off's level and its window, and reads the NodePools' entries they're held on.
-	backoffs *nodepool.DriftBackoffs
-	clock    clock.Clock
-	base     time.Duration
-	max      time.Duration
-	maxLevel int
+	// nodePools are the NodePools' entries the back-offs are held on, and backoffs holds the back-off's level and its
+	// window, bound by the queue's Register, which claims their holds.
+	nodePools nodepool.Reader
+	backoffs  *nodepool.DriftBackoffs
+	clock     clock.Clock
+	base      time.Duration
+	max       time.Duration
+	maxLevel  int
 }
 
-// NewDriftBackoff returns the drift back-off of the NodePools, held through backoffs.
-func NewDriftBackoff(clk clock.Clock, backoffs *nodepool.DriftBackoffs) *DriftBackoff {
+// NewDriftBackoff returns the drift back-off of the NodePools nodePools holds, which the queue's Register binds to the
+// holds it claims.
+func NewDriftBackoff(clk clock.Clock, nodePools nodepool.Reader) *DriftBackoff {
 	return &DriftBackoff{
-		backoffs: backoffs,
-		clock:    clk,
-		base:     driftBackoffBaseDelay,
-		max:      driftBackoffMaxDelay,
-		maxLevel: saturationLevel(driftBackoffBaseDelay, driftBackoffMaxDelay),
+		nodePools: nodePools,
+		clock:     clk,
+		base:      driftBackoffBaseDelay,
+		max:       driftBackoffMaxDelay,
+		maxLevel:  saturationLevel(driftBackoffBaseDelay, driftBackoffMaxDelay),
 	}
 }
 
@@ -88,7 +93,7 @@ func NewDriftBackoff(clk clock.Clock, backoffs *nodepool.DriftBackoffs) *DriftBa
 // holding. It returns true only once it held the level, and false with an error once its attempts run out.
 func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (bool, error) {
 	for range driftBackoffFailAttempts {
-		e, ok := b.backoffs.Get(nodePool.Name, client.UnsafeDisableDeepCopy)
+		e, ok := b.nodePools.Get(nodePool.Name, client.UnsafeDisableDeepCopy)
 		if !ok || e.Object.UID != nodePool.UID {
 			return false, nil
 		}
@@ -114,6 +119,13 @@ func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (
 	return false, serrors.Wrap(fmt.Errorf("drift back-off changed on every attempt"), "NodePool", klog.KObj(nodePool), "attempts", driftBackoffFailAttempts)
 }
 
+// bind holds the back-offs through backoffs and windows, the holds of nodepool.Fields.DriftBackoff and
+// nodepool.Fields.DriftWindow the queue claimed.
+func (b *DriftBackoff) bind(backoffs *state.Holds[string, string, *v1.NodePool, nodepool.Derived, nodepool.DriftBackoff],
+	windows *state.Holds[string, string, *v1.NodePool, nodepool.Derived, nodepool.DriftWindow]) {
+	b.backoffs = nodepool.NewDriftBackoffs(b.nodePools, backoffs, windows)
+}
+
 // Reset returns the NodePool to healthy, after a successful drift replacement, whatever its back-off: it ends the
 // back-off and its window.
 func (b *DriftBackoff) Reset(nodePoolName string) {
@@ -126,7 +138,7 @@ func (b *DriftBackoff) Reset(nodePoolName string) {
 // NodeClaim for it to back off. A NodeClaim that drifts between them doesn't stop it, since Drifted is derived, so the
 // reset holds and the NodePool's next failure starts over from the first level.
 func (b *DriftBackoff) ResetUndrifted() {
-	for name, e := range b.backoffs.List(client.UnsafeDisableDeepCopy) {
+	for name, e := range b.nodePools.List(client.UnsafeDisableDeepCopy) {
 		if nodepool.DriftBackoffOf(e).Level == 0 || e.Derived.Drifted != 0 {
 			continue
 		}
@@ -137,7 +149,7 @@ func (b *DriftBackoff) ResetUndrifted() {
 // Get returns the NodePool's back-off level, the end of its window, and whether its window holds now. A level of 0 is
 // a healthy NodePool.
 func (b *DriftBackoff) Get(nodePool *v1.NodePool) (level int, until time.Time, backedOff bool) {
-	e, ok := b.backoffs.Get(nodePool.Name, client.UnsafeDisableDeepCopy)
+	e, ok := b.nodePools.Get(nodePool.Name, client.UnsafeDisableDeepCopy)
 	if !ok || e.Object.UID != nodePool.UID {
 		return 0, time.Time{}, false
 	}

@@ -74,7 +74,7 @@ type legacyHealth struct {
 
 func deriveLegacyHealth(unhealthy func(*corev1.Node) bool, ctx context.Context, opts ...option.Function[Options]) legacyHealth {
 	s := newSuiteState(ctx, append(opts, WithLegacyNodeHealth(unhealthy))...)
-	return legacyHealth{s: s, nodePools: s.NodePools.LegacyUnhealthy(), cluster: s.Cluster.Unhealthy()}
+	return legacyHealth{s: s, nodePools: s.NodePoolsUnhealthy, cluster: s.ClusterUnhealthy}
 }
 
 func (h legacyHealth) NodePool(name string) clusternode.Counts {

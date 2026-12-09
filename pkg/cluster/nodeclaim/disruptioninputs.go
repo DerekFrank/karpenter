@@ -28,18 +28,16 @@ import (
 // it: disruption, and the pod deletion cost, which ranks the nodes as disruption would disrupt them. It wakes for every
 // NodeClaim it holds, then for each one whose inputs change. A managed node's Node and the pods bound to it are on its
 // NodeClaim's entry, so the one store covers them; the repair policies its Node matches are on the Node's entry, which
-// node.Store.RepairSource wakes on. The buffer pods the provisioner's last pass placed on each node are on its entry
+// node.RepairSource wakes on. The buffer pods the provisioner's last pass placed on each node are on its entry
 // too, so a count's change wakes it. It's a state.Wake, which enqueues one empty request and folds into another
 // Wake, as each of its controllers folds it.
-func (n *Store) DisruptionSource() source.SyncingSource {
-	return state.Wake(nil, n.Source(n.disruptionInputs))
+func DisruptionSource(nodeClaims Reader) source.SyncingSource {
+	return state.Wake(nil, nodeClaims.Source(DisruptionInputs.In(nodeClaims)))
 }
 
-// DisruptionInputs is the Subset of what disruption decides on about each NodeClaim's entry, which DisruptionSource wakes
-// on.
-func (n *Store) DisruptionInputs() *state.Subset[string, *v1.NodeClaim, Derived, disruptionInputs] {
-	return n.disruptionInputs
-}
+// DisruptionInputs is what disruption decides on about each NodeClaim's entry, which DisruptionSource wakes on. Its In is
+// its Subset of a NodeClaim store.
+var DisruptionInputs = state.SubsetSpec[string, *v1.NodeClaim, Derived, disruptionInputs]{Of: disruptionInputsOf}
 
 // disruptionInputs are what disruption decides on about each NodeClaim's entry: whether it's a node yet and linked to
 // its Node, and the conditions and holds that make it a candidate or keep it from being one; and of its Node, whether

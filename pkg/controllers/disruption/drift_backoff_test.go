@@ -265,7 +265,7 @@ var _ = Describe("DriftBackoff", func() {
 		spark, ingress = test.NodePool(), test.NodePool()
 		ExpectApplied(ctx, env.Client, spark, ingress)
 		// The real delays, base and max, with the real jitter: each window is asserted within its bounds.
-		backoff = disruption.NewDriftBackoff(env.Clock, cs.DriftBackoffs)
+		backoff = driftBackoff
 	})
 	entry := func(nodePool *v1.NodePool) nodepool.Entry {
 		GinkgoHelper()

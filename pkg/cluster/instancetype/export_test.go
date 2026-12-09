@@ -25,6 +25,6 @@ import (
 
 // EveryNodeClassQueue is the queue the provider's change source adds to: a request with an empty name is added as each
 // NodeClass nodeClasses holds, by each of Add, AddAfter and AddRateLimited.
-func EveryNodeClassQueue(queue workqueue.TypedRateLimitingInterface[reconcile.Request], nodeClasses *nodeclass.Store) workqueue.TypedRateLimitingInterface[reconcile.Request] {
+func EveryNodeClassQueue(queue workqueue.TypedRateLimitingInterface[reconcile.Request], nodeClasses *nodeclass.Stores) workqueue.TypedRateLimitingInterface[reconcile.Request] {
 	return everyNodeClassQueue{TypedRateLimitingInterface: queue, nodeClasses: nodeClasses}
 }

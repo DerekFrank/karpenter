@@ -57,13 +57,8 @@ type Derived struct {
 	NodeHealth node.Counts
 }
 
-// Store is the store of the cluster's one entry.
-type Store struct {
-	Reader
-	store *objectStore
-	// unhealthy are the unhealthy Nodes of NodeHealth, nil without a legacy unhealthy policy.
-	unhealthy *node.Unhealthy[Cluster]
-}
+// Store is the store of the cluster's one entry. Hand-written until state-gen generates it (B3).
+type Store = objectStore
 
 // NodeIndexes are the indexes the cluster's store puts on the Node store, which the Node store is built with: with a
 // legacy unhealthy policy, the tracked Nodes it accepts under TheCluster.
@@ -84,20 +79,21 @@ func NodeIndexes(legacyUnhealthy func(*corev1.Node) bool) (*state.Index[string, 
 // one toward UnlaunchedNodeClaims until it launches and toward LaunchedNodeClaims from then on; of the unmanaged Nodes
 // from nodes; and, with a legacyUnhealthy policy and legacyUnhealthyNodes, the index of the Nodes it accepts that
 // NodeIndexes built the Node store with, NodeHealth: the tracked Nodes, and those it accepts. legacyUnhealthy must be
-// pure: it runs on every change of a Node.
-func New(nodeClaims *nodeclaim.Store, nodes *node.Store, legacyUnhealthy func(*corev1.Node) bool,
-	legacyUnhealthyNodes *state.Index[string, *corev1.Node, node.Derived, Cluster]) *Store {
+// pure: it runs on every change of a Node. With a legacyUnhealthy policy, it also returns the unhealthy Nodes of
+// NodeHealth, and nil without one.
+func New(nodeClaims nodeclaim.Reader, nodes node.Reader, legacyUnhealthy func(*corev1.Node) bool,
+	legacyUnhealthyNodes *state.Index[string, *corev1.Node, node.Derived, Cluster]) (*Store, *node.Unhealthy[Cluster]) {
 	launched := func(o nodeclaim.Object) bool { return nodeclaim.Launched(nodeclaim.Entry{Object: o.Object}) }
 	opts := []state.StoreOption{
-		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](nodeClaims.Objects(),
+		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodeClaims),
 			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), Cluster{}, TheCluster) },
 			countOne[nodeclaim.Object],
 			func(d *Derived) *int { return &d.UnlaunchedNodeClaims })),
-		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](nodeClaims.Objects(),
+		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodeClaims),
 			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), TheCluster, Cluster{}) },
 			countOne[nodeclaim.Object],
 			func(d *Derived) *int { return &d.LaunchedNodeClaims })),
-		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](nodes.Objects(),
+		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodes),
 			func(_ string, o node.Object) Cluster {
 				return lo.Ternary(node.Unmanaged(o.Object), TheCluster, Cluster{})
 			},
@@ -105,7 +101,7 @@ func New(nodeClaims *nodeclaim.Store, nodes *node.Store, legacyUnhealthy func(*c
 			func(d *Derived) *int { return &d.UnmanagedNodes })),
 	}
 	if legacyUnhealthy != nil {
-		opts = append(opts, state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](nodes.Objects(),
+		opts = append(opts, state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodes),
 			func(_ string, o node.Object) Cluster {
 				return lo.Ternary(node.Tracked(o.Object), TheCluster, Cluster{})
 			},
@@ -113,17 +109,16 @@ func New(nodeClaims *nodeclaim.Store, nodes *node.Store, legacyUnhealthy func(*c
 			func(d *Derived) *node.Counts { return &d.NodeHealth })))
 	}
 	store := state.NewStore[Cluster, struct{}, Derived](opts...)
-	c := &Store{Reader: store.Reader, store: store}
-	if legacyUnhealthy != nil {
-		c.unhealthy = node.NewUnhealthy(nodes, legacyUnhealthyNodes,
-			// The cluster's store is keyed by the synthetic Cluster{}, a Source only under Wake, whose one empty request
-			// is the cluster's.
-			state.Wake(nil, store.Source(state.SubsetOf(store.Reader, func(_ Cluster, e Entry) node.Counts {
-				return e.Derived.NodeHealth
-			}))),
-			func(reconcile.Request) Cluster { return TheCluster })
+	if legacyUnhealthy == nil {
+		return store, nil
 	}
-	return c
+	return store, node.NewUnhealthy(nodes, legacyUnhealthyNodes,
+		// The cluster's store is keyed by the synthetic Cluster{}, a Source only under Wake, whose one empty request is
+		// the cluster's.
+		state.Wake(nil, store.Source(state.SubsetOf(store.Reader, func(_ Cluster, e Entry) node.Counts {
+			return e.Derived.NodeHealth
+		}))),
+		func(reconcile.Request) Cluster { return TheCluster })
 }
 
 // countOne is a DeriveFrom's contribution of one, whatever its source.
@@ -132,21 +127,14 @@ func countOne[T any](string, T) state.Count { return 1 }
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,
 // which waits until none is launching since an unlaunched NodeClaim has no capacity yet. A controller calling it
 // declares the NodeClaim store with state.Requires and wakes on LaunchedSource.
-func (c *Store) NodeClaimsLaunched() bool {
-	e, _ := c.Get(TheCluster)
+func NodeClaimsLaunched(clusters Reader) bool {
+	e, _ := clusters.Get(TheCluster)
 	return e.Derived.UnlaunchedNodeClaims == 0
 }
 
 // LaunchedSource is the cluster's counts as a source that wakes, under state.Wake, when NodeClaimsLaunched changes. It
 // wakes once the counts hold the change, so a pass it wakes reads NodeClaimsLaunched as the change left it, which a
 // wake on the NodeClaim store, delivered before the counts' DerivedField applies the change, doesn't promise.
-func (c *Store) LaunchedSource() source.SyncingSource {
-	return c.Source(state.SemanticSubsetOf(c.Reader, func(_ Cluster, e Entry) any { return e.Derived.UnlaunchedNodeClaims == 0 }))
+func LaunchedSource(clusters Reader) source.SyncingSource {
+	return clusters.Source(state.SemanticSubsetOf(clusters, func(_ Cluster, e Entry) any { return e.Derived.UnlaunchedNodeClaims == 0 }))
 }
-
-// Unhealthy returns the unhealthy Nodes of NodeHealth, the counts of the tracked Nodes and of those the legacy
-// unhealthy policy New was given accepts, or nil without one.
-func (c *Store) Unhealthy() *node.Unhealthy[Cluster] { return c.unhealthy }
-
-// Close closes the cluster's store.
-func (c *Store) Close() { c.store.Close() }

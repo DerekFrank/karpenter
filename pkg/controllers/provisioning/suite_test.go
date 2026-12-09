@@ -26,9 +26,11 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
@@ -116,7 +118,8 @@ var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cloudProvider)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
-	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, provClock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, provClock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore)
+	ExpectRegistered(ctx, env, prov)
 })
 
 var _ = AfterSuite(func() {
@@ -262,7 +265,7 @@ var _ = Describe("Provisioning", func() {
 		// The launching NodeClaim has no zone label, so the pod can't schedule to it and needs a NodeClaim of its own.
 		pod := test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{corev1.LabelTopologyZone: "test-zone-1"}})
 		ExpectApplied(ctx, env.Client, nodePool, launching, pod)
-		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeFalse())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 
 		done := make(chan reconcile.Result, 2)
 		DeferCleanup(func() {
@@ -295,7 +298,7 @@ var _ = Describe("Provisioning", func() {
 
 		launching.Status.ProviderID = test.RandomProviderID()
 		ExpectApplied(ctx, env.Client, launching)
-		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeTrue())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
 		Eventually(wakes.Len).Should(Equal(1), "want a wake for the launch")
 
 		// The reconcile the launch wakes schedules the pods the wait held, with no trigger of its own.
@@ -322,7 +325,7 @@ var _ = Describe("Provisioning", func() {
 			GinkgoHelper()
 			launching.Status.ProviderID = test.RandomProviderID()
 			ExpectApplied(ctx, env.Client, launching)
-			Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeTrue())
+			Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
 		}
 		BeforeEach(func() {
 			launching = test.NodeClaim()
@@ -330,7 +333,7 @@ var _ = Describe("Provisioning", func() {
 			// The launching NodeClaim has no zone label, so the pod can't schedule to it and needs a NodeClaim of its own.
 			pod := test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{corev1.LabelTopologyZone: "test-zone-1"}})
 			ExpectApplied(ctx, env.Client, test.NodePool(), launching, pod)
-			Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeFalse())
+			Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 			DeferCleanup(func() {
 				// Free a reconcile left waiting on the batcher.
 				for provClock.HasWaiters() {
@@ -503,7 +506,7 @@ var _ = Describe("Provisioning", func() {
 					ExpectApplied(ctx, env.Client, nc)
 				}
 			}
-			Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeTrue())
+			Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
 			run(true)
 		}
 		zonal := func(zone string) *corev1.Pod {
@@ -516,7 +519,7 @@ var _ = Describe("Provisioning", func() {
 			trigger(pods...)
 			Expect(passes).To(Equal([]time.Duration{time.Second}), "want the first pass to end one idle duration after the trigger")
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
-			Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeFalse())
+			Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 			at(10 * time.Second)
 			trigger(pods...)
 			Expect(passes).To(HaveLen(1), "want the pass the requeue triggers to await the launch")
@@ -535,7 +538,7 @@ var _ = Describe("Provisioning", func() {
 			at(19500 * time.Millisecond)
 			launch()
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
-			Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeFalse())
+			Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 			at(20 * time.Second)
 			trigger(a2)
 			at(24 * time.Second)
@@ -632,7 +635,7 @@ var _ = Describe("Provisioning", func() {
 			nodePool := test.NodePool()
 			pod := test.UnschedulablePod()
 			ExpectApplied(ctx, env.Client, nodePool, pod)
-			Expect(cs.InstanceTypes.FeedStatus(nodePool)).To(Equal(nodeclass.FeedPublished))
+			Expect(instancetype.FeedStatus(cs.InstanceTypes, nodePool)).To(Equal(nodeclass.FeedPublished))
 
 			// The NodeClass's spec changes, and the provider hasn't answered the feed's ask about its new generation, so
 			// the patch doesn't wait for a publish.
@@ -643,7 +646,7 @@ var _ = Describe("Provisioning", func() {
 			stored := nodeClass.DeepCopy()
 			nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
 			Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
-			Eventually(func() nodeclass.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(nodeclass.FeedPending))
+			Eventually(func() nodeclass.FeedStatus { return instancetype.FeedStatus(cs.InstanceTypes, nodePool) }).Should(Equal(nodeclass.FeedPending))
 
 			prov.Trigger(pod.UID)
 			Expect(reconcileProvisioner()).To(Equal(reconcile.Result{}), "want the wait for the instance types to end on a wake, not a requeue")
@@ -659,7 +662,7 @@ var _ = Describe("Provisioning", func() {
 			wakes.Done(req)
 
 			release()
-			Eventually(func() nodeclass.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(nodeclass.FeedPublished))
+			Eventually(func() nodeclass.FeedStatus { return instancetype.FeedStatus(cs.InstanceTypes, nodePool) }).Should(Equal(nodeclass.FeedPublished))
 			Eventually(wakes.Len).Should(Equal(1), "want a wake for the publish")
 
 			// The pass the publish wakes schedules the pod the wait held, with no trigger of its own.
@@ -678,8 +681,8 @@ var _ = Describe("Provisioning", func() {
 				healthy := test.NodePool()
 				pod := test.UnschedulablePod()
 				ExpectApplied(ctx, env.Client, broken, preferred, healthy, pod)
-				Expect(cs.InstanceTypes.FeedStatus(preferred)).To(Equal(nodeclass.FeedFailed))
-				Expect(cs.InstanceTypes.FeedStatus(healthy)).To(Equal(nodeclass.FeedPublished))
+				Expect(instancetype.FeedStatus(cs.InstanceTypes, preferred)).To(Equal(nodeclass.FeedFailed))
+				Expect(instancetype.FeedStatus(cs.InstanceTypes, healthy)).To(Equal(nodeclass.FeedPublished))
 
 				prov.Trigger(pod.UID)
 				Expect(reconcileProvisioner()).To(Equal(reconcile.Result{}))
@@ -695,7 +698,7 @@ var _ = Describe("Provisioning", func() {
 		ExpectApplied(ctx, env.Client, test.NodePool())
 		pod := test.UnschedulablePod()
 		ExpectApplied(ctx, env.Client, pod)
-		cs.PodScheduling.Ack(pod)
+		ack(pod)
 		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		nodes := &corev1.NodeList{}
 		Expect(env.Client.List(ctx, nodes)).To(Succeed())
@@ -709,7 +712,7 @@ var _ = Describe("Provisioning", func() {
 		for _, pod := range pods {
 			ExpectApplied(ctx, env.Client, pod)
 		}
-		cs.PodScheduling.Ack(pods...)
+		ack(pods...)
 		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pods...)
 		nodes := &corev1.NodeList{}
 		Expect(env.Client.List(ctx, nodes)).To(Succeed())
@@ -770,7 +773,7 @@ var _ = Describe("Provisioning", func() {
 		ExpectDeletionTimestampSet(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
 		ExpectApplied(ctx, env.Client, pod)
-		cs.PodScheduling.Ack(pod)
+		ack(pod)
 		nn := client.ObjectKeyFromObject(pod)
 		// Provisioning should fail here since there are no valid nodePools to schedule the pod
 		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
@@ -4079,4 +4082,13 @@ func AddInstanceResources(instanceTypes []*cloudprovider.InstanceType, resources
 		}),
 	))
 	return instanceTypes
+}
+
+// ack acks the pods as the provisioning pod controller does when it triggers the provisioner for them, through the
+// provisioner's Scheduling handle.
+func ack(pods ...*corev1.Pod) {
+	GinkgoHelper()
+	for _, pod := range pods {
+		ExpectObjectReconciled(ctx, env.Client, provisioning.NewPodController(env.Overlay, prov), pod)
+	}
 }

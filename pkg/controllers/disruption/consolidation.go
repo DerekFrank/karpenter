@@ -65,8 +65,8 @@ type consolidation struct {
 	// instanceTypes for each candidate's NodePool's instance types.
 	nodeClaims    *nodeclaim.Store
 	nodes         *node.Store
-	podsByNode    *pod.Index[string]
-	instanceTypes *instancetype.Store
+	podsByNode    pod.Reader
+	instanceTypes *instancetype.Stores
 	nodePools     *nodepool.Store
 	kubeClient    client.Client
 	provisioner   *provisioning.Provisioner
@@ -93,8 +93,8 @@ func (c *consolidation) SetNodePoolTotals(totals map[string]NodePoolTotals) {
 	c.evaluator = NewBalancedEvaluator(totals, c.recorder)
 }
 
-func MakeConsolidation(clock clock.Clock, nodeClaims *nodeclaim.Store, nodes *node.Store, podsByNode *pod.Index[string],
-	instanceTypes *instancetype.Store, nodePools *nodepool.Store, kubeClient client.Client, provisioner *provisioning.Provisioner,
+func MakeConsolidation(clock clock.Clock, nodeClaims *nodeclaim.Store, nodes *node.Store, podsByNode pod.Reader,
+	instanceTypes *instancetype.Stores, nodePools *nodepool.Store, kubeClient client.Client, provisioner *provisioning.Provisioner,
 	cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, queue *Queue) consolidation {
 	return consolidation{
 		queue:         queue,

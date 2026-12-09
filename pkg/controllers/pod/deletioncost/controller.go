@@ -68,9 +68,9 @@ type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
 	nodeClaims    *nodeclaim.Store
-	podsByNode    *clusterpod.Index[string]
+	podsByNode    clusterpod.Reader
 	nodePools     *nodepool.Store
-	instanceTypes *instancetype.Store
+	instanceTypes *instancetype.Stores
 	queue         *Queue
 
 	// changes counts the changes of what the controller wakes on. ranked is whether a run has ranked the nodes, and
@@ -86,9 +86,9 @@ func NewController(
 	kubeClient client.Client,
 	cloudProvider cloudprovider.CloudProvider,
 	nodeClaims *nodeclaim.Store,
-	podsByNode *clusterpod.Index[string],
+	podsByNode clusterpod.Reader,
 	nodePools *nodepool.Store,
-	instanceTypes *instancetype.Store,
+	instanceTypes *instancetype.Stores,
 	queue *Queue,
 ) *Controller {
 	return &Controller{
@@ -119,8 +119,9 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 // generation, and the instance types' shapes and offerings' terms the ranking prices nodes by, with their NodeOverlays,
 // each change of which counts.
 func (c *Controller) wakes() source.SyncingSource {
-	return karpenterstate.Wake(c.countChange, c.nodeClaims.DisruptionSource(), disruption.NodePoolSpecSource(c.nodePools, c.cloudProvider),
-		c.instanceTypes.Source(c.instanceTypes.Shapes), c.instanceTypes.Offerings.Source(c.instanceTypes.Terms))
+	return karpenterstate.Wake(c.countChange, nodeclaim.DisruptionSource(c.nodeClaims.Reader), disruption.NodePoolSpecSource(c.nodePools, c.cloudProvider),
+		c.instanceTypes.InstanceTypes.Source(instancetype.Shapes(c.instanceTypes.InstanceTypes.Reader)),
+		c.instanceTypes.Offerings.Source(instancetype.Terms(c.instanceTypes.Offerings.Reader)))
 }
 
 func (c *Controller) countChange() { c.changes.Add(1) }

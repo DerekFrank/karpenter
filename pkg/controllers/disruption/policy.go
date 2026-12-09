@@ -266,7 +266,7 @@ func ValidateNodeDisruptable(e nodeclaim.Entry, clk clock.Clock) error {
 // error if one of them cannot be disrupted.
 // This checks associated PDBs and do-not-disrupt annotations for each pod on the node.
 // ValidatePodsDisruptable takes in a recorder to emit events on the nodeclaims when the node is not a candidate
-func ValidatePodsDisruptable(podsByNode *clusterpod.Index[string], e nodeclaim.Entry, pdbs pdb.Limits, clk clock.Clock, recorder events.Recorder) ([]*corev1.Pod, error) {
+func ValidatePodsDisruptable(podsByNode clusterpod.Reader, e nodeclaim.Entry, pdbs pdb.Limits, clk clock.Clock, recorder events.Recorder) ([]*corev1.Pod, error) {
 	pods := clusterpod.BoundTo(podsByNode, nodeclaim.ViewOfNodeClaim(e).NodeName())
 	for _, po := range pods {
 		// We only consider pods that are actively running for "karpenter.sh/do-not-disrupt"

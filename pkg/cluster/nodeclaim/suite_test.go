@@ -54,7 +54,7 @@ func TestNodeClaim(t *testing.T) {
 // harness is the NodeClaim store with what its instance type DerivedFields read, the NodeClasses and the instance types,
 // built over statetest.Objects as cluster.New builds them, for the specs of the NodeClaim's own DerivedFields.
 type harness struct {
-	NodeClasses           *nodeclass.Store
+	NodeClasses           *nodeclass.Stores
 	InstanceTypePublisher *instancetype.Publisher
 	NodeClaims            *Store
 	// nodes and pods are the stores the NodeClaims' DerivedFields read, which start starts with them.
@@ -73,19 +73,28 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 	nodeClasses := nodeclass.New(clk, srcs.Source, kinds)
 	instanceTypes := instancetype.New(ctx, nodeClasses, state.NewStore[instancetype.Key, instancetype.CapacityOverlays, struct{}]().Reader,
 		state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, struct{}]().Reader)
-	pods := pod.New(clk, srcs.Source(&corev1.Pod{}), pvc.New())
+	pods := pod.New(clk, srcs.Source(&corev1.Pod{}), pvc.New().Reader)
 	csiNodes := csinode.New(srcs.Source(&storagev1.CSINode{}))
 	daemonSets := daemonset.New(srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
-	nodes := node.New(ctx, srcs.Source(&corev1.Node{}), pods, csiNodes, daemonSets, nil)
-	nodeClaims := New(ctx, clk, srcs.Source(&v1.NodeClaim{}), managed, nodes, pods, instanceTypes, nodeClasses)
+	nodes := node.New(ctx, srcs.Source(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, nil)
+	nodeClaims := New(ctx, clk, srcs.Source(&v1.NodeClaim{}), managed, nodes.Reader, pods.Reader, instanceTypes)
 	ginkgo.DeferCleanup(func() {
 		nodeClaims.Close()
 		nodes.Close()
 		pods.Close()
-		instanceTypes.Close()
-		nodeClasses.Close()
+		instanceTypes.InstanceTypes.Close()
+		instanceTypes.Offerings.Close()
+		for _, k := range nodeClasses.Kinds() {
+			k.Store.Close()
+		}
 	})
-	return harness{NodeClasses: nodeClasses, InstanceTypePublisher: instancetype.NewPublisher(instanceTypes, nodeclass.NewFeed(nodeClasses)),
+	// The spec publishes as the instance type feed does, so it claims the feed's holds of each kind.
+	var published, attempted []*nodeclass.GenerationHolds
+	for _, k := range nodeClasses.Kinds() {
+		published = append(published, nodeclass.Fields.Published.Holds(k.Store))
+		attempted = append(attempted, nodeclass.Fields.Attempted.Holds(k.Store))
+	}
+	return harness{NodeClasses: nodeClasses, InstanceTypePublisher: instancetype.NewPublisher(instanceTypes, nodeclass.NewFeed(nodeClasses, published, attempted)),
 		NodeClaims: nodeClaims, nodes: nodes, pods: pods, csiNodes: csiNodes, daemonSets: daemonSets}, srcs
 }
 
@@ -94,12 +103,12 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 func (h harness) start(ctx context.Context, srcs *statetest.Objects) {
 	ginkgo.GinkgoHelper()
 	stores := []interface{ Start(context.Context) error }{h.NodeClaims, h.nodes, h.pods, h.csiNodes, h.daemonSets}
-	for _, r := range h.NodeClasses.Runnables() {
-		stores = append(stores, r)
+	for _, k := range h.NodeClasses.Kinds() {
+		stores = append(stores, k.Store)
 	}
 	for _, store := range stores {
 		go func() { _ = store.Start(ctx) }()
 	}
 	srcs.SetSynced()
-	Eventually(func() bool { return h.NodeClaims.Synced() && h.NodeClasses.Synced() }, 10*time.Second).Should(BeTrue())
+	Eventually(func() bool { return h.NodeClaims.Synced() && nodeclass.Synced(h.NodeClasses) }, 10*time.Second).Should(BeTrue())
 }

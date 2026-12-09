@@ -28,12 +28,12 @@ import (
 // Publisher is the handle of the instance type and offering stores, and, through nodeclass.Feed, of each NodeClass's
 // published and attempted generations, for the instance type feed (Controller), their one writer.
 type Publisher struct {
-	instanceTypes *Store
+	instanceTypes *Stores
 	feed          *nodeclass.Feed
 }
 
 // NewPublisher returns the handle of the instance type and offering stores and of the NodeClasses' feed progress.
-func NewPublisher(instanceTypes *Store, feed *nodeclass.Feed) *Publisher {
+func NewPublisher(instanceTypes *Stores, feed *nodeclass.Feed) *Publisher {
 	return &Publisher{instanceTypes: instanceTypes, feed: feed}
 }
 
@@ -44,7 +44,7 @@ func NewPublisher(instanceTypes *Store, feed *nodeclass.Feed) *Publisher {
 // Conflict, or a NotFound for a NodeClass that's gone, and records nothing, and the caller requeues, recomputing from
 // the NodeClass as it is now. The entries are published either way.
 func (p *Publisher) Publish(ref v1.NodeClassReference, e *nodeclass.Entry, set cloudprovider.InstanceTypeSet) error {
-	p.instanceTypes.publish(ref, set)
+	publish(p.instanceTypes, ref, set)
 	return p.feed.Publish(ref, e, set.ObservedGeneration)
 }
 
@@ -58,7 +58,7 @@ func (p *Publisher) Attempt(ref v1.NodeClassReference, generation int64) {
 
 // Drop drops the instance types and offerings of a NodeClass that's gone. Its published generation went with it.
 func (p *Publisher) Drop(ref v1.NodeClassReference) {
-	p.instanceTypes.publish(ref, cloudprovider.InstanceTypeSet{})
+	publish(p.instanceTypes, ref, cloudprovider.InstanceTypeSet{})
 }
 
 // publish makes set the NodeClass's instance types and offerings, entry by entry, as an informer's relist does: it
@@ -69,7 +69,7 @@ func (p *Publisher) Drop(ref v1.NodeClassReference) {
 // keeps what the stored instance type caches about itself; an instance type equal to the stored one at the same
 // generation has equal offerings, which it doesn't visit. There's no atomicity across entries: a reader meanwhile sees
 // each entry at the old set or the new.
-func (i *Store) publish(ref v1.NodeClassReference, set cloudprovider.InstanceTypeSet) {
+func publish(i *Stores, ref v1.NodeClassReference, set cloudprovider.InstanceTypeSet) {
 	gen := set.ObservedGeneration
 	names := make(map[string]struct{}, len(set.Items))
 	// changed are the instance types whose offerings the set may change, with the offerings the store held for each,
@@ -85,7 +85,7 @@ func (i *Store) publish(ref v1.NodeClassReference, set cloudprovider.InstanceTyp
 		}
 		key := Key{NodeClass: ref, Name: it.Name}
 		names[it.Name] = struct{}{}
-		cur, _ := i.store.Get(key, client.UnsafeDisableDeepCopy)
+		cur, _ := i.InstanceTypes.Get(key, client.UnsafeDisableDeepCopy)
 		next := Object{InstanceType: it, Generation: gen}
 		if equalInstanceTypes(cur.Object.InstanceType, it) {
 			if cur.Object.Generation == gen {
@@ -98,21 +98,21 @@ func (i *Store) publish(ref v1.NodeClassReference, set cloudprovider.InstanceTyp
 		if cur.Object.InstanceType != nil {
 			changed[key] = offerings{keys: keys, was: cur.Object.Offerings}
 		}
-		i.store.Feed(key, next)
+		i.InstanceTypes.Feed(key, next)
 		for _, o := range it.Offerings {
 			okey := OfferingKeyOf(key, o)
 			keys[okey] = struct{}{}
-			cur, _ := i.offerings.Get(okey, client.UnsafeDisableDeepCopy)
+			cur, _ := i.Offerings.Get(okey, client.UnsafeDisableDeepCopy)
 			next := Offering{Offering: o, Generation: gen}
 			if equalOfferings(cur.Object.Offering, o) {
 				next.Offering = cur.Object.Offering
 			}
 			if next != cur.Object {
-				i.offerings.Feed(okey, next)
+				i.Offerings.Feed(okey, next)
 			}
 		}
 	}
-	for key, e := range byNodeClass.List(i.Reader, ref, client.UnsafeDisableDeepCopy) {
+	for key, e := range byNodeClass.List(i.InstanceTypes.Reader, ref, client.UnsafeDisableDeepCopy) {
 		if _, kept := names[key.Name]; !kept {
 			changed[key] = offerings{was: e.Object.Offerings}
 		}
@@ -120,11 +120,11 @@ func (i *Store) publish(ref v1.NodeClassReference, set cloudprovider.InstanceTyp
 	for key, o := range changed {
 		for _, was := range o.was {
 			if okey := OfferingKeyOf(key, was); !lo.HasKey(o.keys, okey) {
-				i.offerings.Feed(okey, Offering{})
+				i.Offerings.Feed(okey, Offering{})
 			}
 		}
 		if _, kept := names[key.Name]; !kept {
-			i.store.Feed(key, Object{})
+			i.InstanceTypes.Feed(key, Object{})
 		}
 	}
 }

@@ -117,7 +117,7 @@ var _ = Describe("Node Health", func() {
 		env.Clock.SetTime(time.Now())
 		cloudProvider.Reset()
 		cs = NewClusterState(ctx, env, cloudProvider)
-		healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, cs.NodePools, cs.Cluster, env.Clock, recorder)
+		healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
 		register(healthController)
 
 		nodePool = test.NodePool()
@@ -306,7 +306,7 @@ var _ = Describe("Node Health", func() {
 			}
 			// The controller is rebuilt over the policies as they are now, on a fresh State: a State derives node health once.
 			cs = NewClusterState(ctx, env, cloudProvider)
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, cs.NodePools, cs.Cluster, env.Clock, recorder)
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:   "ValidUnhealthyCondition",
@@ -352,7 +352,7 @@ var _ = Describe("Node Health", func() {
 			}}
 			// The controller is rebuilt over the policies as they are now, on a fresh State: a State derives node health once.
 			cs = NewClusterState(ctx, env, cloudProvider)
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, cs.NodePools, cs.Cluster, env.Clock, recorder)
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:               "BadNode",
@@ -384,7 +384,7 @@ var _ = Describe("Node Health", func() {
 			}
 			// The controller is rebuilt over the policies as they are now, on a fresh State: a State derives node health once.
 			cs = NewClusterState(ctx, env, cloudProvider)
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, cs.NodePools, cs.Cluster, env.Clock, recorder)
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:               "BadNode",
@@ -414,7 +414,7 @@ var _ = Describe("Node Health", func() {
 			}}
 			// The controller is rebuilt over the policies as they are now, on a fresh State: a State derives node health once.
 			cs = NewClusterState(ctx, env, cloudProvider)
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, cs.NodePools, cs.Cluster, env.Clock, recorder)
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:               "BadNode",
@@ -604,7 +604,7 @@ var _ = Describe("LegacyRepair Wakes", func() {
 	// start builds the controller over the cloud provider's policies as they are, and starts its conditions source.
 	start := func() {
 		cs = NewClusterState(ctx, env, cloudProvider)
-		c := legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodeClaimsByProviderID, cs.NodePools, cs.Cluster, env.Clock, recorder)
+		c := legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
 		register(c)
 		wakes = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		DeferCleanup(wakes.ShutDown)

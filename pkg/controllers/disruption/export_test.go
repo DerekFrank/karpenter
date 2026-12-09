@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -62,3 +63,7 @@ func (q *Queue) GetCommands() []*Command {
 	defer q.RUnlock()
 	return lo.UniqValues(q.NodeClaimToCommand)
 }
+
+// Deletion is the handle of the deletion marks the queue claimed in Register, for a spec that marks a node for deletion
+// as another command would, through the queue's own holds.
+func (q *Queue) Deletion() *nodepool.Deletion { return q.deletion }

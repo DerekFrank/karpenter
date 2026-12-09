@@ -70,8 +70,8 @@ var _ = Describe("Launch Capacity", func() {
 	It("should count an in-flight NodeClaim's largest instance type, and cover what's held for it once it does", func() {
 		nc := inFlight("small", "large")
 		held := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100"), resources.Node: resource.MustParse("1")}
-		Expect(s.NodePools.ReserveResources(nc.Name, nodePool.Name, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000")}, held, nil)).ToNot(BeNil())
-		hold, refused := s.CapacityQuotas.Reserve(nc.Name, []scheduling.Requirements{scheduling.NewRequirements()}, held, nil)
+		Expect(karpentercluster.UsageReservations(s).ReserveResources(nc.Name, nodePool.Name, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000")}, held, nil)).ToNot(BeNil())
+		hold, refused := karpentercluster.QuotaReservations(s).Reserve(nc.Name, []scheduling.Requirements{scheduling.NewRequirements()}, held, nil)
 		Expect(refused).To(BeNil())
 		Expect(hold).ToNot(BeNil())
 		Expect(cpuMemory(usage())).To(Equal([]string{"100", "0", "1"}))
@@ -105,7 +105,7 @@ var _ = Describe("Launch Capacity", func() {
 	It("should count an in-flight NodeClaim as a node alone while an instance type it could launch as isn't published", func() {
 		nc := inFlight("large", "unpublished")
 		held := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100"), resources.Node: resource.MustParse("1")}
-		Expect(s.NodePools.ReserveResources(nc.Name, nodePool.Name, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000")}, held, nil)).ToNot(BeNil())
+		Expect(karpentercluster.UsageReservations(s).ReserveResources(nc.Name, nodePool.Name, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000")}, held, nil)).ToNot(BeNil())
 		ExpectApplied(ctx, env.Client, nc)
 		Consistently(func() []string { return cpuMemory(usage()) }).Should(Equal([]string{"100", "0", "1"}), "ended what's held for it")
 		cloudProvider.SetInstanceTypes(append(cloudProvider.InstanceTypeList(), fake.NewInstanceType("unpublished",

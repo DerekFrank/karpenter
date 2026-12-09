@@ -21,6 +21,7 @@ import (
 	"slices"
 
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -92,7 +93,7 @@ var _ = Describe("Registering window", func() {
 			}
 		}
 		c.Active = DerivedOf(cs.NodePools.Reader, nodePool.Name).NodeClaims.Active
-		c.Launches = len(cs.NodePools.LaunchedNodes(nodePool.Name))
+		c.Launches = len(nodepool.LaunchedNodes(cs.NodeClaims.Reader, nodePool.Name))
 		return c
 	}
 

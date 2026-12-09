@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -91,14 +92,14 @@ var _ = Describe("NewClusterState", func() {
 		ref = *nodePool.Spec.Template.Spec.NodeClassRef
 	})
 	published := func(s karpentercluster.State) bool {
-		e, ok := s.NodeClasses.Get(ref)
+		e, ok := nodeclass.Get(s.NodeClasses, ref)
 		return ok && nodeclass.Published(e)
 	}
 	It("should return a write of a NodePool's NodeClass once the instance type feed publishes it", func() {
 		s := NewClusterState(ctx, env, cloudProvider)
 		ExpectApplied(ctx, env.Client, nodeClass, nodePool)
 		Expect(published(s)).To(BeTrue())
-		its, ok := s.InstanceTypes.NodePool(nodePool)
+		its, ok := instancetype.NodePool(s.InstanceTypes, nodePool)
 		Expect(ok).To(BeTrue())
 		Expect(its).To(HaveLen(len(fake.DefaultInstanceTypes())))
 	})
@@ -106,7 +107,7 @@ var _ = Describe("NewClusterState", func() {
 		s := NewClusterState(ctx, env, cloudProvider)
 		ExpectApplied(ctx, env.Client, nodeClass, nodePool)
 		cloudProvider.SetInstanceTypesForNodeClass(nodeClass.Name, []*cloudprovider.InstanceType{fake.NewInstanceType("only")})
-		its, ok := s.InstanceTypes.NodePool(nodePool)
+		its, ok := instancetype.NodePool(s.InstanceTypes, nodePool)
 		Expect(ok).To(BeTrue())
 		Expect(its).To(HaveLen(1))
 		Expect(its[0].Name).To(Equal("only"))
@@ -123,7 +124,7 @@ var _ = Describe("NewClusterState", func() {
 		}))
 		cloudProvider.SetInstanceTypesForNodeClass(nodeClass.Name, []*cloudprovider.InstanceType{fake.NewInstanceType("only")})
 		Expect(seen).To(Equal([]string{"only"}))
-		its, ok := s.InstanceTypes.NodePool(nodePool)
+		its, ok := instancetype.NodePool(s.InstanceTypes, nodePool)
 		Expect(ok).To(BeTrue())
 		Expect(lo.Map(its, func(it *cloudprovider.InstanceType, _ int) string { return it.Name })).To(Equal([]string{"only"}))
 	})
@@ -161,7 +162,7 @@ var _ = Describe("NewClusterState", func() {
 		Expect(published(s)).To(BeTrue())
 		nodePool.Spec.Template.Spec.NodeClassRef.Name = other.Name
 		ExpectApplied(ctx, env.Client, nodePool)
-		e, ok := s.NodeClasses.Get(otherRef)
+		e, ok := nodeclass.Get(s.NodeClasses, otherRef)
 		Expect(ok).To(BeTrue())
 		Expect(nodeclass.Published(e)).To(BeTrue())
 		Consistently(func() bool { return published(s) }, 300*time.Millisecond).Should(BeTrue(), "the NodeClass the NodePool left stays published")
@@ -199,7 +200,6 @@ var _ = Describe("NewClusterState", func() {
 		Consistently(f.started.Load, time.Second).Should(Equal(reconciles))
 	})
 	It("should stop the instance type feed while its reconciles fail and requeue", func() {
-		s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed())
 		var names []string
 		for range 10 {
 			nc := test.NodeClass()
@@ -220,6 +220,8 @@ var _ = Describe("NewClusterState", func() {
 			}
 		}
 		for range 20 {
+			// A feed claims its State's feed status once, so each feed runs over its own.
+			s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed())
 			f, stop := startInstanceTypeFeed(ctx, env, cloudProvider, s)
 			DeferCleanup(func() { stopped(stop) })
 			// Wake every NodeClass while their reconciles fail, so that some are in flight and some ready as it stops.

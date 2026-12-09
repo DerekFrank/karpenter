@@ -193,7 +193,7 @@ var _ = Describe("Counter", func() {
 	})
 	It("should publish only what NodeClaims count, not what's held for those about to be created", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		hold := nodePools.ReserveResources("about-to-be-created", nodePool.Name, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100")},
+		hold := nodepool.NewUsageReservations(nodepool.Fields.Usage.Holds(nodePools)).ReserveResources("about-to-be-created", nodePool.Name, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100")},
 			corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), resources.Node: resource.MustParse("1")}, nil)
 		Expect(hold).ToNot(BeNil())
 		DeferCleanup(hold.Release)

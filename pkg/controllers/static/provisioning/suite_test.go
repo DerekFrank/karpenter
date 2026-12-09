@@ -129,7 +129,8 @@ var _ = BeforeEach(func() {
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 	virtualPodCache := virtualpods.NewVirtualPodCache(env.Overlay)
 	prov = newProvisioner(env.Overlay, virtualPodCache)
-	controller = static.NewController(cloudProvider, cs.NodeClaims, cs.NodePools, prov)
+	ExpectRegistered(ctx, env, prov)
+	controller = static.NewController(cloudProvider, cs.NodeClaims, cs.NodePools, cs.Replicas, prov)
 
 	// ensure any waiters on our clock are allowed to proceed before resetting our clock time
 	for env.Clock.HasWaiters() {
@@ -140,7 +141,7 @@ var _ = BeforeEach(func() {
 
 // newProvisioner builds the operator's Provisioner over c, with every handle the operator gives it.
 func newProvisioner(c client.Client, virtualPodCache *virtualpods.Cache) *provisioning.Provisioner {
-	return provisioning.NewProvisioner(c, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.DaemonSets, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewController(c), virtualPodCache, nil, cs.Nomination, cs.BufferPods, cs.PodScheduling)
+	return provisioning.NewProvisioner(c, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewController(c), virtualPodCache, nil)
 }
 
 var _ = AfterSuite(func() {
@@ -160,7 +161,8 @@ var _ = Describe("Static Provisioning Controller", func() {
 			ExpectApplied(ctx, env.Client, nodePool)
 
 			// Create controller with failing client
-			failingController := static.NewController(cloudProvider, cs.NodeClaims, cs.NodePools, newProvisioner(&failingClient{Client: env.Overlay}, virtualpods.NewVirtualPodCache(env.Overlay)))
+			failing := registeredProvisioner(&failingClient{Client: env.Overlay})
+			failingController := static.NewController(cloudProvider, cs.NodeClaims, cs.NodePools, cs.Replicas, failing)
 
 			result, err := failingController.Reconcile(ctx, nodePool)
 			Expect(err).To(HaveOccurred())
@@ -179,7 +181,8 @@ var _ = Describe("Static Provisioning Controller", func() {
 				nodePool := test.StaticNodePool()
 				nodePool.Spec.Replicas = new(int64(2))
 				ExpectApplied(ctx, env.Client, nodePool)
-				reconciler := static.NewController(cloudProvider, cs.NodeClaims, cs.NodePools, newProvisioner(newClient(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay)))
+				p := registeredProvisioner(newClient(env.Overlay))
+				reconciler := static.NewController(cloudProvider, cs.NodeClaims, cs.NodePools, cs.Replicas, p)
 				reconcileCtx := ctx
 				if canceled {
 					var cancel context.CancelFunc
@@ -207,7 +210,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			nodePool := test.StaticNodePool()
 			nodePool.Spec.Replicas = new(int64(replicas))
 			ExpectApplied(ctx, env.Client, nodePool)
-			replacements, _ := cs.NodePools.ReserveReplacements(nodePool.Name, replicas, math.MaxInt64, 1)
+			replacements, _ := cs.Replicas.ReserveReplacements(nodePool.Name, replicas, math.MaxInt64, 1)
 			Expect(replacements).To(HaveLen(1))
 			ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(replicas - 1))
@@ -249,7 +252,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 						case <-done:
 							return
 						default:
-							replacements, _ := cs.NodePools.ReserveReplacements(nodePool.Name, replicas, math.MaxInt64, 1)
+							replacements, _ := cs.Replicas.ReserveReplacements(nodePool.Name, replicas, math.MaxInt64, 1)
 							replacements.Release()
 						}
 						if i == 0 {
@@ -537,7 +540,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 3, 0, 0)
 
 			// Should be able to reserve remaining 7 NodeCounts
-			reservations := cs.NodePools.ReserveReplicas(nodePool.Name, 10, 10)
+			reservations := cs.Replicas.ReserveReplicas(nodePool.Name, 10, 10)
 			Expect(reservations).To(HaveLen(7))
 			// Release the 7 NodeCount we held
 			reservations.Release()
@@ -560,11 +563,11 @@ var _ = Describe("Static Provisioning Controller", func() {
 			Expect(nodeClaims.Items).To(HaveLen(10))
 
 			// Should not be able to Reserve more, before or after cluster state counts the NodeClaims it created
-			Expect(cs.NodePools.ReserveReplicas(nodePool.Name, 100, 10)).To(BeEmpty())
+			Expect(cs.Replicas.ReserveReplicas(nodePool.Name, 100, 10)).To(BeEmpty())
 			for _, nodeClaim := range nodeClaims.Items {
 				ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, &nodeClaim)
 			}
-			Expect(cs.NodePools.ReserveReplicas(nodePool.Name, 100, 10)).To(BeEmpty())
+			Expect(cs.Replicas.ReserveReplicas(nodePool.Name, 100, 10)).To(BeEmpty())
 
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 10, 0, 0)
 		})
@@ -738,7 +741,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 	var nodeClaim *v1.NodeClaim
 	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
 	BeforeEach(func() {
-		c := static.NewController(cloudProvider, cs.NodeClaims, cs.NodePools, prov)
+		c := static.NewController(cloudProvider, cs.NodeClaims, cs.NodePools, cs.Replicas, prov)
 		register(c)
 		nodePool = test.StaticNodePool()
 		nodePool.Spec.Replicas = new(int64(2))
@@ -790,7 +793,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool once it's Ready")
 	})
 	It("should wake for a NodePool whose reservations change", func() {
-		reservations := cs.NodePools.ReserveReplicas(nodePool.Name, 1, 10)
+		reservations := cs.Replicas.ReserveReplicas(nodePool.Name, 1, 10)
 		Expect(reservations).To(HaveLen(1))
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its reservation")
 		ExpectQuiet(queue)
@@ -817,7 +820,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		Consistently(func() []string { return drain(queue) }).Should(BeEmpty(), "want nothing for the NodePool's usage and node health")
 	})
 	It("should wake once reservations that make up the shortfall expire, without a requeue, and provision in their place", func() {
-		reservations := cs.NodePools.ReserveReplicas(nodePool.Name, 2, 10)
+		reservations := cs.Replicas.ReserveReplicas(nodePool.Name, 2, 10)
 		Expect(reservations).To(HaveLen(2))
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 2)
 		result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
@@ -837,3 +840,15 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		Expect(nodeClaims.Items).To(HaveLen(2))
 	})
 })
+
+// registeredProvisioner replaces the suite's cluster state with a fresh one and returns a provisioner over c,
+// registered on it, for a spec whose provisioner writes through a client of its own: the provisioner claims the holds
+// it writes, and a field's holds have one claimant per cluster state, which the suite's provisioner is of the state it
+// replaces.
+func registeredProvisioner(c client.Client) *provisioning.Provisioner {
+	GinkgoHelper()
+	cs = NewClusterState(ctx, env, cloudProvider)
+	p := newProvisioner(c, virtualpods.NewVirtualPodCache(env.Overlay))
+	ExpectRegistered(ctx, env, p)
+	return p
+}

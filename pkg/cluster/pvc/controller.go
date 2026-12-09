@@ -65,7 +65,7 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if err := c.kubeClient.Get(ctx, req.NamespacedName, pvc); err != nil {
 		// A PVC that's gone was deleted and its finalizer removed, so its volume no longer counts.
 		if errors.IsNotFound(err) {
-			c.pvcs.Drop(req.NamespacedName)
+			c.pvcs.Feed(req.NamespacedName, Driver{})
 		}
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
@@ -77,7 +77,8 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 		return reconcile.Result{}, fmt.Errorf("tracking volume usage, %w", err)
 	}
-	c.pvcs.Feed(req.NamespacedName, driver)
+	// "" is a PVC whose volume no driver limits, and is held, because Resolved makes it other than the zero object.
+	c.pvcs.Feed(req.NamespacedName, Driver{Driver: driver, Resolved: true})
 	return reconcile.Result{}, nil
 }
 
@@ -97,7 +98,7 @@ func (c *Controller) unresolved(pod *corev1.Pod) []reconcile.Request {
 	var requests []reconcile.Request
 	for _, volume := range pod.Spec.Volumes {
 		name := volumeutil.PersistentVolumeClaimName(pod, volume)
-		if key := (types.NamespacedName{Namespace: pod.Namespace, Name: name}); name != "" && !c.pvcs.Resolved(key) {
+		if key := (types.NamespacedName{Namespace: pod.Namespace, Name: name}); name != "" && !Resolved(c.pvcs.Reader, key) {
 			requests = append(requests, reconcile.Request{NamespacedName: key})
 		}
 	}

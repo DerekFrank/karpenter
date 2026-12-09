@@ -165,7 +165,7 @@ func (c *Candidate) IsEmpty() bool {
 	return c.RescheduleDisruptionCost <= disruptionutils.PerNodeBaseDisruptionCost
 }
 
-func NewCandidate(ctx context.Context, podsByNode *clusterpod.Index[string], recorder events.Recorder, clk clock.Clock, entry nodeclaim.Entry, pdbs pdb.Limits,
+func NewCandidate(ctx context.Context, podsByNode clusterpod.Reader, recorder events.Recorder, clk clock.Clock, entry nodeclaim.Entry, pdbs pdb.Limits,
 	nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType, queue *Queue, disruptionClass string,
 ) (*Candidate, error) {
 	node := newCandidateNode(entry)

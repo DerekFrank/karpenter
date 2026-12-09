@@ -71,14 +71,16 @@ type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
 	nodes         *clusternode.Store
-	// nodeClaims and nodeClaimsByProviderID find an unhealthy Node's NodeClaim by its providerID.
-	nodeClaims             *clusternodeclaim.Store
-	nodeClaimsByProviderID *clusternodeclaim.Index[string]
-	policies               []replacePolicy
+	// nodeClaims find an unhealthy Node's NodeClaim by its providerID.
+	nodeClaims *clusternodeclaim.Store
+	policies   []replacePolicy
 	// nodePools and clusters hold the counts of the Nodes, and of those a replace policy matches, per NodePool
-	// (LegacyNodeHealth) and across the cluster (NodeHealth), which Register derives with the policies.
-	nodePools *nodepool.Store
-	clusters  *clusterwide.Store
+	// (LegacyNodeHealth) and across the cluster (NodeHealth), which cluster.New derives with the policies, and
+	// nodePoolsUnhealthy and clusterUnhealthy are their unhealthy Nodes.
+	nodePools          nodepool.Reader
+	clusters           clusterwide.Reader
+	nodePoolsUnhealthy *clusternode.Unhealthy[string]
+	clusterUnhealthy   *clusternode.Unhealthy[clusterwide.Cluster]
 	// conditions is the Node store as a source narrowed to the policy conditions of each managed Node, built in
 	// Register.
 	conditions source.SyncingSource
@@ -99,20 +101,22 @@ type replacePolicy = repair.ReplacePolicy
 
 // NewController constructs a controller instance
 func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodes *clusternode.Store,
-	nodeClaims *clusternodeclaim.Store, nodeClaimsByProviderID *clusternodeclaim.Index[string],
-	nodePools *nodepool.Store, clusters *clusterwide.Store, clock clock.Clock, recorder events.Recorder) *Controller {
+	nodeClaims *clusternodeclaim.Store,
+	nodePools nodepool.Reader, clusters clusterwide.Reader, nodePoolsUnhealthy *clusternode.Unhealthy[string],
+	clusterUnhealthy *clusternode.Unhealthy[clusterwide.Cluster], clock clock.Clock, recorder events.Recorder) *Controller {
 	policies := repair.ReplacePolicies(cloudProvider)
 	return &Controller{
-		clock:                  clock,
-		recorder:               recorder,
-		kubeClient:             kubeClient,
-		cloudProvider:          cloudProvider,
-		nodes:                  nodes,
-		nodeClaims:             nodeClaims,
-		nodeClaimsByProviderID: nodeClaimsByProviderID,
-		nodePools:              nodePools,
-		clusters:               clusters,
-		policies:               policies,
+		clock:              clock,
+		recorder:           recorder,
+		kubeClient:         kubeClient,
+		cloudProvider:      cloudProvider,
+		nodes:              nodes,
+		nodeClaims:         nodeClaims,
+		nodePools:          nodePools,
+		clusters:           clusters,
+		nodePoolsUnhealthy: nodePoolsUnhealthy,
+		clusterUnhealthy:   clusterUnhealthy,
+		policies:           policies,
 	}
 }
 
@@ -125,8 +129,8 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	// which cluster.New counts with the same policies: a change of them wakes the unhealthy managed Nodes they may have
 	// held back.
 	managed := func(node *corev1.Node) bool { return nodeutils.IsManaged(node, c.cloudProvider) }
-	nodePoolHealth := c.nodePools.LegacyUnhealthy().Source(managed)
-	clusterHealth := c.clusters.Unhealthy().Source(managed)
+	nodePoolHealth := c.nodePoolsUnhealthy.Source(managed)
+	clusterHealth := c.clusterUnhealthy.Source(managed)
 	// conditions narrows each Node's entry to what the policies read of its conditions of their types while it's
 	// managed: the status and transition time, and the reason for a policy with a ReasonRegex. So a Node becoming
 	// managed, one of those conditions transitioning, or a reason a policy matches on changing wakes the controller, and
@@ -164,7 +168,7 @@ func (c *Controller) Reconcile(ctx context.Context, node *corev1.Node) (reconcil
 	if !nodeutils.IsManaged(node, c.cloudProvider) {
 		return reconcile.Result{}, nil
 	}
-	nodeClaim, err := nodeutils.NodeClaimForNodeFrom(c.nodeClaimsByProviderID, node)
+	nodeClaim, err := nodeutils.NodeClaimForNodeFrom(c.nodeClaims.Reader, node)
 	if err != nil {
 		return reconcile.Result{}, nodeutils.IgnoreDuplicateNodeClaimError(nodeutils.IgnoreNodeClaimNotFoundError(err))
 	}

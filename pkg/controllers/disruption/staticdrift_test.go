@@ -615,7 +615,7 @@ var _ = Describe("StaticDrift", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 			// Another reserver holds a node against the NodePool before the drift pass starts.
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
-			held := cs.NodePools.ReserveReplicas(nodePool.Name, 2, math.MaxInt64)
+			held := cs.Replicas.ReserveReplicas(nodePool.Name, 2, math.MaxInt64)
 			Expect(held).To(HaveLen(1))
 			DeferCleanup(held.Release)
 
