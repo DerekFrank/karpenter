@@ -110,7 +110,6 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(singleton.Source()).
-		WatchesRawSource(karpenterstate.Requires(c.nodeClaims, c.nodePools)).
 		WatchesRawSource(c.wakes()).
 		Complete(singleton.AsReconciler(c))
 }

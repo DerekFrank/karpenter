@@ -52,10 +52,6 @@ func NewTerminator(clk clock.Clock, kubeClient client.Client, pods *clusterpod.S
 	}
 }
 
-// Synced reports whether the pod store a drain reads is synced, for a controller that drains to hold its workers on,
-// with state.Requires.
-func (t *Terminator) Synced() bool { return t.pods.Synced() }
-
 // Taint idempotently adds a given taint to a node with a NodeClaim
 func (t *Terminator) Taint(ctx context.Context, node *corev1.Node, taint corev1.Taint) error {
 	stored := node.DeepCopy()

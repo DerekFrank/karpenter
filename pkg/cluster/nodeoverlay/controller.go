@@ -52,6 +52,8 @@ import (
 // and matches the valid ones against every NodeClass's instance types and offerings: it publishes their adjustments to
 // cluster state, which carries them onto the instance type and offering entries, and records each NodeClass whose
 // instance types it matched them against. It writes nothing to the API server.
+//
+//storelint:hydrator
 type Controller struct {
 	overlays      *Store
 	nodePools     nodepool.Reader
@@ -223,7 +225,6 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(c.wakes()).
-		WatchesRawSource(karpenterstate.Requires(c.required()...)).
 		WithOptions(controller.Options{
 			MaxConcurrentReconciles: 1,
 			RateLimiter:             reasonable.RateLimiter(),
@@ -242,15 +243,6 @@ type nodePoolInputs struct {
 type published struct {
 	Object     uintptr
 	Generation int64
-}
-
-// required are the stores the controller reads: the NodeOverlays, the NodePools and each kind of NodeClass.
-func (c *Controller) required() []karpenterstate.Synced {
-	required := []karpenterstate.Synced{c.overlays, c.nodePools}
-	for _, k := range c.nodeClasses.Kinds() {
-		required = append(required, k.Store)
-	}
-	return required
 }
 
 func (c *Controller) wakes() source.SyncingSource {

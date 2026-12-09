@@ -43,8 +43,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	karpenterstate "github.com/awslabs/operatorpkg/state"
-
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
@@ -109,9 +107,6 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 			// Predicates get the shared cached object; WithObservedOnly keeps StatusConditions() from initializing conditions on it
 			return ok && nc.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeRebooting) != nil
 		}))).
-		// A NodeClaim's Node is read from the Node store, and the pods a drain evicts from the pod store, so the
-		// controller acts only once they're whole: a Node missing from a store still filling would read as gone.
-		WatchesRawSource(karpenterstate.Requires(c.nodes, c.terminator)).
 		WithOptions(controller.Options{RateLimiter: reasonable.RateLimiter(), MaxConcurrentReconciles: 10}).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
 }

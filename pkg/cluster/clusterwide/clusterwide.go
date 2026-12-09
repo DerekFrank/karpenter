@@ -126,7 +126,7 @@ func countOne[T any](string, T) state.Count { return 1 }
 
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,
 // which waits until none is launching since an unlaunched NodeClaim has no capacity yet. A controller calling it
-// declares the NodeClaim store with state.Requires and wakes on LaunchedSource.
+// wakes on LaunchedSource.
 func NodeClaimsLaunched(clusters Reader) bool {
 	e, _ := clusters.Get(TheCluster)
 	return e.Derived.UnlaunchedNodeClaims == 0

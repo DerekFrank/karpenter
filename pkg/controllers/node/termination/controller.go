@@ -471,9 +471,6 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(c.draining).
-		// A deleting Node's NodeClaim is found in the NodeClaim store, and its pods in the pod store, so they're read only
-		// once the stores are whole.
-		WatchesRawSource(karpenterstate.Requires(c.nodeClaims, c.terminator)).
 		Watches(&storagev1.VolumeAttachment{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
 			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: o.(*storagev1.VolumeAttachment).Spec.NodeName}}}
 		})).

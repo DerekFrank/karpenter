@@ -34,8 +34,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	karpenterstate "github.com/awslabs/operatorpkg/state"
-
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
@@ -112,8 +110,6 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		For(&corev1.Pod{}).
-		// A pod's NodeClaim is found in the NodeClaim store, so it's read only once the store is whole.
-		WatchesRawSource(karpenterstate.Requires(c.nodeClaims)).
 		WithEventFilter(predicate.TypedFuncs[client.Object]{
 			// If a pod is bound to a node or goes terminal
 			UpdateFunc: func(e event.TypedUpdateEvent[client.Object]) bool {

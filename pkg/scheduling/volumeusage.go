@@ -118,7 +118,7 @@ func GetVolumes(ctx context.Context, kubeClient client.Client, pod *v1.Pod) (Vol
 // ResolveDriver resolves the storage driver name in the following order:
 //  1. If the PV associated with the pod volume is using CSI.driver in its spec, then use that name
 //  2. If the StorageClass associated with the PV has a Provisioner
-func ResolveDriver(ctx context.Context, kubeClient client.Client, pod *v1.Pod, volumeName string, pvc *v1.PersistentVolumeClaim, storageClassName string) (string, error) {
+func ResolveDriver(ctx context.Context, kubeClient client.Reader, pod *v1.Pod, volumeName string, pvc *v1.PersistentVolumeClaim, storageClassName string) (string, error) {
 	// We can track the volume usage by the CSI Driver name which is pulled from the storage class for dynamic
 	// volumes, or if it's bound/static we can pull the volume name
 	if pvc.Spec.VolumeName != "" {
@@ -159,7 +159,7 @@ func ResolveDriver(ctx context.Context, kubeClient client.Client, pod *v1.Pod, v
 }
 
 // driverFromSC resolves the storage driver name by getting the Provisioner name from the StorageClass
-func driverFromSC(ctx context.Context, kubeClient client.Client, storageClassName string) (string, error) {
+func driverFromSC(ctx context.Context, kubeClient client.Reader, storageClassName string) (string, error) {
 	var sc storagev1.StorageClass
 	if err := kubeClient.Get(ctx, client.ObjectKey{Name: storageClassName}, &sc); err != nil {
 		return "", err
@@ -172,7 +172,7 @@ func driverFromSC(ctx context.Context, kubeClient client.Client, storageClassNam
 }
 
 // driverFromVolume resolves the storage driver name by getting the CSI spec from inside the PersistentVolume
-func driverFromVolume(ctx context.Context, kubeClient client.Client, volumeName string) (string, error) {
+func driverFromVolume(ctx context.Context, kubeClient client.Reader, volumeName string) (string, error) {
 	var pv v1.PersistentVolume
 	if err := kubeClient.Get(ctx, client.ObjectKey{Name: volumeName}, &pv); err != nil {
 		return "", err

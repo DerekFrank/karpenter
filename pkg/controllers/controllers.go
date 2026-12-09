@@ -39,9 +39,6 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
-	clusternodeoverlay "sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay"
-	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/controllers/capacitybuffer"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
@@ -106,7 +103,8 @@ func WithRegistrationHook(hook cloudprovider.NodeLifecycleHook) option.Function[
 }
 
 // NewControllers returns Karpenter's controllers, which read the cluster's state from s. The caller builds s with
-// cluster.New and starts its stores with s.Register.
+// cluster.New, starts its stores and hydrators with s.Register, and registers the controllers with
+// s.RegisterControllers, which holds them until s is hydrated.
 func NewControllers(
 	ctx context.Context,
 	mgr manager.Manager,
@@ -133,7 +131,6 @@ func NewControllers(
 		provisioning.NewNodeController(kubeClient, p, s.Nodes),
 		nodepoolhash.NewController(kubeClient, cloudProvider),
 		expiration.NewController(clock, kubeClient, cloudProvider),
-		pvc.NewController(kubeClient, s.PVCs),
 		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, s.Pods, evictionQueue, recorder), recorder, s.Nodes, s.Pods.Reader, s.NodeClaims),
 		nodepoolreadiness.NewController(clock, kubeClient, cloudProvider),
 		nodepoolregistrationhealth.NewController(clock, kubeClient, cloudProvider, s.NodePools),
@@ -144,7 +141,6 @@ func NewControllers(
 		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.Pods.Reader, s.NodeClaims.Reader, s.NodePools, o.registrationHooks),
 		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Nodes),
 		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider, s.InstanceTypes),
-		instancetype.NewController(cloudProvider, s.NodeClasses, s.InstanceTypes),
 		nodeclaimhydration.NewController(kubeClient, cloudProvider),
 		nodehydration.NewController(kubeClient, cloudProvider, s.NodeClaims),
 	}
@@ -196,8 +192,7 @@ func NewControllers(
 	}
 
 	if options.FromContext(ctx).FeatureGates.NodeOverlay {
-		controllers = append(controllers, clusternodeoverlay.NewController(s.NodeOverlays, s.NodePools.Reader, s.NodeClasses, s.InstanceTypes, s.Adjustments),
-			nodeoverlay.NewController(clock, kubeClient, s.NodeOverlays))
+		controllers = append(controllers, nodeoverlay.NewController(clock, kubeClient, s.NodeOverlays))
 	}
 
 	if options.FromContext(ctx).FeatureGates.CapacityBuffer {

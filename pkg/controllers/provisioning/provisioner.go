@@ -209,7 +209,6 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 		WatchesRawSource(p.batcher.Source(p.awaiting.Load)).
 		WatchesRawSource(p.wakes()).
 		WatchesRawSource(p.capacityWakes(capacityWakePeriod, clock.RealClock{})).
-		WatchesRawSource(karpenterstate.Requires(p.nodeClaims, p.nodes, p.pods, p.clusters, p.nodePools)).
 		Complete(singleton.AsReconciler(p))
 }
 

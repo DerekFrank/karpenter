@@ -27,6 +27,8 @@ import (
 
 // Publisher is the handle of the instance type and offering stores, and, through nodeclass.Feed, of each NodeClass's
 // published and attempted generations, for the instance type feed (Controller), their one writer.
+//
+//storelint:hydrator
 type Publisher struct {
 	instanceTypes *Stores
 	feed          *nodeclass.Feed

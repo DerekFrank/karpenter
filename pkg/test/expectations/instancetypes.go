@@ -33,6 +33,7 @@ import (
 	. "github.com/onsi/ginkgo/v2" //nolint:revive
 	. "github.com/onsi/gomega"    //nolint:revive
 	"github.com/samber/lo"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -67,6 +68,17 @@ type instanceTypeFeed struct {
 	mu       sync.Mutex
 	// settled are, by NodeClass name, the number of the latest reconcile that returned without an error or a requeue.
 	settled map[string]uint64
+}
+
+// PublishInstanceTypes publishes the instance types cloudProvider reports for the NodeClasses named name into s, as one
+// reconcile of the instance type feed does, for a benchmark or a spec that runs no feed: only a hydrator writes cluster
+// state's instance types. The feed it reconciles claims the NodeClasses' feed status, so s runs no other feed, and it's
+// called once per s.
+func PublishInstanceTypes(ctx context.Context, s karpentercluster.State, cloudProvider cloudprovider.CloudProvider, name string) error {
+	feed := instancetype.NewController(cloudProvider, s.NodeClasses, s.InstanceTypes)
+	feed.Claim()
+	_, err := feed.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+	return err
 }
 
 // startInstanceTypeFeed runs the instance type feed of s until the func it returns is called, which returns once no

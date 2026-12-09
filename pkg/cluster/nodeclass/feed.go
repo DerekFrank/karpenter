@@ -28,6 +28,8 @@ import (
 
 // Feed is the handle of each NodeClass's published and attempted generations, for the instance type publisher
 // (instancetype.Publisher), their one writer.
+//
+//storelint:hydrator
 type Feed struct {
 	nodeClasses *Stores
 	// published and attempted are the holds on each kind's Derived.Published and Attempted, by the kind's index.
@@ -96,6 +98,8 @@ func nodeClassResource(gk schema.GroupKind) schema.GroupResource {
 
 // Evaluations is the handle of each NodeClass's OverlaysEvaluated, for the NodeOverlay evaluation
 // (nodeoverlay.Controller), its one writer.
+//
+//storelint:hydrator
 type Evaluations struct {
 	nodeClasses *Stores
 	// overlays are the holds on each kind's Derived.OverlaysEvaluated, by the kind's index.

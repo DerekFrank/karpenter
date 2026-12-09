@@ -83,7 +83,7 @@ type workloadEntry struct {
 type Store struct {
 	sync.RWMutex
 	// kubeClient resolves a pod's owners to the workload its prediction is stored under
-	kubeClient    client.Client
+	kubeClient    client.Reader
 	hydrationCh   chan struct{}
 	hydrationOnce sync.Once
 	// byWorkload indexes all contending predictions by the workload they apply to.
@@ -94,7 +94,7 @@ type Store struct {
 	targetKinds sets.Set[schema.GroupKind]
 }
 
-func NewStore(kubeClient client.Client) *Store {
+func NewStore(kubeClient client.Reader) *Store {
 	return &Store{
 		kubeClient:  kubeClient,
 		hydrationCh: make(chan struct{}),

@@ -20,7 +20,6 @@ import (
 	"context"
 	"sync"
 
-	"github.com/awslabs/operatorpkg/controller"
 	"github.com/samber/lo"
 	"k8s.io/client-go/rest"
 	controllerruntime "sigs.k8s.io/controller-runtime"
@@ -44,9 +43,11 @@ func New(ctx context.Context, config *rest.Config, kubeClient client.Client) *Mo
 			BindAddress: "0",
 		},
 	}))
-	for _, c := range newControllers(kubeClient) {
-		lo.Must0(c.Register(ctx, mgr), "failed to register controller")
-	}
+	// The debug controllers log what the API server holds, and read no cluster state, so they register straight with the
+	// monitor's own manager.
+	lo.Must0(NewNodeClaimController(kubeClient).Register(ctx, mgr), "failed to register controller")
+	lo.Must0(NewNodeController(kubeClient).Register(ctx, mgr), "failed to register controller")
+	lo.Must0(NewPodController(kubeClient).Register(ctx, mgr), "failed to register controller")
 	ctx, cancel := context.WithCancel(ctx) // this context is only meant for monitor start/stop
 	return &Monitor{
 		ctx:    ctx,
@@ -66,12 +67,4 @@ func (m *Monitor) MustStart() {
 func (m *Monitor) Stop() {
 	m.cancel()
 	m.wg.Wait()
-}
-
-func newControllers(kubeClient client.Client) []controller.Controller {
-	return []controller.Controller{
-		NewNodeClaimController(kubeClient),
-		NewNodeController(kubeClient),
-		NewPodController(kubeClient),
-	}
 }

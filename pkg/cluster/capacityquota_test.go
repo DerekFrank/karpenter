@@ -219,7 +219,7 @@ var _ = Describe("CapacityQuota", func() {
 		apply(capacityQuota("a", team("a"), "8"), capacityQuota("b", team("b"), "8"), capacityQuota("all", nil, "8"))
 	}
 	// expectStartupQuotasEnforced expects every startup quota derived and counting what it selects, read once,
-	// without waiting: what a controller that Requires the CapacityQuotas sees once it runs.
+	// without waiting: what a controller sees once the state is hydrated and it runs.
 	expectStartupQuotasEnforced := func(st State) {
 		GinkgoHelper()
 		Expect(lo.Map(capacityquota.Quotas(st.CapacityQuotas.Reader), func(q *capacityquota.Quota, _ int) string { return q.Name })).To(Equal([]string{"a", "all", "b"}))
@@ -246,13 +246,12 @@ var _ = Describe("CapacityQuota", func() {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		DeferCleanup(cancel)
-		// The store starts as State.Register's runnable, and a controller's workers wait as Requires holds them.
+		// The store starts as State.Register's runnable, and the gate State.RegisterControllers holds a controller
+		// behind waits for it to sync.
 		go func() { _ = c.Start(ctx) }()
-		waited := make(chan error, 1)
-		go func() { waited <- state.Requires(c).WaitForSync(ctx) }()
-		Consistently(waited, "300ms").ShouldNot(Receive(), "synced before the CapacityQuota source did")
+		Consistently(c.Synced, "300ms").Should(BeFalse(), "synced before the CapacityQuota source did")
 		synced()
-		Eventually(waited).Should(Receive(BeNil()))
+		Eventually(c.Synced).Should(BeTrue())
 		expectStartupQuotasEnforced(restarted)
 	})
 	It("should be synced at once, with every CapacityQuota derived and counting, when built over sources that synced before it", func() {

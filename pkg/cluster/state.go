@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay"
 
+	"github.com/awslabs/operatorpkg/controller"
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/status"
@@ -61,10 +62,11 @@ import (
 )
 
 // State holds every store, built once with New where the operator is wired, the unhealthy Nodes of the legacy node
-// health counts, and the handles of the holds more than one writer shares. Start its stores with Register, give each
-// controller the Readers it reads and the stores it writes or claims holds on, never State itself, so that each
-// constructor says what it reads and writes, and Close it once the manager stops. A controller that writes a hold
-// claims the field's Holds in its Register.
+// health counts, and the handles of the holds more than one writer shares. Start its stores and the hydrators that
+// fill them with Register, register the controllers with RegisterControllers, which holds them until the state is
+// hydrated, give each controller the Readers it reads and the stores it writes or claims holds on, never State itself,
+// so that each constructor says what it reads and writes, and Close it once the manager stops. A controller that
+// writes a hold claims the field's Holds in its Register.
 type State struct {
 	// NodePools keeps the fields of each NodePool, by name, and the reservations against its node limit.
 	NodePools *nodepool.Store
@@ -114,8 +116,12 @@ type State struct {
 	// stores are every store New built, which Close closes.
 	stores []interface{ Close() }
 	// followsQuotas and followsOverlays are the CapacityQuota and NodeOverlay feature gates, with which Register starts
-	// the CapacityQuota and NodeOverlay stores.
+	// the CapacityQuota and NodeOverlay stores, and the NodeOverlay evaluation.
 	followsQuotas, followsOverlays bool
+	// cloudProvider is the provider the instance type feed, which Register registers, asks for instance types.
+	cloudProvider cloudprovider.CloudProvider
+	// hydration is the gate RegisterControllers holds the controllers behind until the state is hydrated.
+	hydration *hydration
 }
 
 // Options configure the state New builds.
@@ -153,17 +159,21 @@ func Kinds(ctx context.Context) []client.Object {
 	return kinds
 }
 
-// New builds every store, in dependency order. Each object store follows its kind's newest versions through
-// kubeClient, an overlay.Client that overlays Kinds, on which New overlays cloudProvider's GetSupportedNodeClasses, so
-// that the provider is the one source of the NodeClass kinds; kubeClient must not have written them yet. ctx carries
-// the options derived fields read, such as the feature gates that decide a pod's disruption cost, and cloudProvider's
-// node classes decide which NodeClaims the NodeClaim store holds.
-func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[Options]) State {
+// Sources are what cluster state follows each kind's newest versions through: an overlay client's Sources, onto which
+// New overlays the cloud provider's kinds of NodeClass. An *overlay.Client is one; cluster state reads it, and writes
+// nothing through it.
+type Sources interface {
+	Overlay(ctx context.Context, kinds ...client.Object) error
+	Source(obj client.Object) (*overlay.Source, error)
+}
+
+// New builds every store, in dependency order. Each object store follows its kind's newest versions through overlaid,
+// the overlay client, which overlays Kinds, on which New overlays cloudProvider's GetSupportedNodeClasses, so that the
+// provider is the one source of the NodeClass kinds; the client must not have written them yet. ctx carries the options
+// derived fields read, such as the feature gates that decide a pod's disruption cost, and cloudProvider's node classes
+// decide which NodeClaims the NodeClaim store holds.
+func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[Options]) State {
 	o := option.Resolve(opts...)
-	overlaid, ok := kubeClient.(*overlay.Client)
-	if !ok {
-		panic("cluster state reads each kind's newest versions through an overlay.Client")
-	}
 	nodeClassKinds := lo.Map(cloudProvider.GetSupportedNodeClasses(), func(nodeClass status.Object, _ int) client.Object { return nodeClass })
 	if err := overlaid.Overlay(ctx, nodeClassKinds...); err != nil {
 		panic(fmt.Sprintf("overlaying the cloud provider's NodeClasses, %s", err))
@@ -239,6 +249,8 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		stores:              stores,
 		followsQuotas:       options.FromContext(ctx).FeatureGates.CapacityQuota,
 		followsOverlays:     options.FromContext(ctx).FeatureGates.NodeOverlay,
+		cloudProvider:       cloudProvider,
+		hydration:           newHydration(),
 	}
 }
 
@@ -252,9 +264,12 @@ func (s *State) Close() {
 }
 
 // Register adds every shared object store as a manager runnable, once, so that each applies what its source holds
-// once the manager's caches sync. A controller reading them declares it with state.Requires, which holds
-// its workers until they're synced. It registers no controller: controllers.NewControllers builds every controller.
-func (s State) Register(m manager.Manager) error {
+// once the manager's caches sync, and registers the hydrators, which fill the state from outside the informers: the
+// instance type feed, the PVC driver feed, and, with the NodeOverlay feature gate, the NodeOverlay evaluation. A
+// hydrator starts at once, and waits only on the stores it reads, through its sources. The controllers, which
+// controllers.NewControllers builds, are registered through RegisterControllers, which holds them until the state is
+// hydrated.
+func (s State) Register(ctx context.Context, m manager.Manager) error {
 	stores := []manager.Runnable{s.NodeClaims, s.Nodes, s.Pods, s.csiNodes, s.DaemonSets, s.NodePools}
 	for _, k := range s.NodeClasses.Kinds() {
 		stores = append(stores, k.Store)
@@ -270,6 +285,18 @@ func (s State) Register(m manager.Manager) error {
 	for _, store := range stores {
 		if err := m.Add(store); err != nil {
 			return fmt.Errorf("adding cluster state store, %w", err)
+		}
+	}
+	hydrators := []controller.Controller{
+		instancetype.NewController(s.cloudProvider, s.NodeClasses, s.InstanceTypes),
+		pvc.NewController(m.GetClient(), s.PVCs),
+	}
+	if s.followsOverlays {
+		hydrators = append(hydrators, nodeoverlay.NewController(s.NodeOverlays, s.NodePools.Reader, s.NodeClasses, s.InstanceTypes, s.Adjustments))
+	}
+	for _, h := range hydrators {
+		if err := h.Register(ctx, m); err != nil {
+			return fmt.Errorf("registering cluster state hydrator %T, %w", h, err)
 		}
 	}
 	return nil

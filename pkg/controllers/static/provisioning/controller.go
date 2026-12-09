@@ -172,9 +172,6 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 		// A NodePool appearing, its replicas, node limit or readiness changing, a NodeClaim starting to delete, going away
 		// or being created, and a reservation ending, change its nodeCounts.
 		WatchesRawSource(c.counts).
-		// Cluster state's NodePools counts the NodePool's NodeClaims only once it has synced; before, it would count
-		// fewer than exist and provision too many.
-		WatchesRawSource(karpenterstate.Requires(c.nodeClaims, c.nodePools)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 10}).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
 }

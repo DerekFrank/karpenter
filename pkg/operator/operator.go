@@ -28,7 +28,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/awslabs/operatorpkg/controller"
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/serrors"
@@ -139,6 +138,9 @@ func init() {
 
 type Operator struct {
 	manager.Manager
+	// Overlay is the manager's client, the overlay client every kind cluster state follows is overlaid on, which
+	// cluster.New follows the kinds through.
+	Overlay *overlay.Client
 
 	KubernetesInterface kubernetes.Interface
 	EventRecorder       events.Recorder
@@ -322,6 +324,7 @@ func NewOperator(o ...option.Function[Options]) (context.Context, *Operator) {
 		EventRecorder:       events.NewRecorder(mgr.GetEventRecorderFor(AppName)), //nolint:staticcheck // SA1019: will be replaced by mgr.GetEventRecorder once events.Recorder is updated
 		Clock:               clock.RealClock{},
 		PredictionStore:     predictionStore,
+		Overlay:             overlayClient,
 	}
 }
 
@@ -338,13 +341,6 @@ func validateDRASupport(ctx context.Context, dc discovery.DiscoveryInterface) er
 		return fmt.Errorf("checking for the %s API required by --ignore-dra-requests=false (IGNORE_DRA_REQUESTS), %w", gv, err)
 	}
 	return nil
-}
-
-func (o *Operator) WithControllers(ctx context.Context, controllers ...controller.Controller) *Operator {
-	for _, c := range controllers {
-		lo.Must0(c.Register(ctx, o.Manager))
-	}
-	return o
 }
 
 func (o *Operator) Start(ctx context.Context) {

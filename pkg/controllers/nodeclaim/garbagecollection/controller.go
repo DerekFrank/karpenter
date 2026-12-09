@@ -38,8 +38,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
-	karpenterstate "github.com/awslabs/operatorpkg/state"
-
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
@@ -152,8 +150,5 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(singleton.Source()).
-		// The NodeClaims and their Nodes are read from the stores, so the controller runs only once they're whole: a
-		// Node missing from a store that's still filling would leave its NodeClaim unprotected by its Ready condition.
-		WatchesRawSource(karpenterstate.Requires(c.nodeClaims, c.nodes)).
 		Complete(singleton.AsReconciler(c))
 }

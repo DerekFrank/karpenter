@@ -43,15 +43,20 @@ const (
 	maxReconciles = 3000
 )
 
-// Controller resolves each PVC's CSI driver from its PersistentVolume or StorageClass and feeds it to cluster state. It
-// reconciles a PVC on its own events, and on the events of a pod that mounts a PVC whose driver cluster state doesn't
-// hold yet, for a PVC cluster state sees through a pod before its own event.
+// Controller is the PVC driver feed, a hydrator: it resolves each PVC's CSI driver from its PersistentVolume or
+// StorageClass and feeds it to cluster state. It reconciles a PVC on its own events, and on the events of a pod that
+// mounts a PVC whose driver cluster state doesn't hold yet, for a PVC cluster state sees through a pod before its own
+// event. State.Register registers it.
+//
+//storelint:hydrator
 type Controller struct {
-	kubeClient client.Client
+	kubeClient client.Reader
 	pvcs       *Store
 }
 
-func NewController(kubeClient client.Client, pvcs *Store) *Controller {
+// NewController returns the PVC driver feed, which reads the PVCs, their PersistentVolumes and StorageClasses through
+// kubeClient.
+func NewController(kubeClient client.Reader, pvcs *Store) *Controller {
 	return &Controller{kubeClient: kubeClient, pvcs: pvcs}
 }
 

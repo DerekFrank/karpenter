@@ -152,8 +152,6 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 			RateLimiter:             reasonable.RateLimiter(),
 			MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000),
 		}).
-		// The node counts that guard repair are only whole once cluster state has synced.
-		WatchesRawSource(karpenterstate.Requires(c.nodes, c.nodeClaims)).
 		// A change of the counts that guard repair reconciles the unhealthy Nodes they may have held back.
 		WatchesRawSource(nodePoolHealth).
 		WatchesRawSource(clusterHealth).

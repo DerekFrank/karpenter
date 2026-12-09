@@ -18,7 +18,6 @@ package controllers_test
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -97,15 +96,11 @@ var _ = Describe("NewControllers", func() {
 			// the env-run instance type feed: the manager runs the production one.
 			s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed(),
 				WithClusterOptions(cluster.WithRepairPolicyMatcher(lo.Must(repair.NewPolicyMatcher(ctx, cloudProvider)))))
-			Expect(s.Register(m)).To(Succeed())
+			Expect(s.Register(ctx, m)).To(Succeed())
 			cs := controllers.NewControllers(ctx, m, env.Clock, env.Overlay, test.NewEventRecorder(), cloudProvider, s,
 				prediction.NewStore(env.Client), controllers.WithVPAPrediction())
 			Expect(cs).ToNot(BeEmpty())
-			for _, c := range cs {
-				Expect(func() {
-					Expect(c.Register(ctx, m)).To(Succeed(), fmt.Sprintf("registering %T", c))
-				}).ToNot(Panic(), fmt.Sprintf("registering %T", c))
-			}
+			Expect(func() { Expect(s.RegisterControllers(ctx, m, cs...)).To(Succeed()) }).ToNot(Panic())
 		},
 		Entry("with node repair as a disruption method and the cluster state metrics", false, false),
 		// The metrics controllers register their collectors once per process, so the second build leaves them out.

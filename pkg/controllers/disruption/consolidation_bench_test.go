@@ -58,6 +58,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	pkgscheduling "sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
+	"sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 )
@@ -102,15 +103,7 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 		Budgets: []v1.Budget{{Nodes: "100%"}},
 	}}})
 	put(nodePool)
-	e, _ := nodeclass.Get(cs.NodeClasses, *nodeClass)
-	// No instance type feed runs on the bench's State, so it publishes the instance types through the feed's holds.
-	var published, attempted []*nodeclass.GenerationHolds
-	for _, k := range cs.NodeClasses.Kinds() {
-		published = append(published, nodeclass.Fields.Published.Holds(k.Store))
-		attempted = append(attempted, nodeclass.Fields.Attempted.Holds(k.Store))
-	}
-	publisher := instancetype.NewPublisher(cs.InstanceTypes, nodeclass.NewFeed(cs.NodeClasses, published, attempted))
-	if err := publisher.Publish(*nodeClass, &e, cloudprovider.InstanceTypeSet{Items: cloudprovider.InstanceTypes{it}, ObservedGeneration: 1}); err != nil {
+	if err := expectations.PublishInstanceTypes(ctx, cs, cp, nodeClass.Name); err != nil {
 		b.Fatal(err)
 	}
 	for d := range nDaemonSets {

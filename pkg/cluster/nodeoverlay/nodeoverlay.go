@@ -114,6 +114,8 @@ func (s *Validations) Validate(name string, uid types.UID, v Validation) bool {
 // Adjustments is the handle of the NodeOverlays' adjustments of the instance types and offerings, for the NodeOverlay
 // evaluation, their one writer. The adjustments are synthetic stores keyed as the instance types and offerings are, by NodeClass and name, which
 // the instance type store's DerivedFields carry onto those entries' CapacityOverlays and PriceOverlays.
+//
+//storelint:hydrator
 type Adjustments struct {
 	capacity *state.Store[instancetype.Key, instancetype.CapacityOverlays, struct{}]
 	price    *state.Store[instancetype.OfferingKey, instancetype.PriceOverlays, struct{}]

@@ -34,7 +34,7 @@ import (
 
 // listBuffersReadyForProvisioning returns all CapacityBuffers whose
 // ReadyForProvisioning condition is True and whose desired replica count is > 0.
-func listBuffersReadyForProvisioning(ctx context.Context, kubeClient client.Client) ([]*autoscalingv1beta1.CapacityBuffer, error) {
+func listBuffersReadyForProvisioning(ctx context.Context, kubeClient client.Reader) ([]*autoscalingv1beta1.CapacityBuffer, error) {
 	list := &autoscalingv1beta1.CapacityBufferList{}
 	if err := kubeClient.List(ctx, list); err != nil {
 		return nil, err
@@ -65,7 +65,7 @@ func isBufferReadyForProvisioning(cb *autoscalingv1beta1.CapacityBuffer) bool {
 // resolveVirtualPodSpec fetches the pod spec for a buffer using the shared
 // workload resolution utilities. Reads from spec (not status) to avoid stale
 // references when users switch between podTemplateRef and scalableRef.
-func resolveVirtualPodSpec(ctx context.Context, kubeClient client.Client, cb *autoscalingv1beta1.CapacityBuffer) (corev1.PodTemplateSpec, error) {
+func resolveVirtualPodSpec(ctx context.Context, kubeClient client.Reader, cb *autoscalingv1beta1.CapacityBuffer) (corev1.PodTemplateSpec, error) {
 	result, err := apps.ResolveCapacityBuffer(ctx, kubeClient, cb)
 	if err != nil {
 		return corev1.PodTemplateSpec{}, err

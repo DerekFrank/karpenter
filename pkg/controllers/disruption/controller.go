@@ -52,8 +52,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
-	karpenterstate "github.com/awslabs/operatorpkg/state"
-
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
@@ -219,7 +217,6 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(singleton.Source()).
-		WatchesRawSource(karpenterstate.Requires(c.nodeClaims, c.nodes, c.clusters, c.nodePools)).
 		// Every source enqueues the same empty request, at most once a wakePeriod, so the controller runs once for each
 		// burst of changes.
 		WatchesRawSource(c.coalescedWakes()).

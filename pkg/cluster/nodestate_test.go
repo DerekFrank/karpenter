@@ -117,7 +117,7 @@ func listSynced(ctx context.Context, kubeClient client.Client, cloudProvider clo
 var _ = Describe("Node stores", func() {
 	// Node state's stores having synced, with no unlaunched NodeClaim, implies what a List of the API server would
 	// check: that cluster state holds every managed NodeClaim and every Node, and none of its NodeClaims is unlaunched.
-	// So gating on the stores' sync with state.Requires, and on NodeClaimsLaunched, is at least as strong as that List
+	// So gating on the stores' sync, as State.RegisterControllers does, and on NodeClaimsLaunched, is at least as strong as that List
 	// check. The stores start from sources that haven't synced, which the suite's informers, synced before any spec,
 	// can't show.
 	It("should be at least as strongly synced as the List check once its stores sync with no unlaunched NodeClaims", func() {

@@ -31,7 +31,7 @@ import (
 // Cache holds the virtual pods materialized for each CapacityBuffer
 type Cache struct {
 	// kubeClient is used to resolve buffer pod specs when hydrating the cache
-	kubeClient client.Client
+	kubeClient client.Reader
 	// capacityBufferToPods maps a CapacityBuffer's namespace/name -> to a list of
 	// virtual pods corresponding to that CapacityBuffer
 	capacityBufferToPods map[types.NamespacedName][]*corev1.Pod
@@ -41,7 +41,7 @@ type Cache struct {
 	warmed bool
 }
 
-func NewVirtualPodCache(kubeClient client.Client) *Cache {
+func NewVirtualPodCache(kubeClient client.Reader) *Cache {
 	return &Cache{
 		kubeClient:           kubeClient,
 		capacityBufferToPods: map[types.NamespacedName][]*corev1.Pod{},

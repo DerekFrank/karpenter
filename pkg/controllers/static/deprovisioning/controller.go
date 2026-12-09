@@ -164,9 +164,6 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 		// A NodePool appearing or its replicas changing, a NodeClaim being created, or one that stops deleting, can put
 		// the NodePool over its replicas.
 		WatchesRawSource(c.active).
-		// The NodePool's NodeClaims and the pods bound to their Nodes decide the candidates, so they're read only once
-		// their stores are whole.
-		WatchesRawSource(karpenterstate.Requires(c.nodePools, c.nodeClaims, c.pods)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 10}).
 		Complete(reconcile.AsReconciler(m.GetClient(), c))
 }

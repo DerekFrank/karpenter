@@ -55,6 +55,8 @@ const Timeout = time.Minute
 // one workqueue keyed by NodeClass name. Every trigger enqueues,
 // and nothing recomputes inline. controller-runtime never reconciles one key concurrently, so a slow recompute against
 // an old NodeClass can't land after a newer one.
+//
+//storelint:hydrator
 type Controller struct {
 	provider      cloudprovider.CloudProvider
 	nodeClasses   *nodeclass.Stores
@@ -142,15 +144,22 @@ func requeueOnConflict(err error, held bool) (result, error) {
 	return result{held: held}, err
 }
 
-// Register claims the holds of each NodeClass's published and attempted generations, which the controller publishes
-// through, and wakes the controller on its Sources.
-func (c *Controller) Register(_ context.Context, m manager.Manager) error {
+// Claim claims the holds of each NodeClass's published and attempted generations, which the controller publishes
+// through, as Register does, for a feed reconciled without a manager, such as a benchmark's. A cluster state has one
+// claimant of each: a second Claim or Register over it panics.
+func (c *Controller) Claim() {
 	var published, attempted []*nodeclass.GenerationHolds
 	for _, k := range c.nodeClasses.Kinds() {
 		published = append(published, nodeclass.Fields.Published.Holds(k.Store))
 		attempted = append(attempted, nodeclass.Fields.Attempted.Holds(k.Store))
 	}
 	c.publisher = NewPublisher(c.instanceTypes, nodeclass.NewFeed(c.nodeClasses, published, attempted))
+}
+
+// Register claims the holds of each NodeClass's published and attempted generations, which the controller publishes
+// through (Claim), and wakes the controller on its Sources.
+func (c *Controller) Register(_ context.Context, m manager.Manager) error {
+	c.Claim()
 	b := controllerruntime.NewControllerManagedBy(m).Named(c.Name())
 	for _, src := range c.Sources() {
 		b = b.WatchesRawSource(src)
