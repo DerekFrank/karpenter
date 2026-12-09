@@ -62,7 +62,7 @@ type FeedProgress struct {
 	// the generation. While it's behind the NodeClass's generation the NodeClass is pending; once it's caught up and
 	// Published hasn't, the NodeClass failed (FeedStatusOf).
 	Attempted int64
-	// OverlaysEvaluated is the published generation whose instance types the nodeoverlay controller last matched the
+	// OverlaysEvaluated is the published generation whose instance types the NodeOverlay evaluation last matched the
 	// NodeOverlays against, recorded through Evaluations. With the NodeOverlay feature gate, a NodePool's
 	// instance types aren't synced until it's its NodeClass's Published, so a republish reads as unevaluated until the
 	// controller evaluates it.

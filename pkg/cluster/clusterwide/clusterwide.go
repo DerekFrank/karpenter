@@ -21,10 +21,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/once"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/once"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/state"
 )
 
@@ -35,7 +35,7 @@ type Cluster struct{ name string }
 // TheCluster is the key of the cluster's entry.
 var TheCluster = Cluster{name: "cluster"}
 
-// ClusterDerived are the cluster-wide values: each a named field written by its own Derivation, to which a source
+// Derived are the cluster-wide values: each a named field written by its own Derivation, to which a source
 // contributes under TheCluster while it meets the field's condition, and nothing under the zero key otherwise.
 type Derived struct {
 	// UnlaunchedNodeClaims counts the NodeClaims without a providerID, deleting or not, which a decision that counts

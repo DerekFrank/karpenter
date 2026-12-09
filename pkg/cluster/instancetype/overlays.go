@@ -27,7 +27,7 @@ import (
 )
 
 // CapacityAdjustment is a NodeOverlay's capacity for an instance type. It applies to a NodePool whose name and
-// template labels meet Condition; the nodeoverlay controller matched the rest of the overlay's requirements against the
+// template labels meet Condition; the NodeOverlay evaluation matched the rest of the overlay's requirements against the
 // instance type.
 type CapacityAdjustment struct {
 	Overlay   string

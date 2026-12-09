@@ -317,7 +317,7 @@ func instanceTypesOf(s karpentercluster.State, ref v1.NodeClassReference) map[in
 	return its
 }
 
-// publishedOf returns the NodeClass's published generation, which the nodeoverlay controller evaluates the overlays at.
+// publishedOf returns the NodeClass's published generation, which the NodeOverlay evaluation evaluates the overlays at.
 func publishedOf(s karpentercluster.State, ref v1.NodeClassReference) int64 {
 	e, _ := s.NodeClasses.Get(ref)
 	return nodeclass.ProgressOf(e).Published

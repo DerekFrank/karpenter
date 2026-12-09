@@ -103,7 +103,7 @@ func (s *Store) Start(ctx context.Context) error { return s.store.Start(ctx) }
 func (s *Store) Close() { s.store.Close() }
 
 // Adjustments is the handle of the NodeOverlays' adjustments of the instance types and offerings, and, through
-// nodeclass.Evaluations, of each NodeClass's overlay evaluation, for the nodeoverlay controller, their one writer. The
+// nodeclass.Evaluations, of each NodeClass's overlay evaluation, for the NodeOverlay evaluation, their one writer. The
 // adjustments are synthetic stores keyed as the instance types and offerings are, by NodeClass and name, which
 // instancetype.Store.DeriveOverlays carries onto those entries' CapacityOverlays and PriceOverlays.
 type Adjustments struct {

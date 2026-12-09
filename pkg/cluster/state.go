@@ -16,8 +16,7 @@ limitations under the License.
 
 // Package cluster holds the cluster's state: a store for each kind Karpenter reads, whose Reader returns the objects
 // with the fields Karpenter derives about them, built from the primitives in pkg/state. It wires the kinds' subpackages
-// (pvc, pod, csinode, node) into State, and holds the kinds not yet in one, one file per kind. See
-// pkg/state/AGENTS.md.
+// into State, and holds no kind of its own. See pkg/state/AGENTS.md.
 package cluster
 
 import (
@@ -135,7 +134,7 @@ type State struct {
 	DriftBackoffs *nodepool.DriftBackoffs
 
 	// Adjustments is the handle of the NodeOverlays' adjustments of the instance types and offerings, and of each
-	// NodeClass's overlay evaluation, for the nodeoverlay controller, their one writer.
+	// NodeClass's overlay evaluation, for the NodeOverlay evaluation, their one writer.
 	Adjustments *nodeoverlay.Adjustments
 
 	// InstanceTypePublisher is the handle of the instance type and offering stores and of each NodeClass's published

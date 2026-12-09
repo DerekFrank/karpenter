@@ -84,7 +84,9 @@ linters:
             - pkg: sigs.k8s.io/karpenter/pkg/controllers
               desc: pkg/cluster never depends on controllers
         # pkg/cluster wires its subpackages, one per kind, which import each other in one direction: pvc, then pod,
-        # whose Derived reads the PVCs' drivers, then csinode and daemonset, then node. See pkg/state/AGENTS.md.
+        # whose Derived reads the PVCs' drivers, then csinode and daemonset, then node, nodeclass, instancetype,
+        # nodeclaim and nodepool, then nodeoverlay and capacityquota, then clusterwide. pkg/cluster/internal holds what
+        # several of them share. See pkg/state/AGENTS.md.
         cluster-subpackages:
           files:
             - "**/pkg/cluster/*/*.go"
@@ -131,6 +133,96 @@ linters:
               desc: csinode and daemonset import none of each other
             - pkg: sigs.k8s.io/karpenter/pkg/cluster/daemonset
               desc: csinode and daemonset import none of each other
+        # A pkg rule matches by prefix, so the kinds after node are anchored with $.
+        cluster-node:
+          files:
+            - "**/pkg/cluster/node/*.go"
+            - "!$test"
+          deny:
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/nodeclass$
+              desc: node comes before nodeclass, instancetype and nodeclaim
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/instancetype
+              desc: node comes before instancetype and nodeclaim
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/nodeclaim$
+              desc: node comes before nodeclaim, which imports it
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/nodepool$
+              desc: node comes before nodepool
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay$
+              desc: node comes before nodeoverlay
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/capacityquota
+              desc: node comes before capacityquota
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/clusterwide
+              desc: node comes before clusterwide
+        # nodeclass, then instancetype, whose entries are a NodeClass's, then nodeclaim, which reads both.
+        cluster-nodeclass:
+          files:
+            - "**/pkg/cluster/nodeclass/*.go"
+            - "!$test"
+          deny:
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/instancetype
+              desc: nodeclass comes before instancetype, which imports it
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/nodeclaim$
+              desc: nodeclass comes before nodeclaim
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/nodepool$
+              desc: nodeclass comes before nodepool
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay$
+              desc: nodeclass comes before nodeoverlay
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/capacityquota
+              desc: nodeclass comes before capacityquota
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/clusterwide
+              desc: nodeclass comes before clusterwide
+        cluster-instancetype:
+          files:
+            - "**/pkg/cluster/instancetype/*.go"
+            - "!$test"
+          deny:
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/nodeclaim$
+              desc: instancetype comes before nodeclaim, which imports it
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/nodepool$
+              desc: instancetype comes before nodepool
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay$
+              desc: instancetype comes before nodeoverlay, which publishes its overlays
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/capacityquota
+              desc: instancetype comes before capacityquota
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/clusterwide
+              desc: instancetype comes before clusterwide
+        cluster-nodeclaim:
+          files:
+            - "**/pkg/cluster/nodeclaim/*.go"
+            - "!$test"
+          deny:
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/nodepool$
+              desc: nodeclaim comes before nodepool, which counts its NodeClaims
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay$
+              desc: nodeclaim comes before nodeoverlay
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/capacityquota
+              desc: nodeclaim comes before capacityquota
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/clusterwide
+              desc: nodeclaim comes before clusterwide
+        cluster-nodepool:
+          files:
+            - "**/pkg/cluster/nodepool/*.go"
+            - "!$test"
+          deny:
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay$
+              desc: nodepool comes before nodeoverlay, whose evaluation reads the NodePools
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/capacityquota
+              desc: nodepool comes before capacityquota
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/clusterwide
+              desc: nodepool comes before clusterwide
+        # nodeoverlay and capacityquota come after nodepool and import none of each other, and clusterwide comes last.
+        cluster-after-nodepool:
+          files:
+            - "**/pkg/cluster/nodeoverlay/*.go"
+            - "**/pkg/cluster/capacityquota/*.go"
+            - "!$test"
+          deny:
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay$
+              desc: nodeoverlay and capacityquota import none of each other
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/capacityquota
+              desc: nodeoverlay and capacityquota import none of each other
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/clusterwide
+              desc: clusterwide comes last
     gocyclo:
       min-complexity: 30
     goheader:

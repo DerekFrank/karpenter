@@ -211,7 +211,7 @@ func BenchmarkClusterPodChurnPriced(b *testing.B) {
 // price publishes, as the instance type feed does, the fixture's NodeClaims' instance type for their NodeClass, with
 // an on-demand offering in their zone at 1, and the NodePools, each labeled team=a, as their NodeClaims are. With
 // overlay, it publishes a NodeOverlay's +1 price adjustment of that offering for a NodeClaim labeled team=a, evaluated
-// at the published generation, as the nodeoverlay controller does.
+// at the published generation, as the NodeOverlay evaluation does.
 func (f *storeFixture) price(b *testing.B, overlay bool) {
 	ref := *test.NodeClaim().Spec.NodeClassRef
 	f.srcs.Put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})

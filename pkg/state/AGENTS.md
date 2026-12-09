@@ -51,8 +51,11 @@ as the buffer pods a scheduling pass placed, is the object of a plain
   compute them, its indexes and its handles. Inside a subpackage, names
   drop the kind the package name carries: `Store` (the kind's store, its
   `Reader` embedded, which `State.Register` adds as a manager runnable),
-  `Entry`, `Derived`, `Index[V]` and `New`. The subpackages so far
-  are `pvc` (`Store`, the PVCs' resolved `Driver`s), `pod` (`Store`, with
+  `Entry`, `Derived`, `Index[V]`, `Reader` and `New`. Each holds its kind's
+  hydrators too, the controllers that fill its store and write nothing to the
+  API server. The subpackages
+  are `pvc` (`Store`, the PVCs' resolved `Driver`s, and `Controller`, the
+  `persistentvolumeclaim.driver` controller that resolves and feeds them), `pod` (`Store`, with
   `ByNode`, `ByNamespacedNode` and `ByDaemonSet`, `Derived`, its `Volumes`, the
   drivers of the PVCs it mounts (`MountedClaims`), from `DeriveVolumes`, its
   `Scheduling`, what the provisioner decided about the pod (`SchedulingFields`),
@@ -62,68 +65,82 @@ as the buffer pods a scheduling pass placed, is the object of a plain
   `Progresses` handle writes; `DaemonSetPod` and `BoundTo`),
   `csinode` (`Store`), `daemonset` (`Store`, the
   DaemonSets the provisioner counts as daemon overhead, each one's `Latest` pod,
-  and its `Templates` tile) and `node` (`Store` with
+  and its `Templates` tile), `node` (`Store` with
   `Unmanaged`, `Objects`, `RepairMatches`, `RepairSource` and `ForPodsWithAntiAffinity`, `Derived`, its
   `Usage` from the pods bound to the Node and its CSINode's drivers, its
   `DaemonOverhead` from each DaemonSet whose `Template` schedules to it,
-  `Tracked`, `Unmanaged`, `OwnerNodeClaim` and `OwnerReference`, and
-  `NewIndex`, for a builder whose index is on the Nodes). They import each
-  other in one direction, `pvc`, then `pod`, whose `Volumes` read the PVCs' drivers, then `csinode` and
-  `daemonset`, then `node`, and never
-  `pkg/cluster`.
-- **`pkg/cluster`** wires them into `State`, and holds the kinds not yet in a
-  subpackage, one file and one type per object or synthetic object: `nodeclaim.go`
-  (`NodeClaims`, the managed nodes, with `NodeClaimsByProviderID` and an
-  unexported index by NodePool, the `Deletion`, `Nomination` and `BufferPods`
-  handles, and `Registered`, `InFlight`, `Nominated` and
-  `HasBufferPods`), `nodeclaimcost.go` (each NodeClaim's cost, priced onto its
-  own entry), `nodeview.go`
-  (`NodeKey` and `NodeView`), `cluster.go` (the synthetic
-  `Cluster{}` and its cluster-wide values), `nodepool.go` (`NodePools` and
-  its fields), split by concern into `nodepooldisruption.go` (the disruption
-  budget counts), `nodepooldriftbackoff.go` (`DriftBackoffs`, the held-only
-  drift back-off and window),
-  `nodepoolmembers.go` (`LaunchedNodes` and `UnlaunchedNodeClaims`),
-  `nodepoolregistration.go` (`NodePoolFields.Registration`, the held-only
-  launch outcomes the `Registrations` handle writes with `SetAt`, and
-  `RegistrationHealth`) and `nodepoolreservation.go` (the node count, replica,
-  replacement and resource reservations), `nodehealth.go` (`NodeCounts`,
-  `NodePoolFields.NodeHealth`, and the builders `Clusters.DeriveNodeHealth` and
-  `NodePools.DeriveLegacyNodeHealth`, which count by a controller's own
-  policy and return its `UnhealthyNodes`), `disruptioninputs.go`
-  (`DisruptionInputs` and `DisruptionSource`), `capacityquota.go`
-  (`CapacityQuotas`, the enforced quota derived onto each one's entry, their
-  Derives from the NodeClaim and Node stores, which hold for NodeClaims about to be created), `nodeclass.go`
-  (`NodeClasses`, an object store per kind of NodeClass the provider supports,
-  `Published` and `FeedStatusOf`), `instancetype.go` (`InstanceTypes`, the
-  instance type and offering stores and their reads), `instancetypepublisher.go`
-  (the `InstanceTypePublisher` handle of those stores and of each NodeClass's
-  published generation), `nodeoverlay.go` (`NodeOverlays`, and the `Adjustments`
-  handle of their adjustments) and `holds.go` (`ClaimsExpiredTotal`, the
-  counter of the holds that expire, which each Derive that holds counts
-  through `OnExpire`). `state.go` composes them.
+  `Tracked`, `Unmanaged`, `OwnerNodeClaim` and `OwnerReference`, `NewIndex`,
+  for a builder whose index is on the Nodes, and `health.go`: `Counts`, the
+  node health counts, and `Unhealthy`, which a node health builder returns),
+  `nodeclass` (`Store`, an object store per kind of NodeClass the provider
+  supports, with `Kind`, `Published`, `FeedStatusOf` and `ProgressOf`, and the
+  `Feed` and `Evaluations` handles of each NodeClass's published and evaluated
+  generations), `instancetype` (`Store`, the instance type and offering stores
+  and their reads, `CapacityOverlays` and `PriceOverlays`, the NodeOverlay
+  adjustments `DeriveOverlays` carries onto their entries, the `Publisher`
+  handle, and `Controller`, the `nodeclass.instancetypes` feed that publishes
+  through it), `nodeclaim` (`Store`, the managed nodes, with `ByProviderID` and
+  `ByNodePool`, `Entry`, `Derived` with `Linked`, each NodeClaim's `Cost` priced
+  onto its own entry and its instance types, the `Marks`, `Nomination` and
+  `BufferPods` handles, `Registered`, `InFlight` and `Nominated`, `NodeKey` and
+  `NodeView` in `nodeview.go`, and `DisruptionInputs` and `DisruptionSource`),
+  `nodepool` (`Store`, `Derived`, split by concern into `disruption.go` (the
+  disruption budget counts), `driftbackoff.go` (`DriftBackoffs`, the held-only
+  drift back-off and window), `members.go` (`LaunchedNodes` and
+  `UnlaunchedNodeClaims`), `registration.go` (`Derived.Registration`, the
+  held-only launch outcomes the `Registrations` handle writes with `SetAt`, and
+  `RegistrationHealth`), `reservation.go` (the node count, replica,
+  replacement and resource reservations) and `deletion.go` (the `Deletion`
+  handle, which takes a NodePool's disruption budget and marks the NodeClaim
+  through `nodeclaim.Marks`), `Derived.NodeHealth` and the builder
+  `DeriveLegacyNodeHealth`), `nodeoverlay` (`Store`, each NodeOverlay's
+  `Validation` held on its entry, the `Adjustments` handle of their
+  adjustments, and `Controller`, the `nodeoverlay.controller` evaluation that
+  validates them and publishes both), `capacityquota` (`Store`, the enforced
+  quota derived onto each one's entry, their Derives from the NodeClaim and
+  Node stores, which hold for NodeClaims about to be created, and `Reserve`,
+  which returns a `Refusal`) and `clusterwide` (the synthetic `TheCluster`
+  entry and its cluster-wide `Derived` values, with the builder
+  `DeriveNodeHealth`). `pkg/cluster/internal/holds` holds
+  `ClaimsExpiredTotal`, the counter of the holds that expire, which each Derive
+  that holds counts through `OnExpire`, and the limit checks the holds share;
+  `pkg/cluster/internal/once` guards the builders a controller calls once.
   See [The instance type layout](#the-instance-type-layout).
   `pkg/cluster/prediction` and `pkg/cluster/virtualpods` hold the prediction
-  store and the CapacityBuffer virtual pods.
+  store and the CapacityBuffer virtual pods, and `pkg/cluster/repair` the
+  repair policy matcher. They import each
+  other in one direction, `pvc`, then `pod`, whose `Volumes` read the PVCs' drivers, then `csinode` and
+  `daemonset`, then `node`, `nodeclass`, `instancetype`, `nodeclaim` and
+  `nodepool`, then `nodeoverlay`, whose evaluation reads the NodePools, and
+  `capacityquota`, then `clusterwide`, and never `pkg/cluster`.
+- **`pkg/cluster`** wires them into `State` in `state.go`, and holds no kind of
+  its own.
 - **`cluster.State`** holds every store's Reader, the indexes on them and the
   handles. `cluster.New` builds it once, where the operator is wired
   (`kwok/main.go`), and passes it to `controllers.NewControllers`, which gives
   each controller the Readers it reads and the handles it writes: the
   disruption queue gets `Deletion`, the provisioner gets `Nomination`,
-  `BufferPods` and `PodScheduling` (a `pod.Scheduling`), the nodeoverlay controller gets
-  `Adjustments`, and the instance type feed
-  (`pkg/controllers/nodeclass/instancetypes`) gets `InstanceTypePublisher`.
+  `BufferPods` and `PodScheduling` (a `pod.Scheduling`), the NodeOverlay
+  evaluation (`pkg/cluster/nodeoverlay`) gets `Adjustments`, and the instance
+  type feed (`pkg/cluster/instancetype`) gets `InstanceTypePublisher`.
   The quota status controller (`pkg/controllers/capacityquota`), which
   `NewControllers` adds with the CapacityQuota feature gate, reads
   `CapacityQuotas` and writes only the CapacityQuotas' status, through the
-  client. `State.Close` stops the stores once the manager stops. See
+  client; the NodeOverlay status controller (`pkg/controllers/nodeoverlay`),
+  which it adds with the NodeOverlay feature gate, reads each NodeOverlay's
+  `Validation` from `NodeOverlays` and writes only the NodeOverlays' status.
+  `State.Close` stops the stores once the manager stops. See
   [Startup](#startup).
 - **No store exists outside `pkg/cluster` and its subpackages.** A controller builds no store,
   `DeriveFrom`, index, handle or hold of its own. A field whose value needs a
   controller's policy is built by a `pkg/cluster` builder the controller calls
   from its `Register` with that policy, such as legacy repair's
-  `Clusters.DeriveNodeHealth(nodes, unhealthy)`; while no controller calls it,
+  `Cluster.DeriveNodeHealth(nodes, unhealthy)`; while no controller calls it,
   the field reads zero.
+- **Nothing in `pkg/cluster` writes to the API server.** A controller that
+  writes an object's status from what a store derives, such as the
+  CapacityQuota and NodeOverlay status controllers, lives in
+  `pkg/controllers`.
 - **Imports point one way:** controllers import `pkg/cluster` and its
   subpackages, which import `pkg/state`; `pkg/cluster` imports its
   subpackages, which import each other in their one order and never
@@ -272,7 +289,7 @@ There are two kinds of store. They differ only in where the object comes from:
   unexported: `NodePools.LaunchedNodes` and `UnlaunchedNodeClaims` read the
   NodeClaim store's index by NodePool, `InstanceTypes` its index of the
   instance types by NodeClass, `node.Store.Unmanaged` the Node store's
-  index of unmanaged Nodes, and `UnhealthyNodes.Source` the Node store's index
+  index of unmanaged Nodes, and `node.Unhealthy.Source` the Node store's index
   of unhealthy Nodes by the counts they count toward, so a change of a
   NodePool's counts, or the cluster's, enqueues those unhealthy Nodes without
   listing every Node.
@@ -314,7 +331,7 @@ use it.
 `Derived` fields up to date from the tiles of a store's entries: each entry
 contributes `value(k, t)`, of its tile `t`, to the field `field` points to in
 the `Derived` fields of each key `key(k, t)` returns in `to`. `field` is a
-`func(*D) *F`: `func(f *NodePoolFields) *int { return &f.Drifted }`. The tile is
+`func(*D) *F`: `func(f *nodepool.Derived) *int { return &f.Drifted }`. The tile is
 the part of the source entry the key and value read (see [Tiles](#tiles)):
 `state.ObjectTile(store)` for the object alone, a `TileOf` for less, and
 `state.EntryTile(store)` for the whole entry, whose `Derived` fields carry what
@@ -325,9 +342,9 @@ the source needs of other stores.
 own `DeriveFrom`, so each recomputes, compares and ends holds on its own, and
 one that reads only the object is a `DeriveFrom` of `state.ObjectTile` though
 another field of the same source isn't. A single cluster-wide value is a named field of
-`ClusterDerived`, on the `Cluster{}` entry, and never a store of its own. Values one
+`clusterwide.Derived`, on the `Cluster{}` entry, and never a store of its own. Values one
 contribution computes together stay one struct field, such as
-`NodeClaimDerived.Linked`, `node.Derived.Usage` and `NodePoolFields.NodeHealth`.
+`nodeclaim.Derived.Linked`, `node.Derived.Usage` and `nodepool.Derived.NodeHealth`.
 The contribution is a type `C` that implements
 `state.Contribution[F, C]`, over the field's type `F`, not the whole `Derived`:
 
@@ -364,7 +381,7 @@ selects it.
 
 **The zero key contributes to nothing**, such as a NodeClaim being deleted,
 which stops counting against its NodePool. A singleton entry keys by a
-non-zero value, as `cluster.TheCluster` does.
+non-zero value, as `clusterwide.TheCluster` does.
 
 `DeriveFrom` applies its source's entries before it returns, so one made after
 its source filled sees everything. `Remove` takes back
@@ -592,7 +609,7 @@ contribution's arithmetic is written and tested once:
 
 - **A `Count` or a `Sum` counts into one field from many sources**, such as
   `cluster.go`'s unlaunched NodeClaims, each a `state.Count(1)` into
-  `ClusterDerived.UnlaunchedNodeClaims`.
+  `clusterwide.Derived.UnlaunchedNodeClaims`.
 - **A `Value` keeps the laws only while each key has at most one
   contributor.** It's for a join, such as a Node onto the entry of the
   NodeClaim it names, or a CSINode's drivers onto its Node's entry: a second
@@ -610,12 +627,12 @@ contribution's arithmetic is written and tested once:
 ### Writing a contribution
 
 - **A contribution to one field is a shared contribution**, such as
-  `state.Count` into `ClusterDerived.UnlaunchedNodeClaims`, or
+  `state.Count` into `clusterwide.Derived.UnlaunchedNodeClaims`, or
   `resources.Resources` into a CapacityQuota's `Used`, and needs no type of
   its own.
 - **A contribution to a struct field is a named type over its struct**, such
   as `podContribution` over `node.Usage`, `nodeClaimDisruptionCount` over
-  `NodePoolDisruption` or `nodeCount` over `NodeCounts`, which its `DeriveFrom`'s
+  `nodepool.Disruption` or `nodeCount` over `node.Counts`, which its `DeriveFrom`'s
   `field` names. Its `Update` writes each field of the struct through a
   shared contribution: `f.Requests = p.requests.Update(f.Requests,
   prev.requests)`, so its zero value removes `prev` part by part. A
@@ -758,7 +775,7 @@ holds. A controller without the handle can't write it.
     on each NodePool's `Registration`, its launch outcomes, rereading and
     appending again on a `Conflict`, which the registration health controller
     reads to set `NodeRegistrationHealthy`.
-  - `Adjustments` (`Publish`) for the nodeoverlay controller: the overlays'
+  - `Adjustments` (`Publish`) for the NodeOverlay evaluation: the overlays'
     adjustments, plain stores, and a `Set` on each NodeClass's
     `OverlaysEvaluated`, the published generation it matched them against.
   - `InstanceTypePublisher` (`Publish`, `Attempt`, `Drop`) for the instance
@@ -993,7 +1010,7 @@ controllerruntime.NewControllerManagedBy(m).
   store holds marks it `//storelint:poll <what it polls>`.
 - **A controller never subscribes**, since `Source` is the only way to follow
   a store. Work a change triggers runs in a controller that watches a source, and a `Source` that must enqueue other
-  keys than the store's, such as `UnhealthyNodes.Source`, which enqueues the
+  keys than the store's, such as `node.Unhealthy.Source`, which enqueues the
   unhealthy Nodes under the counts that changed, starts the store's `Source`
   on a queue that maps each request.
 
@@ -1022,7 +1039,7 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
    `State.CapacityQuotas`) included, with the CapacityQuota feature gate.
 4. **A controller's `Register`** declares its sources and `Requires`, and
    passes its policy to any `pkg/cluster` builder that needs one, as legacy
-   repair calls `Clusters.DeriveNodeHealth` and
+   repair calls `Cluster.DeriveNodeHealth` and
    `NodePools.DeriveLegacyNodeHealth` with its replace policies. A builder
    builds its field once per State: a second call panics, naming the field.
 5. **`WaitForSync` orders startup.** Each object store applies its source once synced and marks itself
@@ -1043,7 +1060,7 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
   NodeClaim store can come before they do. A wait returns without a
   `RequeueAfter`, and the provisioner's woken pass schedules the batch the
   wait consumed. They wait the same way while a NodePool's NodeClass is
-  pending, and wake on `NodeClasses.Source(cluster.FeedInputs)`. See
+  pending, and wake on `NodeClasses.Source(nodeclass.FeedInputs)`. See
   [The instance type layout](#the-instance-type-layout).
 - **Every kind cluster state follows reads through the overlay.** The
   operator overlays `cluster.Kinds`, and `cluster.New` overlays the cloud
@@ -1060,16 +1077,19 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
   subpackages, however many controllers read it: a controller builds no store
   and no `DeriveFrom`.
 - **A derived field and its `DeriveFrom` live together,** in the subpackage of the
-  entry it's on, such as the pods' usage on a Node's entry in `node`, or, for a
-  kind not yet in a subpackage, in the file of the entry it's on.
+  entry it's on, such as the pods' usage on a Node's entry in `node`.
 - **Cluster-wide values live on the `Cluster{}` entry,** whoever reads them,
-  each a named field of `ClusterDerived` written by its own conditional-count
+  each a named field of `clusterwide.Derived` written by its own conditional-count
   `DeriveFrom`, a zero key not counting. There's no other single-number store.
-- **A controller that only writes through a handle lives in
-  `pkg/controllers`,** with the handle `pkg/cluster` gives it, as the
-  nodeoverlay controller writes `Adjustments`; the Derives that read what it
-  writes are built with the shared stores. No controller lives in
-  `pkg/cluster`.
+- **A hydrator lives with its kind:** a controller that only fills a store,
+  through a feed or a handle, and writes nothing to the API server lives in
+  its kind's `pkg/cluster` subpackage, as the instance type feed in
+  `instancetype`, the NodeOverlay evaluation in `nodeoverlay`, which writes
+  `Adjustments` and each NodeOverlay's `Validation`, and the PVC driver feed
+  in `pvc` do; the Derives that read what it writes are built with the shared
+  stores. A controller that acts on what it reads, or writes to the API
+  server, such as a status controller that reports a derived field, lives in
+  `pkg/controllers`, with the handles `pkg/cluster` gives it.
 - **What follows from an object alone is derived, not held or fed**, so the
   store's sync covers it: the enforced quota is a `DeriveFrom` of each
   CapacityQuota's `ObjectTile` onto its own entry, and the quota status controller only
@@ -1078,19 +1098,19 @@ op.WithControllers(ctx, controllers.NewControllers(ctx, mgr, ..., s, ...)...).St
   disruptability and budgets in `disruption`. A field whose value needs a
   controller's policy is derived in `pkg/cluster` through a builder the
   controller calls from `Register` with its policy, such as
-  `Clusters.DeriveNodeHealth(nodes, unhealthy)`; if the controller isn't
+  `Cluster.DeriveNodeHealth(nodes, unhealthy)`; if the controller isn't
   registered, the field reads zero. `pkg/cluster`'s node functions do no I/O
   and carry no policy.
 - **`pkg/state` holds the kind-free primitives,** `pkg/cluster/<kind>` holds
   one subpackage per object kind, which import each other in one direction,
-  and `pkg/cluster` wires them into `State`, with one file per object or
-  synthetic object not yet in a subpackage.
+  and `pkg/cluster` wires them into `State`.
 
 ## The node layout
 
 ```go
-type NodeClaimEntry = state.Entry[*v1.NodeClaim, NodeClaimDerived]
-type NodeClaimDerived struct {
+// package nodeclaim
+type Entry = state.Entry[*v1.NodeClaim, Derived]
+type Derived struct {
     Linked LinkedNode // a state.Value from the Node store; zero while in flight
     Cost   float64    // a state.Value from its own entry, reading its NodeClass, instance type and offering
 }
@@ -1237,7 +1257,7 @@ type Derived struct {
   selects it, by its requirements until its Node registers, and an unmanaged
   Node by its own; `Quota.MayMatch` matches a solve's launch requirements as
   the incomplete case does.
-- **The enforced quota is derived.** `CapacityQuotaFields.Enforced` is a
+- **The enforced quota is derived.** `capacityquota.Derived.Enforced` is a
   `DeriveFrom` of the CapacityQuotas' `ObjectTile` onto each CapacityQuota's
   own entry: a `state.Value` of the `*Quota` built from its spec, or nil for
   a selector `cluster.SelectorError` rejects, versioned by the CapacityQuota's
@@ -1279,7 +1299,7 @@ type Derived struct {
   `Reserve`. A relabel moves a source between quotas without admission, and one
   that takes a quota over its limit is counted, as Kubernetes ResourceQuota
   treats changes after admission.
-- **What only a managed node has are functions of its `NodeClaimEntry`:**
+- **What only a managed node has are functions of its `nodeclaim.Entry`:**
   `Launched`, `Registered`, `InFlight` (`Derived.Linked.Node == nil`),
   `Nominated(e)` and `HasBufferPods`. They do no I/O and carry no policy.
   Anything that addresses a node, such as a nomination, the deletion mark or a
@@ -1299,17 +1319,17 @@ type Derived struct {
   without a copy (`Provisioner.ExistingNodes`); the deleting ones' pods
   reschedule.
 - **The cluster-wide values are the synthetic `Cluster{}` entry's
-  `ClusterDerived`**, read with `Cluster.Get(cluster.TheCluster)`, each field a
-  `state.Count` (or `NodeCounts`) toward `TheCluster` from its own `DeriveFrom`:
+  `clusterwide.Derived`**, read with `Cluster.Get(clusterwide.TheCluster)`, each field a
+  `state.Count` (or `node.Counts`) toward `TheCluster` from its own `DeriveFrom`:
   `UnlaunchedNodeClaims` and `LaunchedNodeClaims` from the NodeClaim store,
   every NodeClaim, in flight and deleting ones included, counting toward one
   by `Launched`; `UnmanagedNodes` from the Node store; and
   `NodeHealth`, the tracked Nodes and those legacy repair's policies find
   unhealthy, from the Node store once legacy repair calls
-  `Clusters.DeriveNodeHealth`. Legacy repair's per-NodePool counts are
-  `NodePoolFields.LegacyNodeHealth`, from `NodePools.DeriveLegacyNodeHealth`,
+  `Cluster.DeriveNodeHealth`. Legacy repair's per-NodePool counts are
+  `nodepool.Derived.LegacyNodeHealth`, from `NodePools.DeriveLegacyNodeHealth`,
   apart from the matcher's `NodeHealth` the repair breaker reads.
-- **A NodeClaim's cost is on its own entry.** `NodeClaimDerived.Cost` is the
+- **A NodeClaim's cost is on its own entry.** `nodeclaim.Derived.Cost` is the
   price the `NodeClaimPriceProvider` gives for the NodeClaim alone, or its
   offering's price, the first offering of its NodeClass's instance type in its
   zone and capacity type, and of its reservation for a reserved NodeClaim,
@@ -1325,7 +1345,7 @@ type Derived struct {
   generation. An offering the instance type stores don't have then prices it
   at 0, logged once per offering.
 - **A NodePool's entry sums its NodeClaims**, one `DeriveFrom` per field of
-  `NodePoolFields`, each keyed by the NodeClaim's NodePool label: `Usage`, which
+  `nodepool.Derived`, each keyed by the NodeClaim's NodePool label: `Usage`, which
   reads the NodeClaim's launch capacity off its entry, the `NodeClaims` counts
   and `Drifted` (a `state.Count`), each a `DeriveFrom` of the NodeClaims'
   `ObjectTile`, `Disruption`, which reads the NodeClaim's linked Node and
@@ -1350,12 +1370,14 @@ type Derived struct {
 ## The instance type layout
 
 ```go
-type InstanceTypeKey struct { NodeClass v1.NodeClassReference; Name string }
+// package nodeclass
+type Entry = state.Entry[status.Object, Derived] // the feed's progress, read with ProgressOf
+// package instancetype
+type Key struct { NodeClass v1.NodeClassReference; Name string }
 type OfferingKey struct { NodeClass v1.NodeClassReference; InstanceType, Offering string } // Offering: its requirements' string
-type InstanceType struct { *cloudprovider.InstanceType; Generation int64 }                // the provider's, shared and immutable
+type Object struct { *cloudprovider.InstanceType; Generation int64 }                      // the provider's, shared and immutable
 type Offering struct { *cloudprovider.Offering; Generation int64 }
-type NodeClassEntry = state.Entry[status.Object, NodeClassDerived] // the feed's progress, read with ProgressOf
-type InstanceTypeEntry = state.Entry[InstanceType, InstanceTypeDerived]
+type Entry = state.Entry[Object, Derived]
 type OfferingEntry = state.Entry[Offering, OfferingDerived]
 ```
 
@@ -1367,7 +1389,7 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived]
   (`HeldField`): `Published`, the generation whose instance types are
   published, and `Attempted`, the generation the feed last asked the provider
   about, which the feed `Set`s through `InstanceTypePublisher`, and
-  `OverlaysEvaluated`, the published generation the nodeoverlay controller
+  `OverlaysEvaluated`, the published generation the NodeOverlay evaluation
   matched the overlays against, which it `Set`s through `Adjustments`. Each
   field has one writer, which writes it without reading another, so no mutex
   serializes them. A reader and a `Source` read the NodeClass and its progress
@@ -1386,7 +1408,7 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived]
   band, an empty name meaning every NodeClass. It keeps no instance type
   cache for core, and core never calls it but from the feed.
 - **The instance type feed is the stores' one writer**, the controller in
-  `pkg/controllers/nodeclass/instancetypes`, keyed by NodeClass name, which
+  `pkg/cluster/instancetype`, keyed by NodeClass name, which
   writes through the `InstanceTypePublisher` handle (`Publish`, `Attempt`,
   `Drop`). It publishes every NodeClass the stores hold, whether or not a
   NodePool references it, so the provider is asked about an unused or
@@ -1419,7 +1441,7 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived]
   may see some entries at the new generation and some at the old, each
   current on its own.
 - **A NodeClass is published, pending or failed at its current generation**
-  (`cluster.FeedStatusOf`, `InstanceTypes.FeedStatus`):
+  (`nodeclass.FeedStatusOf`, `InstanceTypes.FeedStatus`):
   - **published:** `Published` is its generation (`Published`,
     `InstanceTypes.Synced`), an empty set included.
   - **pending:** `Attempted` is behind its generation, so the feed hasn't
@@ -1435,15 +1457,15 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived]
   The provisioner, for the NodePools it schedules to, and disruption, for
   every managed NodePool, check `InstanceTypes.Pending` before they decide. While
   a NodePool's NodeClass is pending, the pass returns without acting and
-  without a `RequeueAfter`, and wakes on `NodeClasses.Source(cluster.FeedInputs)`,
+  without a `RequeueAfter`, and wakes on `NodeClasses.Source(nodeclass.FeedInputs)`,
   the NodeClasses' generations, `Published` and `Attempted`. A NodePool whose
   NodeClass failed, or doesn't exist, is skipped, and the pass decides on the
   others, so one broken NodeClass can't block every NodePool.
-- **NodeOverlays adjust at read time.** The nodeoverlay controller reads the
+- **NodeOverlays adjust at read time.** The NodeOverlay evaluation reads the
   `NodeOverlays` object store, matches each valid overlay against every
   NodeClass's instance types, and `Publish`es its adjustments, keyed as the
   instance types and offerings are, to synthetic stores that one-key
-  `DeriveFrom`s of a `state.Value` carry onto `InstanceTypeDerived.CapacityOverlays`
+  `DeriveFrom`s of a `state.Value` carry onto `instancetype.Derived.CapacityOverlays`
   and `OfferingDerived.PriceOverlays`. Each adjustment keeps its weight and
   the condition on the NodePool's name and template labels that the
   instance type couldn't decide. `InstanceTypes.NodePool(np)` reads the
@@ -1478,7 +1500,7 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
   test. A builder is a function or method that carries the `builds` fact,
   which storelint exports for each `pkg/cluster` function and method that
   builds one of the above, itself or through a function or method it calls,
-  such as `Clusters.DeriveNodeHealth`, or a subpackage's `New`; `cluster.New`,
+  such as `Cluster.DeriveNodeHealth`, or a subpackage's `New`; `cluster.New`,
   which builds the state every controller is given, carries none. There's no
   exception: the CapacityQuotas' Derives, the enforced quota among them, are
   built in `cluster.New`;
@@ -1534,7 +1556,7 @@ and each of its subpackages (`sigs.k8s.io/karpenter/pkg/cluster/...`):
 - outside `pkg/cluster`, a node fact `NodeView` owns read straight from a node
   entry: any field of a NodeClaim entry's `Derived.Linked.Node`, and the `Labels`,
   `Spec.Taints`, `Status.Capacity` or `Status.Allocatable` of a
-  `NodeClaimEntry`'s or `node.Entry`'s `Object`. A NodeClaim's own spec and
+  `nodeclaim.Entry`'s or `node.Entry`'s `Object`. A NodeClaim's own spec and
   status, such as its `NodeClassRef` or conditions, are read from the entry's
   `Object`;
 - outside `pkg/state`, tests included, an assignment to an entry's `Derived` or
@@ -1628,7 +1650,7 @@ Tests are Ginkgo specs, one `RunSpecs` suite per package.
   stops it first, since cleanups run last-registered first, and returns once its
   reconcile in flight has returned ("should stop the instance type feed once its
   reconcile in flight returns, and run none after"). A spec that reconciles the
-  feed itself, as the feed's own specs in `pkg/cluster`'s `instancetype_test.go` do,
+  feed itself, as the feed's own specs in `pkg/cluster/instancetype`'s `controller_test.go` do,
   builds its State with `NewClusterState(ctx, env, cloudProvider,
   WithoutInstanceTypeFeed())`. Nothing creates a NodeClass a NodePool
   references: a suite applies it, in `BeforeEach` where most specs need it.

@@ -77,7 +77,7 @@ type Offering struct {
 // Derived are the fields derived about an instance type.
 type Derived struct {
 	// CapacityOverlays are the capacity adjustments of the NodeOverlays matching the instance type, highest weight
-	// first, from the nodeoverlay controller's adjustments. A NodePool's read resolves them against the NodePool.
+	// first, from the NodeOverlay evaluation's adjustments. A NodePool's read resolves them against the NodePool.
 	CapacityOverlays CapacityOverlays // bounded: NodeOverlays matching the instance type
 	// OverlaidOfferings counts the instance type's offerings that have price adjustments, from the Offerings store, so
 	// that a read of an instance type no offering of which an overlay prices reads none of its offerings.
@@ -87,7 +87,7 @@ type Derived struct {
 // OfferingDerived are the fields derived about an offering.
 type OfferingDerived struct {
 	// PriceOverlays are the price adjustments of the NodeOverlays matching the offering, highest weight first, from the
-	// nodeoverlay controller's adjustments. A NodePool's read resolves them against the NodePool (PriceFor).
+	// NodeOverlay evaluation's adjustments. A NodePool's read resolves them against the NodePool (PriceFor).
 	PriceOverlays PriceOverlays // bounded: NodeOverlays matching the offering
 }
 
