@@ -18,7 +18,6 @@ package capacityquota
 
 import (
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -345,7 +344,7 @@ func Quotas(capacityQuotas Reader) []*Quota {
 	return quotas
 }
 
-// QuotaRefusal is why Reserve refused: the quota's limits, or, with NotSynced, a quota that was enforced as Reserve
+// Refusal is why Reserve refused: the quota's limits, or, with NotSynced, a quota that was enforced as Reserve
 // chose it and isn't as it admits, such as one whose spec changed to an invalid selector. A caller retries a refusal
 // that isn't synced, rather than treating it as a limit the NodeClaim doesn't fit.
 type Refusal struct {
@@ -421,6 +420,3 @@ func (s *Reservations) Reserve(nodeClaimName string, requirements []scheduling.R
 func Held(f Derived) corev1.ResourceList {
 	return holds.Beyond(corev1.ResourceList(f.Used), corev1.ResourceList(f.Counted))
 }
-
-// same returns whether two maps or two slices are the same one, by reference.
-func same(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }

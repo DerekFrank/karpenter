@@ -38,7 +38,7 @@ import (
 var sourcesOf sync.Map
 
 // newState builds cluster state over statetest.Objects, the overlay client over fake informers, without an API server,
-// for the exceptions pkg/state/AGENTS.md's Testing section lists: a spec fills the informers with Put and Remove on the
+// for the exceptions pkg/cluster/AGENTS.md's Testing section lists: a spec fills the informers with Put and Remove on the
 // store's wrapper. Every write applies, with each Derive of it, before Put
 // returns.
 func newState(ctx context.Context, clk clock.Clock, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[Options]) State {

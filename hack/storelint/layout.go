@@ -34,7 +34,7 @@ var builders = map[string]bool{
 var stateRegisters = map[string]bool{"Register": true, "RegisterControllers": true}
 
 // builds is the fact of a pkg/cluster function or method that builds a store, a DerivedField or an index, itself or
-// through a function of its package, or of another pkg/cluster package, that does, such as Clusters.DeriveNodeHealth: a
+// through a function of its package, or of another pkg/cluster package, that does, such as nodepool.NodeIndexes: a
 // builder, which a controller calls from its Register with its policy. cluster.New, which builds the state every
 // controller is given, carries none.
 type builds struct{ Builder bool }

@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package pvc holds the store of the PersistentVolumeClaims' resolved CSI drivers, and the controller that resolves
-// and feeds them. See pkg/state/AGENTS.md.
+// and feeds them. See pkg/cluster/AGENTS.md.
 package pvc
 
 //go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .

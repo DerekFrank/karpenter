@@ -181,6 +181,10 @@ licenses: download ## Verifies dependency licenses
 verify: ## Verify code. Includes codegen, docgen, dependencies, linting, formatting, etc
 	go mod tidy
 	go generate ./...
+	@# state-gen's output is checked in, so a marker changed without regenerating fails here, in CI or not.
+	@git diff --quiet -- '*zz_generated.state.go' && [ -z "$$(git ls-files --others --exclude-standard -- '*zz_generated.state.go')" ] ||\
+		{ echo "state-gen wrote files that differ from the checked-in ones; check them in:"; git --no-pager diff --name-only -- '*zz_generated.state.go';\
+		git ls-files --others --exclude-standard -- '*zz_generated.state.go'; exit 1; }
 	hack/validation/taint.sh
 	hack/validation/requirements.sh
 	hack/validation/labels.sh

@@ -15,8 +15,8 @@ limitations under the License.
 */
 
 // Package cluster holds the cluster's state: a store for each kind Karpenter reads, whose Reader returns the objects
-// with the fields Karpenter derives about them, built from the primitives in pkg/state. It wires the kinds' subpackages
-// into State, and holds no kind of its own. See pkg/state/AGENTS.md.
+// with the fields Karpenter derives about them, built from the primitives in operatorpkg/state. It wires the kinds' subpackages
+// into State, and holds no kind of its own. See pkg/cluster/AGENTS.md.
 package cluster
 
 import (

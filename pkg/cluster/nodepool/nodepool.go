@@ -89,8 +89,8 @@ type Derived struct {
 	// a repair policy, fed by the Node store. A Node counts once cluster state tracks it, and until it's gone.
 	NodeHealth node.Counts
 	// LegacyNodeHealth counts the NodePool's tracked Nodes by their NodePool label, and those the unhealthy func given
-	// to DeriveLegacyNodeHealth accepts, fed by the Node store once a controller calls DeriveLegacyNodeHealth from its
-	// Register, and zero otherwise. It isn't NodeHealth, which the repair policy matcher decides.
+	// to cluster.WithLegacyNodeHealth accepts, fed by the Node store, and zero without one.
+	// It isn't NodeHealth, which the repair policy matcher decides.
 	LegacyNodeHealth node.Counts
 	// DriftBackoff is the NodePool's drift replacement back-off level and its last failure, held by disruption through
 	// DriftBackoffs until it resets them, and zero otherwise: no NodePool contributes to it. Read it with

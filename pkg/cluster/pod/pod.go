@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package pod holds the pod store, its indexes, the held-only fields of what the provisioner decides about each pod and
-// what the pod metrics have seen of it, and their handles. See pkg/state/AGENTS.md.
+// what the pod metrics have seen of it, and their handles. See pkg/cluster/AGENTS.md.
 package pod
 
 import (

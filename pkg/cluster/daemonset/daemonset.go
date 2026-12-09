@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package daemonset holds the DaemonSet store, whose DaemonSets the scheduler counts as overhead on every node they
-// schedule to, each DaemonSet's Latest pod, and the Subset of each one's Template. See pkg/state/AGENTS.md.
+// schedule to, each DaemonSet's Latest pod, and the Subset of each one's Template. See pkg/cluster/AGENTS.md.
 package daemonset
 
 import (

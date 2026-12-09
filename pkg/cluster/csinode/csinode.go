@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package csinode holds the CSINode store, whose drivers count on their Nodes' usage. See pkg/state/AGENTS.md.
+// Package csinode holds the CSINode store, whose drivers count on their Nodes' usage. See pkg/cluster/AGENTS.md.
 package csinode
 
 import (

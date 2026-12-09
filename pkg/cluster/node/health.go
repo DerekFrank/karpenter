@@ -54,8 +54,8 @@ func NewCount(unhealthy bool) Count {
 }
 
 // Unhealthy are the unhealthy Nodes of node health counts a controller derived with its own policy, by the key of the
-// entry the counts are on: clusterwide.TheCluster, from clusterwide.Store.DeriveNodeHealth, or a NodePool's name, from
-// nodepool.Store.DeriveLegacyNodeHealth. Its Source wakes the controller on the Nodes a threshold over the counts may
+// entry the counts are on: clusterwide.TheCluster, from clusterwide.NodeIndexes, or a NodePool's name, from
+// nodepool.NodeIndexes, which cluster.New builds with the func WithLegacyNodeHealth gives it. Its Source wakes the controller on the Nodes a threshold over the counts may
 // hold back from repair, or release.
 type Unhealthy[K comparable] struct {
 	// byKey indexes each unhealthy Node under the key whose counts count it.

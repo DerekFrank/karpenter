@@ -54,7 +54,7 @@ A launch is allowed only if it fits every limit that applies to it: its NodePool
 
 ### How It Works
 
-Karpenter keeps three kinds of state (see `pkg/state/AGENTS.md`). What counts against a limit is a derived field, kept in a store and updated on every change. A decision to launch a node is intent: it takes a while to come true, and other decisions must count it meanwhile. Karpenter keeps it as a **claim** in the same store as the counts, so that admission and the handoff to the launched node happen under one lock.
+Karpenter keeps three kinds of state (see `pkg/cluster/AGENTS.md`). What counts against a limit is a derived field, kept in a store and updated on every change. A decision to launch a node is intent: it takes a while to come true, and other decisions must count it meanwhile. Karpenter keeps it as a **claim** in the same store as the counts, so that admission and the handoff to the launched node happen under one lock.
 
 **What counts.** A quota counts, for every node its selector matches, the node's capacity and one `nodes`:
 
