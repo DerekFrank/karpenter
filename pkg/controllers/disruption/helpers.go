@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -240,7 +242,7 @@ func instanceTypesAreSubset(lhs []*cloudprovider.InstanceType, rhs []*cloudprovi
 // GetCandidates returns nodes that appear to be currently deprovisionable based off of their nodePool.
 // The candidates are the launched NodeClaims, with the pods bound to their Nodes, and their NodePools' instance types.
 func GetCandidates(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *pod.Index[string],
-	instanceTypes *karpentercluster.InstanceTypes, nodePools *karpentercluster.NodePools, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+	instanceTypes *instancetype.Store, nodePools *karpentercluster.NodePools, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
 	candidates, _, err := GetCandidatesWithTotals(ctx, nodeClaims, podsByNode, instanceTypes, kubeClient, recorder, clk, cloudProvider, shouldDisrupt, disruptionClass, queue, nodePools)
@@ -252,7 +254,7 @@ func GetCandidates(ctx context.Context, nodeClaims *karpentercluster.NodeClaims,
 // The candidates' NodePools are read from nodePools, and TotalCost is each NodePool's
 // derived Cost rather than re-summed from candidates.
 func GetCandidatesWithTotals(ctx context.Context, nodeClaims *karpentercluster.NodeClaims, podsByNode *pod.Index[string],
-	instanceTypes *karpentercluster.InstanceTypes, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+	instanceTypes *instancetype.Store, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, nodePools *karpentercluster.NodePools,
 ) ([]*Candidate, map[string]NodePoolTotals, error) {
 	nodePoolMap, nodePoolToInstanceTypesMap := BuildNodePoolMap(ctx, nodePools, cloudProvider, instanceTypes)
@@ -285,7 +287,7 @@ func GetCandidatesWithTotals(ctx context.Context, nodeClaims *karpentercluster.N
 // from the store as it is now, such as a command's candidates as it's validated, without building a candidate of every
 // other node.
 func GetCandidatesOf(ctx context.Context, names []string, nodeClaims *karpentercluster.NodeClaims, podsByNode *pod.Index[string],
-	instanceTypes *karpentercluster.InstanceTypes, nodePools *karpentercluster.NodePools, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+	instanceTypes *instancetype.Store, nodePools *karpentercluster.NodePools, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
 	nodePoolMap, nodePoolToInstanceTypesMap := BuildNodePoolMap(ctx, nodePools, cloudProvider, instanceTypes)
@@ -322,7 +324,7 @@ func (c fixedNowClock) Since(t time.Time) time.Duration { return c.now.Sub(t) }
 // BuildNodePoolMap builds a provName -> nodePool map and a provName -> instanceName -> instance type map, each
 // NodePool's instance types read from instanceTypes with its NodeOverlays applied. The NodePools are the NodePool
 // store's own, which the candidates only read.
-func BuildNodePoolMap(ctx context.Context, nodePools *karpentercluster.NodePools, cloudProvider cloudprovider.CloudProvider, instanceTypes *karpentercluster.InstanceTypes) (map[string]*v1.NodePool, map[string]map[string]*cloudprovider.InstanceType) {
+func BuildNodePoolMap(ctx context.Context, nodePools *karpentercluster.NodePools, cloudProvider cloudprovider.CloudProvider, instanceTypes *instancetype.Store) (map[string]*v1.NodePool, map[string]map[string]*cloudprovider.InstanceType) {
 	nodePoolMap := map[string]*v1.NodePool{}
 	nodePoolToInstanceTypesMap := map[string]map[string]*cloudprovider.InstanceType{}
 	for _, np := range nodepoolutils.ManagedFrom(nodePools.Reader, cloudProvider) {
@@ -483,7 +485,7 @@ func templateCompatibleOffering(nct *scheduling.NodeClaimTemplate, it *cloudprov
 // replacement doesn't depend on a reservation slot, so the NodePool waits for that capacity rather than terminating
 // first. A non-reserved offering that isn't Compatible can never launch, so it doesn't count. A static
 // replacement is the bare NodePool template, so this is an offering lookup rather than a scheduling simulation.
-func staticReservations(instanceTypes *karpentercluster.InstanceTypes, np *v1.NodePool, nct *scheduling.NodeClaimTemplate) (bool, sets.Set[string], error) {
+func staticReservations(instanceTypes *instancetype.Store, np *v1.NodePool, nct *scheduling.NodeClaimTemplate) (bool, sets.Set[string], error) {
 	its, ok := instanceTypes.NodePool(np)
 	if !ok {
 		return false, nil, serrors.Wrap(fmt.Errorf("instance types aren't synced"), "NodePool", klog.KObj(np))
@@ -512,7 +514,7 @@ func staticReservations(instanceTypes *karpentercluster.InstanceTypes, np *v1.No
 
 // awaitsTransientCapacity reports whether the candidate's NodePool has a non-reserved offering that's only transiently
 // unavailable (Compatible but not Available) and that every reschedulable pod could use.
-func awaitsTransientCapacity(ctx context.Context, instanceTypes *karpentercluster.InstanceTypes, c *Candidate) bool {
+func awaitsTransientCapacity(ctx context.Context, instanceTypes *instancetype.Store, c *Candidate) bool {
 	// The simulation drops instance types with no Available offering, so look them up.
 	its, ok := instanceTypes.NodePool(c.NodePool)
 	if !ok {

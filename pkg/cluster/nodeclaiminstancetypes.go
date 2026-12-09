@@ -20,6 +20,9 @@ import (
 	"maps"
 	"slices"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -34,8 +37,8 @@ import (
 // LaunchOption is an instance type a NodeClaim in flight could launch as, as its limits read it: the instance type's
 // capacity, the provider's, shared and never changed, and the capacity adjustments of the NodeOverlays matching it.
 type LaunchOption struct {
-	Capacity         corev1.ResourceList // bounded: resource names
-	CapacityOverlays CapacityOverlays    // bounded: NodeOverlays
+	Capacity         corev1.ResourceList           // bounded: resource names
+	CapacityOverlays instancetype.CapacityOverlays // bounded: NodeOverlays
 }
 
 // Equal compares the capacities, by reference and then semantically, and the overlays, so that a republish that
@@ -55,7 +58,7 @@ func (t SharedInstanceType) Equal(o SharedInstanceType) bool { return t.Instance
 // offeringSlot is what an offering a NodeClaim is priced by shares with the NodeClaim: its instance type, zone and
 // capacity type. A NodeClaim of a reservation is priced by its reservation's among those (pricedOffering.offering).
 type offeringSlot struct {
-	instanceType       InstanceTypeKey
+	instanceType       instancetype.Key
 	zone, capacityType string
 }
 
@@ -72,37 +75,37 @@ type offeringSlot struct {
 //
 // Each resolves in the same commit as a NodeClaim's write that moves what it reads, so a NodeClaim is never written
 // without what it reads.
-func (n *NodeClaims) deriveInstanceTypes(instanceTypes *InstanceTypes) {
+func (n *NodeClaims) deriveInstanceTypes(instanceTypes *instancetype.Store, nodeClasses *nodeclass.Store) {
 	byLaunchOption := state.NewIndexFrom(n.store, state.TileOf(n.Reader, launchOptionsInputsOf),
-		func(_ string, l launchOptionsInputs) []InstanceTypeKey { return l.options() })
+		func(_ string, l launchOptionsInputs) []instancetype.Key { return l.options() })
 	state.DeriveFrom(state.EntryTile(instanceTypes.Reader), n.store,
-		func(key InstanceTypeKey, e InstanceTypeEntry) state.GenericSelector[string] {
+		func(key instancetype.Key, e instancetype.Entry) state.GenericSelector[string] {
 			if e.Object.InstanceType == nil {
 				return nil
 			}
 			return state.Containing(byLaunchOption, key)
 		},
-		func(key InstanceTypeKey, e InstanceTypeEntry) state.Keyed[InstanceTypeKey, LaunchOption] {
-			return state.Keyed[InstanceTypeKey, LaunchOption]{Key: key, Value: LaunchOption{Capacity: e.Object.Capacity,
+		func(key instancetype.Key, e instancetype.Entry) state.Keyed[instancetype.Key, LaunchOption] {
+			return state.Keyed[instancetype.Key, LaunchOption]{Key: key, Value: LaunchOption{Capacity: e.Object.Capacity,
 				CapacityOverlays: e.Derived.CapacityOverlays}, Set: true}
 		},
-		func(d *NodeClaimDerived) *state.Map[InstanceTypeKey, LaunchOption] { return &d.InstanceTypes })
+		func(d *NodeClaimDerived) *state.Map[instancetype.Key, LaunchOption] { return &d.InstanceTypes })
 
-	byPricedInstanceType := state.NewIndexFrom(n.store, n.objects, func(_ string, nc state.Object[*v1.NodeClaim]) []InstanceTypeKey {
+	byPricedInstanceType := state.NewIndexFrom(n.store, n.objects, func(_ string, nc state.Object[*v1.NodeClaim]) []instancetype.Key {
 		if o, ok := pricedOfferingOf(nc.Object); ok {
-			return []InstanceTypeKey{o.instanceType}
+			return []instancetype.Key{o.instanceType}
 		}
 		return nil
 	})
 	// A NodeClaim is priced as one instance type, so one sets its PricedInstanceType, as a Value needs.
 	state.DeriveFrom(state.EntryTile(instanceTypes.Reader), n.store,
-		func(key InstanceTypeKey, e InstanceTypeEntry) state.GenericSelector[string] {
+		func(key instancetype.Key, e instancetype.Entry) state.GenericSelector[string] {
 			if e.Object.InstanceType == nil {
 				return nil
 			}
 			return state.Containing(byPricedInstanceType, key)
 		},
-		func(_ InstanceTypeKey, e InstanceTypeEntry) state.Value[SharedInstanceType] {
+		func(_ instancetype.Key, e instancetype.Entry) state.Value[SharedInstanceType] {
 			return state.Value[SharedInstanceType]{V: SharedInstanceType{e.Object.InstanceType}}
 		},
 		func(d *NodeClaimDerived) *SharedInstanceType { return &d.PricedInstanceType })
@@ -114,17 +117,19 @@ func (n *NodeClaims) deriveInstanceTypes(instanceTypes *InstanceTypes) {
 	})
 	// Only an offering an overlay prices contributes, so that a NodeClaim no overlay prices holds none.
 	state.DeriveFrom(state.EntryTile(instanceTypes.Offerings), n.store,
-		func(key OfferingKey, e OfferingEntry) state.GenericSelector[string] {
+		func(key instancetype.OfferingKey, e instancetype.OfferingEntry) state.GenericSelector[string] {
 			if e.Object.Offering == nil || len(e.Derived.PriceOverlays) == 0 {
 				return nil
 			}
 			return state.Containing(byOffering, offeringSlot{instanceType: key.InstanceTypeKey(), zone: e.Object.Zone(),
 				capacityType: e.Object.CapacityType()})
 		},
-		func(key OfferingKey, e OfferingEntry) state.Keyed[OfferingKey, PriceOverlays] {
-			return state.Keyed[OfferingKey, PriceOverlays]{Key: key, Value: e.Derived.PriceOverlays, Set: true}
+		func(key instancetype.OfferingKey, e instancetype.OfferingEntry) state.Keyed[instancetype.OfferingKey, instancetype.PriceOverlays] {
+			return state.Keyed[instancetype.OfferingKey, instancetype.PriceOverlays]{Key: key, Value: e.Derived.PriceOverlays, Set: true}
 		},
-		func(d *NodeClaimDerived) *state.Map[OfferingKey, PriceOverlays] { return &d.PriceOverlays })
+		func(d *NodeClaimDerived) *state.Map[instancetype.OfferingKey, instancetype.PriceOverlays] {
+			return &d.PriceOverlays
+		})
 
 	byNodeClass := state.NewIndexFrom(n.store, n.objects, func(_ string, nc state.Object[*v1.NodeClaim]) []v1.NodeClassReference {
 		if ref := nc.Object.Spec.NodeClassRef; ref != nil {
@@ -133,13 +138,13 @@ func (n *NodeClaims) deriveInstanceTypes(instanceTypes *InstanceTypes) {
 		return nil
 	})
 	// A NodeClaim has one NodeClassRef, so one NodeClass of one kind sets its NodeClassEvaluated, as a Value needs.
-	for _, k := range instanceTypes.nodeClasses.kinds {
-		state.DeriveFrom(state.EntryTile(k.store.Reader), n.store,
-			func(name string, _ NodeClassEntry) state.GenericSelector[string] {
-				return state.Containing(byNodeClass, k.ref(name))
+	for _, k := range nodeClasses.Kinds() {
+		state.DeriveFrom(state.EntryTile(k.Reader), n.store,
+			func(name string, _ nodeclass.Entry) state.GenericSelector[string] {
+				return state.Containing(byNodeClass, k.Ref(name))
 			},
-			func(_ string, e NodeClassEntry) state.Value[bool] {
-				return state.Value[bool]{V: instanceTypes.evaluated(e, true)}
+			func(_ string, e nodeclass.Entry) state.Value[bool] {
+				return state.Value[bool]{V: instanceTypes.Evaluated(e)}
 			},
 			func(d *NodeClaimDerived) *bool { return &d.NodeClassEvaluated })
 	}
@@ -191,7 +196,7 @@ type launchInputs struct {
 	launchOptionsInputs
 	// labels are the NodeClaim's, the store's own, read-only.
 	labels        map[string]string
-	instanceTypes state.Map[InstanceTypeKey, LaunchOption]
+	instanceTypes state.Map[instancetype.Key, LaunchOption]
 }
 
 func launchInputsOf(name string, e NodeClaimEntry) launchInputs {
@@ -213,7 +218,7 @@ func (l launchInputs) Equal(o launchInputs) bool {
 // options returns the instance types an in-flight NodeClaim could launch as: those of its NodeClass its
 // spec.requirements name, In. It's none for a NodeClaim that has launched capacity, is deleting or has no NodeClass,
 // or whose requirements don't name its instance types, such as one whose provider picks them.
-func (l launchOptionsInputs) options() []InstanceTypeKey {
+func (l launchOptionsInputs) options() []instancetype.Key {
 	if l.launched || l.deleting || l.nodeClass == nil {
 		return nil
 	}
@@ -223,8 +228,8 @@ func (l launchOptionsInputs) options() []InstanceTypeKey {
 	if named := lo.Filter(l.requirements, func(r v1.NodeSelectorRequirementWithMinValues, _ int) bool {
 		return r.Key == corev1.LabelInstanceTypeStable
 	}); len(named) == 1 && named[0].Operator == corev1.NodeSelectorOpIn {
-		return lo.Map(named[0].Values, func(name string, _ int) InstanceTypeKey {
-			return InstanceTypeKey{NodeClass: *l.nodeClass, Name: name}
+		return lo.Map(named[0].Values, func(name string, _ int) instancetype.Key {
+			return instancetype.Key{NodeClass: *l.nodeClass, Name: name}
 		})
 	}
 	requirements := scheduling.NewNodeSelectorRequirementsWithMinValues(l.requirements...)
@@ -239,8 +244,8 @@ func (l launchOptionsInputs) options() []InstanceTypeKey {
 	// keys the index holds it under, and the index has no work.
 	names := named.Values()
 	slices.Sort(names)
-	return lo.Map(names, func(name string, _ int) InstanceTypeKey {
-		return InstanceTypeKey{NodeClass: *l.nodeClass, Name: name}
+	return lo.Map(names, func(name string, _ int) instancetype.Key {
+		return instancetype.Key{NodeClass: *l.nodeClass, Name: name}
 	})
 }
 

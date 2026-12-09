@@ -29,6 +29,8 @@ import (
 	"time"
 	"unique"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/singleton"
@@ -521,7 +523,7 @@ func ExpectNodeClaimDeployedNoNode(ctx context.Context, c client.Client, cloudPr
 // ExpectNodeClaimDeployed launches the NodeClaim and registers its Node, then publishes the ResourceSlices of the devices
 // it launched with, which it reads from the instance type of the NodeClaim's NodeClass that instanceTypes, the spec's
 // cluster state's, publishes. A suite that builds no cluster state passes nil, and publishes no devices.
-func ExpectNodeClaimDeployed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *karpentercluster.InstanceTypes, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node, error) {
+func ExpectNodeClaimDeployed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *instancetype.Store, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node, error) {
 	GinkgoHelper()
 
 	nc, err := ExpectNodeClaimDeployedNoNode(ctx, c, cloudProvider, nc)
@@ -544,7 +546,7 @@ func ExpectNodeClaimDeployed(ctx context.Context, c client.Client, cloudProvider
 
 // expectResourceSlicesCreated publishes the ResourceSlices of the devices the NodeClaim launched with, from its
 // instance type as instanceTypes publishes it, which it fails unless it does, or none for nil instanceTypes.
-func expectResourceSlicesCreated(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *karpentercluster.InstanceTypes, nc *v1.NodeClaim, node *corev1.Node) {
+func expectResourceSlicesCreated(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *instancetype.Store, nc *v1.NodeClaim, node *corev1.Node) {
 	GinkgoHelper()
 
 	instanceTypeName := nc.Labels[corev1.LabelInstanceTypeStable]
@@ -815,7 +817,7 @@ func resolvedClaimName(pod *corev1.Pod, pc *corev1.PodResourceClaim) (string, bo
 
 // ExpectNodeClaimDeployedOrFailed launches the NodeClaim and registers its Node, as ExpectNodeClaimDeployed does, and
 // returns the Node, or nil if the launch failed. Cluster state holds both once it returns, since c's writes wait for it.
-func ExpectNodeClaimDeployedOrFailed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *karpentercluster.InstanceTypes, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node) {
+func ExpectNodeClaimDeployedOrFailed(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *instancetype.Store, nc *v1.NodeClaim) (*v1.NodeClaim, *corev1.Node) {
 	GinkgoHelper()
 
 	nc, node, err := ExpectNodeClaimDeployed(ctx, c, cloudProvider, instanceTypes, nc)

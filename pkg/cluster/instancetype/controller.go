@@ -14,8 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package instancetypes publishes each NodeClass's instance types from the cloud provider into cluster state.
-package instancetypes
+// Package instancetype holds the provider's instance types and offerings, by NodeClass, and the instance type feed that
+// publishes each NodeClass's from the cloud provider into them.
+package instancetype
 
 import (
 	"context"
@@ -38,7 +39,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 )
 
 // Resync is the floor on how often the controller recomputes each NodeClass's instance types, which bounds a change
@@ -55,11 +56,11 @@ const Timeout = time.Minute
 // an old NodeClass can't land after a newer one.
 type Controller struct {
 	provider    cloudprovider.CloudProvider
-	nodeClasses *cluster.NodeClasses
-	publisher   *cluster.InstanceTypePublisher
+	nodeClasses *nodeclass.Store
+	publisher   *Publisher
 }
 
-func NewController(provider cloudprovider.CloudProvider, nodeClasses *cluster.NodeClasses, publisher *cluster.InstanceTypePublisher) *Controller {
+func NewController(provider cloudprovider.CloudProvider, nodeClasses *nodeclass.Store, publisher *Publisher) *Controller {
 	return &Controller{provider: provider, nodeClasses: nodeClasses, publisher: publisher}
 }
 
@@ -152,7 +153,7 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 // status, and the provider's out-of-band changes.
 func (c *Controller) Sources() []source.TypedSource[reconcile.Request] {
 	return []source.TypedSource[reconcile.Request]{
-		c.nodeClasses.NamedSource(func(_ v1.NodeClassReference, e cluster.NodeClassEntry) any {
+		c.nodeClasses.NamedSource(func(_ v1.NodeClassReference, e nodeclass.Entry) any {
 			return e.Object.GetResourceVersion()
 		}),
 		everyNodeClass{changes: c.provider.InstanceTypeChanges(), nodeClasses: c.nodeClasses},
@@ -163,7 +164,7 @@ func (c *Controller) Sources() []source.TypedSource[reconcile.Request] {
 // state holds, so that each is reconciled under its own key.
 type everyNodeClass struct {
 	changes     source.TypedSource[reconcile.Request]
-	nodeClasses *cluster.NodeClasses
+	nodeClasses *nodeclass.Store
 }
 
 func (e everyNodeClass) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
@@ -172,7 +173,7 @@ func (e everyNodeClass) Start(ctx context.Context, queue workqueue.TypedRateLimi
 
 type everyNodeClassQueue struct {
 	workqueue.TypedRateLimitingInterface[reconcile.Request]
-	nodeClasses *cluster.NodeClasses
+	nodeClasses *nodeclass.Store
 }
 
 func (q everyNodeClassQueue) Add(r reconcile.Request) {

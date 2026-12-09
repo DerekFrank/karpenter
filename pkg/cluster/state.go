@@ -24,6 +24,10 @@ import (
 	"context"
 	"fmt"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay"
+
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/status"
@@ -79,12 +83,12 @@ type State struct {
 	Cluster *Clusters
 	// NodeClasses are the provider's NodeClasses, by reference: each with the count of the NodePools that reference it
 	// and the generation whose instance types are published.
-	NodeClasses *NodeClasses
+	NodeClasses *nodeclass.Store
 	// InstanceTypes are the provider's instance types and offerings, by NodeClass and name, which the instance type
 	// feed publishes through InstanceTypePublisher. Its NodePool reads a NodePool's, with its NodeOverlays applied.
-	InstanceTypes *InstanceTypes
+	InstanceTypes *instancetype.Store
 	// NodeOverlays are the NodeOverlays, by name, which the store follows with the NodeOverlay feature gate.
-	NodeOverlays *NodeOverlays
+	NodeOverlays *nodeoverlay.Store
 	// RepairPolicyMatcher is the matcher the Node store matches each Node's conditions with, or nil when node repair is
 	// disabled.
 	RepairPolicyMatcher *repair.PolicyMatcher
@@ -126,14 +130,16 @@ type State struct {
 
 	// Adjustments is the handle of the NodeOverlays' adjustments of the instance types and offerings, and of each
 	// NodeClass's overlay evaluation, for the nodeoverlay controller, their one writer.
-	Adjustments *Adjustments
+	Adjustments *nodeoverlay.Adjustments
 
 	// InstanceTypePublisher is the handle of the instance type and offering stores and of each NodeClass's published
 	// generation, for the instance type feed, their one writer.
-	InstanceTypePublisher *InstanceTypePublisher
+	InstanceTypePublisher *instancetype.Publisher
 
 	// stores are every store New built, which Close closes.
 	stores []interface{ Close() }
+	// followsOverlays is the NodeOverlay feature gate, with which Register starts the NodeOverlay store.
+	followsOverlays bool
 }
 
 // Options configure the state New builds.
@@ -219,21 +225,17 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	nodeClaims.deriveNominations(pods)
 	clusters.deriveNodeClaims(nodeClaims)
 	clusters.deriveUnmanagedNodes(nodes)
-	nodeClasses := newNodeClasses(clk, sources, cloudProvider.GetSupportedNodeClasses())
-	instanceTypes := newInstanceTypes(ctx, nodeClasses)
-	nodeClaims.deriveInstanceTypes(instanceTypes)
+	nodeClasses := nodeclass.New(clk, sources, cloudProvider.GetSupportedNodeClasses())
+	instanceTypes := instancetype.New(ctx, nodeClasses)
+	nodeClaims.deriveInstanceTypes(instanceTypes, nodeClasses)
 	nodeClaims.deriveLaunchCapacity()
 	nodePools := newNodePools(clk, sources(&v1.NodePool{}), nodeClaims, nodes, o.repairPolicyMatcher)
 	quotaState := newCapacityQuotas(options.FromContext(ctx).FeatureGates.CapacityQuota, clk, quotas, nodeClaims, nodes)
-	nodeOverlays := newNodeOverlays(overlays)
-	adjustments := newAdjustments(instanceTypes, nodeClasses)
+	nodeOverlays := nodeoverlay.New(overlays)
+	adjustments := nodeoverlay.NewAdjustments(instanceTypes, nodeclass.NewEvaluations(nodeClasses))
 	nodeClaims.deriveCost(ctx)
 	stores := []interface{ Close() }{nodeClaims.store, nodeClaims.bufferPods, nodes, pods, csiNodes, daemonSets, pvcs, clusters.store,
-		nodePools.store, quotaState.quotas, instanceTypes.store, instanceTypes.offerings,
-		nodeOverlays.store, adjustments.capacity, adjustments.price}
-	for _, k := range nodeClasses.kinds {
-		stores = append(stores, k.store)
-	}
+		nodePools.store, quotaState.quotas, instanceTypes, nodeOverlays, adjustments, nodeClasses}
 	return State{
 		NodePools:                nodePools,
 		CapacityQuotas:           quotaState,
@@ -261,8 +263,9 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		Registrations:            newRegistrations(nodePools),
 		DriftBackoffs:            newDriftBackoffs(nodePools),
 		Adjustments:              adjustments,
-		InstanceTypePublisher:    newInstanceTypePublisher(instanceTypes, nodeClasses),
+		InstanceTypePublisher:    instancetype.NewPublisher(instanceTypes, nodeclass.NewFeed(nodeClasses)),
 		stores:                   stores,
+		followsOverlays:          options.FromContext(ctx).FeatureGates.NodeOverlay,
 	}
 }
 
@@ -280,16 +283,14 @@ func (s *State) Close() {
 // its workers until they're synced. It registers no controller: controllers.NewControllers builds every controller.
 func (s State) Register(m manager.Manager) error {
 	stores := []manager.Runnable{s.NodeClaims.store, s.Nodes, s.Pods, s.csiNodes, s.DaemonSets, s.NodePools.store}
-	for _, k := range s.NodeClasses.kinds {
-		stores = append(stores, k.store)
-	}
+	stores = append(stores, s.NodeClasses.Runnables()...)
 	// The CapacityQuota store follows its source only with the CapacityQuota feature gate, and the NodeOverlay store only
 	// with the NodeOverlay feature gate.
 	if s.CapacityQuotas.follows {
 		stores = append(stores, s.CapacityQuotas.quotas)
 	}
-	if s.InstanceTypes.overlays {
-		stores = append(stores, s.NodeOverlays.store)
+	if s.followsOverlays {
+		stores = append(stores, s.NodeOverlays)
 	}
 	for _, store := range stores {
 		if err := m.Add(store); err != nil {

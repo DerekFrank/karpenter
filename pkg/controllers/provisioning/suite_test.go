@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
@@ -628,7 +630,7 @@ var _ = Describe("Provisioning", func() {
 			nodePool := test.NodePool()
 			pod := test.UnschedulablePod()
 			ExpectApplied(ctx, env.Client, nodePool, pod)
-			Expect(cs.InstanceTypes.FeedStatus(nodePool)).To(Equal(karpentercluster.FeedPublished))
+			Expect(cs.InstanceTypes.FeedStatus(nodePool)).To(Equal(nodeclass.FeedPublished))
 
 			// The NodeClass's spec changes, and the provider hasn't answered the feed's ask about its new generation, so
 			// the patch doesn't wait for a publish.
@@ -639,7 +641,7 @@ var _ = Describe("Provisioning", func() {
 			stored := nodeClass.DeepCopy()
 			nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
 			Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
-			Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPending))
+			Eventually(func() nodeclass.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(nodeclass.FeedPending))
 
 			prov.Trigger(pod.UID)
 			Expect(reconcileProvisioner()).To(Equal(reconcile.Result{}), "want the wait for the instance types to end on a wake, not a requeue")
@@ -655,7 +657,7 @@ var _ = Describe("Provisioning", func() {
 			wakes.Done(req)
 
 			release()
-			Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPublished))
+			Eventually(func() nodeclass.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(nodeclass.FeedPublished))
 			Eventually(wakes.Len).Should(Equal(1), "want a wake for the publish")
 
 			// The pass the publish wakes schedules the pod the wait held, with no trigger of its own.
@@ -674,8 +676,8 @@ var _ = Describe("Provisioning", func() {
 				healthy := test.NodePool()
 				pod := test.UnschedulablePod()
 				ExpectApplied(ctx, env.Client, broken, preferred, healthy, pod)
-				Expect(cs.InstanceTypes.FeedStatus(preferred)).To(Equal(karpentercluster.FeedFailed))
-				Expect(cs.InstanceTypes.FeedStatus(healthy)).To(Equal(karpentercluster.FeedPublished))
+				Expect(cs.InstanceTypes.FeedStatus(preferred)).To(Equal(nodeclass.FeedFailed))
+				Expect(cs.InstanceTypes.FeedStatus(healthy)).To(Equal(nodeclass.FeedPublished))
 
 				prov.Trigger(pod.UID)
 				Expect(reconcileProvisioner()).To(Equal(reconcile.Result{}))

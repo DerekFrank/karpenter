@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
@@ -33,7 +35,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 )
 
@@ -47,7 +48,7 @@ const (
 type Drift struct {
 	clock         clock.Clock
 	cloudProvider cloudprovider.CloudProvider
-	instanceTypes *cluster.InstanceTypes
+	instanceTypes *instancetype.Store
 }
 
 func (d *Drift) Reconcile(ctx context.Context, nodePool *v1.NodePool, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {

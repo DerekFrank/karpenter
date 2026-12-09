@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+
 	"github.com/awslabs/operatorpkg/object"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -35,7 +37,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -378,14 +379,14 @@ var _ = Describe("Emptiness", func() {
 			stored := nodeClass.DeepCopy()
 			nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
 			Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
-			Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPending))
+			Eventually(func() nodeclass.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(nodeclass.FeedPending))
 
 			Expect(ExpectSingletonReconciled(ctx, disruptionController)).To(Equal(reconcile.Result{}), "want the wait to end on a wake, not a requeue")
 			Expect(queue.HasAny(nodeClaim.Name)).To(BeFalse(), "want no command while a NodePool's instance types are pending")
 			ExpectExists(ctx, env.Client, nodeClaim)
 
 			release()
-			Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPublished))
+			Eventually(func() nodeclass.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(nodeclass.FeedPublished))
 			ExpectSingletonReconciled(ctx, disruptionController)
 			ExpectObjectReconciled(ctx, env.Client, queue, nodeClaim)
 			ExpectNodeClaimsCascadeDeletion(ctx, env.Client, nodeClaim)
@@ -398,7 +399,7 @@ var _ = Describe("Emptiness", func() {
 				NodeClassRef: &v1.NodeClassReference{Group: object.GVK(broken).Group, Kind: object.GVK(broken).Kind, Name: broken.Name},
 			}}}})
 			ExpectApplied(ctx, env.Client, broken, brokenPool, nodePool, nodeClaim, node)
-			Expect(cs.InstanceTypes.FeedStatus(brokenPool)).To(Equal(karpentercluster.FeedFailed))
+			Expect(cs.InstanceTypes.FeedStatus(brokenPool)).To(Equal(nodeclass.FeedFailed))
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 			ExpectSingletonReconciled(ctx, disruptionController)

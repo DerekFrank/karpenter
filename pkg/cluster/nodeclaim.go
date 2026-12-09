@@ -22,6 +22,8 @@ import (
 	"slices"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -60,7 +62,7 @@ type NodeClaimDerived struct {
 	// (launchOptionsInputs.options) that the instance type store holds, each its LaunchOption, contributed by the
 	// instance type store to the NodeClaims whose launch options contain it (deriveInstanceTypes). Its contributions to
 	// its NodePool's and quotas' limits read them (launchCapacity). It's empty once the NodeClaim has launched capacity.
-	InstanceTypes state.Map[InstanceTypeKey, LaunchOption] // bounded: launch options
+	InstanceTypes state.Map[instancetype.Key, LaunchOption] // bounded: launch options
 	// LaunchCapacity is the largest capacity the NodeClaim could launch with while it's in flight, from its own
 	// InstanceTypes, labels and requirements (launchInputs.capacity), nil until its InstanceTypes hold every one of its
 	// launch options, derived once per change of those (deriveLaunchCapacity). Its contributions to its NodePool's and
@@ -73,7 +75,7 @@ type NodeClaimDerived struct {
 	// PriceOverlays are the price adjustments of the NodeOverlays pricing each offering of PricedInstanceType in the
 	// NodeClaim's zone and capacity type, by offering, contributed by the offering store for an offering an overlay
 	// prices (deriveInstanceTypes). Its Cost reads its offering's.
-	PriceOverlays state.Map[OfferingKey, PriceOverlays] // bounded: an instance type's reservations in a zone
+	PriceOverlays state.Map[instancetype.OfferingKey, instancetype.PriceOverlays] // bounded: an instance type's reservations in a zone
 	// NodeClassEvaluated is whether the NodeClaim's NodeClass has its instance types published for its current
 	// generation and, with the NodeOverlay feature gate, its NodeOverlays evaluated at it (InstanceTypes.evaluated),
 	// contributed by the NodeClass stores (deriveInstanceTypes). Its Cost waits on it.

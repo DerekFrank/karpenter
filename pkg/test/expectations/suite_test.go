@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -90,7 +92,7 @@ var _ = Describe("NewClusterState", func() {
 	})
 	published := func(s karpentercluster.State) bool {
 		e, ok := s.NodeClasses.Get(ref)
-		return ok && karpentercluster.Published(e)
+		return ok && nodeclass.Published(e)
 	}
 	It("should return a write of a NodePool's NodeClass once the instance type feed publishes it", func() {
 		s := NewClusterState(ctx, env, cloudProvider)
@@ -161,7 +163,7 @@ var _ = Describe("NewClusterState", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
 		e, ok := s.NodeClasses.Get(otherRef)
 		Expect(ok).To(BeTrue())
-		Expect(karpentercluster.Published(e)).To(BeTrue())
+		Expect(nodeclass.Published(e)).To(BeTrue())
 		Consistently(func() bool { return published(s) }, 300*time.Millisecond).Should(BeTrue(), "the NodeClass the NodePool left stays published")
 	})
 	It("should return a NodeClass's write once the feed publishes it, whether or not a NodePool references it", func() {

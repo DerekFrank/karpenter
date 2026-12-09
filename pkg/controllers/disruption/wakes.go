@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+
 	"github.com/samber/lo"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/source"
@@ -64,7 +66,7 @@ func (c *Controller) wakes() source.SyncingSource {
 			return [2]int64{int64(w.Level), lo.Ternary(w.Until.IsZero(), 0, w.Until.UnixNano())}
 		})),
 		karpenterstate.Wake(c.changes.add, c.nodeClaims.DisruptionSource(), c.nodes.RepairSource(), NodePoolSpecSource(c.nodePools, c.cloudProvider),
-			c.instanceTypes.Offerings.Source(c.instanceTypes.Terms), c.instanceTypes.Source(c.instanceTypes.Shapes), c.nodeClasses.Source(karpentercluster.FeedInputs)),
+			c.instanceTypes.Offerings.Source(c.instanceTypes.Terms), c.instanceTypes.Source(c.instanceTypes.Shapes), c.nodeClasses.Source(nodeclass.FeedInputs)),
 	)
 }
 

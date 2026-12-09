@@ -54,8 +54,8 @@ func startState(t interface {
 }, ctx context.Context, s State, srcs *statetest.Objects) {
 	t.Helper()
 	stores := []interface{ Start(context.Context) error }{s.NodeClaims.store, s.Nodes, s.Pods, s.csiNodes, s.NodePools.store, s.DaemonSets}
-	for _, k := range s.NodeClasses.kinds {
-		stores = append(stores, k.store)
+	for _, r := range s.NodeClasses.Runnables() {
+		stores = append(stores, r)
 	}
 	for _, store := range stores {
 		go func() { _ = store.Start(ctx) }()

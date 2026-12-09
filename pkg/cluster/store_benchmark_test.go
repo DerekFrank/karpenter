@@ -29,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -229,8 +231,8 @@ func (f *storeFixture) price(b *testing.B, overlay bool) {
 	if !overlay {
 		return
 	}
-	key := karpentercluster.OfferingKeyOf(karpentercluster.InstanceTypeKey{NodeClass: ref, Name: it.Name}, it.Offerings[0])
-	f.cs.Adjustments.Publish(nil, map[karpentercluster.OfferingKey]karpentercluster.PriceOverlays{key: {{
+	key := instancetype.OfferingKeyOf(instancetype.Key{NodeClass: ref, Name: it.Name}, it.Offerings[0])
+	f.cs.Adjustments.Publish(nil, map[instancetype.OfferingKey]instancetype.PriceOverlays{key: {{
 		Overlay: "bench", Weight: 10, Condition: scheduling.NewLabelRequirements(map[string]string{"team": "a"}), Price: "+1",
 	}}}, map[v1.NodeClassReference]int64{ref: 1})
 }

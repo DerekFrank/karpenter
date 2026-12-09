@@ -20,6 +20,8 @@ import (
 	"context"
 	"strconv"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -147,7 +149,7 @@ var _ = Describe("NodeClaim instance types", func() {
 			Expect(launchInputsOf("in-flight", e).Equal(inputs)).To(BeFalse())
 		}
 		fewer := launchInputsOf("in-flight", entry("in-flight"))
-		fewer.instanceTypes = fewer.instanceTypes.Delete(InstanceTypeKey{NodeClass: ref, Name: "a"})
+		fewer.instanceTypes = fewer.instanceTypes.Delete(instancetype.Key{NodeClass: ref, Name: "a"})
 		Expect(fewer.Equal(inputs)).To(BeFalse(), "a launch option it holds")
 	})
 	It("should price a launched NodeClaim from its own entry once its NodeClass is evaluated, and reprice it on its offering's price", func() {

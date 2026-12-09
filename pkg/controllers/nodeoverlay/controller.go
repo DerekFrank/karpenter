@@ -23,6 +23,9 @@ import (
 	"slices"
 	"strings"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+
 	"github.com/awslabs/operatorpkg/reasonable"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
@@ -42,6 +45,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster"
+	clusternodeoverlay "sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
@@ -52,11 +56,11 @@ import (
 // onto the instance type and offering entries, and records each NodeClass whose instance types it matched them against.
 type Controller struct {
 	kubeClient    client.Client
-	overlays      *cluster.NodeOverlays
+	overlays      *clusternodeoverlay.Store
 	nodePools     *cluster.NodePools
-	nodeClasses   *cluster.NodeClasses
-	instanceTypes *cluster.InstanceTypes
-	adjustments   *cluster.Adjustments
+	nodeClasses   *nodeclass.Store
+	instanceTypes *instancetype.Store
+	adjustments   *clusternodeoverlay.Adjustments
 	clock         clock.Clock
 }
 
@@ -67,8 +71,8 @@ func (c *Controller) Name() string {
 // NewController constructs a controller for node overlay validation, which reads the NodeOverlays, the NodePools and
 // their NodeClasses' instance types from cluster state, writes the overlays' status through kubeClient, and writes
 // their adjustments through adjustments.
-func NewController(clk clock.Clock, kubeClient client.Client, overlays *cluster.NodeOverlays, nodePools *cluster.NodePools,
-	nodeClasses *cluster.NodeClasses, instanceTypes *cluster.InstanceTypes, adjustments *cluster.Adjustments) *Controller {
+func NewController(clk clock.Clock, kubeClient client.Client, overlays *clusternodeoverlay.Store, nodePools *cluster.NodePools,
+	nodeClasses *nodeclass.Store, instanceTypes *instancetype.Store, adjustments *clusternodeoverlay.Adjustments) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
 		overlays:      overlays,
@@ -108,7 +112,7 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		var published int64
 		if ok {
 			nc, _ := c.nodeClasses.Get(*ref, client.UnsafeDisableDeepCopy)
-			published = cluster.ProgressOf(nc).Published
+			published = nodeclass.ProgressOf(nc).Published
 			its, ok = c.instanceTypes.NodeClass(*ref)
 		}
 		if !ok {
@@ -166,9 +170,9 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 // the instance type; the rest, which only a NodePool's name and template labels can meet, are the adjustment's
 // condition, which a NodePool's read resolves. An offering matches the overlay's requirements as it always did.
 func adjustmentsOf(overlays []v1alpha1.NodeOverlay, nodeClasses map[v1.NodeClassReference]cloudprovider.InstanceTypes) (
-	map[cluster.InstanceTypeKey]cluster.CapacityOverlays, map[cluster.OfferingKey]cluster.PriceOverlays) {
-	capacity := map[cluster.InstanceTypeKey]cluster.CapacityOverlays{}
-	price := map[cluster.OfferingKey]cluster.PriceOverlays{}
+	map[instancetype.Key]instancetype.CapacityOverlays, map[instancetype.OfferingKey]instancetype.PriceOverlays) {
+	capacity := map[instancetype.Key]instancetype.CapacityOverlays{}
+	price := map[instancetype.OfferingKey]instancetype.PriceOverlays{}
 	for _, overlay := range overlays {
 		overlayRequirements := scheduling.NewNodeSelectorRequirements(lo.Map(overlay.Spec.Requirements, func(r v1alpha1.NodeSelectorRequirement, _ int) corev1.NodeSelectorRequirement {
 			return r.AsNodeSelectorRequirement()
@@ -192,9 +196,9 @@ func adjustmentsOf(overlays []v1alpha1.NodeOverlay, nodeClasses map[v1.NodeClass
 				if len(offerings) == 0 {
 					continue
 				}
-				key := cluster.InstanceTypeKey{NodeClass: ref, Name: it.Name}
+				key := instancetype.Key{NodeClass: ref, Name: it.Name}
 				if overlay.Spec.Capacity != nil {
-					capacity[key] = append(capacity[key], cluster.CapacityAdjustment{
+					capacity[key] = append(capacity[key], instancetype.CapacityAdjustment{
 						Overlay: overlay.Name, Weight: weight, Condition: condition, Capacity: overlay.Spec.Capacity,
 					})
 				}
@@ -202,8 +206,8 @@ func adjustmentsOf(overlays []v1alpha1.NodeOverlay, nodeClasses map[v1.NodeClass
 					continue
 				}
 				for _, o := range offerings {
-					okey := cluster.OfferingKeyOf(key, o)
-					price[okey] = append(price[okey], cluster.PriceAdjustment{
+					okey := instancetype.OfferingKeyOf(key, o)
+					price[okey] = append(price[okey], instancetype.PriceAdjustment{
 						Overlay: overlay.Name, Weight: weight, Condition: condition, Price: *overlayPrice,
 					})
 				}
@@ -243,17 +247,17 @@ type published struct {
 
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
-		c.overlays.Source(karpenterstate.SemanticTileOf(c.overlays.Reader, func(_ string, e cluster.NodeOverlayEntry) any { return e.Object.Generation })),
+		c.overlays.Source(karpenterstate.SemanticTileOf(c.overlays.Reader, func(_ string, e clusternodeoverlay.Entry) any { return e.Object.Generation })),
 		c.nodePools.Source(karpenterstate.SemanticTileOf(c.nodePools.Reader, func(_ string, e cluster.NodePoolEntry) any {
 			return nodePoolInputs{Labels: e.Object.Spec.Template.Labels, NodeClass: e.Object.Spec.Template.Spec.NodeClassRef}
 		})),
-		c.nodeClasses.Source(func(_ v1.NodeClassReference, e cluster.NodeClassEntry) any {
-			return [2]int64{e.Object.GetGeneration(), cluster.ProgressOf(e).Published}
+		c.nodeClasses.Source(func(_ v1.NodeClassReference, e nodeclass.Entry) any {
+			return [2]int64{e.Object.GetGeneration(), nodeclass.ProgressOf(e).Published}
 		}),
-		c.instanceTypes.Source(karpenterstate.SemanticTileOf(c.instanceTypes.Reader, func(_ cluster.InstanceTypeKey, e cluster.InstanceTypeEntry) any {
+		c.instanceTypes.Source(karpenterstate.SemanticTileOf(c.instanceTypes.Reader, func(_ instancetype.Key, e instancetype.Entry) any {
 			return published{Object: reflect.ValueOf(e.Object.InstanceType).Pointer(), Generation: e.Object.Generation}
 		})),
-		c.instanceTypes.Offerings.Source(karpenterstate.SemanticTileOf(c.instanceTypes.Offerings, func(_ cluster.OfferingKey, e cluster.OfferingEntry) any {
+		c.instanceTypes.Offerings.Source(karpenterstate.SemanticTileOf(c.instanceTypes.Offerings, func(_ instancetype.OfferingKey, e instancetype.OfferingEntry) any {
 			return published{Object: reflect.ValueOf(e.Object.Offering).Pointer(), Generation: e.Object.Generation}
 		})),
 	)

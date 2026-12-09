@@ -14,17 +14,17 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package instancetypes
+package instancetype
 
 import (
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 )
 
 // EveryNodeClassQueue is the queue the provider's change source adds to: a request with an empty name is added as each
 // NodeClass nodeClasses holds, by each of Add, AddAfter and AddRateLimited.
-func EveryNodeClassQueue(queue workqueue.TypedRateLimitingInterface[reconcile.Request], nodeClasses *cluster.NodeClasses) workqueue.TypedRateLimitingInterface[reconcile.Request] {
+func EveryNodeClassQueue(queue workqueue.TypedRateLimitingInterface[reconcile.Request], nodeClasses *nodeclass.Store) workqueue.TypedRateLimitingInterface[reconcile.Request] {
 	return everyNodeClassQueue{TypedRateLimitingInterface: queue, nodeClasses: nodeClasses}
 }

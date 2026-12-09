@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -243,13 +245,13 @@ var _ = Describe("Wakes", func() {
 		stored := nodeClass.DeepCopy()
 		nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
 		Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
-		Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPending))
+		Eventually(func() nodeclass.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(nodeclass.FeedPending))
 		Eventually(drain).Should(BeTrue(), "want a wake for the NodeClass's generation")
 		ExpectQuiet(wakes)
 		Expect(emptiness.IsConsolidated()).To(BeFalse(), "want the change counted for consolidation")
 
 		release()
-		Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPublished))
+		Eventually(func() nodeclass.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(nodeclass.FeedPublished))
 		Eventually(drain).Should(BeTrue(), "want a wake for the publish, which ends the wait on pending instance types")
 	})
 	It("should run at least every revalidation period", func() {

@@ -133,7 +133,7 @@ type CloudProvider interface {
 	// InstanceTypes returns the instance types of nodeClass, one of the kinds GetSupportedNodeClasses returns: every
 	// instance type, even those with no offering available. It's a function of the object it's passed, its spec and
 	// status, and the provider's own state, and it never reads the NodeClass back through a client. Its callers are
-	// core's instance type feed (pkg/controllers/nodeclass/instancetypes), which keeps what it returns as cluster state,
+	// core's instance type feed (instancetype.Controller), which keeps what it returns as cluster state,
 	// and test expectations that publish a NodeClass's set the way the feed does; a NodePool's instance types are read
 	// from cluster state, never from here. What the feed keeps is shared and immutable: the provider never changes an
 	// instance type or an offering once it returned it, and returns a new one instead. The feed relies on:

@@ -34,7 +34,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	fakecp "sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/controllers/nodeclass/instancetypes"
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
@@ -63,7 +63,7 @@ func newInstanceTypeFixture(b *testing.B) *instanceTypeFixture {
 }
 
 func (f *instanceTypeFixture) publish(b *testing.B) {
-	if _, err := instancetypes.NewController(f.provider, f.cs.NodeClasses, f.cs.InstanceTypePublisher).Reconcile(options.ToContext(context.Background(), test.Options()), f.request); err != nil {
+	if _, err := instancetype.NewController(f.provider, f.cs.NodeClasses, f.cs.InstanceTypePublisher).Reconcile(options.ToContext(context.Background(), test.Options()), f.request); err != nil {
 		b.Fatal(err)
 	}
 }

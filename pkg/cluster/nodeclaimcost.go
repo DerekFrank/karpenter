@@ -22,6 +22,8 @@ import (
 	"math"
 	"sync"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
@@ -61,7 +63,7 @@ func (x costSum) Equal(o costSum) bool { return x == o }
 // pricedOffering is what a NodeClaim is priced by: its NodeClass's instance type's offering in its zone and capacity
 // type and, for a NodeClaim of a reservation, of its reservation.
 type pricedOffering struct {
-	instanceType       InstanceTypeKey
+	instanceType       instancetype.Key
 	zone, capacityType string
 	// reservationID is the reservation of a reserved NodeClaim, by its cloudprovider.ReservationIDLabel, and empty for
 	// any other, or one without the label.
@@ -114,7 +116,7 @@ func pricedOfferingOf(nodeClaim *v1.NodeClaim) (pricedOffering, bool) {
 		}
 	}
 	o := pricedOffering{
-		instanceType: InstanceTypeKey{NodeClass: *nodeClaim.Spec.NodeClassRef, Name: nodeClaim.Labels[corev1.LabelInstanceTypeStable]},
+		instanceType: instancetype.Key{NodeClass: *nodeClaim.Spec.NodeClassRef, Name: nodeClaim.Labels[corev1.LabelInstanceTypeStable]},
 		zone:         nodeClaim.Labels[corev1.LabelTopologyZone],
 		capacityType: nodeClaim.Labels[v1.CapacityTypeLabelKey],
 	}
@@ -150,7 +152,7 @@ func (o pricedOffering) offering(it *cloudprovider.InstanceType) (*cloudprovider
 // dependOnNodePool returns whether the adjustments a NodeClaim meets depend on its NodePool's name and template labels,
 // which its own labels carry: the first whose condition every NodeClaim meets, the one with none, decides for every
 // NodeClaim.
-func (p PriceOverlays) dependOnNodePool() bool {
+func dependOnNodePool(p instancetype.PriceOverlays) bool {
 	return len(p) > 0 && len(p[0].Condition) > 0
 }
 
@@ -175,11 +177,11 @@ func (c *nodeClaimCost) price(e NodeClaimEntry) float64 {
 		return 0
 	}
 	price := offering.Price
-	overlays, _ := e.Derived.PriceOverlays.Get(OfferingKeyOf(o.instanceType, offering))
+	overlays, _ := e.Derived.PriceOverlays.Get(instancetype.OfferingKeyOf(o.instanceType, offering))
 	if len(overlays) == 0 {
 		return price
 	}
-	if !overlays.dependOnNodePool() {
+	if !dependOnNodePool(overlays) {
 		return cloudprovider.AdjustedPrice(price, overlays[0].Price)
 	}
 	// The NodeClaim's labels hold its NodePool's name and template labels, which the overlays' conditions are on.

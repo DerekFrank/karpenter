@@ -25,6 +25,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/reconciler"
 	"github.com/awslabs/operatorpkg/serrors"
@@ -107,8 +110,8 @@ type Provisioner struct {
 	daemonSets *daemonset.Store
 	// instanceTypes are read for each NodePool's instance types, with its NodeOverlays applied, and nodeClasses wake a
 	// pass that waits for a NodePool's pending instance types.
-	instanceTypes              *karpentercluster.InstanceTypes
-	nodeClasses                *karpentercluster.NodeClasses
+	instanceTypes              *instancetype.Store
+	nodeClasses                *nodeclass.Store
 	nodePools                  *karpentercluster.NodePools
 	capacityQuotas             *karpentercluster.CapacityQuotas
 	recorder                   events.Recorder
@@ -133,7 +136,7 @@ type Provisioner struct {
 func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
 	nodeClaims *karpentercluster.NodeClaims, nodes *node.Store, pods *clusterpod.Store, clusters *karpentercluster.Clusters,
 	podsByNode *clusterpod.Index[string], podsByDaemonSet *clusterpod.Index[types.NamespacedName], daemonSets *daemonset.Store,
-	instanceTypes *karpentercluster.InstanceTypes, nodeClasses *karpentercluster.NodeClasses, nodePools *karpentercluster.NodePools,
+	instanceTypes *instancetype.Store, nodeClasses *nodeclass.Store, nodePools *karpentercluster.NodePools,
 	capacityQuotas *karpentercluster.CapacityQuotas, clock clock.Clock, deviceAllocationController *deviceallocation.Controller,
 	virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, nomination *karpentercluster.Nomination,
 	bufferPods *karpentercluster.BufferPods, podScheduling *clusterpod.Scheduling,
@@ -183,7 +186,7 @@ func (p *Provisioner) TriggerReconcile() {
 }
 
 // InstanceTypes are what the provisioner reads each NodePool's instance types from.
-func (p *Provisioner) InstanceTypes() *karpentercluster.InstanceTypes {
+func (p *Provisioner) InstanceTypes() *instancetype.Store {
 	return p.instanceTypes
 }
 
@@ -209,7 +212,7 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 // NodeClasses' generations and the generations the feed published and attempted, which end the wait on pending
 // instance types. It folds into the singleton's one request.
 func (p *Provisioner) wakes() source.SyncingSource {
-	return karpenterstate.Wake(nil, p.clusters.LaunchedSource(), p.nodeClasses.Source(karpentercluster.FeedInputs))
+	return karpenterstate.Wake(nil, p.clusters.LaunchedSource(), p.nodeClasses.Source(nodeclass.FeedInputs))
 }
 
 // capacityWakePeriod is the shortest time between two of capacityWakes' wakes. The feed publishes a NodeClass's

@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+
 	"github.com/samber/lo"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -101,7 +103,7 @@ type validation struct {
 	clock         clock.Clock
 	nodeClaims    *karpentercluster.NodeClaims
 	podsByNode    *pod.Index[string]
-	instanceTypes *karpentercluster.InstanceTypes
+	instanceTypes *instancetype.Store
 	nodePools     *karpentercluster.NodePools
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider

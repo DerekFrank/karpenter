@@ -25,6 +25,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/reasonable"
 	"github.com/awslabs/operatorpkg/status"
@@ -38,7 +40,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/controllers/nodeclass/instancetypes"
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -46,7 +48,7 @@ import (
 // write's.
 const publishTimeout = 30 * time.Second
 
-// instanceTypeFeed is the production instance type feed (pkg/controllers/nodeclass/instancetypes) that
+// instanceTypeFeed is the production instance type feed (instancetype.Controller) that
 // NewClusterState runs against a spec's cluster state, as the manager runs it: a controller-runtime controller,
 // unmanaged, woken by the controller's own Sources (the NodeClass stores and the provider's InstanceTypeChanges). It's
 // also the env.Client Awaiter that makes a write of a NodeClass return once it's published, and the provider's await
@@ -56,7 +58,7 @@ type instanceTypeFeed struct {
 	ctx        context.Context
 	state      karpentercluster.State
 	provider   cloudprovider.CloudProvider
-	controller *instancetypes.Controller
+	controller *instancetype.Controller
 
 	// started counts the reconciles started, each numbered by the count when it starts, and returned those that
 	// returned.
@@ -75,7 +77,7 @@ func startInstanceTypeFeed(ctx context.Context, env *test.Environment, cloudProv
 		ctx:        ctx,
 		state:      s,
 		provider:   cloudProvider,
-		controller: instancetypes.NewController(cloudProvider, s.NodeClasses, s.InstanceTypePublisher),
+		controller: instancetype.NewController(cloudProvider, s.NodeClasses, s.InstanceTypePublisher),
 		settled:    map[string]uint64{},
 	}
 	c, err := controller.NewTypedUnmanaged[reconcile.Request](f.controller.Name(), controller.TypedOptions[reconcile.Request]{
@@ -204,7 +206,7 @@ func (f *instanceTypeFeed) unpublished(ref v1.NodeClassReference, after uint64) 
 	if !ok {
 		return ""
 	}
-	generation, published := e.Object.GetGeneration(), karpentercluster.ProgressOf(e).Published
+	generation, published := e.Object.GetGeneration(), nodeclass.ProgressOf(e).Published
 	if p, ok := f.provider.(interface{ Reports(string, int64) bool }); ok && !p.Reports(ref.Name, generation) {
 		return ""
 	}

@@ -25,6 +25,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+
 	"github.com/awslabs/operatorpkg/reconciler"
 	"github.com/awslabs/operatorpkg/singleton"
 	"github.com/samber/lo"
@@ -64,7 +66,7 @@ type Controller struct {
 	nodeClaims    *karpentercluster.NodeClaims
 	podsByNode    *clusterpod.Index[string]
 	nodePools     *karpentercluster.NodePools
-	instanceTypes *karpentercluster.InstanceTypes
+	instanceTypes *instancetype.Store
 	queue         *Queue
 
 	// changes counts the changes of what the controller wakes on. ranked is whether a run has ranked the nodes, and
@@ -82,7 +84,7 @@ func NewController(
 	nodeClaims *karpentercluster.NodeClaims,
 	podsByNode *clusterpod.Index[string],
 	nodePools *karpentercluster.NodePools,
-	instanceTypes *karpentercluster.InstanceTypes,
+	instanceTypes *instancetype.Store,
 	queue *Queue,
 ) *Controller {
 	return &Controller{
