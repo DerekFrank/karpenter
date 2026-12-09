@@ -40,7 +40,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
-	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 )
@@ -221,29 +220,12 @@ func csiDrivers(csiNodes csinode.Reader) *state.DerivedField[string, string, *co
 		func(f *Derived) *CSIDrivers { return &f.CSIDrivers })
 }
 
-// podUsage carries the usage of the pods bound to each Node to its entry, reading only each pod's subset of
-// podUsageInputs: the drivers of the PVCs a pod mounts are on its Volumes (pod.Derived.Volumes), so that a PVC's change
+// podUsage carries the usage of the pods bound to each Node to its entry, reading only each pod's pod.UsageInputs: the
+// pod, and the drivers of the PVCs it mounts, which are on its Volumes (pod.Derived.Volumes), so that a PVC's change
 // recomputes the pods that mount it one hop later. ctx carries the options that decide a pod's disruption cost.
 func podUsage(ctx context.Context, pods pod.Reader) *state.DerivedField[types.NamespacedName, string, *corev1.Node, Derived, podContribution] {
-	contribution := podContributionOf(ctx)
-	return state.DerivedFieldOf[string, *corev1.Node](state.SubsetOf(pods, podUsageInputsOf),
-		func(key types.NamespacedName, t podUsageInputs) string { return podNodeKey(key, t.entry) },
-		func(key types.NamespacedName, t podUsageInputs) podContribution { return contribution(key, t.entry) },
+	return state.DerivedFieldOf[string, *corev1.Node](pod.UsageInputsSubset.In(pods), podNodeKey, podContributionOf(ctx),
 		func(d *Derived) *Usage { return &d.Usage })
-}
-
-// podUsageInputs is the subset of a pod's entry its usage reads: the pod, by identity, and the drivers of the PVCs it
-// mounts, so that a write of the pod's other Derived fields, such as what the pod metrics have seen of it, recomputes
-// nothing.
-type podUsageInputs struct{ entry pod.Entry }
-
-// Equal reports whether the pod is the same object, mounting PVCs of the same drivers.
-func (t podUsageInputs) Equal(o podUsageInputs) bool {
-	return t.entry.Object == o.entry.Object && t.entry.Derived.Volumes.Equal(o.entry.Derived.Volumes, pvc.Driver.Equal)
-}
-
-func podUsageInputsOf(_ types.NamespacedName, e pod.Entry) podUsageInputs {
-	return podUsageInputs{entry: e}
 }
 
 // RepairSource is the Node store narrowed to RepairMatches. It enqueues every Node it holds, by name, then each managed

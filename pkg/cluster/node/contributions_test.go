@@ -109,7 +109,7 @@ var _ = ginkgo.Describe("Contributions", func() {
 			}}}}
 		}
 		of := podContributionOf(options.ToContext(context.Background(), test.Options()))
-		contribution := func(p *corev1.Pod) podContribution { return of(client.ObjectKeyFromObject(p), pod.Entry{Object: p}) }
+		contribution := func(p *corev1.Pod) podContribution { return of(client.ObjectKeyFromObject(p), pod.UsageInputs{Pod: p}) }
 		other := contribution(newPod("other", "1", withPVC, withHostPort, antiAffinity)).Update(Usage{}, podContribution{})
 		for _, base := range []Usage{{}, other} {
 			statetest.ExpectContributionWith(ginkgo.GinkgoT(), nodeUsageEqual, base, contribution(newPod("a", "1")), contribution(newPod("a", "2", withPVC)))

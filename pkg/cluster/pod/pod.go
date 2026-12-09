@@ -143,12 +143,12 @@ var (
 // DerivedField resolves through byClaim, so that a pod that starts mounting a PVC gets its driver in its own write, and
 // a PVC's driver changes only the pods that mount it.
 func New(clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) *Store {
-	volumes := state.DerivedFieldOf[types.NamespacedName, *corev1.Pod](state.EntrySubset(pvcs),
-		func(key types.NamespacedName, _ pvc.Entry) state.GenericSelector[types.NamespacedName] {
+	volumes := state.DerivedFieldOf[types.NamespacedName, *corev1.Pod](state.ObjectSubset(pvcs),
+		func(key types.NamespacedName, _ state.Object[pvc.Driver]) state.GenericSelector[types.NamespacedName] {
 			return state.Containing(byClaim, key)
 		},
-		func(key types.NamespacedName, e pvc.Entry) state.Keyed[types.NamespacedName, pvc.Driver] {
-			return state.Keyed[types.NamespacedName, pvc.Driver]{Key: key, Value: e.Object, Set: true}
+		func(key types.NamespacedName, o state.Object[pvc.Driver]) state.Keyed[types.NamespacedName, pvc.Driver] {
+			return state.Keyed[types.NamespacedName, pvc.Driver]{Key: key, Value: o.Object, Set: true}
 		},
 		func(d *Derived) *state.Map[types.NamespacedName, pvc.Driver] { return &d.Volumes })
 	return state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived](from, state.WithClock(clk),
@@ -157,14 +157,28 @@ func New(clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) *Store {
 }
 
 // MountedClaims returns the PVCs a pod mounts, by namespaced name.
-func MountedClaims(_ types.NamespacedName, e Entry) []types.NamespacedName {
+func MountedClaims(_ types.NamespacedName, e Entry) []types.NamespacedName { return ClaimsOf(e.Object) }
+
+// ClaimsOf returns the PVCs pod mounts, by namespaced name.
+func ClaimsOf(pod *corev1.Pod) []types.NamespacedName {
 	var claims []types.NamespacedName
-	for _, v := range e.Object.Spec.Volumes {
-		if name := volumeutil.PersistentVolumeClaimName(e.Object, v); name != "" {
-			claims = append(claims, types.NamespacedName{Namespace: e.Object.Namespace, Name: name})
+	for _, v := range pod.Spec.Volumes {
+		if name := volumeutil.PersistentVolumeClaimName(pod, v); name != "" {
+			claims = append(claims, types.NamespacedName{Namespace: pod.Namespace, Name: name})
 		}
 	}
 	return claims
+}
+
+// UsageInputs are what a pod's contribution to its Node's usage reads of its entry: the pod, by identity, and the
+// drivers of the PVCs it mounts, by their field's version, so that a write of the pod's other fields, such as what the
+// pod metrics have seen of it or what the provisioner decided about it, compares two pointers and two versions, and
+// recomputes nothing.
+//
+// +state:subset=Object,Derived.Volumes
+type UsageInputs struct {
+	Pod     *corev1.Pod
+	Volumes state.Versioned[state.Map[types.NamespacedName, pvc.Driver]]
 }
 
 // SchedulingOf returns what the provisioner decided about pod: its entry's Derived.Scheduling, if pods holds a pod of

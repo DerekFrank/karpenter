@@ -104,9 +104,9 @@ type podContribution struct {
 // podContributionOf returns a pod's contribution to its Node. It reads the drivers of the pod's PVCs from its own
 // entry's Volumes, which change the pod's entry when one resolves. ctx carries the options that decide a pod's
 // disruption cost.
-func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.Entry) podContribution {
-	return func(_ types.NamespacedName, e pod.Entry) podContribution {
-		obj := e.Object
+func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.UsageInputs) podContribution {
+	return func(_ types.NamespacedName, in pod.UsageInputs) podContribution {
+		obj := in.Pod
 		// The same as RequestsForPods and LimitsForPods, from one Ceiling.
 		ceiling := resources.Ceiling(obj)
 		requests, limits := resources.Merge(ceiling.Requests), resources.Merge(ceiling.Limits)
@@ -123,8 +123,8 @@ func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.Entry
 			hostPorts:    scheduling.GetHostPorts(obj),
 			antiAffinity: podutils.HasRequiredPodAntiAffinity(obj),
 		}
-		for _, claim := range pod.MountedClaims(types.NamespacedName{}, e) {
-			driver, _ := e.Derived.Volumes.Get(claim)
+		for _, claim := range pod.ClaimsOf(obj) {
+			driver, _ := in.Volumes.Value.Get(claim)
 			p.volumes = append(p.volumes, Volume{PVC: claim, Driver: driver.Driver})
 		}
 		if !p.daemonSet {
@@ -219,8 +219,8 @@ func (p podContribution) Equal(o podContribution) bool {
 }
 
 // podNodeKey is the Node a pod's usage counts on: the Node it's bound to, until it's terminal.
-func podNodeKey(_ types.NamespacedName, e pod.Entry) string {
-	return lo.Ternary(podutils.IsTerminal(e.Object), "", e.Object.Spec.NodeName)
+func podNodeKey(_ types.NamespacedName, in pod.UsageInputs) string {
+	return lo.Ternary(podutils.IsTerminal(in.Pod), "", in.Pod.Spec.NodeName)
 }
 
 // VolumeUsage returns a new Volume usage of the node: its pods' volumes by driver, against the limits of its CSINode's

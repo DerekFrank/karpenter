@@ -67,3 +67,20 @@ func (x Progress) Update(Progress, Progress) Progress {
 func (x Progress) Covers(Progress) bool {
 	return !x.Equal(Progress{})
 }
+
+// UsageInputsSubset is the subset of the entries of the Pod store that UsageInputs holds.
+var UsageInputsSubset = state.SubsetSpec[types.NamespacedName, *corev1.Pod, Derived, UsageInputs]{
+	Of: func(_ types.NamespacedName, e Entry) UsageInputs {
+		var s UsageInputs
+		s.Pod = e.Object
+		s.Volumes = state.VersionedOf(Fields.Volumes, e)
+		return s
+	},
+	ReadsDerived: []int{Fields.Volumes.Slot()},
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a UsageInputs) Equal(b UsageInputs) bool {
+	return a.Pod == b.Pod &&
+		a.Volumes.Version == b.Volumes.Version
+}
