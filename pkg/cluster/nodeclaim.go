@@ -190,7 +190,7 @@ func newNodeClaims(clk clock.Clock, from *overlay.Source, managed []schema.Group
 // changes the NodeClaim's entry too, and its selector resolves through the NodeClaims' UIDs, so a NodeClaim that
 // appears, or is recreated under the name, is joined in its own write.
 func (n *NodeClaims) deriveNodes(nodes *node.Store) {
-	state.Derive(nodes.Reader, n.store, n.linkedNodeKey, linkedNodeOf, linkedField)
+	state.DeriveFrom(state.EntryTile(nodes.Reader), n.store, n.linkedNodeKey, linkedNodeOf, linkedField)
 }
 
 // Launched returns whether the NodeClaim has a providerID: its instance exists.

@@ -125,7 +125,7 @@ func newNodePools(clk clock.Clock, from *overlay.Source, nodeClaims *NodeClaims,
 	expired := state.OnExpire(countHoldExpiry(metrics.NodePoolClaimStore))
 	// Usage reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
 	// that moves them recounts it one hop later.
-	usage := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimUsageOf,
+	usage := state.DeriveFrom(state.EntryTile(nodeClaims.Reader), store, nodePoolOfNodeClaim, nodeClaimUsageOf,
 		func(f *NodePoolFields) *corev1.ResourceList { return &f.Usage }, expired)
 	state.DeriveFrom(nodeClaims.objects, store, nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,
 		func(f *NodePoolFields) *corev1.ResourceList { return &f.StatusUsage })
@@ -140,9 +140,9 @@ func newNodePools(clk clock.Clock, from *overlay.Source, nodeClaims *NodeClaims,
 		func(f *NodePoolFields) *int { return &f.Drifted })
 	// A NodeClaim's disruption counts read its linked Node and its deletion mark, and its cost its own Derived.Cost, so
 	// they recompute on every change of its entry.
-	disruption := state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim, nodeClaimDisruptionOf,
+	disruption := state.DeriveFrom(state.EntryTile(nodeClaims.Reader), store, nodePoolOfNodeClaim, nodeClaimDisruptionOf,
 		func(f *NodePoolFields) *NodePoolDisruption { return &f.Disruption }, expired)
-	state.Derive(nodeClaims.Reader, store, nodePoolOfNodeClaim,
+	state.DeriveFrom(state.EntryTile(nodeClaims.Reader), store, nodePoolOfNodeClaim,
 		func(_ string, e NodeClaimEntry) costSum { return costSum(CostOf(e.Derived.Cost)) },
 		func(f *NodePoolFields) *Cost { return &f.Cost })
 	state.DeriveFrom(nodes.Objects(), store, nodePoolOfNodeObject,

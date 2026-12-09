@@ -27,7 +27,7 @@ import (
 // A test builds stores wherever it likes, and checks a Contribution's laws.
 func TestBuildsStores(t *testing.T) {
 	s := state.NewStore[string, string, int]()
-	state.Derive(s.Reader, state.NewStore[string, string, int]())
+	state.DeriveFrom(state.EntryTile(s.Reader), state.NewStore[string, string, int]())
 	statetest.ExpectContribution(t, 0, tested(1), tested(2))
 }
 
@@ -40,7 +40,7 @@ func TestCallsBuilders(t *testing.T) {
 // A test's Derive writes one field too.
 func TestDerivesOneField(t *testing.T) {
 	s := state.NewStore[string, string, int]()
-	state.Derive(s.Reader, state.NewStore[string, string, int](), nil, nil, func(n *int) *int { return n }) // want `the field func of state.Derive returns its parameter, the whole Derived`
+	state.DeriveFrom(state.EntryTile(s.Reader), state.NewStore[string, string, int](), nil, nil, func(n *int) *int { return n }) // want `the field func of state.DeriveFrom returns its parameter, the whole Derived`
 	tile := state.TileOf(s.Reader, func(string, state.Entry[string, int]) int { return 0 })
 	state.DeriveFrom(tile, state.NewStore[string, string, int](), nil, nil, func(n *int) *int { return n }) // want `the field func of state.DeriveFrom returns its parameter, the whole Derived`
 }

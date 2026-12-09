@@ -88,7 +88,7 @@ type nodeClaimCost struct {
 // publish, an evaluation or a price the provider publishes reprices it one hop later.
 func (n *NodeClaims) deriveCost(ctx context.Context) {
 	c := &nodeClaimCost{ctx: ctx, log: log.FromContext(ctx)}
-	state.Derive(n.Reader, n.store,
+	state.DeriveFrom(state.EntryTile(n.Reader), n.store,
 		func(name string, e NodeClaimEntry) string {
 			if _, ok := pricedOfferingOf(e.Object); !ok {
 				return ""

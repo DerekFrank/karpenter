@@ -278,7 +278,7 @@ var _ = ginkgo.Describe("Index", func() {
 		cpu := NewIndex(nodes, func(_ types.NamespacedName, e Entry[*v1.NodeClaim, poolFields]) []int64 {
 			return []int64{e.Derived.CPU}
 		})
-		Derive(nodeClaims.Reader, nodes, func(types.NamespacedName, nodeClaimEntry) types.NamespacedName {
+		DeriveFrom(EntryTile(nodeClaims.Reader), nodes, func(types.NamespacedName, nodeClaimEntry) types.NamespacedName {
 			return types.NamespacedName{Name: "n"}
 		}, usageOf, usageField)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
@@ -384,7 +384,7 @@ var _ = ginkgo.Describe("Index", func() {
 })
 
 var _ = ginkgo.Describe("DeriveFrom ObjectTile", func() {
-	ginkgo.It("should recompute a source only on a change of its object, and a plain Derive on every change of its entry", func() {
+	ginkgo.It("should recompute a source only on a change of its object, and an EntryTile's on every change", func() {
 		nodeClaims := newNodeClaims()
 		var byObject, plain atomic.Int64
 		DeriveFrom(ObjectTile(nodeClaims.Reader), newPools(), func(k types.NamespacedName, o Object[*v1.NodeClaim]) string {
@@ -393,15 +393,15 @@ var _ = ginkgo.Describe("DeriveFrom ObjectTile", func() {
 			byObject.Add(1)
 			return usageOf(k, nodeClaimEntry{Object: o.Object})
 		}, usageField)
-		Derive(nodeClaims.Reader, newPools(), poolOf, func(k types.NamespacedName, e nodeClaimEntry) usage {
+		DeriveFrom(EntryTile(nodeClaims.Reader), newPools(), poolOf, func(k types.NamespacedName, e nodeClaimEntry) usage {
 			plain.Add(1)
 			return usageOf(k, e)
 		}, usageField)
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		Expect([]int64{byObject.Load(), plain.Load()}).To(Equal([]int64{1, 1}))
-		// A new slot of the same object, as a sweep stores.
+		// A new slot of the same object, as a sweep stores: an EntryTile isn't compared, so only it recomputes.
 		nodeClaims.s.touch(types.NamespacedName{Name: "a"})
-		Expect([]int64{byObject.Load(), plain.Load()}).To(Equal([]int64{1, 2}), "want only the plain Derive recomputed on the same object")
+		Expect([]int64{byObject.Load(), plain.Load()}).To(Equal([]int64{1, 2}), "want only the EntryTile recomputed")
 		put(nodeClaims, nodeClaim("a", "x", 2, "4"))
 		Expect([]int64{byObject.Load(), plain.Load()}).To(Equal([]int64{2, 3}))
 	})

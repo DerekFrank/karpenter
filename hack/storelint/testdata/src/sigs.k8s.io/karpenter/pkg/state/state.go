@@ -67,14 +67,14 @@ type Hold struct{}
 
 func (*Hold) Release() {}
 
-func Derive[K1, K2 comparable, O1, D1, O2, D2 any](Reader[K1, O1, D1], *Store[K2, O2, D2], ...any) *Derivation {
-	return &Derivation{}
-}
-
 type Tile[K comparable, O, D, T any] struct{}
 
 func TileOf[K comparable, O, D, T any](Reader[K, O, D], func(K, Entry[O, D]) T) *Tile[K, O, D, T] {
 	return &Tile[K, O, D, T]{}
+}
+
+func EntryTile[K comparable, O, D any](Reader[K, O, D]) *Tile[K, O, D, Entry[O, D]] {
+	return &Tile[K, O, D, Entry[O, D]]{}
 }
 
 func DeriveFrom[K1, K2 comparable, O1, D1, T, O2, D2 any](*Tile[K1, O1, D1, T], *Store[K2, O2, D2], ...any) *Derivation {

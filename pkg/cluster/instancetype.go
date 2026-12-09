@@ -160,7 +160,7 @@ func newInstanceTypes(ctx context.Context, nodeClasses *NodeClasses) *InstanceTy
 		overlays:    options.FromContext(ctx).FeatureGates.NodeOverlay,
 	}
 	// An offering with price adjustments counts on its instance type, so that a read knows to read its offerings.
-	state.Derive(offerings.Reader, store,
+	state.DeriveFrom(state.EntryTile(offerings.Reader), store,
 		func(k OfferingKey, e OfferingEntry) InstanceTypeKey {
 			if e.Object.Offering == nil || len(e.Derived.PriceOverlays) == 0 {
 				return InstanceTypeKey{}

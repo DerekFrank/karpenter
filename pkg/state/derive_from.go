@@ -83,6 +83,7 @@ func (c *committedSlots[K1, O1, D1, T]) store(k K1, v any, exists bool) {
 // whose entry's tile is equal before and after it is skipped from the change alone. A source that holds a hold Reserve
 // granted skips the comparison and commits on every change, so the hold ends when its object goes. A recompute that
 // read a source slot before it changed is refused at commit, and the change's own recompute holds.
+// An EntryTile is never compared: each change and touch of its source recomputes it.
 //
 // key, contribution and the tile are pure and cheap and never block or do I/O, as a Derive's key and value are. The
 // Derivation is a Derive's: Reserve, ReserveEach, Set, Release, Remove and Close treat it as they do one, a hold's
@@ -92,7 +93,11 @@ func DeriveFrom[K1, K2 comparable, O1, D1 any, T Equaler[T], O2, D2, F any, C Co
 	opts ...DeriveOption) *Derivation[K1, K2, O2, D2, C] {
 	cfg := deriveConfigOf[O1](opts)
 	keyOf, selOf, set := recordKeys[K1, T, K2, C](any(key))
-	return derive(source, tiled, to, keyOf, selOf, set, contribution, field, cfg)
+	how := tiled
+	if source.entry {
+		how = never
+	}
+	return derive(source, how, to, keyOf, selOf, set, contribution, field, cfg)
 }
 
 // derive is the Derivation of a Derive and a DeriveFrom, from the tiles of src's entries: keyOf or selOf, whichever
@@ -203,12 +208,16 @@ func derive[K1, K2 comparable, O1, D1 any, T Equaler[T], O2, D2, F any, C Contri
 	// A change of an entry that existed and still does, with its tile equal before and after, is skipped from the change
 	// alone: any change that moves the tile is applied, and reads the slot as it is then, without comparing it with the
 	// committed record first. A hold needs no change skipped here: a store replaces an object under another UID, which
-	// ends the hold, as a removal and an add, neither skipped, and their apply checks the hold.
+	// ends the hold, as a removal and an add, neither skipped, and their apply checks the hold. A sweep's touch changes
+	// nothing, and is applied comparing the slot with the committed record, so that the sweep has applied the key by the
+	// time the store reports synced even when the change that moved its tile is still being notified on another goroutine.
 	d.unsubscribe = src.store.subscribe(func(c Change[K1, O1, D1]) {
-		if how != never && c.Existed && c.Exists && src.same(c) {
-			return
+		switch {
+		case c.touched:
+			applyTiled(c.Key, true)
+		case how == never || !c.Existed || !c.Exists || !src.same(c):
+			applyTiled(c.Key, false)
 		}
-		applyTiled(c.Key, false)
 	})
 	for k := range src.keys() {
 		d.apply(k)
@@ -221,8 +230,8 @@ func derive[K1, K2 comparable, O1, D1 any, T Equaler[T], O2, D2, F any, C Contri
 type comparing int
 
 const (
-	// never compares: a plain Derive's tile, the whole entry, is never equal to another, so it recomputes every change,
-	// and keeps no committed record to compare with.
+	// never compares: an EntryTile, the whole entry, moves on nearly every change, so it recomputes on every change and
+	// touch, and keeps no committed record to compare with, which on the cluster benchmarks costs more than it saves.
 	never comparing = iota
 	// tiled compares a change's tiles, and the tile of the slot an apply reads with the one its committed record was
 	// computed from: a DeriveFrom's.

@@ -271,9 +271,9 @@ func newCapacityQuotas(follows bool, clk clock.Clock, from *overlay.Source, node
 	inputs := state.TileOf(nodeClaims.Reader, quotaInputsOf)
 	s.used = state.DeriveFrom(inputs, quotas, s.nodeClaimQuotas, nodeClaimQuotaUsage, usedField,
 		state.OnExpire(countHoldExpiry(metrics.CapacityQuotaClaimStore)))
-	state.Derive(nodes.Reader, quotas, s.nodeQuotas, nodeQuotaUsage, usedField)
+	state.DeriveFrom(state.EntryTile(nodes.Reader), quotas, s.nodeQuotas, nodeQuotaUsage, usedField)
 	state.DeriveFrom(inputs, quotas, s.nodeClaimQuotas, nodeClaimCountedUsage, countedField)
-	state.Derive(nodes.Reader, quotas, s.nodeQuotas, nodeQuotaUsage, countedField)
+	state.DeriveFrom(state.EntryTile(nodes.Reader), quotas, s.nodeQuotas, nodeQuotaUsage, countedField)
 	state.DeriveFrom(state.ObjectTile(quotas.Reader), quotas, ownQuota, enforcedQuota, enforcedField)
 	return s
 }

@@ -96,7 +96,7 @@ func newTiledVolumes() *tiledVolumes {
 	byMount := NewIndex(v.pods, func(k types.NamespacedName, e mountingPodEntry) []types.NamespacedName {
 		return mountsOf(k, e.Object.PVCs)
 	})
-	Derive(v.volumes.Reader, v.pods,
+	DeriveFrom(EntryTile(v.volumes.Reader), v.pods,
 		func(k types.NamespacedName, _ Entry[testVolume, struct{}]) GenericSelector[types.NamespacedName] {
 			return Containing(byMount, k)
 		},

@@ -139,13 +139,13 @@ func newAdjustments(instanceTypes *InstanceTypes, nodeClasses *NodeClasses) *Adj
 		price:       state.NewStore[OfferingKey, PriceOverlays, struct{}](),
 		nodeClasses: nodeClasses,
 	}
-	state.Derive(a.capacity.Reader, instanceTypes.store,
+	state.DeriveFrom(state.EntryTile(a.capacity.Reader), instanceTypes.store,
 		func(k InstanceTypeKey, _ state.Entry[CapacityOverlays, struct{}]) InstanceTypeKey { return k },
 		func(_ InstanceTypeKey, e state.Entry[CapacityOverlays, struct{}]) state.Value[CapacityOverlays] {
 			return state.Value[CapacityOverlays]{V: e.Object}
 		},
 		func(f *InstanceTypeDerived) *CapacityOverlays { return &f.CapacityOverlays })
-	state.Derive(a.price.Reader, instanceTypes.offerings,
+	state.DeriveFrom(state.EntryTile(a.price.Reader), instanceTypes.offerings,
 		func(k OfferingKey, _ state.Entry[PriceOverlays, struct{}]) OfferingKey { return k },
 		func(_ OfferingKey, e state.Entry[PriceOverlays, struct{}]) state.Value[PriceOverlays] {
 			return state.Value[PriceOverlays]{V: e.Object}

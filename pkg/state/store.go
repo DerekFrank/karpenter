@@ -40,6 +40,27 @@ type Entry[O, D any] struct {
 	Derived D
 	// versions are the versions of the Derived fields commits changed, which VersionOf reads.
 	versions fieldVersions
+	// objectVersion is the version the store gave Object when it applied it, from the counter its field versions take
+	// theirs from, so that two reads of an entry hold one object exactly when their objectVersions are equal.
+	objectVersion uint64
+}
+
+// Equal reports whether e and o are one version of an entry: the same object as the store applied it, and every
+// Derived field at the same version (VersionOf). It compares no object or field, so it's as cheap for any O and D: a
+// store's touch, or a commit that left every field as it was, changes no version.
+func (e Entry[O, D]) Equal(o Entry[O, D]) bool {
+	return e.objectVersion == o.objectVersion && e.versions.same(o.versions)
+}
+
+// EntryTile returns the Tile of store's entries that is the whole entry, for a DeriveFrom whose key or contribution
+// reads the entry's Derived fields, such as a NodeClaim's cost onto its NodePool, which reads the NodeClaim's own
+// Derived.Cost. A DeriveFrom of it recomputes on every change and touch without comparing tiles: an entry moves on
+// nearly every change, so keeping what to compare with costs more than the recomputes it saves. A DeriveFrom that
+// reads less takes a narrower Tile, as one that reads only the object takes ObjectTile.
+func EntryTile[K comparable, O, D any](store Reader[K, O, D]) *Tile[K, O, D, Entry[O, D]] {
+	t := TileOf(store, func(_ K, e Entry[O, D]) Entry[O, D] { return e })
+	t.entry = true
+	return t
 }
 
 // Change is a change of one key's entry. Existed and Exists say whether the entry existed before and after.
@@ -47,6 +68,9 @@ type Change[K comparable, O, D any] struct {
 	Key             K
 	Old, New        Entry[O, D]
 	Existed, Exists bool
+	// touched is whether a sweep's touch made the change, which changes nothing, so that a DeriveFrom compares the
+	// entry with the one its record was computed from rather than skip it from the change alone.
+	touched bool
 }
 
 // slot is what a store keeps under a key: the entry, and whether it exists. A key's Derived can wait in a slot for the
@@ -98,7 +122,8 @@ type core[K comparable, O, D any] struct {
 	expiry expiry[K]
 	// fields are the Derived fields the Derives into the store write, each once, under mu.
 	fields []*derivedField[D]
-	// version is the store's newest field version, under mu: each field a commit changes takes the next.
+	// version is the store's newest version, under mu: each object the store applies, and each field a commit changes,
+	// takes the next.
 	version uint64
 }
 
@@ -265,7 +290,7 @@ func (c *core[K, O, D]) touch(key K) {
 	}
 	next := *cur
 	c.slots.Store(key, &next)
-	c.pending = append(c.pending, Change[K, O, D]{Key: key, Old: cur.entry, New: next.entry, Existed: true, Exists: true})
+	c.pending = append(c.pending, Change[K, O, D]{Key: key, Old: cur.entry, New: next.entry, Existed: true, Exists: true, touched: true})
 	c.unlock()
 }
 
@@ -363,6 +388,8 @@ func (c *core[K, O, D]) objectLocked(key K, obj O, ok bool) {
 	next.fed = ok
 	next.exists = ok || (c.objects == nil && c.refs[key] != 0)
 	next.entry.Object = obj
+	c.version++
+	next.entry.objectVersion = c.version
 	c.storeLocked(key, cur, &next)
 	if cur.fed && !ok {
 		c.goneLocked(key)

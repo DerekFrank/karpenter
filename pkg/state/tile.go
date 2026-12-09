@@ -38,6 +38,9 @@ type Equaler[T any] interface {
 type Tile[K comparable, O, D any, T Equaler[T]] struct {
 	store Reader[K, O, D]
 	fn    func(K, Entry[O, D]) T
+	// entry is whether the tile is the whole entry, EntryTile's, which a DeriveFrom recomputes on every change rather
+	// than compare: an entry's tile moves on nearly every change, so comparing it costs more than it saves.
+	entry bool
 }
 
 // TileOf returns the Tile fn picks out of store's entries.

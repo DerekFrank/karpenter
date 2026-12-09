@@ -82,7 +82,7 @@ func BenchmarkFeedIndexed(b *testing.B) {
 // the registry re-checks the target alone against the selectors on the label keys it moved.
 func BenchmarkSelectorRelabel(b *testing.B) {
 	sources, targets, idx := newSelected()
-	Derive(sources.Reader, targets, labelSelected(idx), selectingUsage, usageField)
+	DeriveFrom(EntryTile(sources.Reader), targets, labelSelected(idx), selectingUsage, usageField)
 	for i := range 20 {
 		var sel string
 		switch i % 4 {

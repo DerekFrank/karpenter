@@ -200,61 +200,10 @@ func (c *core[K, O, D]) goneLocked(key K) {
 	}
 }
 
-// DeriveOption configures a Derive or a DeriveFrom: OnExpire.
+// DeriveOption configures a DeriveFrom: OnExpire.
 type DeriveOption interface{ deriveOption() }
 
-// Keys is a Derive's key: the one key in to that a source entry contributes to, the zero key for none, the set of
-// keys it contributes to, each once, empty for none, or a GenericSelector of them, nil for none.
-type Keys[K1 comparable, O1, D1 any, K2 comparable] interface {
-	func(K1, Entry[O1, D1]) K2 | func(K1, Entry[O1, D1]) []K2 | func(K1, Entry[O1, D1]) GenericSelector[K2]
-}
-
-// Derive keeps one field of the Derived fields of to's entries up to date from from's entries, such as each NodeClaim's
-// capacity summed onto its NodePool's Usage. Each entry of from contributes value(key, entry) to the field that field
-// points to in the Derived fields under each key that key returns in to, dispatched to the contribution's Update as
-// Contribution describes. field returns the address of one field of the fields it's given, such
-// as func(f *NodePoolFields) *int { return &f.Drifted }, never the fields themselves: a Derived that is the field alone
-// is a one-field struct. A join is a Derive onto an entry, such as a Node onto its NodeClaim's entry.
-//
-// key returns one key, a zero key meaning an entry contributes to nothing, a set of keys, a single key being a set of
-// one and the zero key the empty set, a key it returns twice counting once, or a GenericSelector, which the commit
-// resolves under to's lock. On each recompute of an entry keyed by a set, a key in both its old and new sets takes
-// next.Update(field, prev), one only in the old takes zero.Update(field, prev), and one only in the new takes
-// next.Update(field, zero), all committed once under to's lock.
-//
-// key, value and field are pure: key and value read only the source entry, never block and do no I/O. A value that
-// depends on another store's entries reads them from the source's own entry, where a Derive from that store carries
-// them, as a pod's Volumes carry its PVCs' drivers; a key that depends on them is a GenericSelector, which a write of
-// the target re-resolves. A Derive that reads only the source's object is a DeriveFrom of its ObjectTile, which
-// recomputes an entry only when its object changes.
-//
-// Derive is DeriveFrom of the tile of from's entries that is the whole entry, which a change of the entry always moves:
-// Derive applies from's entries before it returns, and each change of from
-// after from's lock is released, so to can briefly lag from. to is synced once from is.
-func Derive[K1, K2 comparable, O1, D1, O2, D2, F any, C Contribution[F, C], KS Keys[K1, O1, D1, K2]](from Reader[K1, O1, D1], to *Store[K2, O2, D2],
-	key KS, value func(K1, Entry[O1, D1]) C, field func(*D2) *F, opts ...DeriveOption) *Derivation[K1, K2, O2, D2, C] {
-	cfg := deriveConfigOf[O1](opts)
-	tile := TileOf(from, func(_ K1, e Entry[O1, D1]) entryTile[O1, D1] { return entryTile[O1, D1]{entry: e} })
-	keyOf, selOf, set := recordKeys[K1, Entry[O1, D1], K2, C](any(key))
-	var tileKey func(K1, entryTile[O1, D1]) record[K2, C]
-	var tileSel func(K1, entryTile[O1, D1]) GenericSelector[K2]
-	if keyOf != nil {
-		tileKey = func(k K1, t entryTile[O1, D1]) record[K2, C] { return keyOf(k, t.entry) }
-	}
-	if selOf != nil {
-		tileSel = func(k K1, t entryTile[O1, D1]) GenericSelector[K2] { return selOf(k, t.entry) }
-	}
-	return derive(tile, never, to, tileKey, tileSel, set, func(k K1, t entryTile[O1, D1]) C { return value(k, t.entry) }, field, cfg)
-}
-
-// entryTile is a Derive's tile of a source entry: the entry itself. Two never compare equal, so a Derive recomputes on
-// every change of the entry.
-type entryTile[O, D any] struct{ entry Entry[O, D] }
-
-// Equal returns false: a Derive's tile moves on every change of its entry.
-func (entryTile[O, D]) Equal(entryTile[O, D]) bool { return false }
-
-// deriveConfig is a Derive's or a DeriveFrom's options.
+// deriveConfig is a DeriveFrom's options.
 type deriveConfig struct {
 	expired func()
 }

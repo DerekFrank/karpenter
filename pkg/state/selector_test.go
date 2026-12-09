@@ -93,7 +93,7 @@ func usageAt(s *targetStore, name string) poolUsage { return fields(s, name).poo
 var _ = ginkgo.Describe("GenericSelector", func() {
 	ginkgo.It("should contribute to a target created after the selector, in the target's own write", func() {
 		sources, targets, idx := newSelected()
-		Derive(sources.Reader, targets, labelSelected(idx), selectingUsage, usageField)
+		DeriveFrom(EntryTile(sources.Reader), targets, labelSelected(idx), selectingUsage, usageField)
 		sources.Feed("ds", selecting{Selectors: []string{"zone=a"}, CPU: 2})
 		put(targets, target("n1", 1, "zone=a"))
 		Expect(usageAt(targets, "n1")).To(Equal(poolUsage{CPU: 2, Count: 1}))
@@ -113,7 +113,7 @@ var _ = ginkgo.Describe("GenericSelector", func() {
 	})
 	ginkgo.It("should flip a target's membership both ways as it relabels", func() {
 		sources, targets, idx := newSelected()
-		Derive(sources.Reader, targets, labelSelected(idx), selectingUsage, usageField)
+		DeriveFrom(EntryTile(sources.Reader), targets, labelSelected(idx), selectingUsage, usageField)
 		sources.Feed("in", selecting{Selectors: []string{"zone in (a,b)"}, CPU: 1})
 		sources.Feed("notin", selecting{Selectors: []string{"zone notin (a)"}, CPU: 10})
 		sources.Feed("absent", selecting{Selectors: []string{"!gpu"}, CPU: 100})
@@ -132,7 +132,7 @@ var _ = ginkgo.Describe("GenericSelector", func() {
 	})
 	ginkgo.It("should re-resolve a source whose selector changes, and leave an equal one as it was", func() {
 		sources, targets, idx := newSelected()
-		Derive(sources.Reader, targets, labelSelected(idx), selectingUsage, usageField)
+		DeriveFrom(EntryTile(sources.Reader), targets, labelSelected(idx), selectingUsage, usageField)
 		put(targets, target("a", 1, "zone=a"))
 		put(targets, target("b", 1, "zone=b"))
 		sources.Feed("ds", selecting{Selectors: []string{"zone=a"}, CPU: 1})
@@ -152,7 +152,7 @@ var _ = ginkgo.Describe("GenericSelector", func() {
 			}
 			return nil
 		})
-		Derive(sources.Reader, targets, func(_ string, e Entry[selecting, struct{}]) GenericSelector[string] {
+		DeriveFrom(EntryTile(sources.Reader), targets, func(_ string, e Entry[selecting, struct{}]) GenericSelector[string] {
 			return Tiered[string](IndexTerm(byID, e.Object.Name), KeyTerm(targets.Reader, e.Object.Name))
 		}, selectingUsage, usageField)
 		put(targets, target("p", 1, ""))
@@ -177,7 +177,7 @@ var _ = ginkgo.Describe("GenericSelector", func() {
 			}
 			return nil
 		})
-		Derive(sources.Reader, targets, func(k string, _ Entry[selecting, struct{}]) GenericSelector[string] {
+		DeriveFrom(EntryTile(sources.Reader), targets, func(k string, _ Entry[selecting, struct{}]) GenericSelector[string] {
 			return Containing(mounts, k)
 		}, selectingUsage, usageField)
 		put(targets, target("pod1", 1, "mounts=v1.v2"))
@@ -200,7 +200,7 @@ var _ = ginkgo.Describe("GenericSelector", func() {
 			}
 			return nil
 		})
-		d := Derive(sources.Reader, targets, func(k string, _ Entry[selecting, struct{}]) GenericSelector[string] {
+		d := DeriveFrom(EntryTile(sources.Reader), targets, func(k string, _ Entry[selecting, struct{}]) GenericSelector[string] {
 			return Containing(mounts, k)
 		}, selectingUsage, usageField)
 		values := []string{"v1", "v2", "v3"}
@@ -261,7 +261,7 @@ var _ = ginkgo.Describe("GenericSelector", func() {
 			}
 			return nil
 		})
-		Derive(sources.Reader, targets, func(k string, _ Entry[selecting, struct{}]) GenericSelector[string] {
+		DeriveFrom(EntryTile(sources.Reader), targets, func(k string, _ Entry[selecting, struct{}]) GenericSelector[string] {
 			return Containing(mounts, k)
 		}, selectingUsage, usageField)
 		watched := func() map[any]int {
@@ -287,7 +287,7 @@ var _ = ginkgo.Describe("GenericSelector", func() {
 		for _, from := range []string{"Derive", "DeriveFrom"} {
 			sources, targets, idx := newSelected()
 			if from == "Derive" {
-				Derive(sources.Reader, targets, labelSelected(idx), selectingUsage, usageField)
+				DeriveFrom(EntryTile(sources.Reader), targets, labelSelected(idx), selectingUsage, usageField)
 			} else {
 				DeriveFrom(TileOf(sources.Reader, func(_ string, e Entry[selecting, struct{}]) Semantic { return Semantic{V: e.Object} }), targets,
 					func(_ string, t Semantic) GenericSelector[string] {
@@ -337,7 +337,7 @@ var _ = ginkgo.Describe("GenericSelector", func() {
 	})
 	ginkgo.It("should keep only the label keys a selector references, and drop them once none does", func() {
 		sources, targets, idx := newSelected()
-		d := Derive(sources.Reader, targets, labelSelected(idx), selectingUsage, usageField)
+		d := DeriveFrom(EntryTile(sources.Reader), targets, labelSelected(idx), selectingUsage, usageField)
 		put(targets, target("n", 1, "zone=a,arch=amd64"))
 		sources.Feed("ds", selecting{Selectors: []string{"zone=a"}, CPU: 1})
 		targets.s.lock()
@@ -359,7 +359,7 @@ var _ = ginkgo.Describe("GenericSelector holds", func() {
 	admitAll := func(string, targetEntry) bool { return true }
 	ginkgo.It("should move a live hold with its source's selector edit, recomputing the old and the new targets", func() {
 		sources, targets, idx := newSelected()
-		d := Derive(sources.Reader, targets, labelSelected(idx), selectingUsage, usageField)
+		d := DeriveFrom(EntryTile(sources.Reader), targets, labelSelected(idx), selectingUsage, usageField)
 		put(targets, target("a", 1, "zone=a"))
 		put(targets, target("b", 1, "zone=b"))
 		sources.Feed("nc", selecting{Selectors: []string{"zone=a"}, CPU: 1})
@@ -375,7 +375,7 @@ var _ = ginkgo.Describe("GenericSelector holds", func() {
 	})
 	ginkgo.It("should not admit a moved hold again", func() {
 		sources, targets, idx := newSelected()
-		d := Derive(sources.Reader, targets, labelSelected(idx), selectingUsage, usageField)
+		d := DeriveFrom(EntryTile(sources.Reader), targets, labelSelected(idx), selectingUsage, usageField)
 		put(targets, target("a", 1, "zone=a"))
 		put(targets, target("b", 1, "zone=b"))
 		sources.Feed("nc", selecting{Selectors: []string{"zone=a"}, CPU: 1})
@@ -389,7 +389,7 @@ var _ = ginkgo.Describe("GenericSelector holds", func() {
 	})
 	ginkgo.It("should re-resolve a planned hold once its source appears", func() {
 		sources, targets, idx := newSelected()
-		d := Derive(sources.Reader, targets, labelSelected(idx), selectingUsage, usageField)
+		d := DeriveFrom(EntryTile(sources.Reader), targets, labelSelected(idx), selectingUsage, usageField)
 		put(targets, target("a", 1, "zone=a"))
 		put(targets, target("b", 1, "zone=b"))
 		_, _, ok := d.Reserve("planned", []string{"a"}, func(launchUsage, bool) launchUsage { return launchUsage{usage: usage{CPU: 8, Count: 1}} }, 0, nil, admitAll)

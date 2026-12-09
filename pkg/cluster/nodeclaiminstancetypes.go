@@ -75,7 +75,7 @@ type offeringSlot struct {
 func (n *NodeClaims) deriveInstanceTypes(instanceTypes *InstanceTypes) {
 	byLaunchOption := state.NewIndexFrom(n.store, state.TileOf(n.Reader, launchOptionsInputsOf),
 		func(_ string, l launchOptionsInputs) []InstanceTypeKey { return l.options() })
-	state.Derive(instanceTypes.Reader, n.store,
+	state.DeriveFrom(state.EntryTile(instanceTypes.Reader), n.store,
 		func(key InstanceTypeKey, e InstanceTypeEntry) state.GenericSelector[string] {
 			if e.Object.InstanceType == nil {
 				return nil
@@ -95,7 +95,7 @@ func (n *NodeClaims) deriveInstanceTypes(instanceTypes *InstanceTypes) {
 		return nil
 	})
 	// A NodeClaim is priced as one instance type, so one sets its PricedInstanceType, as a Value needs.
-	state.Derive(instanceTypes.Reader, n.store,
+	state.DeriveFrom(state.EntryTile(instanceTypes.Reader), n.store,
 		func(key InstanceTypeKey, e InstanceTypeEntry) state.GenericSelector[string] {
 			if e.Object.InstanceType == nil {
 				return nil
@@ -113,7 +113,7 @@ func (n *NodeClaims) deriveInstanceTypes(instanceTypes *InstanceTypes) {
 		return nil
 	})
 	// Only an offering an overlay prices contributes, so that a NodeClaim no overlay prices holds none.
-	state.Derive(instanceTypes.Offerings, n.store,
+	state.DeriveFrom(state.EntryTile(instanceTypes.Offerings), n.store,
 		func(key OfferingKey, e OfferingEntry) state.GenericSelector[string] {
 			if e.Object.Offering == nil || len(e.Derived.PriceOverlays) == 0 {
 				return nil
@@ -134,7 +134,7 @@ func (n *NodeClaims) deriveInstanceTypes(instanceTypes *InstanceTypes) {
 	})
 	// A NodeClaim has one NodeClassRef, so one NodeClass of one kind sets its NodeClassEvaluated, as a Value needs.
 	for _, k := range instanceTypes.nodeClasses.kinds {
-		state.Derive(k.store.Reader, n.store,
+		state.DeriveFrom(state.EntryTile(k.store.Reader), n.store,
 			func(name string, _ NodeClassEntry) state.GenericSelector[string] {
 				return state.Containing(byNodeClass, k.ref(name))
 			},

@@ -162,7 +162,7 @@ func MountedClaims(_ types.NamespacedName, e Entry) []types.NamespacedName {
 // contain the PVC, a selector the PVC store's Derive resolves through byClaim, so that a pod that starts mounting a
 // PVC gets its driver in its own write, and a PVC's driver changes only the pods that mount it.
 func (p *Store) DeriveVolumes(pvcs *pvc.Store) {
-	state.Derive(pvcs.Reader, p.store,
+	state.DeriveFrom(state.EntryTile(pvcs.Reader), p.store,
 		func(key types.NamespacedName, _ pvc.Entry) state.GenericSelector[types.NamespacedName] {
 			return state.Containing(p.byClaim, key)
 		},

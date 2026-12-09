@@ -112,7 +112,7 @@ var _ = ginkgo.Describe("Store Source", func() {
 		nodes := NewStore[string, usage, struct{}]()
 		type podCount struct{ Pods int }
 		pods := NewStore[string, string, podCount]()
-		Derive(nodes.Reader, pods, func(key string, e Entry[usage, struct{}]) string {
+		DeriveFrom(EntryTile(nodes.Reader), pods, func(key string, e Entry[usage, struct{}]) string {
 			return lo.Ternary(e.Object.Pods > 0, key, "")
 		},
 			func(_ string, e Entry[usage, struct{}]) Value[int] { return Value[int]{V: e.Object.Pods} },
@@ -131,7 +131,7 @@ var _ = ginkgo.Describe("Store Source", func() {
 		from := statetest.NewUnsyncedObjects()
 		nodeClaims := NewObjectStore[types.NamespacedName, *v1.NodeClaim, struct{}](from.Source(&v1.NodeClaim{}))
 		pools := newPools()
-		Derive(nodeClaims.Reader, pools, poolOf, usageOf, usageField)
+		DeriveFrom(EntryTile(nodeClaims.Reader), pools, poolOf, usageOf, usageField)
 		waitCtx, waitCancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer waitCancel()
 		Expect(pools.Source(nil).WaitForSync(waitCtx)).ToNot(Succeed(), "WaitForSync returned before the store its fields derive from synced")

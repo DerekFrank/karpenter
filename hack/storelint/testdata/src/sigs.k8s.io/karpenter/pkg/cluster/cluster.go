@@ -56,7 +56,7 @@ func (u *NodePoolUsage) Store() *state.Store[string, string, Fields] { return u.
 func (u *NodePoolUsage) DeriveHealth(unhealthy func(string) bool) { u.deriveHealth(unhealthy) } // want DeriveHealth:"builds"
 
 func (u *NodePoolUsage) deriveHealth(unhealthy func(string) bool) { // want deriveHealth:"builds"
-	state.Derive(u.NodeClaims, u.store, unhealthy)
+	state.DeriveFrom(state.EntryTile(u.NodeClaims), u.store, unhealthy)
 }
 
 // Healthy reads the store, and builds nothing.
@@ -81,7 +81,7 @@ type Option func()
 
 func New(opts ...Option) State {
 	nodeClaims := state.NewStore[string, string, Fields]()
-	d := state.Derive(nodeClaims.Reader, state.NewStore[string, string, bool]())
+	d := state.DeriveFrom(state.EntryTile(nodeClaims.Reader), state.NewStore[string, string, bool]())
 	d.Remove()
 	return State{NodePoolUsage: &NodePoolUsage{NodeClaims: nodeClaims.Reader, store: nodeClaims}}
 }
@@ -164,26 +164,26 @@ func wholeField(c *Counts) *Counts { return c }
 func deriveFields(nodeClaims *state.Store[string, string, Fields]) { // want deriveFields:"builds"
 	counts := state.NewStore[string, struct{}, Counts]()
 	key := func(string, state.Entry[string, Fields]) string { return "" }
-	state.Derive(nodeClaims.Reader, counts, key, nil, func(c *Counts) *int { return &c.Active })
-	state.Derive(nodeClaims.Reader, counts, key, nil, func(c *Counts) *map[string]int { return &c.Usage.Resources })
-	state.Derive(nodeClaims.Reader, counts, key, nil, usageField)
-	state.Derive(nodeClaims.Reader, counts, key, nil, func(c *Counts) *Counts { return c }) // want `the field func of state.Derive returns its parameter, the whole Derived`
-	state.Derive(nodeClaims.Reader, counts, key, nil, wholeField)                           // want `the field func of state.Derive returns its parameter, the whole Derived`
+	state.DeriveFrom(state.EntryTile(nodeClaims.Reader), counts, key, nil, func(c *Counts) *int { return &c.Active })
+	state.DeriveFrom(state.EntryTile(nodeClaims.Reader), counts, key, nil, func(c *Counts) *map[string]int { return &c.Usage.Resources })
+	state.DeriveFrom(state.EntryTile(nodeClaims.Reader), counts, key, nil, usageField)
+	state.DeriveFrom(state.EntryTile(nodeClaims.Reader), counts, key, nil, func(c *Counts) *Counts { return c }) // want `the field func of state.DeriveFrom returns its parameter, the whole Derived`
+	state.DeriveFrom(state.EntryTile(nodeClaims.Reader), counts, key, nil, wholeField)                           // want `the field func of state.DeriveFrom returns its parameter, the whole Derived`
 	whole := func(c *Counts) *Counts { return c }
-	state.Derive(nodeClaims.Reader, counts, key, nil, whole) // want `the field func of state.Derive returns its parameter, the whole Derived`
+	state.DeriveFrom(state.EntryTile(nodeClaims.Reader), counts, key, nil, whole) // want `the field func of state.DeriveFrom returns its parameter, the whole Derived`
 }
 
 // deriveImpure derives from the source entry alone, and reports each key or value that reads a store.
 func deriveImpure(nodeClaims *state.Store[string, string, Fields], other *state.Store[string, int, struct{}]) { // want deriveImpure:"builds"
 	counts := state.NewStore[string, struct{}, Counts]()
 	key := func(string, state.Entry[string, Fields]) string { return "" }
-	state.Derive(nodeClaims.Reader, counts, key, func(_ string, e state.Entry[string, Fields]) int { return len(e.Object) }, usageField)
-	state.Derive(nodeClaims.Reader, counts, key, func(k string, _ state.Entry[string, Fields]) int {
-		e, _ := other.Get(k) // want `a key or value of state.Derive reads a store through other.Get`
+	state.DeriveFrom(state.EntryTile(nodeClaims.Reader), counts, key, func(_ string, e state.Entry[string, Fields]) int { return len(e.Object) }, usageField)
+	state.DeriveFrom(state.EntryTile(nodeClaims.Reader), counts, key, func(k string, _ state.Entry[string, Fields]) int {
+		e, _ := other.Get(k) // want `a key or value of state.DeriveFrom reads a store through other.Get`
 		return e.Object
 	}, usageField)
-	state.Derive(nodeClaims.Reader, counts, func(string, state.Entry[string, Fields]) string {
-		for k := range other.List() { // want `a key or value of state.Derive reads a store through other.List`
+	state.DeriveFrom(state.EntryTile(nodeClaims.Reader), counts, func(string, state.Entry[string, Fields]) string {
+		for k := range other.List() { // want `a key or value of state.DeriveFrom reads a store through other.List`
 			return k
 		}
 		return ""

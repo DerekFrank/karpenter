@@ -93,6 +93,26 @@ var _ = ginkgo.Describe("Field versions", func() {
 		put(nodeClaims, nodeClaim("a", "x", 2, "1"))
 		Expect(versionOf(s, "x", usageVersion)).To(BeNumerically(">", before))
 	})
+	ginkgo.It("should compare entries, as EntryTile does, by their object's and their fields' versions", func() {
+		nodeClaims, s, _ := newStores()
+		s.Feed("x", "pool x")
+		before, _ := s.Get("x")
+		again, _ := s.Get("x")
+		Expect(before.Equal(again)).To(BeTrue(), "two reads of one entry")
+
+		s.Feed("x", "pool x, renamed")
+		renamed, _ := s.Get("x")
+		Expect(renamed.Equal(before)).To(BeFalse(), "a new object")
+
+		put(nodeClaims, nodeClaim("a", "x", 1, "1"))
+		counted, _ := s.Get("x")
+		Expect(counted.Equal(renamed)).To(BeFalse(), "a changed field")
+
+		put(nodeClaims, nodeClaim("a", "x", 2, "1"))
+		s.s.touch("x")
+		touched, _ := s.Get("x")
+		Expect(touched.Equal(counted)).To(BeTrue(), "after an Equal contribution and a touch, which change no version")
+	})
 	ginkgo.It("should read a field and its version through a handle at the field's slot", func() {
 		nodeClaims, s, _ := newStores()
 		put(nodeClaims, nodeClaim("a", "x", 1, "1"))

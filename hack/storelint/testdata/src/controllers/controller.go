@@ -64,11 +64,11 @@ func NewController(usage *cluster.NodePoolUsage, pools *pool.Store) *Controller 
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	c.usage.DeriveHealth(func(string) bool { return true })
 	c.pools.DeriveHealth(func(string) bool { return true })
-	_ = m.Add(c.pools)                              // want `c.pools is a shared store: only cluster.State.Register adds it to the manager`
-	c.wakes = state.NewStore[string, string, int]() // want `state.NewStore builds a store`
-	c.read = state.NewStore[string, string, int]()  // want `state.NewStore builds a store`
-	state.Derive(c.usage.NodeClaims, c.wakes)       // want `state.Derive builds a store` `wakes is read only as a source`
-	state.Derive(c.usage.NodeClaims, c.read)        // want `state.Derive builds a store`
+	_ = m.Add(c.pools)                                             // want `c.pools is a shared store: only cluster.State.Register adds it to the manager`
+	c.wakes = state.NewStore[string, string, int]()                // want `state.NewStore builds a store`
+	c.read = state.NewStore[string, string, int]()                 // want `state.NewStore builds a store`
+	state.DeriveFrom(state.EntryTile(c.usage.NodeClaims), c.wakes) // want `state.DeriveFrom builds a store` `wakes is read only as a source`
+	state.DeriveFrom(state.EntryTile(c.usage.NodeClaims), c.read)  // want `state.DeriveFrom builds a store`
 	_ = c.wakes.Source(nil)
 	c.local = state.NewStore[string, string, int]() // want `state.NewStore builds a store`
 	return m.Add(c.local)

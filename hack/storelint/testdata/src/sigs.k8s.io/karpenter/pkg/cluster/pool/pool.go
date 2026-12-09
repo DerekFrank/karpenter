@@ -45,7 +45,7 @@ func New() *Store { // want New:"builds"
 
 // DeriveHealth is a builder a controller calls from its Register with its policy.
 func (s *Store) DeriveHealth(unhealthy func(string) bool) { // want DeriveHealth:"builds"
-	state.Derive(s.Reader, s.store, unhealthy)
+	state.DeriveFrom(state.EntryTile(s.Reader), s.store, unhealthy)
 }
 
 // Start runs the store, which State.Register adds to the manager as a runnable.

@@ -65,7 +65,7 @@ var _ = ginkgo.Describe("Derive keyed by a set", func() {
 	ginkgo.It("should dispatch a key in both sets, one only in the old and one only in the new, committed once", func() {
 		nodeClaims := newNodeClaims()
 		s := NewStore[string, string, dispatchFields]()
-		Derive(nodeClaims.Reader, s, poolsOf, func(_ types.NamespacedName, e nodeClaimEntry) counted {
+		DeriveFrom(EntryTile(nodeClaims.Reader), s, poolsOf, func(_ types.NamespacedName, e nodeClaimEntry) counted {
 			return counted{Name: e.Object.Name, CPU: e.Object.Status.Capacity.Cpu().Value()}
 		}, dispatchesField)
 		put(nodeClaims, pooledNodeClaim("a", "x,y,x", 1, "2"))
@@ -95,7 +95,7 @@ var _ = ginkgo.Describe("Derive keyed by a set", func() {
 	})
 	ginkgo.It("should keep the laws over set keys, matching a recount after each change", func() {
 		nodeClaims, s := newNodeClaims(), newPools()
-		Derive(nodeClaims.Reader, s, poolsOf, usageOf, usageField)
+		DeriveFrom(EntryTile(nodeClaims.Reader), s, poolsOf, usageOf, usageField)
 		r := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // a seeded source makes failures reproducible
 		keys := []string{"w", "x", "y", "z"}
 		sources, cpus := map[string][]string{}, map[string]int64{}
@@ -120,7 +120,7 @@ var _ = ginkgo.Describe("Derive keyed by a set", func() {
 	})
 	ginkgo.It("should converge under concurrent changes", func() {
 		nodeClaims, s := newNodeClaims(), newPools()
-		Derive(nodeClaims.Reader, s, poolsOf, usageOf, usageField)
+		DeriveFrom(EntryTile(nodeClaims.Reader), s, poolsOf, usageOf, usageField)
 		keys := []string{"w", "x", "y", "z"}
 		var wg sync.WaitGroup
 		for w := range 4 {
