@@ -28,8 +28,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/state/statetest"
 
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/state"
@@ -98,11 +100,11 @@ var _ = Describe("Pod Ack", func() {
 		nn := client.ObjectKeyFromObject(pod)
 		var mu sync.Mutex
 		var seen []clusterpod.SchedulingFields
-		DeferCleanup(cs.Pods.Schedulings().Subscribe(func(c state.Change[types.NamespacedName, clusterpod.SchedulingRecord, struct{}]) {
-			if c.Key == nn {
+		DeferCleanup(statetest.Notified(cs.Pods.Source(nil), func(r reconcile.Request) {
+			if r.NamespacedName == nn {
 				mu.Lock()
 				defer mu.Unlock()
-				seen = append(seen, c.New.Object.SchedulingFields)
+				seen = append(seen, PodSchedulingOf(cs.Pods, nn))
 			}
 		}))
 
@@ -153,6 +155,27 @@ var _ = Describe("Pod Ack", func() {
 			Expect(got.SchedulableAt).To(Equal(start))
 		}
 		Expect(indexKeys(cs.PodsBySimulatedNodeClaim, "nc1")).To(HaveLen(len(pods)))
+	})
+	It("should observe a pod's decision latency once when two decisions race", func() {
+		clusterpod.SchedulingDecisionSeconds.Reset()
+		pods := make([]*corev1.Pod, 200)
+		for i := range pods {
+			pods[i] = test.Pod()
+		}
+		ExpectApplied(ctx, env.Client, lo.Map(pods, func(p *corev1.Pod, _ int) client.Object { return p })...)
+		Eventually(func() bool {
+			return lo.EveryBy(pods, func(p *corev1.Pod) bool { _, ok := cs.Pods.Get(client.ObjectKeyFromObject(p)); return ok })
+		}).Should(BeTrue())
+		cs.PodScheduling.Ack(pods...)
+		for _, pod := range pods {
+			var wg sync.WaitGroup
+			for range 2 {
+				wg.Go(func() { cs.PodScheduling.MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, nil) })
+			}
+			wg.Wait()
+			Expect(PodSchedulingOf(cs.Pods, client.ObjectKeyFromObject(pod)).DecidedAt.IsZero()).To(BeFalse())
+		}
+		ExpectMetricHistogramSampleCountValue("karpenter_pods_scheduling_decision_duration_seconds", uint64(len(pods)), nil)
 	})
 	It("should start a pod recreated under a name with no scheduling fields, and no NodeClaim mapping", func() {
 		pod := test.Pod()

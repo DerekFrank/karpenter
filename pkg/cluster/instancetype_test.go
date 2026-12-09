@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -154,14 +155,10 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 		publish()
 		before, _ := cs.InstanceTypes.Get(karpentercluster.InstanceTypeKey{NodeClass: ref, Name: "a"})
 		var changes atomic.Int64
-		stop := cs.InstanceTypes.Subscribe(func(state.Change[karpentercluster.InstanceTypeKey, karpentercluster.InstanceType, karpentercluster.InstanceTypeDerived]) {
+		stop := statetest.Notified(state.Wake(nil, cs.InstanceTypes.Source(nil), cs.InstanceTypes.Offerings.Source(nil)), func(reconcile.Request) {
 			changes.Add(1)
 		})
 		defer stop()
-		stopOfferings := cs.InstanceTypes.Offerings.Subscribe(func(state.Change[karpentercluster.OfferingKey, karpentercluster.Offering, karpentercluster.OfferingDerived]) {
-			changes.Add(1)
-		})
-		defer stopOfferings()
 
 		// The provider rebuilds the instance type unchanged.
 		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("a", fake.WithResources(resources))})

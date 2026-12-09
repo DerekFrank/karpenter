@@ -1093,13 +1093,13 @@ func ExpectNodeClaims(ctx context.Context, c client.Client) []*v1.NodeClaim {
 }
 
 // PodSchedulingOf returns what the provisioner decided about the pod the pod store holds under the namespaced name,
-// from the store's Schedulings, or none for a pod it doesn't hold.
+// from its entry, or none for a pod it doesn't hold.
 func PodSchedulingOf(pods *clusterpod.Store, pod types.NamespacedName) clusterpod.SchedulingFields {
 	e, ok := pods.Get(pod, client.UnsafeDisableDeepCopy)
 	if !ok {
 		return clusterpod.SchedulingFields{}
 	}
-	return pods.Schedulings().Of(e.Object)
+	return e.Derived.Scheduling
 }
 
 // NodeViews returns the views of every launched NodeClaim's node and every unmanaged Node, deleting or not, so it

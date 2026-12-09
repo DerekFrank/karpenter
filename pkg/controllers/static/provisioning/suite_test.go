@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
+	"sigs.k8s.io/karpenter/pkg/state/statetest"
 
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -54,7 +55,6 @@ import (
 	static "sigs.k8s.io/karpenter/pkg/controllers/static/provisioning"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -225,14 +225,14 @@ var _ = Describe("Static Provisioning Controller", func() {
 				// The controller's reservation is the only change that adds more than one node at once.
 				var mu sync.Mutex
 				var overshoots []string
-				unsubscribe := cs.NodePools.Subscribe(func(c karpenterstate.Change[string, *v1.NodePool, karpentercluster.NodePoolFields]) {
-					old, next := c.Old.Derived, c.New.Derived
-					if c.Key != nodePool.Name {
+				unsubscribe := statetest.Notified(cs.NodePools.Source(nil), func(r reconcile.Request) {
+					if r.Name != nodePool.Name {
 						return
 					}
-					if held := int64(next.NodeClaims.Active); held > replicas+1 {
+					e, _ := cs.NodePools.Get(r.Name, client.UnsafeDisableDeepCopy)
+					if held := int64(e.Derived.NodeClaims.Active); held > replicas+1 {
 						mu.Lock()
-						overshoots = append(overshoots, fmt.Sprintf("held %d with %d held before, of %d replicas", held, old.NodeClaims.Active, replicas))
+						overshoots = append(overshoots, fmt.Sprintf("held %d of %d replicas", held, replicas))
 						mu.Unlock()
 					}
 				})

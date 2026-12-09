@@ -63,7 +63,7 @@ func (src storeSource[K, O, D]) Start(ctx context.Context, queue workqueue.Typed
 // done.
 func (src storeSource[K, O, D]) subscribe(ctx context.Context, fn func(K)) {
 	s := src.store
-	context.AfterFunc(ctx, s.Subscribe(func(c Change[K, O, D]) {
+	context.AfterFunc(ctx, s.subscribe(func(c Change[K, O, D]) {
 		if src.changed(c) {
 			fn(c.Key)
 		}

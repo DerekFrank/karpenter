@@ -102,8 +102,8 @@ type core[K comparable, O, D any] struct {
 	version uint64
 }
 
-// Reader reads a store: Get, List, Subscribe, Synced and Source. pkg/cluster exports Readers, so that a store's entries
-// are written only by the writers the model names.
+// Reader reads a store: Get, List, Synced, and Source, the one way to follow it. pkg/cluster exports Readers, so that a
+// store's entries are written only by the writers the model names.
 type Reader[K comparable, O, D any] struct{ s *core[K, O, D] }
 
 // Store is a store and its writes: Feed, of a store from NewStore. A Derive's target and an Index's take a Store; a
@@ -211,10 +211,10 @@ func deepCopy[O any](obj O) O {
 	return obj
 }
 
-// Subscribe calls fn with each change of an entry that exists before or after it, and returns a func that stops it. fn
+// subscribe calls fn with each change of an entry that exists before or after it, and returns a func that stops it. fn
 // runs on the goroutine that made the change, after the store's lock is released, so it must be cheap and never block:
-// it updates a counter or enqueues. A closed store keeps no subscribers, so Subscribe to one calls fn with nothing.
-func (r Reader[K, O, D]) Subscribe(fn func(Change[K, O, D])) func() {
+// it updates a counter or enqueues. A closed store keeps no subscribers, so subscribe to one calls fn with nothing.
+func (r Reader[K, O, D]) subscribe(fn func(Change[K, O, D])) func() {
 	s := r.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -271,10 +271,9 @@ func (c *core[K, O, D]) touch(key K) {
 
 // Close stops everything that keeps the store current or holds a timer on it, and everything that follows it: an
 // object store stops following its source, each Derive into it stops following its source, after which the holds
-// against it don't expire, and its expiry timer stops, after which no hold expires. It drops every
-// subscriber, so each Derive from it and each other Subscribe, such as
-// a controller's source, sees no change from it again, and Subscribe to it adds none. The entries stay as they were.
-// It's idempotent.
+// against it don't expire, and its expiry timer stops, after which no hold expires. It drops every subscriber, so each
+// Derive from it and each Source a controller follows sees no change from it again, and a later subscriber is never
+// added. The entries stay as they were. It's idempotent.
 func (s *Store[K, O, D]) Close() {
 	c := s.s
 	c.mu.Lock()

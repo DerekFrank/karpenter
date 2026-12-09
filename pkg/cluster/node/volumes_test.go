@@ -28,10 +28,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
@@ -70,10 +71,10 @@ var _ = ginkgo.Describe("Volumes", func() {
 		pvcs = pvc.New()
 		pods.DeriveVolumes(pvcs)
 		nodes.DerivePodUsage(options.ToContext(context.Background(), test.Options()), pods)
-		ginkgo.DeferCleanup(pods.Subscribe(func(c state.Change[types.NamespacedName, *corev1.Pod, pod.Derived]) {
+		ginkgo.DeferCleanup(statetest.Notified(pods.Source(nil), func(r reconcile.Request) {
 			mu.Lock()
 			defer mu.Unlock()
-			changes[c.Key.Name]++
+			changes[r.Name]++
 		}))
 		srcs.Put(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n", UID: "n"}})
 	})

@@ -24,9 +24,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -60,7 +61,7 @@ var _ = Describe("Nomination", func() {
 		pod := types.NamespacedName{Namespace: "default", Name: "p1"}
 		Expect(s.Nomination.Nominate(ctx, "a", pod)).To(BeTrue())
 		var changes atomic.Int64
-		stop := s.NodeClaims.Subscribe(func(state.Change[string, *v1.NodeClaim, NodeClaimDerived]) { changes.Add(1) })
+		stop := statetest.Notified(s.NodeClaims.Source(nil), func(reconcile.Request) { changes.Add(1) })
 		defer stop()
 		env.Clock.Step(NominationWindow(ctx) / 2)
 		Expect(s.Nomination.Nominate(ctx, "a", pod)).To(BeTrue())

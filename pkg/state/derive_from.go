@@ -204,7 +204,7 @@ func derive[K1, K2 comparable, O1, D1 any, T Equaler[T], O2, D2, F any, C Contri
 	// alone: any change that moves the tile is applied, and reads the slot as it is then, without comparing it with the
 	// committed record first. A hold needs no change skipped here: a store replaces an object under another UID, which
 	// ends the hold, as a removal and an add, neither skipped, and their apply checks the hold.
-	d.unsubscribe = src.store.Subscribe(func(c Change[K1, O1, D1]) {
+	d.unsubscribe = src.store.subscribe(func(c Change[K1, O1, D1]) {
 		if how != never && c.Existed && c.Exists && src.same(c) {
 			return
 		}

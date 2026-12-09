@@ -17,6 +17,9 @@ limitations under the License.
 package state
 
 import (
+	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	ginkgo "github.com/onsi/ginkgo/v2"
@@ -124,3 +127,73 @@ func TestVersionOfAllocatesNothing(t *testing.T) {
 		t.Fatal("the field's version is 0 after a commit changed it")
 	}
 }
+
+var _ = ginkgo.Describe("SetAt", func() {
+	admitAll := func(string, Entry[string, poolFields]) bool { return true }
+	ginkgo.It("should set at the version the caller read, and reject a write whose field moved since with a Conflict", func() {
+		s := newPools()
+		reserved := HeldField(s, func(f *poolFields) *int { return &f.Reserved })
+		s.Feed("x", "pool x")
+		e, _ := s.Get("x")
+		read := reserved.Version(e)
+		_, ok, err := reserved.SetAt(read, "x", []string{"x"}, Value[int]{V: 1}, 0, admitAll)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(fields(s, "x").Reserved).To(Equal(1))
+
+		// A second write from the same read lost the race: it's rejected, and holds nothing.
+		_, ok, err = reserved.SetAt(read, "x", []string{"x"}, Value[int]{V: 2}, 0, admitAll)
+		var conflict *Conflict
+		Expect(errors.As(err, &conflict)).To(BeTrue(), "want a Conflict, got %v", err)
+		Expect(conflict.Read).To(Equal(read))
+		Expect(conflict.Current).To(Equal(versionOf(s, "x", reservedVersion)))
+		Expect(ok).To(BeFalse())
+		Expect(fields(s, "x").Reserved).To(Equal(1), "a rejected write holds nothing")
+
+		// Reread, it applies.
+		e, _ = s.Get("x")
+		_, ok, err = reserved.SetAt(reserved.Version(e), "x", []string{"x"}, Value[int]{V: 2}, 0, admitAll)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(fields(s, "x").Reserved).To(Equal(2))
+	})
+	ginkgo.It("should not conflict on a write of the entry's object or its other fields since the read", func() {
+		nodeClaims, s, _ := newStores()
+		reserved := HeldField(s, func(f *poolFields) *int { return &f.Reserved })
+		s.Feed("x", "pool x")
+		e, _ := s.Get("x")
+		put(nodeClaims, nodeClaim("a", "x", 1, "1"))
+		s.Feed("x", "pool x, renamed")
+		_, ok, err := reserved.SetAt(reserved.Version(e), "x", []string{"x"}, Value[int]{V: 1}, 0, admitAll)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(ok).To(BeTrue())
+	})
+	ginkgo.It("should return the key that refused, and no Conflict, for a write its admit refuses", func() {
+		s := newPools()
+		reserved := HeldField(s, func(f *poolFields) *int { return &f.Reserved })
+		refused, ok, err := reserved.SetAt(0, "x", []string{"x"}, Value[int]{V: 1}, 0, func(string, Entry[string, poolFields]) bool { return false })
+		Expect(err).ToNot(HaveOccurred())
+		Expect(ok).To(BeFalse())
+		Expect(refused).To(Equal("x"))
+	})
+	ginkgo.It("should let exactly one of concurrent writers from one read apply", func() {
+		s := newPools()
+		reserved := HeldField(s, func(f *poolFields) *int { return &f.Reserved })
+		s.Feed("x", "pool x")
+		for round := range 100 {
+			e, _ := s.Get("x")
+			read := reserved.Version(e)
+			var applied atomic.Int32
+			var wg sync.WaitGroup
+			for w := range 8 {
+				wg.Go(func() {
+					if _, ok, err := reserved.SetAt(read, "x", []string{"x"}, Value[int]{V: round*8 + w + 1}, 0, admitAll); ok && err == nil {
+						applied.Add(1)
+					}
+				})
+			}
+			wg.Wait()
+			Expect(applied.Load()).To(Equal(int32(1)), "round %d", round)
+		}
+	})
+})

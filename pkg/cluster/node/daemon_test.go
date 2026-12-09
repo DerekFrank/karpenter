@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
@@ -86,15 +87,25 @@ var _ = ginkgo.Describe("DaemonOverhead", func() {
 		daemonSets.DeriveLatest(pods.Reader)
 		nodes.DeriveDaemonOverhead(daemonSets)
 		nodes.DerivePodUsage(options.ToContext(context.Background(), test.Options()), pods)
-		ginkgo.DeferCleanup(nodes.Subscribe(func(c state.Change[string, *corev1.Node, Derived]) {
-			if !c.Existed || !c.Exists {
-				return
-			}
+		// A change of an entry that existed and still does counts, and a write of its overhead moves its version.
+		overheadField := state.FieldOf(func(d *Derived) **DaemonOverhead { return &d.DaemonOverhead })
+		seen := map[string]uint64{}
+		ginkgo.DeferCleanup(statetest.Notified(nodes.Source(nil), func(r reconcile.Request) {
 			mu.Lock()
 			defer mu.Unlock()
-			changes[c.Key]++
-			if c.Old.Derived.DaemonOverhead != c.New.Derived.DaemonOverhead {
-				writes[c.Key]++
+			e, ok := nodes.Get(r.Name, client.UnsafeDisableDeepCopy)
+			version, existed := seen[r.Name]
+			if !ok {
+				delete(seen, r.Name)
+				return
+			}
+			seen[r.Name] = state.VersionOf(e, overheadField)
+			if !existed {
+				return
+			}
+			changes[r.Name]++
+			if seen[r.Name] != version {
+				writes[r.Name]++
 			}
 		}))
 		reset()

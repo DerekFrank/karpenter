@@ -50,7 +50,6 @@ func NewController(usage *cluster.NodePoolUsage, pools *pool.Store) *Controller 
 	pools.DeriveHealth(func(string) bool { return true }) // want `pools.DeriveHealth builds a store: call it from a controller's Register`
 	_ = pool.New()                                        // want `pool.New builds a store: call it from a controller's Register`
 	_ = pools.Healthy()
-	usage.NodeClaims.Subscribe(func() {})                 // want `Subscribe in a constructor`
 	usage.DeriveHealth(func(string) bool { return true }) // want `usage.DeriveHealth builds a store: call it from a controller's Register`
 	_ = usage.Healthy()
 	return &Controller{
@@ -60,13 +59,12 @@ func NewController(usage *cluster.NodePoolUsage, pools *pool.Store) *Controller 
 	}
 }
 
-// Register passes the controller's policy to a pkg/cluster builder and subscribes, which a Register may, and builds
+// Register passes the controller's policy to a pkg/cluster builder, which a Register may, and builds
 // stores, which it may not.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	c.usage.DeriveHealth(func(string) bool { return true })
 	c.pools.DeriveHealth(func(string) bool { return true })
-	_ = m.Add(c.pools) // want `c.pools is a shared store: only cluster.State.Register adds it to the manager`
-	c.usage.NodeClaims.Subscribe(func() {})
+	_ = m.Add(c.pools)                              // want `c.pools is a shared store: only cluster.State.Register adds it to the manager`
 	c.wakes = state.NewStore[string, string, int]() // want `state.NewStore builds a store`
 	c.read = state.NewStore[string, string, int]()  // want `state.NewStore builds a store`
 	state.Derive(c.usage.NodeClaims, c.wakes)       // want `state.Derive builds a store` `wakes is read only as a source`

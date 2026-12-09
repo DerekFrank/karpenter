@@ -33,12 +33,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
@@ -194,9 +196,9 @@ var _ = Describe("CapacityQuota", func() {
 		// Each change of the quota that enforces it already counts the NodeClaims it selects, so no reservation sees it
 		// enforced without them.
 		var seen []string
-		stop := quotas().Subscribe(func(c state.Change[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields]) {
-			if c.Exists && c.New.Derived.Enforced != nil {
-				seen = append(seen, cpuOf(c.New.Derived.Used).String())
+		stop := statetest.Notified(quotas().Source(nil), func(r reconcile.Request) {
+			if e, ok := quotas().Get(r.Name, client.UnsafeDisableDeepCopy); ok && e.Derived.Enforced != nil {
+				seen = append(seen, cpuOf(e.Derived.Used).String())
 			}
 		})
 		putQuota(capacityQuota("q", team("a"), "8"))
@@ -361,9 +363,9 @@ var _ = Describe("CapacityQuota", func() {
 		// Each change of the quota that enforces the new selector already counts what it selects, and not what the old
 		// one did.
 		var seen []string
-		stop := quotas().Subscribe(func(c state.Change[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields]) {
-			if q := c.New.Derived.Enforced; c.Exists && q != nil && q.generation > first {
-				seen = append(seen, cpuOf(c.New.Derived.Used).String())
+		stop := statetest.Notified(quotas().Source(nil), func(r reconcile.Request) {
+			if e, ok := quotas().Get(r.Name, client.UnsafeDisableDeepCopy); ok && e.Derived.Enforced != nil && e.Derived.Enforced.generation > first {
+				seen = append(seen, cpuOf(e.Derived.Used).String())
 			}
 		})
 		putQuota(capacityQuota("q", team("b"), "8"))
@@ -523,11 +525,12 @@ var _ = Describe("CapacityQuota", func() {
 			limits := map[string]resource.Quantity{"a": resource.MustParse("12"), "all": resource.MustParse("20")}
 			var mu sync.Mutex
 			var violations []string
-			stop := quotas().quotas.Subscribe(func(c state.Change[string, *autoscalingv1beta1.CapacityQuota, CapacityQuotaFields]) {
-				if limit := limits[c.Key]; c.New.Derived.Used.Cpu().Cmp(limit) > 0 {
+			stop := statetest.Notified(quotas().Source(nil), func(r reconcile.Request) {
+				e, _ := quotas().Get(r.Name, client.UnsafeDisableDeepCopy)
+				if limit := limits[r.Name]; e.Derived.Used.Cpu().Cmp(limit) > 0 {
 					mu.Lock()
 					defer mu.Unlock()
-					violations = append(violations, fmt.Sprintf("quota %s: %s counted, over %s", c.Key, c.New.Derived.Used.Cpu(), limit.String()))
+					violations = append(violations, fmt.Sprintf("quota %s: %s counted, over %s", r.Name, e.Derived.Used.Cpu(), limit.String()))
 				}
 			})
 			defer stop()

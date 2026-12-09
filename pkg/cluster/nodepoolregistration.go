@@ -17,7 +17,7 @@ limitations under the License.
 package cluster
 
 import (
-	"sync"
+	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -66,9 +66,10 @@ type RegistrationOutcome struct {
 	Reason, Message string
 }
 
-// Registration is the launch outcomes Karpenter records about a NodePool, in a plain store keyed by the NodePool's
-// name, since outcomes accumulate. The NodeClaim lifecycle controller is its one writer; the registration health
-// controller derives the NodePool's NodeRegistrationHealthy condition from it. It goes once the NodePool does.
+// Registration is the launch outcomes Karpenter records about a NodePool, a held-only field of its entry
+// (NodePoolFields.Registration). The NodeClaim lifecycle controller is its one writer; the registration health
+// controller derives the NodePool's NodeRegistrationHealthy condition from it. It goes with the NodePool, or once a
+// NodePool of another UID takes its name.
 type Registration struct {
 	// RegistrationKey is the NodePool and spec the outcomes are of. Outcomes recorded for an earlier NodePool of the same
 	// name, or an earlier spec, don't count.
@@ -78,6 +79,11 @@ type Registration struct {
 	Outcomes []bool // bounded: RegistrationBufferSize
 	// Reason and Message are the newest failed outcome's.
 	Reason, Message string
+}
+
+// Equal reports whether the registrations are the same.
+func (r Registration) Equal(o Registration) bool {
+	return r.RegistrationKey == o.RegistrationKey && slices.Equal(r.Outcomes, o.Outcomes) && r.Reason == o.Reason && r.Message == o.Message
 }
 
 // RegistrationHealth is a NodePool's registration health from its recorded outcomes, with the newest failure's reason
@@ -108,105 +114,96 @@ func (r Registration) Health() RegistrationHealth {
 // its NodeClass at nodeClassGeneration. With none recorded, such as after a restart or a spec change, it's
 // RegistrationUnknown.
 func (n *NodePools) RegistrationHealth(nodePool *v1.NodePool, nodeClassGeneration int64) RegistrationHealth {
-	r := n.registrations.get(nodePool.Name)
+	r := n.Registration(nodePool.Name)
 	if r.outcomes(RegistrationKeyOf(nodePool, nodeClassGeneration)) == nil {
 		return RegistrationHealth{}
 	}
 	return r.Health()
 }
 
-// registrationStore is the Registration of each NodePool, by name. Its writes are read-modify-writes, serialized by mu:
-// Record's, and the drop of a NodePool's outcomes once the NodePool is gone or another NodePool takes its name.
-type registrationStore struct {
-	mu    sync.Mutex
-	store *state.Store[string, Registration, struct{}]
-}
-
-// newRegistrationStore returns the registration store, which drops each NodePool's outcomes once nodePools no longer
-// holds that NodePool, by UID.
-func newRegistrationStore(nodePools *nodePoolStore) *registrationStore {
-	r := &registrationStore{store: state.NewStore[string, Registration, struct{}]()}
-	nodePools.Subscribe(func(c state.Change[string, *v1.NodePool, NodePoolFields]) {
-		if c.Exists {
-			return
-		}
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		cur, ok := r.store.Get(c.Key, client.UnsafeDisableDeepCopy)
-		if !ok {
-			return
-		}
-		if np, held := nodePools.Get(c.Key, client.UnsafeDisableDeepCopy); !held || np.Object.UID != cur.Object.UID {
-			r.store.Feed(c.Key, Registration{})
-		}
-	})
-	return r
-}
-
-// get returns the outcomes recorded about the NodePool named name.
-func (r *registrationStore) get(name string) Registration {
-	e, _ := r.store.Get(name, client.UnsafeDisableDeepCopy)
-	return e.Object
-}
-
 // Registration returns the launch outcomes recorded about the NodePool named name, of whichever NodePool and spec
 // they're of: RegistrationHealth reads only those of a NodePool's current spec. Its Outcomes are the store's own, never
 // modified.
-func (n *NodePools) Registration(name string) Registration { return n.registrations.get(name) }
+func (n *NodePools) Registration(name string) Registration {
+	e, _ := n.Get(name, client.UnsafeDisableDeepCopy)
+	return e.Derived.Registration
+}
+
+// registrationInputs are what the registration health controller reads of a NodePool's entry: the NodePool's
+// generation, and the spec and health of its recorded outcomes.
+type registrationInputs struct {
+	generation int64
+	key        RegistrationKey
+	health     RegistrationHealth
+}
+
+// Equal reports whether the inputs are the same.
+func (r registrationInputs) Equal(o registrationInputs) bool { return r == o }
 
 // RegistrationSource enqueues each NodePool, by name, at startup, on a NodePool spec change, and when a recorded
 // outcome changes its health, and not on the NodePool's every status update: the NodePool store narrowed to its
-// generation, and the registration store narrowed to the spec and health of the outcomes. A NodePool that's gone
-// takes its outcomes with it.
+// generation and the spec and health of its outcomes. A NodePool that's gone takes its outcomes with it.
 func (n *NodePools) RegistrationSource() source.SyncingSource {
-	type inputs struct {
-		Key    RegistrationKey
-		Health RegistrationHealth
-	}
-	return multiSource{
-		n.Source(state.SemanticTileOf(n.Reader, func(_ string, e NodePoolEntry) any { return e.Object.Generation })),
-		n.registrations.store.Source(state.SemanticTileOf(n.registrations.store.Reader, func(_ string, e state.Entry[Registration, struct{}]) any {
-			return inputs{Key: e.Object.RegistrationKey, Health: e.Object.Health()}
-		})),
-	}
+	return n.Source(state.TileOf(n.Reader, func(_ string, e NodePoolEntry) registrationInputs {
+		var generation int64
+		if e.Object != nil {
+			generation = e.Object.Generation
+		}
+		r := e.Derived.Registration
+		return registrationInputs{generation: generation, key: r.RegistrationKey, health: r.Health()}
+	}))
 }
 
 // Registrations is the handle of the launch outcomes recorded about NodePools, which the NodeClaim lifecycle
 // controller, their one writer, holds.
 type Registrations struct {
 	nodePools *NodePools
+	// held is the held-only field of NodePoolFields.Registration.
+	held *state.Derivation[string, string, *v1.NodePool, NodePoolFields, state.Value[Registration]]
 }
 
 func newRegistrations(n *NodePools) *Registrations {
-	return &Registrations{nodePools: n}
+	return &Registrations{nodePools: n, held: state.HeldField(n.store, func(f *NodePoolFields) *Registration { return &f.Registration })}
 }
+
+// recordAttempts bounds the rereads of a Record whose outcomes another Record moved since it read them.
+const recordAttempts = 16
 
 // nodePoolResource names the NodePools in the NotFound error of a Record for a NodePool cluster state doesn't hold.
 var nodePoolResource = schema.GroupResource{Group: apis.Group, Resource: "nodepools"}
 
 // Record records a launch outcome of the NodePool's current spec, with its NodeClass at nodeClassGeneration. It drops
 // the oldest outcome once there are RegistrationBufferSize, and the outcomes of any other spec. It reads the outcomes
-// and feeds them under the registration store's mutex, so concurrent records for one NodePool lose none: its caller
-// can't requeue an outcome, which it records once. It returns a NotFound error for a NodePool cluster state doesn't
-// hold, which records nothing.
+// with their version, appends the outcome and sets them at that version, rereading and appending again on a
+// state.Conflict, so concurrent records for one NodePool lose none: its caller can't requeue an outcome, which it
+// records once. It returns a NotFound error for a NodePool cluster state doesn't hold, which records nothing, and the
+// Conflict once recordAttempts records in a row lost the race.
 func (h *Registrations) Record(nodePool *v1.NodePool, nodeClassGeneration int64, outcome RegistrationOutcome) error {
 	key := RegistrationKeyOf(nodePool, nodeClassGeneration)
-	r := h.nodePools.registrations
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, ok := h.nodePools.store.Get(nodePool.Name, client.UnsafeDisableDeepCopy); !ok {
-		return apierrors.NewNotFound(nodePoolResource, nodePool.Name)
+	var err error
+	for range recordAttempts {
+		e, ok := h.nodePools.Get(nodePool.Name, client.UnsafeDisableDeepCopy)
+		if !ok {
+			return apierrors.NewNotFound(nodePoolResource, nodePool.Name)
+		}
+		cur := e.Derived.Registration
+		next := Registration{RegistrationKey: key, Outcomes: record(cur.outcomes(key), outcome.Registered)}
+		if cur.RegistrationKey == key {
+			next.Reason, next.Message = cur.Reason, cur.Message
+		}
+		if !outcome.Registered {
+			next.Reason, next.Message = outcome.Reason, outcome.Message
+		}
+		var set bool
+		if _, set, err = h.held.SetAt(h.held.Version(e), nodePool.Name, []string{nodePool.Name}, state.Value[Registration]{V: next}, 0,
+			func(_ string, e NodePoolEntry) bool { return e.Object != nil }); err == nil {
+			if !set {
+				return apierrors.NewNotFound(nodePoolResource, nodePool.Name)
+			}
+			return nil
+		}
 	}
-	cur := r.get(nodePool.Name)
-	next := Registration{RegistrationKey: key, Outcomes: record(cur.outcomes(key), outcome.Registered)}
-	if cur.RegistrationKey == key {
-		next.Reason, next.Message = cur.Reason, cur.Message
-	}
-	if !outcome.Registered {
-		next.Reason, next.Message = outcome.Reason, outcome.Message
-	}
-	r.store.Feed(nodePool.Name, next)
-	return nil
+	return err
 }
 
 // record returns outcomes with the outcome appended, keeping the newest RegistrationBufferSize, in a new slice.

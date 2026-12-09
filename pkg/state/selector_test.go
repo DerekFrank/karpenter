@@ -99,7 +99,7 @@ var _ = ginkgo.Describe("GenericSelector", func() {
 		Expect(usageAt(targets, "n1")).To(Equal(poolUsage{CPU: 2, Count: 1}))
 
 		var seen []poolUsage
-		stop := targets.Subscribe(func(c Change[string, *corev1.Node, poolFields]) {
+		stop := targets.subscribe(func(c Change[string, *corev1.Node, poolFields]) {
 			if c.Key == "n2" && c.Exists {
 				seen = append(seen, c.New.Derived.poolUsage)
 			}

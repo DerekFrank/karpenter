@@ -45,6 +45,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclass/instancetypes"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -345,10 +346,17 @@ var _ = Describe("Feed", func() {
 			Eventually(func() bool { _, ok := s.NodeClasses.Get(refOf(nodeClass.Name)); return ok }).Should(BeFalse())
 
 			var drops, publishedAtDrop atomic.Int64
-			stop := s.InstanceTypes.Subscribe(func(c state.Change[cluster.InstanceTypeKey, cluster.InstanceType, cluster.InstanceTypeDerived]) {
-				if c.Old.Object.InstanceType == nil || c.New.Object.InstanceType != nil {
+			var mu sync.Mutex
+			held := len(instanceTypeNames(nodeClass.Name))
+			stop := statetest.Notified(state.Wake(nil, s.InstanceTypes.Source(nil)), func(reconcile.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				n := len(instanceTypeNames(nodeClass.Name))
+				if n >= held {
+					held = n
 					return
 				}
+				held = n
 				drops.Add(1)
 				if e, _ := s.NodeClasses.Get(refOf(nodeClass.Name), client.UnsafeDisableDeepCopy); cluster.ProgressOf(e).Published != 0 {
 					publishedAtDrop.Add(1)

@@ -59,7 +59,7 @@ func namedNodeClaim(name string) *v1.NodeClaim {
 // changes counts the changes the store notifies.
 func changes(store *objectNodeClaims) *atomic.Int64 {
 	var n atomic.Int64
-	store.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}]) { n.Add(1) })
+	store.subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}]) { n.Add(1) })
 	return &n
 }
 
@@ -99,7 +99,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 	})
 	ginkgo.It("should do nothing for a duplicate delivery", func() {
 		var changes, dispatched int
-		nodeClaims.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}]) { changes++ })
+		nodeClaims.subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}]) { changes++ })
 		counts := NewStore[string, string, dispatchFields]()
 		Derive(nodeClaims.Reader, counts, poolOf, func(_ types.NamespacedName, e nodeClaimEntry) counted {
 			dispatched++
@@ -284,7 +284,7 @@ var _ = ginkgo.Describe("ObjectStore", func() {
 			return types.NamespacedName{Name: e.Object.Labels[v1.NodePoolLabelKey]}
 		}, usageOf, usageField)
 		var notes int
-		byName.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, poolFields]) { notes++ })
+		byName.subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, poolFields]) { notes++ })
 		put(nodeClaims, nodeClaim("a", "b", 1, "2"))
 		_, ok := byName.Get(types.NamespacedName{Name: "b"})
 		Expect(ok).To(BeFalse(), "b's entry exists before its object")
@@ -340,7 +340,7 @@ var _ = ginkgo.Describe("ObjectStore over the overlay", func() {
 	})
 	ginkgo.It("should do nothing when the informer delivers the version it holds again", func() {
 		var changes int
-		nodeClaims.Subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}]) { changes++ })
+		nodeClaims.subscribe(func(Change[types.NamespacedName, *v1.NodeClaim, struct{}]) { changes++ })
 		objects.Notify(nc)
 		Expect(changes).To(Equal(0))
 	})

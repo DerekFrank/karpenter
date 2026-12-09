@@ -150,7 +150,7 @@ func (v *tiledVolumes) work(k types.NamespacedName) [2]int64 {
 func changesOf(s *pools) func() []string {
 	var mu sync.Mutex
 	var keys []string
-	s.Subscribe(func(c Change[string, string, poolFields]) {
+	s.subscribe(func(c Change[string, string, poolFields]) {
 		mu.Lock()
 		defer mu.Unlock()
 		keys = append(keys, c.Key)
@@ -215,7 +215,7 @@ var _ = ginkgo.Describe("DeriveFrom", func() {
 		nodeClaims, pools := newNodeClaims(), newPools()
 		var d *Derivation[types.NamespacedName, string, string, poolFields, launchUsage]
 		var seen []map[string]poolFields
-		nodeClaims.Subscribe(func(c Change[types.NamespacedName, *v1.NodeClaim, struct{}]) {
+		nodeClaims.subscribe(func(c Change[types.NamespacedName, *v1.NodeClaim, struct{}]) {
 			if d != nil {
 				d.apply(c.Key)
 				seen = append(seen, pooled(pools))

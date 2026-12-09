@@ -26,13 +26,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	cpfake "sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/state"
 	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -85,10 +85,16 @@ var _ = Describe("NodeClaim instance types", func() {
 		ref = *test.NodeClaim().Spec.NodeClassRef
 		put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
 		Eventually(func() bool { _, ok := s.NodeClasses.Get(ref); return ok }).Should(BeTrue())
-		DeferCleanup(s.NodeClaims.Subscribe(func(c state.Change[string, *v1.NodeClaim, NodeClaimDerived]) {
-			if c.Existed && c.Exists {
+		seen := map[string]bool{}
+		for name := range s.NodeClaims.List(client.UnsafeDisableDeepCopy) {
+			seen[name] = true
+		}
+		DeferCleanup(statetest.Notified(s.NodeClaims.Source(nil), func(r reconcile.Request) {
+			_, exists := s.NodeClaims.Get(r.Name, client.UnsafeDisableDeepCopy)
+			if seen[r.Name] && exists {
 				writes++
 			}
+			seen[r.Name] = exists
 		}))
 	})
 	It("should write no in-flight NodeClaim on a republish that moves only prices, and recount it on one that moves a capacity", func() {

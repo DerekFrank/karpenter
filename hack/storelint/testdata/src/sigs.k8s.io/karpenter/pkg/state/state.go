@@ -31,8 +31,7 @@ type Entry[O, D any] struct {
 
 type Reader[K comparable, O, D any] struct{}
 
-func (Reader[K, O, D]) Subscribe(func()) func() { return func() {} }
-func (Reader[K, O, D]) Source(any) any          { return nil }
+func (Reader[K, O, D]) Source(any) any { return nil }
 func (Reader[K, O, D]) Get(K, ...client.GetOption) (Entry[O, D], bool) {
 	return Entry[O, D]{}, false
 }

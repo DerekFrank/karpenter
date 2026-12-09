@@ -83,7 +83,6 @@ func New(opts ...Option) State {
 	nodeClaims := state.NewStore[string, string, Fields]()
 	d := state.Derive(nodeClaims.Reader, state.NewStore[string, string, bool]())
 	d.Remove()
-	nodeClaims.Subscribe(func() {})
 	return State{NodePoolUsage: &NodePoolUsage{NodeClaims: nodeClaims.Reader, store: nodeClaims}}
 }
 

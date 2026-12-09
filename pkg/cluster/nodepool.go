@@ -89,6 +89,9 @@ type NodePoolFields struct {
 	// DriftWindow is the NodePool's drift back-off window, held by disruption through DriftBackoffs until the window's
 	// end, its Until, and zero otherwise: no NodePool contributes to it. Read it with DriftBackoffAt.
 	DriftWindow DriftWindow
+	// Registration is the NodePool's recorded launch outcomes, held by the NodeClaim lifecycle controller through
+	// Registrations, and zero otherwise: no NodePool contributes to it. Read it with Registration.
+	Registration Registration
 }
 
 // NodeClaimCounts are a NodePool's NodeClaims by state.
@@ -113,9 +116,6 @@ type NodePools struct {
 	nodeClaims *NodeClaims
 	// legacyNodeHealth records that DeriveLegacyNodeHealth built LegacyNodeHealth's Derive.
 	legacyNodeHealth builtOnce
-	// registrations are the launch outcomes recorded about each NodePool, which the Registrations handle feeds and
-	// RegistrationHealth reads.
-	registrations *registrationStore
 }
 
 // newNodePools returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store follows
@@ -150,8 +150,7 @@ func newNodePools(clk clock.Clock, from *overlay.Source, nodeClaims *NodeClaims,
 			return newNodeCount(matcher != nil && matcher.MatchesAny(t.Object))
 		},
 		func(f *NodePoolFields) *NodeCounts { return &f.NodeHealth })
-	return &NodePools{Reader: store.Reader, store: store, usage: usage, counts: counts, disruption: disruption, nodeClaims: nodeClaims,
-		registrations: newRegistrationStore(store)}
+	return &NodePools{Reader: store.Reader, store: store, usage: usage, counts: counts, disruption: disruption, nodeClaims: nodeClaims}
 }
 
 // nodePoolOfNodeClaim is the NodePool a NodeClaim counts toward: its NodePool label, for as long as it exists. Each

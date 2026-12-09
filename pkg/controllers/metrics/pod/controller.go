@@ -297,7 +297,7 @@ func (c *Controller) collector() *metrics.Collector {
 // that sees it end, once the pod is no longer pending. Each duration is measured from the pod's own timestamps, so a
 // reconcile that coalesces several changes of the pod observes what one per change would. What it has seen of the pod
 // it holds on the pod's entry, so it goes with the pod. It reads what the provisioner decided about the pod from the
-// pod store's Schedulings as they are now.
+// pod's entry as it is now.
 func (c *Controller) Reconcile(_ context.Context, req reconcile.Request) (reconcile.Result, error) {
 	e, ok := c.pods.Get(req.NamespacedName, client.UnsafeDisableDeepCopy)
 	if !ok {
@@ -309,7 +309,7 @@ func (c *Controller) Reconcile(_ context.Context, req reconcile.Request) (reconc
 	case pod.Status.Phase == corev1.PodPending:
 		next.Pending = true
 	case c.followed(pod, p):
-		schedulableTime := c.pods.Schedulings().Of(pod).SchedulableAt
+		schedulableTime := e.Derived.Scheduling.SchedulableAt
 		if !p.Started && observeStarted(pod, schedulableTime) {
 			next.Started = true
 		}
@@ -367,7 +367,7 @@ func (c *Controller) collectPod(emit metrics.Emit, now time.Time, e clusterpod.E
 	emit.Gauge(PodState, 1, c.podLabelValues(values, pod)...)
 
 	cond, scheduled := condition(pod, corev1.PodScheduled)
-	sched := c.pods.Schedulings().Of(pod)
+	sched := c.pods.SchedulingOf(pod)
 	if sched.DecidedAt.IsZero() && !scheduled && pod.Spec.NodeName == "" && !podutils.IsTerminal(pod) && !sched.AckedAt.IsZero() {
 		emit.Gauge(PodSchedulingUndecidedTimeSeconds, now.Sub(sched.AckedAt).Seconds(), pod.Name, pod.Namespace)
 	}

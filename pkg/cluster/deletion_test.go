@@ -26,9 +26,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -64,8 +65,9 @@ var _ = Describe("Deletion", func() {
 	It("should mark one candidate of many racing for a budget's last disruption", func() {
 		var mu sync.Mutex
 		var violations []string
-		stop := s.NodePools.Subscribe(func(c state.Change[string, *v1.NodePool, NodePoolFields]) {
-			if d := c.New.Derived.Disruption.Disrupting; d > 1 {
+		stop := statetest.Notified(s.NodePools.Source(nil), func(r reconcile.Request) {
+			if e, _ := s.NodePools.Get(r.Name, client.UnsafeDisableDeepCopy); e.Derived.Disruption.Disrupting > 1 {
+				d := e.Derived.Disruption.Disrupting
 				mu.Lock()
 				defer mu.Unlock()
 				violations = append(violations, fmt.Sprintf("%d disrupting, over 1", d))

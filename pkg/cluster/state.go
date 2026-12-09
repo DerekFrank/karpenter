@@ -106,7 +106,7 @@ type State struct {
 	PodsByDaemonSet *pod.Index[types.NamespacedName]
 	// PodsBySimulatedNodeClaim indexes the pods by the NodeClaim the provisioner's most recent scheduling simulation of
 	// each placed it on.
-	PodsBySimulatedNodeClaim *pod.SchedulingIndex[string]
+	PodsBySimulatedNodeClaim *pod.Index[string]
 
 	// Deletion is the handle of the deletion marks on NodeClaims, for the disruption queue, their one writer.
 	Deletion *Deletion
@@ -229,7 +229,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 	adjustments := newAdjustments(instanceTypes, nodeClasses)
 	nodeClaims.deriveCost(ctx)
 	stores := []interface{ Close() }{nodeClaims.store, nodeClaims.bufferPods, nodes, pods, csiNodes, daemonSets, pvcs, clusters.store,
-		nodePools.store, nodePools.registrations.store, quotaState.quotas, instanceTypes.store, instanceTypes.offerings,
+		nodePools.store, quotaState.quotas, instanceTypes.store, instanceTypes.offerings,
 		nodeOverlays.store, adjustments.capacity, adjustments.price}
 	for _, k := range nodeClasses.kinds {
 		stores = append(stores, k.store)
@@ -253,7 +253,7 @@ func New(ctx context.Context, clk clock.Clock, kubeClient client.Client, cloudPr
 		PodsByNode:               pods.ByNode(),
 		PodsByNamespacedNode:     pods.ByNamespacedNode(),
 		PodsByDaemonSet:          pods.ByDaemonSet(),
-		PodsBySimulatedNodeClaim: pods.Schedulings().BySimulatedNodeClaim(),
+		PodsBySimulatedNodeClaim: pods.BySimulatedNodeClaim(),
 		Deletion:                 newDeletion(clk, nodeClaims, nodePools),
 		Nomination:               newNomination(nodeClaims),
 		BufferPods:               newBufferPods(nodeClaims),

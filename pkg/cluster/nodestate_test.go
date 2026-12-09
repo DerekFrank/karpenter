@@ -34,6 +34,7 @@ import (
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -158,9 +159,9 @@ var _ = Describe("Node stores", func() {
 		s, srcs := unsyncedState(ctx, cpfake.NewCloudProvider())
 		startState(GinkgoT(), ctx, s, srcs)
 		var linked []bool
-		DeferCleanup(s.NodeClaims.Subscribe(func(c state.Change[string, *v1.NodeClaim, NodeClaimDerived]) {
-			if c.Exists {
-				linked = append(linked, c.New.Derived.Linked.Node != nil)
+		DeferCleanup(statetest.Notified(s.NodeClaims.Source(nil), func(r reconcile.Request) {
+			if e, ok := s.NodeClaims.Get(r.Name, client.UnsafeDisableDeepCopy); ok {
+				linked = append(linked, e.Derived.Linked.Node != nil)
 			}
 		}))
 		owned := func(uid types.UID) *corev1.Node {

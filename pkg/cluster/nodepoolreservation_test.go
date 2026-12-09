@@ -30,8 +30,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/state"
+	"sigs.k8s.io/karpenter/pkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
@@ -234,11 +238,11 @@ var _ = Describe("NodePool Reservations", func() {
 				var mu sync.Mutex
 				var violations []string
 				apply(test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "np"}}))
-				stop := s.NodePools.store.Subscribe(func(c state.Change[string, *v1.NodePool, NodePoolFields]) {
-					if c.New.Derived.Usage.Cpu().Cmp(*limits.Cpu()) > 0 {
+				stop := statetest.Notified(s.NodePools.Source(nil), func(r reconcile.Request) {
+					if e, _ := s.NodePools.Get(r.Name, client.UnsafeDisableDeepCopy); e.Derived.Usage.Cpu().Cmp(*limits.Cpu()) > 0 {
 						mu.Lock()
 						defer mu.Unlock()
-						violations = append(violations, fmt.Sprintf("%s counted, over %s", c.New.Derived.Usage.Cpu(), limits.Cpu()))
+						violations = append(violations, fmt.Sprintf("%s counted, over %s", e.Derived.Usage.Cpu(), limits.Cpu()))
 					}
 				})
 				defer stop()

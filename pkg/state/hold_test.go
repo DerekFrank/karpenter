@@ -124,7 +124,7 @@ var _ = ginkgo.Describe("Hold", func() {
 	ginkgo.It("should move the field from the hold to the real record that covers it in one commit", func() {
 		var mu sync.Mutex
 		var seen []poolUsage
-		s.Subscribe(func(c Change[string, string, poolFields]) {
+		s.subscribe(func(c Change[string, string, poolFields]) {
 			mu.Lock()
 			defer mu.Unlock()
 			seen = append(seen, c.New.Derived.poolUsage)
@@ -294,7 +294,7 @@ var _ = ginkgo.Describe("Hold", func() {
 		})
 		ginkgo.It("should expire at its TTL, notifying the target's subscribers", func() {
 			counted := make(chan int64, 10)
-			s.Subscribe(func(c Change[string, string, poolFields]) { counted <- c.New.Derived.CPU })
+			s.subscribe(func(c Change[string, string, poolFields]) { counted <- c.New.Derived.CPU })
 			_, ok := d.Set(key("h"), []string{"x"}, held(5), time.Minute, fitsHold)
 			Expect(ok).To(BeTrue())
 			Expect(counted).To(Receive(Equal(int64(5))))
@@ -316,7 +316,7 @@ var _ = ginkgo.Describe("Hold", func() {
 		})
 		ginkgo.It("should replace what the source held, and only extend the TTL of an equal value, notifying nothing", func() {
 			var notified atomic.Int32
-			s.Subscribe(func(Change[string, string, poolFields]) { notified.Add(1) })
+			s.subscribe(func(Change[string, string, poolFields]) { notified.Add(1) })
 			_, ok := d.Set(key("h"), []string{"x"}, held(5), time.Minute, fitsHold)
 			Expect(ok).To(BeTrue())
 			_, ok = d.Set(key("h"), []string{"x"}, held(7), time.Minute, fitsHold)
@@ -337,7 +337,7 @@ var _ = ginkgo.Describe("Hold", func() {
 	})
 	ginkgo.It("should expire at its TTL without a read, count the expiry, and notify the target's subscribers", func() {
 		counted := make(chan int64, 10)
-		s.Subscribe(func(c Change[string, string, poolFields]) { counted <- c.New.Derived.CPU })
+		s.subscribe(func(c Change[string, string, poolFields]) { counted <- c.New.Derived.CPU })
 		// One for a NodeClaim that never appears, and one for a NodeClaim that's created and never launches.
 		_, ok := reserve("never-created", 20)
 		Expect(ok).To(BeTrue())
@@ -469,7 +469,7 @@ var _ = ginkgo.Describe("Hold", func() {
 		first, ok := reserve("a", 4)
 		Expect(ok).To(BeTrue())
 		var notified atomic.Int32
-		s.Subscribe(func(Change[string, string, poolFields]) { notified.Add(1) })
+		s.subscribe(func(Change[string, string, poolFields]) { notified.Add(1) })
 		clk.Step(50 * time.Second)
 		again, ok := reserve("a", 4)
 		Expect(ok).To(BeTrue())
@@ -515,7 +515,7 @@ var _ = ginkgo.Describe("Hold", func() {
 	ginkgo.It("should never exceed the limit under concurrency", func() {
 		var mu sync.Mutex
 		var violations []string
-		s.Subscribe(func(c Change[string, string, poolFields]) {
+		s.subscribe(func(c Change[string, string, poolFields]) {
 			if f := c.New.Derived; f.CPU > holdLimit {
 				mu.Lock()
 				defer mu.Unlock()

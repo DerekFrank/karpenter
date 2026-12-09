@@ -237,7 +237,7 @@ var _ = ginkgo.Describe("Store", func() {
 			old, new int64
 		}
 		var notes []note
-		s.Subscribe(func(c Change[string, string, poolFields]) {
+		s.subscribe(func(c Change[string, string, poolFields]) {
 			notes = append(notes, note{c.Key, c.Old.Derived.CPU, c.New.Derived.CPU})
 		})
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
@@ -248,7 +248,7 @@ var _ = ginkgo.Describe("Store", func() {
 	ginkgo.It("should notify an entry added or removed with zero fields", func() {
 		nodeClaims, s := newZeroStores()
 		var changes []Change[string, string, poolFields]
-		unsubscribe := s.Subscribe(func(c Change[string, string, poolFields]) {
+		unsubscribe := s.subscribe(func(c Change[string, string, poolFields]) {
 			changes = append(changes, c)
 		})
 		put(nodeClaims, nodeClaim("a", "x", 1, "0"))
@@ -273,7 +273,7 @@ var _ = ginkgo.Describe("Store", func() {
 		Derive(nodeClaims.Reader, s, poolOf, usageOf, usageField)
 		var mu sync.Mutex
 		var changed []string
-		s.Subscribe(func(c Change[string, string, poolFields]) {
+		s.subscribe(func(c Change[string, string, poolFields]) {
 			mu.Lock()
 			defer mu.Unlock()
 			changed = append(changed, c.Key)
@@ -411,7 +411,7 @@ var _ = ginkgo.Describe("Derive", func() {
 			return counted{Name: e.Object.Name, CPU: e.Object.Status.Capacity.Cpu().Value()}
 		}, dispatchesField)
 		var notes int
-		s.Subscribe(func(Change[string, string, dispatchFields]) { notes++ })
+		s.subscribe(func(Change[string, string, dispatchFields]) { notes++ })
 		put(nodeClaims, nodeClaim("a", "x", 1, "2"))
 		Expect(fields(s, "x").dispatches).To(Equal(dispatches{Updates: 1, CPU: 2}), "x for a new object, want one Update")
 		put(nodeClaims, nodeClaim("a", "x", 2, "4"))
@@ -502,13 +502,13 @@ var _ = ginkgo.Describe("Close", func() {
 			func(f *poolFields) *int { return &f.Count })
 		var notes int
 		note := func(Change[string, int64, struct{}]) { notes++ }
-		cpus.Subscribe(note)
+		cpus.subscribe(note)
 		cpus.Feed("a", 2)
 		Expect(fields(s, "x").Count).To(Equal(2))
 		Expect(notes).To(Equal(1))
 
 		cpus.Close()
-		cpus.Subscribe(note)
+		cpus.subscribe(note)
 		cpus.s.mu.Lock()
 		Expect(cpus.s.subscribers).To(BeEmpty(), "subscribers of the closed store, once subscribed to")
 		cpus.s.mu.Unlock()
@@ -621,7 +621,7 @@ var _ = ginkgo.Describe("NewStore WithEqual", func() {
 		s := NewStore[string, lazy, struct{}](WithEqual(func(a, b lazy) bool { return a.v == b.v }))
 		ginkgo.DeferCleanup(s.Close)
 		var changes atomic.Int32
-		ginkgo.DeferCleanup(s.Subscribe(func(Change[string, lazy, struct{}]) { changes.Add(1) }))
+		ginkgo.DeferCleanup(s.subscribe(func(Change[string, lazy, struct{}]) { changes.Add(1) }))
 		held := lazy{v: "a", cached: &atomic.Pointer[string]{}}
 		s.Feed("x", held)
 		Expect(changes.Load()).To(BeEquivalentTo(1))

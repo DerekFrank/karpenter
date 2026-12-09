@@ -21,7 +21,6 @@ limitations under the License.
 //     cluster.New aside, and outside pkg/state and pkg/cluster is called only from a controller's
 //     Register(context.Context, manager.Manager) error method, or a test: a controller passes its policy to a
 //     pkg/cluster builder, and builds nothing itself.
-//   - A New* function or constructor outside pkg/state and pkg/cluster subscribes to nothing.
 //   - A store pkg/cluster builds is shared, and is added to a manager only by cluster.State.Register; outside
 //     pkg/cluster no store can be reached to add, since pkg/cluster exports only Readers.
 //   - An object a store holds is the informer cache's, so it's never passed to a client write, nor read through
@@ -84,9 +83,9 @@ var derives = map[string]bool{"Derive": true, "DeriveFrom": true}
 // writes are the client methods that write the object they're passed with the server's response.
 var writes = map[string]bool{"Create": true, "Update": true, "Patch": true, "Delete": true}
 
-// readOnlyUses are the methods a Derive target can be called with that read nothing: a source, a subscription, the
-// sync gate and a close.
-var readOnlyUses = map[string]bool{"Source": true, "Subscribe": true, "Synced": true, "Close": true}
+// readOnlyUses are the methods a Derive target can be called with that read nothing: a source, the sync gate and a
+// close.
+var readOnlyUses = map[string]bool{"Source": true, "Synced": true, "Close": true}
 
 var Analyzer = &analysis.Analyzer{
 	Name:      "storelint",
@@ -146,15 +145,11 @@ func run(pass *analysis.Pass) (any, error) {
 
 func checkCall(pass *analysis.Pass, h *held, call *ast.CallExpr, stack []ast.Node) {
 	fn := enclosingFunc(stack)
-	constructor := isConstructor(fn) && !holdsState(pass.Pkg.Path())
 	if name, ok := builder(pass, call); ok && !holdsState(pass.Pkg.Path()) {
 		pass.Reportf(call.Pos(), "state.%s builds a store: build it in pkg/cluster, behind a builder a controller's Register(context.Context, manager.Manager) error calls with its policy", name)
 	}
 	if name, ok := clusterBuilder(pass, call); ok && !holdsState(pass.Pkg.Path()) && !registerMethod(pass, fn) {
 		pass.Reportf(call.Pos(), "%s builds a store: call it from a controller's Register(context.Context, manager.Manager) error", name)
-	}
-	if constructor && subscribes(pass, call) {
-		pass.Reportf(call.Pos(), "Subscribe in a constructor: subscribe in the controller's Register(context.Context, manager.Manager) error, or wake on a source")
 	}
 	if store, ok := addedSharedStore(pass, call); ok && !stateRegister(pass, fn) {
 		pass.Reportf(call.Pos(), "%s is a shared store: only cluster.State.Register adds it to the manager", types.ExprString(store))
@@ -180,16 +175,6 @@ func builder(pass *analysis.Pass, call *ast.CallExpr) (string, bool) {
 		return "", false
 	}
 	return fn.Name(), true
-}
-
-// subscribes returns whether call calls a Subscribe method declared in pkg/state or pkg/cluster.
-func subscribes(pass *analysis.Pass, call *ast.CallExpr) bool {
-	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
-	if !ok || fn.Name() != "Subscribe" || fn.Pkg() == nil {
-		return false
-	}
-	sig, ok := fn.Type().(*types.Signature)
-	return ok && sig.Recv() != nil && holdsState(fn.Pkg().Path())
 }
 
 // holdsState returns whether path is pkg/state itself or pkg/cluster, which build the shared state.
@@ -274,11 +259,6 @@ func exportBuilders(pass *analysis.Pass) {
 // stateConstructor returns whether fn is cluster.New, which builds the State every controller is given.
 func stateConstructor(fn *types.Func) bool {
 	return fn.Name() == "New" && fn.Pkg().Path() == clusterPkg && fn.Type().(*types.Signature).Recv() == nil
-}
-
-// isConstructor returns whether fn is a New* function or method.
-func isConstructor(fn *ast.FuncDecl) bool {
-	return fn != nil && strings.HasPrefix(fn.Name.Name, "New")
 }
 
 // registerMethod returns whether fn is a method Register(context.Context, manager.Manager) error.
@@ -610,7 +590,7 @@ func checkResults(pass *analysis.Pass, fn *types.Func) {
 }
 
 // checkWakeFilters reports a Derive whose target, a variable or field the package declares, is read only as a source:
-// every use of it is the Derive's target, a Source, Subscribe, Synced or Close call, or an assignment.
+// every use of it is the Derive's target, a Source, Synced or Close call, or an assignment.
 func checkWakeFilters(pass *analysis.Pass, in *inspector.Inspector) {
 	targets := map[types.Object]*ast.CallExpr{}
 	derivations := map[*ast.CallExpr]bool{}

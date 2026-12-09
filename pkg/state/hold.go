@@ -17,6 +17,7 @@ limitations under the License.
 package state
 
 import (
+	"fmt"
 	"iter"
 	"slices"
 	"time"
@@ -76,8 +77,8 @@ type onExpire struct{ fn func() }
 
 func (onExpire) deriveOption() {}
 
-// OnExpire is the option of a Derive that calls fn for each of its holds that expires, under the target store's lock,
-// such as to count holds whose caller never said what became of the object they were for. fn must not block.
+// OnExpire is the option of a Derivation that calls fn for each of its holds that expires, under the target store's
+// lock, such as to count holds whose caller never said what became of the object they were for. fn must not block.
 func OnExpire(fn func()) DeriveOption { return onExpire{fn: fn} }
 
 // Hold is a provisional contribution Reserve holds for a source, until the source's real contribution covers it,
@@ -100,7 +101,7 @@ func (h *Hold) Release() {
 // decision whose object will record it: such as the name of a NodeClaim about to be created, or of one about to be
 // patched. value is computed from source's real contribution, if it has one, so that a provisional contribution over
 // an object that already counts, such as a reboot's, carries everything else the object contributes. keys are one key
-// for a Derive keyed by one, and a set for a Derive keyed by a set.
+// for a Derivation keyed by one, and a set for a Derivation keyed by a set.
 //
 // The hold holds until the first of: source's real contribution covers it (Contribution.Covers); Release; ttl on the store's clock,
 // a ttl that isn't positive never expiring, nor any hold once the Derivation stops; the source object it's for going,
@@ -144,6 +145,38 @@ func (d *Derivation[K1, K2, O2, D2, C]) Set(source K1, keys []K2, value C, ttl t
 	defer store.unlock()
 	_, refused, ok := d.reserveLocked(source, keys, func(C, bool) C { return value }, expires, nil, true, admit)
 	return refused, ok
+}
+
+// SetAt is Set of a value the caller computed from the field as it read it, at version, its Version in the entry it
+// read: a read-modify-write of the field. If the field's version in the entry of any of keys has moved since, the
+// write is rejected with a *Conflict, holding nothing and leaving what source held as it was. SetAt doesn't retry: the
+// caller rereads the field and decides, whether to recompute its value and SetAt again, or to drop the write, as a
+// write whose effect the other one already made would. Without a conflict, it's Set: one refusal returns the key that
+// refused, and nil.
+func (d *Derivation[K1, K2, O2, D2, C]) SetAt(version uint64, source K1, keys []K2, value C, ttl time.Duration,
+	admit func(key K2, e Entry[O2, D2]) bool) (K2, bool, error) {
+	store := d.to
+	expires := d.expiresAt(ttl)
+	store.lock()
+	defer store.unlock()
+	var none K2
+	for _, k := range keys {
+		if current := store.entryLocked(k).versions.of(d.field.slot); current != version {
+			return none, false, &Conflict{Read: version, Current: current}
+		}
+	}
+	_, refused, ok := d.reserveLocked(source, keys, func(C, bool) C { return value }, expires, nil, true, admit)
+	return refused, ok, nil
+}
+
+// Conflict is SetAt's rejection of a write whose field another write moved since the caller read it.
+type Conflict struct {
+	// Read is the version the caller read, and Current the field's version at the write.
+	Read, Current uint64
+}
+
+func (c *Conflict) Error() string {
+	return fmt.Sprintf("the field moved from version %d to %d since it was read", c.Read, c.Current)
 }
 
 // ReserveEach holds value for each of sources in turn, as Reserve does, under one hold of the target store's lock, until
@@ -291,7 +324,7 @@ func (d *Derivation[K1, K2, O2, D2, C]) targetGoneLocked(key K2) {
 	}
 }
 
-// recordOf returns a hold's record of v for keys: a set for a Derive keyed by one, and the one key otherwise.
+// recordOf returns a hold's record of v for keys: a set for a Derivation keyed by one, and the one key otherwise.
 func (d *Derivation[K1, K2, O2, D2, C]) recordOf(keys []K2, v C) record[K2, C] {
 	if d.set {
 		return record[K2, C]{keys: sliceKeys(unique(keys)), set: true, value: v}
