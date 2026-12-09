@@ -30,6 +30,8 @@ import (
 // escalated it. It's held on the NodePool's entry with no TTL: disruption releases it once a drift replacement succeeds
 // or the NodePool has no drifted NodeClaims left, and it ends with the NodePool, or once another UID replaces it. Its
 // window is DriftWindow.
+//
+// +state:contribution=value
 type DriftBackoff struct {
 	// Level is how many failures armed or escalated the back-off since it was last reset, up to the level whose window
 	// saturates.
@@ -38,35 +40,14 @@ type DriftBackoff struct {
 	LastFailure time.Time
 }
 
-// Equal compares the level and the instant of the last failure: a time.Time's == also compares its monotonic reading
-// and location, which a copy of the same instant needn't share.
-func (b DriftBackoff) Equal(o DriftBackoff) bool {
-	return b.Level == o.Level && b.LastFailure.Equal(o.LastFailure)
-}
-
-// Update returns b, which sets the held-only field, as a state.Value does.
-func (b DriftBackoff) Update(DriftBackoff, DriftBackoff) DriftBackoff { return b }
-
-// Covers returns whether b is a back-off.
-func (b DriftBackoff) Covers(DriftBackoff) bool { return !b.Equal(DriftBackoff{}) }
-
 // DriftWindow is a NodePool's drift back-off window: the back-off level that armed it, and its end. It's held on the
 // NodePool's entry until its end, at which the store expires it.
+//
+// +state:contribution=value
 type DriftWindow struct {
 	Level int
 	Until time.Time
 }
-
-// Equal compares the level and the instant the window ends, as DriftBackoff.Equal does.
-func (w DriftWindow) Equal(o DriftWindow) bool {
-	return w.Level == o.Level && w.Until.Equal(o.Until)
-}
-
-// Update returns w, which sets the held-only field, as a state.Value does.
-func (w DriftWindow) Update(DriftWindow, DriftWindow) DriftWindow { return w }
-
-// Covers returns whether w is a window.
-func (w DriftWindow) Covers(DriftWindow) bool { return !w.Equal(DriftWindow{}) }
 
 // DriftBackoffOf returns the NodePool's drift back-off, held until it's reset: its level is 0 for a healthy NodePool.
 func DriftBackoffOf(e Entry) DriftBackoff { return e.Derived.DriftBackoff }

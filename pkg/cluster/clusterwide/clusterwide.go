@@ -57,7 +57,7 @@ type Derived struct {
 	NodeHealth node.Counts
 }
 
-// Store is the store of the cluster's one entry. Hand-written until state-gen generates it (B3).
+// Store is the store of the cluster's one entry.
 type Store = objectStore
 
 // NodeIndexes are the indexes the cluster's store puts on the Node store, which the Node store is built with: with a

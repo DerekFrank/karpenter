@@ -16,6 +16,8 @@ limitations under the License.
 
 package counter
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 
@@ -100,6 +102,8 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 }
 
 // published is what the controller writes of a NodePool's status.
+//
+// +state:equal
 type published struct {
 	Resources corev1.ResourceList
 	Nodes     *int64
@@ -115,18 +119,12 @@ func statusOf(nodePool clusternodepool.Entry) published {
 
 // wakeTile is what Reconcile reads of a NodePool's entry: whether it's managed, its StatusUsage, and the status it
 // publishes from it. The status terms reconcile a NodePool whose status something else wrote.
+//
+// +state:equal
 type wakeTile struct {
 	managed     bool
 	statusUsage corev1.ResourceList
 	status      published
-}
-
-// Equal compares the tiles semantically.
-func (t wakeTile) Equal(o wakeTile) bool {
-	return t.managed == o.managed &&
-		equality.Semantic.DeepEqual(t.statusUsage, o.statusUsage) &&
-		equality.Semantic.DeepEqual(t.status.Resources, o.status.Resources) &&
-		equality.Semantic.DeepEqual(t.status.Nodes, o.status.Nodes)
 }
 
 // wakes is the NodePool store narrowed to wakeTile.

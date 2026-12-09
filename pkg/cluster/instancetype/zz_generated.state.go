@@ -47,3 +47,37 @@ var OfferingFields = struct {
 }{
 	PriceOverlays: state.FieldAt(0, "instancetype.OfferingDerived.PriceOverlays", func(d *OfferingDerived) *PriceOverlays { return &d.PriceOverlays }, func(a, b PriceOverlays) bool { return a.Equal(b) }),
 }
+
+// CapacityAdjustmentEntry is an entry of the CapacityAdjustment store: a CapacityOverlays and its CapacityAdjustmentDerived.
+type CapacityAdjustmentEntry = state.Entry[CapacityOverlays, CapacityAdjustmentDerived]
+
+// CapacityAdjustmentReader reads the CapacityAdjustment store.
+type CapacityAdjustmentReader = state.Reader[Key, CapacityOverlays, CapacityAdjustmentDerived]
+
+// CapacityAdjustmentChange is a change of an entry of the CapacityAdjustment store.
+type CapacityAdjustmentChange = state.Change[Key, CapacityOverlays, CapacityAdjustmentDerived]
+
+// capacityAdjustmentObjectStore is the CapacityAdjustment store and its writes.
+type capacityAdjustmentObjectStore = state.Store[Key, CapacityOverlays, CapacityAdjustmentDerived]
+
+// CapacityAdjustmentFields are CapacityAdjustmentDerived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
+// which holds are made on, and a state.Field for any other.
+var CapacityAdjustmentFields = struct {
+}{}
+
+// PriceAdjustmentEntry is an entry of the PriceAdjustment store: a PriceOverlays and its PriceAdjustmentDerived.
+type PriceAdjustmentEntry = state.Entry[PriceOverlays, PriceAdjustmentDerived]
+
+// PriceAdjustmentReader reads the PriceAdjustment store.
+type PriceAdjustmentReader = state.Reader[OfferingKey, PriceOverlays, PriceAdjustmentDerived]
+
+// PriceAdjustmentChange is a change of an entry of the PriceAdjustment store.
+type PriceAdjustmentChange = state.Change[OfferingKey, PriceOverlays, PriceAdjustmentDerived]
+
+// priceAdjustmentObjectStore is the PriceAdjustment store and its writes.
+type priceAdjustmentObjectStore = state.Store[OfferingKey, PriceOverlays, PriceAdjustmentDerived]
+
+// PriceAdjustmentFields are PriceAdjustmentDerived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
+// which holds are made on, and a state.Field for any other.
+var PriceAdjustmentFields = struct {
+}{}

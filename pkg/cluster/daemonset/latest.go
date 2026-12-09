@@ -50,7 +50,10 @@ type Latest struct {
 func (l Latest) Sampled() bool { return l.Pod != types.NamespacedName{} }
 
 // latestContribution is one pod's contribution to its DaemonSet's Latest: its key, creation time and requests. The
-// zero latestContribution is no pod.
+// zero latestContribution is no pod. A pod at least as new as the sample, by creation time and then key, replaces it,
+// so that a change of the sampled pod itself replaces it.
+//
+// +state:contribution=latest,into=Latest,by=createdAt,tiebreak=pod,count=N
 type latestContribution struct {
 	pod       types.NamespacedName
 	createdAt time.Time
@@ -60,44 +63,3 @@ type latestContribution struct {
 func latestOf(k types.NamespacedName, o state.Object[*corev1.Pod]) latestContribution {
 	return latestContribution{pod: k, createdAt: o.Object.CreationTimestamp.Time, requests: resources.RequestsForPods(o.Object)}
 }
-
-// present returns whether c is a pod's.
-func (c latestContribution) present() bool { return c.pod != types.NamespacedName{} }
-
-// newerThan returns whether c's pod is at least as new as l's sample, by creation time and then key, so that a change
-// of the sampled pod itself replaces it.
-func (c latestContribution) newerThan(l Latest) bool {
-	if !c.createdAt.Equal(l.CreatedAt) {
-		return c.createdAt.After(l.CreatedAt)
-	}
-	if c.pod.Namespace != l.Pod.Namespace {
-		return c.pod.Namespace > l.Pod.Namespace
-	}
-	return c.pod.Name >= l.Pod.Name
-}
-
-// Update returns l with c in place of prev: N counts c in place of prev, and c's pod replaces the sample if it's at
-// least as new. A Latest of no pods is the zero Latest.
-func (c latestContribution) Update(l Latest, prev latestContribution) Latest {
-	if c.present() {
-		l.N++
-	}
-	if prev.present() {
-		l.N--
-	}
-	if l.N <= 0 {
-		return Latest{}
-	}
-	if c.present() && (!l.Sampled() || c.newerThan(l)) {
-		l.Pod, l.CreatedAt, l.Requests = c.pod, c.createdAt, c.requests
-	}
-	return l
-}
-
-// Equal compares the pod, its creation time and its requests, so a status change of a pod costs a comparison.
-func (c latestContribution) Equal(o latestContribution) bool {
-	return c.pod == o.pod && c.createdAt.Equal(o.createdAt) && resources.Resources(c.requests).Equal(resources.Resources(o.requests))
-}
-
-// Covers returns whether c is a pod's. Latest is never held.
-func (c latestContribution) Covers(latestContribution) bool { return c.present() }

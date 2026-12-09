@@ -38,3 +38,37 @@ func (a Latest) Equal(b Latest) bool {
 		a.CreatedAt.Equal(b.CreatedAt) &&
 		maps.EqualFunc(a.Requests, b.Requests, func(x, y resource.Quantity) bool { return x.Cmp(y) == 0 })
 }
+
+// Equal reports whether a and b are equal, field by field.
+func (a latestContribution) Equal(b latestContribution) bool {
+	return a.pod == b.pod &&
+		a.createdAt.Equal(b.createdAt) &&
+		maps.EqualFunc(a.requests, b.requests, func(x, y resource.Quantity) bool { return x.Cmp(y) == 0 })
+}
+
+// Update returns f with x in place of prev: the sample is the newest contribution seen, by createdAt and then
+// pod, and is kept until a contribution at least as new replaces it, so the removal of the sampled one
+// leaves the sample on it. f.N counts the contributions, and at 0 f is the zero Latest. A contribution
+// whose pod is zero is none.
+func (x latestContribution) Update(f Latest, prev latestContribution) Latest {
+	var none types.NamespacedName
+	if x.pod != none {
+		f.N++
+	}
+	if prev.pod != none {
+		f.N--
+	}
+	if f.N <= 0 {
+		return Latest{}
+	}
+	if x.pod != none && (f.Pod == none || x.createdAt.After(f.CreatedAt) || x.createdAt.Equal(f.CreatedAt) && (x.pod.Namespace > f.Pod.Namespace || x.pod.Namespace == f.Pod.Namespace && (x.pod.Name >= f.Pod.Name))) {
+		f.Pod, f.CreatedAt, f.Requests = x.pod, x.createdAt, x.requests
+	}
+	return f
+}
+
+// Covers returns whether x is a contribution: its pod isn't zero.
+func (x latestContribution) Covers(latestContribution) bool {
+	var none types.NamespacedName
+	return x.pod != none
+}

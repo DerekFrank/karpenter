@@ -98,8 +98,7 @@ func ProgressOf(e Entry) FeedProgress {
 // GenerationHolds are the holds on a held-only field of a NodeClass's entry, held for the NodeClass by its name.
 type GenerationHolds = state.Holds[string, string, status.Object, Derived, Generation]
 
-// Store is one kind of NodeClass's object store, keyed by name within the kind. Hand-written until state-gen generates
-// it (B3).
+// Store is one kind of NodeClass's object store, keyed by name within the kind.
 type Store = objectStore
 
 // Stores are the provider's NodeClasses: an object store for each kind GetSupportedNodeClasses returns, keyed by name

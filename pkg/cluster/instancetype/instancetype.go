@@ -98,16 +98,34 @@ type OfferingDerived struct {
 	PriceOverlays PriceOverlays // bounded: NodeOverlays matching the offering
 }
 
+// CapacityAdjustmentDerived are the fields derived about an instance type's capacity adjustments, the entries of the
+// synthetic store the NodeOverlay evaluation publishes them through (nodeoverlay.Adjustments): none.
+//
+// +state:derived:store=CapacityAdjustment,key=Key,object=CapacityOverlays
+type CapacityAdjustmentDerived struct{}
+
+// PriceAdjustmentDerived are the fields derived about an offering's price adjustments, the entries of the synthetic
+// store the NodeOverlay evaluation publishes them through (nodeoverlay.Adjustments): none.
+//
+// +state:derived:store=PriceAdjustment,key=OfferingKey,object=PriceOverlays
+type PriceAdjustmentDerived struct{}
+
+// CapacityAdjustmentStore is the store of the instance types' capacity adjustments.
+type CapacityAdjustmentStore = capacityAdjustmentObjectStore
+
+// PriceAdjustmentStore is the store of the offerings' price adjustments.
+type PriceAdjustmentStore = priceAdjustmentObjectStore
+
 // Entry is an instance type's entry.
 type Entry = InstanceTypeEntry
 
 // Reader reads the instance types.
 type Reader = InstanceTypeReader
 
-// Store is the instance type store. Hand-written until state-gen generates it (B3).
+// Store is the instance type store.
 type Store = instanceTypeObjectStore
 
-// OfferingStore is the offering store. Hand-written until state-gen generates it (B3).
+// OfferingStore is the offering store.
 type OfferingStore = offeringObjectStore
 
 // Stores are the provider's instance types, by NodeClass and name, and their offerings, by NodeClass, instance type
@@ -151,15 +169,15 @@ var byNodeClass = state.OrderedIndexOn(func(k Key, e Entry) []v1.NodeClassRefere
 // fields from capacity and price, the synthetic stores of the adjustments (nodeoverlay.Adjustments), keyed as the
 // entries are: capacity, by instance type, onto Derived.CapacityOverlays, and price, by offering, onto
 // OfferingDerived.PriceOverlays, each with a one-key DerivedField.
-func New(ctx context.Context, nodeClasses *nodeclass.Stores, capacity state.Reader[Key, CapacityOverlays, struct{}],
-	price state.Reader[OfferingKey, PriceOverlays, struct{}]) *Stores {
+func New(ctx context.Context, nodeClasses *nodeclass.Stores, capacity CapacityAdjustmentReader,
+	price PriceAdjustmentReader) *Stores {
 	// publish feeds the object it holds again for an equal instance type or offering, so identity is equality; a
 	// DeepEqual would walk the provider's Requirements while another publish of the same shared values prints them.
 	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived](
 		state.WithEqual(func(a, b Offering) bool { return a == b }),
 		state.WithDerived(state.DerivedFieldOf[OfferingKey, Offering](state.EntrySubset(price),
-			func(k OfferingKey, _ state.Entry[PriceOverlays, struct{}]) OfferingKey { return k },
-			func(_ OfferingKey, e state.Entry[PriceOverlays, struct{}]) state.Value[PriceOverlays] {
+			func(k OfferingKey, _ PriceAdjustmentEntry) OfferingKey { return k },
+			func(_ OfferingKey, e PriceAdjustmentEntry) state.Value[PriceOverlays] {
 				return state.Value[PriceOverlays]{V: e.Object}
 			},
 			func(f *OfferingDerived) *PriceOverlays { return &f.PriceOverlays })))
@@ -167,8 +185,8 @@ func New(ctx context.Context, nodeClasses *nodeclass.Stores, capacity state.Read
 		state.WithEqual(func(a, b Object) bool { return a == b }),
 		state.WithIndex(byNodeClass),
 		state.WithDerived(state.DerivedFieldOf[Key, Object](state.EntrySubset(capacity),
-			func(k Key, _ state.Entry[CapacityOverlays, struct{}]) Key { return k },
-			func(_ Key, e state.Entry[CapacityOverlays, struct{}]) state.Value[CapacityOverlays] {
+			func(k Key, _ CapacityAdjustmentEntry) Key { return k },
+			func(_ Key, e CapacityAdjustmentEntry) state.Value[CapacityOverlays] {
 				return state.Value[CapacityOverlays]{V: e.Object}
 			},
 			func(f *Derived) *CapacityOverlays { return &f.CapacityOverlays })),

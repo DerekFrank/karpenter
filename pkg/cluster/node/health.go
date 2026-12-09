@@ -32,16 +32,17 @@ import (
 
 // Counts count the Nodes cluster state tracks, with or without a NodeClaim, and the unhealthy ones among them, as a
 // field of the entry they count toward, such as a NodePool's NodeHealth or the cluster's.
+//
+// +state:equal
 type Counts struct {
 	Nodes     int
 	Unhealthy int
 }
 
-// Equal reports whether the counts are the same.
-func (n Counts) Equal(o Counts) bool { return n == o }
-
 // Count is a Node's contribution to its Counts: one node, and one unhealthy node if it's unhealthy. The zero Count
 // contributes nothing, so its Update takes prev out.
+//
+// +state:contribution=sum,into=Counts
 type Count struct {
 	nodes     state.Count
 	unhealthy state.Count
@@ -51,17 +52,6 @@ type Count struct {
 func NewCount(unhealthy bool) Count {
 	return Count{nodes: 1, unhealthy: lo.Ternary[state.Count](unhealthy, 1, 0)}
 }
-
-func (n Count) Update(f Counts, prev Count) Counts {
-	f.Nodes = n.nodes.Update(f.Nodes, prev.nodes)
-	f.Unhealthy = n.unhealthy.Update(f.Unhealthy, prev.unhealthy)
-	return f
-}
-
-// Covers returns false: nothing reserves against the field, and a hold of it ends only by Release or expiry.
-func (Count) Covers(Count) bool { return false }
-
-func (n Count) Equal(o Count) bool { return n == o }
 
 // Unhealthy are the unhealthy Nodes of node health counts a controller derived with its own policy, by the key of the
 // entry the counts are on: clusterwide.TheCluster, from clusterwide.Store.DeriveNodeHealth, or a NodePool's name, from

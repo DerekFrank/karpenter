@@ -11,6 +11,31 @@ import (
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 )
 
+// Equal reports whether a and b are equal, field by field.
+func (a Counts) Equal(b Counts) bool {
+	return a.Nodes == b.Nodes &&
+		a.Unhealthy == b.Unhealthy
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a Count) Equal(b Count) bool {
+	return a.nodes.Equal(b.nodes) &&
+		a.unhealthy.Equal(b.unhealthy)
+}
+
+// Update returns f with x in place of prev, field by field: the zero Count contributes nothing.
+func (x Count) Update(f Counts, prev Count) Counts {
+	f.Nodes = f.Nodes + (int(x.nodes) - int(prev.nodes))
+	f.Unhealthy = f.Unhealthy + (int(x.unhealthy) - int(prev.unhealthy))
+	return f
+}
+
+// Covers returns whether x adds anything.
+func (x Count) Covers(Count) bool {
+	return x.nodes != 0 ||
+		x.unhealthy != 0
+}
+
 // Entry is an entry of the Node store: a *corev1.Node and its Derived.
 type Entry = state.Entry[*corev1.Node, Derived]
 

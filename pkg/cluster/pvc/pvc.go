@@ -18,6 +18,8 @@ limitations under the License.
 // and feeds them. See pkg/state/AGENTS.md.
 package pvc
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"k8s.io/apimachinery/pkg/types"
 
@@ -27,6 +29,8 @@ import (
 // Driver is a PersistentVolumeClaim's CSI driver, which Karpenter resolves with I/O from the PVC's
 // PersistentVolume or StorageClass: a synthetic object, fed by the PVC driver controller. Driver is empty for a PVC
 // whose volume no driver limits.
+//
+// +state:equal
 type Driver struct {
 	Driver string
 	// Resolved is true for every driver the store holds, so that a PVC whose volume no driver limits, "", isn't the
@@ -34,22 +38,18 @@ type Driver struct {
 	Resolved bool
 }
 
-// Equal compares the drivers.
-func (d Driver) Equal(o Driver) bool { return d == o }
-
-// Entry is a PVC's entry.
-type Entry = state.Entry[Driver, struct{}]
-
-// Reader reads the PVC driver store. Hand-written until state-gen generates it (B3).
-type Reader = state.Reader[types.NamespacedName, Driver, struct{}]
+// Derived are the fields derived about a PVC's driver: none.
+//
+// +state:derived:store=PVC,key=types.NamespacedName,object=Driver
+type Derived struct{}
 
 // Store is the resolved CSI drivers of the PersistentVolumeClaims, by namespaced name, which the PVC driver controller
-// feeds. Each PVC's driver carries to the Volumes of the pods that mount it (pod's DeriveVolumes), which a pod's
-// contribution to its Node's usage reads. Hand-written until state-gen generates it (B3).
-type Store = state.Store[types.NamespacedName, Driver, struct{}]
+// feeds. Each PVC's driver carries to the Volumes of the pods that mount it (pod.New's volumes), which a pod's
+// contribution to its Node's usage reads.
+type Store = objectStore
 
 // New returns the PVC driver store.
-func New() *Store { return state.NewStore[types.NamespacedName, Driver, struct{}]() }
+func New() *Store { return state.NewStore[types.NamespacedName, Driver, Derived]() }
 
 // Resolved returns whether cluster state holds the PVC's driver.
 func Resolved(r Reader, pvc types.NamespacedName) bool {

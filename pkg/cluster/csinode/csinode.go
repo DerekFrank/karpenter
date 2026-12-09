@@ -24,17 +24,18 @@ import (
 	"github.com/awslabs/operatorpkg/state/overlay"
 )
 
-// Entry is a CSINode's entry.
-type Entry = state.Entry[*storagev1.CSINode, struct{}]
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
 
-// Reader reads the CSINode store. Hand-written until state-gen generates it (B3).
-type Reader = state.Reader[string, *storagev1.CSINode, struct{}]
+// Derived are the fields derived about a CSINode: none.
+//
+// +state:derived:store=CSINode,key=string,object=*storagev1.CSINode
+type Derived struct{}
 
 // Store is the CSINodes, by name, which is their Node's: an object store. Each one's drivers count the volumes its Node
-// can attach, on its Node's entry. Hand-written until state-gen generates it (B3).
-type Store = state.Store[string, *storagev1.CSINode, struct{}]
+// can attach, on its Node's entry.
+type Store = objectStore
 
 // New returns the CSINode store, which follows from, the newest version of each CSINode.
 func New(from *overlay.Source) *Store {
-	return state.NewObjectStore[string, *storagev1.CSINode, struct{}](from)
+	return state.NewObjectStore[string, *storagev1.CSINode, Derived](from)
 }

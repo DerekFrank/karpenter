@@ -10,6 +10,23 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
+// Equal reports whether a and b are equal, field by field.
+func (a disruptionInputs) Equal(b disruptionInputs) bool {
+	return a.Launched == b.Launched &&
+		a.Linked == b.Linked &&
+		a.Deleting == b.Deleting &&
+		a.Drifted == b.Drifted &&
+		a.Consolidatable == b.Consolidatable &&
+		a.Rebooting == b.Rebooting &&
+		a.DoNotDisrupt == b.DoNotDisrupt &&
+		a.BufferPods == b.BufferPods &&
+		a.Initialized == b.Initialized &&
+		a.NodeDoNotDisrupt == b.NodeDoNotDisrupt &&
+		a.Pods == b.Pods &&
+		a.Terminating == b.Terminating &&
+		a.DoNotDisruptPods == b.DoNotDisruptPods
+}
+
 // Entry is an entry of the NodeClaim store: a *v1.NodeClaim and its Derived.
 type Entry = state.Entry[*v1.NodeClaim, Derived]
 

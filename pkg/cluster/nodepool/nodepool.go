@@ -112,27 +112,17 @@ type Derived struct {
 
 // NodeClaimCounts are a NodePool's NodeClaims by state, and a NodeClaim's contribution to them: one active, or one
 // deleting. It's its own contribution, so that a NodeClaim about to be created is held on it.
+//
+// +state:contribution=sum
 type NodeClaimCounts struct {
 	Active   int
 	Deleting int
 }
 
-// Update returns f with c in place of prev.
-func (c NodeClaimCounts) Update(f NodeClaimCounts, prev NodeClaimCounts) NodeClaimCounts {
-	return NodeClaimCounts{Active: f.Active + c.Active - prev.Active, Deleting: f.Deleting + c.Deleting - prev.Deleting}
-}
-
-// Equal compares the counts directly, so an unchanged contribution costs a comparison and no reflection.
-func (c NodeClaimCounts) Equal(o NodeClaimCounts) bool { return c == o }
-
-// Covers returns true: a NodeClaim counts against the node limit from the moment it exists, active or deleting.
-func (NodeClaimCounts) Covers(NodeClaimCounts) bool { return true }
-
 // Store holds each NodePool's entry, by name: the NodePool and its Derived fields, and what's held against each
 // NodePool's node and resource limits for NodeClaims about to be created. Read it through its Reader: Get and List
 // return the NodePool, a deep copy unless client.UnsafeDisableDeepCopy, with its fields. Its fields count what counts
 // toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
-// Hand-written until state-gen generates it (B3).
 type Store = objectStore
 
 // legacyUnhealthyByNodePool indexes each tracked Node that the legacy unhealthy policy accepts under its NodePool.
@@ -183,7 +173,7 @@ func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nod
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim, nodeClaimDisruptionOf,
 			func(f *Derived) *Disruption { return &f.Disruption }, expired)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim,
-			func(_ string, e nodeclaim.Entry) costSum { return costSum(nodeclaim.CostOf(e.Derived.Cost)) },
+			func(_ string, e nodeclaim.Entry) costSum { return costSum{cost: nodeclaim.CostOf(e.Derived.Cost)} },
 			func(f *Derived) *nodeclaim.Cost { return &f.Cost })),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodes), nodePoolOfNodeObject,
 			func(_ string, t node.Object) node.Count {
@@ -312,14 +302,8 @@ func nodeClaimDrifted(_ string, t nodeclaim.Object) state.Count {
 
 // costSum is a contribution of a nodeclaim.Cost to a field that sums every source's. The zero costSum contributes
 // nothing.
-type costSum nodeclaim.Cost
-
-// Update returns f with x in place of prev.
-func (x costSum) Update(f nodeclaim.Cost, prev costSum) nodeclaim.Cost {
-	return f + nodeclaim.Cost(x) - nodeclaim.Cost(prev)
+//
+// +state:contribution=count,into=nodeclaim.Cost
+type costSum struct {
+	cost nodeclaim.Cost
 }
-
-// Covers returns false: nothing reserves against the field, and a hold of it ends only by Release or expiry.
-func (costSum) Covers(costSum) bool { return false }
-
-func (x costSum) Equal(o costSum) bool { return x == o }

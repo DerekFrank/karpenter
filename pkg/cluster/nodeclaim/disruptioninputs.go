@@ -46,6 +46,8 @@ var DisruptionInputs = state.SubsetSpec[string, *v1.NodeClaim, Derived, disrupti
 // Node. A NodeClaim's other changes, such as its nomination for a pending pod each scheduling pass, change none of
 // them. A pod counts on its Node until it's terminal or gone, so a pod's status, its other labels and annotations, and
 // pods waiting to schedule change nothing; nor does the Node's status heartbeat.
+//
+// +state:equal
 type disruptionInputs struct {
 	Launched       bool
 	Linked         bool
@@ -62,9 +64,6 @@ type disruptionInputs struct {
 	Terminating      int
 	DoNotDisruptPods int
 }
-
-// Equal compares the inputs field by field.
-func (in disruptionInputs) Equal(o disruptionInputs) bool { return in == o }
 
 func disruptionInputsOf(_ string, e Entry) disruptionInputs {
 	nc := e.Object

@@ -46,6 +46,8 @@ type Derived struct {
 
 // Validation is the evaluation's validation of a NodeOverlay at a generation: valid, with no Reason, or invalid, with
 // the Reason and Message the NodeOverlay's ValidationSucceeded condition reports.
+//
+// +state:contribution=value
 type Validation struct {
 	// Generation is the generation of the NodeOverlay the evaluation validated, zero before it validated any.
 	Generation int64
@@ -62,15 +64,6 @@ const (
 	ReasonConflict = "Conflict"
 )
 
-// Equal compares the validations.
-func (v Validation) Equal(o Validation) bool { return v == o }
-
-// Update returns v, which sets the held-only field, as a state.Value does.
-func (v Validation) Update(Validation, Validation) Validation { return v }
-
-// Covers returns whether v validated anything.
-func (v Validation) Covers(Validation) bool { return v != Validation{} }
-
 // Valid returns whether the validation found the NodeOverlay valid.
 func (v Validation) Valid() bool { return v.Reason == "" }
 
@@ -78,7 +71,6 @@ func (v Validation) Valid() bool { return v.Reason == "" }
 func ValidationOf(e Entry) Validation { return e.Derived.Validation }
 
 // Store is the NodeOverlays, an object store by name, which follows them with the NodeOverlay feature gate.
-// Hand-written until state-gen generates it (B3).
 type Store = objectStore
 
 // New returns the NodeOverlay store, following from.
@@ -117,27 +109,27 @@ func (s *Validations) Validate(name string, uid types.UID, v Validation) bool {
 //
 //storelint:hydrator
 type Adjustments struct {
-	capacity *state.Store[instancetype.Key, instancetype.CapacityOverlays, struct{}]
-	price    *state.Store[instancetype.OfferingKey, instancetype.PriceOverlays, struct{}]
+	capacity *instancetype.CapacityAdjustmentStore
+	price    *instancetype.PriceAdjustmentStore
 }
 
 // NewAdjustments returns the handle of the NodeOverlays' adjustments, which the instance type store is built from
 // (Capacity and Price).
 func NewAdjustments() *Adjustments {
 	return &Adjustments{
-		capacity: state.NewStore[instancetype.Key, instancetype.CapacityOverlays, struct{}](),
-		price:    state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, struct{}](),
+		capacity: state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived](),
+		price:    state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived](),
 	}
 }
 
 // Capacity is the capacity adjustments' Reader, which the instance type store derives each entry's CapacityOverlays
 // from.
-func (a *Adjustments) Capacity() state.Reader[instancetype.Key, instancetype.CapacityOverlays, struct{}] {
+func (a *Adjustments) Capacity() instancetype.CapacityAdjustmentReader {
 	return a.capacity.Reader
 }
 
 // Price is the price adjustments' Reader, which the offering store derives each entry's PriceOverlays from.
-func (a *Adjustments) Price() state.Reader[instancetype.OfferingKey, instancetype.PriceOverlays, struct{}] {
+func (a *Adjustments) Price() instancetype.PriceAdjustmentReader {
 	return a.price.Reader
 }
 

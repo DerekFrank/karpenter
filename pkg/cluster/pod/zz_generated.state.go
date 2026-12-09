@@ -32,3 +32,38 @@ var Fields = struct {
 	Progress:   state.HoldableFieldAt[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived](1, "pod.Derived.Progress", func(d *Derived) *Progress { return &d.Progress }),
 	Scheduling: state.HoldableFieldAt[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived](2, "pod.Derived.Scheduling", func(d *Derived) *SchedulingFields { return &d.Scheduling }),
 }
+
+// Equal reports whether a and b are equal, field by field.
+func (a SchedulingFields) Equal(b SchedulingFields) bool {
+	return a.NodeClaim == b.NodeClaim &&
+		a.AckedAt.Equal(b.AckedAt) &&
+		a.DecidedAt.Equal(b.DecidedAt) &&
+		a.SchedulableAt.Equal(b.SchedulableAt)
+}
+
+// Update returns x, which sets the field: the zero SchedulingFields, which removes a source, zeroes it.
+func (x SchedulingFields) Update(SchedulingFields, SchedulingFields) SchedulingFields {
+	return x
+}
+
+// Covers returns whether x isn't the zero SchedulingFields, compared as Equal compares.
+func (x SchedulingFields) Covers(SchedulingFields) bool {
+	return !x.Equal(SchedulingFields{})
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a Progress) Equal(b Progress) bool {
+	return a.Pending == b.Pending &&
+		a.Started == b.Started &&
+		a.Bound == b.Bound
+}
+
+// Update returns x, which sets the field: the zero Progress, which removes a source, zeroes it.
+func (x Progress) Update(Progress, Progress) Progress {
+	return x
+}
+
+// Covers returns whether x isn't the zero Progress, compared as Equal compares.
+func (x Progress) Covers(Progress) bool {
+	return !x.Equal(Progress{})
+}

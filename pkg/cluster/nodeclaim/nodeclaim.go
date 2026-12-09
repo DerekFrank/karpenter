@@ -166,7 +166,6 @@ type LinkedNode struct {
 //
 // It's the one object store with a filter: a NodeClaim of another provider's node class is no node of Karpenter's, and
 // every reader, a DerivedField's key, a List, a Get and a controller's source, would otherwise have to leave it out.
-// Hand-written until state-gen generates it (B3).
 type Store = objectStore
 
 // objectOf is the object subset of a NodeClaim's entry, for an index or a DerivedField that reads the NodeClaim alone,

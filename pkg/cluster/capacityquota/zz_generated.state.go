@@ -31,3 +31,11 @@ var Fields = struct {
 	Used:     state.HoldableFieldAt[string, string, *autoscalingv1beta1.CapacityQuota, Derived](1, "capacityquota.Derived.Used", func(d *Derived) *resources.Resources { return &d.Used }),
 	Counted:  state.FieldAt(2, "capacityquota.Derived.Counted", func(d *Derived) *resources.Resources { return &d.Counted }, func(a, b resources.Resources) bool { return a.Equal(b) }),
 }
+
+// Equal reports whether a and b are equal, field by field.
+func (a quotaInputs) Equal(b quotaInputs) bool {
+	return a.nodeClaim == b.nodeClaim &&
+		a.node == b.node &&
+		a.requirements.Equal(b.requirements) &&
+		a.largest.Equal(b.largest)
+}

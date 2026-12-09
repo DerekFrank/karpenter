@@ -17,8 +17,6 @@ limitations under the License.
 package nodepool
 
 import (
-	"slices"
-
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -71,6 +69,8 @@ type RegistrationOutcome struct {
 // (NodePoolFields.Registration). The NodeClaim lifecycle controller is its one writer; the registration health
 // controller derives the NodePool's NodeRegistrationHealthy condition from it. It goes with the NodePool, or once a
 // NodePool of another UID takes its name.
+//
+// +state:contribution=value
 type Registration struct {
 	// RegistrationKey is the NodePool and spec the outcomes are of. Outcomes recorded for an earlier NodePool of the same
 	// name, or an earlier spec, don't count.
@@ -81,17 +81,6 @@ type Registration struct {
 	// Reason and Message are the newest failed outcome's.
 	Reason, Message string
 }
-
-// Equal reports whether the registrations are the same.
-func (r Registration) Equal(o Registration) bool {
-	return r.RegistrationKey == o.RegistrationKey && slices.Equal(r.Outcomes, o.Outcomes) && r.Reason == o.Reason && r.Message == o.Message
-}
-
-// Update returns r, which sets the held-only field, as a state.Value does.
-func (r Registration) Update(Registration, Registration) Registration { return r }
-
-// Covers returns whether r records anything.
-func (r Registration) Covers(Registration) bool { return !r.Equal(Registration{}) }
 
 // RegistrationHealth is a NodePool's registration health from its recorded outcomes, with the newest failure's reason
 // and message once it's unhealthy.
@@ -138,14 +127,13 @@ func RegistrationOf(nodePools Reader, name string) Registration {
 
 // registrationInputs are what the registration health controller reads of a NodePool's entry: the NodePool's
 // generation, and the spec and health of its recorded outcomes.
+//
+// +state:equal
 type registrationInputs struct {
 	generation int64
 	key        RegistrationKey
 	health     RegistrationHealth
 }
-
-// Equal reports whether the inputs are the same.
-func (r registrationInputs) Equal(o registrationInputs) bool { return r == o }
 
 // RegistrationSource enqueues each NodePool, by name, at startup, on a NodePool spec change, and when a recorded
 // outcome changes its health, and not on the NodePool's every status update: the NodePool store narrowed to its

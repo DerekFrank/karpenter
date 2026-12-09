@@ -84,8 +84,7 @@ func (d CSIDrivers) Equal(o CSIDrivers) bool { return equality.Semantic.DeepEqua
 // only the scheduler, the metrics and the controllers keyed by Node read it. A managed Node is read through its
 // NodeClaim's entry, which carries it; an unmanaged Node has no owning NodeClaim and no karpenter.sh/nodepool label, and
 // is read from this store, through UnmanagedNodes. A controller that matches a NodeClaim to its Nodes by providerID,
-// and so needs every Node with it, linked or not, reads them through ByProviderID. Hand-written until state-gen
-// generates it (B3).
+// and so needs every Node with it, linked or not, reads them through ByProviderID.
 type Store = objectStore
 
 // ObjectSubset is the Subset of each Node's entry that is the Node.

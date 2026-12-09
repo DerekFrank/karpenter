@@ -58,6 +58,8 @@ type Derived struct {
 }
 
 // SchedulingFields are what Karpenter decides about a pod as it schedules it. Each time is set once, the first time.
+//
+// +state:contribution=value
 type SchedulingFields struct {
 	// AckedAt is when the provisioner first saw the pod as pending.
 	AckedAt time.Time
@@ -69,31 +71,15 @@ type SchedulingFields struct {
 	NodeClaim string
 }
 
-// Equal reports whether the fields are the same.
-func (f SchedulingFields) Equal(o SchedulingFields) bool { return f == o }
-
-// Update returns f, which sets the held-only field, as a state.Value does: the zero SchedulingFields zeroes it.
-func (f SchedulingFields) Update(SchedulingFields, SchedulingFields) SchedulingFields { return f }
-
-// Covers returns whether f sets anything.
-func (f SchedulingFields) Covers(SchedulingFields) bool { return f != SchedulingFields{} }
-
 // Progress is what the pod metrics have seen of a pod: whether they saw it pending, and whether they've observed its
 // startup and its bound durations, each observed once.
+//
+// +state:contribution=value
 type Progress struct {
 	Pending bool
 	Started bool
 	Bound   bool
 }
-
-// Equal reports whether the progress is the same.
-func (p Progress) Equal(o Progress) bool { return p == o }
-
-// Update returns p, which sets the held-only field, as a state.Value does: the zero Progress zeroes it.
-func (p Progress) Update(Progress, Progress) Progress { return p }
-
-// Covers returns whether p records anything.
-func (p Progress) Covers(Progress) bool { return p != Progress{} }
 
 // Progresses is the handle of what the pod metrics have seen of each pod, for the pod metrics, its one writer: a
 // held-only field of the pod's entry (+state:holds), read as Derived.Progress, so that it goes with the pod, or once
@@ -119,7 +105,7 @@ func (p *Progresses) Record(key types.NamespacedName, progress Progress) {
 		func(_ types.NamespacedName, e Entry) bool { return e.Object != nil })
 }
 
-// Store is the pods, by namespaced name: an object store. Hand-written until state-gen generates it (B3).
+// Store is the pods, by namespaced name: an object store.
 type Store = objectStore
 
 var (

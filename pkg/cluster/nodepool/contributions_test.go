@@ -85,7 +85,7 @@ var _ = ginkgo.Describe("NodePool", func() {
 			}
 		}
 		for _, b := range []nodeclaim.Cost{0, base.Cost} {
-			statetest.ExpectContribution(ginkgo.GinkgoT(), b, costSum(nodeclaim.CostOf(0.1)), costSum(nodeclaim.CostOf(0.2)))
+			statetest.ExpectContribution(ginkgo.GinkgoT(), b, costSum{cost: nodeclaim.CostOf(0.1)}, costSum{cost: nodeclaim.CostOf(0.2)})
 		}
 		// A NodeClaim's whole usage leaving drops the resources it zeroes, and an empty NodePool's usage is nil.
 		f := Usage{}.Update(launched.Update(Usage{}, Usage{}), launched)

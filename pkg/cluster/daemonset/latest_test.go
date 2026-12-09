@@ -103,7 +103,7 @@ var _ = ginkgo.Describe("Latest", func() {
 				case r.IntN(3) == 0:
 					delete(current, name)
 					l = zero.Update(l, prev)
-				case prev.present():
+				case prev.Covers(latestContribution{}):
 					// A change of the pod's requests, at its creation time.
 					next := pod(name, prev.createdAt.Sub(base), fmt.Sprint(r.IntN(9)+1))
 					current[name] = next
@@ -115,7 +115,7 @@ var _ = ginkgo.Describe("Latest", func() {
 					next := pod(name, time.Duration(r.IntN(20))*time.Second, fmt.Sprint(r.IntN(9)+1))
 					current[name] = next
 					l = next.Update(l, zero)
-					if !newest.present() || next.newerThan(Latest{Pod: newest.pod, CreatedAt: newest.createdAt}) {
+					if !newest.Covers(latestContribution{}) || newerThan(next, Latest{Pod: newest.pod, CreatedAt: newest.createdAt}) {
 						newest = next
 					}
 				}
@@ -151,3 +151,15 @@ var _ = ginkgo.Describe("Latest", func() {
 		Expect(pod("a", 0, "1").Equal(pod("a", time.Second, "1"))).To(BeFalse())
 	})
 })
+
+// newerThan returns whether c's pod is at least as new as l's sample, by creation time and then key: the order the
+// generated Update samples by, written out as the oracle the random walk checks it against.
+func newerThan(c latestContribution, l Latest) bool {
+	if !c.createdAt.Equal(l.CreatedAt) {
+		return c.createdAt.After(l.CreatedAt)
+	}
+	if c.pod.Namespace != l.Pod.Namespace {
+		return c.pod.Namespace > l.Pod.Namespace
+	}
+	return c.pod.Name >= l.Pod.Name
+}

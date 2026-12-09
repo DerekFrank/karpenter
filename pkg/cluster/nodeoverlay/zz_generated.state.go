@@ -26,3 +26,20 @@ var Fields = struct {
 }{
 	Validation: karpenterstate.HoldableFieldAt[string, string, *v1alpha1.NodeOverlay, Derived](0, "nodeoverlay.Derived.Validation", func(d *Derived) *Validation { return &d.Validation }),
 }
+
+// Equal reports whether a and b are equal, field by field.
+func (a Validation) Equal(b Validation) bool {
+	return a.Generation == b.Generation &&
+		a.Reason == b.Reason &&
+		a.Message == b.Message
+}
+
+// Update returns x, which sets the field: the zero Validation, which removes a source, zeroes it.
+func (x Validation) Update(Validation, Validation) Validation {
+	return x
+}
+
+// Covers returns whether x isn't the zero Validation, compared as Equal compares.
+func (x Validation) Covers(Validation) bool {
+	return !x.Equal(Validation{})
+}

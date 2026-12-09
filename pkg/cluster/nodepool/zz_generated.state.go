@@ -4,6 +4,7 @@ package nodepool
 
 import (
 	"maps"
+	"slices"
 
 	"github.com/awslabs/operatorpkg/state"
 	corev1 "k8s.io/api/core/v1"
@@ -12,6 +13,38 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 )
+
+// Equal reports whether a and b are equal, field by field.
+func (a DriftBackoff) Equal(b DriftBackoff) bool {
+	return a.Level == b.Level &&
+		a.LastFailure.Equal(b.LastFailure)
+}
+
+// Update returns x, which sets the field: the zero DriftBackoff, which removes a source, zeroes it.
+func (x DriftBackoff) Update(DriftBackoff, DriftBackoff) DriftBackoff {
+	return x
+}
+
+// Covers returns whether x isn't the zero DriftBackoff, compared as Equal compares.
+func (x DriftBackoff) Covers(DriftBackoff) bool {
+	return !x.Equal(DriftBackoff{})
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a DriftWindow) Equal(b DriftWindow) bool {
+	return a.Level == b.Level &&
+		a.Until.Equal(b.Until)
+}
+
+// Update returns x, which sets the field: the zero DriftWindow, which removes a source, zeroes it.
+func (x DriftWindow) Update(DriftWindow, DriftWindow) DriftWindow {
+	return x
+}
+
+// Covers returns whether x isn't the zero DriftWindow, compared as Equal compares.
+func (x DriftWindow) Covers(DriftWindow) bool {
+	return !x.Equal(DriftWindow{})
+}
 
 // Entry is an entry of the NodePool store: a *v1.NodePool and its Derived.
 type Entry = state.Entry[*v1.NodePool, Derived]
@@ -55,4 +88,63 @@ var Fields = struct {
 	DriftBackoff:      state.HoldableFieldAt[string, string, *v1.NodePool, Derived](9, "nodepool.Derived.DriftBackoff", func(d *Derived) *DriftBackoff { return &d.DriftBackoff }),
 	DriftWindow:       state.HoldableFieldAt[string, string, *v1.NodePool, Derived](10, "nodepool.Derived.DriftWindow", func(d *Derived) *DriftWindow { return &d.DriftWindow }),
 	Registration:      state.HoldableFieldAt[string, string, *v1.NodePool, Derived](11, "nodepool.Derived.Registration", func(d *Derived) *Registration { return &d.Registration }),
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a NodeClaimCounts) Equal(b NodeClaimCounts) bool {
+	return a.Active == b.Active &&
+		a.Deleting == b.Deleting
+}
+
+// Update returns f with x in place of prev, field by field: the zero NodeClaimCounts contributes nothing.
+func (x NodeClaimCounts) Update(f NodeClaimCounts, prev NodeClaimCounts) NodeClaimCounts {
+	f.Active = f.Active + (x.Active - prev.Active)
+	f.Deleting = f.Deleting + (x.Deleting - prev.Deleting)
+	return f
+}
+
+// Covers returns whether x adds anything.
+func (x NodeClaimCounts) Covers(NodeClaimCounts) bool {
+	return x.Active != 0 ||
+		x.Deleting != 0
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a costSum) Equal(b costSum) bool {
+	return a.cost == b.cost
+}
+
+// Update returns f with x in place of prev, field by field: the zero costSum contributes nothing.
+func (x costSum) Update(f nodeclaim.Cost, prev costSum) nodeclaim.Cost {
+	return f + (x.cost - prev.cost)
+}
+
+// Covers returns whether x adds anything.
+func (x costSum) Covers(costSum) bool {
+	return x.cost != 0
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a Registration) Equal(b Registration) bool {
+	return a.Reason == b.Reason &&
+		a.Message == b.Message &&
+		a.RegistrationKey == b.RegistrationKey &&
+		slices.Equal(a.Outcomes, b.Outcomes)
+}
+
+// Update returns x, which sets the field: the zero Registration, which removes a source, zeroes it.
+func (x Registration) Update(Registration, Registration) Registration {
+	return x
+}
+
+// Covers returns whether x isn't the zero Registration, compared as Equal compares.
+func (x Registration) Covers(Registration) bool {
+	return !x.Equal(Registration{})
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a registrationInputs) Equal(b registrationInputs) bool {
+	return a.generation == b.generation &&
+		a.key == b.key &&
+		a.health == b.health
 }

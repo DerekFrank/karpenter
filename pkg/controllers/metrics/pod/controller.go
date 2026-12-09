@@ -16,6 +16,8 @@ limitations under the License.
 
 package pod
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 	"fmt"
@@ -275,13 +277,12 @@ func (c *Controller) Source() source.SyncingSource {
 }
 
 // observed is what a reconcile reads of a pod to follow it: its phase, and whether it's ready and scheduled.
+//
+// +state:equal
 type observed struct {
 	phase            corev1.PodPhase
 	ready, scheduled bool
 }
-
-// Equal reports whether the pods read the same.
-func (o observed) Equal(other observed) bool { return o == other }
 
 func observedOf(_ types.NamespacedName, e clusterpod.Entry) observed {
 	_, ready := condition(e.Object, corev1.PodReady)

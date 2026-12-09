@@ -199,6 +199,8 @@ func nodeClaimCountedUsage(_ string, q quotaInputs) resources.Resources {
 // requirements, which decide the quotas it counts against (quotaSelector), and its LaunchCapacity, which it counts
 // until it launches (launchCapacity), so that a write of its entry that moves none of them, such as a pod binding to its
 // Node, which moves the Node's usage alone, recomputes neither.
+//
+// +state:equal
 type quotaInputs struct {
 	nodeClaim    *v1.NodeClaim
 	node         *corev1.Node
@@ -209,13 +211,6 @@ type quotaInputs struct {
 func quotaInputsOf(_ string, e nodeclaim.Entry) quotaInputs {
 	return quotaInputs{nodeClaim: e.Object, node: e.Derived.Linked.Node, requirements: e.Derived.Linked.Requirements,
 		largest: e.Derived.LaunchCapacity}
-}
-
-// Equal compares the objects and the derived values by reference: each is a new value on each change, never changed
-// once stored.
-func (q quotaInputs) Equal(o quotaInputs) bool {
-	return q.nodeClaim == o.nodeClaim && q.node == o.node && q.requirements.Same(o.requirements) &&
-		same(q.largest, o.largest)
 }
 
 // launchCapacity is launchCapacity of the entry q is the subset of.
@@ -256,8 +251,6 @@ func countedField(f *Derived) *resources.Resources { return &f.Counted }
 // every quota each may match at once; two more count the same into Counted, without holds. A change of an enforced
 // quota, a quota appearing, or going, re-checks every source against that quota in the commit that writes it, so no
 // reader sees a quota enforced without what it selects counted.
-//
-// Hand-written until state-gen generates it (B3).
 type Store = objectStore
 
 var (
