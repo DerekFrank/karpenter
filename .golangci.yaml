@@ -86,7 +86,7 @@ linters:
         # pkg/cluster wires its subpackages, one per kind, which import each other in one direction: pvc, then pod,
         # whose Derived reads the PVCs' drivers, then csinode and daemonset, then node, nodeclass, instancetype,
         # nodeclaim and nodepool, then nodeoverlay and capacityquota, then clusterwide. pkg/cluster/internal holds what
-        # several of them share. See pkg/state/AGENTS.md.
+        # several of them share. See pkg/cluster/AGENTS.md.
         cluster-subpackages:
           files:
             - "**/pkg/cluster/*/*.go"
