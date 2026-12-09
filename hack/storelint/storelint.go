@@ -28,6 +28,13 @@ limitations under the License.
 //     a NodeView's NodeClaim() or Node(), or an entry a pkg/cluster function returns, is neither passed to a client
 //     write nor written through.
 //   - nodefacts: outside pkg/cluster, a node fact NodeView owns is read through the NodeView, not from a node entry.
+//   - register: a controller of pkg/controllers is registered only through cluster.State.RegisterControllers.
+//   - hydratorwrite: pkg/controllers never calls a hydrator's write API: a store's Feed, or a method of a pkg/cluster
+//     type marked //storelint:hydrator.
+//   - clusterio: pkg/cluster makes no API writes, and takes no client that could.
+//   - holdsclaim: each HoldableField's Holds is called from one package.
+//   - spelledout: a state.Reader, state.Entry or state.Change is named by the kind's generated alias.
+//   - subsetvalue: a SubsetOf's value is a comparable scalar or a +state:equal type, whose Equal is generated.
 package storelint
 
 import (
@@ -82,6 +89,12 @@ var rules = []rule{
 	{name: "storeadd", doc: "reports a shared store added to a manager outside cluster.State's Register", check: checkStoreAdds},
 	{name: "clusterwrite", doc: "reports a client write of, or a write through, an object a pkg/cluster value shares with a store", check: checkClusterWrites},
 	{name: "nodefacts", doc: "reports a node fact NodeView owns read straight from a node entry outside pkg/cluster", check: checkNodeEntryFields},
+	{name: "register", doc: "reports a controller registered other than through cluster.State.RegisterControllers", check: checkRegister},
+	{name: "hydratorwrite", doc: "reports a hydrator's write API called from pkg/controllers", facts: []analysis.Fact{new(hydrator)}, check: checkHydratorWrites},
+	{name: "clusterio", doc: "reports an API write, or a client that can write, in pkg/cluster", check: checkClusterIO},
+	{name: "holdsclaim", doc: "reports a HoldableField whose Holds a second package calls", facts: []analysis.Fact{new(holdsClaims)}, check: checkHoldsClaims},
+	{name: "spelledout", doc: "reports a spelled-out state.Reader, state.Entry or state.Change rather than the kind's generated alias", check: checkSpelledOut},
+	{name: "subsetvalue", doc: "reports a SubsetOf value that is neither a comparable scalar nor a +state:equal type, and a hand-written Equal of one", facts: []analysis.Fact{new(equalMarked)}, check: checkSubsetValues},
 }
 
 // Analyzers are the package's rules, an analyzer each.
