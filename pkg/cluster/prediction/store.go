@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -92,6 +93,69 @@ type Store struct {
 	// bySource maps the prediction source identity to its WorkloadReference, for deletion cleanup.
 	bySource    map[types.NamespacedName]WorkloadReference
 	targetKinds sets.Set[schema.GroupKind]
+	// events are, by source, the event the source's writer last decided on, which a gated controller publishes.
+	events map[types.NamespacedName]SourceEvent
+}
+
+// SourceEvent is the event a prediction source's writer decided on for a source, such as a VPA whose prediction it
+// stored, at the source's resourceVersion: it's recorded on the store, so that the writer, a hydrator, writes nothing
+// to the API server, and a gated controller publishes it once per Version.
+type SourceEvent struct {
+	Source  types.NamespacedName
+	Version string
+	Event   events.Event
+}
+
+// Events returns the event recorded for each source (Writer.RecordEvent), ordered by source.
+func (s *Store) Events() []SourceEvent {
+	s.RLock()
+	defer s.RUnlock()
+	out := make([]SourceEvent, 0, len(s.events))
+	for _, e := range s.events {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Source.String() < out[j].Source.String() })
+	return out
+}
+
+// Writer is the write handle of a Store, for its one prediction source, such as the VPA feed: it sets and deletes the
+// predictions, marks the store hydrated, and records the source's events. Readers, such as the provisioner and
+// disruption, take the Store.
+//
+//storelint:hydrator
+type Writer struct {
+	s *Store
+}
+
+// NewWriter returns the write handle of s, for its prediction source.
+func NewWriter(s *Store) *Writer { return &Writer{s: s} }
+
+// RegisterTargetKinds makes the store resolve pods to the workload kinds, registering the informers of their owners.
+func (w *Writer) RegisterTargetKinds(ctx context.Context, informers cache.Informers, kinds ...schema.GroupKind) error {
+	return w.s.registerTargetKinds(ctx, informers, kinds...)
+}
+
+// MarkHydrated marks the store hydrated, once the source has listed what it predicts from.
+func (w *Writer) MarkHydrated() { w.s.markHydrated() }
+
+// Reset removes all predictions, and their events, and reports whether any were active.
+func (w *Writer) Reset() bool { return w.s.reset() }
+
+// Set stores a prediction from the given source for the given workload and reports whether the active prediction of
+// any workload changed. If the source previously targeted a different workload, the old entry is removed.
+func (w *Writer) Set(source types.NamespacedName, workload WorkloadReference, p *Prediction, createdAt time.Time) bool {
+	return w.s.set(source, workload, p, createdAt)
+}
+
+// Delete removes the prediction from the given source, and its event, and reports whether the workload's active
+// prediction changed.
+func (w *Writer) Delete(source types.NamespacedName) bool { return w.s.delete(source) }
+
+// RecordEvent records e as the event decided for source at version, replacing the one recorded before.
+func (w *Writer) RecordEvent(source types.NamespacedName, version string, e events.Event) {
+	w.s.Lock()
+	defer w.s.Unlock()
+	w.s.events[source] = SourceEvent{Source: source, Version: version, Event: e}
 }
 
 func NewStore(kubeClient client.Reader) *Store {
@@ -101,10 +165,11 @@ func NewStore(kubeClient client.Reader) *Store {
 		byWorkload:  make(map[WorkloadReference][]workloadEntry),
 		bySource:    make(map[types.NamespacedName]WorkloadReference),
 		targetKinds: sets.New[schema.GroupKind](),
+		events:      make(map[types.NamespacedName]SourceEvent),
 	}
 }
 
-func (s *Store) RegisterTargetKinds(ctx context.Context, informers cache.Informers, kinds ...schema.GroupKind) error {
+func (s *Store) registerTargetKinds(ctx context.Context, informers cache.Informers, kinds ...schema.GroupKind) error {
 	for _, kind := range kinds {
 		if !SupportedTargets.Has(kind) {
 			return serrors.Wrap(fmt.Errorf("unsupported prediction target kind"), "kind", kind.Kind)
@@ -128,11 +193,11 @@ func (s *Store) RegisterTargetKinds(ctx context.Context, informers cache.Informe
 	return nil
 }
 
-func (s *Store) MarkHydrated() {
+func (s *Store) markHydrated() {
 	s.hydrationOnce.Do(func() { close(s.hydrationCh) })
 }
 
-// Hydrated returns whether a prediction source has marked the store hydrated (MarkHydrated), once it has listed what
+// Hydrated returns whether a prediction source has marked the store hydrated (Writer.MarkHydrated), once it has listed what
 // it predicts from. cluster.State's startup gate waits for it, with the PredictionEnabled feature gate.
 func (s *Store) Hydrated() bool {
 	select {
@@ -143,13 +208,14 @@ func (s *Store) Hydrated() bool {
 	}
 }
 
-// Reset removes all predictions and reports whether any were active.
-func (s *Store) Reset() bool {
+// reset removes all predictions, and their events, and reports whether any were active.
+func (s *Store) reset() bool {
 	s.Lock()
 	defer s.Unlock()
 	changed := len(s.byWorkload) > 0
 	s.byWorkload = make(map[WorkloadReference][]workloadEntry)
 	s.bySource = make(map[types.NamespacedName]WorkloadReference)
+	s.events = make(map[types.NamespacedName]SourceEvent)
 	return changed
 }
 
@@ -159,9 +225,9 @@ func (s *Store) Len() int {
 	return len(s.byWorkload)
 }
 
-// Set stores a prediction from the given source for the given workload and reports whether the active prediction of any
+// set stores a prediction from the given source for the given workload and reports whether the active prediction of any
 // workload changed. If the source previously targeted a different workload, the old entry is removed.
-func (s *Store) Set(source types.NamespacedName, workload WorkloadReference, p *Prediction, createdAt time.Time) bool {
+func (s *Store) set(source types.NamespacedName, workload WorkloadReference, p *Prediction, createdAt time.Time) bool {
 	s.Lock()
 	defer s.Unlock()
 
@@ -199,11 +265,12 @@ func (s *Store) Set(source types.NamespacedName, workload WorkloadReference, p *
 	return !equality.Semantic.DeepEqual(before, after) || changed
 }
 
-// Delete removes the prediction from the given source and reports whether the workload's active prediction changed. If
-// other sources target the same workload, the next-strongest is automatically promoted.
-func (s *Store) Delete(source types.NamespacedName) bool {
+// delete removes the prediction from the given source, and its event, and reports whether the workload's active
+// prediction changed. If other sources target the same workload, the next-strongest is automatically promoted.
+func (s *Store) delete(source types.NamespacedName) bool {
 	s.Lock()
 	defer s.Unlock()
+	delete(s.events, source)
 
 	workload, ok := s.bySource[source]
 	if !ok {

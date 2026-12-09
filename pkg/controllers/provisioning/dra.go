@@ -28,7 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
+	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 )
 
@@ -78,7 +78,7 @@ func nodeOwnerName(slice *resourcev1.ResourceSlice) (string, bool) {
 	return "", false
 }
 
-// gatherAllocatedDevices reads the set of in-cluster allocated devices from the deviceallocation controller and filters
+// gatherAllocatedDevices reads the set of in-cluster allocated devices from cluster state's Devices and filters
 // out devices (or portions of shared-device capacity) that should be treated as available for reallocation:
 //   - Devices allocated exclusively by deleting pods (all consumers are in deletingPodUIDs) are excluded, since those
 //     pods are migrating off their nodes.
@@ -89,11 +89,8 @@ func nodeOwnerName(slice *resourcev1.ResourceSlice) (string, bool) {
 //
 // The remaining devices form the allocator's immutable seed set of already-allocated in-cluster devices, split into
 // exclusively-allocated devices and the consumed capacity of multi-allocatable (shared) devices.
-func (p *Provisioner) gatherAllocatedDevices(ctx context.Context, deletingPodUIDs sets.Set[types.UID]) (dynamicresources.AllocatedDeviceState, error) {
-	seq, err := p.deviceAllocationController.AllocatedDevices(ctx)
-	if err != nil {
-		return dynamicresources.AllocatedDeviceState{}, fmt.Errorf("getting allocated devices, %w", err)
-	}
+func (p *Provisioner) gatherAllocatedDevices(deletingPodUIDs sets.Set[types.UID]) dynamicresources.AllocatedDeviceState {
+	seq := p.devices.AllocatedDevices()
 	state := dynamicresources.AllocatedDeviceState{
 		ExclusiveDevices: sets.New[cloudprovider.DeviceID](),
 		ConsumedCapacity: map[cloudprovider.DeviceID]map[resourcev1.QualifiedName]resource.Quantity{},
@@ -121,7 +118,7 @@ func (p *Provisioner) gatherAllocatedDevices(ctx context.Context, deletingPodUID
 		}
 		state.ExclusiveDevices.Insert(id)
 	}
-	return state, nil
+	return state
 }
 
 // effectiveConsumedCapacity computes a shared device's consumed capacity with the contributions of fully-deleting

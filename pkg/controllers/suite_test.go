@@ -96,7 +96,7 @@ var _ = Describe("NewControllers", func() {
 			// the env-run instance type feed: the manager runs the production one.
 			s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed(),
 				WithClusterOptions(cluster.WithRepairPolicyMatcher(lo.Must(repair.NewPolicyMatcher(ctx, cloudProvider))),
-					cluster.WithPredictions(prediction.NewStore(env.Client)), cluster.WithVPAPrediction(test.NewEventRecorder())))
+					cluster.WithPredictions(prediction.NewStore(env.Client)), cluster.WithVPAPrediction()))
 			Expect(s.Register(ctx, m)).To(Succeed())
 			cs := controllers.NewControllers(ctx, m, env.Clock, env.Overlay, test.NewEventRecorder(), cloudProvider, s,
 				prediction.NewStore(env.Client))

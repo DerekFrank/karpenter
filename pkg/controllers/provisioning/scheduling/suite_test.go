@@ -52,11 +52,11 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
-	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -110,7 +110,7 @@ func newState() {
 		clusternodepool.Fields.Disruption.Holds(cs.NodePools))
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
-	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore)
+	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewDevices(), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore)
 	ExpectRegistered(ctx, env, prov)
 	podController = provisioning.NewPodController(env.Overlay, prov)
 }

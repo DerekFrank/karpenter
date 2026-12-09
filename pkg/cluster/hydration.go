@@ -55,8 +55,9 @@ func newHydration() *hydration { return &hydration{done: make(chan struct{})} }
 
 // Hydrated returns whether the state is hydrated, as the gate RegisterControllers holds the controllers behind waits
 // for: every store, and every DerivedField into it, has applied what its sources held (Synced), the PVC driver feed has
-// resolved its initial list, and, with the PredictionEnabled feature gate and WithPredictions, a prediction source has
-// hydrated the prediction store (Unsynced); the instance type feed has finished its first attempt at every NodeClass's
+// resolved its initial list, without --ignore-dra-requests the device allocation feed has seeded the Devices from every
+// ResourceClaim, and, with the PredictionEnabled feature gate and WithPredictions, a prediction source has hydrated the
+// prediction store (Unsynced); the instance type feed has finished its first attempt at every NodeClass's
 // current generation, whether it published or failed, so that one broken NodeClass doesn't hold every controller; and,
 // with the NodeOverlay feature gate, the NodeOverlay evaluation has matched the overlays against the instance types
 // of every published NodeClass a NodePool references (Unfed).
@@ -82,6 +83,12 @@ func (s State) Unsynced() string {
 		{"Cluster", s.Cluster.Synced},
 		{"NodePools", s.NodePools.Synced},
 		{"CapacityQuotas", s.CapacityQuotas.Synced},
+	}
+	if s.allocatesDevices {
+		stores = append(stores, struct {
+			name   string
+			synced func() bool
+		}{"DeviceAllocations", s.Devices.Hydrated})
 	}
 	if s.predictions != nil {
 		stores = append(stores, struct {

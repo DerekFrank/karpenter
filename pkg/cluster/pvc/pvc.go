@@ -19,7 +19,6 @@ limitations under the License.
 package pvc
 
 import (
-
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/awslabs/operatorpkg/state"

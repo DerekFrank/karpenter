@@ -31,7 +31,7 @@ limitations under the License.
 //   - register: a controller of pkg/controllers is registered only through cluster.State.RegisterControllers.
 //   - hydratorwrite: pkg/controllers never calls a hydrator's write API: a store's Feed, or a method of a pkg/cluster
 //     type marked //storelint:hydrator.
-//   - clusterio: pkg/cluster makes no API writes, and takes no client that could.
+//   - clusterio: pkg/cluster makes no API writes, publishes no events, and takes no client or recorder that could.
 //   - holdsclaim: each HoldableField's Holds is called from one package.
 //   - spelledout: a state.Reader, state.Entry or state.Change is named by the kind's generated alias.
 //   - subsetvalue: a SubsetOf's value is a comparable scalar or a +state:equal type, whose Equal is generated.
@@ -60,6 +60,7 @@ const (
 	nodeClaimPkg   = clusterPkg + "/nodeclaim"
 	managerPkg     = "sigs.k8s.io/controller-runtime/pkg/manager"
 	clientPkg      = "sigs.k8s.io/controller-runtime/pkg/client"
+	eventsPkg      = karpenterPkg + "/pkg/events"
 	// generatedFile is the file the state generator writes a package's aliases, Fields and Equals to.
 	generatedFile = "zz_generated.state.go"
 )

@@ -65,9 +65,9 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
+	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
-	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
 	scheduler "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -115,16 +115,16 @@ type Provisioner struct {
 	daemonSets daemonset.Reader
 	// instanceTypes are read for each NodePool's instance types, with its NodeOverlays applied, and nodeClasses wake a
 	// pass that waits for a NodePool's pending instance types.
-	instanceTypes              *instancetype.Stores
-	nodeClasses                *nodeclass.Stores
-	nodePools                  *clusternodepool.Store
-	capacityQuotas             *capacityquota.Store
-	recorder                   events.Recorder
-	cm                         *pretty.ChangeMonitor
-	clock                      clock.Clock
-	deviceAllocationController *deviceallocation.Controller
-	virtualPodCache            *virtualpods.Cache
-	predictionStore            *prediction.Store
+	instanceTypes   *instancetype.Stores
+	nodeClasses     *nodeclass.Stores
+	nodePools       *clusternodepool.Store
+	capacityQuotas  *capacityquota.Store
+	recorder        events.Recorder
+	cm              *pretty.ChangeMonitor
+	clock           clock.Clock
+	devices         *deviceallocation.Devices
+	virtualPodCache *virtualpods.Cache
+	predictionStore *prediction.Store
 	// nomination is the handle of the holds the provisioner makes on NodeClaims, bufferPods that of the buffer pods its
 	// last pass placed on each NodeClaim's node, podScheduling that of what it decides about each pod, and usage and
 	// quotas those of what it reserves against the NodePools' and CapacityQuotas' limits. Register claims them.
@@ -144,7 +144,7 @@ type Provisioner struct {
 func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
 	nodeClaims *nodeclaim.Store, nodes node.Reader, pods *clusterpod.Store, clusters clusterwide.Reader, daemonSets daemonset.Reader,
 	instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store, capacityQuotas *capacityquota.Store, clock clock.Clock,
-	deviceAllocationController *deviceallocation.Controller, virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store,
+	devices *deviceallocation.Devices, virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store,
 ) *Provisioner {
 	p := &Provisioner{
 		batcher:        NewBatcher[types.UID](clock),
@@ -159,14 +159,14 @@ func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudPro
 		instanceTypes:  instanceTypes,
 		nodeClasses:    instanceTypes.NodeClasses,
 
-		nodePools:                  nodePools,
-		capacityQuotas:             capacityQuotas,
-		recorder:                   recorder,
-		cm:                         pretty.NewChangeMonitor(),
-		clock:                      clock,
-		deviceAllocationController: deviceAllocationController,
-		virtualPodCache:            virtualPodCache,
-		predictionStore:            predictionStore,
+		nodePools:       nodePools,
+		capacityQuotas:  capacityQuotas,
+		recorder:        recorder,
+		cm:              pretty.NewChangeMonitor(),
+		clock:           clock,
+		devices:         devices,
+		virtualPodCache: virtualPodCache,
+		predictionStore: predictionStore,
 	}
 	return p
 }
@@ -531,10 +531,7 @@ func (p *Provisioner) NewScheduler(
 		if err != nil {
 			return nil, fmt.Errorf("gathering resourceslices, %w", err)
 		}
-		allocatedDevices, err := p.gatherAllocatedDevices(ctx, deletingPodUIDs)
-		if err != nil {
-			return nil, fmt.Errorf("gathering allocated devices, %w", err)
-		}
+		allocatedDevices := p.gatherAllocatedDevices(deletingPodUIDs)
 		allocator = dynamicresources.NewAllocator(inClusterSlices, allocatedDevices, dynamicresources.BuildAttributeBindings(instanceTypes), p.kubeClient, deletingPodUIDs)
 	}
 

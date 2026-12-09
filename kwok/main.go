@@ -41,7 +41,7 @@ func main() {
 	repairPolicyMatcher := lo.Must(repair.NewPolicyMatcher(ctx, cloudProvider))
 	s := cluster.New(ctx, op.Clock, op.Overlay, cloudProvider, cluster.WithRepairPolicyMatcher(repairPolicyMatcher),
 		cluster.WithLegacyNodeHealth(repair.LegacyNodeHealthPolicy(ctx, cloudProvider)),
-		cluster.WithPredictions(op.PredictionStore), cluster.WithVPAPrediction(op.EventRecorder))
+		cluster.WithPredictions(op.PredictionStore), cluster.WithVPAPrediction())
 	defer s.Close()
 	lo.Must0(s.Register(ctx, op.Manager))
 	lo.Must0(s.RegisterControllers(ctx, op.Manager, controllers.NewControllers(

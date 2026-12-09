@@ -55,13 +55,13 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
+	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/cluster/vpa"
-	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 )
 
@@ -102,6 +102,9 @@ type State struct {
 	InstanceTypes *instancetype.Stores
 	// NodeOverlays are the NodeOverlays, by name, which the store follows with the NodeOverlay feature gate.
 	NodeOverlays *nodeoverlay.Store
+	// Devices are the devices the cluster's ResourceClaims have allocated, which the device allocation feed fills
+	// without --ignore-dra-requests.
+	Devices *deviceallocation.Devices
 	// RepairPolicyMatcher is the matcher the Node store matches each Node's conditions with, or nil when node repair is
 	// disabled.
 	RepairPolicyMatcher *repair.PolicyMatcher
@@ -126,8 +129,11 @@ type State struct {
 	cloudProvider cloudprovider.CloudProvider
 	// predictions is the prediction store the gate waits for with the PredictionEnabled feature gate, or nil.
 	predictions *prediction.Store
-	// vpaRecorder, if set, makes Register register the VPA prediction feed into predictions.
-	vpaRecorder events.Recorder
+	// vpa makes Register register the VPA prediction feed into predictions.
+	vpa bool
+	// allocatesDevices is !--ignore-dra-requests, with which Register registers the device allocation feed, and the gate
+	// waits for Devices to hydrate.
+	allocatesDevices bool
 	// pvcsListed is whether the PVC driver feed has resolved the driver of every PVC its initial list held
 	// (pvc.Controller.Hydrate): the PVC store has no source of its own, so the gate waits on it as on a store's sync.
 	pvcsListed *atomic.Bool
@@ -140,7 +146,7 @@ type Options struct {
 	repairPolicyMatcher *repair.PolicyMatcher
 	legacyUnhealthy     func(*corev1.Node) bool
 	predictions         *prediction.Store
-	vpaRecorder         events.Recorder
+	vpa                 bool
 }
 
 // WithPredictions makes the startup gate, with the PredictionEnabled feature gate, wait for store to hydrate: for a
@@ -152,11 +158,12 @@ func WithPredictions(store *prediction.Store) option.Function[Options] {
 }
 
 // WithVPAPrediction makes Register register the VPA prediction feed, a hydrator, as the source of WithPredictions'
-// store, with the PredictionEnabled feature gate: Karpenter then uses VPA recommendations to size nodes during
-// provisioning and disruption. Only VPAs targeting built-in workloads (Deployment, StatefulSet, DaemonSet, ReplicaSet,
-// Job, CronJob, ReplicationController) are applied. recorder publishes the events of the predictions it stores.
-func WithVPAPrediction(recorder events.Recorder) option.Function[Options] {
-	return func(o *Options) { o.vpaRecorder = recorder }
+// store, which it holds the one Writer of, with the PredictionEnabled feature gate: Karpenter then uses VPA
+// recommendations to size nodes during provisioning and disruption. Only VPAs targeting built-in workloads
+// (Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob, ReplicationController) are applied. The feed records
+// the events it decides on on the store, which the gated pkg/controllers/vpa controller publishes.
+func WithVPAPrediction() option.Function[Options] {
+	return func(o *Options) { o.vpa = true }
 }
 
 // WithLegacyNodeHealth makes the NodePool and cluster stores count each NodePool's and the cluster's tracked Nodes, and
@@ -270,6 +277,7 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 		NodeClasses:         nodeClasses,
 		InstanceTypes:       instanceTypes,
 		NodeOverlays:        nodeOverlays,
+		Devices:             deviceallocation.NewDevices(),
 		RepairPolicyMatcher: o.repairPolicyMatcher,
 		ClusterUnhealthy:    clusterUnhealthy,
 		NodePoolsUnhealthy:  nodePoolsUnhealthy,
@@ -280,7 +288,8 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 		followsOverlays:     options.FromContext(ctx).FeatureGates.NodeOverlay,
 		cloudProvider:       cloudProvider,
 		predictions:         lo.Ternary(options.FromContext(ctx).FeatureGates.PredictionEnabled, o.predictions, nil),
-		vpaRecorder:         o.vpaRecorder,
+		vpa:                 o.vpa,
+		allocatesDevices:    !options.FromContext(ctx).IgnoreDRARequests,
 		pvcsListed:          &atomic.Bool{},
 		hydration:           newHydration(),
 	}
@@ -303,8 +312,9 @@ func (s *State) Close() {
 
 // Register adds every shared object store as a manager runnable, once, so that each applies what its source holds
 // once the manager's caches sync, and registers the hydrators, which fill the state from outside the informers: the
-// instance type feed, the PVC driver feed, with the NodeOverlay feature gate the NodeOverlay evaluation, and, with the
-// PredictionEnabled feature gate and WithVPAPrediction, the VPA prediction feed. A
+// instance type feed, the PVC driver feed, without --ignore-dra-requests the device allocation feed, with the
+// NodeOverlay feature gate the NodeOverlay evaluation, and, with the PredictionEnabled feature gate and
+// WithVPAPrediction, the VPA prediction feed. A
 // hydrator starts at once, and waits only on the stores it reads, through its sources. The controllers, which
 // controllers.NewControllers builds, are registered through RegisterControllers, which holds them until the state is
 // hydrated.
@@ -333,8 +343,11 @@ func (s State) Register(ctx context.Context, m manager.Manager) error {
 	if s.followsOverlays {
 		hydrators = append(hydrators, nodeoverlay.NewController(s.NodeOverlays, s.NodePools.Reader, s.NodeClasses, s.InstanceTypes, s.Adjustments))
 	}
-	if s.predictions != nil && s.vpaRecorder != nil {
-		hydrators = append(hydrators, vpa.NewController(m.GetClient(), s.predictions, s.vpaRecorder))
+	if s.allocatesDevices {
+		hydrators = append(hydrators, deviceallocation.NewController(m.GetClient(), s.Devices))
+	}
+	if s.predictions != nil && s.vpa {
+		hydrators = append(hydrators, vpa.NewController(m.GetClient(), prediction.NewWriter(s.predictions)))
 	}
 	for _, h := range hydrators {
 		if err := h.Register(ctx, m); err != nil {

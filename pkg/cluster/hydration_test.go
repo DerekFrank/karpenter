@@ -29,8 +29,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
+	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -171,7 +172,15 @@ var _ = Describe("RegisterControllers", func() {
 		s := newState(predicting, env.Overlay, karpentercluster.WithPredictions(store))
 		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).To(Succeed())
 		Expect(s.Unsynced()).To(Equal("Predictions"))
-		store.MarkHydrated()
+		MarkPredictionsHydrated(store)
+		Expect(s.Hydrated()).To(BeTrue())
+	})
+	It("should start no controller until the device allocation feed has seeded the devices, without --ignore-dra-requests", func() {
+		allocating := options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(false)}))
+		s := newState(allocating, env.Overlay)
+		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).To(Succeed())
+		Expect(s.Unsynced()).To(Equal("DeviceAllocations"))
+		Expect(deviceallocation.NewController(env.Overlay, s.Devices).Hydrate(ctx)).To(Succeed())
 		Expect(s.Hydrated()).To(BeTrue())
 	})
 	It("should not wait for the prediction store without the PredictionEnabled feature gate", func() {

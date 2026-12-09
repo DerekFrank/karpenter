@@ -36,7 +36,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
-	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 )
 
@@ -48,8 +47,7 @@ import (
 //storelint:hydrator
 type Controller struct {
 	kubeClient client.Reader
-	store      *prediction.Store
-	recorder   events.Recorder
+	store      *prediction.Writer
 	// lastSeen tracks the resourceVersion of each VPA we've processed,
 	// so we skip recomputation when nothing changed.
 	lastSeen map[types.NamespacedName]string
@@ -60,11 +58,12 @@ func init() {
 	utilruntime.Must(vpav1.AddToScheme(scheme.Scheme))
 }
 
-func NewController(kubeClient client.Reader, store *prediction.Store, recorder events.Recorder) *Controller {
+// NewController returns the VPA prediction feed, which writes the predictions, and the events it decides on, through
+// store, the prediction store's one Writer.
+func NewController(kubeClient client.Reader, store *prediction.Writer) *Controller {
 	return &Controller{
 		kubeClient: kubeClient,
 		store:      store,
-		recorder:   recorder,
 		lastSeen:   make(map[types.NamespacedName]string),
 	}
 }
@@ -124,12 +123,13 @@ func (c *Controller) processVPA(vpa *vpav1.VerticalPodAutoscaler, key types.Name
 		NamespacedName: types.NamespacedName{Namespace: vpa.Namespace, Name: vpa.Spec.TargetRef.Name},
 	}
 	if !prediction.SupportedTargets.Has(workload.GroupKind) {
-		c.recorder.Publish(PredictionTargetUnsupportedEvent(vpa))
+		// Delete drops the source's event too, so the event is recorded after it.
 		c.store.Delete(key)
+		c.store.RecordEvent(key, vpa.ResourceVersion, PredictionTargetUnsupportedEvent(vpa))
 		return
 	}
 	if c.store.Set(key, workload, p, vpa.CreationTimestamp.Time) {
-		c.recorder.Publish(PredictionStoredEvent(vpa))
+		c.store.RecordEvent(key, vpa.ResourceVersion, PredictionStoredEvent(vpa))
 	}
 }
 

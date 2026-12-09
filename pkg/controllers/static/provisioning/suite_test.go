@@ -53,7 +53,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
+	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	static "sigs.k8s.io/karpenter/pkg/controllers/static/provisioning"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -141,7 +141,7 @@ var _ = BeforeEach(func() {
 
 // newProvisioner builds the operator's Provisioner over c, with every handle the operator gives it.
 func newProvisioner(c client.Client, virtualPodCache *virtualpods.Cache) *provisioning.Provisioner {
-	return provisioning.NewProvisioner(c, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewController(c), virtualPodCache, nil)
+	return provisioning.NewProvisioner(c, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewDevices(), virtualPodCache, nil)
 }
 
 var _ = AfterSuite(func() {

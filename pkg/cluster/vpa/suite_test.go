@@ -47,7 +47,6 @@ import (
 var ctx context.Context
 var env *test.Environment
 var store *prediction.Store
-var recorder *test.EventRecorder
 var controller *vpa.Controller
 var target prediction.WorkloadReference
 var targetRef autoscalingv1.CrossVersionObjectReference
@@ -69,8 +68,7 @@ var _ = AfterSuite(func() {
 
 var _ = BeforeEach(func() {
 	store = prediction.NewStore(env.Overlay)
-	recorder = test.NewEventRecorder()
-	controller = vpa.NewController(env.Overlay, store, recorder)
+	controller = vpa.NewController(env.Overlay, prediction.NewWriter(store))
 
 	dep = test.Deployment(test.DeploymentOptions{
 		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default"},
@@ -366,23 +364,25 @@ var _ = Describe("VPA Controller", func() {
 		Expect(pred.Containers["main"][corev1.ResourceCPU]).To(Equal(resource.MustParse("800m")))
 	})
 
-	It("should publish a PredictionStored event when a prediction is stored or changes", func() {
+	It("should record a PredictionStored event on the store, at the VPA's version, when a prediction is stored or changes", func() {
 		vpa := test.VerticalPodAutoscaler(test.VerticalPodAutoscalerOptions{TargetRef: targetRef})
 		ExpectApplied(ctx, env.Client, vpa)
 		test.UpdateVPARecommendation(ctx, env.Client, vpa, map[string]corev1.ResourceList{
 			"main": {corev1.ResourceCPU: resource.MustParse("500m")},
 		})
 		ExpectSingletonReconciled(ctx, controller)
-		Expect(recorder.Calls(events.PredictionStored)).To(Equal(1))
+		Expect(store.Events()).To(ConsistOf(HaveField("Event.Reason", events.PredictionStored)))
+		first := store.Events()[0].Version
+		Expect(first).To(Equal(ExpectExists(ctx, env.Client, vpa).ResourceVersion))
 
 		ExpectSingletonReconciled(ctx, controller)
-		Expect(recorder.Calls(events.PredictionStored)).To(Equal(1))
+		Expect(store.Events()).To(ConsistOf(HaveField("Version", first)))
 
 		test.UpdateVPARecommendation(ctx, env.Client, vpa, map[string]corev1.ResourceList{
 			"main": {corev1.ResourceCPU: resource.MustParse("800m")},
 		})
 		ExpectSingletonReconciled(ctx, controller)
-		Expect(recorder.Calls(events.PredictionStored)).To(Equal(2))
+		Expect(store.Events()).To(ConsistOf(And(HaveField("Event.Reason", events.PredictionStored), Not(HaveField("Version", first)))))
 	})
 
 	It("should not store a prediction for an unsupported target kind and publish an event", func() {
@@ -396,7 +396,7 @@ var _ = Describe("VPA Controller", func() {
 		ExpectSingletonReconciled(ctx, controller)
 
 		Expect(store.Len()).To(Equal(0))
-		Expect(recorder.Calls(events.PredictionTargetUnsupported)).To(Equal(1))
+		Expect(store.Events()).To(ConsistOf(HaveField("Event.Reason", events.PredictionTargetUnsupported)))
 		Expect(store.Hydrated()).To(BeTrue())
 	})
 

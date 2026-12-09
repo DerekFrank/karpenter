@@ -44,7 +44,7 @@ var _ = Describe("Prediction", func() {
 
 	BeforeEach(func() {
 		ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{PredictionEnabled: new(true)}}))
-		store.MarkHydrated()
+		MarkPredictionsHydrated(store)
 
 		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 			fake.NewInstanceType("expensive",
@@ -125,7 +125,7 @@ var _ = Describe("Prediction", func() {
 				},
 			})
 
-			store.Set(
+			SetPrediction(store,
 				types.NamespacedName{Namespace: "default", Name: "vpa-app"},
 				prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "ReplicaSet"}, NamespacedName: client.ObjectKeyFromObject(rs)},
 				&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -178,7 +178,7 @@ var _ = Describe("Prediction", func() {
 			},
 		})
 
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-ds"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "DaemonSet"}, NamespacedName: client.ObjectKeyFromObject(ds)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -204,7 +204,7 @@ var _ = Describe("Prediction", func() {
 			},
 		})
 
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-app"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "ReplicaSet"}, NamespacedName: client.ObjectKeyFromObject(rs)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -248,7 +248,7 @@ var _ = Describe("Prediction", func() {
 			},
 		})
 
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-app"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "ReplicaSet"}, NamespacedName: client.ObjectKeyFromObject(rs)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -309,7 +309,7 @@ var _ = Describe("Prediction", func() {
 		})
 
 		// Only podA has a VPA prediction
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-a"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "ReplicaSet"}, NamespacedName: client.ObjectKeyFromObject(rsA)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -352,7 +352,7 @@ var _ = Describe("Prediction", func() {
 		})
 
 		// VPA predicts 3 CPU — fits on expensive (4 CPU) but not cheap (2 CPU)
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-app"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "ReplicaSet"}, NamespacedName: client.ObjectKeyFromObject(rs)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{

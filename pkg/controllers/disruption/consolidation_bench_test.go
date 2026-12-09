@@ -48,11 +48,9 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
-	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -158,7 +156,7 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 	})...).WithStatusSubresource(&v1.NodeClaim{}, &v1.NodePool{}).Build()
 	recorder := events.NewRecorder(&record.FakeRecorder{})
 	prov := provisioning.NewProvisioner(kubeClient, recorder, cp, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader,
-		cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, clk, deviceallocation.NewController(kubeClient),
+		cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, clk, deviceallocation.NewDevices(),
 		virtualpods.NewVirtualPodCache(kubeClient), nil)
 	queue := disruption.NewQueue(kubeClient, recorder, cs.NodeClaims, cs.NodePools, clk, prov, cs.Replicas, disruption.NewDriftBackoff(clk, cs.NodePools.Reader))
 	// The provisioner and the queue claim the holds they write in Register, on a manager that's never started, as the

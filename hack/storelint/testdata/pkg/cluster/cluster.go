@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	"sigs.k8s.io/karpenter/pkg/events"
 )
 
 // State holds a raw store per kind.
@@ -24,6 +25,7 @@ type State struct {
 	kube       client.Client    // want `client.Client can write the API server`
 	writer     client.Writer    // want `client.Writer can write the API server`
 	overlay    *overlay.Client  // want `\*overlay.Client can write the API server`
+	recorder   events.Recorder  // want `events.Recorder can write the API server`
 	nodes      nodeclaim.Reader // the kind's alias
 }
 
@@ -78,6 +80,8 @@ func (s *State) Write(ctx context.Context, node *corev1.Node) {
 	_ = s.writer.Patch(ctx, node, client.MergeFrom(node))               // want `s.writer.Patch writes the API server`
 	_ = s.overlay.Delete(ctx, node)                                     // want `s.overlay.Delete writes the API server`
 	_ = s.reader.Get(ctx, client.ObjectKeyFromObject(node), node)
+	s.recorder.Publish(events.Event{InvolvedObject: node}) // want `s.recorder.Publish writes the API server`
+	_ = events.Event{InvolvedObject: node}                 // an event decided on, for a controller to publish
 }
 
 // Take takes a client that can write, and one that can't.

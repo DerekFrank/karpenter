@@ -22,7 +22,6 @@ import (
 	"maps"
 	"slices"
 	"testing"
-	"time"
 	"unique"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -37,7 +36,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	deviceallocation "sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
+	deviceallocation "sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -49,6 +48,7 @@ var (
 	ctx        context.Context
 	env        *test.Environment
 	controller *deviceallocation.Controller
+	allocated  *deviceallocation.Devices
 )
 
 func TestAPIs(t *testing.T) {
@@ -70,7 +70,8 @@ var _ = AfterSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	controller = deviceallocation.NewController(env.Overlay)
+	allocated = deviceallocation.NewDevices()
+	controller = deviceallocation.NewController(env.Overlay, allocated)
 })
 
 var _ = AfterEach(func() {
@@ -216,36 +217,23 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claim)
 			// What the client returns when the API server doesn't serve resource.k8s.io/v1.
 			kubeClient := &listErrorClient{Client: env.Overlay, err: &meta.NoKindMatchError{GroupKind: resourcev1.SchemeGroupVersion.WithKind("ResourceClaim").GroupKind(), SearchedVersions: []string{"v1"}}}
-			controller = deviceallocation.NewController(kubeClient)
+			controller = deviceallocation.NewController(kubeClient, allocated)
 
 			Expect(controller.Hydrate(ctx)).To(MatchError(kubeClient.err))
 			_, err := controller.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(claim)})
 			Expect(err).To(MatchError(kubeClient.err))
-			timeoutCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-			defer cancel()
-			_, err = controller.AllocatedDevices(timeoutCtx)
-			Expect(err).To(MatchError(context.DeadlineExceeded))
+			Expect(allocated.Hydrated()).To(BeFalse())
 
 			kubeClient.err = nil
 			triggerHydration()
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			Expect(collectDevices(seq)).To(Equal(expectedDevices(deviceID("device-0"))))
 		})
-		It("blocks until hydration completes", func() {
-			results := make(chan map[cloudprovider.DeviceID]deviceallocation.DeviceMetadata, 1)
-			go func() {
-				defer GinkgoRecover()
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
-				results <- collectDevices(seq)
-			}()
-
-			Consistently(results).WithTimeout(100 * time.Millisecond).WithPolling(10 * time.Millisecond).ShouldNot(Receive())
-
+		It("is unhydrated until Hydrate seeds it, which the startup gate waits for", func() {
+			Expect(allocated.Hydrated()).To(BeFalse())
 			triggerHydration()
-
-			Eventually(results).Should(Receive(BeEmpty()))
+			Expect(allocated.Hydrated()).To(BeTrue())
+			Expect(collectDevices(allocated.AllocatedDevices())).To(BeEmpty())
 		})
 		It("hydration includes devices from ResourceClaims that existed before the first reconcile", func() {
 			// Apply claims before any reconcile has run — these must be picked up by Hydrate()
@@ -255,8 +243,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 
 			triggerHydration()
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			Expect(devices).To(Equal(expectedDevices(
 				deviceID("device-0"),
@@ -270,8 +257,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claim)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			snapshot := collectDevices(seq)
 
 			// Reconcile a new claim to mutate the controller's internal state after the snapshot was taken
@@ -285,17 +271,9 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			triggerHydration()
 
 			// Calling AllocatedDevices synchronously would deadlock if it still blocked.
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			Expect(devices).To(BeEmpty())
-		})
-		It("returns a context error when the context is canceled before hydration completes", func() {
-			cancelCtx, cancel := context.WithCancel(ctx)
-			cancel()
-
-			_, err := controller.AllocatedDevices(cancelCtx)
-			Expect(err).To(Equal(context.Canceled))
 		})
 	})
 
@@ -308,8 +286,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claim)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			Expect(devices).To(BeEmpty())
 		})
@@ -318,8 +295,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claim)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			Expect(devices).To(Equal(expectedDevices(deviceID("device-0"))))
 		})
@@ -331,8 +307,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claim)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			Expect(devices).To(Equal(expectedDevices(
 				deviceID("device-0"),
@@ -346,8 +321,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimB))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			Expect(devices).To(Equal(expectedDevices(
 				deviceID("device-0"),
@@ -361,8 +335,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimB))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			Expect(devices).To(Equal(expectedDevices(deviceID("device-0"))))
 		})
@@ -380,8 +353,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectDeleted(ctx, env.Client, claim)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			Expect(devices).To(BeEmpty())
 		})
@@ -395,8 +367,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectDeleted(ctx, env.Client, claimA)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			Expect(devices).To(Equal(expectedDevices(deviceID("device-1"))))
 		})
@@ -410,8 +381,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectDeleted(ctx, env.Client, claimA)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			Expect(devices).To(Equal(expectedDevices(deviceID("device-0"))))
 		})
@@ -439,8 +409,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claim)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			// device-0 removed (was distinct to my-claim, last reference gone)
 			// device-1 persists (still held by claim-b)
@@ -473,8 +442,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claim)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			Expect(devices).To(Equal(expectedDevices(
 				deviceID("device-1"),
@@ -491,8 +459,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claim)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			Expect(devices).ToNot(HaveKey(deviceID("device-0")))
 			Expect(devices).To(HaveKey(deviceID("device-1")))
@@ -510,8 +477,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claimA)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			Expect(devices).To(HaveKey(deviceID("device-0")))
 			Expect(devices).To(HaveKey(deviceID("device-1")))
@@ -525,8 +491,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claim)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			Expect(devices).To(BeEmpty())
 		})
@@ -546,8 +511,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claim)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				Expect(devices).To(HaveKeyWithValue(
 					deviceID("device-0"),
@@ -563,8 +527,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claim)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				Expect(devices).To(HaveKeyWithValue(
 					deviceID("device-0"),
@@ -584,8 +547,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimB))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				meta := devices[deviceID("device-0")]
 				Expect(meta.Releasable).To(BeTrue())
@@ -598,8 +560,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claim)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				Expect(devices).To(HaveKeyWithValue(
 					deviceID("device-0"),
@@ -614,8 +575,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claim)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				meta := devices[deviceID("device-0")]
 				Expect(meta.Releasable).To(BeFalse())
@@ -630,8 +590,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claim)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				meta := devices[deviceID("device-0")]
 				Expect(meta.Releasable).To(BeFalse())
@@ -650,8 +609,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimB))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				meta := devices[deviceID("device-0")]
 				Expect(meta.Releasable).To(BeFalse())
@@ -668,8 +626,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claim)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				Expect(devices[deviceID("device-0")].Releasable).To(BeFalse())
 
@@ -680,8 +637,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claim)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-				seq, err = controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq = allocated.AllocatedDevices()
 				devices = collectDevices(seq)
 				Expect(devices).To(HaveKeyWithValue(
 					deviceID("device-0"),
@@ -701,8 +657,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimB))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				Expect(devices[deviceID("device-0")].Releasable).To(BeFalse())
 
@@ -710,8 +665,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectDeleted(ctx, env.Client, claimB)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimB))
 
-				seq, err = controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq = allocated.AllocatedDevices()
 				devices = collectDevices(seq)
 				Expect(devices).To(HaveKeyWithValue(
 					deviceID("device-0"),
@@ -726,8 +680,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claim)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				Expect(devices[deviceID("device-0")].Releasable).To(BeTrue())
 
@@ -735,8 +688,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claim)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-				seq, err = controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq = allocated.AllocatedDevices()
 				devices = collectDevices(seq)
 				Expect(devices).To(HaveKeyWithValue(
 					deviceID("device-0"),
@@ -771,11 +723,11 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claimA, claimB)
 
 				// triggerHydration() already called in BeforeEach; re-create controller to test fresh hydration
-				controller = deviceallocation.NewController(env.Overlay)
+				allocated = deviceallocation.NewDevices()
+				controller = deviceallocation.NewController(env.Overlay, allocated)
 				triggerHydration()
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				meta := devices[deviceID("device-0")]
 				Expect(meta.Shared).To(BeTrue())
@@ -798,8 +750,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claim)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			meta := devices[deviceID("device-0")]
 			Expect(meta.Releasable).To(BeTrue())
@@ -830,8 +781,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimB))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			meta := devices[deviceID("device-0")]
 			Expect(meta.Shared).To(BeTrue())
@@ -862,8 +812,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimB))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			meta := devices[deviceID("device-0")]
 			Expect(meta.Shared).To(BeTrue())
@@ -896,8 +845,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claim)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			meta := devices[deviceID("device-0")]
 			Expect(meta.Shared).To(BeFalse())
@@ -918,8 +866,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claim)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 
 			sharedMeta := devices[deviceID("shared-dev")]
@@ -952,8 +899,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimB))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			meta := devices[deviceID("device-0")]
 			Expect(meta.Shared).To(BeTrue())
@@ -981,8 +927,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimB))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			meta := devices[deviceID("device-0")]
 			Expect(meta.Shared).To(BeTrue())
@@ -999,8 +944,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claim)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			meta := devices[deviceID("device-0")]
 			Expect(meta.Releasable).To(BeFalse())
@@ -1020,8 +964,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 			ExpectApplied(ctx, env.Client, claim)
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-			seq, err := controller.AllocatedDevices(ctx)
-			Expect(err).ToNot(HaveOccurred())
+			seq := allocated.AllocatedDevices()
 			devices := collectDevices(seq)
 			meta := devices[deviceID("device-0")]
 			Expect(meta.Releasable).To(BeFalse())
@@ -1053,8 +996,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectDeleted(ctx, env.Client, claimB)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimB))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				meta := devices[deviceID("device-0")]
 				Expect(meta.Shared).To(BeTrue())
@@ -1077,8 +1019,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectDeleted(ctx, env.Client, claimA)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				Expect(devices).To(BeEmpty())
 			})
@@ -1103,8 +1044,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claim)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				meta := devices[deviceID("device-0")]
 				Expect(meta.Shared).To(BeTrue())
@@ -1133,8 +1073,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claim)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claim))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				Expect(devices).ToNot(HaveKey(deviceID("device-0")))
 				meta := devices[deviceID("device-1")]
@@ -1161,16 +1100,14 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimB))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				Expect(devices[deviceID("device-0")].Shared).To(BeTrue())
 
 				ExpectDeleted(ctx, env.Client, claimB)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimB))
 
-				seq, err = controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq = allocated.AllocatedDevices()
 				devices = collectDevices(seq)
 				meta := devices[deviceID("device-0")]
 				Expect(meta.Shared).To(BeFalse())
@@ -1187,8 +1124,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claimA)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimA))
 
-				seq, err := controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq := allocated.AllocatedDevices()
 				devices := collectDevices(seq)
 				Expect(devices[deviceID("device-0")].Shared).To(BeFalse())
 
@@ -1201,8 +1137,7 @@ var _ = Describe("DeviceAllocation Controller", func() {
 				ExpectApplied(ctx, env.Client, claimB)
 				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(claimB))
 
-				seq, err = controller.AllocatedDevices(ctx)
-				Expect(err).ToNot(HaveOccurred())
+				seq = allocated.AllocatedDevices()
 				devices = collectDevices(seq)
 				meta := devices[deviceID("device-0")]
 				Expect(meta.Shared).To(BeTrue())

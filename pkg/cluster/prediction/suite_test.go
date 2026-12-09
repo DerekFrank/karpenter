@@ -44,18 +44,18 @@ var _ = Describe("Store", func() {
 
 	It("should be hydrated once a source marks it", func() {
 		Expect(store.Hydrated()).To(BeFalse())
-		store.MarkHydrated()
+		NewWriter(store).MarkHydrated()
 		Expect(store.Hydrated()).To(BeTrue())
 	})
 
 	It("should reject registering a kind it can't resolve pods to", func() {
-		Expect(store.RegisterTargetKinds(context.Background(), &informertest.FakeInformers{}, schema.GroupKind{Group: "argoproj.io", Kind: "Rollout"})).To(MatchError(ContainSubstring("unsupported prediction target kind")))
+		Expect(NewWriter(store).RegisterTargetKinds(context.Background(), &informertest.FakeInformers{}, schema.GroupKind{Group: "argoproj.io", Kind: "Rollout"})).To(MatchError(ContainSubstring("unsupported prediction target kind")))
 	})
 
 	It("should keep targets with the same kind and name in different groups apart", func() {
 		source := types.NamespacedName{Namespace: "default", Name: "vpa-1"}
 		other := WorkloadReference{GroupKind: schema.GroupKind{Group: "example.com", Kind: "Deployment"}, NamespacedName: types.NamespacedName{Namespace: "default", Name: "app"}}
-		store.Set(source, WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "Deployment"}, NamespacedName: types.NamespacedName{Namespace: "default", Name: "app"}}, &Prediction{}, time.Now())
+		NewWriter(store).Set(source, WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "Deployment"}, NamespacedName: types.NamespacedName{Namespace: "default", Name: "app"}}, &Prediction{}, time.Now())
 
 		_, ok := store.Get(other)
 		Expect(ok).To(BeFalse())
@@ -74,12 +74,12 @@ var _ = Describe("Store", func() {
 			"container1": {corev1.ResourceCPU: resource.MustParse("200m")},
 		}}
 
-		store.Set(source, target, pred1, time.Now())
+		NewWriter(store).Set(source, target, pred1, time.Now())
 		retrieved, ok := store.Get(target)
 		Expect(ok).To(BeTrue())
 		Expect(retrieved).To(Equal(pred1))
 
-		store.Set(source, target, pred2, time.Now())
+		NewWriter(store).Set(source, target, pred2, time.Now())
 		retrieved, ok = store.Get(target)
 		Expect(ok).To(BeTrue())
 		Expect(retrieved).To(Equal(pred2))
@@ -96,8 +96,8 @@ var _ = Describe("Store", func() {
 			"container1": {corev1.ResourceCPU: resource.MustParse("200m")},
 		}}
 
-		store.Set(source, target1, pred1, time.Now())
-		store.Set(source, target2, pred2, time.Now())
+		NewWriter(store).Set(source, target1, pred1, time.Now())
+		NewWriter(store).Set(source, target2, pred2, time.Now())
 
 		_, ok := store.Get(target1)
 		Expect(ok).To(BeFalse())
@@ -114,13 +114,13 @@ var _ = Describe("Store", func() {
 			"c": {corev1.ResourceCPU: resource.MustParse("100m")},
 		}}
 
-		store.Set(source, target, pred, time.Now())
-		store.Delete(source)
+		NewWriter(store).Set(source, target, pred, time.Now())
+		NewWriter(store).Delete(source)
 
 		_, ok := store.Get(target)
 		Expect(ok).To(BeFalse())
 
-		Expect(func() { store.Delete(source) }).NotTo(Panic())
+		Expect(func() { NewWriter(store).Delete(source) }).NotTo(Panic())
 	})
 
 	It("should report whether the active prediction changed", func() {
@@ -133,16 +133,16 @@ var _ = Describe("Store", func() {
 		t1 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 		t2 := time.Date(2026, 1, 1, 10, 5, 0, 0, time.UTC)
 
-		Expect(store.Set(older, target, cpu("500m"), t1)).To(BeTrue())
-		Expect(store.Set(older, target, cpu("500m"), t1)).To(BeFalse())
-		Expect(store.Set(older, target, cpu("1"), t1)).To(BeTrue())
-		Expect(store.Set(newer, target, cpu("2"), t2)).To(BeFalse())
-		Expect(store.Delete(newer)).To(BeFalse())
-		Expect(store.Set(newer, target, cpu("2"), t2)).To(BeFalse())
-		Expect(store.Delete(older)).To(BeTrue())
-		Expect(store.Delete(older)).To(BeFalse())
-		Expect(store.Reset()).To(BeTrue())
-		Expect(store.Reset()).To(BeFalse())
+		Expect(NewWriter(store).Set(older, target, cpu("500m"), t1)).To(BeTrue())
+		Expect(NewWriter(store).Set(older, target, cpu("500m"), t1)).To(BeFalse())
+		Expect(NewWriter(store).Set(older, target, cpu("1"), t1)).To(BeTrue())
+		Expect(NewWriter(store).Set(newer, target, cpu("2"), t2)).To(BeFalse())
+		Expect(NewWriter(store).Delete(newer)).To(BeFalse())
+		Expect(NewWriter(store).Set(newer, target, cpu("2"), t2)).To(BeFalse())
+		Expect(NewWriter(store).Delete(older)).To(BeTrue())
+		Expect(NewWriter(store).Delete(older)).To(BeFalse())
+		Expect(NewWriter(store).Reset()).To(BeTrue())
+		Expect(NewWriter(store).Reset()).To(BeFalse())
 	})
 
 	Context("Tie-Breaking", func() {
@@ -161,8 +161,8 @@ var _ = Describe("Store", func() {
 			t2 := time.Date(2026, 1, 1, 10, 5, 0, 0, time.UTC)
 
 			// Set newer first, then older — older should win regardless of insertion order
-			store.Set(newer, target, predNewer, t2)
-			store.Set(older, target, predOlder, t1)
+			NewWriter(store).Set(newer, target, predNewer, t2)
+			NewWriter(store).Set(older, target, predOlder, t1)
 
 			retrieved, ok := store.Get(target)
 			Expect(ok).To(BeTrue())
@@ -182,8 +182,8 @@ var _ = Describe("Store", func() {
 
 			ts := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 
-			store.Set(sourceB, target, predB, ts)
-			store.Set(sourceA, target, predA, ts)
+			NewWriter(store).Set(sourceB, target, predB, ts)
+			NewWriter(store).Set(sourceA, target, predA, ts)
 
 			retrieved, ok := store.Get(target)
 			Expect(ok).To(BeTrue())
@@ -204,8 +204,8 @@ var _ = Describe("Store", func() {
 			t1 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 			t2 := time.Date(2026, 1, 1, 10, 5, 0, 0, time.UTC)
 
-			store.Set(older, target, predOlder, t1)
-			store.Set(newer, target, predNewer, t2)
+			NewWriter(store).Set(older, target, predOlder, t1)
+			NewWriter(store).Set(newer, target, predNewer, t2)
 
 			// Older wins initially
 			retrieved, ok := store.Get(target)
@@ -213,7 +213,7 @@ var _ = Describe("Store", func() {
 			Expect(retrieved).To(Equal(predOlder))
 
 			// Delete the winner — newer should be promoted
-			store.Delete(older)
+			NewWriter(store).Delete(older)
 			retrieved, ok = store.Get(target)
 			Expect(ok).To(BeTrue())
 			Expect(retrieved).To(Equal(predNewer))
@@ -230,11 +230,11 @@ var _ = Describe("Store", func() {
 			t1 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 			t2 := time.Date(2026, 1, 1, 10, 5, 0, 0, time.UTC)
 
-			store.Set(source1, target, pred, t1)
-			store.Set(source2, target, pred, t2)
+			NewWriter(store).Set(source1, target, pred, t1)
+			NewWriter(store).Set(source2, target, pred, t2)
 
-			store.Delete(source1)
-			store.Delete(source2)
+			NewWriter(store).Delete(source1)
+			NewWriter(store).Delete(source2)
 
 			_, ok := store.Get(target)
 			Expect(ok).To(BeFalse())

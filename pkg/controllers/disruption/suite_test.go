@@ -62,10 +62,10 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
-	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -83,6 +83,7 @@ var cs karpentercluster.State
 var disruptionController *disruption.Controller
 var prov *provisioning.Provisioner
 var draController *deviceallocation.Controller
+var draDevices *deviceallocation.Devices
 var store *prediction.Store
 var cloudProvider *fake.CloudProvider
 var recorder *test.EventRecorder
@@ -120,7 +121,8 @@ var _ = BeforeSuite(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	cloudProvider = fake.NewCloudProvider()
 	recorder = test.NewEventRecorder()
-	draController = deviceallocation.NewController(env.Overlay)
+	draDevices = deviceallocation.NewDevices()
+	draController = deviceallocation.NewController(env.Overlay, draDevices)
 	store = prediction.NewStore(env.Overlay)
 	queue = &disruption.Queue{}
 })
@@ -158,11 +160,12 @@ var _ = BeforeEach(func() {
 	// failing client: each writer claims its holds once per cluster state, in Register, so a spec varies their client
 	// rather than building a second one over cs.
 	suiteClient = newSwitchClient(env.Overlay)
-	draController = deviceallocation.NewController(suiteClient)
+	draDevices = deviceallocation.NewDevices()
+	draController = deviceallocation.NewController(suiteClient, draDevices)
 	store = prediction.NewStore(env.Overlay)
 	metaScheme := runtime.NewScheme()
 	Expect(metav1.AddMetaToScheme(metaScheme)).To(Succeed())
-	Expect(store.RegisterTargetKinds(ctx, &informertest.FakeInformers{Scheme: metaScheme}, prediction.SupportedTargets.UnsortedList()...)).To(Succeed())
+	Expect(RegisterPredictionTargetKinds(ctx, store, &informertest.FakeInformers{Scheme: metaScheme}, prediction.SupportedTargets.UnsortedList()...)).To(Succeed())
 	virtualPodCache = virtualpods.NewVirtualPodCache(suiteClient)
 	env.Clock.SetTime(time.Now())
 	buildWriters(store)

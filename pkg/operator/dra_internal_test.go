@@ -35,7 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
+	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	"sigs.k8s.io/karpenter/pkg/utils/env"
@@ -100,7 +100,7 @@ var _ = Describe("DRA API validation", func() {
 		It("should return an error instead of panicking when hydrating device allocations", func() {
 			kubeClient, err := client.New(cfg, client.Options{Scheme: scheme.Scheme})
 			Expect(err).ToNot(HaveOccurred())
-			hydrateErr := deviceallocation.NewController(kubeClient).Hydrate(draCtx)
+			hydrateErr := deviceallocation.NewController(kubeClient, deviceallocation.NewDevices()).Hydrate(draCtx)
 			Expect(meta.IsNoMatchError(hydrateErr)).To(BeTrue(), "expected a no-match error, got %v", hydrateErr)
 		})
 	})

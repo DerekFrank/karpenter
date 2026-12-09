@@ -41,7 +41,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/capacitybuffer"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
-	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
 	metricsnode "sigs.k8s.io/karpenter/pkg/controllers/metrics/node"
 	metricsnodepool "sigs.k8s.io/karpenter/pkg/controllers/metrics/nodepool"
 	metricspod "sigs.k8s.io/karpenter/pkg/controllers/metrics/pod"
@@ -69,6 +68,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	staticdeprovisioning "sigs.k8s.io/karpenter/pkg/controllers/static/deprovisioning"
 	staticprovisioning "sigs.k8s.io/karpenter/pkg/controllers/static/provisioning"
+	"sigs.k8s.io/karpenter/pkg/controllers/vpa"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 )
@@ -102,10 +102,9 @@ func NewControllers(
 	opts ...option.Function[ControllerOptions],
 ) []controller.Controller {
 	o := option.Resolve(opts...)
-	deviceAllocationController := deviceallocation.NewController(kubeClient)
 	virtualPodCache := virtualpods.NewVirtualPodCache(kubeClient)
 	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.Nodes.Reader, s.Pods, s.Cluster.Reader, s.DaemonSets.Reader,
-		s.InstanceTypes, s.NodePools, s.CapacityQuotas, clock, deviceAllocationController, virtualPodCache, predictionStore)
+		s.InstanceTypes, s.NodePools, s.CapacityQuotas, clock, s.Devices, virtualPodCache, predictionStore)
 	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder, s.NodeClaims.Reader)
 	disruptionQueue := disruption.NewQueue(kubeClient, recorder, s.NodeClaims, s.NodePools, clock, p, s.Replicas,
 		disruption.NewDriftBackoff(clock, s.NodePools.Reader))
@@ -128,10 +127,6 @@ func NewControllers(
 		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider, s.InstanceTypes),
 		nodeclaimhydration.NewController(kubeClient, cloudProvider),
 		nodehydration.NewController(kubeClient, cloudProvider, s.NodeClaims),
-	}
-
-	if !options.FromContext(ctx).IgnoreDRARequests {
-		controllers = append(controllers, deviceAllocationController)
 	}
 
 	if !options.FromContext(ctx).DisableClusterStateObservability {
@@ -197,6 +192,10 @@ func NewControllers(
 		}
 	}
 
+	// The VPA prediction feed, which State.Register registers, records the events it decides on on the prediction store.
+	if options.FromContext(ctx).FeatureGates.PredictionEnabled {
+		controllers = append(controllers, vpa.NewController(predictionStore, recorder))
+	}
 	if options.FromContext(ctx).FeatureGates.PodDeletionCostManagement {
 		deletionCostQueue := deletioncost.NewQueue(kubeClient)
 		controllers = append(controllers,

@@ -41,11 +41,11 @@ var _ = Describe("PredictedRequests", func() {
 		store = prediction.NewStore(env.Overlay)
 		metaScheme := runtime.NewScheme()
 		Expect(metav1.AddMetaToScheme(metaScheme)).To(Succeed())
-		Expect(store.RegisterTargetKinds(ctx, &informertest.FakeInformers{Scheme: metaScheme}, prediction.SupportedTargets.UnsortedList()...)).To(Succeed())
+		Expect(RegisterPredictionTargetKinds(ctx, store, &informertest.FakeInformers{Scheme: metaScheme}, prediction.SupportedTargets.UnsortedList()...)).To(Succeed())
 	})
 
 	It("should return currentRequests when pod has no owner", func() {
-		store.Set(types.NamespacedName{Name: "dummy"}, prediction.WorkloadReference{NamespacedName: types.NamespacedName{Name: "unrelated"}}, &prediction.Prediction{
+		SetPrediction(store, types.NamespacedName{Name: "dummy"}, prediction.WorkloadReference{NamespacedName: types.NamespacedName{Name: "unrelated"}}, &prediction.Prediction{
 			Containers: map[string]corev1.ResourceList{"c": {corev1.ResourceCPU: resource.MustParse("1")}},
 		}, env.Clock.Now())
 		pod := test.UnschedulablePod(test.PodOptions{
@@ -58,7 +58,7 @@ var _ = Describe("PredictedRequests", func() {
 	})
 
 	It("should return currentRequests when owner exists but no prediction is stored", func() {
-		store.Set(types.NamespacedName{Name: "dummy"}, prediction.WorkloadReference{NamespacedName: types.NamespacedName{Name: "unrelated"}}, &prediction.Prediction{
+		SetPrediction(store, types.NamespacedName{Name: "dummy"}, prediction.WorkloadReference{NamespacedName: types.NamespacedName{Name: "unrelated"}}, &prediction.Prediction{
 			Containers: map[string]corev1.ResourceList{"c": {corev1.ResourceCPU: resource.MustParse("1")}},
 		}, env.Clock.Now())
 		dep := test.Deployment()
@@ -107,7 +107,7 @@ var _ = Describe("PredictedRequests", func() {
 			},
 		})
 
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-web"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "Deployment"}, NamespacedName: client.ObjectKeyFromObject(dep)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -143,7 +143,7 @@ var _ = Describe("PredictedRequests", func() {
 			},
 		}, 2)
 		pods[1].Spec.Containers[0].Name = pods[0].Spec.Containers[0].Name
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-web"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "Deployment"}, NamespacedName: client.ObjectKeyFromObject(dep)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -172,7 +172,7 @@ var _ = Describe("PredictedRequests", func() {
 				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
 			},
 		})
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-db"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "StatefulSet"}, NamespacedName: client.ObjectKeyFromObject(ss)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -197,7 +197,7 @@ var _ = Describe("PredictedRequests", func() {
 			},
 		})
 
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-db"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "StatefulSet"}, NamespacedName: client.ObjectKeyFromObject(ss)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -222,7 +222,7 @@ var _ = Describe("PredictedRequests", func() {
 			},
 		})
 
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-fluentd"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "DaemonSet"}, NamespacedName: client.ObjectKeyFromObject(ds)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -258,7 +258,7 @@ var _ = Describe("PredictedRequests", func() {
 			},
 		})
 
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-etl"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "batch", Kind: "CronJob"}, NamespacedName: types.NamespacedName{Namespace: "default", Name: "etl"}},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -289,7 +289,7 @@ var _ = Describe("PredictedRequests", func() {
 			},
 		})
 
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-migration"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "batch", Kind: "Job"}, NamespacedName: client.ObjectKeyFromObject(job)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -303,7 +303,7 @@ var _ = Describe("PredictedRequests", func() {
 
 	It("should resolve a job's pod to the job without looking it up when cronjobs aren't targeted", func() {
 		jobStore := prediction.NewStore(env.Overlay)
-		Expect(jobStore.RegisterTargetKinds(ctx, &informertest.FakeInformers{}, schema.GroupKind{Group: "batch", Kind: "Job"})).To(Succeed())
+		Expect(RegisterPredictionTargetKinds(ctx, jobStore, &informertest.FakeInformers{}, schema.GroupKind{Group: "batch", Kind: "Job"})).To(Succeed())
 
 		pod := test.UnschedulablePod(test.PodOptions{
 			ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{
@@ -313,7 +313,7 @@ var _ = Describe("PredictedRequests", func() {
 				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
 			},
 		})
-		jobStore.Set(
+		SetPrediction(jobStore,
 			types.NamespacedName{Namespace: pod.Namespace, Name: "vpa-job"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "batch", Kind: "Job"}, NamespacedName: types.NamespacedName{Namespace: pod.Namespace, Name: "not-in-the-api-server"}},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -329,7 +329,7 @@ var _ = Describe("PredictedRequests", func() {
 		deploymentStore := prediction.NewStore(env.Overlay)
 		metaScheme := runtime.NewScheme()
 		Expect(metav1.AddMetaToScheme(metaScheme)).To(Succeed())
-		Expect(deploymentStore.RegisterTargetKinds(ctx, &informertest.FakeInformers{Scheme: metaScheme}, schema.GroupKind{Group: "apps", Kind: "Deployment"})).To(Succeed())
+		Expect(RegisterPredictionTargetKinds(ctx, deploymentStore, &informertest.FakeInformers{Scheme: metaScheme}, schema.GroupKind{Group: "apps", Kind: "Deployment"})).To(Succeed())
 
 		pod := test.UnschedulablePod(test.PodOptions{
 			ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{
@@ -339,7 +339,7 @@ var _ = Describe("PredictedRequests", func() {
 				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
 			},
 		})
-		deploymentStore.Set(
+		SetPrediction(deploymentStore,
 			types.NamespacedName{Namespace: pod.Namespace, Name: "vpa-job"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "batch", Kind: "Job"}, NamespacedName: types.NamespacedName{Namespace: pod.Namespace, Name: "migrate"}},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -353,7 +353,7 @@ var _ = Describe("PredictedRequests", func() {
 
 	It("should resolve a replicaset's pod to the replicaset without looking it up when deployments aren't targeted", func() {
 		rsStore := prediction.NewStore(env.Overlay)
-		Expect(rsStore.RegisterTargetKinds(ctx, &informertest.FakeInformers{}, schema.GroupKind{Group: "apps", Kind: "ReplicaSet"})).To(Succeed())
+		Expect(RegisterPredictionTargetKinds(ctx, rsStore, &informertest.FakeInformers{}, schema.GroupKind{Group: "apps", Kind: "ReplicaSet"})).To(Succeed())
 
 		pod := test.UnschedulablePod(test.PodOptions{
 			ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{
@@ -363,7 +363,7 @@ var _ = Describe("PredictedRequests", func() {
 				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
 			},
 		})
-		rsStore.Set(
+		SetPrediction(rsStore,
 			types.NamespacedName{Namespace: pod.Namespace, Name: "vpa-rs"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "ReplicaSet"}, NamespacedName: types.NamespacedName{Namespace: pod.Namespace, Name: "not-in-the-api-server"}},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -388,7 +388,7 @@ var _ = Describe("PredictedRequests", func() {
 			},
 		})
 
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-legacy"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "ReplicaSet"}, NamespacedName: client.ObjectKeyFromObject(rs)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -410,7 +410,7 @@ var _ = Describe("PredictedRequests", func() {
 				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
 			},
 		})
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-web"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "ReplicaSet"}, NamespacedName: client.ObjectKeyFromObject(rs)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -463,7 +463,7 @@ var _ = Describe("PredictedRequests", func() {
 			},
 		})
 
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-multi"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "Deployment"}, NamespacedName: client.ObjectKeyFromObject(dep)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{
@@ -498,7 +498,7 @@ var _ = Describe("PredictedRequests", func() {
 			},
 		})
 
-		store.Set(
+		SetPrediction(store,
 			types.NamespacedName{Namespace: "default", Name: "vpa-newres"},
 			prediction.WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "Deployment"}, NamespacedName: client.ObjectKeyFromObject(dep)},
 			&prediction.Prediction{Containers: map[string]corev1.ResourceList{

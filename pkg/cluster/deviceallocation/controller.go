@@ -95,26 +95,51 @@ type DeviceMetadata struct {
 	Contributions []ContributionMetadata
 }
 
-type Controller struct {
-	kubeClient client.Client
-
+// Devices are the devices the cluster's ResourceClaims have allocated, which the device allocation feed (Controller)
+// fills and the provisioner reads. cluster.State's startup gate waits for them to hydrate, without
+// --ignore-dra-requests, so a reader never sees a partial set.
+type Devices struct {
 	mu               sync.RWMutex
 	allocatedDevices map[cloudprovider.DeviceID]DeviceMetadata
 	claimsPerDevice  map[cloudprovider.DeviceID]sets.Set[types.NamespacedName]
 	claimMetadata    map[types.NamespacedName]ClaimMetadata
 
 	hydrationCh chan struct{}
-	hydrationMu sync.Mutex
 }
 
-func NewController(kubeClient client.Client) *Controller {
-	return &Controller{
-		kubeClient:       kubeClient,
+// NewDevices returns the allocated devices, empty and unhydrated until a Controller hydrates them.
+func NewDevices() *Devices {
+	return &Devices{
 		allocatedDevices: make(map[cloudprovider.DeviceID]DeviceMetadata),
 		claimsPerDevice:  make(map[cloudprovider.DeviceID]sets.Set[types.NamespacedName]),
 		claimMetadata:    make(map[types.NamespacedName]ClaimMetadata),
 		hydrationCh:      make(chan struct{}),
 	}
+}
+
+// Hydrated returns whether the feed has seeded the devices from every ResourceClaim (Controller.Hydrate).
+func (c *Devices) Hydrated() bool {
+	select {
+	case <-c.hydrationCh:
+		return true
+	default:
+		return false
+	}
+}
+
+// Controller is the device allocation feed, a hydrator: it seeds the Devices from every ResourceClaim once, then keeps
+// them current from each claim's events. cluster.State.Register registers it, without --ignore-dra-requests.
+//
+//storelint:hydrator
+type Controller struct {
+	kubeClient  client.Reader
+	devices     *Devices
+	hydrationMu sync.Mutex
+}
+
+// NewController returns the feed of devices, which reads the ResourceClaims through kubeClient.
+func NewController(kubeClient client.Reader, devices *Devices) *Controller {
+	return &Controller{kubeClient: kubeClient, devices: devices}
 }
 
 func (c *Controller) Name() string {
@@ -129,24 +154,24 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	claim := &resourcev1.ResourceClaim{}
 	if err := c.kubeClient.Get(ctx, req.NamespacedName, claim, client.UnsafeDisableDeepCopy); err != nil {
 		if apierrors.IsNotFound(err) {
-			c.finalizeClaim(ctx, req.NamespacedName)
+			c.devices.finalizeClaim(ctx, req.NamespacedName)
 			return reconcile.Result{}, nil
 		}
 		return reconcile.Result{}, serrors.Wrap(fmt.Errorf("getting resourceclaim, %w", err), "resourceclaim", klog.KRef(req.Namespace, req.Name))
 	}
-	c.reconcileClaim(ctx, req.NamespacedName, claim)
+	c.devices.reconcileClaim(ctx, req.NamespacedName, claim)
 	return reconcile.Result{}, nil
 }
 
-// Hydrate seeds the allocated device set from every ResourceClaim and unblocks AllocatedDevices. It's safe to call
-// repeatedly. A failed list leaves the controller unhydrated so a later call can retry.
+// Hydrate seeds the allocated device set from every ResourceClaim and marks the devices hydrated. It's safe to call
+// repeatedly. A failed list leaves the devices unhydrated so a later call can retry.
 func (c *Controller) Hydrate(ctx context.Context) error {
-	if c.hydrated() {
+	if c.devices.Hydrated() {
 		return nil
 	}
 	c.hydrationMu.Lock()
 	defer c.hydrationMu.Unlock()
-	if c.hydrated() {
+	if c.devices.Hydrated() {
 		return nil
 	}
 	claimList := &resourcev1.ResourceClaimList{}
@@ -154,22 +179,13 @@ func (c *Controller) Hydrate(ctx context.Context) error {
 		return fmt.Errorf("hydrating device allocations, listing resourceclaims, %w", err)
 	}
 	for i := range claimList.Items {
-		c.reconcileClaim(ctx, client.ObjectKeyFromObject(&claimList.Items[i]), &claimList.Items[i])
+		c.devices.reconcileClaim(ctx, client.ObjectKeyFromObject(&claimList.Items[i]), &claimList.Items[i])
 	}
-	close(c.hydrationCh)
+	close(c.devices.hydrationCh)
 	return nil
 }
 
-func (c *Controller) hydrated() bool {
-	select {
-	case <-c.hydrationCh:
-		return true
-	default:
-		return false
-	}
-}
-
-func (c *Controller) reconcileClaim(ctx context.Context, nn types.NamespacedName, claim *resourcev1.ResourceClaim) {
+func (c *Devices) reconcileClaim(ctx context.Context, nn types.NamespacedName, claim *resourcev1.ResourceClaim) {
 	if claim.Status.Allocation == nil || len(claim.Status.Allocation.Devices.Results) == 0 {
 		c.finalizeClaim(ctx, nn)
 		return
@@ -236,7 +252,7 @@ func (c *Controller) reconcileClaim(ctx context.Context, nn types.NamespacedName
 	}
 }
 
-func (c *Controller) finalizeClaim(ctx context.Context, nn types.NamespacedName) {
+func (c *Devices) finalizeClaim(ctx context.Context, nn types.NamespacedName) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -264,21 +280,17 @@ func (c *Controller) finalizeClaim(ctx context.Context, nn types.NamespacedName)
 }
 
 // AllocatedDevices returns an iterator over all allocated devices and their metadata. The read lock is held for the
-// duration of iteration and released when the iterator completes or the caller breaks out of the loop.
-func (c *Controller) AllocatedDevices(ctx context.Context) (iter.Seq2[cloudprovider.DeviceID, DeviceMetadata], error) {
-	select {
-	case <-c.hydrationCh:
-		return func(yield func(cloudprovider.DeviceID, DeviceMetadata) bool) {
-			c.mu.RLock()
-			defer c.mu.RUnlock()
-			for id, meta := range c.allocatedDevices {
-				if !yield(id, meta) {
-					return
-				}
+// duration of iteration and released when the iterator completes or the caller breaks out of the loop. It doesn't
+// wait for the devices to hydrate: the startup gate holds every controller until they have.
+func (c *Devices) AllocatedDevices() iter.Seq2[cloudprovider.DeviceID, DeviceMetadata] {
+	return func(yield func(cloudprovider.DeviceID, DeviceMetadata) bool) {
+		c.mu.RLock()
+		defer c.mu.RUnlock()
+		for id, meta := range c.allocatedDevices {
+			if !yield(id, meta) {
+				return
 			}
-		}, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+		}
 	}
 }
 
@@ -298,7 +310,7 @@ func claimMetadata(claim *resourcev1.ResourceClaim, contributions map[cloudprovi
 
 // computeDeviceMetadata aggregates metadata across all claims that reference a device.
 // Must be called while holding c.mu.
-func (c *Controller) computeDeviceMetadata(device cloudprovider.DeviceID) DeviceMetadata {
+func (c *Devices) computeDeviceMetadata(device cloudprovider.DeviceID) DeviceMetadata {
 	meta := DeviceMetadata{Releasable: true}
 	for nn := range c.claimsPerDevice[device] {
 		claimMeta := c.claimMetadata[nn]

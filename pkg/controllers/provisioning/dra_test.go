@@ -37,7 +37,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
-	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
+	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -126,6 +126,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 	var nodePool *v1.NodePool
 	var draProvisioner *provisioning.Provisioner
 	var draController *deviceallocation.Controller
+	var draDevices *deviceallocation.Devices
 
 	BeforeEach(func() {
 		if env.Version.Minor() < 34 {
@@ -140,8 +141,9 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		// Use a provisioner backed by a fresh deviceallocation controller so each test starts with clean
 		// allocated-device tracking state. The controller must be reconciled (hydrated) before a provisioning round
 		// that relies on the in-cluster allocated-device set — see provisionDRA.
-		draController = deviceallocation.NewController(env.Overlay)
-		draProvisioner = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Overlay), nil)
+		draDevices = deviceallocation.NewDevices()
+		draController = deviceallocation.NewController(env.Overlay, draDevices)
+		draProvisioner = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, draDevices, virtualpods.NewVirtualPodCache(env.Overlay), nil)
 		ExpectRegistered(ctx, env, draProvisioner)
 	})
 

@@ -78,9 +78,10 @@ func checkHydratorWrites(c *checker) {
 }
 
 // checkClusterIO reports, in pkg/cluster outside tests, an API write: a call of a client's, or its Status() or
-// SubResource() writer's, Create, Update, Patch, Delete or DeleteAllOf, of overlay.Client's, or an eviction; and a
-// struct field, parameter or result of a client.Client, client.Writer or *overlay.Client, which can write. pkg/cluster
-// reads through *overlay.Source, client.Reader and the cloud provider.
+// SubResource() writer's, Create, Update, Patch, Delete or DeleteAllOf, of overlay.Client's, an eviction, or an events
+// recorder's Publish; and a struct field, parameter or result of a client.Client, client.Writer, *overlay.Client or
+// events.Recorder, which can write. pkg/cluster reads through *overlay.Source, client.Reader and the cloud provider, and
+// records the events it decides on for a gated controller to publish.
 func checkClusterIO(c *checker) {
 	pass := c.pass
 	if !inCluster(pass.Pkg.Path()) {
@@ -97,21 +98,22 @@ func checkClusterIO(c *checker) {
 				return
 			}
 			path := fn.Pkg().Path()
-			if (apiWrites[fn.Name()] && (path == clientPkg || path == overlayPkg)) || evictions[fn.Name()] {
+			if (apiWrites[fn.Name()] && (path == clientPkg || path == overlayPkg)) || evictions[fn.Name()] ||
+				(fn.Name() == "Publish" && path == eventsPkg) {
 				c.reportf(n.Pos(), "%s writes the API server: pkg/cluster only reads, through *overlay.Source, client.Reader and the cloud provider", types.ExprString(n.Fun))
 			}
 		case *ast.Field:
 			if t := pass.TypesInfo.TypeOf(n.Type); t != nil && writer(t) {
-				c.reportf(n.Pos(), "%s can write the API server: pkg/cluster takes *overlay.Source, client.Reader or the cloud provider", types.ExprString(n.Type))
+				c.reportf(n.Pos(), "%s can write the API server: pkg/cluster takes *overlay.Source, client.Reader or the cloud provider, and records events for a controller to publish", types.ExprString(n.Type))
 			}
 		}
 	})
 }
 
-// writer returns whether t is a client.Client, a client.Writer or an *overlay.Client.
+// writer returns whether t is a client.Client, a client.Writer, an *overlay.Client or an events.Recorder.
 func writer(t types.Type) bool {
 	if _, ok := types.Unalias(t).(*types.Pointer); ok {
 		return named(t, overlayPkg, "Client")
 	}
-	return named(t, clientPkg, "Client") || named(t, clientPkg, "Writer")
+	return named(t, clientPkg, "Client") || named(t, clientPkg, "Writer") || named(t, eventsPkg, "Recorder")
 }
