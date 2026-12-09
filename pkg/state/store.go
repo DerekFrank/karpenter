@@ -38,6 +38,8 @@ type Entry[O, D any] struct {
 	Object O
 	// Derived are the fields computed from other stores, written only by Derives, and the holds Reserve makes on them.
 	Derived D
+	// versions are the versions of the Derived fields commits changed, which VersionOf reads.
+	versions fieldVersions
 }
 
 // Change is a change of one key's entry. Existed and Exists say whether the entry existed before and after.
@@ -94,6 +96,10 @@ type core[K comparable, O, D any] struct {
 	// clock is what holds expire on, through expiry.
 	clock  clock.WithDelayedExecution
 	expiry expiry[K]
+	// fields are the Derived fields the Derives into the store write, each once, under mu.
+	fields []*derivedField[D]
+	// version is the store's newest field version, under mu: each field a commit changes takes the next.
+	version uint64
 }
 
 // Reader reads a store: Get, List, Subscribe, Synced and Source. pkg/cluster exports Readers, so that a store's entries
@@ -325,13 +331,14 @@ func (c *core[K, O, D]) load(key K) (*slot[O, D], bool) {
 	return v.(*slot[O, D]), true
 }
 
-// derivedLocked updates key's Derived in the copy of its slot it stores, and adds refs to the key's contributions:
-// update replaces the fields it changes and shares the rest, changing no map or slice they hold. An entry of a store
-// from NewStore exists while it's fed or has a contribution.
-func (c *core[K, O, D]) derivedLocked(key K, update func(*D), refs int) {
+// derivedLocked updates key's Derived field f in the copy of its slot it stores, and adds refs to the key's
+// contributions: update replaces the field and shares the rest, changing no map or slice they hold, and f takes a
+// new version if it changed. An entry of a store from NewStore exists while it's fed or has a contribution.
+func (c *core[K, O, D]) derivedLocked(f *derivedField[D], key K, update func(*D), refs int) {
 	cur, _ := c.load(key)
 	next := *cur
 	update(&next.entry.Derived)
+	next.entry.versions = c.versionLocked(f, &cur.entry, &next.entry)
 	if c.refs[key] += refs; c.refs[key] == 0 {
 		delete(c.refs, key)
 	}

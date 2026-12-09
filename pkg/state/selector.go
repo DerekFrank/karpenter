@@ -463,7 +463,7 @@ func (d *Derivation[K1, K2, O2, D2, C]) placeKeyLocked(source K1, s *sourceSlot[
 		s.real.keys = sliceKeys(append(keys, key))
 		if s.held == nil {
 			var zero C
-			d.to.derivedLocked(key, func(f *D2) { d.update(f, s.real.value, zero) }, 1)
+			d.to.derivedLocked(d.field, key, func(f *D2) { d.update(f, s.real.value, zero) }, 1)
 		}
 		return
 	}
@@ -473,7 +473,7 @@ func (d *Derivation[K1, K2, O2, D2, C]) placeKeyLocked(source K1, s *sourceSlot[
 	delete(pos, key)
 	s.real.keys = sliceKeys(keys[:last])
 	if s.held == nil {
-		d.to.derivedLocked(key, func(f *D2) { d.remove(f, s.real.value) }, -1)
+		d.to.derivedLocked(d.field, key, func(f *D2) { d.remove(f, s.real.value) }, -1)
 	}
 }
 
@@ -503,9 +503,9 @@ func (d *Derivation[K1, K2, O2, D2, C]) shareKeyLocked(s *sourceSlot[K2, C], sel
 	switch moved {
 	case 1:
 		var zero C
-		d.to.derivedLocked(key, func(f *D2) { d.update(f, s.real.value, zero) }, 1)
+		d.to.derivedLocked(d.field, key, func(f *D2) { d.update(f, s.real.value, zero) }, 1)
 	case -1:
-		d.to.derivedLocked(key, func(f *D2) { d.remove(f, s.real.value) }, -1)
+		d.to.derivedLocked(d.field, key, func(f *D2) { d.remove(f, s.real.value) }, -1)
 	}
 }
 

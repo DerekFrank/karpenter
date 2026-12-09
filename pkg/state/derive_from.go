@@ -197,6 +197,7 @@ func derive[K1, K2 comparable, O1, D1 any, T Equaler[T], O2, D2, F any, C Contri
 	}
 	d.applyFrom = func(k K1) { applyTiled(k, true) }
 	d.to.lock()
+	d.field = d.to.fieldLocked(newDerivedField(field))
 	d.addToTargetLocked()
 	d.to.unlock()
 	// A change of an entry that existed and still does, with its tile equal before and after, is skipped from the change

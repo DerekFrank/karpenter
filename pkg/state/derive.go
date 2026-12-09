@@ -60,6 +60,8 @@ type Contribution[F, C any] interface {
 type Derivation[K1, K2 comparable, O2, D2, C any] struct {
 	// update writes next in place of prev to the field the Derive names.
 	update func(fields *D2, next, prev C)
+	// field is the field the Derive names, as the target registers it.
+	field *derivedField[D2]
 	// equal is the contribution's Equal: whether next would leave the field as prev did.
 	equal func(prev, next C) bool
 	// applyFrom applies a source key's latest entry: it recomputes the contribution only once the entry's tile changes.
@@ -348,7 +350,7 @@ func (d *Derivation[K1, K2, O2, D2, C]) Remove() {
 			continue
 		}
 		for _, k := range r.slice() {
-			d.to.derivedLocked(k, func(f *D2) { d.remove(f, r.value) }, -1)
+			d.to.derivedLocked(d.field, k, func(f *D2) { d.remove(f, r.value) }, -1)
 		}
 	}
 	d.slots = map[K1]sourceSlot[K2, C]{}
@@ -423,7 +425,7 @@ func (d *Derivation[K1, K2, O2, D2, C]) remove(fields *D2, c C) {
 func (d *Derivation[K1, K2, O2, D2, C]) moveSetLocked(prev, next record[K2, C], same bool) {
 	removed, added := diffSets(prev.keys, next.keys)
 	for _, k := range removed {
-		d.to.derivedLocked(k, func(f *D2) { d.remove(f, prev.value) }, -1)
+		d.to.derivedLocked(d.field, k, func(f *D2) { d.remove(f, prev.value) }, -1)
 	}
 	if !same {
 		gone := make(map[K2]struct{}, len(removed)+len(added))
@@ -432,13 +434,13 @@ func (d *Derivation[K1, K2, O2, D2, C]) moveSetLocked(prev, next record[K2, C], 
 		}
 		for _, k := range next.keys.slice() {
 			if _, ok := gone[k]; !ok {
-				d.to.derivedLocked(k, func(f *D2) { d.update(f, next.value, prev.value) }, 0)
+				d.to.derivedLocked(d.field, k, func(f *D2) { d.update(f, next.value, prev.value) }, 0)
 			}
 		}
 	}
 	var zero C
 	for _, k := range added {
-		d.to.derivedLocked(k, func(f *D2) { d.update(f, next.value, zero) }, 1)
+		d.to.derivedLocked(d.field, k, func(f *D2) { d.update(f, next.value, zero) }, 1)
 	}
 }
 
@@ -503,7 +505,7 @@ func (d *Derivation[K1, K2, O2, D2, C]) moveLocked(prev record[K2, C], had bool,
 		if d.equal(prev.value, next.value) {
 			return
 		}
-		d.to.derivedLocked(next.key, func(f *D2) { d.update(f, next.value, prev.value) }, 0)
+		d.to.derivedLocked(d.field, next.key, func(f *D2) { d.update(f, next.value, prev.value) }, 0)
 		return
 	}
 	same := !had || !contributes || d.equal(prev.value, next.value)
@@ -511,7 +513,7 @@ func (d *Derivation[K1, K2, O2, D2, C]) moveLocked(prev record[K2, C], had bool,
 		// The same keys, as a selector that resolves as it did keeps them: each takes next in place of prev.
 		if !same {
 			for _, k := range next.keys.slice() {
-				d.to.derivedLocked(k, func(f *D2) { d.update(f, next.value, prev.value) }, 0)
+				d.to.derivedLocked(d.field, k, func(f *D2) { d.update(f, next.value, prev.value) }, 0)
 			}
 		}
 		return
@@ -532,9 +534,9 @@ func (d *Derivation[K1, K2, O2, D2, C]) moveLocked(prev record[K2, C], had bool,
 			k := prev.at(i)
 			switch {
 			case !contributes || !next.has(k):
-				d.to.derivedLocked(k, func(f *D2) { d.remove(f, prev.value) }, -1)
+				d.to.derivedLocked(d.field, k, func(f *D2) { d.remove(f, prev.value) }, -1)
 			case !same:
-				d.to.derivedLocked(k, func(f *D2) { d.update(f, next.value, prev.value) }, 0)
+				d.to.derivedLocked(d.field, k, func(f *D2) { d.update(f, next.value, prev.value) }, 0)
 			}
 		}
 	}
@@ -542,7 +544,7 @@ func (d *Derivation[K1, K2, O2, D2, C]) moveLocked(prev record[K2, C], had bool,
 		var zero C
 		for i := range next.len() {
 			if k := next.at(i); !had || !prev.has(k) {
-				d.to.derivedLocked(k, func(f *D2) { d.update(f, next.value, zero) }, 1)
+				d.to.derivedLocked(d.field, k, func(f *D2) { d.update(f, next.value, zero) }, 1)
 			}
 		}
 	}
