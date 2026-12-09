@@ -21,7 +21,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/karpenter/pkg/apis"
 	"sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 )
 
 // writeDirect writes parts of an object a read returned without a copy, which is the store's, and of one a read
@@ -128,7 +127,7 @@ func writeMethods(pools *cluster.Fleets) {
 
 // writeSources writes the objects of each source of the store's own: a range over an uncopied List, a pkg/cluster
 // function's entries, a NodeView, and an entry the function is passed.
-func writeSources(pools *cluster.Fleets, view nodeclaim.NodeView, passed cluster.FleetEntry) {
+func writeSources(pools *cluster.Fleets, view cluster.NodeView, passed cluster.FleetEntry) {
 	for _, e := range pools.List(client.UnsafeDisableDeepCopy) {
 		e.Object.Conditions = nil // want `e.Object.Conditions writes through an object a store holds`
 	}

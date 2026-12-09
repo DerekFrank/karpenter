@@ -19,17 +19,15 @@ package controllers
 import (
 	"errors"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
-
 	"sigs.k8s.io/karpenter/pkg/cluster"
 )
 
 // reserver reserves nodes, and releases, returns, stores or passes on what it reserved on every path, or doesn't.
 type reserver struct {
 	pools *cluster.Pools
-	held  nodepool.Reservations
-	last  nodepool.Reservation
-	queue []nodepool.Reservation
+	held  cluster.Reservations
+	last  cluster.Reservation
+	queue []cluster.Reservation
 }
 
 // released releases the holds on the path that drops them, and stores them on the other.
@@ -113,7 +111,7 @@ func (r *reserver) loopedReleased(names []string) {
 }
 
 // returned returns what it reserved; deferred releases it as it returns.
-func (r *reserver) returned() nodepool.Reservations { return r.pools.ReserveNodes("a", 1, 1) }
+func (r *reserver) returned() cluster.Reservations { return r.pools.ReserveNodes("a", 1, 1) }
 
 func (r *reserver) deferred(fail bool) error {
 	reservations := r.pools.ReserveNodes("a", 1, 1)
@@ -133,4 +131,4 @@ func (r *reserver) panics(fail bool) {
 	r.held = reservations
 }
 
-func use(nodepool.Reservations) error { return nil }
+func use(cluster.Reservations) error { return nil }
