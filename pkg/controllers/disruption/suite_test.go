@@ -45,6 +45,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 
 	"github.com/awslabs/operatorpkg/status"
+	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -1090,7 +1091,7 @@ var _ = Describe("Candidate Filtering", func() {
 		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).ToNot(HaveOccurred())
 	})
-	It("should have checked a do-not-disrupt node repair disrupts for a nomination", func() {
+	It("should refuse to mark a do-not-disrupt node repair disrupts once it's nominated", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{
 				Labels: map[string]string{
@@ -1106,7 +1107,17 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 		candidate, err := disruption.NewCandidate(ctx, cs.Pods.Reader, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.RepairDisruptionClass)
 		Expect(err).ToNot(HaveOccurred())
-		Expect(candidate.NominationUnchecked()).To(BeFalse(), "validation checked the nomination before do-not-disrupt")
+		// A pending pod is nominated to the node after the command is computed, and before it starts.
+		expectNominated(nodeClaim.Name)
+		err = queue.StartCommand(ctx, &disruption.Command{
+			Method:            disruption.NewRepair(disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue), cs.RepairPolicyMatcher),
+			CreationTimestamp: env.Clock.Now(),
+			ID:                uuid.New(),
+			Candidates:        []*disruption.Candidate{candidate},
+		})
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("nominated"))
+		Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim)).Deleting()).To(BeFalse(), "marked a nominated node for deletion")
 	})
 	It("should not consider candidates that have do-not-disrupt pods scheduled and no terminationGracePeriod", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{

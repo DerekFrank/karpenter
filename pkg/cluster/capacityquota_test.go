@@ -317,18 +317,23 @@ var _ = Describe("CapacityQuota", func() {
 		remove(quotaNodeClaim("nc", "a", ""))
 		Eventually(func() corev1.ResourceList { return used("a") }).Should(BeEmpty(), "held for a NodeClaim that went")
 	})
-	It("should end a hold whose NodeClaim is disrupted before it launches", func() {
-		putQuota(capacityQuota("a", team("a"), "8"))
-		reservation, _ := QuotaReservations(s).Reserve("nc", teamA, nodeResources("8"), nil)
-		Expect(reservation).ToNot(BeNil())
-		apply(quotaNodeClaim("nc", "a", ""))
-		Eventually(func() string { return cpuOf(reserved("a")).String() }).Should(Equal("8"))
-		disrupted := quotaNodeClaim("nc", "a", "")
-		disrupted.Status.Conditions = []status.Condition{{Type: v1.ConditionTypeDisruptionReason, Status: metav1.ConditionTrue, Reason: "Drifted", LastTransitionTime: metav1.Now()}}
-		apply(disrupted)
-		Eventually(func() corev1.ResourceList { return used("a") }).Should(BeEmpty(), "held for a NodeClaim that won't launch")
-		Eventually(func() corev1.ResourceList { return reserved("a") }).Should(BeEmpty())
-	})
+	DescribeTable("should end a hold whose NodeClaim starts deleting before it launches",
+		func(startDeleting func(*v1.NodeClaim)) {
+			putQuota(capacityQuota("a", team("a"), "8"))
+			reservation, _ := QuotaReservations(s).Reserve("nc", teamA, nodeResources("8"), nil)
+			Expect(reservation).ToNot(BeNil())
+			apply(quotaNodeClaim("nc", "a", ""))
+			Eventually(func() string { return cpuOf(reserved("a")).String() }).Should(Equal("8"))
+			startDeleting(quotaNodeClaim("nc", "a", ""))
+			Eventually(func() corev1.ResourceList { return used("a") }).Should(BeEmpty(), "held for a NodeClaim that won't launch")
+			Eventually(func() corev1.ResourceList { return reserved("a") }).Should(BeEmpty())
+		},
+		Entry("when it's disrupted", func(nc *v1.NodeClaim) {
+			nc.Status.Conditions = []status.Condition{{Type: v1.ConditionTypeDisruptionReason, Status: metav1.ConditionTrue, Reason: "Drifted", LastTransitionTime: metav1.Now()}}
+			apply(nc)
+		}),
+		Entry("when it's deleted", func(nc *v1.NodeClaim) { markDeleting(nc) }),
+	)
 	It("should end a hold against a quota once the quota goes", func() {
 		putQuota(capacityQuota("a", team("a"), "8"))
 		putQuota(capacityQuota("all", nil, "8"))

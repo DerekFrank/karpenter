@@ -45,10 +45,6 @@ func testCandidate(nodeClaim *v1.NodeClaim, node *corev1.Node) *Candidate {
 	return newCandidateNode(nodeclaim.Entry{Object: nodeClaim, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: node}}})
 }
 
-// NominationUnchecked is whether NewCandidate made the candidate without checking that it isn't nominated, which Mark
-// then doesn't refuse.
-func (c *Candidate) NominationUnchecked() bool { return c.nominationUnchecked }
-
 // Wakes is the sources Register wakes the controller on, for tests to start on a queue.
 func (c *Controller) Wakes() source.SyncingSource { return c.wakes() }
 
