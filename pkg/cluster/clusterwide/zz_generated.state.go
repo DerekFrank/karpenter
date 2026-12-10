@@ -30,7 +30,7 @@ var Fields = struct {
 	UnlaunchedNodeClaims: state.FieldAt(0, "clusterwide.Derived.UnlaunchedNodeClaims", func(d *Derived) *int { return &d.UnlaunchedNodeClaims }, func(a, b int) bool { return a == b }),
 	LaunchedNodeClaims:   state.FieldAt(1, "clusterwide.Derived.LaunchedNodeClaims", func(d *Derived) *int { return &d.LaunchedNodeClaims }, func(a, b int) bool { return a == b }),
 	UnmanagedNodes:       state.FieldAt(2, "clusterwide.Derived.UnmanagedNodes", func(d *Derived) *int { return &d.UnmanagedNodes }, func(a, b int) bool { return a == b }),
-	NodeHealth:           state.FieldAt(3, "clusterwide.Derived.NodeHealth", func(d *Derived) *node.Counts { return &d.NodeHealth }, func(a, b node.Counts) bool { return a == b }),
+	NodeHealth:           state.FieldAt(3, "clusterwide.Derived.NodeHealth", func(d *Derived) *node.Counts { return &d.NodeHealth }, func(a, b node.Counts) bool { return a.Equal(b) }),
 }
 
 // Equal reports whether a and b are equal, field by field.
