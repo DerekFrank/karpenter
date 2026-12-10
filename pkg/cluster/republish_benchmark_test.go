@@ -38,9 +38,8 @@ import (
 )
 
 // BenchmarkInstanceTypeRepublishNodeClaims measures a republish of a NodeClass's 600 instance types, of 12 offerings
-// each, with every price changed, over 500 NodeClaims: in flight, each naming every instance type as a launch option,
-// whose limits read the instance types' capacity; or launched, each labeled with one of them, whose cost reads its
-// offering's price.
+// each, with every price changed, over 500 NodeClaims: in flight, each naming every instance type, which read none of
+// them; or launched, each labeled with one of them, whose cost reads its offering's price.
 func BenchmarkInstanceTypeRepublishNodeClaims(b *testing.B) {
 	const instanceTypes, nodeClaims = 600, 500
 	names := make([]string, instanceTypes)
@@ -96,8 +95,8 @@ func BenchmarkInstanceTypeRepublishNodeClaims(b *testing.B) {
 }
 
 // BenchmarkClusterNodeClaimStatusPatch measures a status patch, a condition's heartbeat, of one of 450 NodeClaims in
-// flight, each naming every one of a NodeClass's 600 published instance types as a launch option: a patch that moves
-// nothing a NodeClaim's limits read.
+// flight, each naming every one of a NodeClass's 600 published instance types: a patch that moves nothing a
+// NodeClaim's limits read.
 func BenchmarkClusterNodeClaimStatusPatch(b *testing.B) {
 	const instanceTypes, nodeClaims = 600, 450
 	names := make([]string, instanceTypes)
@@ -141,12 +140,13 @@ func BenchmarkClusterNodeClaimStatusPatch(b *testing.B) {
 	}
 }
 
-// BenchmarkClusterNodeClaimCreatePublished creates an in-flight NodeClaim naming every one of a NodeClass's 600
-// published instance types as a launch option, among 450 others that do too, as a scale-out's parallel creates do, and
-// removes it: the create contributes each instance type's LaunchOption to the NodeClaim, one write of its entry each,
-// none of which moves its launch options.
-func BenchmarkClusterNodeClaimCreatePublished(b *testing.B) {
-	const instanceTypes, nodeClaims = 600, 450
+// inFlightCases are the in-flight NodeClaim benchmarks' cases: the instance types a NodeClass publishes, each of which
+// every in-flight NodeClaim names, and the in-flight NodeClaims.
+var inFlightCases = []struct{ instanceTypes, inFlight int }{{100, 50}, {600, 50}, {600, 450}, {600, 2000}}
+
+// inFlightFixture returns a fixture of 10 NodePools and a NodeClass that publishes instanceTypes instance types, and
+// newInFlight, which builds the i'th in-flight NodeClaim, of NodePool i%10, whose requirements name every one of them.
+func inFlightFixture(b *testing.B, instanceTypes int) (*storeFixture, func(i int) *v1.NodeClaim) {
 	names := make([]string, instanceTypes)
 	for i := range names {
 		names[i] = fmt.Sprintf("instance-type-%d", i)
@@ -163,44 +163,85 @@ func BenchmarkClusterNodeClaimCreatePublished(b *testing.B) {
 	if err := karpentercluster.Publisher(f.cs).Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: instanceTypeSet(instanceTypes, 12, 1), ObservedGeneration: 1}); err != nil {
 		b.Fatal(err)
 	}
-	inFlight := func(i int) *v1.NodeClaim {
-		return &v1.NodeClaim{
+	return f, func(i int) *v1.NodeClaim {
+		nc := &v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("in-flight-%d", i), UID: types.UID(fmt.Sprintf("in-flight-uid-%d", i)),
 				Labels: map[string]string{v1.NodePoolLabelKey: fmt.Sprintf("pool-%d", i%10)}},
 			Spec: v1.NodeClaimSpec{NodeClassRef: &ref, Requirements: []v1.NodeSelectorRequirementWithMinValues{
 				{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: slices.Clone(names)},
 			}},
 		}
-	}
-	for i := range nodeClaims {
-		nc := inFlight(i)
 		f.version(nc)
-		f.srcs.Put(nc)
-	}
-	b.ReportAllocs()
-	i := nodeClaims
-	for b.Loop() {
-		nc := inFlight(i)
-		f.version(nc)
-		f.srcs.Put(nc)
-		if e, _ := f.cs.NodeClaims.Get(nc.Name, client.UnsafeDisableDeepCopy); e.Derived.InstanceTypes.Len() != instanceTypes {
-			b.Fatalf("NodeClaim holds %d instance types, want %d", e.Derived.InstanceTypes.Len(), instanceTypes)
-		}
-		f.srcs.Remove(nc)
-		i++
+		return nc
 	}
 }
 
-// BenchmarkLaunchOptionsRetained reports the heap cluster state keeps for 450 in-flight NodeClaims, each naming every
-// one of a NodeClass's 600 published instance types as a launch option, as a scale-out holds them: HeapInuse after a
-// GC, with the NodeClaims put, less HeapInuse before, with the NodeClaims built but not yet put.
-func BenchmarkLaunchOptionsRetained(b *testing.B) {
-	const instanceTypes, nodeClaims = 600, 450
-	names := make([]string, instanceTypes)
-	for i := range names {
-		names[i] = fmt.Sprintf("instance-type-%d", i)
+// BenchmarkClusterNodeClaimInFlightCreate creates an in-flight NodeClaim naming every instance type of its NodeClass,
+// among inFlight others that do too, as a scale-out's parallel creates do, and removes it.
+func BenchmarkClusterNodeClaimInFlightCreate(b *testing.B) {
+	for _, c := range inFlightCases {
+		b.Run(fmt.Sprintf("instancetypes=%d/inflight=%d", c.instanceTypes, c.inFlight), func(b *testing.B) {
+			f, newInFlight := inFlightFixture(b, c.instanceTypes)
+			defer f.cs.Close()
+			for i := range c.inFlight {
+				f.srcs.Put(newInFlight(i))
+			}
+			runtime.GC()
+			b.ReportAllocs()
+			i := c.inFlight
+			for b.Loop() {
+				nc := newInFlight(i)
+				f.srcs.Put(nc)
+				f.srcs.Remove(nc)
+				i++
+			}
+		})
 	}
-	ref := *test.NodeClaim().Spec.NodeClassRef
+}
+
+// BenchmarkClusterNodeClaimIngest feeds 2000 NodeClaims to cluster state: launched, each with its Node, or in flight,
+// each naming every one of its NodeClass's 600 published instance types, as a scale-out creates them.
+func BenchmarkClusterNodeClaimIngest(b *testing.B) {
+	const nodeClaims, instanceTypes = 2000, 600
+	b.Run("launched", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			b.StopTimer()
+			f := newStoreFixture(nodeClaims, 0)
+			runtime.GC()
+			b.StartTimer()
+			f.ingest()
+			b.StopTimer()
+			f.cs.Close()
+			b.StartTimer()
+		}
+	})
+	b.Run("inflight", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			b.StopTimer()
+			f, newInFlight := inFlightFixture(b, instanceTypes)
+			inFlight := make([]*v1.NodeClaim, nodeClaims)
+			for i := range inFlight {
+				inFlight[i] = newInFlight(i)
+			}
+			runtime.GC()
+			b.StartTimer()
+			for _, nc := range inFlight {
+				f.srcs.Put(nc)
+			}
+			b.StopTimer()
+			f.cs.Close()
+			b.StartTimer()
+		}
+	})
+}
+
+// BenchmarkInFlightNodeClaimsRetained reports the heap cluster state keeps for 450 in-flight NodeClaims, each naming
+// every one of a NodeClass's 600 published instance types, as a scale-out holds them: HeapInuse after a GC, with the
+// NodeClaims put, less HeapInuse before, with the NodeClaims built but not yet put.
+func BenchmarkInFlightNodeClaimsRetained(b *testing.B) {
+	const instanceTypes, nodeClaims = 600, 450
 	heapInUse := func() float64 {
 		runtime.GC()
 		var stats runtime.MemStats
@@ -209,35 +250,18 @@ func BenchmarkLaunchOptionsRetained(b *testing.B) {
 	}
 	var retained float64
 	for b.Loop() {
-		f := newStoreFixture(0, 0)
-		f.srcs.Put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
-		for i := range 10 {
-			np := test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pool-%d", i)}})
-			f.version(np)
-			f.srcs.Put(np)
-		}
-		e, _ := nodeclass.Get(f.cs.NodeClasses, ref)
-		if err := karpentercluster.Publisher(f.cs).Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: instanceTypeSet(instanceTypes, 12, 1), ObservedGeneration: 1}); err != nil {
-			b.Fatal(err)
-		}
+		f, newInFlight := inFlightFixture(b, instanceTypes)
 		inFlight := make([]*v1.NodeClaim, nodeClaims)
 		for i := range inFlight {
-			inFlight[i] = &v1.NodeClaim{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("in-flight-%d", i), UID: types.UID(fmt.Sprintf("in-flight-uid-%d", i)),
-					Labels: map[string]string{v1.NodePoolLabelKey: fmt.Sprintf("pool-%d", i%10)}},
-				Spec: v1.NodeClaimSpec{NodeClassRef: &ref, Requirements: []v1.NodeSelectorRequirementWithMinValues{
-					{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: slices.Clone(names)},
-				}},
-			}
-			f.version(inFlight[i])
+			inFlight[i] = newInFlight(i)
 		}
 		before := heapInUse()
 		for _, nc := range inFlight {
 			f.srcs.Put(nc)
 		}
 		retained += heapInUse() - before
-		if e, _ := f.cs.NodeClaims.Get(inFlight[0].Name, client.UnsafeDisableDeepCopy); e.Derived.InstanceTypes.Len() != instanceTypes {
-			b.Fatalf("NodeClaim holds %d instance types, want %d", e.Derived.InstanceTypes.Len(), instanceTypes)
+		if _, ok := f.cs.NodeClaims.Get(inFlight[0].Name, client.UnsafeDisableDeepCopy); !ok {
+			b.Fatalf("NodeClaim %s not in the store", inFlight[0].Name)
 		}
 		runtime.KeepAlive(f)
 		f.cs.Close()

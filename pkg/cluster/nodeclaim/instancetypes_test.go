@@ -20,8 +20,6 @@ import (
 	"context"
 	"strconv"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
-
 	"github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -70,10 +68,6 @@ var _ = ginkgo.Describe("NodeClaim instance types", func() {
 		e, _ := nodeclass.Get(s.NodeClasses, ref)
 		Expect(s.InstanceTypePublisher.Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: its, ObservedGeneration: 1})).To(Succeed())
 	}
-	cpuOf := func(l corev1.ResourceList) string {
-		q := l[corev1.ResourceCPU]
-		return q.String()
-	}
 	entry := func(name string) Entry {
 		ginkgo.GinkgoHelper()
 		e, ok := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
@@ -101,58 +95,39 @@ var _ = ginkgo.Describe("NodeClaim instance types", func() {
 			seen[r.Name] = exists
 		}))
 	})
-	ginkgo.It("should write no in-flight NodeClaim on a republish that moves only prices, and recount it on one that moves a capacity", func() {
+	ginkgo.It("should write no in-flight NodeClaim on a republish of the instance types it names", func() {
 		publish("2", 1)
-		nc := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "in-flight", UID: "in-flight"},
+		put(&v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "in-flight", UID: "in-flight"},
 			Spec: v1.NodeClaimSpec{NodeClassRef: &ref, Requirements: []v1.NodeSelectorRequirementWithMinValues{
-				{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"a", "b", "c"}},
-			}}}
-		put(nc)
-		Expect(entry("in-flight").Derived.InstanceTypes.Len()).To(Equal(2), "the instance types it names that are published")
-		Expect(LaunchCapacity(entry("in-flight"))).To(BeNil(), "c isn't published")
-		nc = nc.DeepCopy()
-		nc.Spec.Requirements[0].Values = []string{"a", "b"}
-		put(nc)
-		Expect(cpuOf(LaunchCapacity(entry("in-flight")))).To(Equal("2"), "every launch option it names is published")
-
+				{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"a", "b"}},
+			}}})
 		writes = 0
 		publish("2", 3)
-		Expect(writes).To(Equal(0), "a republish of new prices, and the capacities unchanged")
 		publish("4", 3)
-		Expect(writes).To(BeNumerically(">", 0))
-		Expect(cpuOf(LaunchCapacity(entry("in-flight")))).To(Equal("4"))
+		Expect(writes).To(Equal(0), "an in-flight NodeClaim's limits count its status.capacity alone, and it has no cost")
 	})
-	ginkgo.It("should compute an in-flight NodeClaim's launch capacity on a change of what it reads, and not on a status patch", func() {
+	ginkgo.It("should reprice a launched NodeClaim on a change of what its price reads, and not on a write of its entry's other fields", func() {
 		publish("2", 1)
-		nc := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "in-flight", UID: "in-flight", Labels: map[string]string{"team": "a"}},
-			Spec: v1.NodeClaimSpec{NodeClassRef: &ref, Requirements: []v1.NodeSelectorRequirementWithMinValues{
-				{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"a", "b", "a"}},
-			}}}
-		put(nc)
-		Expect(cpuOf(LaunchCapacity(entry("in-flight")))).To(Equal("2"), "every launch option it names is published, a once")
-		inputs := launchInputsOf("in-flight", entry("in-flight"))
+		put(&v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "launched", UID: "launched", Labels: map[string]string{
+			corev1.LabelInstanceTypeStable: "a", corev1.LabelTopologyZone: "zone-a", v1.CapacityTypeLabelKey: v1.CapacityTypeOnDemand,
+			v1.NodePoolLabelKey: "default"}},
+			Spec:   v1.NodeClaimSpec{NodeClassRef: &ref},
+			Status: v1.NodeClaimStatus{ProviderID: "fake://launched", Capacity: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}}})
+		inputs := priceInputsOf("launched", entry("launched"))
 
-		nc = nc.DeepCopy()
-		nc.StatusConditions().SetTrueWithReason(v1.ConditionTypeLaunched, "Heartbeat", "")
-		put(nc)
-		Expect(launchInputsOf("in-flight", entry("in-flight")).Equal(inputs)).To(BeTrue(), "a status patch moves nothing the capacity reads")
+		put(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "launched", UID: "launched-node", OwnerReferences: []metav1.OwnerReference{
+			{APIVersion: "karpenter.sh/v1", Kind: "NodeClaim", Name: "launched", UID: "launched"}}},
+			Spec: corev1.NodeSpec{ProviderID: "fake://launched"}})
+		Eventually(func() *corev1.Node { return entry("launched").Derived.Linked.Node }).ShouldNot(BeNil())
+		Expect(priceInputsOf("launched", entry("launched")).Equal(inputs)).To(BeTrue(), "its Node moves nothing its price reads")
 
-		for _, change := range []func(*v1.NodeClaim){
-			func(nc *v1.NodeClaim) { nc.Labels["team"] = "b" },
-			func(nc *v1.NodeClaim) { nc.Spec.Requirements[0].Values = []string{"a"} },
-			func(nc *v1.NodeClaim) {
-				nc.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
-			},
-		} {
-			changed := nc.DeepCopy()
-			change(changed)
-			e := entry("in-flight")
-			e.Object = changed
-			Expect(launchInputsOf("in-flight", e).Equal(inputs)).To(BeFalse())
-		}
-		fewer := launchInputsOf("in-flight", entry("in-flight"))
-		fewer.instanceTypes = fewer.instanceTypes.Delete(instancetype.Key{NodeClass: ref, Name: "a"})
-		Expect(fewer.Equal(inputs)).To(BeFalse(), "a launch option it holds")
+		e := entry("launched")
+		e.Object = e.Object.DeepCopy()
+		Expect(priceInputsOf("launched", e).Equal(inputs)).To(BeFalse(), "a new version of the NodeClaim")
+
+		publish("2", 3)
+		Expect(priceInputsOf("launched", entry("launched")).Equal(inputs)).To(BeFalse(), "a republish of its instance type")
+		Expect(entry("launched").Derived.Cost).To(Equal(3.0))
 	})
 	ginkgo.It("should price a launched NodeClaim from its own entry once its NodeClass is evaluated, and reprice it on its offering's price", func() {
 		nc := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "launched", UID: "launched", Labels: map[string]string{
