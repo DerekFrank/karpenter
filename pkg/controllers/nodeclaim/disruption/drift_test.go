@@ -20,9 +20,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"slices"
 	"time"
+
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 
 	"github.com/imdario/mergo"
 	. "github.com/onsi/ginkgo/v2"
@@ -30,6 +31,7 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -453,7 +455,7 @@ var _ = Describe("Drift", func() {
 	Context("NodePool Static Drift", func() {
 		var nodePoolController *hash.Controller
 		BeforeEach(func() {
-			nodePoolController = hash.NewController(env.Overlay, cp)
+			nodePoolController = hash.NewController(env.Overlay, cp, cs.NodePools, cs.NodeClaims.Reader)
 			nodePool = &v1.NodePool{
 				ObjectMeta: nodePool.ObjectMeta,
 				Spec: v1.NodePoolSpec{
@@ -500,7 +502,7 @@ var _ = Describe("Drift", func() {
 		DescribeTable("should detect drift on changes to the static fields",
 			func(changes v1.NodePool) {
 				ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-				ExpectObjectReconciled(ctx, env.Client, nodePoolController, nodePool)
+				ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
 				ExpectObjectReconciled(ctx, env.Client, nodeClaimDisruptionController, nodeClaim)
 				nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 				Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted)).To(BeNil())
@@ -509,7 +511,7 @@ var _ = Describe("Drift", func() {
 				Expect(mergo.Merge(nodePool, changes, mergo.WithOverride)).To(Succeed())
 				ExpectApplied(ctx, env.Client, nodePool)
 
-				ExpectObjectReconciled(ctx, env.Client, nodePoolController, nodePool)
+				ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
 				ExpectObjectReconciled(ctx, env.Client, nodeClaimDisruptionController, nodeClaim)
 				nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 				Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).IsTrue()).To(BeTrue())
