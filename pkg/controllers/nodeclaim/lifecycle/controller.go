@@ -269,10 +269,8 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		if err := c.kubeClient.Status().Patch(ctx, statusCopy, client.MergeFrom(stored)); err != nil {
 			return reconcile.Result{}, client.IgnoreNotFound(multierr.Append(errs, err))
 		}
-		// We sleep here after a patch operation since we want to ensure that we are able to read our own writes
-		// so that we avoid duplicating metrics and log lines due to quick re-queues from our node watcher
-		// USE CAUTION when determining whether to increase this timeout or remove this line
-		c.clock.Sleep(time.Second)
+		// The overlay serves both patches once they return, so the NodeClaim store, which a requeue reads, holds them,
+		// and a quick requeue from a Node's change sees our own writes rather than duplicating metrics and log lines.
 	}
 	if errs != nil {
 		return reconcile.Result{}, errs
