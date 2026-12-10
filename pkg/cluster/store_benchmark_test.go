@@ -336,6 +336,21 @@ func BenchmarkClusterSnapshotUnderChurn(b *testing.B) {
 	b.ReportMetric(float64(writes.Load())/elapsed.Seconds(), "pod-writes/s")
 }
 
+// BenchmarkClusterNodeUpdate updates one Node at a time with a new heartbeat, the most common Node update, which changes
+// no usage, as pkg/controllers/state's BenchmarkClusterNodeUpdate does.
+func BenchmarkClusterNodeUpdate(b *testing.B) {
+	f := newStoreFixture(1000, 30)
+	f.ingest()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		node := f.nodes[i%len(f.nodes)].DeepCopy()
+		node.Status.Conditions[0].LastHeartbeatTime = metav1.NewTime(time.Unix(int64(i), 0))
+		f.version(node)
+		f.srcs.Put(node)
+	}
+}
+
 // BenchmarkClusterNodeClaimChurn updates one NodeClaim's status at a time: its Drifted condition, which changes its
 // NodePool's drifted count, or its last pod event time, which changes no derived field.
 func BenchmarkClusterNodeClaimChurn(b *testing.B) {

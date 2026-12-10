@@ -117,12 +117,7 @@ var _ = ginkgo.Describe("NodePool Disruption Reboot", func() {
 		node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
 		return nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: node}}}
 	}
-	disruptionOf := func(e nodeclaim.Entry) Disruption {
-		if !countsForDisruption(e) {
-			return Disruption{}
-		}
-		return nodeClaimDisruption(e, e.Derived.Linked.Node)
-	}
+	disruptionOf := func(e nodeclaim.Entry) Disruption { return nodeClaimDisruptionOf("", disruptionInputsOf("", e)) }
 	ginkgo.It("should count a node as disrupting after a successful reboot while it's uninitialized", func() {
 		Expect(disruptionOf(rebooted(metav1.ConditionFalse, v1.RebootReasonSucceeded, false))).To(Equal(Disruption{Nodes: 1, Disrupting: 1}))
 	})
