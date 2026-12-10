@@ -17,7 +17,10 @@ limitations under the License.
 package resources_test
 
 import (
+	"fmt"
+	"math/rand"
 	"reflect"
+	"slices"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -25,6 +28,7 @@ import (
 	"github.com/samber/lo"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	resourcehelper "k8s.io/component-helpers/resource"
 
 	"github.com/awslabs/operatorpkg/state/statetest"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -648,6 +652,65 @@ var _ = Describe("Resources", func() {
 					v1.ResourceMemory: resource.MustParse("10Gi"),
 				})
 			})
+		})
+		It("should request what PodRequests with the status resources does, whatever the pod's statuses", func() {
+			r := rand.New(rand.NewSource(1))
+			list := func() v1.ResourceList {
+				l := v1.ResourceList{}
+				for _, name := range []v1.ResourceName{v1.ResourceCPU, v1.ResourceMemory, "example.com/gpu"} {
+					if r.Intn(3) > 0 {
+						l[name] = *resource.NewQuantity(int64(r.Intn(4)), resource.DecimalSI)
+					}
+				}
+				return lo.Ternary(len(l) == 0 && r.Intn(2) == 0, nil, l)
+			}
+			// status is a container's status resources: none, the spec's requests, or another list.
+			status := func(spec v1.ResourceList) v1.ResourceList {
+				switch r.Intn(3) {
+				case 0:
+					return nil
+				case 1:
+					return spec.DeepCopy()
+				}
+				return list()
+			}
+			for range 5000 {
+				pod := &v1.Pod{}
+				for i := range 1 + r.Intn(3) {
+					pod.Spec.Containers = append(pod.Spec.Containers, v1.Container{Name: fmt.Sprintf("c%d", i), Resources: v1.ResourceRequirements{Requests: list()}})
+				}
+				for i := range r.Intn(3) {
+					pod.Spec.InitContainers = append(pod.Spec.InitContainers, v1.Container{Name: fmt.Sprintf("i%d", i),
+						RestartPolicy: lo.Ternary(r.Intn(2) == 0, lo.ToPtr(v1.ContainerRestartPolicyAlways), nil), Resources: v1.ResourceRequirements{Requests: list()}})
+				}
+				for _, c := range append(slices.Clone(pod.Spec.Containers), pod.Spec.InitContainers...) {
+					if r.Intn(4) == 0 {
+						continue
+					}
+					cs := v1.ContainerStatus{Name: c.Name, AllocatedResources: status(c.Resources.Requests)}
+					if requests := status(c.Resources.Requests); requests != nil || r.Intn(2) == 0 {
+						cs.Resources = &v1.ResourceRequirements{Requests: requests}
+					}
+					if r.Intn(2) == 0 {
+						pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, cs)
+					} else {
+						pod.Status.InitContainerStatuses = append(pod.Status.InitContainerStatuses, cs)
+					}
+				}
+				if r.Intn(4) == 0 {
+					pod.Status.Conditions = []v1.PodCondition{{Type: v1.PodResizePending, Reason: lo.Ternary(r.Intn(2) == 0, v1.PodReasonInfeasible, v1.PodReasonDeferred)}}
+				}
+				if r.Intn(4) == 0 {
+					pod.Spec.Overhead = list()
+				}
+				want := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{UseStatusResources: true})
+				got := resources.Ceiling(pod).Requests
+				Expect(lo.Keys(got)).To(ConsistOf(lo.Keys(want)), "%v", pod)
+				for name, q := range want {
+					g := got[name]
+					Expect(g.Cmp(q)).To(Equal(0), "%v", pod)
+				}
+			}
 		})
 	})
 	Context("MaxResources", func() {

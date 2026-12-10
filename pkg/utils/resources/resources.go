@@ -115,10 +115,59 @@ func SubtractFrom(dest v1.ResourceList, src v1.ResourceList) {
 // this returns max(spec.requests, status.allocatedResources) to reflect what the
 // kubelet actually holds during active resize transitions.
 func Ceiling(pod *v1.Pod) v1.ResourceRequirements {
+	// A pod whose status holds what its spec requests, as one that's not resizing does, requests its spec: the status
+	// resources only raise what the spec requests, so the spec's requests alone, which aggregate once rather than three
+	// times, are the same.
 	return v1.ResourceRequirements{
-		Requests: resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{UseStatusResources: true}),
+		Requests: resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{UseStatusResources: !statusRequestsSpec(pod)}),
 		Limits:   resourcehelper.PodLimits(pod, resourcehelper.PodResourcesOptions{}),
 	}
+}
+
+// statusRequestsSpec returns whether the requests PodRequests reads of each container's status, its actuated and its
+// allocated resources, are each equal to the container's spec requests, and the pod's resize isn't infeasible, which
+// PodRequests reads its status alone for. PodRequests with UseStatusResources is then the maximum of three equal sums,
+// which is the spec's.
+func statusRequestsSpec(pod *v1.Pod) bool {
+	if len(pod.Status.ContainerStatuses) == 0 && len(pod.Status.InitContainerStatuses) == 0 {
+		return !resourcehelper.IsPodResizeInfeasible(pod)
+	}
+	for _, containers := range [][]v1.Container{pod.Spec.Containers, pod.Spec.InitContainers} {
+		for i := range containers {
+			c := &containers[i]
+			cs := containerStatus(pod, c.Name)
+			if cs == nil {
+				continue
+			}
+			if cs.AllocatedResources != nil && !equalLists(cs.AllocatedResources, c.Resources.Requests) {
+				return false
+			}
+			if cs.Resources != nil && cs.Resources.Requests != nil && !equalLists(cs.Resources.Requests, c.Resources.Requests) {
+				return false
+			}
+		}
+	}
+	return !resourcehelper.IsPodResizeInfeasible(pod)
+}
+
+// containerStatus returns the status of the pod's container named name, as PodRequests finds it.
+func containerStatus(pod *v1.Pod, name string) *v1.ContainerStatus {
+	for i := range pod.Status.ContainerStatuses {
+		if pod.Status.ContainerStatuses[i].Name == name {
+			return &pod.Status.ContainerStatuses[i]
+		}
+	}
+	for i := range pod.Status.InitContainerStatuses {
+		if pod.Status.InitContainerStatuses[i].Name == name {
+			return &pod.Status.InitContainerStatuses[i]
+		}
+	}
+	return nil
+}
+
+// equalLists returns whether a and b hold equal quantities of the same resources.
+func equalLists(a, b v1.ResourceList) bool {
+	return maps.EqualFunc(a, b, func(x, y resource.Quantity) bool { return x.Cmp(y) == 0 })
 }
 
 // RequestsForSpec computes the effective resource requests for a PodSpec using
