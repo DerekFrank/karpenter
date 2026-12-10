@@ -19,8 +19,8 @@ type Change = state.Change[string, status.Object, Derived]
 // Store is the NodeClass store and its writes.
 type Store = state.Store[string, status.Object, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
-// which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
 var Fields = struct {
 	Published         state.HoldableField[string, string, status.Object, Derived, Generation]
 	Attempted         state.HoldableField[string, string, status.Object, Derived, Generation]

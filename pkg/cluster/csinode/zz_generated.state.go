@@ -19,7 +19,7 @@ type Change = state.Change[string, *storagev1.CSINode, Derived]
 // Store is the CSINode store and its writes.
 type Store = state.Store[string, *storagev1.CSINode, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
-// which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
 var Fields = struct {
 }{}

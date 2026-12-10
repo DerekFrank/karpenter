@@ -44,8 +44,8 @@ type Change = karpenterstate.Change[string, *v1alpha1.NodeOverlay, Derived]
 // Store is the NodeOverlay store and its writes.
 type Store = karpenterstate.Store[string, *v1alpha1.NodeOverlay, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
-// which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
 var Fields = struct {
 	Validation karpenterstate.HoldableField[string, string, *v1alpha1.NodeOverlay, Derived, Validation]
 }{

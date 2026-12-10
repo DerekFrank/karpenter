@@ -20,8 +20,8 @@ type Change = state.Change[string, *autoscalingv1beta1.CapacityQuota, Derived]
 // Store is the CapacityQuota store and its writes.
 type Store = state.Store[string, *autoscalingv1beta1.CapacityQuota, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
-// which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
 var Fields = struct {
 	Enforced state.Field[Derived, *Quota]
 	Used     state.HoldableField[string, string, *autoscalingv1beta1.CapacityQuota, Derived, resources.Resources]

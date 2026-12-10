@@ -58,8 +58,8 @@ type Change = state.Change[string, *v1.NodePool, Derived]
 // Store is the NodePool store and its writes.
 type Store = state.Store[string, *v1.NodePool, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
-// which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
 var Fields = struct {
 	Usage             state.HoldableField[string, string, *v1.NodePool, Derived, Usage]
 	StatusUsage       state.Field[Derived, corev1.ResourceList]

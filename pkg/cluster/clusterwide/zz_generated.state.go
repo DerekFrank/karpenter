@@ -19,8 +19,8 @@ type Change = state.Change[Cluster, struct{}, Derived]
 // Store is the Cluster store and its writes.
 type Store = state.Store[Cluster, struct{}, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
-// which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
 var Fields = struct {
 	UnlaunchedNodeClaims state.Field[Derived, int]
 	LaunchedNodeClaims   state.Field[Derived, int]

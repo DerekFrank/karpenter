@@ -23,8 +23,8 @@ type InstanceTypeChange = state.Change[Key, Object, Derived]
 // InstanceTypeStore is the InstanceType store and its writes.
 type InstanceTypeStore = state.Store[Key, Object, Derived]
 
-// InstanceTypeFields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
-// which holds are made on, and a state.Field for any other.
+// InstanceTypeFields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
 var InstanceTypeFields = struct {
 	CapacityOverlays  state.Field[Derived, CapacityOverlays]
 	OverlaidOfferings state.Field[Derived, int]
@@ -45,8 +45,8 @@ type OfferingChange = state.Change[OfferingKey, Offering, OfferingDerived]
 // OfferingStore is the Offering store and its writes.
 type OfferingStore = state.Store[OfferingKey, Offering, OfferingDerived]
 
-// OfferingFields are OfferingDerived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
-// which holds are made on, and a state.Field for any other.
+// OfferingFields are OfferingDerived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
 var OfferingFields = struct {
 	PriceOverlays state.Field[OfferingDerived, PriceOverlays]
 }{
@@ -65,8 +65,8 @@ type CapacityAdjustmentChange = state.Change[Key, CapacityOverlays, CapacityAdju
 // CapacityAdjustmentStore is the CapacityAdjustment store and its writes.
 type CapacityAdjustmentStore = state.Store[Key, CapacityOverlays, CapacityAdjustmentDerived]
 
-// CapacityAdjustmentFields are CapacityAdjustmentDerived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
-// which holds are made on, and a state.Field for any other.
+// CapacityAdjustmentFields are CapacityAdjustmentDerived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
 var CapacityAdjustmentFields = struct {
 }{}
 
@@ -82,8 +82,8 @@ type PriceAdjustmentChange = state.Change[OfferingKey, PriceOverlays, PriceAdjus
 // PriceAdjustmentStore is the PriceAdjustment store and its writes.
 type PriceAdjustmentStore = state.Store[OfferingKey, PriceOverlays, PriceAdjustmentDerived]
 
-// PriceAdjustmentFields are PriceAdjustmentDerived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
-// which holds are made on, and a state.Field for any other.
+// PriceAdjustmentFields are PriceAdjustmentDerived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
 var PriceAdjustmentFields = struct {
 }{}
 

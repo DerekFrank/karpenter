@@ -21,8 +21,8 @@ type Change = state.Change[types.NamespacedName, *corev1.Pod, Derived]
 // Store is the Pod store and its writes.
 type Store = state.Store[types.NamespacedName, *corev1.Pod, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
-// which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
 var Fields = struct {
 	Volumes    state.Field[Derived, state.Map[types.NamespacedName, pvc.Driver]]
 	Progress   state.HoldableField[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Progress]

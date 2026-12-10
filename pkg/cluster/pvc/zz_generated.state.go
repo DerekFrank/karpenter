@@ -25,7 +25,7 @@ type Change = state.Change[types.NamespacedName, Driver, Derived]
 // Store is the PVC store and its writes.
 type Store = state.Store[types.NamespacedName, Driver, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
-// which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
 var Fields = struct {
 }{}

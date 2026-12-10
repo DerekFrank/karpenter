@@ -23,8 +23,8 @@ type Change = state.Change[types.NamespacedName, *appsv1.DaemonSet, Derived]
 // Store is the DaemonSet store and its writes.
 type Store = state.Store[types.NamespacedName, *appsv1.DaemonSet, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
-// which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
 var Fields = struct {
 	Latest state.Field[Derived, Latest]
 }{
