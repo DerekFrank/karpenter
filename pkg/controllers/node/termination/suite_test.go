@@ -717,6 +717,12 @@ var _ = Describe("Termination", func() {
 
 			ExpectNodeExists(ctx, env.Client, node.Name)
 			EventuallyExpectTerminating(ctx, env.Client, pod)
+			// The eviction returns no object, so the overlay can't apply it: the drain reads the pod's deletion from the
+			// pod store, which sees it after the client's cache does.
+			Eventually(func() bool {
+				e, ok := clusterState.Pods.Get(client.ObjectKeyFromObject(pod), client.UnsafeDisableDeepCopy)
+				return ok && !e.Object.DeletionTimestamp.IsZero()
+			}).Should(BeTrue())
 
 			// After grace period, node should delete. The deletion timestamps are from etcd which we can't control, so
 			// to eliminate test-flakiness we reset the time to current time + 90 seconds instead of just advancing
