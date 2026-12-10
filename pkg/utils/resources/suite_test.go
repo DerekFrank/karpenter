@@ -703,6 +703,12 @@ var _ = Describe("Resources", func() {
 				if r.Intn(4) == 0 {
 					pod.Spec.Overhead = list()
 				}
+				if r.Intn(2) == 0 {
+					pod.Spec.InitContainers = nil
+				}
+				for i := range pod.Spec.Containers {
+					pod.Spec.Containers[i].Resources.Limits = list()
+				}
 				want := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{UseStatusResources: true})
 				got := resources.Ceiling(pod).Requests
 				Expect(lo.Keys(got)).To(ConsistOf(lo.Keys(want)), "%v", pod)
@@ -710,6 +716,10 @@ var _ = Describe("Resources", func() {
 					g := got[name]
 					Expect(g.Cmp(q)).To(Equal(0), "%v", pod)
 				}
+				// CeilingLists holds Ceiling's nonzero quantities, but for the one it skips.
+				requests, limits := resources.CeilingLists(pod, v1.ResourceMemory)
+				Expect(requests.Equal(resources.ListOf(got, v1.ResourceMemory))).To(BeTrue(), "%v", pod)
+				Expect(limits.Equal(resources.ListOf(resources.Ceiling(pod).Limits, v1.ResourceMemory))).To(BeTrue(), "%v", pod)
 			}
 		})
 	})

@@ -57,6 +57,51 @@ func ListOf(rl v1.ResourceList, skip v1.ResourceName) List {
 	return l
 }
 
+// CeilingLists returns Ceiling's requests and limits of pod as Lists, without skip's quantities. A pod of containers
+// alone, without overhead or pod-level resources, whose status holds what its spec requests, as one that isn't resizing
+// does, sums its containers' lists into them, without the maps Ceiling builds.
+func CeilingLists(pod *v1.Pod, skip v1.ResourceName) (requests, limits List) {
+	if len(pod.Spec.InitContainers) != 0 || pod.Spec.Overhead != nil || pod.Spec.Resources != nil || !statusRequestsSpec(pod) {
+		ceiling := Ceiling(pod)
+		return ListOf(ceiling.Requests, skip), ListOf(ceiling.Limits, skip)
+	}
+	return sumContainers(pod.Spec.Containers, false, skip), sumContainers(pod.Spec.Containers, true, skip)
+}
+
+// sumContainers returns the sum of the containers' requests, or their limits, as a List, without skip's quantities.
+func sumContainers(containers []v1.Container, limits bool, skip v1.ResourceName) List {
+	of := func(c *v1.Container) v1.ResourceList { return lo.Ternary(limits, c.Resources.Limits, c.Resources.Requests) }
+	if len(containers) == 1 {
+		return ListOf(of(&containers[0]), skip)
+	}
+	n := 0
+	for i := range containers {
+		n += len(of(&containers[i]))
+	}
+	if n == 0 {
+		return nil
+	}
+	l := make(List, 0, n)
+	for i := range containers {
+		for name, q := range of(&containers[i]) {
+			if name == skip {
+				continue
+			}
+			if j := slices.IndexFunc(l, func(a Amount) bool { return a.Name == name }); j >= 0 {
+				l[j].Quantity.Add(q)
+			} else {
+				l = append(l, Amount{Name: name, Quantity: q.DeepCopy()})
+			}
+		}
+	}
+	l = slices.DeleteFunc(l, func(a Amount) bool { return a.Quantity.IsZero() })
+	if len(l) == 0 {
+		return nil
+	}
+	slices.SortFunc(l, func(a, b Amount) int { return strings.Compare(string(a.Name), string(b.Name)) })
+	return slices.Clip(l)
+}
+
 // Update returns a new List of f's quantities plus l's less prev's, or f itself if l and prev are equal.
 func (l List) Update(f List, prev List) List {
 	if l.Equal(prev) {

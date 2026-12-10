@@ -110,13 +110,13 @@ type podContribution struct {
 func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.UsageInputs) podContribution {
 	return func(_ types.NamespacedName, in pod.UsageInputs) podContribution {
 		obj := in.Pod
-		// The same as RequestsForPods and LimitsForPods, from one Ceiling, but for the pod count, which Pods counts.
-		ceiling := resources.Ceiling(obj)
+		// The same as RequestsForPods and LimitsForPods, but for the pod count, which Pods counts.
+		requests, limits := resources.CeilingLists(obj, corev1.ResourcePods)
 		_, doNotDisrupt := obj.Annotations[v1.DoNotDisruptAnnotationKey]
 		p := podContribution{
 			pod:          obj,
-			requests:     resources.ListOf(ceiling.Requests, corev1.ResourcePods),
-			limits:       resources.ListOf(ceiling.Limits, corev1.ResourcePods),
+			requests:     requests,
+			limits:       limits,
 			daemonSet:    podutils.IsOwnedByDaemonSet(obj),
 			terminating:  podutils.IsTerminating(obj),
 			doNotDisrupt: doNotDisrupt,
