@@ -44,9 +44,16 @@ import (
 )
 
 var _ = Describe("NodePool Reservations", func() {
+	// newState builds cluster state holding the NodePool np, which the specs reserve against.
+	newState := func() State {
+		GinkgoHelper()
+		s := newSuiteState(testContext())
+		apply(test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "np"}}))
+		return s
+	}
 	Context("Replicas", func() {
 		It("should reserve up to replicas less what's active, held among it, within the node limit", func() {
-			s := newSuiteState(testContext())
+			s := newState()
 			apply(limitNodeClaim("a", "2", true))
 			Eventually(func() int { return derivedOf(s.NodePools.Reader, "np").NodeClaims.Active }).Should(Equal(1))
 			replacement := s.Replicas.ReserveReplicas("np", 2, math.MaxInt64)
@@ -59,7 +66,7 @@ var _ = Describe("NodePool Reservations", func() {
 			Expect(s.Replicas.ReserveReplicas("np", 4, 4)).To(HaveLen(1))
 		})
 		It("should name each reservation anew, and hold it until the NodeClaim of its name counts", func() {
-			s := newSuiteState(testContext())
+			s := newState()
 			reservations := s.Replicas.ReserveReplicas("np", 2, math.MaxInt64)
 			names := lo.Map(reservations, func(r nodepool.Reservation, _ int) string { return r.NodeClaimName })
 			Expect(names).To(HaveEach(MatchRegexp(`^np-[a-z0-9]{5}$`)))
@@ -77,7 +84,7 @@ var _ = Describe("NodePool Reservations", func() {
 		var s State
 		limits := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10")}
 		BeforeEach(func() {
-			s = newSuiteState(testContext())
+			s = newState()
 		})
 		held := func() corev1.ResourceList { return nodepool.Held(derivedOf(s.NodePools.Reader, "np")) }
 		usage := func() corev1.ResourceList { return derivedOf(s.NodePools.Reader, "np").Usage.Resources }

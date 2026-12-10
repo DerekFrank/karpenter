@@ -77,8 +77,9 @@ func NewReplicas(held *state.Holds[string, string, *v1.NodePool, Derived, NodeCl
 	return &Replicas{held: held}
 }
 
-// reserveNodes holds one active node for each of up to wanted NodeClaims, each named anew (NodeClaimName), while admit
-// accepts the NodePool's fields with it held, under one hold of the store's lock, and returns a Reservation for each.
+// reserveNodes holds one active node for each of up to wanted NodeClaims, each named anew (NodeClaimName), while the
+// store holds the NodePool and admit accepts its fields with it held, under one hold of the store's lock, and returns a
+// Reservation for each.
 func (n *Replicas) reserveNodes(nodePoolName string, wanted int64, admit func(Derived) bool) Reservations {
 	var names []string
 	holds := n.held.ReserveEach(func(yield func(string) bool) {
@@ -88,7 +89,7 @@ func (n *Replicas) reserveNodes(nodePoolName string, wanted int64, admit func(De
 				return
 			}
 		}
-	}, []string{nodePoolName}, oneActive, ReservationTTL, nil, func(_ string, e Entry) bool { return admit(e.Derived) })
+	}, []string{nodePoolName}, oneActive, ReservationTTL, nil, func(_ string, e Entry) bool { return e.Object != nil && admit(e.Derived) })
 	reservations := make(Reservations, len(holds))
 	for i, hold := range holds {
 		reservations[i] = Reservation{NodeClaimName: names[i], Hold: hold}
@@ -145,7 +146,7 @@ func NewUsageReservations(held *state.Holds[string, string, *v1.NodePool, Derive
 
 // ReserveResources holds value, the most a NodeClaim could launch with and one resources.Node, as the contribution of
 // the NodeClaim nodeClaimName, which a caller is about to create, to its NodePool's Usage, without Usage exceeding a
-// limit, and returns the hold, or nil if it doesn't fit. Once the NodeClaim counts a capacity, the largest it could
+// limit, and returns the hold, or nil if it doesn't fit or the store doesn't hold the NodePool. Once the NodeClaim counts a capacity, the largest it could
 // launch with or its launched capacity (launchCapacity), or is deleting, its own contribution replaces the hold in the
 // commit that counts it. replacing names NodeClaims that count
 // now and stop counting before the new one launches, such as the candidates a disruption command replaces, so what
@@ -155,7 +156,9 @@ func (n *UsageReservations) ReserveResources(nodeClaimName, nodePoolName string,
 	// A refused Reserve returns a nil hold.
 	hold, _, _ := n.held.Reserve(nodeClaimName, []string{nodePoolName},
 		func(Usage, bool) Usage { return Usage{Resources: value} },
-		ReservationTTL, replacing, func(_ string, e Entry) bool { return holds.WithinLimits(limits, e.Derived.Usage.Resources) })
+		ReservationTTL, replacing, func(_ string, e Entry) bool {
+			return e.Object != nil && holds.WithinLimits(limits, e.Derived.Usage.Resources)
+		})
 	return hold
 }
 

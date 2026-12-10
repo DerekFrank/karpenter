@@ -26,6 +26,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -67,6 +69,12 @@ var _ = Describe("NodePoolState", func() {
 			Expect(cs.Replicas.ReserveReplicas(np.Name, 5, 5)).To(HaveLen(5))
 			Expect(cs.Replicas.ReserveReplicas(np.Name, 10, 5)).To(BeEmpty())
 			Expect(cs.Replicas.ReserveReplicas(np.Name, -1, 5)).To(BeEmpty())
+		})
+
+		It("should reserve nothing against a NodePool the store doesn't hold", func() {
+			Expect(cs.Replicas.ReserveReplicas("deleted", 3, 5)).To(BeEmpty())
+			Expect(cs.Replicas.ReserveReplacements("deleted", 3, 5, 1)).To(BeEmpty())
+			Expect(karpentercluster.UsageReservations(cs).ReserveResources("never-created", "deleted", nil, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}, nil)).To(BeNil())
 		})
 
 		It("should account for running NodeClaims", func() {
