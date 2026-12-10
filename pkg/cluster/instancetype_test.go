@@ -234,6 +234,21 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 			Expect(ok).To(BeTrue())
 			Expect(its[0]).To(BeIdenticalTo(cloudProvider.InstanceTypeList()[0]), "an instance type no overlay adjusts is the provider's own")
 		})
+		It("should report a published NodeClass pending, and wake on its evaluation, until its overlays are evaluated", func() {
+			nc, _ := nodeclass.Get(s.NodeClasses, ref)
+			before := nodeclass.FeedInputs(ref, nc)
+			Expect(instancetype.FeedStatus(s.InstanceTypes, nodePool)).To(Equal(nodeclass.FeedPending))
+			_, pending := instancetype.Pending(s.InstanceTypes, []*v1.NodePool{nodePool})
+			Expect(pending).To(BeTrue())
+
+			s.Adjustments.Publish(nil, nil)
+			karpentercluster.Evaluations(s).Record(map[v1.NodeClassReference]int64{ref: publishedOf(s, ref)})
+			Expect(instancetype.FeedStatus(s.InstanceTypes, nodePool)).To(Equal(nodeclass.FeedPublished))
+			_, pending = instancetype.Pending(s.InstanceTypes, []*v1.NodePool{nodePool})
+			Expect(pending).To(BeFalse())
+			nc, _ = nodeclass.Get(s.NodeClasses, ref)
+			Expect(nodeclass.FeedInputs(ref, nc).Equal(before)).To(BeFalse(), "the evaluation wakes a pass waiting on it")
+		})
 		It("should read a republished NodeClass's overlays as unevaluated until they're evaluated at its new generation", func() {
 			evaluated := publishedOf(s, ref)
 			s.Adjustments.Publish(nil, nil)

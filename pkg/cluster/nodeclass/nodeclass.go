@@ -247,25 +247,28 @@ func FeedStatusOf(e Entry, ok bool) FeedStatus {
 	}
 }
 
-// FeedInputs narrows a NodeClass's entry to what FeedStatusOf reads: its generation and the generations the feed
-// published and attempted, for a source that wakes as a NodeClass's feed status changes.
+// FeedInputs narrows a NodeClass's entry to what FeedStatusOf and, with the NodeOverlay feature gate, the instance types'
+// FeedStatus read: its generation and the generations the feed published and attempted and its NodeOverlays were
+// evaluated at, for a source that wakes as a NodeClass's feed status changes.
 func FeedInputs(_ v1.NodeClassReference, e Entry) FeedWake {
 	if e.Object == nil {
 		return FeedWake{}
 	}
 	p := ProgressOf(e)
-	return FeedWake{Exists: true, Generation: e.Object.GetGeneration(), Published: p.Published, Attempted: p.Attempted}
+	return FeedWake{Exists: true, Generation: e.Object.GetGeneration(), Published: p.Published, Attempted: p.Attempted,
+		OverlaysEvaluated: p.OverlaysEvaluated}
 }
 
 // FeedWake is what FeedInputs reads of a NodeClass's entry: whether it has an object, its generation, and the generations
-// the feed published and attempted.
+// the feed published and attempted and its NodeOverlays were evaluated at.
 //
 // +state:equal
 type FeedWake struct {
-	Exists     bool
-	Generation int64
-	Published  int64
-	Attempted  int64
+	Exists            bool
+	Generation        int64
+	Published         int64
+	Attempted         int64
+	OverlaysEvaluated int64
 }
 
 // multiSource starts several sources on one queue, and is synced once each is.

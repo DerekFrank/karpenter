@@ -241,14 +241,20 @@ func evaluated(i *Stores, e nodeclass.Entry, ok bool) bool {
 func Evaluated(i *Stores, e nodeclass.Entry) bool { return evaluated(i, e, true) }
 
 // FeedStatus returns where the instance type feed stands on the NodePool's NodeClass (FeedStatusOf), FeedMissing for a
-// NodePool without one. A pass that decides across NodePools waits while one it would decide on is FeedPending, and
-// skips one that's FeedFailed or FeedMissing, so that one broken NodeClass can't block every NodePool.
+// NodePool without one. With the NodeOverlay feature gate, a NodeClass published but with its NodeOverlays not yet
+// evaluated at that generation is FeedPending, as its NodePools' reads (NodePool) wait for the evaluation. A pass that
+// decides across NodePools waits while one it would decide on is FeedPending, and skips one that's FeedFailed or
+// FeedMissing, so that one broken NodeClass can't block every NodePool.
 func FeedStatus(i *Stores, nodePool *v1.NodePool) nodeclass.FeedStatus {
 	ref := nodePool.Spec.Template.Spec.NodeClassRef
 	if ref == nil {
 		return nodeclass.FeedMissing
 	}
-	return nodeclass.FeedStatusOf(nodeclass.Get(i.NodeClasses, *ref, client.UnsafeDisableDeepCopy))
+	e, ok := nodeclass.Get(i.NodeClasses, *ref, client.UnsafeDisableDeepCopy)
+	if status := nodeclass.FeedStatusOf(e, ok); status != nodeclass.FeedPublished || evaluated(i, e, ok) {
+		return status
+	}
+	return nodeclass.FeedPending
 }
 
 // Pending returns a NodePool of nodePools whose NodeClass is FeedPending, and whether there's one: a pass deciding

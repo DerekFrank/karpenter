@@ -36,5 +36,6 @@ func (a FeedWake) Equal(b FeedWake) bool {
 	return a.Exists == b.Exists &&
 		a.Generation == b.Generation &&
 		a.Published == b.Published &&
-		a.Attempted == b.Attempted
+		a.Attempted == b.Attempted &&
+		a.OverlaysEvaluated == b.OverlaysEvaluated
 }
