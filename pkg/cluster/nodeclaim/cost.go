@@ -149,8 +149,8 @@ func dependOnNodePool(p instancetype.PriceOverlays) bool {
 
 // price returns what a NodeClaim with every costLabel costs per hour: the price the NodeClaimPriceProvider gives for
 // the NodeClaim alone, or else its offering's, from its own entry, which is 0 until its NodeClass's instance types are
-// published, with its NodeOverlays evaluated, for its current generation, and 0, logged once per offering, when
-// nothing prices it.
+// published, with its NodeOverlays evaluated, for its current generation, 0 while they don't hold its instance type,
+// and 0, logged once per offering, when its instance type has no offering that prices it.
 func (c *nodeClaimCost) price(e Entry) float64 {
 	nodeClaim := e.Object
 	// A price the provider gives the NodeClaim alone comes from neither the published instance types nor the overlays,
@@ -162,7 +162,14 @@ func (c *nodeClaimCost) price(e Entry) float64 {
 		return 0
 	}
 	o, _ := pricedOfferingOf(nodeClaim)
-	offering, ok := o.offering(e.Derived.PricedInstanceType.InstanceType)
+	// An instance type the NodeClass's published instance types don't hold prices nothing, unlogged: its NodeClaims are
+	// those of an instance type the provider no longer reports, or of a NodeClass going away, whose instance types the
+	// feed drops while its NodeClassEvaluated is still on its way to them.
+	it := e.Derived.PricedInstanceType.InstanceType
+	if it == nil {
+		return 0
+	}
+	offering, ok := o.offering(it)
 	if !ok {
 		c.logUnpriced(nodeClaim, o)
 		return 0
@@ -183,7 +190,7 @@ func (c *nodeClaimCost) price(e Entry) float64 {
 }
 
 // logUnpriced logs, once per offering, a NodeClaim that nothing prices: its NodeClass's instance types are published,
-// and have no offering of its instance type, zone and capacity type, and reservation for a NodeClaim of one.
+// and its instance type has no offering of its zone and capacity type, and reservation for a NodeClaim of one.
 func (c *nodeClaimCost) logUnpriced(nodeClaim *v1.NodeClaim, o pricedOffering) {
 	if _, logged := c.unpriced.LoadOrStore(o, struct{}{}); logged {
 		return
