@@ -157,7 +157,7 @@ func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nod
 	// Usage reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
 	// that moves them recounts it one hop later.
 	opts := []state.StoreOption{state.WithClock(clk),
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim, nodeClaimUsageOf,
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](nodeclaim.LimitInputsSubset.In(nodeClaims), nodePoolOfLimitInputs, nodeClaimUsageOf,
 			Fields.Usage, expired)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,
 			Fields.StatusUsage)),
@@ -200,6 +200,11 @@ func nodePoolOfNodeClaim(_ string, e nodeclaim.Entry) string {
 	return e.Object.Labels[v1.NodePoolLabelKey]
 }
 
+// nodePoolOfLimitInputs is nodePoolOfNodeClaim, of the NodeClaim's limit inputs.
+func nodePoolOfLimitInputs(_ string, in nodeclaim.LimitInputs) string {
+	return in.NodeClaim.Labels[v1.NodePoolLabelKey]
+}
+
 // nodePoolOfNodeClaimObject is nodePoolOfNodeClaim, of the NodeClaim's object subset.
 func nodePoolOfNodeClaimObject(_ string, o nodeclaim.Object) string {
 	return o.Object.Labels[v1.NodePoolLabelKey]
@@ -237,11 +242,11 @@ func newUsage(capacity corev1.ResourceList) Usage {
 
 // nodeClaimUsageOf is a NodeClaim's contribution to its NodePool's Usage: its launch capacity (launchCapacity) and one
 // resources.Node, while it isn't deleting.
-func nodeClaimUsageOf(_ string, e nodeclaim.Entry) Usage {
-	if nodeclaim.DeletingForLimits(e.Object) {
+func nodeClaimUsageOf(_ string, in nodeclaim.LimitInputs) Usage {
+	if nodeclaim.DeletingForLimits(in.NodeClaim) {
 		return Usage{Deleting: true}
 	}
-	return newUsage(nodeclaim.LaunchCapacity(e))
+	return newUsage(in.Capacity())
 }
 
 // Update returns f with c's resources in place of prev's.

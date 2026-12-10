@@ -163,10 +163,25 @@ var (
 // nil until its InstanceTypes hold every one of its launch options, so that the NodeClaim counts its resources.Node
 // alone, and what's held for it holds.
 func LaunchCapacity(e Entry) corev1.ResourceList {
-	if capacity := e.Object.Status.Capacity; len(capacity) > 0 {
+	return LimitInputsSubset.Of(e.Object.Name, e).Capacity()
+}
+
+// LimitInputs are what a NodeClaim's contribution to its NodePool's limits reads of its entry: the NodeClaim, by
+// identity, and its LaunchCapacity, by its field's version, so that a write of the entry's other fields, such as a pod
+// binding to its node, compares a pointer and a version, and recounts nothing.
+//
+// +state:subset=Object,Derived.LaunchCapacity
+type LimitInputs struct {
+	NodeClaim      *v1.NodeClaim
+	LaunchCapacity state.Versioned[resources.Resources]
+}
+
+// Capacity is the NodeClaim's launch capacity, as LaunchCapacity returns it.
+func (in LimitInputs) Capacity() corev1.ResourceList {
+	if capacity := in.NodeClaim.Status.Capacity; len(capacity) > 0 {
 		return capacity
 	}
-	return corev1.ResourceList(e.Derived.LaunchCapacity)
+	return corev1.ResourceList(in.LaunchCapacity.Value)
 }
 
 // launchOptionsInputs is the subset of a NodeClaim that decides its launch options (options): whether it has launched or

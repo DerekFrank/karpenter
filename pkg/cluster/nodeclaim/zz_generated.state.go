@@ -48,6 +48,23 @@ func (a disruptionInputs) Equal(b disruptionInputs) bool {
 		a.DoNotDisruptPods == b.DoNotDisruptPods
 }
 
+// LimitInputsSubset is the subset of the entries of the NodeClaim store that LimitInputs holds.
+var LimitInputsSubset = state.SubsetSpec[string, *v1.NodeClaim, Derived, LimitInputs]{
+	Of: func(_ string, e Entry) LimitInputs {
+		var s LimitInputs
+		s.NodeClaim = e.Object
+		s.LaunchCapacity = state.VersionedOf(Fields.LaunchCapacity, e)
+		return s
+	},
+	ReadsDerived: []int{Fields.LaunchCapacity.Slot()},
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a LimitInputs) Equal(b LimitInputs) bool {
+	return a.NodeClaim == b.NodeClaim &&
+		a.LaunchCapacity.Version == b.LaunchCapacity.Version
+}
+
 // Entry is an entry of the NodeClaim store: a *v1.NodeClaim and its Derived.
 type Entry = state.Entry[*v1.NodeClaim, Derived]
 
