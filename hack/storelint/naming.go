@@ -129,7 +129,7 @@ func hasTypeParam(t types.Type) bool {
 // state generator writes the Equal of, and reports a state.SubsetOf whose value is neither a comparable scalar, a basic
 // type or a named one, nor such a type, and a hand-written Equal, one declared outside the state generator's file, of
 // a type a SubsetOf's value is: at the Equal if the package declares it, else at the SubsetOf. ObjectSubset,
-// EntrySubset, SemanticSubsetOf and a generated SubsetSpec's In are exempt, as is a value type of the state package.
+// EntrySubset and a generated SubsetSpec's In are exempt, as is a value type of the state package.
 func checkSubsetValues(c *checker) {
 	pass := c.pass
 	typeSpecs(pass, func(ts *ast.TypeSpec, doc *ast.CommentGroup) {
