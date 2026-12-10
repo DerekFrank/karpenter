@@ -21,13 +21,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/event"
+	"k8s.io/client-go/util/workqueue"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -102,7 +106,7 @@ var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cp)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
-	nodeClaimDisruptionController = nodeclaimdisruption.NewController(env.Clock, env.Overlay, cp, cs.InstanceTypes)
+	nodeClaimDisruptionController = nodeclaimdisruption.NewController(env.Clock, env.Overlay, cp, cs.InstanceTypes, cs.NodeClaims, cs.NodePools, cs.NodeClasses)
 })
 
 var _ = AfterEach(func() {
@@ -139,7 +143,7 @@ var _ = Describe("Disruption", func() {
 
 		// step forward to make the node empty
 		env.Clock.Step(60 * time.Second)
-		ExpectObjectReconciled(ctx, env.Client, nodeClaimDisruptionController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, nodeClaimDisruptionController, client.ObjectKeyFromObject(nodeClaim))
 
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).IsTrue()).To(BeTrue())
@@ -169,7 +173,7 @@ var _ = Describe("Disruption", func() {
 
 		// step forward to make the node empty
 		env.Clock.Step(60 * time.Second)
-		ExpectObjectReconciled(ctx, env.Client, nodeClaimDisruptionController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, nodeClaimDisruptionController, client.ObjectKeyFromObject(nodeClaim))
 
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).IsTrue()).To(BeTrue())
@@ -183,7 +187,7 @@ var _ = Describe("Disruption", func() {
 
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodeClaimsInitialized(ctx, env.Client, env.Clock, nodeClaim)
-		ExpectObjectReconciled(ctx, env.Client, nodeClaimDisruptionController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, nodeClaimDisruptionController, client.ObjectKeyFromObject(nodeClaim))
 
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted)).To(BeNil())
@@ -191,50 +195,84 @@ var _ = Describe("Disruption", func() {
 	})
 })
 
-var _ = Describe("NodePoolChangedPredicate", func() {
-	var nodePool, stored *v1.NodePool
+var _ = Describe("NodeClaim Disruption Wakes", func() {
+	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
+	var nodePool *v1.NodePool
+	var nodeClaim *v1.NodeClaim
+	drain := func() []string {
+		var names []string
+		for queue.Len() > 0 {
+			req, _ := queue.Get()
+			names = append(names, req.Name)
+			queue.Done(req)
+		}
+		return names
+	}
+	start := func(src source.SyncingSource) {
+		queue = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(queue.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(src.Start(started, queue)).To(Succeed())
+	}
 	BeforeEach(func() {
 		nodePool = test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
 			v1.NodePoolHashAnnotationKey:        "hash",
 			v1.NodePoolHashVersionAnnotationKey: "v1",
 		}}})
-		ExpectApplied(ctx, env.Client, nodePool)
-		stored = nodePool.DeepCopy()
+		nodeClaim, _ = test.NodeClaimAndNode(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}}})
 	})
-	updated := func() bool {
-		return nodeclaimdisruption.NodePoolChangedPredicate().Update(event.UpdateEvent{ObjectOld: stored, ObjectNew: nodePool})
-	}
-	It("should pass NodePool creates and deletes", func() {
-		Expect(nodeclaimdisruption.NodePoolChangedPredicate().Create(event.CreateEvent{Object: nodePool})).To(BeTrue())
-		Expect(nodeclaimdisruption.NodePoolChangedPredicate().Delete(event.DeleteEvent{Object: nodePool})).To(BeTrue())
-	})
-	It("should not pass NodePool status updates", func() {
-		nodePool.Status.Nodes = new(int64(3))
-		nodePool.Status.Resources = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3")}
-		nodePool.StatusConditions().SetTrue(v1.ConditionTypeNodeRegistrationHealthy)
-		ExpectApplied(ctx, env.Client, nodePool)
-		Expect(nodePool.Generation).To(Equal(stored.Generation))
-		Expect(updated()).To(BeFalse())
-	})
-	It("should not pass NodePool metadata updates that leave its hash", func() {
-		nodePool.Labels = lo.Assign(nodePool.Labels, map[string]string{"test": "label"})
-		ExpectApplied(ctx, env.Client, nodePool)
-		Expect(updated()).To(BeFalse())
-	})
-	It("should pass NodePool spec updates", func() {
-		nodePool.Spec.Disruption.ConsolidateAfter = v1.MustParseNillableDuration("5m")
-		ExpectApplied(ctx, env.Client, nodePool)
-		Expect(nodePool.Generation).ToNot(Equal(stored.Generation))
-		Expect(updated()).To(BeTrue())
-	})
-	DescribeTable("should pass NodePool hash annotation updates",
-		func(key string) {
-			nodePool.Annotations[key] = "changed"
+	Context("NodePools", func() {
+		BeforeEach(func() {
+			ExpectApplied(ctx, env.Client, nodeClaim, nodePool)
+			start(nodeClaimDisruptionController.NodePoolChanges())
+			Eventually(drain).Should(Equal([]string{nodeClaim.Name}), "want the NodePool's NodeClaim once the NodePool is seen")
+			ExpectQuiet(queue)
+		})
+		It("should not wake a NodePool's NodeClaims on its status updates", func() {
+			nodePool.Status.Nodes = new(int64(3))
+			nodePool.Status.Resources = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3")}
+			nodePool.StatusConditions().SetTrue(v1.ConditionTypeNodeRegistrationHealthy)
 			ExpectApplied(ctx, env.Client, nodePool)
-			Expect(nodePool.Generation).To(Equal(stored.Generation))
-			Expect(updated()).To(BeTrue())
-		},
-		Entry("hash", v1.NodePoolHashAnnotationKey),
-		Entry("hash version", v1.NodePoolHashVersionAnnotationKey),
-	)
+			Consistently(drain).Should(BeEmpty())
+		})
+		It("should not wake a NodePool's NodeClaims on metadata updates that leave its hash", func() {
+			nodePool.Labels = lo.Assign(nodePool.Labels, map[string]string{"test": "label"})
+			ExpectApplied(ctx, env.Client, nodePool)
+			Consistently(drain).Should(BeEmpty())
+		})
+		It("should wake a NodePool's NodeClaims on its spec updates", func() {
+			nodePool.Spec.Disruption.ConsolidateAfter = v1.MustParseNillableDuration("5m")
+			ExpectApplied(ctx, env.Client, nodePool)
+			Eventually(drain).Should(Equal([]string{nodeClaim.Name}))
+		})
+		DescribeTable("should wake a NodePool's NodeClaims on its hash annotation updates",
+			func(key string) {
+				nodePool.Annotations[key] = "changed"
+				ExpectApplied(ctx, env.Client, nodePool)
+				Eventually(drain).Should(Equal([]string{nodeClaim.Name}))
+			},
+			Entry("hash", v1.NodePoolHashAnnotationKey),
+			Entry("hash version", v1.NodePoolHashVersionAnnotationKey),
+		)
+		It("should wake a NodePool's NodeClaims once it's gone", func() {
+			ExpectDeleted(ctx, env.Client, nodePool)
+			Eventually(drain).Should(Equal([]string{nodeClaim.Name}))
+		})
+	})
+	Context("NodeClasses", func() {
+		It("should wake the NodeClaims of a NodeClass on its status updates, and not those of another", func() {
+			other, _ := test.NodeClaimAndNode(v1.NodeClaim{Spec: v1.NodeClaimSpec{NodeClassRef: &v1.NodeClassReference{
+				Group: "karpenter.test.sh", Kind: "TestNodeClass", Name: "other"}}})
+			ExpectApplied(ctx, env.Client, nodeClaim, other)
+			nodeClass := ExpectExists(ctx, env.Client, test.DefaultNodeClass())
+			start(nodeClaimDisruptionController.NodeClassChanges())
+			Eventually(drain).Should(ConsistOf(nodeClaim.Name), "want the NodeClass's NodeClaim once the NodeClass is seen")
+			ExpectQuiet(queue)
+
+			nodeClass.StatusConditions().SetFalse(status.ConditionReady, "NotReady", "not ready")
+			ExpectApplied(ctx, env.Client, nodeClass)
+			Eventually(drain).Should(Equal([]string{nodeClaim.Name}))
+		})
+	})
 })

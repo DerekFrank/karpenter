@@ -16,11 +16,15 @@ limitations under the License.
 
 package disruption
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 
+	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/status"
 	"go.uber.org/multierr"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -28,20 +32,23 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+	"sigs.k8s.io/karpenter/pkg/controllers/internal/mapped"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
+	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 	"sigs.k8s.io/karpenter/pkg/utils/result"
 )
 
@@ -52,21 +59,38 @@ type nodeClaimReconciler interface {
 // Controller is a disruption controller that adds StatusConditions to nodeclaims when they meet certain disruption conditions
 // e.g. When the NodeClaim has become empty, then it is marked as "Empty" in the StatusConditions
 type Controller struct {
-	kubeClient    client.Client
+	kubeClient    writer
 	cloudProvider cloudprovider.CloudProvider
+	// nodeClaims are the NodeClaims it sets the conditions of, nodePools their NodePools, and nodeClasses their
+	// NodeClasses, whose changes wake them.
+	nodeClaims  *clusternodeclaim.Store
+	nodePools   *clusternodepool.Store
+	nodeClasses *nodeclass.Stores
 
 	drift         *Drift
 	consolidation *Consolidation
 }
 
-// NewController constructs a nodeclaim disruption controller. Note that every sub-controller has a dependency on its nodepool.
-// Disruption mechanisms that don't depend on the nodepool (like expiration), should live elsewhere.
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *instancetype.Stores) *Controller {
+// writer is the client the controller writes NodeClaims' status through.
+type writer interface {
+	client.Writer
+	client.StatusClient
+}
+
+// NewController constructs a nodeclaim disruption controller, which reads the NodeClaims from nodeClaims, their NodePools
+// from nodePools, and wakes a NodeClaim on its NodeClass's changes in nodeClasses. Note that every sub-controller has a
+// dependency on its nodepool. Disruption mechanisms that don't depend on the nodepool (like expiration), should live
+// elsewhere.
+func NewController(clk clock.Clock, kubeClient writer, cloudProvider cloudprovider.CloudProvider, instanceTypes *instancetype.Stores,
+	nodeClaims *clusternodeclaim.Store, nodePools *clusternodepool.Store, nodeClasses *nodeclass.Stores) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
+		nodeClaims:    nodeClaims,
+		nodePools:     nodePools,
+		nodeClasses:   nodeClasses,
 		drift:         &Drift{clock: clk, cloudProvider: cloudProvider, instanceTypes: instanceTypes},
-		consolidation: &Consolidation{kubeClient: kubeClient, clock: clk},
+		consolidation: &Consolidation{clock: clk},
 	}
 }
 
@@ -75,8 +99,14 @@ func (c *Controller) Name() string {
 	return "nodeclaim.disruption"
 }
 
-func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {
+func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
+	// The NodeClaim is a copy of the store's, which the controller patches.
+	e, ok := c.nodeClaims.Get(req.Name)
+	if !ok {
+		return reconcile.Result{}, nil
+	}
+	nodeClaim := e.Object
 	if nodeClaim.Status.NodeName != "" {
 		ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("Node", klog.KRef("", nodeClaim.Status.NodeName)))
 	}
@@ -90,11 +120,12 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 	if !ok {
 		return reconcile.Result{}, nil
 	}
-	nodePool := &v1.NodePool{}
-	if err := c.kubeClient.Get(ctx, types.NamespacedName{Name: nodePoolName}, nodePool); err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(err)
+	// The NodePool is a copy of the store's: drift and consolidation only read it.
+	np, ok := c.nodePools.Get(nodePoolName)
+	if !ok {
+		return reconcile.Result{}, nil
 	}
-	results, errs := c.runReconcilers(ctx, nodePool, nodeClaim)
+	results, errs := c.runReconcilers(ctx, np.Object, nodeClaim)
 	if !equality.Semantic.DeepEqual(stored, nodeClaim) {
 		// We use client.MergeFromWithOptimisticLock because patching a list with a JSON merge patch
 		// can cause races due to the fact that it fully replaces the list on a change
@@ -112,34 +143,67 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 	return result.Min(results...), nil
 }
 
-func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
-	b := controllerruntime.NewControllerManagedBy(m).
-		Named(c.Name()).
-		For(&v1.NodeClaim{}, builder.WithPredicates(nodeclaimutils.IsManagedPredicateFuncs(c.cloudProvider))).
-		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000)}).
-		Watches(&v1.NodePool{}, nodeclaimutils.NodePoolEventHandler(c.kubeClient, c.cloudProvider), builder.WithPredicates(NodePoolChangedPredicate()))
-
-	// Drift reads the NodeClass's status as well as its spec, such as the images, subnets and security groups it
-	// resolves, so every NodeClass update wakes its NodeClaims.
-	for _, nodeClass := range c.cloudProvider.GetSupportedNodeClasses() {
-		b.Watches(nodeClass, nodeclaimutils.NodeClassEventHandler(c.kubeClient))
-	}
-	return b.Complete(reconcile.AsReconciler(m.GetClient(), c))
+// nodePoolSpec is what drift and consolidation read of a NodePool's entry: whether it's managed, its spec, through its
+// generation, and its hash annotations, which nodepool.hash sets after a spec change or a hash version bump.
+//
+// +state:equal
+type nodePoolSpec struct {
+	Managed     bool
+	Generation  int64
+	Hash        string
+	HashVersion string
 }
 
-// NodePoolChangedPredicate passes the NodePool updates that change what drift and consolidation read from a NodePool:
-// its spec, through its generation, and its hash annotations, which nodepool.hash sets after a spec change or a hash
-// version bump. A status update, such as nodepool.counter's on every NodeClaim change, doesn't wake the NodePool's
-// NodeClaims. Creates and deletes pass.
-func NodePoolChangedPredicate() predicate.Predicate {
-	return predicate.Funcs{
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			before, after := e.ObjectOld.GetAnnotations(), e.ObjectNew.GetAnnotations()
-			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() ||
-				before[v1.NodePoolHashAnnotationKey] != after[v1.NodePoolHashAnnotationKey] ||
-				before[v1.NodePoolHashVersionAnnotationKey] != after[v1.NodePoolHashVersionAnnotationKey]
-		},
-	}
+// nodeClaimChanges wakes a NodeClaim on each change of its object.
+func (c *Controller) nodeClaimChanges() source.SyncingSource {
+	return c.nodeClaims.Source(state.ObjectSubset(c.nodeClaims.Reader))
+}
+
+// nodePoolChanges wakes the NodeClaims of each NodePool that appears, goes, or whose nodePoolSpec changes: a status
+// update, such as nodepool.counter's on every NodeClaim change, doesn't wake them. The NodeClaims are those the NodeClaim
+// store's index by NodePool label holds when the NodePool wakes, which holds them after the NodePool's gone too.
+func (c *Controller) nodePoolChanges() source.SyncingSource {
+	return mapped.Source(c.nodePools.Source(state.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) nodePoolSpec {
+		return nodePoolSpec{
+			Managed:     nodepoolutils.IsManaged(e.Object, c.cloudProvider),
+			Generation:  e.Object.Generation,
+			Hash:        e.Object.Annotations[v1.NodePoolHashAnnotationKey],
+			HashVersion: e.Object.Annotations[v1.NodePoolHashVersionAnnotationKey],
+		}
+	})), func(r reconcile.Request) []reconcile.Request {
+		var reqs []reconcile.Request
+		for name := range clusternodeclaim.ByNodePool.List(c.nodeClaims.Reader, r.Name, client.UnsafeDisableDeepCopy) {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+		}
+		return reqs
+	})
+}
+
+// nodeClassChanges wakes the NodeClaims of each NodeClass that appears, goes, or changes: drift reads the NodeClass's
+// status as well as its spec, such as the images, subnets and security groups it resolves, so every NodeClass update
+// wakes its NodeClaims, those whose nodeClassRef names a NodeClass of its name.
+func (c *Controller) nodeClassChanges() source.SyncingSource {
+	return mapped.Source(nodeclass.NamedSource(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) state.Object[status.Object] {
+		return state.Object[status.Object]{Object: e.Object}
+	}), func(r reconcile.Request) []reconcile.Request {
+		var reqs []reconcile.Request
+		for name, e := range c.nodeClaims.List(client.UnsafeDisableDeepCopy) {
+			if ref := e.Object.Spec.NodeClassRef; ref != nil && ref.Name == r.Name {
+				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+			}
+		}
+		return reqs
+	})
+}
+
+func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
+	return controllerruntime.NewControllerManagedBy(m).
+		Named(c.Name()).
+		WatchesRawSource(c.nodeClaimChanges()).
+		WatchesRawSource(c.nodePoolChanges()).
+		WatchesRawSource(c.nodeClassChanges()).
+		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000)}).
+		Complete(c)
 }
 
 func (c *Controller) runReconcilers(
