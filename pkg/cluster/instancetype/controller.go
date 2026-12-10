@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"time"
 
 	"github.com/awslabs/operatorpkg/reasonable"
@@ -118,11 +119,10 @@ func (c *Controller) reconcile(ctx context.Context, ref v1.NodeClassReference) (
 		return result{}, nil
 	}
 	generation := nc.Object.GetGeneration()
-	asked, cancel := context.WithTimeout(ctx, Timeout)
-	set, err := c.provider.InstanceTypes(asked, nc.Object.DeepCopyObject().(client.Object))
-	cancel()
+	set, err := c.ask(ctx, nc.Object.DeepCopyObject().(client.Object))
 	if err != nil {
-		// A failed attempt leaves the set the stores hold. The error requeues with backoff.
+		// A failed attempt, a provider's panic among them, leaves the set the stores hold. The error requeues with
+		// backoff.
 		c.publisher.Attempt(ref, generation)
 		return result{held: true}, serrors.Wrap(fmt.Errorf("getting instance types, %w", err), "NodeClass", ref.Name, "kind", ref.Kind)
 	}
@@ -133,6 +133,20 @@ func (c *Controller) reconcile(ctx context.Context, ref v1.NodeClassReference) (
 		return result{requeue: true, held: true}, nil
 	}
 	return requeueOnConflict(c.publisher.Publish(ref, &nc, set), true)
+}
+
+// ask returns the provider's instance types for nodeClass, within Timeout, and a panic of the provider's as an error,
+// so that a NodeClass whose provider panics is attempted, and failed, rather than pending forever.
+func (c *Controller) ask(ctx context.Context, nodeClass client.Object) (set cloudprovider.InstanceTypeSet, err error) {
+	asked, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	defer func() {
+		if r := recover(); r != nil {
+			log.FromContext(ctx).Error(fmt.Errorf("%v", r), "cloud provider panicked getting instance types", "stacktrace", string(debug.Stack()))
+			err = fmt.Errorf("cloud provider panicked, %v", r)
+		}
+	}()
+	return c.provider.InstanceTypes(asked, nodeClass)
 }
 
 // requeueOnConflict requeues on a conflict or a NotFound of the published generation's write: the NodeClass changed,

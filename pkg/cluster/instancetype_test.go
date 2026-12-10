@@ -193,6 +193,15 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 		Expect(ok).To(BeTrue())
 		Expect(names(its)).To(Equal([]string{"a"}))
 	})
+	It("should fail, rather than leave pending, a NodeClass whose provider panics", func() {
+		provider := &changingProvider{CloudProvider: cloudProvider, change: func() { panic("provider bug") }}
+		s := karpentercluster.New(ctx, env.Clock, env.Overlay, provider)
+		DeferCleanup(s.Close)
+		Eventually(func() bool { _, ok := nodeclass.Get(s.NodeClasses, ref); return ok }).Should(BeTrue())
+		_, err := karpentercluster.Feed(s, provider).Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}})
+		Expect(err).To(HaveOccurred())
+		Expect(nodeclass.FeedStatusOf(nodeclass.Get(s.NodeClasses, ref))).To(Equal(nodeclass.FeedFailed))
+	})
 	It("should requeue rather than publish a generation for a NodeClass that changed during the provider's read", func() {
 		provider := &changingProvider{CloudProvider: cloudProvider, change: func() {
 			stored := nodeClass.DeepCopy()
