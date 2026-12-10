@@ -911,10 +911,8 @@ type notCreatedError struct{ error }
 
 func (e notCreatedError) Unwrap() error { return e.error }
 
-// ambiguous returns whether a create that returned err may have succeeded.
+// ambiguous returns whether a create that returned err may have succeeded: one that wasn't sent, or that the API
+// server refused (utilscontroller.Refused), didn't.
 func ambiguous(err error) bool {
-	if errors.As(err, &notCreatedError{}) {
-		return false
-	}
-	return errors.Is(err, context.DeadlineExceeded) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || apierrors.IsUnexpectedServerError(err)
+	return !errors.As(err, &notCreatedError{}) && !utilscontroller.Refused(err)
 }

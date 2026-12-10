@@ -19,9 +19,11 @@ package disruption_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/awslabs/operatorpkg/status"
@@ -312,6 +314,7 @@ var _ = Describe("Repair", func() {
 		},
 		Entry("releasing it once the patch definitely failed", apierrors.NewConflict(schema.GroupResource{Group: "karpenter.sh", Resource: "nodeclaims"}, "nodeclaim", errors.New("conflict")), false),
 		Entry("keeping it while the patch may have landed", apierrors.NewTimeoutError("patch timed out", 1), true),
+		Entry("keeping it while a connection reset after the patch was sent hides whether it landed", fmt.Errorf("patching, %w", syscall.ECONNRESET), true),
 	)
 
 	It("should leave the reboot TGP annotation unset (unbounded) when neither policy nor NodeClaim sets one", func() {

@@ -17,10 +17,17 @@ limitations under the License.
 package controller_test
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"syscall"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"sigs.k8s.io/karpenter/pkg/utils/controller"
 )
@@ -63,4 +70,25 @@ var _ = Describe("ControllerUtils", func() {
 			Entry("scale of QPS is 25%, concurrentReconciles is 1.5x minimumReconciles", 25, 100, 150, 38, 380),
 		)
 	})
+})
+
+var _ = Describe("Refused", func() {
+	gr := schema.GroupResource{Group: "karpenter.sh", Resource: "nodeclaims"}
+	DescribeTable("should say whether the API server refused a write",
+		func(err error, refused bool) {
+			Expect(controller.Refused(err)).To(Equal(refused))
+		},
+		Entry("AlreadyExists", apierrors.NewAlreadyExists(gr, "a"), true),
+		Entry("Conflict, wrapped", fmt.Errorf("patching, %w", apierrors.NewConflict(gr, "a", errors.New("conflict"))), true),
+		Entry("Invalid", apierrors.NewInvalid(schema.GroupKind{Group: "karpenter.sh", Kind: "NodeClaim"}, "a", nil), true),
+		Entry("Forbidden", apierrors.NewForbidden(gr, "a", errors.New("forbidden")), true),
+		Entry("NotFound", apierrors.NewNotFound(gr, "a"), true),
+		Entry("a timeout", apierrors.NewTimeoutError("timed out", 1), false),
+		Entry("a server timeout", apierrors.NewServerTimeout(gr, "create", 1), false),
+		Entry("an internal error", apierrors.NewInternalError(errors.New("internal")), false),
+		Entry("a deadline", context.DeadlineExceeded, false),
+		Entry("a cancellation", context.Canceled, false),
+		Entry("an EOF", io.EOF, false),
+		Entry("a connection reset", fmt.Errorf("creating, %w", syscall.ECONNRESET), false),
+	)
 })
