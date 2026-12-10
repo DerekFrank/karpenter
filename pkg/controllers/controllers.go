@@ -112,7 +112,7 @@ func NewControllers(
 		provisioning.NewPodController(kubeClient, p),
 		provisioning.NewNodeController(kubeClient, p, s.Nodes),
 		nodepoolhash.NewController(kubeClient, cloudProvider),
-		expiration.NewController(clock, kubeClient, cloudProvider),
+		expiration.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Pods.Reader),
 		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, s.Pods, evictionQueue, recorder), recorder, s.Nodes, s.Pods.Reader, s.NodeClaims),
 		nodepoolreadiness.NewController(clock, kubeClient, cloudProvider),
 		nodepoolregistrationhealth.NewController(clock, kubeClient, cloudProvider, s.NodePools),

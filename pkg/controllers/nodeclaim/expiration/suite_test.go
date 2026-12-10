@@ -25,6 +25,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -53,7 +54,6 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(v1alpha1.CRDs...), test.WithFieldIndexers(test.NodeProviderIDFieldIndexer(ctx)))
 	ctx = options.ToContext(ctx, test.Options())
 	cp = fake.NewCloudProvider()
-	expirationController = expiration.NewController(env.Clock, env.Overlay, cp)
 })
 
 var _ = AfterSuite(func() {
@@ -63,6 +63,8 @@ var _ = AfterSuite(func() {
 var _ = BeforeEach(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	env.Clock.SetTime(time.Now())
+	cs := NewClusterState(ctx, env, cp)
+	expirationController = expiration.NewController(env.Clock, env.Overlay, cp, cs.NodeClaims, cs.Pods.Reader)
 })
 
 var _ = AfterEach(func() {
@@ -92,7 +94,7 @@ var _ = Describe("Expiration", func() {
 
 			// step forward to make the node expired
 			env.Clock.Step(60 * time.Second)
-			ExpectObjectReconciled(ctx, env.Client, expirationController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, expirationController, client.ObjectKeyFromObject(nodeClaim))
 
 			ExpectNotFound(ctx, env.Client, nodeClaim)
 
@@ -109,7 +111,7 @@ var _ = Describe("Expiration", func() {
 
 			// step forward to make the node expired
 			env.Clock.Step(60 * time.Second)
-			ExpectObjectReconciled(ctx, env.Client, expirationController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, expirationController, client.ObjectKeyFromObject(nodeClaim))
 
 			ExpectNotFound(ctx, env.Client, nodeClaim)
 			ExpectMetricCounterValue(metrics.NodeClaimsDisruptedTotal, 1, map[string]string{
@@ -141,7 +143,7 @@ var _ = Describe("Expiration", func() {
 
 			// step forward to make the node expired
 			env.Clock.Step(60 * time.Second)
-			ExpectObjectReconciled(ctx, env.Client, expirationController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, expirationController, client.ObjectKeyFromObject(nodeClaim))
 
 			ExpectNotFound(ctx, env.Client, nodeClaim)
 			ExpectMetricCounterValue(metrics.NodeClaimsDisruptedTotal, 1, map[string]string{
@@ -173,7 +175,7 @@ var _ = Describe("Expiration", func() {
 
 			// step forward to make the node expired
 			env.Clock.Step(60 * time.Second)
-			ExpectObjectReconciled(ctx, env.Client, expirationController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, expirationController, client.ObjectKeyFromObject(nodeClaim))
 			if isNodeClaimManaged {
 				// with forceful termination, when we see a nodeclaim meets the conditions for expiration
 				// we should remove it
@@ -189,13 +191,13 @@ var _ = Describe("Expiration", func() {
 	It("should not remove the NodeClaims when expiration is disabled", func() {
 		nodeClaim.Spec.ExpireAfter = v1.MustParseNillableDuration("Never")
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		ExpectObjectReconciled(ctx, env.Client, expirationController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, expirationController, client.ObjectKeyFromObject(nodeClaim))
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 	})
 	It("should not remove non-expired NodeClaims", func() {
 		nodeClaim.Spec.ExpireAfter = v1.MustParseNillableDuration("200s")
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		ExpectObjectReconciled(ctx, env.Client, expirationController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, expirationController, client.ObjectKeyFromObject(nodeClaim))
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 	})
 	It("should delete NodeClaims if the nodeClaim is expired but the node isn't", func() {
@@ -205,7 +207,7 @@ var _ = Describe("Expiration", func() {
 		// step forward to make the node expired
 		env.Clock.Step(60 * time.Second)
 		ExpectApplied(ctx, env.Client, node) // node shouldn't be expired, but nodeClaim will be
-		ExpectObjectReconciled(ctx, env.Client, expirationController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, expirationController, client.ObjectKeyFromObject(nodeClaim))
 
 		ExpectNotFound(ctx, env.Client, nodeClaim)
 	})
@@ -215,7 +217,7 @@ var _ = Describe("Expiration", func() {
 
 		env.Clock.SetTime(nodeClaim.CreationTimestamp.Add(time.Second * 100))
 
-		result := ExpectObjectReconciled(ctx, env.Client, expirationController, nodeClaim)
+		result := ExpectReconcileSucceeded(ctx, expirationController, client.ObjectKeyFromObject(nodeClaim))
 		Expect(result.RequeueAfter).To(BeNumerically("~", time.Second*100, time.Second))
 	})
 	It("shouldn't expire the same NodeClaim multiple times", func() {
@@ -224,7 +226,7 @@ var _ = Describe("Expiration", func() {
 
 		// step forward to make the node expired
 		env.Clock.Step(60 * time.Second)
-		ExpectObjectReconciled(ctx, env.Client, expirationController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, expirationController, client.ObjectKeyFromObject(nodeClaim))
 		ExpectExists(ctx, env.Client, nodeClaim)
 		ExpectMetricCounterValue(metrics.NodeClaimsDisruptedTotal, 1, map[string]string{
 			metrics.ReasonLabel:              metrics.ExpiredReason,
@@ -232,7 +234,7 @@ var _ = Describe("Expiration", func() {
 			metrics.ConsolidationPolicyLabel: "",
 			metrics.TerminationModeLabel:     metrics.TerminationModeGraceful,
 		})
-		ExpectObjectReconciled(ctx, env.Client, expirationController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, expirationController, client.ObjectKeyFromObject(nodeClaim))
 		ExpectMetricCounterValue(metrics.NodeClaimsDisruptedTotal, 1, map[string]string{
 			metrics.ReasonLabel:              metrics.ExpiredReason,
 			metrics.NodePoolLabel:            nodePool.Name,
