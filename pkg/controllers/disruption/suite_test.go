@@ -1090,6 +1090,24 @@ var _ = Describe("Candidate Filtering", func() {
 		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
 		Expect(err).ToNot(HaveOccurred())
 	})
+	It("should have checked a do-not-disrupt node repair disrupts for a nomination", func() {
+		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Labels: map[string]string{
+					v1.NodePoolLabelKey:            nodePool.Name,
+					corev1.LabelInstanceTypeStable: mostExpensiveInstance.Name,
+					v1.CapacityTypeLabelKey:        mostExpensiveOffering.Requirements.Get(v1.CapacityTypeLabelKey).Any(),
+					corev1.LabelTopologyZone:       mostExpensiveOffering.Requirements.Get(corev1.LabelTopologyZone).Any(),
+				},
+				Annotations: map[string]string{v1.DoNotDisruptAnnotationKey: "true"},
+			},
+		})
+		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
+		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+		candidate, err := disruption.NewCandidate(ctx, cs.Pods.Reader, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.RepairDisruptionClass)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(candidate.NominationUnchecked()).To(BeFalse(), "validation checked the nomination before do-not-disrupt")
+	})
 	It("should not consider candidates that have do-not-disrupt pods scheduled and no terminationGracePeriod", func() {
 		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{

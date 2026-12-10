@@ -180,9 +180,9 @@ func NewCandidate(ctx context.Context, podsByNode clusterpod.Reader, recorder ev
 	}
 
 	err := ValidateNodeDisruptable(entry, clk)
-	// ValidateNodeDisruptable checks the node's nomination last, so a candidate whose validation error was ignored, an
-	// uninitialized one repair disrupts, was never checked for a nomination.
-	nominationUnchecked := err != nil
+	// ValidateNodeDisruptable checks the nomination after initialization, so an uninitialized candidate repair disrupts
+	// was never checked for one.
+	nominationUnchecked := IsNodeUninitializedError(err)
 	if err != nil {
 		// Repair is voluntary but is NOT discretionary: do-not-disrupt was never intended to strand a broken node.
 		// Nor is a node that never initializes left stranded, since nothing else replaces it.
