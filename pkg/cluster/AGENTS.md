@@ -36,8 +36,9 @@ may write it, and how controllers start on it.
   and whose events the `pkg/controllers/vpa` publisher wakes on.
 - **`pkg/cluster` holds no kind of its own.** `state.go` wires the
   subpackages into `State`.
-- **`cluster.State`** holds every kind's store and the handles `New` claims
-  (`Replicas`, `Adjustments`). The indexes other packages read are
+- **`cluster.State`** holds every kind's store and the handles `New` builds:
+  `Replicas`, whose holds it claims, and `Adjustments`, which claims none.
+  The indexes other packages read are
   package-level descriptors in their kind's subpackage, read against its
   `Reader` (`nodeclaim.ByProviderID`, `node.ByProviderID`, `pod.ByNode`,
   `pod.ByNamespacedNode`, `pod.ByDaemonSet`, `pod.BySimulatedNodeClaim`).
@@ -74,33 +75,36 @@ may write it, and how controllers start on it.
   handle's constructor in the field's own subpackage, such as
   `nodeclaim.NewNomination(nodeclaim.Fields.Nominations.Holds(...))` in the
   provisioner's; any other code that writes the field goes through that
-  handle. `State.Replicas`, whose holds `cluster.New` claims, is the one
-  handle `State` carries for its writers.
+  handle. The one exception is `State.Replicas`, whose holds `cluster.New`
+  claims, since every writer of a NodePool's replicas shares it.
 - **The handles and their writers:**
   - `nodepool.Deletion` (`Reserve`, then `DisruptionHold.Mark` and
     `Release`) for the disruption queue: a node's disruption held against its
     NodePool's budget (`nodepool.Deletion.ReserveDisruption`), and its
     deletion mark, a hold on the NodeClaim's `Deleting` (`nodeclaim.Marks`).
-  - `nodeclaim.Nomination` (`Nominate`) for the provisioner: a `Set` on the NodeClaim's
-    `Nominations` per pod a pass placed on it, for `NominationWindow`.
-  - `nodeclaim.BufferPods` (`Replace`) for the provisioner: each NodeClaim's buffer pod
-    count, replaced whole by each pass.
-  - `pod.Scheduling` (`Ack`, `MarkDecisions`,
-    `MapToNodeClaims`), for the provisioner and the pod controller: `SetAt`s
-    on each pod's `Scheduling`, rereading on a `Conflict`.
-  - `nodepool.Registrations` (`Record`) for the NodeClaim lifecycle controller:
-    `SetAt`s on each NodePool's `Registration`, which the registration health
-    controller reads to set `NodeRegistrationHealthy`.
-  - `nodepool.DriftBackoffs` (`Arm`, `Record`, `Reset`) for disruption: `Set`s on the
-    NodePool's `DriftBackoff` and `DriftWindow`, each admitted only while what
-    it was computed from is still held.
-  - `nodeoverlay.Adjustments` (`Publish`) for the NodeOverlay evaluation: the overlays'
-    adjustments, and a `Set` on each NodeClass's `OverlaysEvaluated`. The
-    evaluation also holds each NodeOverlay's `Validation`, through the
-    `nodeoverlay.Store` it's given, which the NodeOverlay status controller
-    reports.
-  - `instancetype.Publisher` (`Publish`, `Attempt`, `Drop`), for the instance type feed: the instance type and
-    offering stores, and each NodeClass's `Published` and `Attempted`.
+  - `nodeclaim.Nomination` (`Nominate`) for the provisioner: a `Set` on the
+    NodeClaim's `Nominations` per pod a pass placed on it, for
+    `NominationWindow`.
+  - `nodeclaim.BufferPods` (`Replace`) for the provisioner: each NodeClaim's
+    buffer pod count, replaced whole by each pass.
+  - `pod.Scheduling` (`Ack`, `MarkDecisions`, `MapToNodeClaims`), for the
+    provisioner and the pod controller: `SetAt`s on each pod's `Scheduling`,
+    rereading on a `Conflict`.
+  - `nodepool.Registrations` (`Record`) for the NodeClaim lifecycle
+    controller: `SetAt`s on each NodePool's `Registration`, which the
+    registration health controller reads to set `NodeRegistrationHealthy`.
+  - `nodepool.DriftBackoffs` (`Arm`, `Record`, `Reset`) for disruption:
+    `Set`s on the NodePool's `DriftBackoff` and `DriftWindow`, each admitted
+    only while what it was computed from is still held.
+  - `nodeoverlay.Adjustments` (`Publish`) for the NodeOverlay evaluation: the
+    overlays' adjustments. The evaluation also records, through
+    `nodeclass.Evaluations` (`Record`), a `Set` on each NodeClass's
+    `OverlaysEvaluated`, and holds each NodeOverlay's `Validation`, through
+    the `nodeoverlay.Store` it's given, which the NodeOverlay status
+    controller reports.
+  - `instancetype.Publisher` (`Publish`, `Attempt`, `Drop`), for the instance
+    type feed: the instance type and offering stores, and each NodeClass's
+    `Published` and `Attempted`.
   - `pod.Progresses` (`Record`) for the pod metrics: a `Set` on each pod's
     `Progress`.
 
@@ -121,7 +125,7 @@ may write it, and how controllers start on it.
 - **An unbounded condition is waited on in `Reconcile`, and woken on.** The
   provisioner and disruption check `NodeClaimsLaunched` and wake on
   `clusterwide.LaunchedSource`; while a NodePool's NodeClass is
-  pending they wake on `NodeClasses.Source(nodeclass.FeedInputs)`.
+  pending they wake on `nodeclass.Source(nodeClasses, nodeclass.FeedInputs)`.
 
 ## Reading
 
@@ -196,7 +200,7 @@ may write it, and how controllers start on it.
 
 - **The stores are flat, NodePool → NodeClass → instance type → offering**,
   each under its own key (`instancetype.Key`, `instancetype.OfferingKey`).
-  `nodeclass.Store` holds an object store per kind
+  `nodeclass.Stores` holds an object store per kind
   `GetSupportedNodeClasses` returns. The feed's progress on each NodeClass,
   `nodeclass.FeedProgress`, is held-only: `Published`, `Attempted` and
   `OverlaysEvaluated`, each with one writer, read with `ProgressOf`, and gone
