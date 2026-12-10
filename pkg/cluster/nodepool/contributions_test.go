@@ -59,10 +59,13 @@ var _ = ginkgo.Describe("NodePool", func() {
 		launched := Usage{Resources: nodeResources("2"), CapacityCounted: true}
 		larger := Usage{Resources: nodeResources("4"), CapacityCounted: true}
 		unlaunched := Usage{Resources: corev1.ResourceList{resources.Node: resource.MustParse("1")}}
+		// A NodeClaim's own contributions hold its capacity by reference, which a hold's copy replaces.
+		own, ownLarger := newUsage(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3")}), newUsage(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("5")})
 		// A NodeClaim being deleted contributes no usage.
 		deletingUsage := Usage{Deleting: true}
 		for _, b := range []Usage{{}, base.Usage} {
-			for _, pair := range [][2]Usage{{launched, larger}, {larger, deletingUsage}, {unlaunched, launched}, {deletingUsage, unlaunched}} {
+			for _, pair := range [][2]Usage{{launched, larger}, {larger, deletingUsage}, {unlaunched, launched}, {deletingUsage, unlaunched},
+				{launched, own}, {own, ownLarger}, {own, deletingUsage}, {unlaunched, own}, {own, newUsage(nil)}} {
 				statetest.ExpectContributionWith(ginkgo.GinkgoT(), Usage.Equal, b, pair[0], pair[1])
 			}
 		}
@@ -88,7 +91,8 @@ var _ = ginkgo.Describe("NodePool", func() {
 			statetest.ExpectContribution(ginkgo.GinkgoT(), b, costSum{cost: nodeclaim.CostOf(0.1)}, costSum{cost: nodeclaim.CostOf(0.2)})
 		}
 		for _, b := range []corev1.ResourceList{nil, base.StatusUsage} {
-			statetest.ExpectContribution(ginkgo.GinkgoT(), b, statusUsage{usage: resources.Resources(nodeResources("2"))}, statusUsage{usage: resources.Resources(nodeResources("4"))})
+			statetest.ExpectContribution(ginkgo.GinkgoT(), b, statusUsage{usage: resources.Ref{List: nodeResources("2"), Node: true}}, statusUsage{usage: resources.Ref{List: nodeResources("4")}})
+			statetest.ExpectContribution(ginkgo.GinkgoT(), b, statusUsage{usage: resources.Ref{List: nodeResources("2"), Node: true}}, statusUsage{})
 		}
 		// A NodeClaim's whole usage leaving drops the resources it zeroes, and an empty NodePool's usage is nil.
 		f := Usage{}.Update(launched.Update(Usage{}, Usage{}), launched)

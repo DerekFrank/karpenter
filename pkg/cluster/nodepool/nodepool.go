@@ -17,9 +17,7 @@ limitations under the License.
 package nodepool
 
 import (
-	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -222,14 +220,14 @@ type Usage struct {
 	// CapacityCounted is whether Resources counts a capacity of the NodeClaim's, besides its resources.Node.
 	CapacityCounted bool
 	Deleting        bool
+	// capacity is a NodeClaim's own contribution, its status.capacity and one resources.Node, held by reference rather
+	// than copied into Resources, which a hold's contribution and the field hold.
+	capacity resources.Ref
 }
 
 // newUsage returns the contribution of a NodeClaim that counts capacity and one resources.Node.
 func newUsage(capacity corev1.ResourceList) Usage {
-	return Usage{
-		Resources:       lo.Assign(capacity, corev1.ResourceList{resources.Node: resource.MustParse("1")}),
-		CapacityCounted: len(capacity) > 0,
-	}
+	return Usage{capacity: resources.Ref{List: capacity, Node: true}, CapacityCounted: len(capacity) > 0}
 }
 
 // nodeClaimUsageOf is a NodeClaim's contribution to its NodePool's Usage: its status.capacity and one resources.Node,
@@ -243,11 +241,24 @@ func nodeClaimUsageOf(_ string, o nodeclaim.Object) Usage {
 
 // Update returns f with c's resources in place of prev's.
 func (c Usage) Update(f Usage, prev Usage) Usage {
-	return Usage{Resources: resources.Resources(c.Resources).UpdateList(f.Resources, resources.Resources(prev.Resources))}
+	if c.sameResources(prev) {
+		return Usage{Resources: f.Resources}
+	}
+	return Usage{Resources: resources.Sum(f.Resources, [2]resources.Ref{{List: c.Resources}, c.capacity},
+		[2]resources.Ref{{List: prev.Resources}, prev.capacity})}
+}
+
+// sameResources returns whether c and o count the same resources, as both a NodeClaim's own contributions, by
+// reference, or both copied, as holds are.
+func (c Usage) sameResources(o Usage) bool {
+	if len(c.Resources) == 0 && len(o.Resources) == 0 {
+		return c.capacity.Equal(o.capacity)
+	}
+	return c.capacity.Zero() && o.capacity.Zero() && resources.Resources(c.Resources).Equal(resources.Resources(o.Resources))
 }
 
 func (c Usage) Equal(o Usage) bool {
-	return c.CapacityCounted == o.CapacityCounted && c.Deleting == o.Deleting && resources.Resources(c.Resources).Equal(resources.Resources(o.Resources))
+	return c.CapacityCounted == o.CapacityCounted && c.Deleting == o.Deleting && c.sameResources(o)
 }
 
 // Covers returns whether the NodeClaim's own contribution counts what was held for it: once it counts its launched
@@ -257,18 +268,18 @@ func (c Usage) Covers(Usage) bool { return c.CapacityCounted || c.Deleting }
 
 // statusUsage is a NodeClaim's contribution to its NodePool's StatusUsage: its status.capacity and one resources.Node,
 // while it isn't deleting. Nothing holds StatusUsage.
-type statusUsage struct{ usage resources.Resources }
+type statusUsage struct{ usage resources.Ref }
 
 // nodeClaimStatusUsageOf is a NodeClaim's contribution to its NodePool's StatusUsage.
 func nodeClaimStatusUsageOf(_ string, o nodeclaim.Object) statusUsage {
 	if nodeclaim.DeletingForLimits(o.Object) {
 		return statusUsage{}
 	}
-	return statusUsage{usage: resources.Resources(newUsage(o.Object.Status.Capacity).Resources)}
+	return statusUsage{usage: resources.Ref{List: o.Object.Status.Capacity, Node: true}}
 }
 
 func (c statusUsage) Update(f corev1.ResourceList, prev statusUsage) corev1.ResourceList {
-	return c.usage.UpdateList(f, prev.usage)
+	return c.usage.Update(f, prev.usage)
 }
 
 func (c statusUsage) Equal(o statusUsage) bool { return c.usage.Equal(o.usage) }

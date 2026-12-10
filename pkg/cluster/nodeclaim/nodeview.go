@@ -288,19 +288,19 @@ func (v NodeView) Available() corev1.ResourceList {
 
 // PodRequests are the requests of the pods bound to the Node, in a new list, or nil for none.
 func (v NodeView) PodRequests() corev1.ResourceList {
-	if len(v.usage.Requests) == 0 {
+	if v.usage.Pods == 0 && len(v.usage.Requests) == 0 {
 		return nil
 	}
-	return resources.Merge(v.usage.Requests)
+	return v.usage.Requests.ResourceList(v.usage.Pods)
 }
 
 // PodLimits are the limits of the pods bound to the Node, in a new list.
-func (v NodeView) PodLimits() corev1.ResourceList { return resources.Merge(v.usage.Limits) }
+func (v NodeView) PodLimits() corev1.ResourceList { return v.usage.Limits.ResourceList(v.usage.Pods) }
 
 // DaemonSetRequests are the part of PodRequests from DaemonSet pods, which identifies the resources future DaemonSets
 // are expected to consume, in a new list.
 func (v NodeView) DaemonSetRequests() corev1.ResourceList {
-	return resources.Merge(v.usage.DaemonSetRequests)
+	return v.usage.DaemonSetRequests.ResourceList(v.usage.DaemonSetPods)
 }
 
 // DaemonOverhead is what the DaemonSets that schedule to the node request of it, without those with DRA requirements
@@ -342,7 +342,7 @@ func DaemonSetRemaining(overhead, bound corev1.ResourceList) corev1.ResourceList
 
 // DaemonSetLimits are the part of PodLimits from DaemonSet pods, in a new list.
 func (v NodeView) DaemonSetLimits() corev1.ResourceList {
-	return resources.Merge(v.usage.DaemonSetLimits)
+	return v.usage.DaemonSetLimits.ResourceList(v.usage.DaemonSetPods)
 }
 
 // DisruptionCost is the node's base disruption cost plus the positive eviction costs of its non-DaemonSet pods.

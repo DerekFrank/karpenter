@@ -42,6 +42,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
+	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 func TestNode(t *testing.T) {
@@ -131,14 +132,11 @@ func badNode(name, reason string) *corev1.Node {
 // nodeUsageEqual compares a Node's usage as its readers do: a resource at zero is the resource absent, and host port
 // usage compares by what it holds, an empty usage being none.
 func nodeUsageEqual(x, y Usage) bool {
-	usage := func(l corev1.ResourceList) corev1.ResourceList {
-		return lo.OmitBy(l, func(_ corev1.ResourceName, q resource.Quantity) bool { return q.IsZero() })
-	}
-	same := func(a, b corev1.ResourceList) bool { return equality.Semantic.DeepEqual(usage(a), usage(b)) }
+	same := func(a, b resources.List) bool { return equality.Semantic.DeepEqual(a.ResourceList(0), b.ResourceList(0)) }
 	hostPorts := func(h *scheduling.HostPortUsage) *scheduling.HostPortUsage {
 		return lo.Ternary(h == nil, scheduling.NewHostPortUsage(), h)
 	}
-	return x.Pods == y.Pods && x.Terminating == y.Terminating && x.DoNotDisrupt == y.DoNotDisrupt && x.DisruptionCost == y.DisruptionCost &&
+	return x.Pods == y.Pods && x.DaemonSetPods == y.DaemonSetPods && x.Terminating == y.Terminating && x.DoNotDisrupt == y.DoNotDisrupt && x.DisruptionCost == y.DisruptionCost &&
 		same(x.Requests, y.Requests) && same(x.Limits, y.Limits) && same(x.DaemonSetRequests, y.DaemonSetRequests) &&
 		same(x.DaemonSetLimits, y.DaemonSetLimits) && reflect.DeepEqual(hostPorts(x.HostPorts), hostPorts(y.HostPorts)) &&
 		maps.Equal(x.Volumes, y.Volumes) && x.AntiAffinityPods.Equal(y.AntiAffinityPods, func(a, b *corev1.Pod) bool { return a == b })

@@ -36,12 +36,13 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
+	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 var _ = Describe("Contributions", func() {
 	It("should compare a linked Node by its Node entry's fields", func() {
 		a, b := badNode("a", "Kernel"), badNode("b", "Other")
-		usage := node.Usage{Pods: 1, Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}
+		usage := node.Usage{Pods: 1, Requests: resources.ListOf(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}, "")}
 		linked := func(n *corev1.Node, u node.Usage) state.Value[nodeclaim.LinkedNode] {
 			return state.Value[nodeclaim.LinkedNode]{V: nodeclaim.LinkedNode{Node: n, Usage: u}}
 		}

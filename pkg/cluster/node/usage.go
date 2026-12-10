@@ -26,7 +26,6 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -44,15 +43,18 @@ import (
 // terminal or gone.
 type Usage struct {
 	Pods int
-	// Terminating counts the pods being deleted, which no longer reschedule, and DoNotDisrupt the pods with the
-	// do-not-disrupt annotation, which block the node's disruption.
-	Terminating  int
-	DoNotDisrupt int
+	// DaemonSetPods counts the pods a DaemonSet owns, Terminating the pods being deleted, which no longer reschedule,
+	// and DoNotDisrupt the pods with the do-not-disrupt annotation, which block the node's disruption.
+	DaemonSetPods int
+	Terminating   int
+	DoNotDisrupt  int
 
-	Requests          corev1.ResourceList // bounded: resource names
-	Limits            corev1.ResourceList // bounded: resource names
-	DaemonSetRequests corev1.ResourceList // bounded: resource names
-	DaemonSetLimits   corev1.ResourceList // bounded: resource names
+	// Requests and Limits are what the pods request and limit, and DaemonSetRequests and DaemonSetLimits what the
+	// DaemonSets' pods do, each but the pods resource, which Pods and DaemonSetPods count.
+	Requests          resources.List // bounded: resource names
+	Limits            resources.List // bounded: resource names
+	DaemonSetRequests resources.List // bounded: resource names
+	DaemonSetLimits   resources.List // bounded: resource names
 	// DisruptionCost sums the eviction costs of the non-DaemonSet pods with a positive cost.
 	DisruptionCost float64
 	HostPorts      *scheduling.HostPortUsage
@@ -68,7 +70,7 @@ type Usage struct {
 // changed once stored, and a contribution that changes a map writes a new one, so the same maps are the same usage;
 // equal ones in new maps compare unequal, which costs only a version.
 func (u Usage) Equal(o Usage) bool {
-	return u.Pods == o.Pods && u.Terminating == o.Terminating && u.DoNotDisrupt == o.DoNotDisrupt &&
+	return u.Pods == o.Pods && u.DaemonSetPods == o.DaemonSetPods && u.Terminating == o.Terminating && u.DoNotDisrupt == o.DoNotDisrupt &&
 		u.DisruptionCost == o.DisruptionCost && u.HostPorts == o.HostPorts &&
 		same(u.Requests, o.Requests) && same(u.Limits, o.Limits) && same(u.DaemonSetRequests, o.DaemonSetRequests) &&
 		same(u.DaemonSetLimits, o.DaemonSetLimits) && same(u.Volumes, o.Volumes) && u.AntiAffinityPods == o.AntiAffinityPods
@@ -91,8 +93,8 @@ type Volume struct {
 // bytes apart.
 type podContribution struct {
 	pod            *corev1.Pod
-	requests       resources.Resources
-	limits         resources.Resources
+	requests       resources.List
+	limits         resources.List
 	disruptionCost state.Sum
 	hostPorts      []scheduling.HostPort
 	volumes        []Volume
@@ -102,32 +104,19 @@ type podContribution struct {
 	antiAffinity   bool
 }
 
-// onePod is the count of one pod, which each pod's requests and limits hold, copied into them.
-var onePod = *resource.NewQuantity(1, resource.DecimalExponent)
-
 // podContributionOf returns a pod's contribution to its Node. It reads the drivers of the pod's PVCs from its own
 // entry's Volumes, which change the pod's entry when one resolves. ctx carries the options that decide a pod's
 // disruption cost.
 func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.UsageInputs) podContribution {
 	return func(_ types.NamespacedName, in pod.UsageInputs) podContribution {
 		obj := in.Pod
-		// The same as RequestsForPods and LimitsForPods, from one Ceiling, whose lists are new, so they take the pod
-		// count in place.
+		// The same as RequestsForPods and LimitsForPods, from one Ceiling, but for the pod count, which Pods counts.
 		ceiling := resources.Ceiling(obj)
-		requests, limits := ceiling.Requests, ceiling.Limits
-		if requests == nil {
-			requests = corev1.ResourceList{}
-		}
-		if limits == nil {
-			limits = corev1.ResourceList{}
-		}
-		requests[corev1.ResourcePods] = onePod
-		limits[corev1.ResourcePods] = onePod
 		_, doNotDisrupt := obj.Annotations[v1.DoNotDisruptAnnotationKey]
 		p := podContribution{
 			pod:          obj,
-			requests:     resources.Resources(requests),
-			limits:       resources.Resources(limits),
+			requests:     resources.ListOf(ceiling.Requests, corev1.ResourcePods),
+			limits:       resources.ListOf(ceiling.Limits, corev1.ResourcePods),
 			daemonSet:    podutils.IsOwnedByDaemonSet(obj),
 			terminating:  podutils.IsTerminating(obj),
 			doNotDisrupt: doNotDisrupt,
@@ -150,11 +139,11 @@ func count(set bool) state.Count { return lo.Ternary[state.Count](set, 1, 0) }
 
 // daemonSetRequests and daemonSetLimits are what a DaemonSet's pod contributes to DaemonSetRequests and
 // DaemonSetLimits.
-func (p podContribution) daemonSetRequests() resources.Resources {
+func (p podContribution) daemonSetRequests() resources.List {
 	return lo.Ternary(p.daemonSet, p.requests, nil)
 }
 
-func (p podContribution) daemonSetLimits() resources.Resources {
+func (p podContribution) daemonSetLimits() resources.List {
 	return lo.Ternary(p.daemonSet, p.limits, nil)
 }
 
@@ -162,10 +151,11 @@ func (p podContribution) daemonSetLimits() resources.Resources {
 // anti-affinity out by prev's pod, and puts p's in by p's, so the zero p removes prev.
 func (p podContribution) Update(f Usage, prev podContribution) Usage {
 	f.Pods = count(p.pod != nil).Update(f.Pods, count(prev.pod != nil))
-	f.Requests = p.requests.UpdateList(f.Requests, prev.requests)
-	f.Limits = p.limits.UpdateList(f.Limits, prev.limits)
-	f.DaemonSetRequests = p.daemonSetRequests().UpdateList(f.DaemonSetRequests, prev.daemonSetRequests())
-	f.DaemonSetLimits = p.daemonSetLimits().UpdateList(f.DaemonSetLimits, prev.daemonSetLimits())
+	f.DaemonSetPods = count(p.pod != nil && p.daemonSet).Update(f.DaemonSetPods, count(prev.pod != nil && prev.daemonSet))
+	f.Requests = p.requests.Update(f.Requests, prev.requests)
+	f.Limits = p.limits.Update(f.Limits, prev.limits)
+	f.DaemonSetRequests = p.daemonSetRequests().Update(f.DaemonSetRequests, prev.daemonSetRequests())
+	f.DaemonSetLimits = p.daemonSetLimits().Update(f.DaemonSetLimits, prev.daemonSetLimits())
 	f.Terminating = count(p.terminating).Update(f.Terminating, count(prev.terminating))
 	f.DoNotDisrupt = count(p.doNotDisrupt).Update(f.DoNotDisrupt, count(prev.doNotDisrupt))
 	f.DisruptionCost = p.disruptionCost.Update(f.DisruptionCost, prev.disruptionCost)

@@ -870,3 +870,46 @@ var _ = Describe("Resources contribution", func() {
 		Expect(resources.Resources{}.Equal(nil)).To(BeTrue())
 	})
 })
+
+var _ = Describe("List", func() {
+	q := resource.MustParse
+	It("should hold a ResourceList's nonzero quantities sorted, without the one it skips", func() {
+		l := resources.ListOf(v1.ResourceList{v1.ResourceMemory: q("1Gi"), v1.ResourceCPU: q("1"), v1.ResourcePods: q("1"), "zero": q("0")}, v1.ResourcePods)
+		Expect(l).To(HaveLen(2))
+		Expect(l[0].Name).To(Equal(v1.ResourceCPU))
+		Expect(l[1].Name).To(Equal(v1.ResourceMemory))
+		Expect(resources.ListOf(v1.ResourceList{"zero": q("0")}, "")).To(BeNil())
+		Expect(l.Cpu().String()).To(Equal("1"))
+		Expect(resources.List(nil).Cpu().String()).To(Equal("0"))
+		Expect(l.ResourceList(2)).To(Equal(v1.ResourceList{v1.ResourceCPU: q("1"), v1.ResourceMemory: q("1Gi"), v1.ResourcePods: *resource.NewQuantity(2, resource.DecimalExponent)}))
+	})
+	It("should keep the contribution laws", func() {
+		of := func(cpu, gpu string) resources.List {
+			return resources.ListOf(v1.ResourceList{v1.ResourceCPU: q(cpu), "gpu": q(gpu)}, "")
+		}
+		equal := func(a, b resources.List) bool { return a.Equal(b) }
+		for _, base := range []resources.List{nil, of("3", "0"), of("0", "2")} {
+			statetest.ExpectContributionWith(GinkgoT(), equal, base, of("1", "0"), of("0", "1"))
+			statetest.ExpectContributionWith(GinkgoT(), equal, base, of("1", "1"), of("2", "1"))
+		}
+		f := of("1", "1").Update(nil, nil)
+		Expect(f.Update(f, f)).To(Equal(f), "an equal contribution returns the field itself")
+		Expect(resources.List(nil).Update(f, of("1", "1"))).To(BeNil(), "the field is nil once its quantities all leave")
+	})
+})
+
+var _ = Describe("Ref", func() {
+	q := resource.MustParse
+	It("should keep the contribution laws, counting one Node in place of the list's", func() {
+		ref := func(cpu string, node bool) resources.Ref {
+			return resources.Ref{List: v1.ResourceList{v1.ResourceCPU: q(cpu), resources.Node: q("5")}, Node: node}
+		}
+		for _, base := range []v1.ResourceList{nil, {v1.ResourceCPU: q("2")}} {
+			statetest.ExpectContribution(GinkgoT(), base, ref("1", true), ref("2", false))
+			statetest.ExpectContribution(GinkgoT(), base, ref("1", true), resources.Ref{})
+		}
+		Expect(resources.Resources(ref("1", true).Update(nil, resources.Ref{})).Equal(resources.Resources{v1.ResourceCPU: q("1"), resources.Node: q("1")})).To(BeTrue())
+		Expect(ref("1", true).Equal(resources.Ref{List: v1.ResourceList{v1.ResourceCPU: q("1000m")}, Node: true})).To(BeTrue())
+		Expect(ref("1", true).Equal(ref("1", false))).To(BeFalse())
+	})
+})
