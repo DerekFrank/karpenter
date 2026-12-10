@@ -65,9 +65,14 @@ func NewController(clk clock.Clock, kubeClient client.Client, quotas *clustercap
 func (c *Controller) Name() string { return "capacityquota.status" }
 
 // Reconcile sets the CapacityQuota's SelectorValid condition from its spec, by the same parse cluster state derives its
-// enforced quota with.
-func (c *Controller) Reconcile(ctx context.Context, capacityQuota *autoscalingv1beta1.CapacityQuota) (reconcile.Result, error) {
+// enforced quota with. It patches a copy of the store's object.
+func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
+	e, ok := c.quotas.Get(req.Name)
+	if !ok {
+		return reconcile.Result{}, nil
+	}
+	capacityQuota := e.Object
 	stored := capacityQuota.DeepCopy()
 	condition := metav1.Condition{
 		Type:               autoscalingv1beta1.SelectorValidCondition,
@@ -116,5 +121,5 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(c.validities()).
-		Complete(reconcile.AsReconciler(m.GetClient(), c))
+		Complete(c)
 }
