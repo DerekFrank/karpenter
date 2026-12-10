@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/awslabs/operatorpkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"sigs.k8s.io/karpenter/pkg/cluster"
@@ -24,4 +25,10 @@ func Register(ctx context.Context, m manager.Manager, s *cluster.State, op *oper
 	_ = cs[0].Register(ctx, m) // want `cs\[0\].Register registers a controller`
 	op.WithControllers(ctx, p) // want `op.WithControllers registers controllers`
 	return s.RegisterControllers(ctx, m, cs...)
+}
+
+// Wire is the wiring, which may hold a client that reads, and ask the manager for one, to hand out the writer.
+func Wire(m manager.Manager, kubeClient client.Client) client.Writer {
+	_ = m.GetClient()
+	return kubeClient
 }

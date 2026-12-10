@@ -17,7 +17,7 @@ import (
 
 type Controller struct {
 	state       *cluster.State
-	kube        client.Client
+	kube        client.Writer
 	nominations *state.Holds[types.NamespacedName, string, *corev1.Node, nodeclaim.Derived, nodeclaim.Nominations]
 }
 

@@ -37,6 +37,14 @@ limitations under the License.
 //   - holdsclaim: each HoldableField's Holds is called from one package.
 //   - spelledout: a state.Reader, state.Entry or state.Change is named by the kind's generated alias.
 //   - subsetvalue: a SubsetOf's value is a comparable scalar or a +state:equal type, whose Equal is generated.
+//   - readclient: outside pkg/cluster, pkg/operator, the wiring (pkg/controllers' controllers.go, kwok/), pkg/test,
+//     test/ and hack/, no non-test declaration holds what reads the API server: a client.Client, a client.Reader, a
+//     cache, anything with a client.Reader's List, or a field indexer. A Deprecated helper kept for the providers is
+//     exempt.
+//   - managerread: outside those places, no non-test code calls a manager's GetClient, GetAPIReader, GetCache or
+//     GetFieldIndexer.
+//   - informerwatch: no non-test controller in pkg/controllers watches through the manager's informers, with a
+//     builder's For, Owns, Watches or WatchesMetadata, or a source.Kind: it wakes from a store's Source.
 package storelint
 
 import (
@@ -99,6 +107,9 @@ var rules = []rule{
 	{name: "clusterio", doc: "reports an API write, or a client that can write, in pkg/cluster", check: checkClusterIO},
 	{name: "holdsclaim", doc: "reports a HoldableField whose Holds a second package calls", facts: []analysis.Fact{new(holdsClaims)}, check: checkHoldsClaims},
 	{name: "spelledout", doc: "reports a spelled-out state.Reader, state.Entry or state.Change rather than the kind's generated alias", check: checkSpelledOut},
+	{name: "readclient", doc: "reports a client.Reader, client.Client, cache or field indexer held outside pkg/cluster, pkg/operator and the wiring", check: checkReadClients},
+	{name: "managerread", doc: "reports a manager's GetClient, GetAPIReader, GetCache or GetFieldIndexer called outside pkg/cluster, pkg/operator and the wiring", check: checkManagerReads},
+	{name: "informerwatch", doc: "reports a controller in pkg/controllers that watches a kind through the manager's informers rather than a store's Source", check: checkInformerWatches},
 	{name: "subsetvalue", doc: "reports a SubsetOf value that is neither a comparable scalar nor a +state:equal type, and a hand-written Equal of one", facts: []analysis.Fact{new(equalMarked)}, check: checkSubsetValues},
 }
 
