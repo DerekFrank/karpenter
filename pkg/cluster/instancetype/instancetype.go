@@ -172,7 +172,7 @@ func New(ctx context.Context, g *state.Gate, nodeClasses *nodeclass.Stores, capa
 				return state.Value[PriceOverlays]{V: e.Object}
 			},
 			OfferingFields.PriceOverlays)))
-	store := state.NewStore[Key, Object, Derived](state.WithGate(g),
+	store := state.NewStore[Key, Object, Derived](state.WithGate(g), state.WithName("InstanceType"),
 		state.WithEqual(func(a, b Object) bool { return a == b }),
 		state.WithIndex(byNodeClass),
 		state.WithDerived(state.DerivedFieldOf[Key, Object](state.EntrySubset(capacity),

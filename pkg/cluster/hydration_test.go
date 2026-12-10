@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
+	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 )
 
 // recordingManager is a manager that records the runnables added to it, for a spec that starts them itself, with
@@ -145,6 +146,12 @@ var _ = Describe("RegisterControllers", func() {
 		synced()
 		Eventually(c.started).Should(BeClosed())
 		Expect(karpentercluster.Hydrated(s)).To(BeTrue())
+	})
+	It("should name a NodeClass store after its Kind while it waits on it", func() {
+		// The TestNodeClass informer hasn't synced as cluster state is built.
+		overlaid, _ := env.UnsyncedOverlay(ctx, karpentercluster.Kinds(ctx), &testv1alpha1.TestNodeClass{})
+		s := newState(ctx, overlaid)
+		Expect(waitingOn(s)).To(Equal("TestNodeClass"))
 	})
 	It("should start no controller until the PVC driver feed has resolved its initial list", func() {
 		s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
