@@ -49,18 +49,17 @@ import (
 //
 // +state:derived:store=NodePool,key=string,object=*v1.NodePool
 type Derived struct {
-	// Usage is what counts against the NodePool's resource limits: the launch capacity of each of its NodeClaims
-	// (launchCapacity), its status.capacity once it has launched and before then the largest capacity among the
-	// instance types it could launch as, and one resources.Node each; and, in place of a NodeClaim's own until it
-	// covers it, what's held for a NodeClaim a controller is about to create, by name: the most it could launch with,
-	// and one resources.Node (ReserveResources). A NodeClaim stops counting once it has a deletionTimestamp or its
+	// Usage is what counts against the NodePool's resource limits: the status.capacity of each of its NodeClaims, empty
+	// while it's in flight, and one resources.Node each; and, in place of a NodeClaim's own until it covers it, what's
+	// held for a NodeClaim a controller is about to create, by name: the most it could launch with, and one
+	// resources.Node (ReserveResources). A NodeClaim stops counting once it has a deletionTimestamp or its
 	// DisruptionReason condition is true. Admission reads only this.
 	//
 	// +state:holds
 	Usage Usage
 	// StatusUsage is the NodePool's status.resources: the status.capacity of each of its NodeClaims, launched or not,
-	// and one resources.Node each, without what's held or what an in-flight NodeClaim could launch with, so that a
-	// NodePool's published usage counts only what its NodeClaims launched, and drops as soon as one is on its way out.
+	// and one resources.Node each, without what's held, so that a NodePool's published usage counts only what its
+	// NodeClaims launched, and drops as soon as one is on its way out.
 	StatusUsage corev1.ResourceList // bounded: resource names
 	// NodeClaims counts the NodePool's NodeClaims, for its node limit and replicas, and the NodeClaims held for by name
 	// that a controller is about to create (ReserveReplicas, ReserveReplacements), each active until its NodeClaim
@@ -154,10 +153,8 @@ func NodeIndexes(legacyUnhealthy func(*corev1.Node) bool) (*state.Index[string, 
 func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader, matcher *repair.PolicyMatcher,
 	legacyUnhealthy func(*corev1.Node) bool, legacyByNodePool *state.Index[string, *corev1.Node, node.Derived, string]) (*Store, *node.Unhealthy[string]) {
 	expired := state.OnExpire(holds.CountExpiry(metrics.NodePoolClaimStore))
-	// Usage reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
-	// that moves them recounts it one hop later.
 	opts := []state.StoreOption{state.WithClock(clk),
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim, nodeClaimUsageOf,
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimUsageOf,
 			Fields.Usage, expired)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,
 			Fields.StatusUsage)),
@@ -235,13 +232,13 @@ func newUsage(capacity corev1.ResourceList) Usage {
 	}
 }
 
-// nodeClaimUsageOf is a NodeClaim's contribution to its NodePool's Usage: its launch capacity (launchCapacity) and one
-// resources.Node, while it isn't deleting.
-func nodeClaimUsageOf(_ string, e nodeclaim.Entry) Usage {
-	if nodeclaim.DeletingForLimits(e.Object) {
+// nodeClaimUsageOf is a NodeClaim's contribution to its NodePool's Usage: its status.capacity and one resources.Node,
+// while it isn't deleting.
+func nodeClaimUsageOf(_ string, o nodeclaim.Object) Usage {
+	if nodeclaim.DeletingForLimits(o.Object) {
 		return Usage{Deleting: true}
 	}
-	return newUsage(nodeclaim.LaunchCapacity(e))
+	return newUsage(o.Object.Status.Capacity)
 }
 
 // Update returns f with c's resources in place of prev's.
@@ -253,9 +250,9 @@ func (c Usage) Equal(o Usage) bool {
 	return c.CapacityCounted == o.CapacityCounted && c.Deleting == o.Deleting && resources.Resources(c.Resources).Equal(resources.Resources(o.Resources))
 }
 
-// Covers returns whether the NodeClaim's own contribution counts what was held for it: once it counts a capacity, the
-// largest it could launch with or its launched capacity, or never will, since it's deleting. Until then what's held,
-// the most it could launch with, counts in its place.
+// Covers returns whether the NodeClaim's own contribution counts what was held for it: once it counts its launched
+// capacity, or never will, since it's deleting. Until then what's held, the most it could launch with, counts in its
+// place.
 func (c Usage) Covers(Usage) bool { return c.CapacityCounted || c.Deleting }
 
 // statusUsage is a NodeClaim's contribution to its NodePool's StatusUsage: its status.capacity and one resources.Node,
