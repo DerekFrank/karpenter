@@ -29,6 +29,7 @@ import (
 	"time"
 	"unique"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
@@ -413,7 +414,7 @@ func ExpectPVCDriversResolved(ctx context.Context, c client.Client, pvcs *cluste
 				Expect(client.IgnoreNotFound(err)).To(Succeed())
 				continue
 			}
-			driver, err := pscheduling.ResolveDriver(ctx, c, nil, "", pvc, lo.FromPtr(pvc.Spec.StorageClassName))
+			driver, err := lookup.ResolveDriver(ctx, c, nil, "", pvc, lo.FromPtr(pvc.Spec.StorageClassName))
 			Expect(err).ToNot(HaveOccurred())
 			pvcs.Feed(client.ObjectKeyFromObject(pvc), clusterpvc.Driver{Driver: driver, Resolved: true})
 		}

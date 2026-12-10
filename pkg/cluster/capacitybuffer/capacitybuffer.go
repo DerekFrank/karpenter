@@ -47,7 +47,7 @@ import (
 type Derived struct{}
 
 // Workload is a workload a buffer's spec.scalableRef names, in the buffer's namespace: its API group, apps for an
-// empty one, as apps.ResolveScalableRef reads it, its kind and its name.
+// empty one, as lookup.ResolveScalableRef reads it, its kind and its name.
 type Workload struct {
 	Namespace, Group, Kind, Name string
 }

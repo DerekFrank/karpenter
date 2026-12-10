@@ -34,8 +34,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
-	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/utils/apps"
 )
 
 // Lookup reads the kinds no store holds, by key, by namespace or by label selector, through the client.Reader New
@@ -110,15 +108,15 @@ func (l *Lookup) StorageClass(ctx context.Context, name string) (*storagev1.Stor
 }
 
 // CapacityBuffer resolves the buffer's pod shape from the PodTemplate or the workload its spec names
-// (apps.ResolveCapacityBuffer).
-func (l *Lookup) CapacityBuffer(ctx context.Context, cb *autoscalingv1beta1.CapacityBuffer) (*apps.BufferResolution, error) {
-	return apps.ResolveCapacityBuffer(ctx, l.reader, cb)
+// (ResolveCapacityBuffer).
+func (l *Lookup) CapacityBuffer(ctx context.Context, cb *autoscalingv1beta1.CapacityBuffer) (*BufferResolution, error) {
+	return ResolveCapacityBuffer(ctx, l.reader, cb)
 }
 
 // Driver resolves the CSI driver of the pod's volume's PVC from its PersistentVolume or StorageClass, as the PVC
-// driver feed does (scheduling.ResolveDriver): "" for a volume no driver limits.
+// driver feed does (ResolveDriver): "" for a volume no driver limits.
 func (l *Lookup) Driver(ctx context.Context, pod *corev1.Pod, volumeName string, pvc *corev1.PersistentVolumeClaim) (string, error) {
-	return scheduling.ResolveDriver(ctx, l.reader, pod, volumeName, pvc, lo.FromPtr(pvc.Spec.StorageClassName))
+	return ResolveDriver(ctx, l.reader, pod, volumeName, pvc, lo.FromPtr(pvc.Spec.StorageClassName))
 }
 
 func get[T client.Object](ctx context.Context, reader client.Reader, key types.NamespacedName, obj T, opts ...client.GetOption) (T, error) {

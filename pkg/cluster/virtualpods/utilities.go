@@ -29,7 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
-	"sigs.k8s.io/karpenter/pkg/utils/apps"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 )
 
 // listBuffersReadyForProvisioning returns all CapacityBuffers whose
@@ -66,7 +66,7 @@ func isBufferReadyForProvisioning(cb *autoscalingv1beta1.CapacityBuffer) bool {
 // workload resolution utilities. Reads from spec (not status) to avoid stale
 // references when users switch between podTemplateRef and scalableRef.
 func resolveVirtualPodSpec(ctx context.Context, kubeClient client.Reader, cb *autoscalingv1beta1.CapacityBuffer) (corev1.PodTemplateSpec, error) {
-	result, err := apps.ResolveCapacityBuffer(ctx, kubeClient, cb)
+	result, err := lookup.ResolveCapacityBuffer(ctx, kubeClient, cb)
 	if err != nil {
 		return corev1.PodTemplateSpec{}, err
 	}

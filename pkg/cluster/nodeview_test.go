@@ -21,6 +21,7 @@ import (
 	"maps"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
@@ -370,7 +371,7 @@ var _ = Describe("Node model", func() {
 			StorageClassName: new(sc.Name),
 		})
 		apply(sc, claim)
-		driver, err := scheduling.ResolveDriver(testContext(), env.Client, nil, "", claim, sc.Name)
+		driver, err := lookup.ResolveDriver(testContext(), env.Client, nil, "", claim, sc.Name)
 		Expect(err).ToNot(HaveOccurred())
 		s.PVCs.Feed(pvc, clusterpvc.Driver{Driver: driver, Resolved: true})
 		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the NodeClaim once the driver resolves")
