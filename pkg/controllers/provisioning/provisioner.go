@@ -790,7 +790,7 @@ func (p *Provisioner) getDaemonSetPods(_ context.Context) ([]*corev1.Pod, error)
 	var pods []*corev1.Pod
 	for _, e := range p.daemonSets.List(client.UnsafeDisableDeepCopy) {
 		d := e.Object
-		pod := clusterpod.DaemonSetPod(p.pods.Reader, d)
+		pod := daemonset.Pod(p.pods.Reader, e)
 		if pod == nil {
 			pod = daemonsetutils.PodForDaemonSet(d.DeepCopy())
 		}

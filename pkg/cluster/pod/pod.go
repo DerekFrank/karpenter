@@ -121,7 +121,7 @@ var (
 	})
 	// ByDaemonSet indexes the pods by the DaemonSet that controls them, whose newest pod DaemonSetPod samples.
 	ByDaemonSet = state.IndexOn(func(_ types.NamespacedName, e Entry) []types.NamespacedName {
-		if owner := metav1.GetControllerOf(e.Object); owner != nil && owner.Kind == "DaemonSet" {
+		if owner := metav1.GetControllerOfNoCopy(e.Object); owner != nil && owner.Kind == "DaemonSet" {
 			return []types.NamespacedName{{Namespace: e.Object.Namespace, Name: owner.Name}}
 		}
 		return nil
@@ -195,8 +195,10 @@ type NamespacedNode struct {
 }
 
 // DaemonSetPod returns a copy of the DaemonSet's newest pod, a sample of its current template, or nil if cluster
-// state holds none, read from pods' ByDaemonSet. A pod samples its DaemonSet until it's gone, or until the garbage
-// collector orphans it from a DaemonSet deleted without its pods.
+// state holds none, read from pods' ByDaemonSet, which it ranges whole: a scheduling pass reads it through
+// daemonset.Pod, which reads the DaemonSet's Latest pod by key, and comes here only once that pod is gone. A pod
+// samples its DaemonSet until it's gone, or until the garbage collector orphans it from a DaemonSet deleted without its
+// pods.
 func DaemonSetPod(pods Reader, daemonSet *appsv1.DaemonSet) *corev1.Pod {
 	var newest *corev1.Pod
 	for _, e := range ByDaemonSet.List(pods, client.ObjectKeyFromObject(daemonSet), client.UnsafeDisableDeepCopy) {
