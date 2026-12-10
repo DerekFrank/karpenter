@@ -100,7 +100,7 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, fmt.Errorf("tracking volume usage, %w", err)
 	}
 	// "" is a PVC whose volume no driver limits, and is held, because Resolved makes it other than the zero object.
-	c.pvcs.Feed(req.NamespacedName, Driver{Driver: driver, Resolved: true})
+	c.pvcs.Feed(req.NamespacedName, Driver{Driver: driver, VolumeName: pvc.Spec.VolumeName, Resolved: true})
 	return reconcile.Result{}, nil
 }
 

@@ -57,6 +57,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
+	"sigs.k8s.io/karpenter/pkg/cluster/volumeattachment"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	terminatorevents "sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator/events"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -87,8 +88,11 @@ type Controller struct {
 	terminator    *terminator.Terminator
 	recorder      events.Recorder
 	nodes         *clusternode.Store
-	// podsByNode finds the pods bound to a deleting Node, whose volumes are left attached.
+	// podsByNode finds the pods bound to a deleting Node, whose volumes are left attached, with the PersistentVolumes
+	// their PVCs are bound to (pod.Derived.Volumes).
 	podsByNode clusterpod.Reader
+	// volumeAttachments are the VolumeAttachments, by the Node each attaches to, which a deleting Node waits to detach.
+	volumeAttachments volumeattachment.Reader
 	// nodeClaims find a deleting Node's NodeClaim by its providerID.
 	nodeClaims *nodeclaim.Store
 	// draining is the Node store as a source narrowed to the pod count of each deleting managed Node, built in Register.
@@ -98,7 +102,7 @@ type Controller struct {
 // NewController constructs a controller instance. It reconciles a deleting Node when it changes, when a pod binds to it
 // or leaves it, as the node state's pod store sees them, and when a VolumeAttachment of it changes.
 func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, terminator *terminator.Terminator, recorder events.Recorder, nodes *clusternode.Store,
-	podsByNode clusterpod.Reader, nodeClaims *nodeclaim.Store) *Controller {
+	podsByNode clusterpod.Reader, nodeClaims *nodeclaim.Store, volumeAttachments volumeattachment.Reader) *Controller {
 	return &Controller{
 		clock:         clk,
 		kubeClient:    kubeClient,
@@ -108,6 +112,8 @@ func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider clou
 		nodes:         nodes,
 		podsByNode:    podsByNode,
 		nodeClaims:    nodeClaims,
+
+		volumeAttachments: volumeAttachments,
 	}
 }
 
@@ -357,22 +363,18 @@ func (c *Controller) hasTerminationGracePeriodElapsed(nodeTerminationTime *time.
 	return c.clock.Now().After(*nodeTerminationTime)
 }
 
+// pendingVolumeAttachments returns the VolumeAttachments to the Node, read-only, that its termination waits to detach.
 func (c *Controller) pendingVolumeAttachments(ctx context.Context, node *corev1.Node) ([]*storagev1.VolumeAttachment, error) {
-	volumeAttachments, err := nodeutils.GetVolumeAttachments(ctx, c.kubeClient, node)
-	if err != nil {
-		return nil, err
-	}
 	// Filter out VolumeAttachments associated with not drain-able Pods
-	filteredVolumeAttachments, err := filterVolumeAttachments(ctx, c.kubeClient, c.podsByNode, node, volumeAttachments, c.clock)
-	if err != nil {
-		return nil, err
-	}
-	return filteredVolumeAttachments, nil
+	return filterVolumeAttachments(ctx, c.kubeClient, c.podsByNode, node, volumeattachment.OfNode(c.volumeAttachments, node.Name), c.clock)
 }
 
 // filterVolumeAttachments filters out storagev1.VolumeAttachments that should not block the termination
-// of the passed corev1.Node
-func filterVolumeAttachments(ctx context.Context, kubeClient client.Client, podsByNode clusterpod.Reader, node *corev1.Node, volumeAttachments []*storagev1.VolumeAttachment, clk clock.Clock) ([]*storagev1.VolumeAttachment, error) {
+// of the passed corev1.Node: those of the PersistentVolumes the PVCs of its pods that won't drain are bound to, read
+// from each pod's entry (pod.Derived.Volumes). A PVC whose driver cluster state hasn't resolved, such as one bound to a
+// PersistentVolume that's gone, is read through kubeClient.
+func filterVolumeAttachments(ctx context.Context, kubeClient client.Reader, podsByNode clusterpod.Reader, node *corev1.Node,
+	volumeAttachments []*storagev1.VolumeAttachment, clk clock.Clock) ([]*storagev1.VolumeAttachment, error) {
 	// No need to filter empty VolumeAttachments list
 	if len(volumeAttachments) == 0 {
 		return volumeAttachments, nil
@@ -386,24 +388,36 @@ func filterVolumeAttachments(ctx context.Context, kubeClient client.Client, pods
 	// Match on Pod -> PersistentVolumeClaim -> PersistentVolume Name <- VolumeAttachment
 	shouldFilterOutVolume := sets.New[string]()
 	for _, p := range unDrainablePods {
+		e, held := podsByNode.Get(client.ObjectKeyFromObject(p), client.UnsafeDisableDeepCopy)
 		for _, v := range p.Spec.Volumes {
-			pvc, err := volumeutil.GetPersistentVolumeClaim(ctx, kubeClient, p, v)
-			if errors.IsNotFound(err) {
+			name := volumeutil.PersistentVolumeClaimName(p, v)
+			if name == "" {
 				continue
 			}
-			if err != nil {
+			if held {
+				if driver, ok := e.Derived.Volumes.Get(types.NamespacedName{Namespace: p.Namespace, Name: name}); ok {
+					if driver.VolumeName != "" {
+						shouldFilterOutVolume.Insert(driver.VolumeName)
+					}
+					continue
+				}
+			}
+			pvc := &corev1.PersistentVolumeClaim{}
+			if err := kubeClient.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: name}, pvc); err != nil {
+				if errors.IsNotFound(err) {
+					continue
+				}
 				return nil, err
 			}
-			if pvc != nil {
+			if pvc.Spec.VolumeName != "" {
 				shouldFilterOutVolume.Insert(pvc.Spec.VolumeName)
 			}
 		}
 	}
-	filteredVolumeAttachments := lo.Reject(volumeAttachments, func(v *storagev1.VolumeAttachment, _ int) bool {
+	return lo.Reject(volumeAttachments, func(v *storagev1.VolumeAttachment, _ int) bool {
 		pvName := v.Spec.Source.PersistentVolumeName
 		return pvName == nil || shouldFilterOutVolume.Has(*pvName)
-	})
-	return filteredVolumeAttachments, nil
+	}), nil
 }
 
 func (c *Controller) removeFinalizer(ctx context.Context, n *corev1.Node) error {
