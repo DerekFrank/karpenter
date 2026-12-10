@@ -120,7 +120,7 @@ func NewControllers(
 		nodepoolvalidation.NewController(clock, kubeClient, cloudProvider),
 		podevents.NewController(clock, kubeClient, cloudProvider, s.NodeClaims),
 		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder, s.NodeClaims.Reader, s.Nodes),
-		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.Pods.Reader, s.NodeClaims.Reader, s.NodePools, o.registrationHooks),
+		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.Pods.Reader, s.NodeClaims.Reader, s.NodePools, o.registrationHooks, s.ResourceSlices.Reader),
 		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Nodes),
 		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider, s.InstanceTypes),
 		nodeclaimhydration.NewController(kubeClient, cloudProvider),

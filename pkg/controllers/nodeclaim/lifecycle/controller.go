@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+	"sigs.k8s.io/karpenter/pkg/cluster/resourceslice"
 
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
@@ -88,7 +89,8 @@ type Controller struct {
 // NewController returns the NodeClaim lifecycle controller, which reads the pods simulated on a NodeClaim from pods,
 // the NodeClaim of a Node from nodeClaims, and holds the NodePools' registration outcomes on nodePools.
 func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, pods pod.Reader,
-	nodeClaims clusternodeclaim.Reader, nodePools *nodepool.Store, registrationHooks []cloudprovider.NodeLifecycleHook) *Controller {
+	nodeClaims clusternodeclaim.Reader, nodePools *nodepool.Store, registrationHooks []cloudprovider.NodeLifecycleHook,
+	resourceSlices resourceslice.Reader) *Controller {
 	return &Controller{
 		nodeClaims:    nodeClaims,
 		nodePools:     nodePools,
@@ -99,7 +101,7 @@ func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider clou
 
 		launch:         &Launch{kubeClient: kubeClient, cloudProvider: cloudProvider, simulated: pods, cache: cache.New(time.Hour, time.Minute), recorder: recorder, clock: clk},
 		registration:   &Registration{kubeClient: kubeClient, cloudProvider: cloudProvider, recorder: recorder, registrationHooks: registrationHooks, clock: clk},
-		initialization: &Initialization{kubeClient: kubeClient, clock: clk},
+		initialization: &Initialization{kubeClient: kubeClient, clock: clk, resourceSlices: resourceSlices},
 		liveness:       &Liveness{clock: clk, kubeClient: kubeClient, cloudProvider: cloudProvider},
 	}
 }

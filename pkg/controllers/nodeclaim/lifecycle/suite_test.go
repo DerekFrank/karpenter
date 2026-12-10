@@ -99,7 +99,7 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cloudProvider)
 	nodePools = cs.NodePools
-	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cs.Pods.Reader, cs.NodeClaims.Reader, cs.NodePools, nil)
+	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cs.Pods.Reader, cs.NodeClaims.Reader, cs.NodePools, nil, cs.ResourceSlices.Reader)
 	ExpectRegistered(ctx, env, nodeClaimController)
 	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
 })
@@ -113,7 +113,7 @@ func newHookController(hooks []cloudprovider.NodeLifecycleHook) *nodeclaimlifecy
 	nodePools = cs.NodePools
 	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
 	c := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, events.NewRecorder(&record.FakeRecorder{}),
-		cs.Pods.Reader, cs.NodeClaims.Reader, cs.NodePools, hooks)
+		cs.Pods.Reader, cs.NodeClaims.Reader, cs.NodePools, hooks, cs.ResourceSlices.Reader)
 	ExpectRegistered(ctx, env, c)
 	return c
 }
