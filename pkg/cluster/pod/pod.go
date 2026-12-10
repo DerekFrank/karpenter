@@ -105,9 +105,6 @@ func (p *Progresses) Record(key types.NamespacedName, progress Progress) {
 		func(_ types.NamespacedName, e Entry) bool { return e.Object != nil })
 }
 
-// Store is the pods, by namespaced name: an object store.
-type Store = objectStore
-
 var (
 	// ByNode indexes the pods by spec.nodeName.
 	ByNode = state.IndexOn(func(_ types.NamespacedName, e Entry) []string {

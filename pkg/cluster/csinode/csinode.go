@@ -31,11 +31,10 @@ import (
 // +state:derived:store=CSINode,key=string,object=*storagev1.CSINode
 type Derived struct{}
 
-// Store is the CSINodes, by name, which is their Node's: an object store. Each one's drivers count the volumes its Node
-// can attach, on its Node's entry.
-type Store = objectStore
-
 // New returns the CSINode store, which follows from, the newest version of each CSINode.
+//
+// The store is the CSINodes, by name, which is their Node's: an object store. Each one's drivers count the volumes its Node
+// can attach, on its Node's entry.
 func New(from *overlay.Source) *Store {
 	return state.NewObjectStore[string, *storagev1.CSINode, Derived](from)
 }

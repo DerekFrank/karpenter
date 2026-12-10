@@ -110,12 +110,6 @@ type CapacityAdjustmentDerived struct{}
 // +state:derived:store=PriceAdjustment,key=OfferingKey,object=PriceOverlays
 type PriceAdjustmentDerived struct{}
 
-// CapacityAdjustmentStore is the store of the instance types' capacity adjustments.
-type CapacityAdjustmentStore = capacityAdjustmentObjectStore
-
-// PriceAdjustmentStore is the store of the offerings' price adjustments.
-type PriceAdjustmentStore = priceAdjustmentObjectStore
-
 // Entry is an instance type's entry.
 type Entry = InstanceTypeEntry
 
@@ -123,10 +117,7 @@ type Entry = InstanceTypeEntry
 type Reader = InstanceTypeReader
 
 // Store is the instance type store.
-type Store = instanceTypeObjectStore
-
-// OfferingStore is the offering store.
-type OfferingStore = offeringObjectStore
+type Store = InstanceTypeStore
 
 // Stores are the provider's instance types, by NodeClass and name, and their offerings, by NodeClass, instance type
 // and offering: flat synthetic stores, which the instance type feed publishes entry by entry and is the only writer of.

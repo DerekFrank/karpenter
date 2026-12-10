@@ -20,8 +20,8 @@ type InstanceTypeReader = state.Reader[Key, Object, Derived]
 // InstanceTypeChange is a change of an entry of the InstanceType store.
 type InstanceTypeChange = state.Change[Key, Object, Derived]
 
-// instanceTypeObjectStore is the InstanceType store and its writes.
-type instanceTypeObjectStore = state.Store[Key, Object, Derived]
+// InstanceTypeStore is the InstanceType store and its writes.
+type InstanceTypeStore = state.Store[Key, Object, Derived]
 
 // InstanceTypeFields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
 // which holds are made on, and a state.Field for any other.
@@ -42,8 +42,8 @@ type OfferingReader = state.Reader[OfferingKey, Offering, OfferingDerived]
 // OfferingChange is a change of an entry of the Offering store.
 type OfferingChange = state.Change[OfferingKey, Offering, OfferingDerived]
 
-// offeringObjectStore is the Offering store and its writes.
-type offeringObjectStore = state.Store[OfferingKey, Offering, OfferingDerived]
+// OfferingStore is the Offering store and its writes.
+type OfferingStore = state.Store[OfferingKey, Offering, OfferingDerived]
 
 // OfferingFields are OfferingDerived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
 // which holds are made on, and a state.Field for any other.
@@ -62,8 +62,8 @@ type CapacityAdjustmentReader = state.Reader[Key, CapacityOverlays, CapacityAdju
 // CapacityAdjustmentChange is a change of an entry of the CapacityAdjustment store.
 type CapacityAdjustmentChange = state.Change[Key, CapacityOverlays, CapacityAdjustmentDerived]
 
-// capacityAdjustmentObjectStore is the CapacityAdjustment store and its writes.
-type capacityAdjustmentObjectStore = state.Store[Key, CapacityOverlays, CapacityAdjustmentDerived]
+// CapacityAdjustmentStore is the CapacityAdjustment store and its writes.
+type CapacityAdjustmentStore = state.Store[Key, CapacityOverlays, CapacityAdjustmentDerived]
 
 // CapacityAdjustmentFields are CapacityAdjustmentDerived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
 // which holds are made on, and a state.Field for any other.
@@ -79,8 +79,8 @@ type PriceAdjustmentReader = state.Reader[OfferingKey, PriceOverlays, PriceAdjus
 // PriceAdjustmentChange is a change of an entry of the PriceAdjustment store.
 type PriceAdjustmentChange = state.Change[OfferingKey, PriceOverlays, PriceAdjustmentDerived]
 
-// priceAdjustmentObjectStore is the PriceAdjustment store and its writes.
-type priceAdjustmentObjectStore = state.Store[OfferingKey, PriceOverlays, PriceAdjustmentDerived]
+// PriceAdjustmentStore is the PriceAdjustment store and its writes.
+type PriceAdjustmentStore = state.Store[OfferingKey, PriceOverlays, PriceAdjustmentDerived]
 
 // PriceAdjustmentFields are PriceAdjustmentDerived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
 // which holds are made on, and a state.Field for any other.

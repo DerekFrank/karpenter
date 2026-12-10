@@ -70,10 +70,9 @@ func (v Validation) Valid() bool { return v.Reason == "" }
 // ValidationOf returns the NodeOverlay's validation, the zero Validation until the evaluation validated it.
 func ValidationOf(e Entry) Validation { return e.Derived.Validation }
 
-// Store is the NodeOverlays, an object store by name, which follows them with the NodeOverlay feature gate.
-type Store = objectStore
-
 // New returns the NodeOverlay store, following from.
+//
+// The store is the NodeOverlays, an object store by name, which follows them with the NodeOverlay feature gate.
 func New(from *overlay.Source) *Store {
 	return state.NewObjectStore[string, *v1alpha1.NodeOverlay, Derived](from)
 }

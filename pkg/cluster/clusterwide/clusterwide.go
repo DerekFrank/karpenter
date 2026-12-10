@@ -57,9 +57,6 @@ type Derived struct {
 	NodeHealth node.Counts
 }
 
-// Store is the store of the cluster's one entry.
-type Store = objectStore
-
 // NodeIndexes are the indexes the cluster's store puts on the Node store, which the Node store is built with: with a
 // legacy unhealthy policy, the tracked Nodes it accepts under TheCluster.
 func NodeIndexes(legacyUnhealthy func(*corev1.Node) bool) (*state.Index[string, *corev1.Node, node.Derived, Cluster], []state.StoreOption) {

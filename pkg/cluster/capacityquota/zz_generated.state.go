@@ -17,8 +17,8 @@ type Reader = state.Reader[string, *autoscalingv1beta1.CapacityQuota, Derived]
 // Change is a change of an entry of the CapacityQuota store.
 type Change = state.Change[string, *autoscalingv1beta1.CapacityQuota, Derived]
 
-// objectStore is the CapacityQuota store and its writes.
-type objectStore = state.Store[string, *autoscalingv1beta1.CapacityQuota, Derived]
+// Store is the CapacityQuota store and its writes.
+type Store = state.Store[string, *autoscalingv1beta1.CapacityQuota, Derived]
 
 // Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
 // which holds are made on, and a state.Field for any other.

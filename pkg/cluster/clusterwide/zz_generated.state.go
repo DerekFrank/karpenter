@@ -16,8 +16,8 @@ type Reader = state.Reader[Cluster, struct{}, Derived]
 // Change is a change of an entry of the Cluster store.
 type Change = state.Change[Cluster, struct{}, Derived]
 
-// objectStore is the Cluster store and its writes.
-type objectStore = state.Store[Cluster, struct{}, Derived]
+// Store is the Cluster store and its writes.
+type Store = state.Store[Cluster, struct{}, Derived]
 
 // Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
 // which holds are made on, and a state.Field for any other.
@@ -30,7 +30,7 @@ var Fields = struct {
 	UnlaunchedNodeClaims: state.FieldAt(0, "clusterwide.Derived.UnlaunchedNodeClaims", func(d *Derived) *int { return &d.UnlaunchedNodeClaims }, func(a, b int) bool { return a == b }),
 	LaunchedNodeClaims:   state.FieldAt(1, "clusterwide.Derived.LaunchedNodeClaims", func(d *Derived) *int { return &d.LaunchedNodeClaims }, func(a, b int) bool { return a == b }),
 	UnmanagedNodes:       state.FieldAt(2, "clusterwide.Derived.UnmanagedNodes", func(d *Derived) *int { return &d.UnmanagedNodes }, func(a, b int) bool { return a == b }),
-	NodeHealth:           state.FieldAt(3, "clusterwide.Derived.NodeHealth", func(d *Derived) *node.Counts { return &d.NodeHealth }, func(a, b node.Counts) bool { return a.Equal(b) }),
+	NodeHealth:           state.FieldAt(3, "clusterwide.Derived.NodeHealth", func(d *Derived) *node.Counts { return &d.NodeHealth }, func(a, b node.Counts) bool { return a == b }),
 }
 
 // Equal reports whether a and b are equal, field by field.

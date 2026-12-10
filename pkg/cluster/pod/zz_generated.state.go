@@ -18,8 +18,8 @@ type Reader = state.Reader[types.NamespacedName, *corev1.Pod, Derived]
 // Change is a change of an entry of the Pod store.
 type Change = state.Change[types.NamespacedName, *corev1.Pod, Derived]
 
-// objectStore is the Pod store and its writes.
-type objectStore = state.Store[types.NamespacedName, *corev1.Pod, Derived]
+// Store is the Pod store and its writes.
+type Store = state.Store[types.NamespacedName, *corev1.Pod, Derived]
 
 // Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
 // which holds are made on, and a state.Field for any other.

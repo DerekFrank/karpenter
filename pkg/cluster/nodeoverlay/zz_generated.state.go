@@ -41,8 +41,8 @@ type Reader = karpenterstate.Reader[string, *v1alpha1.NodeOverlay, Derived]
 // Change is a change of an entry of the NodeOverlay store.
 type Change = karpenterstate.Change[string, *v1alpha1.NodeOverlay, Derived]
 
-// objectStore is the NodeOverlay store and its writes.
-type objectStore = karpenterstate.Store[string, *v1alpha1.NodeOverlay, Derived]
+// Store is the NodeOverlay store and its writes.
+type Store = karpenterstate.Store[string, *v1alpha1.NodeOverlay, Derived]
 
 // Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
 // which holds are made on, and a state.Field for any other.

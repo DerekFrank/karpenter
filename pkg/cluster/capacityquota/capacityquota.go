@@ -243,15 +243,6 @@ func enforcedField(f *Derived) **Quota             { return &f.Enforced }
 func usedField(f *Derived) *resources.Resources    { return &f.Used }
 func countedField(f *Derived) *resources.Resources { return &f.Counted }
 
-// CapacityQuotas holds each CapacityQuota's entry, by name, and what's held against them. A DerivedField from the
-// CapacityQuota store onto itself derives each entry's Enforced quota from its spec. A DerivedField from the NodeClaim
-// store and one from the Node store count each source against every quota whose enforced selector selects it, into
-// Used, keyed by a quotaSelector, and the NodeClaims' holds what's reserved for NodeClaims about to be created, against
-// every quota each may match at once; two more count the same into Counted, without holds. A change of an enforced
-// quota, a quota appearing, or going, re-checks every source against that quota in the commit that writes it, so no
-// reader sees a quota enforced without what it selects counted.
-type Store = objectStore
-
 var (
 	// byEnforced indexes the quotas by their enforced quota, so that a change of one re-checks the quotaSelectors.
 	byEnforced = state.IndexOn(func(_ string, e Entry) []*Quota {
@@ -268,6 +259,14 @@ var (
 
 // New returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores. Its CapacityQuota store follows
 // from, the newest version of each CapacityQuota: State.Register starts it only with the CapacityQuota feature gate.
+//
+// The store holds each CapacityQuota's entry, by name, and what's held against them. A DerivedField from the
+// CapacityQuota store onto itself derives each entry's Enforced quota from its spec. A DerivedField from the NodeClaim
+// store and one from the Node store count each source against every quota whose enforced selector selects it, into
+// Used, keyed by a quotaSelector, and the NodeClaims' holds what's reserved for NodeClaims about to be created, against
+// every quota each may match at once; two more count the same into Counted, without holds. A change of an enforced
+// quota, a quota appearing, or going, re-checks every source against that quota in the commit that writes it, so no
+// reader sees a quota enforced without what it selects counted.
 func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader) *Store {
 	// Used reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
 	// that moves them recounts it one hop later. The NodeClaims' DerivedField of Used is the first, so it's the one

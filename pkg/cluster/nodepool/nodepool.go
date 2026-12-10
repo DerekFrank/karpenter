@@ -119,12 +119,6 @@ type NodeClaimCounts struct {
 	Deleting int
 }
 
-// Store holds each NodePool's entry, by name: the NodePool and its Derived fields, and what's held against each
-// NodePool's node and resource limits for NodeClaims about to be created. Read it through its Reader: Get and List
-// return the NodePool, a deep copy unless client.UnsafeDisableDeepCopy, with its fields. Its fields count what counts
-// toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
-type Store = objectStore
-
 // legacyUnhealthyByNodePool indexes each tracked Node that the legacy unhealthy policy accepts under its NodePool.
 func legacyUnhealthyByNodePool(unhealthy func(*corev1.Node) bool) *state.Index[string, *corev1.Node, node.Derived, string] {
 	return state.IndexOn(func(name string, e node.Entry) []string {
@@ -152,6 +146,11 @@ func NodeIndexes(legacyUnhealthy func(*corev1.Node) bool) (*state.Index[string, 
 // LegacyNodeHealth: the counts of each NodePool's tracked Nodes, and of those it accepts. It must be pure: it runs on
 // every change of a Node. With a legacyUnhealthy policy, it also returns the unhealthy Nodes of LegacyNodeHealth, and
 // nil without one.
+//
+// The store holds each NodePool's entry, by name: the NodePool and its Derived fields, and what's held against each
+// NodePool's node and resource limits for NodeClaims about to be created. Read it through its Reader: Get and List
+// return the NodePool, a deep copy unless client.UnsafeDisableDeepCopy, with its fields. Its fields count what counts
+// toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
 func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader, matcher *repair.PolicyMatcher,
 	legacyUnhealthy func(*corev1.Node) bool, legacyByNodePool *state.Index[string, *corev1.Node, node.Derived, string]) (*Store, *node.Unhealthy[string]) {
 	expired := state.OnExpire(holds.CountExpiry(metrics.NodePoolClaimStore))

@@ -158,16 +158,6 @@ type LinkedNode struct {
 	DaemonOverhead *node.DaemonOverhead
 }
 
-// Store is the NodeClaims of the cloud provider's node classes, by name: an object store over the newest version of
-// each NodeClaim, and the store of managed nodes, launched or in flight. The NodeClaim is the source of truth for
-// Karpenter's view of the nodes it manages, so the holds on a node, its deletion mark, nominations and buffer pods, live
-// on its NodeClaim's entry and end with it. Disruption, static provisioning, limits and nominations read only this
-// store.
-//
-// It's the one object store with a filter: a NodeClaim of another provider's node class is no node of Karpenter's, and
-// every reader, a DerivedField's key, a List, a Get and a controller's source, would otherwise have to leave it out.
-type Store = objectStore
-
 // objectOf is the object subset of a NodeClaim's entry, for an index or a DerivedField that reads the NodeClaim alone,
 // so that a write of the NodeClaim's Derived, such as each of its launch options' LaunchOption, indexes nothing.
 func objectOf(_ string, e Entry) Object { return Object{Object: e.Object} }
@@ -197,6 +187,15 @@ var deleting = state.DeriveFromSelf(objectOf, func(name string, _ Object) string
 // managed, with the fields derived about each: its Deleting, from its own object; its Linked Node, from nodes; its
 // Nominations, from pods; its InstanceTypes, PricedInstanceType, PriceOverlays and NodeClassEvaluated, from
 // instanceTypes and its NodeClasses; its LaunchCapacity, from those; and its Cost, priced with ctx.
+//
+// The store is the NodeClaims of the cloud provider's node classes, by name: an object store over the newest version of
+// each NodeClaim, and the store of managed nodes, launched or in flight. The NodeClaim is the source of truth for
+// Karpenter's view of the nodes it manages, so the holds on a node, its deletion mark, nominations and buffer pods, live
+// on its NodeClaim's entry and end with it. Disruption, static provisioning, limits and nominations read only this
+// store.
+//
+// It's the one object store with a filter: a NodeClaim of another provider's node class is no node of Karpenter's, and
+// every reader, a DerivedField's key, a List, a Get and a controller's source, would otherwise have to leave it out.
 func New(ctx context.Context, clk clock.Clock, from *overlay.Source, managed []schema.GroupKind, nodes node.Reader, pods pod.Reader,
 	instanceTypes *instancetype.Stores) *Store {
 	opts := []state.StoreOption{state.WithClock(clk),

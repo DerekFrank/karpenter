@@ -79,13 +79,6 @@ type CSIDrivers []storagev1.CSINodeDriver
 // nothing.
 func (d CSIDrivers) Equal(o CSIDrivers) bool { return equality.Semantic.DeepEqual(d, o) }
 
-// Store is the Nodes, by name: an object store of every Node. It's the source of each NodeClaim entry's Derived, and
-// only the scheduler, the metrics and the controllers keyed by Node read it. A managed Node is read through its
-// NodeClaim's entry, which carries it; an unmanaged Node has no owning NodeClaim and no karpenter.sh/nodepool label, and
-// is read from this store, through UnmanagedNodes. A controller that matches a NodeClaim to its Nodes by providerID,
-// and so needs every Node with it, linked or not, reads them through ByProviderID.
-type Store = objectStore
-
 // ObjectSubset is the Subset of each Node's entry that is the Node.
 type ObjectSubset = state.Subset[string, *corev1.Node, Derived, state.Object[*corev1.Node]]
 
@@ -107,6 +100,12 @@ var (
 // pods, reading the options ctx carries, which decide a pod's disruption cost; and, with a matcher, its
 // RepairPolicyMatches. opts are the indexes a pkg/cluster builder whose index is on the Nodes adds, such as the
 // unhealthy Nodes of a controller's node health counts. A Node is cluster-scoped, so its name is its key.
+//
+// The store is the Nodes, by name: an object store of every Node. It's the source of each NodeClaim entry's Derived, and
+// only the scheduler, the metrics and the controllers keyed by Node read it. A managed Node is read through its
+// NodeClaim's entry, which carries it; an unmanaged Node has no owning NodeClaim and no karpenter.sh/nodepool label, and
+// is read from this store, through UnmanagedNodes. A controller that matches a NodeClaim to its Nodes by providerID,
+// and so needs every Node with it, linked or not, reads them through ByProviderID.
 func New(ctx context.Context, from *overlay.Source, pods pod.Reader, csiNodes csinode.Reader, daemonSets daemonset.Reader,
 	matcher *repair.PolicyMatcher, opts ...state.StoreOption) *Store {
 	options := []state.StoreOption{

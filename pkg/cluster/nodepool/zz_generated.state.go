@@ -55,8 +55,8 @@ type Reader = state.Reader[string, *v1.NodePool, Derived]
 // Change is a change of an entry of the NodePool store.
 type Change = state.Change[string, *v1.NodePool, Derived]
 
-// objectStore is the NodePool store and its writes.
-type objectStore = state.Store[string, *v1.NodePool, Derived]
+// Store is the NodePool store and its writes.
+type Store = state.Store[string, *v1.NodePool, Derived]
 
 // Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
 // which holds are made on, and a state.Field for any other.
@@ -83,8 +83,8 @@ var Fields = struct {
 	Disruption:        state.HoldableFieldAt[string, string, *v1.NodePool, Derived](4, "nodepool.Derived.Disruption", func(d *Derived) *Disruption { return &d.Disruption }),
 	Drifted:           state.FieldAt(5, "nodepool.Derived.Drifted", func(d *Derived) *int { return &d.Drifted }, func(a, b int) bool { return a == b }),
 	Cost:              state.FieldAt(6, "nodepool.Derived.Cost", func(d *Derived) *nodeclaim.Cost { return &d.Cost }, func(a, b nodeclaim.Cost) bool { return a == b }),
-	NodeHealth:        state.FieldAt(7, "nodepool.Derived.NodeHealth", func(d *Derived) *node.Counts { return &d.NodeHealth }, func(a, b node.Counts) bool { return a.Equal(b) }),
-	LegacyNodeHealth:  state.FieldAt(8, "nodepool.Derived.LegacyNodeHealth", func(d *Derived) *node.Counts { return &d.LegacyNodeHealth }, func(a, b node.Counts) bool { return a.Equal(b) }),
+	NodeHealth:        state.FieldAt(7, "nodepool.Derived.NodeHealth", func(d *Derived) *node.Counts { return &d.NodeHealth }, func(a, b node.Counts) bool { return a == b }),
+	LegacyNodeHealth:  state.FieldAt(8, "nodepool.Derived.LegacyNodeHealth", func(d *Derived) *node.Counts { return &d.LegacyNodeHealth }, func(a, b node.Counts) bool { return a == b }),
 	DriftBackoff:      state.HoldableFieldAt[string, string, *v1.NodePool, Derived](9, "nodepool.Derived.DriftBackoff", func(d *Derived) *DriftBackoff { return &d.DriftBackoff }),
 	DriftWindow:       state.HoldableFieldAt[string, string, *v1.NodePool, Derived](10, "nodepool.Derived.DriftWindow", func(d *Derived) *DriftWindow { return &d.DriftWindow }),
 	Registration:      state.HoldableFieldAt[string, string, *v1.NodePool, Derived](11, "nodepool.Derived.Registration", func(d *Derived) *Registration { return &d.Registration }),

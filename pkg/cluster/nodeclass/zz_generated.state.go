@@ -16,8 +16,8 @@ type Reader = state.Reader[string, status.Object, Derived]
 // Change is a change of an entry of the NodeClass store.
 type Change = state.Change[string, status.Object, Derived]
 
-// objectStore is the NodeClass store and its writes.
-type objectStore = state.Store[string, status.Object, Derived]
+// Store is the NodeClass store and its writes.
+type Store = state.Store[string, status.Object, Derived]
 
 // Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one marked +state:holds,
 // which holds are made on, and a state.Field for any other.

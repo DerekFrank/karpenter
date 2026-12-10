@@ -49,11 +49,10 @@ type Pods = pod.Reader
 // TemplateSubset is the Subset of each DaemonSet's Template.
 type TemplateSubset = state.Subset[types.NamespacedName, *appsv1.DaemonSet, Derived, Template]
 
-// Store is the DaemonSets, by namespaced name: an object store, with each one's Latest pod.
-type Store = objectStore
-
 // New returns the DaemonSet store, which follows from, the newest version of each DaemonSet, with each one's Latest
 // pod from pods, keyed by each pod's controlling DaemonSet.
+//
+// The store is the DaemonSets, by namespaced name: an object store, with each one's Latest pod.
 func New(from *overlay.Source, pods Pods) *Store {
 	latest := state.DerivedFieldOf[types.NamespacedName, *appsv1.DaemonSet](state.ObjectSubset(pods), ownerOf, latestOf,
 		func(f *Derived) *Latest { return &f.Latest })

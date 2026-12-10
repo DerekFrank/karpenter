@@ -98,9 +98,6 @@ func ProgressOf(e Entry) FeedProgress {
 // GenerationHolds are the holds on a held-only field of a NodeClass's entry, held for the NodeClass by its name.
 type GenerationHolds = state.Holds[string, string, status.Object, Derived, Generation]
 
-// Store is one kind of NodeClass's object store, keyed by name within the kind.
-type Store = objectStore
-
 // Stores are the provider's NodeClasses: an object store for each kind GetSupportedNodeClasses returns, keyed by name
 // within its kind, and read by the NodeClassReference a NodePool's nodeClassRef holds. The NodeClass objects are the
 // stores' own, read-only: they aren't API objects of a kind core knows to copy.
@@ -122,6 +119,8 @@ func (k Kind) Ref(name string) v1.NodeClassReference {
 }
 
 // New returns a store for each of the provider's NodeClass kinds, following sources.
+//
+// The store is one kind of NodeClass's object store, keyed by name within the kind.
 func New(clk clock.Clock, sources func(client.Object) *overlay.Source, kinds []status.Object) *Stores {
 	n := &Stores{}
 	for _, example := range kinds {
