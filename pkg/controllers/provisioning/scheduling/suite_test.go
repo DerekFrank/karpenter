@@ -111,7 +111,7 @@ func newState() {
 		clusternodepool.Fields.Disruption.Holds(cs.NodePools))
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
-	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewDevices(), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Lookup, cs.PDBs.Reader)
+	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewDevices(), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Lookup, cs.PDBs.Reader, cs.CapacityBuffers.Reader)
 	ExpectRegistered(ctx, env, prov)
 	podController = provisioning.NewPodController(env.Overlay, prov)
 }

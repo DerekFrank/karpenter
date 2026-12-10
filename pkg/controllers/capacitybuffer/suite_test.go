@@ -28,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -36,6 +35,9 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -46,22 +48,27 @@ var (
 	ctx          context.Context
 	env          *test.Environment
 	cbController *Controller
+	cs           karpentercluster.State
 )
 
 func TestCapacityBuffer(t *testing.T) {
 	ctx = TestContextWithLogger(t)
+	// The CapacityBuffer store follows the buffers only with the feature gate.
+	ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityBuffer: lo.ToPtr(true)}}))
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "CapacityBuffer Controller")
 }
 
 var _ = BeforeSuite(func() {
-	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(testv1alpha1.CRDs...), test.WithFieldIndexers(func(c cache.Cache) error {
-		return indexFields(ctx, c)
-	}))
-	// The controller writes through the overlay, as in production. A CapacityBuffer isn't a kind the overlay follows,
-	// so a read of one the controller wrote lags with the cache: the virtual pod cache, whose hydration lists the
-	// buffers the controller resolved, reads the API server, as do the specs' read-backs of a buffer's status.
-	cbController = NewController(env.Overlay, &fakeTrigger{}, virtualpods.NewVirtualPodCache(env.APIServer))
+	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(testv1alpha1.CRDs...))
+})
+
+// Each spec builds its cluster state, whose CapacityBuffer store the controller reads. The controller writes through
+// the overlay, as in production; the virtual pod cache reads the API server, as do the specs' read-backs of a buffer's
+// status.
+var _ = BeforeEach(func() {
+	cs = NewClusterState(ctx, env, fake.NewCloudProvider())
+	cbController = NewController(env.Overlay, &fakeTrigger{}, virtualpods.NewVirtualPodCache(env.APIServer), cs.CapacityBuffers.Reader, cs.Lookup)
 })
 
 var _ = AfterEach(func() {
@@ -531,7 +538,7 @@ var _ = Describe("CapacityBuffer Controller", func() {
 	Context("Provisioner trigger", func() {
 		It("should trigger the provisioner after a successful reconcile", func() {
 			trigger := &fakeTrigger{}
-			ctrl := NewController(env.Overlay, trigger, virtualpods.NewVirtualPodCache(env.APIServer))
+			ctrl := NewController(env.Overlay, trigger, virtualpods.NewVirtualPodCache(env.APIServer), cs.CapacityBuffers.Reader, cs.Lookup)
 
 			pt := &v1.PodTemplate{
 				ObjectMeta: metav1.ObjectMeta{Name: "trig-template", Namespace: "default"},
@@ -555,7 +562,7 @@ var _ = Describe("CapacityBuffer Controller", func() {
 
 		It("should trigger the provisioner when resolution fails so stale cluster state is refreshed", func() {
 			trigger := &fakeTrigger{}
-			ctrl := NewController(env.Overlay, trigger, virtualpods.NewVirtualPodCache(env.APIServer))
+			ctrl := NewController(env.Overlay, trigger, virtualpods.NewVirtualPodCache(env.APIServer), cs.CapacityBuffers.Reader, cs.Lookup)
 
 			cb := &autoscalingv1beta1.CapacityBuffer{
 				ObjectMeta: metav1.ObjectMeta{Name: "no-trig-buffer", Namespace: "default"},
@@ -577,7 +584,7 @@ var _ = Describe("CapacityBuffer Controller", func() {
 
 		It("should trigger the provisioner when the buffer is deleted so empty nodes can scale down", func() {
 			trigger := &fakeTrigger{}
-			ctrl := NewController(env.Overlay, trigger, virtualpods.NewVirtualPodCache(env.APIServer))
+			ctrl := NewController(env.Overlay, trigger, virtualpods.NewVirtualPodCache(env.APIServer), cs.CapacityBuffers.Reader, cs.Lookup)
 
 			pt := &v1.PodTemplate{
 				ObjectMeta: metav1.ObjectMeta{Name: "del-trig-template", Namespace: "default"},
@@ -608,7 +615,7 @@ var _ = Describe("CapacityBuffer Controller", func() {
 	Context("Virtual pod cache", func() {
 		It("should populate the cache after a successful reconcile", func() {
 			cache := virtualpods.NewVirtualPodCache(env.APIServer)
-			ctrl := NewController(env.Overlay, &fakeTrigger{}, cache)
+			ctrl := NewController(env.Overlay, &fakeTrigger{}, cache, cs.CapacityBuffers.Reader, cs.Lookup)
 
 			pt := &v1.PodTemplate{
 				ObjectMeta: metav1.ObjectMeta{Name: "cache-template", Namespace: "default"},
@@ -631,7 +638,7 @@ var _ = Describe("CapacityBuffer Controller", func() {
 
 		It("should remove the cache entry when resolution fails with NotFound", func() {
 			cache := virtualpods.NewVirtualPodCache(env.APIServer)
-			ctrl := NewController(env.Overlay, &fakeTrigger{}, cache)
+			ctrl := NewController(env.Overlay, &fakeTrigger{}, cache, cs.CapacityBuffers.Reader, cs.Lookup)
 
 			pt := &v1.PodTemplate{
 				ObjectMeta: metav1.ObjectMeta{Name: "gone-template", Namespace: "default"},
@@ -660,7 +667,7 @@ var _ = Describe("CapacityBuffer Controller", func() {
 
 		It("should evict the cache entry when the buffer is deleted", func() {
 			cache := virtualpods.NewVirtualPodCache(env.APIServer)
-			ctrl := NewController(env.Overlay, &fakeTrigger{}, cache)
+			ctrl := NewController(env.Overlay, &fakeTrigger{}, cache, cs.CapacityBuffers.Reader, cs.Lookup)
 
 			pt := &v1.PodTemplate{
 				ObjectMeta: metav1.ObjectMeta{Name: "del-template", Namespace: "default"},
@@ -689,7 +696,7 @@ var _ = Describe("CapacityBuffer Controller", func() {
 
 		It("should not touch the cache when a buffer has neither ref set", func() {
 			cache := virtualpods.NewVirtualPodCache(env.APIServer)
-			ctrl := NewController(env.Overlay, &fakeTrigger{}, cache)
+			ctrl := NewController(env.Overlay, &fakeTrigger{}, cache, cs.CapacityBuffers.Reader, cs.Lookup)
 
 			cb := &autoscalingv1beta1.CapacityBuffer{
 				ObjectMeta: metav1.ObjectMeta{Name: "no-ref-buffer", Namespace: "default"},

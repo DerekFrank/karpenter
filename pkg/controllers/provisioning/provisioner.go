@@ -31,10 +31,11 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
+	clustercapacitybuffer "sigs.k8s.io/karpenter/pkg/cluster/capacitybuffer"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
-	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/reconciler"
@@ -131,6 +132,8 @@ type Provisioner struct {
 	// which pods can reschedule now.
 	lookup *lookup.Lookup
 	pdbs   clusterpdb.Reader
+	// capacityBuffers are the CapacityBuffers, whose Provisioning condition the provisioner sets after each pass.
+	capacityBuffers clustercapacitybuffer.Reader
 	// nomination is the handle of the holds the provisioner makes on NodeClaims, bufferPods that of the buffer pods its
 	// last pass placed on each NodeClaim's node, podScheduling that of what it decides about each pod, and usage and
 	// quotas those of what it reserves against the NodePools' and CapacityQuotas' limits. Register claims them.
@@ -151,7 +154,7 @@ func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudPro
 	nodeClaims *nodeclaim.Store, nodes node.Reader, pods *clusterpod.Store, clusters clusterwide.Reader, daemonSets daemonset.Reader,
 	instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store, capacityQuotas *capacityquota.Store, clock clock.Clock,
 	devices *deviceallocation.Devices, virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, lookups *lookup.Lookup,
-	pdbs clusterpdb.Reader,
+	pdbs clusterpdb.Reader, capacityBuffers clustercapacitybuffer.Reader,
 ) *Provisioner {
 	p := &Provisioner{
 		batcher:        NewBatcher[types.UID](clock),
@@ -176,6 +179,7 @@ func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudPro
 		predictionStore: predictionStore,
 		lookup:          lookups,
 		pdbs:            pdbs,
+		capacityBuffers: capacityBuffers,
 	}
 	return p
 }

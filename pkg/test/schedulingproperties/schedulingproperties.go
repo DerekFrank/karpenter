@@ -681,7 +681,7 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 	srcs.Put(np.DeepCopy(), nodeClass)
 	feed := instancetype.NewController(cp, cs.NodeClasses, cs.InstanceTypes)
 	prov := provisioning.NewProvisioner(kubeClient, events.NewRecorder(&record.FakeRecorder{}), cp, cs.NodeClaims, cs.Nodes.Reader, cs.Pods,
-		cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, clock.RealClock{}, nil, nil, nil, lookup.New(kubeClient), cs.PDBs.Reader)
+		cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, clock.RealClock{}, nil, nil, nil, lookup.New(kubeClient), cs.PDBs.Reader, cs.CapacityBuffers.Reader)
 	register(ctx, t, feed, prov)
 	if _, err := feed.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}}); err != nil {
 		t.Fatalf("publishing instance types, %v", err)

@@ -102,7 +102,7 @@ func NewControllers(
 	o := option.Resolve(opts...)
 	virtualPodCache := virtualpods.NewVirtualPodCache(kubeClient)
 	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.Nodes.Reader, s.Pods, s.Cluster.Reader, s.DaemonSets.Reader,
-		s.InstanceTypes, s.NodePools, s.CapacityQuotas, clock, s.Devices, virtualPodCache, s.Predictions, s.Lookup, s.PDBs.Reader)
+		s.InstanceTypes, s.NodePools, s.CapacityQuotas, clock, s.Devices, virtualPodCache, s.Predictions, s.Lookup, s.PDBs.Reader, s.CapacityBuffers.Reader)
 	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder, s.NodeClaims.Reader)
 	disruptionQueue := disruption.NewQueue(kubeClient, recorder, s.NodeClaims, s.NodePools, clock, p, s.Replicas,
 		disruption.NewDriftBackoff(clock, s.NodePools.Reader))
@@ -174,7 +174,7 @@ func NewControllers(
 	}
 
 	if options.FromContext(ctx).FeatureGates.CapacityBuffer {
-		controllers = append(controllers, capacitybuffer.NewController(kubeClient, p, virtualPodCache))
+		controllers = append(controllers, capacitybuffer.NewController(kubeClient, p, virtualPodCache, s.CapacityBuffers.Reader, s.Lookup))
 		if !options.FromContext(ctx).DisableClusterStateObservability {
 			// Emit the operator_capacitybuffer_status_condition_* metrics for CapacityBuffer.
 			// A GenericObjectController reads status.conditions reflectively, so the

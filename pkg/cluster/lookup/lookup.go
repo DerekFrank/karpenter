@@ -16,7 +16,8 @@ limitations under the License.
 
 // Package lookup holds cluster state's typed reads of the kinds no store holds, which the scheduler reads by key or
 // by namespace a few times a pass: Namespaces, Services, ReplicationControllers, ReplicaSets, StatefulSets,
-// ResourceClaims, DeviceClasses, PersistentVolumes, StorageClasses and PersistentVolumeClaims. Each read is the
+// ResourceClaims, DeviceClasses, PersistentVolumes, StorageClasses and PersistentVolumeClaims, and the PodTemplates and
+// workloads a CapacityBuffer resolves its pod shape from. Each read is the
 // informer cache's, through the overlay client, so it holds no object of its own. See pkg/cluster/AGENTS.md.
 package lookup
 
@@ -32,7 +33,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
+	"sigs.k8s.io/karpenter/pkg/utils/apps"
 )
 
 // Lookup reads the kinds no store holds, by key, by namespace or by label selector, through the client.Reader New
@@ -104,6 +107,12 @@ func (l *Lookup) PersistentVolume(ctx context.Context, name string) (*corev1.Per
 // StorageClass returns a copy of the StorageClass.
 func (l *Lookup) StorageClass(ctx context.Context, name string) (*storagev1.StorageClass, error) {
 	return get(ctx, l.reader, types.NamespacedName{Name: name}, &storagev1.StorageClass{})
+}
+
+// CapacityBuffer resolves the buffer's pod shape from the PodTemplate or the workload its spec names
+// (apps.ResolveCapacityBuffer).
+func (l *Lookup) CapacityBuffer(ctx context.Context, cb *autoscalingv1beta1.CapacityBuffer) (*apps.BufferResolution, error) {
+	return apps.ResolveCapacityBuffer(ctx, l.reader, cb)
 }
 
 // Driver resolves the CSI driver of the pod's volume's PVC from its PersistentVolume or StorageClass, as the PVC
