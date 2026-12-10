@@ -120,7 +120,7 @@ func New(ctx context.Context, from *overlay.Source, pods pod.Reader, csiNodes cs
 	return state.NewObjectStore[string, *corev1.Node, Derived](from, append(options, opts...)...)
 }
 
-// UnmanagedNodes returns the entries// Unmanaged returns the entries of the unmanaged Nodes, those with neither a NodeClaim owner reference nor the
+// UnmanagedNodes returns the entries of the unmanaged Nodes (Unmanaged), those with neither a NodeClaim owner reference nor the
 // karpenter.sh/nodepool label, that opts select, as List does. A registering Node, labeled and without its owner
 // reference yet, isn't one: its NodeClaim's entry, in flight, already counts it, so the node counts once.
 func UnmanagedNodes(nodes Reader, opts ...client.ListOption) iter.Seq2[string, Entry] {

@@ -161,7 +161,7 @@ func (s State) hydrate(timeout time.Duration) manager.RunnableFunc {
 	}
 }
 
-// RegisterControllers registers controllers with m, each holding its Start until the state is hydrated (Hydrated): it
+// RegisterControllers registers controllers with m, each holding its Start until the state is hydrated: it
 // is the one way a controller of pkg/controllers is registered, so that none acts on state that is still filling. The
 // gate is one for every controller, and opens once. A store that doesn't sync within m's CacheSyncTimeout fails the
 // manager with an error naming it, as a controller's source that never syncs does; a NodeClass the feed hasn't

@@ -32,8 +32,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/awslabs/operatorpkg/state/statetest"
-
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
@@ -178,8 +176,10 @@ var _ = Describe("Cluster State Synced", func() {
 		expectGauge("karpenter_cluster_state_unsynced_time_seconds", 0)
 	})
 	It("should report how long cluster state has been unsynced while its stores are", func() {
-		sources := statetest.NewUnsyncedObjects()
-		unsynced := karpentercluster.New(ctx, env.Clock, sources.Client(karpentercluster.Kinds(ctx)...), cloudProvider)
+		// A State whose NodeClaim and Node informers haven't synced, as before their first List.
+		overlaid, _ := env.UnsyncedOverlay(ctx, karpentercluster.Kinds(ctx), &v1.NodeClaim{}, &corev1.Node{})
+		unsynced := karpentercluster.New(ctx, env.Clock, overlaid, cloudProvider)
+		DeferCleanup(unsynced.Close)
 		c := node.NewController(unsynced.NodeClaims, unsynced.Nodes, unsynced.Cluster)
 		registry := prometheus.NewRegistry()
 		Expect(registry.Register(c.SyncedCollector())).To(Succeed())

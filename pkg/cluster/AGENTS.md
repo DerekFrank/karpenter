@@ -26,8 +26,8 @@ may write it, and how controllers start on it.
   and nothing in `pkg/cluster` imports `pkg/controllers`. depguard
   (`.golangci.yaml`, the `cluster*` rules) enforces the order.
 - **`pkg/cluster/internal`** holds what several kinds share: `holds`
-  (`HoldsExpiredTotal`, `CountExpiry`, `WithinLimits`, `Beyond`) and `bound`
-  (an index bound to its store's `Reader`). `pkg/cluster/repair` holds the
+  (`HoldsExpiredTotal`, `CountExpiry`, `WithinLimits`, `Beyond`).
+  `pkg/cluster/repair` holds the
   repair policy matcher, and `pkg/cluster/prediction` and
   `pkg/cluster/virtualpods` the prediction store and the CapacityBuffer
   virtual pods. The prediction store, `State.Predictions`, which `New` builds
@@ -36,10 +36,12 @@ may write it, and how controllers start on it.
   and whose events the `pkg/controllers/vpa` publisher wakes on.
 - **`pkg/cluster` holds no kind of its own.** `state.go` wires the
   subpackages into `State`.
-- **`cluster.State`** holds every kind's store, the indexes other packages
-  read (`NodeClaimsByProviderID`, `NodesByProviderID`, `PodsByNode`,
-  `PodsByNamespacedNode`, `PodsByDaemonSet`, `PodsBySimulatedNodeClaim`) and
-  the handles. `cluster.New` builds it once, where the operator is wired
+- **`cluster.State`** holds every kind's store and the handles `New` claims
+  (`Replicas`, `Adjustments`). The indexes other packages read are
+  package-level descriptors in their kind's subpackage, read against its
+  `Reader` (`nodeclaim.ByProviderID`, `node.ByProviderID`, `pod.ByNode`,
+  `pod.ByNamespacedNode`, `pod.ByDaemonSet`, `pod.BySimulatedNodeClaim`).
+  `cluster.New` builds it once, where the operator is wired
   (`kwok/main.go`), over an `overlay.Client` that overlays `cluster.Kinds`,
   and overlays the cloud provider's `GetSupportedNodeClasses` on it. A field
   whose value needs a controller's policy takes it as an option of `New`
@@ -47,15 +49,17 @@ may write it, and how controllers start on it.
   field reads zero. `State.Close` stops every store `New` built.
 - **No store exists outside `pkg/cluster` and its subpackages.** A controller
   builds no store, `DerivedField`, index descriptor, handle or hold of its
-  own, and adds no store to a manager.
+  own, and adds no store to a manager. It may call a `pkg/cluster` function
+  that builds one with its policy, from its `Register`.
 
 ## Writers
 
 - **Hydrators live in `pkg/cluster` and make no API writes.** A hydrator is a
   controller that only fills a store, through its `Feed` or a type marked
   `//storelint:hydrator`, and lives in its kind's subpackage: the PVC driver
-  controller in `pvc`, the instance type feed in `instancetype`, and the
-  NodeOverlay evaluation in `nodeoverlay`. Nothing in `pkg/cluster` writes to
+  controller in `pvc`, the instance type feed in `instancetype`, the
+  NodeOverlay evaluation in `nodeoverlay`, the device allocation feed in
+  `deviceallocation`, and the VPA prediction feed in `vpa`. Nothing in `pkg/cluster` writes to
   the API server, nor takes a `client.Client`, `client.Writer` or
   `*overlay.Client`; it reads through `*overlay.Source`, `client.Reader` and
   the cloud provider.
@@ -66,44 +70,47 @@ may write it, and how controllers start on it.
   client, and writes cluster state only through the handles `cluster.State`
   gives it.
 - **Each `+state:holds` field has one claim, from one package.** A field's
-  `Holds` is called once, by the handle in the field's own subpackage, such
-  as `nodeclaim.Fields.Nominations.Holds` in `nodeclaim.NewNomination`; any
-  other package that writes the field goes through that handle.
+  `Holds` is called once, in its writer's `Register`, which passes it to the
+  handle's constructor in the field's own subpackage, such as
+  `nodeclaim.NewNomination(nodeclaim.Fields.Nominations.Holds(...))` in the
+  provisioner's; any other code that writes the field goes through that
+  handle. `State.Replicas`, whose holds `cluster.New` claims, is the one
+  handle `State` carries for its writers.
 - **The handles and their writers:**
-  - `Deletion` (`Reserve`, then `DisruptionHold.Mark` and `Release`) for the
-    disruption queue: a node's disruption held against its NodePool's budget
-    (`nodepool.Store.ReserveDisruption`), and its deletion mark, a hold on
-    the NodeClaim's `Deleting`.
-  - `Nomination` (`Nominate`) for the provisioner: a `Set` on the NodeClaim's
+  - `nodepool.Deletion` (`Reserve`, then `DisruptionHold.Mark` and
+    `Release`) for the disruption queue: a node's disruption held against its
+    NodePool's budget (`nodepool.Deletion.ReserveDisruption`), and its
+    deletion mark, a hold on the NodeClaim's `Deleting` (`nodeclaim.Marks`).
+  - `nodeclaim.Nomination` (`Nominate`) for the provisioner: a `Set` on the NodeClaim's
     `Nominations` per pod a pass placed on it, for `NominationWindow`.
-  - `BufferPods` (`Replace`) for the provisioner: each NodeClaim's buffer pod
+  - `nodeclaim.BufferPods` (`Replace`) for the provisioner: each NodeClaim's buffer pod
     count, replaced whole by each pass.
-  - `PodScheduling`, a `pod.Scheduling` (`Ack`, `MarkDecisions`,
+  - `pod.Scheduling` (`Ack`, `MarkDecisions`,
     `MapToNodeClaims`), for the provisioner and the pod controller: `SetAt`s
     on each pod's `Scheduling`, rereading on a `Conflict`.
-  - `Registrations` (`Record`) for the NodeClaim lifecycle controller:
+  - `nodepool.Registrations` (`Record`) for the NodeClaim lifecycle controller:
     `SetAt`s on each NodePool's `Registration`, which the registration health
     controller reads to set `NodeRegistrationHealthy`.
-  - `DriftBackoffs` (`Arm`, `Record`, `Reset`) for disruption: `Set`s on the
+  - `nodepool.DriftBackoffs` (`Arm`, `Record`, `Reset`) for disruption: `Set`s on the
     NodePool's `DriftBackoff` and `DriftWindow`, each admitted only while what
     it was computed from is still held.
-  - `Adjustments` (`Publish`) for the NodeOverlay evaluation: the overlays'
+  - `nodeoverlay.Adjustments` (`Publish`) for the NodeOverlay evaluation: the overlays'
     adjustments, and a `Set` on each NodeClass's `OverlaysEvaluated`. The
     evaluation also holds each NodeOverlay's `Validation`, through the
     `nodeoverlay.Store` it's given, which the NodeOverlay status controller
     reports.
-  - `InstanceTypePublisher`, an `instancetype.Publisher` (`Publish`,
-    `Attempt`, `Drop`), for the instance type feed: the instance type and
+  - `instancetype.Publisher` (`Publish`, `Attempt`, `Drop`), for the instance type feed: the instance type and
     offering stores, and each NodeClass's `Published` and `Attempted`.
   - `pod.Progresses` (`Record`) for the pod metrics: a `Set` on each pod's
     `Progress`.
 
 ## Startup
 
-- **Controllers in `pkg/controllers` start behind the hydration gate.** They
-  are registered only through `cluster.State.RegisterControllers`, which
-  starts the shared stores and the hydrators first, and starts the
-  controllers once cluster state has hydrated. Nothing else calls a
+- **Controllers in `pkg/controllers` start behind the hydration gate.**
+  `cluster.State.Register` adds the shared stores to the manager and
+  registers the hydrators, which start at once. The controllers are
+  registered only through `cluster.State.RegisterControllers`, which starts
+  them once cluster state has hydrated. Nothing else calls a
   controller's `Register` or an operator's `WithControllers`, and nothing
   else adds a shared store to a manager.
 - **The CapacityQuota and NodeOverlay stores are built whatever their feature
@@ -113,7 +120,7 @@ may write it, and how controllers start on it.
   so the store is synced only once every quota is enforced and counting.
 - **An unbounded condition is waited on in `Reconcile`, and woken on.** The
   provisioner and disruption check `NodeClaimsLaunched` and wake on
-  `clusterwide.Store.LaunchedSource`; while a NodePool's NodeClass is
+  `clusterwide.LaunchedSource`; while a NodePool's NodeClass is
   pending they wake on `NodeClasses.Source(nodeclass.FeedInputs)`.
 
 ## Reading
@@ -138,7 +145,7 @@ may write it, and how controllers start on it.
 - **A node's identity is its `nodeclaim.NodeKey{NodeClaim, Node}`.** A
   managed node keys by its NodeClaim's name from the moment the NodeClaim is
   created until its entry drops; an unmanaged node by its Node's name. The
-  providerID is never a key: `NodeClaimsByProviderID` indexes it.
+  providerID is never a key: `nodeclaim.ByProviderID` indexes it.
 - **NodeClaims are the managed nodes, launched or in flight.** A NodeClaim
   entry's `Derived.Linked` is the Node whose owner reference names it, by name
   and UID, and that Node's usage, requirements and daemon overhead;
@@ -152,9 +159,9 @@ may write it, and how controllers start on it.
   requirements, derived from its labels, and its `DaemonOverhead`, which the
   DaemonSets whose `Template` schedules to it contribute. An unmanaged Node
   has no owning NodeClaim and no `karpenter.sh/nodepool` label, and is read
-  through `node.Store.Unmanaged`. From a Node to its NodeClaim, follow the
+  through `node.UnmanagedNodes`. From a Node to its NodeClaim, follow the
   owner reference (`node.OwnerNodeClaim`); code that starts from a Node
-  without one finds its NodeClaim through `NodeClaimsByProviderID`.
+  without one finds its NodeClaim through `nodeclaim.ByProviderID`.
 - **`NodeView` is the one definition of a node's facts:** labels and taints
   from the NodeClaim until the Node registers, capacity and allocatable until
   it initializes, and `Deleting`, which for a managed node follows its
@@ -178,8 +185,10 @@ may write it, and how controllers start on it.
   from its spec, and its `Used` (which counts holds) and `Counted` (which
   doesn't) from the NodeClaims and Nodes its selector selects
   (`Quota.Selects`), keyed by a `GenericSelector` so a quota's selector change
-  counts in its own commit. `capacityquota.Store.Reserve` refuses a quota not
-  yet enforced with a `Refusal`, which the provisioner returns as
+  counts in its own commit. `capacityquota.Reservations.Reserve` holds against
+  only the quotas enforced as it chooses them, skipping one not yet enforced,
+  and refuses with a `NotSynced` `Refusal` one that was enforced as it chose
+  it and isn't as it admits, which the provisioner returns as
   `ErrCapacityQuotasNotSynced`. The quota status controller
   (`pkg/controllers/capacityquota`) only reports it, as `SelectorValid`.
 
@@ -195,18 +204,18 @@ may write it, and how controllers start on it.
 - **The provider computes, cluster state keeps.** The instance type feed
   (`instancetype.Controller`) is the stores' one writer and the only caller of
   the provider's `InstanceTypes`. It wakes on each NodeClass
-  (`nodeclass.Store.NamedSource`), on `InstanceTypeChanges()`, and on an
+  (`nodeclass.NamedSource`), on `InstanceTypeChanges()`, and on an
   hourly `//statelint:poll` resync, asks the provider outside every lock with
   `instancetype.Timeout`, and publishes only a set for the NodeClass's
   current generation. Every outcome records the generation as `Attempted`.
 - **A NodeClass is published, pending or failed at its generation**
-  (`nodeclass.FeedStatusOf`, `instancetype.Store.FeedStatus`). A pass that
-  decides across NodePools waits on pending (`instancetype.Store.Pending`)
+  (`nodeclass.FeedStatusOf`, `instancetype.FeedStatus`). A pass that
+  decides across NodePools waits on pending (`instancetype.Pending`)
   without a `RequeueAfter`, and skips a NodePool whose NodeClass failed.
 - **NodeOverlays adjust at read time.** The NodeOverlay evaluation publishes
   each overlay's adjustments through `Adjustments`, which `DerivedField`s carry
   onto the instance types' `CapacityOverlays` and the offerings'
-  `PriceOverlays`; `instancetype.Store.NodePool` resolves the ones a NodePool
+  `PriceOverlays`; `instancetype.NodePool` resolves the ones a NodePool
   meets, highest weight first.
 
 ## Lint
@@ -214,8 +223,9 @@ may write it, and how controllers start on it.
 `hack/storelint` (`make verify`) checks Karpenter's layout, beside
 operatorpkg's `statelint`, which it runs too: `buildsite` (a store,
 `DerivedField` or index descriptor is built only in `pkg/cluster` or a test),
-`buildercall`, `storeadd` (a shared store is added to a manager only by
-`cluster.State`), `clusterwrite`, `nodefacts`, `register` (controllers are
+`buildercall` (a `pkg/cluster` builder is called only from a controller's
+`Register`), `storeadd` (a shared store is added to a manager only by
+`cluster.State.Register`), `clusterwrite`, `nodefacts`, `register` (controllers are
 registered only through `cluster.State.RegisterControllers`),
 `hydratorwrite`, `hydratornew` (a hydrator's constructor, such as
 `prediction.NewWriter`, is called only in `pkg/cluster`, `pkg/test` and

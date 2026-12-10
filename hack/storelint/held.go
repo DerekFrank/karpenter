@@ -27,7 +27,7 @@ import (
 // checkNodeEntryFields reports, outside pkg/cluster, a read of a node fact NodeView owns straight from a node entry:
 // any field of the Node a NodeClaim entry's Derived.Linked.Node holds, and the Labels, Spec.Taints, Status.Capacity or
 // Status.Allocatable of a NodeClaim entry's or a node entry's Object. Which object each fact comes from depends on the
-// node's registration and initialization, so a reader reads it through cluster.ViewOfNodeClaim or cluster.ViewOfNode.
+// node's registration and initialization, so a reader reads it through nodeclaim.ViewOfNodeClaim or nodeclaim.ViewOfNode.
 // A NodeClaim's own spec and status, such as its NodeClassRef or conditions, are read from the entry's Object.
 func checkNodeEntryFields(c *checker) {
 	pass := c.pass
@@ -40,7 +40,7 @@ func checkNodeEntryFields(c *checker) {
 			return
 		}
 		if inner, ok := fieldOf(pass, sel.X); ok && inCluster(inner.Obj().Pkg().Path()) && inner.Obj().Name() == "Node" && linkedNode(inner.Recv()) {
-			c.reportf(sel.Pos(), "%s reads the Node a NodeClaim entry carries: read it through cluster.ViewOfNodeClaim", types.ExprString(sel))
+			c.reportf(sel.Pos(), "%s reads the Node a NodeClaim entry carries: read it through nodeclaim.ViewOfNodeClaim", types.ExprString(sel))
 			return
 		}
 		var object ast.Expr

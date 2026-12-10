@@ -1,5 +1,5 @@
 // Package cluster is a stand-in for pkg/cluster: it builds the shared stores, behind builders, adds them to the manager
-// only in State's Register and RegisterControllers, and reads without writing.
+// only in State's Register, and reads without writing.
 package cluster
 
 import (
@@ -53,9 +53,9 @@ func (s *State) Register(_ context.Context, m manager.Manager) error {
 	return m.Add(s.NodeClaims)
 }
 
-// RegisterControllers is the one entry point a controller is registered through.
+// RegisterControllers is the one entry point a controller is registered through, which adds no store.
 func (s *State) RegisterControllers(ctx context.Context, m manager.Manager, cs ...controller.Controller) error {
-	if err := m.Add(s.NodeClaims); err != nil {
+	if err := m.Add(s.NodeClaims); err != nil { // want `s.NodeClaims is a shared store: only cluster.State.Register adds it to the manager`
 		return err
 	}
 	for _, c := range cs {

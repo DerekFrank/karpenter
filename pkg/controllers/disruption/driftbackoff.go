@@ -116,7 +116,7 @@ func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (
 			return true, nil
 		}
 	}
-	return false, serrors.Wrap(fmt.Errorf("drift back-off changed on every attempt"), "NodePool", klog.KObj(nodePool), "attempts", driftBackoffFailAttempts)
+	return false, serrors.Wrap(fmt.Errorf("drift back-off changed on each of %d attempts", driftBackoffFailAttempts), "NodePool", klog.KObj(nodePool))
 }
 
 // bind holds the back-offs through backoffs and windows, the holds of nodepool.Fields.DriftBackoff and

@@ -23,7 +23,7 @@ limitations under the License.
 //   - buildercall: outside pkg/cluster, a pkg/cluster builder, a function or method that builds one, itself or through
 //     what it calls (cluster.New aside), is called only from a controller's Register(context.Context, manager.Manager)
 //     error method, or a test.
-//   - storeadd: a shared store is added to a manager only by cluster.State's Register or RegisterControllers.
+//   - storeadd: a shared store is added to a manager only by cluster.State's Register.
 //   - clusterwrite: an object a pkg/cluster value shares with a store, such as a NodeClaim entry's Derived.Linked.Node,
 //     a NodeView's NodeClaim() or Node(), or an entry a pkg/cluster function returns, is neither passed to a client
 //     write nor written through.
