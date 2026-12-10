@@ -121,7 +121,7 @@ func NewControllers(
 		podevents.NewController(clock, kubeClient, cloudProvider, s.Pods, s.Nodes.Reader, s.NodeClaims),
 		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder, s.NodeClaims, s.Nodes),
 		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.Pods.Reader, s.NodeClaims.Reader, s.NodePools, o.registrationHooks),
-		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Nodes),
+		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Nodes, s.Pods.Reader),
 		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider, s.InstanceTypes),
 		nodeclaimhydration.NewController(kubeClient, cloudProvider, s.NodeClaims),
 		nodehydration.NewController(kubeClient, cloudProvider, s.NodeClaims, s.Nodes.Reader),
@@ -157,7 +157,7 @@ func NewControllers(
 	// The repair disruption method is registered in the disruption controller. --legacy-node-repair instead runs the
 	// legacy node.health controller.
 	if len(cloudProvider.RepairPolicies()) != 0 && options.FromContext(ctx).FeatureGates.NodeRepair && options.FromContext(ctx).LegacyNodeRepair {
-		controllers = append(controllers, legacyrepair.NewController(kubeClient, cloudProvider, s.Nodes, s.NodeClaims, s.NodePools.Reader, s.Cluster.Reader, s.NodePoolsUnhealthy, s.ClusterUnhealthy, clock, recorder))
+		controllers = append(controllers, legacyrepair.NewController(kubeClient, cloudProvider, s.Nodes, s.NodeClaims, s.Pods.Reader, s.NodePools.Reader, s.Cluster.Reader, s.NodePoolsUnhealthy, s.ClusterUnhealthy, clock, recorder))
 	}
 	// Cluster state enforces each CapacityQuota it holds, which it follows only with the CapacityQuota feature gate; the
 	// quota status controller reports whether each one's selector is valid.

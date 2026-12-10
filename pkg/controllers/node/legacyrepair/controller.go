@@ -33,7 +33,6 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"k8s.io/klog/v2"
@@ -51,6 +50,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -58,6 +58,7 @@ import (
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
+	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 )
 
@@ -69,11 +70,13 @@ var allowedUnhealthyPercent = intstr.FromString("20%")
 type Controller struct {
 	clock         clock.Clock
 	recorder      events.Recorder
-	kubeClient    client.Client
+	kubeClient    client.Writer
 	cloudProvider cloudprovider.CloudProvider
 	nodes         *clusternode.Store
-	// nodeClaims find an unhealthy Node's NodeClaim by its providerID.
+	// nodeClaims find an unhealthy Node's NodeClaim by its providerID, and pods are the pods bound to it, which the
+	// disruption metric counts.
 	nodeClaims *clusternodeclaim.Store
+	pods       clusterpod.Reader
 	policies   []replacePolicy
 	// nodePools and clusters hold the counts of the Nodes, and of those a replace policy matches, per NodePool
 	// (LegacyNodeHealth) and across the cluster (NodeHealth), which cluster.New derives with the policies, and
@@ -112,8 +115,8 @@ type policyCondition struct {
 type replacePolicy = repair.ReplacePolicy
 
 // NewController constructs a controller instance
-func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodes *clusternode.Store,
-	nodeClaims *clusternodeclaim.Store,
+func NewController(kubeClient client.Writer, cloudProvider cloudprovider.CloudProvider, nodes *clusternode.Store,
+	nodeClaims *clusternodeclaim.Store, pods clusterpod.Reader,
 	nodePools nodepool.Reader, clusters clusterwide.Reader, nodePoolsUnhealthy *clusternode.Unhealthy[string],
 	clusterUnhealthy *clusternode.Unhealthy[clusterwide.Cluster], clock clock.Clock, recorder events.Recorder) *Controller {
 	policies := repair.ReplacePolicies(cloudProvider)
@@ -124,6 +127,7 @@ func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudPr
 		cloudProvider:      cloudProvider,
 		nodes:              nodes,
 		nodeClaims:         nodeClaims,
+		pods:               pods,
 		nodePools:          nodePools,
 		clusters:           clusters,
 		nodePoolsUnhealthy: nodePoolsUnhealthy,
@@ -167,11 +171,16 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 		// A change of the counts that guard repair reconciles the unhealthy Nodes they may have held back.
 		WatchesRawSource(nodePoolHealth).
 		WatchesRawSource(clusterHealth).
-		Complete(reconcile.AsReconciler(m.GetClient(), c))
+		Complete(c)
 }
 
-func (c *Controller) Reconcile(ctx context.Context, node *corev1.Node) (reconcile.Result, error) {
+func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
+	e, ok := c.nodes.Get(req.Name)
+	if !ok {
+		return reconcile.Result{}, nil
+	}
+	node := e.Object
 
 	// Only this cloud provider's Nodes are repaired: another provider's Node can carry a providerID that a managed
 	// NodeClaim also has. The sources enqueue only managed Nodes, but a Node can stop being managed before it's read.
@@ -202,9 +211,7 @@ func (c *Controller) Reconcile(ctx context.Context, node *corev1.Node) (reconcil
 	nodePoolName, found := nodeClaim.Labels[v1.NodePoolLabelKey]
 	if found {
 		if !c.isNodePoolHealthy(nodePoolName) {
-			if err := c.publishNodePoolHealthEvent(ctx, node, nodeClaim, nodePoolName); err != nil {
-				return reconcile.Result{}, err
-			}
+			c.publishNodePoolHealthEvent(node, nodeClaim, nodePoolName)
 			return reconcile.Result{}, nil
 		}
 	} else {
@@ -238,13 +245,8 @@ func (c *Controller) deleteNodeClaim(ctx context.Context, nodeClaim *v1.NodeClai
 		metrics.TerminationModeLabel:     nodeclaimutils.DisruptionTerminationMode(nodeClaim),
 	}
 	metrics.NodeClaimsDisruptedTotal.Inc(labels)
-	// Pods on the node have not yet started draining at this point — list captures
-	// the pre-disruption state. Errors don't fail the reconcile; the metric reports 0.
-	reschedulablePods, err := nodeutils.ReschedulablePods(ctx, c.kubeClient, node.Name)
-	if err != nil {
-		log.FromContext(ctx).V(1).Info("listing reschedulable pods for disruption metric", "error", err.Error())
-	}
-	metrics.PodsDisruptionInitiatedTotal.Add(float64(len(reschedulablePods)), labels)
+	// Pods on the node have not yet started draining at this point, so the pod store holds the pre-disruption state.
+	metrics.PodsDisruptionInitiatedTotal.Add(float64(lo.CountBy(clusterpod.BoundTo(c.pods, node.Name), podutils.IsReschedulable)), labels)
 	disruption.NodeClaimsUnhealthyDisruptedTotal.Inc(map[string]string{
 		disruption.RepairCondition.Name: pretty.ToSnakeCase(string(unhealthyNodeCondition.Type)),
 		metrics.NodePoolLabel:           node.Labels[v1.NodePoolLabelKey],
@@ -316,11 +318,10 @@ func healthy(counts clusternode.Counts) bool {
 	return counts.Unhealthy <= threshold
 }
 
-func (c *Controller) publishNodePoolHealthEvent(ctx context.Context, node *corev1.Node, nodeClaim *v1.NodeClaim, npName string) error {
-	np := &v1.NodePool{}
-	if err := c.kubeClient.Get(ctx, types.NamespacedName{Name: npName}, np); err != nil {
-		return client.IgnoreNotFound(err)
+func (c *Controller) publishNodePoolHealthEvent(node *corev1.Node, nodeClaim *v1.NodeClaim, npName string) {
+	e, ok := c.nodePools.Get(npName)
+	if !ok {
+		return
 	}
-	c.recorder.Publish(NodeRepairBlocked(node, nodeClaim, np, fmt.Sprintf("more than %s nodes are unhealthy in the nodepool", allowedUnhealthyPercent.String()))...)
-	return nil
+	c.recorder.Publish(NodeRepairBlocked(node, nodeClaim, e.Object, fmt.Sprintf("more than %s nodes are unhealthy in the nodepool", allowedUnhealthyPercent.String()))...)
 }

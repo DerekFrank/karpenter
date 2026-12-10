@@ -61,7 +61,7 @@ var _ = BeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	cs := NewClusterState(ctx, env, cloudProvider)
-	garbageCollectionController = nodeclaimgarbagecollection.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Nodes)
+	garbageCollectionController = nodeclaimgarbagecollection.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods.Reader)
 })
 
 var _ = AfterSuite(func() {

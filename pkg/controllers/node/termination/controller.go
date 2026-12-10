@@ -111,7 +111,13 @@ func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider clou
 	}
 }
 
-func (c *Controller) Reconcile(ctx context.Context, n *corev1.Node) (reconcile.Result, error) {
+func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+	// The Node is a copy of the store's, which the controller patches.
+	e, ok := c.nodes.Get(req.Name)
+	if !ok {
+		return reconcile.Result{}, nil
+	}
+	n := e.Object
 	if !n.GetDeletionTimestamp().IsZero() {
 		return c.finalize(ctx, n)
 	}
@@ -490,5 +496,5 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 				MaxConcurrentReconciles: maxConcurrentReconciles,
 			},
 		).
-		Complete(reconcile.AsReconciler(m.GetClient(), c))
+		Complete(c)
 }
