@@ -67,8 +67,6 @@ import (
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	karpenterstate "github.com/awslabs/operatorpkg/state"
-
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
@@ -114,13 +112,6 @@ func (r ProvisioningResult) Get(p *corev1.Pod) *Binding {
 		}
 	}
 	return nil
-}
-
-// DerivedOf is the fields derived about key, read from its entry without a copy: they're shared, and never change.
-// They count what counts toward key whether or not the store holds its object yet.
-func DerivedOf[K comparable, O, D any](r karpenterstate.Reader[K, O, D], key K) D {
-	e, _ := r.Get(key, client.UnsafeDisableDeepCopy)
-	return e.Derived
 }
 
 func ExpectExists[T client.Object](ctx context.Context, c client.Client, obj T) T {

@@ -30,7 +30,6 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
-	"sigs.k8s.io/karpenter/pkg/controllers/internal/mapped"
 )
 
 // Of returns the NodeClass the NodePool's nodeClassRef names, whether it's of a kind the provider supports, and whether
@@ -52,7 +51,7 @@ func Of(nodeClasses *nodeclass.Stores, nodePool *v1.NodePool) (nc status.Object,
 // its name, of a kind the provider supports, through the NodePools' index of it (clusternodepool.ByNodeClass). The
 // stores hold the NodeClass by the time it wakes a NodePool, so a NodePool's reconcile reads it.
 func Source[T state.Equaler[T]](nodeClasses *nodeclass.Stores, nodePools clusternodepool.Reader, on func(v1.NodeClassReference, nodeclass.Entry) T) source.SyncingSource {
-	return mapped.Source(nodeclass.NamedSource(nodeClasses, on), func(r reconcile.Request) []reconcile.Request {
+	return state.Mapped(nodeclass.NamedSource(nodeClasses, on), func(r reconcile.Request) []reconcile.Request {
 		var reqs []reconcile.Request
 		for _, k := range nodeClasses.Kinds() {
 			for name := range clusternodepool.ByNodeClass.List(nodePools, k.Ref(r.Name), client.UnsafeDisableDeepCopy) {

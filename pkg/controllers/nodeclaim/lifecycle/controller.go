@@ -30,7 +30,6 @@ import (
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
-	"sigs.k8s.io/karpenter/pkg/controllers/internal/mapped"
 
 	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/status"
@@ -141,7 +140,7 @@ func (c *Controller) nodeClaimChanges() source.SyncingSource {
 // so a NodeClaim's reconcile reads the Node it woke on. A Node that's gone maps to none: a linked one wakes its
 // NodeClaim through nodeClaimChanges, and an unlinked one is no NodeClaim's to register.
 func (c *Controller) nodeChanges() source.SyncingSource {
-	return mapped.Source(c.nodes.Source(state.ObjectSubset(c.nodes)), func(r reconcile.Request) []reconcile.Request {
+	return state.Mapped(c.nodes.Source(state.ObjectSubset(c.nodes)), func(r reconcile.Request) []reconcile.Request {
 		e, ok := c.nodes.Get(r.Name, client.UnsafeDisableDeepCopy)
 		if !ok || e.Object == nil {
 			return nil
@@ -159,7 +158,7 @@ func (c *Controller) nodeChanges() source.SyncingSource {
 // enqueues it. A slice that's gone wakes none, since its Nodes go with its entry: a pool losing a slice never completes
 // a NodeClaim's initialization.
 func (c *Controller) resourceSliceChanges() source.SyncingSource {
-	return mapped.Source(c.resourceSlices.Source(state.ObjectSubset(c.resourceSlices)), func(r reconcile.Request) []reconcile.Request {
+	return state.Mapped(c.resourceSlices.Source(state.ObjectSubset(c.resourceSlices)), func(r reconcile.Request) []reconcile.Request {
 		e, ok := c.resourceSlices.Get(r.Name, client.UnsafeDisableDeepCopy)
 		if !ok || e.Object == nil {
 			return nil

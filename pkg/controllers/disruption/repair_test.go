@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -292,11 +293,11 @@ var _ = Describe("Repair", func() {
 			initNode(nodeClaim, node)
 			markUnhealthyWithReason(node, "BadNode", "RebootMe")
 			env.Clock.Step(11 * time.Minute)
-			Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).Disruption.Disrupting).To(BeZero())
+			Expect(state.DerivedOf(cs.NodePools.Reader, nodePool.Name).Disruption.Disrupting).To(BeZero())
 
 			_, _ = failingController.Reconcile(ctx)
 			Expect(ExpectExists(ctx, env.Client, nodeClaim).StatusConditions().Get(v1.ConditionTypeRebooting).IsTrue()).To(BeFalse())
-			Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).Disruption.Disrupting).To(Equal(lo.Ternary(held, 1, 0)))
+			Expect(state.DerivedOf(cs.NodePools.Reader, nodePool.Name).Disruption.Disrupting).To(Equal(lo.Ternary(held, 1, 0)))
 		},
 		Entry("releasing it once the patch definitely failed", apierrors.NewConflict(schema.GroupResource{Group: "karpenter.sh", Resource: "nodeclaims"}, "nodeclaim", errors.New("conflict")), false),
 		Entry("keeping it while the patch may have landed", apierrors.NewTimeoutError("patch timed out", 1), true),

@@ -17,6 +17,7 @@ limitations under the License.
 package cluster
 
 import (
+	"github.com/awslabs/operatorpkg/state"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -43,16 +44,16 @@ var _ = Describe("Cluster", func() {
 		}
 		apply(unlaunched, launched, deleting, unmanaged, managed)
 		markDeleting(deleting)
-		Eventually(func() clusterwide.Derived { return derivedOf(s.Cluster.Reader, clusterwide.TheCluster) }).Should(Equal(clusterwide.Derived{UnlaunchedNodeClaims: 1, LaunchedNodeClaims: 2, UnmanagedNodes: 1}))
+		Eventually(func() clusterwide.Derived { return state.DerivedOf(s.Cluster.Reader, clusterwide.TheCluster) }).Should(Equal(clusterwide.Derived{UnlaunchedNodeClaims: 1, LaunchedNodeClaims: 2, UnmanagedNodes: 1}))
 
 		// A NodeClaim that launches moves its count, and a Node that gains the NodePool label is no longer unmanaged.
 		unlaunched.Status.ProviderID = "fake://unlaunched"
 		unmanaged.Labels[v1.NodePoolLabelKey] = "a"
 		apply(unlaunched, unmanaged)
-		Eventually(func() clusterwide.Derived { return derivedOf(s.Cluster.Reader, clusterwide.TheCluster) }).Should(Equal(clusterwide.Derived{LaunchedNodeClaims: 3}))
+		Eventually(func() clusterwide.Derived { return state.DerivedOf(s.Cluster.Reader, clusterwide.TheCluster) }).Should(Equal(clusterwide.Derived{LaunchedNodeClaims: 3}))
 
 		remove(unlaunched, launched, deleting)
-		Eventually(func() clusterwide.Derived { return derivedOf(s.Cluster.Reader, clusterwide.TheCluster) }).Should(BeZero())
+		Eventually(func() clusterwide.Derived { return state.DerivedOf(s.Cluster.Reader, clusterwide.TheCluster) }).Should(BeZero())
 	})
 	It("should enforce CapacityQuotas with the CapacityQuota feature gate, and be synced without it", func() {
 		gated := newSuiteState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}))
@@ -75,8 +76,10 @@ var _ = Describe("Cluster", func() {
 			node.UID, node.ResourceVersion = "", ""
 		}
 		apply(nodes[0], nodes[1])
-		Eventually(func() clusternode.Counts { return derivedOf(s.Cluster.Reader, clusterwide.TheCluster).NodeHealth }).Should(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
-		Eventually(func() clusternode.Counts { return derivedOf(s.NodePools.Reader, "a").LegacyNodeHealth }).Should(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
-		Consistently(func() clusternode.Counts { return derivedOf(ungated.Cluster.Reader, clusterwide.TheCluster).NodeHealth }).Should(BeZero(), "counted without a policy")
+		Eventually(func() clusternode.Counts { return state.DerivedOf(s.Cluster.Reader, clusterwide.TheCluster).NodeHealth }).Should(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
+		Eventually(func() clusternode.Counts { return state.DerivedOf(s.NodePools.Reader, "a").LegacyNodeHealth }).Should(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
+		Consistently(func() clusternode.Counts {
+			return state.DerivedOf(ungated.Cluster.Reader, clusterwide.TheCluster).NodeHealth
+		}).Should(BeZero(), "counted without a policy")
 	})
 })

@@ -17,17 +17,14 @@ limitations under the License.
 package nodeclass
 
 import (
-	"context"
 	"iter"
 
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/status"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/awslabs/operatorpkg/state"
@@ -197,7 +194,7 @@ func Source[T state.Equaler[T]](n *Stores, on func(v1.NodeClassReference, Entry)
 // NamedSource enqueues each NodeClass, by name, that appears, goes, or whose on changes, of every kind: a request names
 // a NodeClass of each kind of that name, for a controller keyed by NodeClass name. Wake can't fold it.
 func NamedSource[T state.Equaler[T]](n *Stores, on func(v1.NodeClassReference, Entry) T) source.SyncingSource {
-	return multiSource(sources(n, on))
+	return state.Merge(sources(n, on)...)
 }
 
 // sources are each kind's store's Source, narrowed to on.
@@ -269,25 +266,4 @@ type FeedWake struct {
 	Published         int64
 	Attempted         int64
 	OverlaysEvaluated int64
-}
-
-// multiSource starts several sources on one queue, and is synced once each is.
-type multiSource []source.SyncingSource
-
-func (m multiSource) Start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
-	for _, src := range m {
-		if err := src.Start(ctx, queue); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (m multiSource) WaitForSync(ctx context.Context) error {
-	for _, src := range m {
-		if err := src.WaitForSync(ctx); err != nil {
-			return err
-		}
-	}
-	return nil
 }

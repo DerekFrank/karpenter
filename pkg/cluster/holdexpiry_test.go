@@ -17,6 +17,7 @@ limitations under the License.
 package cluster_test
 
 import (
+	"github.com/awslabs/operatorpkg/state"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -42,7 +43,7 @@ var _ = Describe("Hold expiry", func() {
 	})
 
 	heldNodes := func() int {
-		f := DerivedOf(cs.NodePools.Reader, nodePool.Name)
+		f := state.DerivedOf(cs.NodePools.Reader, nodePool.Name)
 		return f.NodeClaims.Active - f.CreatedNodeClaims.Active
 	}
 	It("should expire a node hold whose NodeClaim is never created at its TTL, and count it", func() {
@@ -54,7 +55,7 @@ var _ = Describe("Hold expiry", func() {
 		ExpectMetricCounterValue(holds.HoldsExpiredTotal, 1, map[string]string{metrics.HoldStore.Name: metrics.NodePoolHoldStore.Name})
 	})
 	heldResources := func() corev1.ResourceList {
-		return nodepool.Held(DerivedOf(cs.NodePools.Reader, nodePool.Name))
+		return nodepool.Held(state.DerivedOf(cs.NodePools.Reader, nodePool.Name))
 	}
 	It("should expire a resource hold whose NodeClaim is never created at its TTL", func() {
 		Expect(karpentercluster.UsageReservations(cs).ReserveResources("never-created", nodePool.Name, limits, held, nil)).ToNot(BeNil())
@@ -77,7 +78,7 @@ var _ = Describe("Hold expiry", func() {
 		env.Clock.Step(1)
 		Eventually(heldResources).Should(BeEmpty())
 		ExpectMetricCounterValue(holds.HoldsExpiredTotal, 1, map[string]string{metrics.HoldStore.Name: metrics.NodePoolHoldStore.Name})
-		Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).Usage.Resources).To(HaveKey(resources.Node), "the NodeClaim stopped counting with its hold")
+		Expect(state.DerivedOf(cs.NodePools.Reader, nodePool.Name).Usage.Resources).To(HaveKey(resources.Node), "the NodeClaim stopped counting with its hold")
 	})
 	It("should never expire a resource hold whose NodeClaim launched in its place", func() {
 		nodeClaim := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}}})

@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/awslabs/operatorpkg/state"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -69,7 +70,7 @@ var _ = Describe("Cost", func() {
 		}
 	}
 	nodePoolCost := func(s karpentercluster.State, np *v1.NodePool) func() float64 {
-		return func() float64 { return DerivedOf(s.NodePools.Reader, np.Name).Cost.PerHour() }
+		return func() float64 { return state.DerivedOf(s.NodePools.Reader, np.Name).Cost.PerHour() }
 	}
 
 	It("should price a NodeClaim at its offering, and sum its NodePool's NodeClaims", func() {

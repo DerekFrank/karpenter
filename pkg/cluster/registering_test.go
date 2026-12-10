@@ -23,6 +23,7 @@ import (
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
+	"github.com/awslabs/operatorpkg/state"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -92,7 +93,7 @@ var _ = Describe("Registering window", func() {
 				c.SchedulerNodeClaims++
 			}
 		}
-		c.Active = DerivedOf(cs.NodePools.Reader, nodePool.Name).NodeClaims.Active
+		c.Active = state.DerivedOf(cs.NodePools.Reader, nodePool.Name).NodeClaims.Active
 		c.Launches = len(nodepool.LaunchedNodes(cs.NodeClaims.Reader, nodePool.Name))
 		return c
 	}

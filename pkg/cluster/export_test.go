@@ -36,18 +36,10 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/awslabs/operatorpkg/state"
-
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
-
-// derivedOf is the fields derived about key, read from its entry without a copy, as DerivedOf reads them.
-func derivedOf[K comparable, O, D any](r state.Reader[K, O, D], key K) D {
-	e, _ := r.Get(key, client.UnsafeDisableDeepCopy)
-	return e.Derived
-}
 
 // markForDeletion marks the NodeClaim's node for deletion as the disruption queue marks a command's candidate, outside
 // its NodePool's disruption budget and with no TTL, and returns the hold, which Release unmarks.

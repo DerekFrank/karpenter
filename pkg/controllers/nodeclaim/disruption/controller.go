@@ -44,7 +44,6 @@ import (
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
-	"sigs.k8s.io/karpenter/pkg/controllers/internal/mapped"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
@@ -163,7 +162,7 @@ func (c *Controller) nodeClaimChanges() source.SyncingSource {
 // update, such as nodepool.counter's on every NodeClaim change, doesn't wake them. The NodeClaims are those the NodeClaim
 // store's index by NodePool label holds when the NodePool wakes, which holds them after the NodePool's gone too.
 func (c *Controller) nodePoolChanges() source.SyncingSource {
-	return mapped.Source(c.nodePools.Source(state.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) nodePoolSpec {
+	return state.Mapped(c.nodePools.Source(state.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) nodePoolSpec {
 		return nodePoolSpec{
 			Managed:     nodepoolutils.IsManaged(e.Object, c.cloudProvider),
 			Generation:  e.Object.Generation,
@@ -184,7 +183,7 @@ func (c *Controller) nodePoolChanges() source.SyncingSource {
 // wakes its NodeClaims, those whose nodeClassRef names a NodeClass of its name, of a kind the provider supports, through
 // the NodeClaims' index of it (clusternodeclaim.ByNodeClass).
 func (c *Controller) nodeClassChanges() source.SyncingSource {
-	return mapped.Source(nodeclass.NamedSource(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) state.Object[status.Object] {
+	return state.Mapped(nodeclass.NamedSource(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) state.Object[status.Object] {
 		return state.Object[status.Object]{Object: e.Object}
 	}), func(r reconcile.Request) []reconcile.Request {
 		var reqs []reconcile.Request

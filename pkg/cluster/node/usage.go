@@ -134,9 +134,6 @@ func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.Usage
 	}
 }
 
-// count is one for a flag that's set.
-func count(set bool) state.Count { return lo.Ternary[state.Count](set, 1, 0) }
-
 // daemonSetRequests and daemonSetLimits are what a DaemonSet's pod contributes to DaemonSetRequests and
 // DaemonSetLimits.
 func (p podContribution) daemonSetRequests() resources.Resources {
@@ -150,13 +147,13 @@ func (p podContribution) daemonSetLimits() resources.Resources {
 // Update replaces prev's contribution with p's, copying each map at most once. It takes prev's host ports and
 // anti-affinity out by prev's pod, and puts p's in by p's, so the zero p removes prev.
 func (p podContribution) Update(f Usage, prev podContribution) Usage {
-	f.Pods = count(p.pod != nil).Update(f.Pods, count(prev.pod != nil))
+	f.Pods = state.CountIf(p.pod != nil).Update(f.Pods, state.CountIf(prev.pod != nil))
 	f.Requests = p.requests.UpdateList(f.Requests, prev.requests)
 	f.Limits = p.limits.UpdateList(f.Limits, prev.limits)
 	f.DaemonSetRequests = p.daemonSetRequests().UpdateList(f.DaemonSetRequests, prev.daemonSetRequests())
 	f.DaemonSetLimits = p.daemonSetLimits().UpdateList(f.DaemonSetLimits, prev.daemonSetLimits())
-	f.Terminating = count(p.terminating).Update(f.Terminating, count(prev.terminating))
-	f.DoNotDisrupt = count(p.doNotDisrupt).Update(f.DoNotDisrupt, count(prev.doNotDisrupt))
+	f.Terminating = state.CountIf(p.terminating).Update(f.Terminating, state.CountIf(prev.terminating))
+	f.DoNotDisrupt = state.CountIf(p.doNotDisrupt).Update(f.DoNotDisrupt, state.CountIf(prev.doNotDisrupt))
 	f.DisruptionCost = p.disruptionCost.Update(f.DisruptionCost, prev.disruptionCost)
 	if len(prev.hostPorts) > 0 || len(p.hostPorts) > 0 {
 		f.HostPorts = lo.TernaryF(f.HostPorts == nil, scheduling.NewHostPortUsage, f.HostPorts.DeepCopy)

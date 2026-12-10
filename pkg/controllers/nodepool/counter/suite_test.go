@@ -22,6 +22,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
+	"github.com/awslabs/operatorpkg/state"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -198,7 +199,7 @@ var _ = Describe("Counter", func() {
 		Expect(hold).ToNot(BeNil())
 		DeferCleanup(hold.Release)
 		Eventually(func() int64 {
-			q := DerivedOf(nodePools.Reader, nodePool.Name).Usage.Resources[resources.Node]
+			q := state.DerivedOf(nodePools.Reader, nodePool.Name).Usage.Resources[resources.Node]
 			return q.Value()
 		}).Should(Equal(int64(2)))
 

@@ -84,7 +84,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	daemonsetutils "sigs.k8s.io/karpenter/pkg/utils/daemonset"
-	"sigs.k8s.io/karpenter/pkg/utils/entries"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -428,14 +427,14 @@ func (p *Provisioner) podsPending() bool {
 
 // pendingPodUIDs returns the UID of each pod that waits for the provisioner, as provisionablePods reads them.
 func (p *Provisioner) pendingPodUIDs() []types.UID {
-	return lo.Map(entries.ObjectsWhere(p.pods.List(client.UnsafeDisableDeepCopy), pending), func(pod *corev1.Pod, _ int) types.UID { return pod.UID })
+	return lo.Map(karpenterstate.ObjectsWhere(p.pods.List(client.UnsafeDisableDeepCopy), pending), func(pod *corev1.Pod, _ int) types.UID { return pod.UID })
 }
 
 // provisionablePods returns a copy of each provisionable pod the pod store holds, so that every pod the provisioner
 // decides about has an entry to hold the decision. The scheduler relaxes a pod's preferences in place, so it gets a
 // copy, never the store's object.
 func (p *Provisioner) provisionablePods() []*corev1.Pod {
-	return lo.Map(entries.ObjectsWhere(p.pods.List(client.UnsafeDisableDeepCopy), pending), func(pod *corev1.Pod, _ int) *corev1.Pod { return pod.DeepCopy() })
+	return lo.Map(karpenterstate.ObjectsWhere(p.pods.List(client.UnsafeDisableDeepCopy), pending), func(pod *corev1.Pod, _ int) *corev1.Pod { return pod.DeepCopy() })
 }
 
 // consolidationWarnings potentially writes logs warning about possible unexpected interactions

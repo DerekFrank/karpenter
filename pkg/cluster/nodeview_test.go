@@ -321,7 +321,9 @@ var _ = Describe("Node model", func() {
 	It("should index the NodeClaims by providerID and the pods by their Node", func() {
 		a := nodeClaim("a", "fake://p1")
 		byProviderID := func(providerID string) func() []string {
-			return func() []string { return indexKeys(nodeclaim.ByProviderID, s.NodeClaims.Reader, providerID) }
+			return func() []string {
+				return state.Keys(nodeclaim.ByProviderID.List(s.NodeClaims.Reader, providerID, client.UnsafeDisableDeepCopy))
+			}
 		}
 		apply(a, unlaunched("b"))
 		Eventually(byProviderID("fake://p1")).Should(ConsistOf("a"))
@@ -459,7 +461,7 @@ var _ = Describe("Node model", func() {
 	It("should count an initialized NodeClaim whose Node is missing as NotReady for disruption budgets", func() {
 		nc := nodeClaim("nc", "fake://p1")
 		nc.StatusConditions().SetTrue(v1.ConditionTypeInitialized)
-		disruption := func() nodepool.Disruption { return derivedOf(s.NodePools.Reader, "default").Disruption }
+		disruption := func() nodepool.Disruption { return state.DerivedOf(s.NodePools.Reader, "default").Disruption }
 		apply(nc)
 		n := registeredNode("n1", "fake://p1", "nc")
 		n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
@@ -475,7 +477,7 @@ var _ = Describe("Node model", func() {
 
 		// A disrupting NodeClaim counts as Disrupting, not NotReady.
 		markForDeletion(s, "nc")
-		Expect(derivedOf(s.NodePools.Reader, "default").Disruption).To(Equal(nodepool.Disruption{Nodes: 1, Disrupting: 1}))
+		Expect(state.DerivedOf(s.NodePools.Reader, "default").Disruption).To(Equal(nodepool.Disruption{Nodes: 1, Disrupting: 1}))
 	})
 	It("should end the holds on a NodeClaim once it's gone", func() {
 		nc := nodeClaim("nc", "fake://p1")
@@ -491,15 +493,6 @@ var _ = Describe("Node model", func() {
 		}).Should(Succeed())
 	})
 })
-
-// indexKeys returns the keys of the entries idx lists under v.
-func indexKeys[K comparable, O, D any, V comparable](idx *state.Index[K, O, D, V], r state.Reader[K, O, D], v V) []K {
-	var keys []K
-	for k := range idx.List(r, v, client.UnsafeDisableDeepCopy) {
-		keys = append(keys, k)
-	}
-	return keys
-}
 
 var _ = Describe("NodeView Managed and Deleting", func() {
 	owned := []metav1.OwnerReference{{APIVersion: apis.Group + "/v1", Kind: "NodeClaim", Name: "nc", UID: "uid"}}

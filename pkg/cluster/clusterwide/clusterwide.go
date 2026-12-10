@@ -84,17 +84,17 @@ func New(nodeClaims nodeclaim.Reader, nodes node.Reader, legacyUnhealthy func(*c
 	opts := []state.StoreOption{
 		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodeClaims),
 			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), Cluster{}, TheCluster) },
-			countOne[nodeclaim.Object],
+			state.CountOne[string, nodeclaim.Object],
 			Fields.UnlaunchedNodeClaims)),
 		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodeClaims),
 			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), TheCluster, Cluster{}) },
-			countOne[nodeclaim.Object],
+			state.CountOne[string, nodeclaim.Object],
 			Fields.LaunchedNodeClaims)),
 		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodes),
 			func(_ string, o node.Object) Cluster {
 				return lo.Ternary(node.Unmanaged(o.Object), TheCluster, Cluster{})
 			},
-			countOne[node.Object],
+			state.CountOne[string, node.Object],
 			Fields.UnmanagedNodes)),
 	}
 	if legacyUnhealthy != nil {
@@ -117,9 +117,6 @@ func New(nodeClaims nodeclaim.Reader, nodes node.Reader, legacyUnhealthy func(*c
 		}))),
 		func(reconcile.Request) Cluster { return TheCluster })
 }
-
-// countOne is a DerivedField's contribution of one, whatever its source.
-func countOne[T any](string, T) state.Count { return 1 }
 
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,
 // which waits until none is launching since an unlaunched NodeClaim has no capacity yet. A controller calling it

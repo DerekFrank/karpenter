@@ -22,6 +22,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
+	"github.com/awslabs/operatorpkg/state"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -210,6 +211,6 @@ var _ = Describe("NodePool Registration", func() {
 		remove(np)
 		apply(replacement)
 		Eventually(func() []bool { return registration(s, np.Name).Outcomes }).Should(BeNil(), "outcomes once another NodePool took the name, want none")
-		Eventually(func() int { return derivedOf(s.Reader, np.Name).NodeClaims.Active }).Should(Equal(1), "once another NodePool took the name, want the counts kept")
+		Eventually(func() int { return state.DerivedOf(s.Reader, np.Name).NodeClaims.Active }).Should(Equal(1), "once another NodePool took the name, want the counts kept")
 	})
 })

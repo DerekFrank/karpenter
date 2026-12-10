@@ -17,6 +17,7 @@ limitations under the License.
 package cluster_test
 
 import (
+	"github.com/awslabs/operatorpkg/state"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -50,8 +51,10 @@ var _ = Describe("Launch Capacity", func() {
 		Eventually(s.CapacityQuotas.Synced).Should(BeTrue())
 	})
 	// usage is what counts against the NodePool's limits, and used what counts against the quota's.
-	usage := func() corev1.ResourceList { return DerivedOf(s.NodePools.Reader, nodePool.Name).Usage.Resources }
-	used := func() corev1.ResourceList { return corev1.ResourceList(DerivedOf(s.CapacityQuotas.Reader, "all").Used) }
+	usage := func() corev1.ResourceList { return state.DerivedOf(s.NodePools.Reader, nodePool.Name).Usage.Resources }
+	used := func() corev1.ResourceList {
+		return corev1.ResourceList(state.DerivedOf(s.CapacityQuotas.Reader, "all").Used)
+	}
 	cpuMemory := func(l corev1.ResourceList) []string {
 		return []string{l.Cpu().String(), l.Memory().String(), l.Name(resources.Node, resource.DecimalSI).String()}
 	}
@@ -79,7 +82,7 @@ var _ = Describe("Launch Capacity", func() {
 		ExpectApplied(ctx, env.Client, nc)
 		Eventually(func() []string { return cpuMemory(usage()) }).Should(Equal([]string{"8", "16Gi", "1"}))
 		Eventually(func() []string { return cpuMemory(used()) }).Should(Equal([]string{"8", "16Gi", "1"}))
-		statusUsage := DerivedOf(s.NodePools.Reader, nodePool.Name).StatusUsage
+		statusUsage := state.DerivedOf(s.NodePools.Reader, nodePool.Name).StatusUsage
 		Expect(cpuMemory(statusUsage)).To(Equal([]string{"0", "0", "1"}), "published what an in-flight NodeClaim could launch with")
 	})
 	It("should re-derive an in-flight NodeClaim's capacity when an instance type it could launch as changes", func() {

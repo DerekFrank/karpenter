@@ -32,6 +32,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
+	"github.com/awslabs/operatorpkg/state"
 	"k8s.io/apimachinery/pkg/types"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
@@ -73,7 +74,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	disruptionutils "sigs.k8s.io/karpenter/pkg/utils/disruption"
-	"sigs.k8s.io/karpenter/pkg/utils/entries"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
 	. "sigs.k8s.io/karpenter/pkg/utils/testing"
 )
@@ -2506,7 +2506,7 @@ func expectPriced() {
 		g.Expect(costs).ToNot(BeEmpty(), "the priced NodeClaims")
 		for name, cost := range costs {
 			// The NodePool sums its NodeClaims' prices in millionths, each rounded.
-			g.Expect(DerivedOf(cs.NodePools.Reader, name).Cost.PerHour()).To(BeNumerically("~", cost, float64(counts[name])*1e-6), name)
+			g.Expect(state.DerivedOf(cs.NodePools.Reader, name).Cost.PerHour()).To(BeNumerically("~", cost, float64(counts[name])*1e-6), name)
 		}
 	}).Should(Succeed())
 }
@@ -2520,7 +2520,7 @@ func driftBackedOff(nodePool *v1.NodePool) bool {
 // launchedNodeClaims returns the entries of the launched NodeClaims, the nodes disruption considers, with cluster
 // state's own objects.
 func launchedNodeClaims() []nodeclaim.Entry {
-	return entries.Where(cs.NodeClaims.List(client.UnsafeDisableDeepCopy), nodeclaim.Launched)
+	return state.Where(cs.NodeClaims.List(client.UnsafeDisableDeepCopy), nodeclaim.Launched)
 }
 
 // entryOfNode returns the entry of the launched NodeClaim whose Node is node, with cluster state's own objects, once
