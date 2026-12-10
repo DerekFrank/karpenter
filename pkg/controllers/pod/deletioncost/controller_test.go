@@ -20,9 +20,11 @@ import (
 	"context"
 	"time"
 
+	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -31,6 +33,7 @@ import (
 	crreconcile "sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 	"sigs.k8s.io/karpenter/pkg/controllers/pod/deletioncost"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -238,6 +241,49 @@ var _ = Describe("Controller", func() {
 		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(pod), observed)).To(Succeed())
 		Expect(observed.Annotations).To(HaveKey(corev1.PodDeletionCost),
 			"second reconcile must rank the newly-added node; if the cursor were advanced by the empty first reconcile, the second would short-circuit")
+	})
+
+	It("should retry on the same state after a failed reconcile (skip cursor is not advanced on error)", func() {
+		// Regression: the cursor used to be advanced at the unchanged-state check, ahead of the rest of Reconcile, so a
+		// mid-reconcile error left it advanced and the retry was silently dropped. The disrupted taint is what makes
+		// RankNodes reach the PDBs, and a PDB whose selector doesn't parse fails it. The API server rejects such a
+		// selector, so the PDBs are a store of their own over statetest's sources.
+		nodeClaims, nodes := test.NodeClaimsAndNodes(1, v1.NodeClaim{
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}},
+			Status:     v1.NodeClaimStatus{Allocatable: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}},
+		})
+		ExpectApplied(ctx, env.Client, nodePool)
+		nodes[0].Spec.Taints = append(nodes[0].Spec.Taints, v1.DisruptedNoScheduleTaint)
+		ExpectApplied(ctx, env.Client, nodeClaims[0], nodes[0])
+		pod := rsOwnedPod(test.PodOptions{NodeName: nodes[0].Name})
+		ExpectApplied(ctx, env.Client, pod)
+		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
+
+		srcs := statetest.NewObjects()
+		pdbs := clusterpdb.New(srcs.Source(&policyv1.PodDisruptionBudget{}))
+		DeferCleanup(pdbs.Close)
+		invalid := &policyv1.PodDisruptionBudget{
+			ObjectMeta: metav1.ObjectMeta{Name: "invalid", Namespace: pod.Namespace, UID: "invalid", ResourceVersion: "1"},
+			Spec: policyv1.PodDisruptionBudgetSpec{Selector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "app", Operator: metav1.LabelSelectorOpIn},
+			}}},
+		}
+		srcs.Put(invalid)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, pdbs.Reader, cs.NodePools, cs.InstanceTypes, queue)
+
+		_, err := controller.Reconcile(ctx)
+		Expect(err).To(HaveOccurred())
+
+		// Reuses the SAME controller instance so the ranked cursor survives.
+		srcs.Remove(invalid)
+		_, err = controller.Reconcile(ctx)
+		Expect(err).ToNot(HaveOccurred())
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
+
+		observed := &corev1.Pod{}
+		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(pod), observed)).To(Succeed())
+		Expect(observed.Annotations).To(HaveKey(corev1.PodDeletionCost),
+			"second reconcile must succeed after the first failed one; if it took the unchanged short-circuit, the cursor was advanced on error")
 	})
 
 	It("should skip when change detection finds no changes", func() {
