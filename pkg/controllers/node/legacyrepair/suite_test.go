@@ -117,7 +117,7 @@ var _ = Describe("Node Health", func() {
 		env.Clock.SetTime(time.Now())
 		cloudProvider.Reset()
 		cs = NewClusterState(ctx, env, cloudProvider)
-		healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
+		healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.Pods.Reader, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
 		register(healthController)
 
 		nodePool = test.NodePool()
@@ -145,7 +145,7 @@ var _ = Describe("Node Health", func() {
 			env.Clock.Step(60 * time.Minute)
 			expectApplied(nodePool, nodeClaim, node)
 			// Determine to delete unhealthy nodes
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.DeletionTimestamp).ToNot(BeNil())
@@ -170,7 +170,7 @@ var _ = Describe("Node Health", func() {
 			Expect(node.Status.Conditions).To(Equal(conditions))
 
 			env.Clock.Step(60 * time.Minute)
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.DeletionTimestamp).ToNot(BeNil())
@@ -191,7 +191,7 @@ var _ = Describe("Node Health", func() {
 			})
 			env.Clock.Step(60 * time.Minute)
 			expectApplied(nodePool, nodeClaim, foreign, node)
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 
 			for _, claim := range []*v1.NodeClaim{nodeClaim, foreign} {
 				claim = ExpectExists(ctx, env.Client, claim)
@@ -207,7 +207,7 @@ var _ = Describe("Node Health", func() {
 			env.Clock.Step(60 * time.Minute)
 			expectApplied(nodePool, nodeClaim, node)
 			// Determine to delete unhealthy nodes
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.DeletionTimestamp).To(BeNil())
@@ -221,7 +221,7 @@ var _ = Describe("Node Health", func() {
 			env.Clock.Step(60 * time.Minute)
 			expectApplied(nodePool, nodeClaim, node)
 			// Determine to delete unhealthy nodes
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.DeletionTimestamp).To(BeNil())
@@ -236,7 +236,7 @@ var _ = Describe("Node Health", func() {
 			env.Clock.Step(20 * time.Minute)
 			expectApplied(nodePool, nodeClaim, node)
 			// Determine to delete unhealthy nodes
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.DeletionTimestamp).To(BeNil())
@@ -251,7 +251,7 @@ var _ = Describe("Node Health", func() {
 			env.Clock.Step(60 * time.Minute)
 			expectApplied(nodePool, nodeClaim, node)
 			// Determine to delete unhealthy nodes
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.Annotations).To(HaveKeyWithValue(v1.NodeClaimTerminationTimestampAnnotationKey, env.Clock.Now().Format(time.RFC3339)))
@@ -267,7 +267,7 @@ var _ = Describe("Node Health", func() {
 			env.Clock.Step(60 * time.Minute)
 			expectApplied(nodePool, nodeClaim, node)
 			// Determine to delete unhealthy nodes
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.Annotations).To(HaveKeyWithValue(v1.NodeClaimTerminationTimestampAnnotationKey, env.Clock.Now().Format(time.RFC3339)))
@@ -284,7 +284,7 @@ var _ = Describe("Node Health", func() {
 			env.Clock.Step(60 * time.Minute)
 			expectApplied(nodePool, nodeClaim, node)
 			// Determine to delete unhealthy nodes
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.Annotations).To(HaveKeyWithValue(v1.NodeClaimTerminationTimestampAnnotationKey, terminationTime))
@@ -306,7 +306,7 @@ var _ = Describe("Node Health", func() {
 			}
 			// The controller is rebuilt over the policies as they are now, on a fresh State: a State derives node health once.
 			cs = NewClusterState(ctx, env, cloudProvider)
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.Pods.Reader, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:   "ValidUnhealthyCondition",
@@ -323,7 +323,7 @@ var _ = Describe("Node Health", func() {
 
 			env.Clock.Step(27 * time.Minute)
 
-			result := ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			result := ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 			Expect(result.RequeueAfter).To(BeNumerically("~", time.Minute*3, time.Second))
 		})
 		It("should return the requeue interval for the time between now and when the nodeClaim termination time", func() {
@@ -337,7 +337,7 @@ var _ = Describe("Node Health", func() {
 
 			env.Clock.Step(27 * time.Minute)
 
-			result := ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			result := ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 			Expect(result.RequeueAfter).To(BeNumerically("~", time.Minute*3, time.Second))
 		})
 	})
@@ -352,7 +352,7 @@ var _ = Describe("Node Health", func() {
 			}}
 			// The controller is rebuilt over the policies as they are now, on a fresh State: a State derives node health once.
 			cs = NewClusterState(ctx, env, cloudProvider)
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.Pods.Reader, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:               "BadNode",
@@ -362,7 +362,7 @@ var _ = Describe("Node Health", func() {
 			env.Clock.Step(60 * time.Minute)
 			expectApplied(nodePool, nodeClaim, node)
 
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.DeletionTimestamp).To(BeNil())
 		})
@@ -384,7 +384,7 @@ var _ = Describe("Node Health", func() {
 			}
 			// The controller is rebuilt over the policies as they are now, on a fresh State: a State derives node health once.
 			cs = NewClusterState(ctx, env, cloudProvider)
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.Pods.Reader, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:               "BadNode",
@@ -396,12 +396,12 @@ var _ = Describe("Node Health", func() {
 
 			// The reboot policy's 10m toleration doesn't apply; the replace policy waits its own 30m.
 			env.Clock.Step(15 * time.Minute)
-			result := ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			result := ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 			Expect(result.RequeueAfter).To(BeNumerically("~", 15*time.Minute, time.Second))
 			Expect(ExpectExists(ctx, env.Client, nodeClaim).DeletionTimestamp).To(BeNil())
 
 			env.Clock.Step(15 * time.Minute)
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 			Expect(ExpectExists(ctx, env.Client, nodeClaim).DeletionTimestamp).ToNot(BeNil())
 		})
 		It("should only match a policy with a reason regex when the condition reason matches", func() {
@@ -414,7 +414,7 @@ var _ = Describe("Node Health", func() {
 			}}
 			// The controller is rebuilt over the policies as they are now, on a fresh State: a State derives node health once.
 			cs = NewClusterState(ctx, env, cloudProvider)
-			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
+			healthController = legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.Pods.Reader, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
 			register(healthController)
 			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
 				Type:               "BadNode",
@@ -425,12 +425,12 @@ var _ = Describe("Node Health", func() {
 			env.Clock.Step(60 * time.Minute)
 			expectApplied(nodePool, nodeClaim, node)
 
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 			Expect(ExpectExists(ctx, env.Client, nodeClaim).DeletionTimestamp).To(BeNil())
 
 			node.Status.Conditions[len(node.Status.Conditions)-1].Reason = "Fatal"
 			expectApplied(node)
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 			Expect(ExpectExists(ctx, env.Client, nodeClaim).DeletionTimestamp).ToNot(BeNil())
 		})
 	})
@@ -453,7 +453,7 @@ var _ = Describe("Node Health", func() {
 			env.Clock.Step(60 * time.Minute)
 			expectApplied(nodePool, nodeClaim, node)
 			// Determine to delete unhealthy nodes
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.DeletionTimestamp).ToNot(BeNil())
@@ -468,7 +468,7 @@ var _ = Describe("Node Health", func() {
 			env.Clock.Step(60 * time.Minute)
 			expectApplied(nodePool, nodeClaim, node)
 			// Determine to delete unhealthy nodes
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.DeletionTimestamp).ToNot(BeNil())
@@ -495,14 +495,14 @@ var _ = Describe("Node Health", func() {
 			// Determine if we should delete unhealthy nodes
 			nodeOne := nodes[0]
 			nodeClaimOne := nodeClaims[0]
-			result := ExpectObjectReconciled(ctx, env.Client, healthController, nodeOne)
+			result := ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(nodeOne))
 			Expect(result.RequeueAfter).To(BeZero())
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaimOne)
 			Expect(nodeClaim.DeletionTimestamp).To(BeNil())
 
 			nodeTwo := nodes[1]
 			nodeClaimTwo := nodeClaims[1]
-			result = ExpectObjectReconciled(ctx, env.Client, healthController, nodeTwo)
+			result = ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(nodeTwo))
 			Expect(result.RequeueAfter).To(BeZero())
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaimTwo)
 			Expect(nodeClaim.DeletionTimestamp).To(BeNil())
@@ -525,21 +525,21 @@ var _ = Describe("Node Health", func() {
 			// Determine if we should delete unhealthy nodes
 			nodeOne := nodes[0]
 			nodeClaimOne := nodeClaims[0]
-			result := ExpectObjectReconciled(ctx, env.Client, healthController, nodeOne)
+			result := ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(nodeOne))
 			Expect(result.RequeueAfter).To(BeZero())
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaimOne)
 			Expect(nodeClaim.DeletionTimestamp).To(BeNil())
 
 			nodeTwo := nodes[1]
 			nodeClaimTwo := nodeClaims[1]
-			result = ExpectObjectReconciled(ctx, env.Client, healthController, nodeTwo)
+			result = ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(nodeTwo))
 			Expect(result.RequeueAfter).To(BeZero())
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaimTwo)
 			Expect(nodeClaim.DeletionTimestamp).To(BeNil())
 
 			nodeThree := nodes[2]
 			nodeClaimThree := nodeClaims[2]
-			result = ExpectObjectReconciled(ctx, env.Client, healthController, nodeThree)
+			result = ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(nodeThree))
 			Expect(result.RequeueAfter).To(BeZero())
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaimThree)
 			Expect(nodeClaim.DeletionTimestamp).To(BeNil())
@@ -565,7 +565,7 @@ var _ = Describe("Node Health", func() {
 
 			env.Clock.Step(60 * time.Minute)
 			// Determine to delete unhealthy nodes
-			ExpectObjectReconciled(ctx, env.Client, healthController, nodes[0])
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(nodes[0]))
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaims[0])
 			Expect(nodeClaim.DeletionTimestamp).ToNot(BeNil())
 		})
@@ -580,7 +580,7 @@ var _ = Describe("Node Health", func() {
 			env.Clock.Step(60 * time.Minute)
 			expectApplied(nodePool, nodeClaim, node)
 
-			ExpectObjectReconciled(ctx, env.Client, healthController, node)
+			ExpectReconcileSucceeded(ctx, healthController, client.ObjectKeyFromObject(node))
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.DeletionTimestamp).ToNot(BeNil())
 
@@ -604,7 +604,7 @@ var _ = Describe("LegacyRepair Wakes", func() {
 	// start builds the controller over the cloud provider's policies as they are, and starts its conditions source.
 	start := func() {
 		cs = NewClusterState(ctx, env, cloudProvider)
-		c := legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
+		c := legacyrepair.NewController(env.Overlay, cloudProvider, cs.Nodes, cs.NodeClaims, cs.Pods.Reader, cs.NodePools.Reader, cs.Cluster.Reader, cs.NodePoolsUnhealthy, cs.ClusterUnhealthy, env.Clock, recorder)
 		register(c)
 		wakes = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		DeferCleanup(wakes.ShutDown)

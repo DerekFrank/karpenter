@@ -19,9 +19,10 @@ package reboot_test
 import (
 	"context"
 	"fmt"
-	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"testing"
 	"time"
+
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
@@ -32,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -96,7 +98,7 @@ var _ = BeforeEach(func() {
 	cs = NewClusterState(options.ToContext(ctx, test.Options()), env, cloudProvider)
 	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, cs.NodeClaims.Reader))
 	rebootController = reboot.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, cs.Pods, queue, recorder), recorder,
-		cs.Nodes)
+		cs.NodeClaims, cs.Nodes)
 })
 
 var _ = Describe("Reboot Lifecycle", func() {
@@ -171,7 +173,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 		storedNode := ExpectExists(ctx, env.Client, node).DeepCopy()
 
 		stepPastDrainFloor()
-		result := ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+		result := ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 		Expect(result.IsZero()).To(BeTrue())
 		Expect(cloudProvider.RebootCalls).To(BeEmpty())
@@ -188,7 +190,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 		It("holds a drained reboot for minDrainTime before issuing, even when there is nothing to drain", func() {
 			nodeClaim.Annotations = lo.Assign(nodeClaim.Annotations, map[string]string{v1.RebootTerminationGracePeriodAnnotationKey: "1m"})
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-			result := ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			result := ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			Expect(cloudProvider.RebootCalls).To(BeEmpty())
 			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
 			Expect(result.RequeueAfter).To(BeNumerically("<=", 5*time.Second))
@@ -196,14 +198,14 @@ var _ = Describe("Reboot Lifecycle", func() {
 			Expect(hasRebootTaint(node)).To(BeTrue())
 
 			stepPastDrainFloor()
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			Expect(cloudProvider.RebootCalls).To(HaveLen(1))
 		})
 
 		It("issues the reboot and transitions to RebootIssued", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 			stepPastDrainFloor()
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			Expect(cloudProvider.RebootCalls).To(HaveLen(1))
 
@@ -231,17 +233,17 @@ var _ = Describe("Reboot Lifecycle", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 			// Initialized went Unknown well before the reboot.
 			env.Clock.Step(30 * time.Minute)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			Expect(cloudProvider.RebootCalls).To(HaveLen(1))
 
 			env.Clock.Step(10 * time.Minute)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.DeletionTimestamp.IsZero()).To(BeTrue())
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting).Reason).To(Equal(v1.RebootReasonIssued))
 
 			env.Clock.Step(11 * time.Minute)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			expectReplaced(nodeClaim, "recovery_timeout")
 		})
 
@@ -249,7 +251,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			repairDisabled := options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodeRepair: new(false)}}))
 			ExpectApplied(repairDisabled, env.Client, nodePool, nodeClaim, node)
 			stepPastDrainFloor()
-			ExpectObjectReconciled(repairDisabled, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(repairDisabled, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			Expect(cloudProvider.RebootCalls).To(HaveLen(1))
 			Expect(ExpectExists(ctx, env.Client, nodeClaim).StatusConditions().Get(v1.ConditionTypeRebooting).Reason).To(Equal(v1.RebootReasonIssued))
@@ -259,7 +261,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			// Episode 1: issue and succeed.
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 			stepPastDrainFloor()
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			Expect(cloudProvider.RebootCalls).To(HaveLen(1))
 			firstID := cloudProvider.RebootOperationIDs[0]
 
@@ -268,7 +270,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
 			ExpectApplied(ctx, env.Client, node)
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting).Reason).To(Equal(v1.RebootReasonSucceeded))
 			// Episode-scoped state must not leak into the next reboot.
@@ -283,7 +285,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			nodeClaim.StatusConditions(status.WithClock(env.Clock)).SetTrueWithReason(v1.ConditionTypeRebooting, v1.RebootReasonRequested, "reboot requested again")
 			ExpectApplied(ctx, env.Client, nodeClaim)
 			stepPastDrainFloor()
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			// Must issue again rather than treating stale state as a completed reboot.
 			Expect(cloudProvider.RebootCalls).To(HaveLen(2))
@@ -297,7 +299,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			cloudProvider.NextRebootErr = cloudprovider.NewNodeRebootNotImplementedError()
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 			stepPastDrainFloor()
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			node = ExpectExists(ctx, env.Client, node)
 			Expect(hasRebootTaint(node)).To(BeFalse())
@@ -309,7 +311,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 				cloudProvider.NextRebootErr = err
 				ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 				stepPastDrainFloor()
-				ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+				ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 				Expect(cloudProvider.RebootCalls).To(BeEmpty())
 				expectReplaced(nodeClaim, "provider_error")
@@ -322,7 +324,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			cloudProvider.NextRebootErr = fmt.Errorf("throttled")
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 			stepPastDrainFloor()
-			_ = ExpectObjectReconcileFailed(ctx, env.Client, rebootController, nodeClaim)
+			_ = ExpectReconciledFailed(ctx, rebootController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 
 			Expect(cloudProvider.RebootCalls).To(BeEmpty())
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
@@ -337,7 +339,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			})
 			node.Status.NodeInfo.BootID = "boot-2"
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			Expect(cloudProvider.RebootCalls).To(BeEmpty())
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
@@ -348,7 +350,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			nodeClaim.Annotations = lo.Assign(nodeClaim.Annotations, map[string]string{v1.RebootTerminationGracePeriodAnnotationKey: "10m"})
 			pod := test.Pod(test.PodOptions{NodeName: node.Name})
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node, pod)
-			result := ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			result := ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			Expect(cloudProvider.RebootCalls).To(BeEmpty())
 			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
@@ -371,13 +373,13 @@ var _ = Describe("Reboot Lifecycle", func() {
 			pod := test.Pod(test.PodOptions{NodeName: node.Name, Phase: corev1.PodRunning})
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node, dsPod, pod)
 
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			Expect(queue.Has(pod)).To(BeTrue())
 			Expect(queue.Has(dsPod)).To(BeFalse())
 
 			ExpectDeleted(ctx, env.Client, pod)
 			stepPastDrainFloor()
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			Expect(cloudProvider.RebootCalls).To(HaveLen(1))
 			Expect(queue.Has(dsPod)).To(BeFalse())
 			Expect(ExpectExists(ctx, env.Client, dsPod).DeletionTimestamp.IsZero()).To(BeTrue())
@@ -402,12 +404,12 @@ var _ = Describe("Reboot Lifecycle", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node, pdbBlocked, doNotDisrupt, pdb)
 			pods := []*corev1.Pod{pdbBlocked, doNotDisrupt}
 
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			for _, pod := range pods {
 				ExpectObjectReconciled(ctx, env.Client, queue, pod)
 			}
 			env.Clock.Step(45 * time.Second)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			for _, pod := range pods {
 				ExpectObjectReconciled(ctx, env.Client, queue, pod)
 				Expect(ExpectExists(ctx, env.Client, pod).DeletionTimestamp.IsZero()).To(BeTrue())
@@ -415,7 +417,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			Expect(cloudProvider.RebootCalls).To(BeEmpty())
 
 			env.Clock.Step(30 * time.Second)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			Expect(cloudProvider.RebootCalls).To(HaveLen(1))
 			for _, pod := range pods {
 				ExpectObjectReconciled(ctx, env.Client, queue, pod)
@@ -427,7 +429,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 		It("issues a forceful (0s) reboot immediately, leaving pods on the node", func() {
 			pod := test.Pod(test.PodOptions{NodeName: node.Name, Phase: corev1.PodRunning})
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node, pod)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			Expect(cloudProvider.RebootCalls).To(HaveLen(1))
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
@@ -441,11 +443,11 @@ var _ = Describe("Reboot Lifecycle", func() {
 			cloudProvider.NextRebootErr = fmt.Errorf("throttled")
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 			stepPastDrainFloor()
-			_ = ExpectObjectReconcileFailed(ctx, env.Client, rebootController, nodeClaim)
+			_ = ExpectReconciledFailed(ctx, rebootController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 			Expect(cloudProvider.RebootCalls).To(BeEmpty())
 
 			env.Clock.Step(6 * time.Minute)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			Expect(cloudProvider.RebootCalls).To(BeEmpty())
 			expectReplaced(nodeClaim, "provider_error")
@@ -461,13 +463,13 @@ var _ = Describe("Reboot Lifecycle", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 
 			// First reconcile re-seeds the issuance timer.
-			_ = ExpectObjectReconcileFailed(ctx, env.Client, rebootController, nodeClaim)
+			_ = ExpectReconciledFailed(ctx, rebootController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting).Reason).To(Equal(v1.RebootReasonRequested))
 
 			// The re-seeded timer still enforces the timeout.
 			env.Clock.Step(6 * time.Minute)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			expectReplaced(nodeClaim, "provider_error")
 		})
 
@@ -476,11 +478,11 @@ var _ = Describe("Reboot Lifecycle", func() {
 			delete(nodeClaim.Annotations, v1.RebootTerminationGracePeriodAnnotationKey)
 			pod := test.Pod(test.PodOptions{NodeName: node.Name})
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node, pod)
-			result := ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			result := ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			Expect(result.RequeueAfter).To(Equal(15 * time.Second))
 
 			env.Clock.Step(24 * time.Hour)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			Expect(cloudProvider.RebootCalls).To(BeEmpty())
 			ExpectExists(ctx, env.Client, pod)
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
@@ -489,7 +491,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 
 			// Once the node is empty, the reboot issues.
 			ExpectDeleted(ctx, env.Client, pod)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			Expect(cloudProvider.RebootCalls).To(HaveLen(1))
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting).Reason).To(Equal(v1.RebootReasonIssued))
@@ -497,26 +499,26 @@ var _ = Describe("Reboot Lifecycle", func() {
 
 		It("fails when the node is gone before the drain and the issuance timeout elapses", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim) // node intentionally not applied
-			result := ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			result := ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
 			Expect(ExpectExists(ctx, env.Client, nodeClaim).StatusConditions().Get(v1.ConditionTypeRebooting).Reason).To(Equal(v1.RebootReasonRequested))
 
 			env.Clock.Step(6 * time.Minute)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			expectReplaced(nodeClaim, "provider_error")
 		})
 
 		It("fails with invalid_request when the reboot termination grace period is malformed", func() {
 			nodeClaim.Annotations[v1.RebootTerminationGracePeriodAnnotationKey] = "5min"
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			expectInvalidRequest(nodeClaim)
 		})
 
 		It("fails with invalid_request when the reboot termination grace period is negative", func() {
 			nodeClaim.Annotations[v1.RebootTerminationGracePeriodAnnotationKey] = "-5m"
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			expectInvalidRequest(nodeClaim)
 		})
 	})
@@ -536,7 +538,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			// Simulate a crash after status was updated but before the label was cleared.
 			node.Labels[v1.NodeInitializedLabelKey] = "true"
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			node = ExpectExists(ctx, env.Client, node)
 			Expect(node.Labels).ToNot(HaveKey(v1.NodeInitializedLabelKey))
@@ -544,7 +546,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 
 		It("stays issued while the node has not rebooted", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-			result := ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			result := ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
@@ -557,7 +559,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			node.Status.NodeInfo.BootID = "boot-2"
 			node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse}}
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			node = ExpectExists(ctx, env.Client, node)
 			Expect(hasRebootTaint(node)).To(BeFalse())
@@ -566,15 +568,15 @@ var _ = Describe("Reboot Lifecycle", func() {
 			Expect(recorder.Calls(events.RebootObserved)).To(Equal(1))
 		})
 
-		It("records a success once when a stale cached NodeClaim is reconciled again", func() {
+		It("records a success once when the NodeClaim is reconciled again", func() {
 			node.Status.NodeInfo.BootID = "boot-2"
 			node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-			stale := ExpectExists(ctx, env.Client, nodeClaim).DeepCopy()
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
-			_, err := rebootController.Reconcile(ctx, stale)
-			Expect(err).To(HaveOccurred())
+			// The NodeClaim store serves the success as soon as its write returns, so the next reconcile never reads the
+			// NodeClaim from before it.
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			ExpectMetricCounterValue(reboot.RebootsTotal, 1, map[string]string{"result": "succeeded"})
 			ExpectMetricHistogramSampleCountValue("karpenter_nodes_reboot_recovery_duration_seconds", 1, map[string]string{})
 		})
@@ -584,7 +586,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			node.Status.NodeInfo.BootID = "boot-2"
 			node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			cond := nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting)
@@ -602,7 +604,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 		It("fails with recovery_timeout when the observation window elapses without recovery", func() {
 			env.Clock.Step(21 * time.Minute)
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			node = ExpectExists(ctx, env.Client, node)
 			Expect(hasRebootTaint(node)).To(BeFalse())
@@ -616,8 +618,8 @@ var _ = Describe("Reboot Lifecycle", func() {
 
 			failingClient := &nodeClaimDeleteErrorClient{Client: env.Overlay, err: fmt.Errorf("injected delete failure")}
 			failing := reboot.NewController(env.Clock, failingClient, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, cs.Pods, queue, recorder), recorder,
-				cs.Nodes)
-			_ = ExpectObjectReconcileFailed(ctx, env.Client, failing, nodeClaim)
+				cs.NodeClaims, cs.Nodes)
+			_ = ExpectReconciledFailed(ctx, failing, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 
 			// Failed delete leaves the reboot active so replacement can be retried.
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
@@ -625,11 +627,11 @@ var _ = Describe("Reboot Lifecycle", func() {
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting).IsTrue()).To(BeTrue())
 			Expect(recorder.Calls(events.RebootFailed)).To(Equal(0))
 
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			expectReplaced(nodeClaim, "recovery_timeout")
 
 			// Once deleting, termination owns the NodeClaim.
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 			Expect(recorder.Calls(events.RebootFailed)).To(Equal(1))
 		})
 
@@ -638,7 +640,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			nodeClaim.Finalizers = append(nodeClaim.Finalizers, "test.karpenter.sh/hold")
 			env.Clock.Step(21 * time.Minute)
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			expectReplaced(nodeClaim, "recovery_timeout")
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
@@ -653,7 +655,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			nodeClaim.Annotations[v1.NodeClaimTerminationTimestampAnnotationKey] = earlier
 			nodeClaim.Finalizers = append(nodeClaim.Finalizers, "test.karpenter.sh/hold")
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			expectReplaced(nodeClaim, "recovery_timeout")
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
@@ -666,7 +668,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			nodeClaim.Finalizers = append(nodeClaim.Finalizers, "test.karpenter.sh/hold")
 			env.Clock.Step(21 * time.Minute)
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			expectReplaced(nodeClaim, "recovery_timeout")
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
@@ -677,14 +679,14 @@ var _ = Describe("Reboot Lifecycle", func() {
 		It("fails when the node is gone and the deadline has elapsed", func() {
 			env.Clock.Step(21 * time.Minute)
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			expectReplaced(nodeClaim, "recovery_timeout")
 		})
 
 		It("keeps polling when the node is gone but the deadline has not elapsed", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-			result := ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
+			result := ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
 
 			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)

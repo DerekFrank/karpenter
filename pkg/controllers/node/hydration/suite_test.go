@@ -20,6 +20,7 @@ import (
 	"context"
 	"testing"
 
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -48,6 +49,7 @@ import (
 var ctx context.Context
 var hydrationController *hydration.Controller
 var nodeState *clusternodeclaim.Store
+var nodeStore clusternode.Reader
 var env *test.Environment
 var cloudProvider *fake.CloudProvider
 
@@ -67,7 +69,8 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	cs := NewClusterState(ctx, env, cloudProvider)
 	nodeState = cs.NodeClaims
-	hydrationController = hydration.NewController(env.Overlay, cloudProvider, nodeState)
+	nodeStore = cs.Nodes.Reader
+	hydrationController = hydration.NewController(env.Overlay, cloudProvider, nodeState, nodeStore)
 })
 
 var _ = AfterSuite(func() {
@@ -121,7 +124,7 @@ var _ = Describe("Hydration Wakes", func() {
 	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
 	BeforeEach(func() {
 		nodes = nodeState
-		c := hydration.NewController(env.Overlay, cloudProvider, nodes)
+		c := hydration.NewController(env.Overlay, cloudProvider, nodes, nodeStore)
 		m, err := controllerruntime.NewManager(env.Config, controllerruntime.Options{
 			Scheme:     scheme.Scheme,
 			Metrics:    metricsserver.Options{BindAddress: "0"},

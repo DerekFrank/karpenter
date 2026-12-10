@@ -26,11 +26,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodepool/hash"
+	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -51,7 +53,11 @@ func TestAPIs(t *testing.T) {
 var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(v1alpha1.CRDs...))
 	cp = fake.NewCloudProvider()
-	nodePoolController = hash.NewController(env.Overlay, cp)
+})
+
+var _ = BeforeEach(func() {
+	cs := NewClusterState(options.ToContext(ctx, test.Options()), env, cp)
+	nodePoolController = hash.NewController(env.Overlay, cp, cs.NodePools, cs.NodeClaims.Reader)
 })
 
 var _ = AfterSuite(func() {
@@ -100,7 +106,7 @@ var _ = Describe("Static Drift Hash", func() {
 			Name:  "default",
 		}
 		ExpectApplied(ctx, env.Client, nodePool)
-		ExpectObjectReconciled(ctx, env.Client, nodePoolController, nodePool)
+		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		_, ok := nodePool.Annotations[v1.NodePoolHashAnnotationKey]
 		Expect(ok).To(BeFalse())
@@ -108,7 +114,7 @@ var _ = Describe("Static Drift Hash", func() {
 	// TODO we should split this out into a DescribeTable
 	It("should update the drift hash when NodePool static field is updated", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
-		ExpectObjectReconciled(ctx, env.Client, nodePoolController, nodePool)
+		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 
 		expectedHash := nodePool.Hash()
@@ -117,7 +123,7 @@ var _ = Describe("Static Drift Hash", func() {
 		nodePool.Spec.Template.Labels = map[string]string{"keyLabeltest": "valueLabeltest"}
 		nodePool.Spec.Template.Annotations = map[string]string{"keyAnnotation2": "valueAnnotation2", "keyAnnotation": "valueAnnotation"}
 		ExpectApplied(ctx, env.Client, nodePool)
-		ExpectObjectReconciled(ctx, env.Client, nodePoolController, nodePool)
+		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 
 		expectedHashTwo := nodePool.Hash()
@@ -125,7 +131,7 @@ var _ = Describe("Static Drift Hash", func() {
 	})
 	It("should not update the drift hash when NodePool behavior field is updated", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
-		ExpectObjectReconciled(ctx, env.Client, nodePoolController, nodePool)
+		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 
 		expectedHash := nodePool.Hash()
@@ -141,7 +147,7 @@ var _ = Describe("Static Drift Hash", func() {
 		}
 		nodePool.Spec.Weight = new(int32(80))
 		ExpectApplied(ctx, env.Client, nodePool)
-		ExpectObjectReconciled(ctx, env.Client, nodePoolController, nodePool)
+		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 
 		Expect(nodePool.Annotations).To(HaveKeyWithValue(v1.NodePoolHashAnnotationKey, expectedHash))
@@ -153,7 +159,7 @@ var _ = Describe("Static Drift Hash", func() {
 		}
 		ExpectApplied(ctx, env.Client, nodePool)
 
-		ExpectObjectReconciled(ctx, env.Client, nodePoolController, nodePool)
+		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 
 		expectedHash := nodePool.Hash()
@@ -186,7 +192,7 @@ var _ = Describe("Static Drift Hash", func() {
 
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaimOne, nodeClaimTwo)
 
-		ExpectObjectReconciled(ctx, env.Client, nodePoolController, nodePool)
+		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		nodeClaimOne = ExpectExists(ctx, env.Client, nodeClaimOne)
 		nodeClaimTwo = ExpectExists(ctx, env.Client, nodeClaimTwo)
@@ -213,7 +219,7 @@ var _ = Describe("Static Drift Hash", func() {
 		})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 
-		ExpectObjectReconciled(ctx, env.Client, nodePoolController, nodePool)
+		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 
@@ -242,7 +248,7 @@ var _ = Describe("Static Drift Hash", func() {
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDrifted)
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 
-		ExpectObjectReconciled(ctx, env.Client, nodePoolController, nodePool)
+		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 
 		// Expect NodeClaims hash to not have been updated

@@ -130,11 +130,11 @@ var _ = Describe("Termination", func() {
 			ExpectApplied(ctx, env.Client, node, nodeClaim)
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Taint and Start Drain
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Taint and Start Drain
 			env.Clock.Step(2 * termination.MinDrainTime)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Drain, VolumeDetachment, InstanceTerminationInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Drain, VolumeDetachment, InstanceTerminationInitiation
 
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationValidation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationValidation
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		It("should delete nodes without nodeclaims", func() {
@@ -143,7 +143,7 @@ var _ = Describe("Termination", func() {
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 			// Drain + VolumeDetachment + InstanceTermination (skipped)
 			// We don't requeue because we're not updating the status condition of a NodeClaim
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		It("should delete nodes with duplicate nodeclaims", func() {
@@ -154,7 +154,7 @@ var _ = Describe("Termination", func() {
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 			// Drain + VolumeDetachment + InstanceTermination (skipped)
 			// We don't requeue because we're not updating the status condition of a NodeClaim
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		It("should ignore nodes not managed by this Karpenter instance", func() {
@@ -163,7 +163,7 @@ var _ = Describe("Termination", func() {
 			ExpectApplied(ctx, env.Client, node)
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))
 			ExpectExists(ctx, env.Client, node)
 		})
 		It("should not delete another provider's NodeClaim that shares a managed Node's providerID", func() {
@@ -177,7 +177,7 @@ var _ = Describe("Termination", func() {
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 
 			// No managed NodeClaim has the providerID, so the Node terminates as one without a NodeClaim.
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))
 			ExpectNotFound(ctx, env.Client, node)
 			foreign = ExpectExists(ctx, env.Client, foreign)
 			Expect(foreign.DeletionTimestamp.IsZero()).To(BeTrue())
@@ -188,16 +188,16 @@ var _ = Describe("Termination", func() {
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Taint and Start Drain
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Taint and Start Drain
 			env.Clock.Step(2 * termination.MinDrainTime)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Drain, VolumeDetachment, InstanceTerminationInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Drain, VolumeDetachment, InstanceTerminationInitiation
 			nc := ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nc.StatusConditions().Get(v1.ConditionTypeInstanceTerminating).IsTrue()).To(BeTrue())
 			ExpectNodeExists(ctx, env.Client, node.Name)
 
 			// The final reconciliation should call get, see the "instance" is terminated, and remove the node.
 			// We should have deleted the NodeClaim from the node termination controller, so removing it's finalizer should result in it being removed.
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))
 			ExpectFinalizersRemoved(ctx, env.Client, nodeClaim)
 			ExpectNotFound(ctx, env.Client, node, nodeClaim)
 		})
@@ -221,7 +221,7 @@ var _ = Describe("Termination", func() {
 					go func(node *corev1.Node) {
 						defer GinkgoRecover()
 						defer wg.Done()
-						ExpectObjectReconciled(ctx, env.Client, terminationController, node)
+						ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))
 						if i == 0 {
 							env.Clock.Step(2 * termination.MinDrainTime)
 						}
@@ -251,7 +251,7 @@ var _ = Describe("Termination", func() {
 			ExpectManualBinding(ctx, env.Client, pod, node)
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			// We only reconcile once since this label should be applied before draining the node
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 			Expect(node.Labels[corev1.LabelNodeExcludeBalancers]).Should(Equal("karpenter"))
@@ -269,7 +269,7 @@ var _ = Describe("Termination", func() {
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 			env.Clock.Step(2 * termination.MinDrainTime)
 			Expect(queue.Has(podSkip)).To(BeFalse())
 			ExpectObjectReconciled(ctx, env.Client, queue, podEvict)
@@ -283,8 +283,8 @@ var _ = Describe("Termination", func() {
 
 			// Reconcile to delete node
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationValidation
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		It("should not evict pods that tolerate karpenter disruption taint with exists operator", func() {
@@ -300,7 +300,7 @@ var _ = Describe("Termination", func() {
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 			Expect(queue.Has(podSkip)).To(BeFalse())
 			env.Clock.Step(2 * termination.MinDrainTime)
 			ExpectObjectReconciled(ctx, env.Client, queue, podEvict)
@@ -316,8 +316,8 @@ var _ = Describe("Termination", func() {
 
 			// Reconcile to delete node
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationValidation
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		It("should evict pods that tolerate the node.kubernetes.io/unschedulable taint", func() {
@@ -331,7 +331,7 @@ var _ = Describe("Termination", func() {
 			// Trigger Termination Controller
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 			env.Clock.Step(2 * termination.MinDrainTime)
 			ExpectObjectReconciled(ctx, env.Client, queue, podEvict)
 
@@ -344,8 +344,8 @@ var _ = Describe("Termination", func() {
 
 			// Reconcile to delete node
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationValidation
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		It("should delete nodes that have pods without an ownerRef", func() {
@@ -360,7 +360,7 @@ var _ = Describe("Termination", func() {
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 			env.Clock.Step(2 * termination.MinDrainTime)
 			ExpectObjectReconciled(ctx, env.Client, queue, pod)
 
@@ -375,8 +375,8 @@ var _ = Describe("Termination", func() {
 
 			// Reconcile node to evict pod and delete node
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationValidation
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		It("should delete nodes with terminal pods", func() {
@@ -393,10 +393,10 @@ var _ = Describe("Termination", func() {
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 			// Trigger Termination Controller, which should ignore these pods and delete the node
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Taint and DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Taint and DrainInitiation
 			env.Clock.Step(2 * termination.MinDrainTime)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // Drain, VolumeDetachment, InstanceTerminationInitiation
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // Drain, VolumeDetachment, InstanceTerminationInitiation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationValidation
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		It("should fail to evict pods that violate a PDB", func() {
@@ -421,7 +421,7 @@ var _ = Describe("Termination", func() {
 			// Trigger Termination Controller
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 			env.Clock.Step(2 * termination.MinDrainTime)
 
 			// Expect node to exist and be draining
@@ -442,8 +442,8 @@ var _ = Describe("Termination", func() {
 
 			// Reconcile to delete node
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationValidation
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		It("should evict pods in order and wait until pods are fully deleted", func() {
@@ -491,7 +491,7 @@ var _ = Describe("Termination", func() {
 				for _, p := range podGroup {
 					ExpectPodExists(ctx, env.Client, p.Name, p.Namespace)
 				}
-				ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
+				ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))
 				ExpectNodeWithNodeClaimDraining(env.Client, node.Name)
 				for _, pod := range podGroup {
 					ExpectObjectReconciled(ctx, env.Client, queue, pod)
@@ -512,8 +512,8 @@ var _ = Describe("Termination", func() {
 			// Reconcile to delete node
 			env.Clock.Step(2 * termination.MinDrainTime)
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationValidation
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		It("should evict non-critical pods first", func() {
@@ -527,7 +527,7 @@ var _ = Describe("Termination", func() {
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation (non-critical)
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation (non-critical)
 			ExpectObjectReconciled(ctx, env.Client, queue, podEvict)
 
 			// Expect node to exist and be draining
@@ -539,7 +539,7 @@ var _ = Describe("Termination", func() {
 
 			// Expect the critical pods to be evicted and deleted
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation (critical)
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation (critical)
 			ExpectObjectReconciled(ctx, env.Client, queue, podNodeCritical)
 			ExpectObjectReconciled(ctx, env.Client, queue, podClusterCritical)
 
@@ -550,8 +550,8 @@ var _ = Describe("Termination", func() {
 			// Reconcile to delete node
 			env.Clock.Step(2 * termination.MinDrainTime)
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationValidation
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		It("should not evict static pods", func() {
@@ -573,7 +573,7 @@ var _ = Describe("Termination", func() {
 
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 			ExpectObjectReconciled(ctx, env.Client, queue, podEvict)
 
 			// Expect mirror pod to not be queued for eviction
@@ -591,8 +591,8 @@ var _ = Describe("Termination", func() {
 			// Reconcile to delete node
 			env.Clock.Step(2 * termination.MinDrainTime)
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationValidation
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		It("should not delete nodes until all pods are deleted", func() {
@@ -603,7 +603,7 @@ var _ = Describe("Termination", func() {
 			// Trigger Termination Controller
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 			ExpectObjectReconciled(ctx, env.Client, queue, pods[0])
 			ExpectObjectReconciled(ctx, env.Client, queue, pods[1])
 
@@ -617,7 +617,7 @@ var _ = Describe("Termination", func() {
 			// Expect node to exist and be draining, but not deleted
 			env.Clock.Step(2 * termination.MinDrainTime)
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainValidation
 			ExpectNodeWithNodeClaimDraining(env.Client, node.Name)
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrained).IsUnknown()).To(BeTrue())
@@ -627,15 +627,15 @@ var _ = Describe("Termination", func() {
 
 			// Expect node to exist and be draining, but not deleted
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Drain Validation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Drain Validation
 			ExpectNodeWithNodeClaimDraining(env.Client, node.Name)
 
 			ExpectDeleted(ctx, env.Client, pods[0])
 
 			// Reconcile to delete node
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationValidation
 			ExpectNotFound(ctx, env.Client, node)
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrained).IsTrue()).To(BeTrue())
@@ -650,7 +650,7 @@ var _ = Describe("Termination", func() {
 			// Trigger Termination Controller
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 			ExpectObjectReconciled(ctx, env.Client, queue, pods[0])
 			ExpectObjectReconciled(ctx, env.Client, queue, pods[1])
 
@@ -660,7 +660,7 @@ var _ = Describe("Termination", func() {
 			// Expect node to exist and be draining, but not deleted
 			env.Clock.Step(2 * termination.MinDrainTime)
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainValidation
 			ExpectNodeWithNodeClaimDraining(env.Client, node.Name)
 
 			// After this, the node still has one pod that is evicting.
@@ -671,7 +671,7 @@ var _ = Describe("Termination", func() {
 
 			// Reconcile to delete node
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		It("should not delete nodes with no underlying instance if the node is still Ready", func() {
@@ -681,7 +681,7 @@ var _ = Describe("Termination", func() {
 			// Trigger Termination Controller
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 			ExpectObjectReconciled(ctx, env.Client, queue, pods[0])
 			ExpectObjectReconciled(ctx, env.Client, queue, pods[1])
 
@@ -691,7 +691,7 @@ var _ = Describe("Termination", func() {
 			// Expect node to exist and be draining, but not deleted
 			env.Clock.Step(2 * termination.MinDrainTime)
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainValidation
 			ExpectNodeWithNodeClaimDraining(env.Client, node.Name)
 
 			// After this, the node still has one pod that is evicting.
@@ -703,7 +703,7 @@ var _ = Describe("Termination", func() {
 			// Reconcile to try to delete the node, but don't succeed because the readiness condition
 			// of the node still won't let us delete it
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectObjectReconciled(ctx, env.Client, terminationController, node)
+			ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))
 			ExpectExists(ctx, env.Client, node)
 		})
 		It("should bypass pods which are stuck terminating past their grace period", func() {
@@ -713,7 +713,7 @@ var _ = Describe("Termination", func() {
 
 			// Before grace period, node should not delete
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 			ExpectObjectReconciled(ctx, env.Client, queue, pod)
 
 			ExpectNodeExists(ctx, env.Client, node.Name)
@@ -723,8 +723,8 @@ var _ = Describe("Termination", func() {
 			// to eliminate test-flakiness we reset the time to current time + 90 seconds instead of just advancing
 			// the clock by 90 seconds.
 			env.Clock.SetTime(time.Now().Add(90 * time.Second))
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationValidation
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		It("should not evict a new pod with the same name using the old pod's eviction queue key", func() {
@@ -740,7 +740,7 @@ var _ = Describe("Termination", func() {
 			// Trigger Termination Controller
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 
 			// Don't trigger a call into the queue to make sure that we effectively aren't triggering eviction
 			// We'll use this to try to leave pods in the queue
@@ -752,8 +752,8 @@ var _ = Describe("Termination", func() {
 			ExpectDeleted(ctx, env.Client, pod)
 
 			env.Clock.Step(2 * termination.MinDrainTime)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationValidation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // DrainValidation, VolumeDetachment, InstanceTerminationInitiation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationValidation
 			ExpectNotFound(ctx, env.Client, node)
 
 			// Expect that the old pod's key still exists in the queue
@@ -801,7 +801,7 @@ var _ = Describe("Termination", func() {
 
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			env.Clock.Step(2 * termination.MinDrainTime)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 			ExpectObjectReconciled(ctx, env.Client, queue, pod)
 
 			ExpectNodeExists(ctx, env.Client, node.Name)
@@ -835,7 +835,7 @@ var _ = Describe("Termination", func() {
 			ExpectApplied(ctx, env.Client, node, nodeClaim, nodePool, podNonCritical, podCritical)
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			env.Clock.Step(2 * termination.MinDrainTime)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 			ExpectObjectReconciled(ctx, env.Client, queue, podCritical)
 
 			podCritical = ExpectExists(ctx, env.Client, podCritical)
@@ -862,7 +862,7 @@ var _ = Describe("Termination", func() {
 
 			// expect pod still exists
 			env.Clock.Step(90 * time.Second)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 			ExpectNodeWithNodeClaimDraining(env.Client, node.Name)
 			ExpectNodeExists(ctx, env.Client, node.Name)
 			pod = ExpectExists(ctx, env.Client, pod)
@@ -870,7 +870,7 @@ var _ = Describe("Termination", func() {
 
 			// The pod should be deleted 60 seconds before the node's TGP expires
 			env.Clock.Step(175 * time.Second)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))
 			ExpectObjectReconciled(ctx, env.Client, queue, pod)
 			pod = ExpectExists(ctx, env.Client, pod)
 			Expect(pod.DeletionTimestamp.IsZero()).To(BeFalse())
@@ -902,7 +902,7 @@ var _ = Describe("Termination", func() {
 
 			// expect pod still exists
 			env.Clock.Step(90 * time.Second)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // DrainInitiation
 			ExpectObjectReconciled(ctx, env.Client, queue, pod)
 			ExpectNodeWithNodeClaimDraining(env.Client, node.Name)
 			ExpectNodeExists(ctx, env.Client, node.Name)
@@ -917,7 +917,7 @@ var _ = Describe("Termination", func() {
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 
 			// First reconcile: should taint node and start draining
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Taint and DrainInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Taint and DrainInitiation
 
 			// Verify node is tainted and NodeClaim condition is set to "Draining"
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
@@ -926,17 +926,17 @@ var _ = Describe("Termination", func() {
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrained).IsUnknown()).To(BeTrue())
 
 			// Should still be requeueing as minDrainTime has not passed
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))
 			env.Clock.Step(termination.MinDrainTime - 2*time.Second)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))
 
 			// Should proceed with drain completion, after minDrainTime has passed
 			env.Clock.Step(termination.MinDrainTime)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrained).IsTrue()).To(BeTrue())
 
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))
 			ExpectNotFound(ctx, env.Client, node)
 		})
 		Context("VolumeAttachments", func() {
@@ -950,17 +950,17 @@ var _ = Describe("Termination", func() {
 				ExpectExists(ctx, env.Client, nodeClaim)
 				Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeVolumesDetached).IsUnknown()).To(BeTrue())
 
-				ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Taint and Start Drain
+				ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Taint and Start Drain
 				env.Clock.Step(2 * termination.MinDrainTime)
-				ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Drain, VolumeDetachmentInitiation
+				ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Drain, VolumeDetachmentInitiation
 				ExpectExists(ctx, env.Client, node)
 				nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 				Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeVolumesDetached).IsUnknown()).To(BeTrue())
 				Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeVolumesDetached).Reason).To(Equal("AwaitingVolumeDetachment"))
 
 				ExpectDeleted(ctx, env.Client, va)
-				ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // VolumeDetachmentFinalization, InstanceTerminationInitiation
-				ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationFinalization
+				ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // VolumeDetachmentFinalization, InstanceTerminationInitiation
+				ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationFinalization
 				ExpectNotFound(ctx, env.Client, node)
 
 				nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
@@ -992,21 +992,21 @@ var _ = Describe("Termination", func() {
 				ExpectManualBinding(ctx, env.Client, pod, node)
 				Expect(env.Client.Delete(ctx, node)).To(Succeed())
 
-				ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Taint and Start Drain
+				ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Taint and Start Drain
 				env.Clock.Step(2 * termination.MinDrainTime)
-				ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Drain
+				ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Drain
 				ExpectExists(ctx, env.Client, node)
 				nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 				Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeVolumesDetached).IsUnknown()).To(BeTrue())
 				Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeVolumesDetached).Reason).To(Equal("AwaitingVolumeDetachment"))
 
 				ExpectDeleted(ctx, env.Client, vaDrainable)
-				ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // VolumeDetachment, InstanceTerminationInitiation
+				ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // VolumeDetachment, InstanceTerminationInitiation
 				ExpectExists(ctx, env.Client, node)
 				nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 				Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeVolumesDetached).IsTrue()).To(BeTrue())
 
-				ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationFinalization
+				ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationFinalization
 				ExpectNotFound(ctx, env.Client, node)
 			})
 			It("should wait for volume attachments until the nodeclaim's termination grace period expires", func() {
@@ -1020,22 +1020,22 @@ var _ = Describe("Termination", func() {
 				ExpectApplied(ctx, env.Client, node, nodeClaim, nodePool, va)
 				Expect(env.Client.Delete(ctx, node)).To(Succeed())
 
-				ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Taint and Start Drain
+				ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Taint and Start Drain
 				env.Clock.Step(2 * termination.MinDrainTime)
-				ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Drain, VolumeDetachment
+				ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Drain, VolumeDetachment
 				ExpectExists(ctx, env.Client, node)
 				nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 				Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeVolumesDetached).IsUnknown()).To(BeTrue())
 				Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeVolumesDetached).Reason).To(Equal("AwaitingVolumeDetachment"))
 
 				env.Clock.Step(5 * time.Minute)
-				ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // VolumeDetachment, InstanceTerminationInitation
+				ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // VolumeDetachment, InstanceTerminationInitation
 				ExpectExists(ctx, env.Client, node)
 				nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 				Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeVolumesDetached).IsFalse()).To(BeTrue())
 				Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeVolumesDetached).Reason).To(Equal("TerminationGracePeriodElapsed"))
 
-				ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationFinalization
+				ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationFinalization
 				ExpectNotFound(ctx, env.Client, node)
 			})
 		})
@@ -1045,11 +1045,11 @@ var _ = Describe("Termination", func() {
 			ExpectApplied(ctx, env.Client, node, nodeClaim)
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Taint and Start Drain
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Taint and Start Drain
 			env.Clock.Step(2 * termination.MinDrainTime)
 			// Reconcile twice, once to set the NodeClaim to terminating, another to check the instance termination status (and delete the node).
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // Drain, VolumeDetachment, InstanceTerminationInitation
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationFinalization
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // Drain, VolumeDetachment, InstanceTerminationInitation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationFinalization
 
 			m, ok := FindMetricWithLabelValues("karpenter_nodes_termination_duration_seconds", map[string]string{metrics.NodePoolLabel: node.Labels[v1.NodePoolLabelKey]})
 			Expect(ok).To(BeTrue())
@@ -1059,11 +1059,11 @@ var _ = Describe("Termination", func() {
 			ExpectApplied(ctx, env.Client, node, nodeClaim)
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Taint and Start Drain
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Taint and Start Drain
 			env.Clock.Step(2 * termination.MinDrainTime)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Drain, VolumeDetachment, InstanceTerminationInitiation
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Drain, VolumeDetachment, InstanceTerminationInitiation
 			ExpectMetricCounterValue(termination.NodesDrainedTotal, 1, map[string]string{metrics.NodePoolLabel: node.Labels[v1.NodePoolLabelKey]})
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationFinalization
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationFinalization
 
 			m, ok := FindMetricWithLabelValues("karpenter_nodes_terminated_total", map[string]string{metrics.NodePoolLabel: node.Labels[v1.NodePoolLabelKey]})
 			Expect(ok).To(BeTrue())
@@ -1073,10 +1073,10 @@ var _ = Describe("Termination", func() {
 			ExpectApplied(ctx, env.Client, node, nodeClaim)
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // Taint and Start Drain
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Taint and Start Drain
 			env.Clock.Step(2 * termination.MinDrainTime)
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))    // Drain, VolumeDetachment, InstanceTerminationInitation
-			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // InstanceTerminationFinalization
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node)))    // Drain, VolumeDetachment, InstanceTerminationInitation
+			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationFinalization
 
 			m, ok := FindMetricWithLabelValues("karpenter_nodes_lifetime_duration_seconds", map[string]string{metrics.NodePoolLabel: node.Labels[v1.NodePoolLabelKey]})
 			Expect(ok).To(BeTrue())

@@ -41,10 +41,12 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
+	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 )
 
 type Controller struct {
@@ -52,19 +54,21 @@ type Controller struct {
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
 	// nodeClaims are the managed NodeClaims, and nodes the Nodes, which find a suspect NodeClaim's
-	// Nodes by its providerID.
+	// Nodes by its providerID, and pods the pods bound to them, which the disruption metric counts.
 	nodeClaims *clusternodeclaim.Store
 	nodes      *clusternode.Store
+	pods       clusterpod.Reader
 }
 
 func NewController(c clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodeClaims *clusternodeclaim.Store,
-	nodes *clusternode.Store) *Controller {
+	nodes *clusternode.Store, pods clusterpod.Reader) *Controller {
 	return &Controller{
 		clock:         c,
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
 		nodeClaims:    nodeClaims,
 		nodes:         nodes,
+		pods:          pods,
 	}
 }
 
@@ -131,14 +135,9 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 			metrics.TerminationModeLabel:     nodeclaimutils.DisruptionTerminationMode(nodeClaims[i]),
 		}
 		metrics.NodeClaimsDisruptedTotal.Inc(labels)
-		// GC runs when the cloudprovider node is gone or NotReady; pod records may
-		// linger or already be cleaned up. GetPods (via ReschedulablePods) skips the
-		// empty-nodename case; any list error is logged and treated as zero pods.
-		reschedulablePods, podErr := nodeutils.ReschedulablePods(ctx, c.kubeClient, nodeClaims[i].Status.NodeName)
-		if podErr != nil {
-			log.FromContext(ctx).V(1).Info("listing reschedulable pods for disruption metric", "error", podErr.Error())
-		}
-		metrics.PodsDisruptionInitiatedTotal.Add(float64(len(reschedulablePods)), labels)
+		// GC runs when the cloudprovider node is gone or NotReady; pod records may linger or already be cleaned up. A
+		// NodeClaim with no Node name counts none.
+		metrics.PodsDisruptionInitiatedTotal.Add(float64(lo.CountBy(clusterpod.BoundTo(c.pods, nodeClaims[i].Status.NodeName), podutils.IsReschedulable)), labels)
 	})
 	if err = multierr.Combine(errs...); err != nil {
 		return reconciler.Result{}, err

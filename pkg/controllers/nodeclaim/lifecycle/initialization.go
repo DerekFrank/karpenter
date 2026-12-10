@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/resourceslice"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -47,6 +48,8 @@ type Initialization struct {
 	// resourceSlices are the ResourceSlices, by the Node each is local to, whose pools tell whether a Node's DRA drivers
 	// have published.
 	resourceSlices resourceslice.Reader
+	// nodes are the Nodes it initializes a NodeClaim's Node from.
+	nodes clusternode.Reader
 }
 
 // Reconcile checks for initialization based on if:
@@ -71,7 +74,8 @@ func (i *Initialization) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim)
 	if !nodeClaim.StatusConditions().Get(v1.ConditionTypeRegistered).IsTrue() {
 		return reconcile.Result{}, nil
 	}
-	node, err := nodeclaimutils.NodeForNodeClaim(ctx, i.kubeClient, nodeClaim)
+	// The Node is a copy of the store's, which initialization patches.
+	node, err := nodeclaimutils.NodeForNodeClaimFrom(i.nodes, nodeClaim)
 	if err != nil {
 		nodeClaim.StatusConditions(status.WithClock(i.clock)).SetUnknownWithReason(v1.ConditionTypeInitialized, "NodeNotFound", "Node not registered with cluster")
 		return reconcile.Result{}, nil //nolint:nilerr

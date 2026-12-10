@@ -16,6 +16,8 @@ limitations under the License.
 
 package consistency
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 	"fmt"
@@ -23,6 +25,7 @@ import (
 
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/patrickmn/go-cache"
 	corev1 "k8s.io/api/core/v1"
@@ -31,12 +34,12 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -49,15 +52,21 @@ import (
 
 type Controller struct {
 	clock         clock.Clock
-	kubeClient    client.Client
+	kubeClient    writer
 	cloudProvider cloudprovider.CloudProvider
 	checks        []Check
 	recorder      events.Recorder
 	lastScanned   *cache.Cache
-	// nodeClaims maps a Node's events to the NodeClaim with its providerID, and nodes
-	// find a NodeClaim's Nodes by its providerID.
-	nodeClaims clusternodeclaim.Reader
+	// nodeClaims are the NodeClaims it checks, each with its Node, and nodes find a NodeClaim's Nodes by its
+	// providerID.
+	nodeClaims *clusternodeclaim.Store
 	nodes      *clusternode.Store
+}
+
+// writer is the client the controller writes NodeClaims' status through.
+type writer interface {
+	client.Writer
+	client.StatusClient
 }
 
 type Issue string
@@ -71,10 +80,10 @@ type Check interface {
 // scanPeriod is how often we inspect and report issues that are found.
 const scanPeriod = 10 * time.Minute
 
-// NewController returns the NodeClaim consistency controller, which reconciles a NodeClaim when it or the Node with its
-// providerID changes, finding the NodeClaim of a Node through the node state.
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder,
-	nodeClaims clusternodeclaim.Reader, nodes *clusternode.Store) *Controller {
+// NewController returns the NodeClaim consistency controller, which reconciles a NodeClaim when it launches and when
+// its Node registers, as the NodeClaim store records them.
+func NewController(clk clock.Clock, kubeClient writer, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder,
+	nodeClaims *clusternodeclaim.Store, nodes *clusternode.Store) *Controller {
 	return &Controller{
 		nodeClaims:    nodeClaims,
 		nodes:         nodes,
@@ -93,8 +102,14 @@ func (c *Controller) Name() string {
 	return "nodeclaim.consistency"
 }
 
-func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {
+func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
+	// The NodeClaim is a copy of the store's, which the controller patches.
+	e, ok := c.nodeClaims.Get(req.Name)
+	if !ok {
+		return reconcile.Result{}, nil
+	}
+	nodeClaim := e.Object
 	if nodeClaim.Status.NodeName != "" {
 		ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("Node", klog.KRef("", nodeClaim.Status.NodeName)))
 	}
@@ -165,11 +180,27 @@ func (c *Controller) checkConsistency(ctx context.Context, nodeClaim *v1.NodeCla
 	return nil
 }
 
+// checked is what starts a NodeClaim's checks, which then repeat each scan period: its providerID, once it launches,
+// and its Node, once it registers.
+//
+// +state:equal
+type checked struct {
+	ProviderID string
+	Node       string
+}
+
+// launches is the NodeClaim store narrowed to checked, so that a NodeClaim's status updates and the pods on its Node
+// don't wake it.
+func (c *Controller) launches() source.SyncingSource {
+	return c.nodeClaims.Source(state.SubsetOf(c.nodeClaims.Reader, func(_ string, e clusternodeclaim.Entry) checked {
+		return checked{ProviderID: e.Object.Status.ProviderID, Node: clusternodeclaim.ViewOfNodeClaim(e).NodeName()}
+	}))
+}
+
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		For(&v1.NodeClaim{}, builder.WithPredicates(nodeclaimutils.IsManagedPredicateFuncs(c.cloudProvider))).
-		Watches(&corev1.Node{}, nodeclaimutils.NodeEventHandler(c.nodeClaims)).
+		WatchesRawSource(c.launches()).
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000)}).
-		Complete(reconcile.AsReconciler(m.GetClient(), c))
+		Complete(c)
 }

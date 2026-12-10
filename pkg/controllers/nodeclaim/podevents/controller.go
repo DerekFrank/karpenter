@@ -16,6 +16,8 @@ limitations under the License.
 
 package podevents
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 	"fmt"
@@ -23,18 +25,19 @@ import (
 
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
-	corev1 "k8s.io/api/core/v1"
+	"github.com/awslabs/operatorpkg/state"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -48,36 +51,55 @@ const dedupeTimeout = 10 * time.Second
 // Podevents is a nodeclaim controller that deletes adds the lastPodEvent status onto the nodeclaim
 type Controller struct {
 	clock         clock.Clock
-	kubeClient    client.Client
+	kubeClient    writer
 	cloudProvider cloudprovider.CloudProvider
-	// nodeClaims find the NodeClaim of a pod's Node by its providerID.
+	// pods are the pods whose events it records, nodes their Nodes, and nodeClaims find the NodeClaim of a pod's Node
+	// by its providerID.
+	pods       *clusterpod.Store
+	nodes      clusternode.Reader
 	nodeClaims *clusternodeclaim.Store
 }
 
-// NewController constructs a nodeclaim disruption controller
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider,
-	nodeClaims *clusternodeclaim.Store) *Controller {
+// writer is the client the controller writes NodeClaims' status through.
+type writer interface {
+	client.Writer
+	client.StatusClient
+}
+
+// NewController returns the pod events controller, which reads the pods from pods, their Nodes from nodes and the
+// Nodes' NodeClaims from nodeClaims.
+func NewController(clk clock.Clock, kubeClient writer, cloudProvider cloudprovider.CloudProvider, pods *clusterpod.Store,
+	nodes clusternode.Reader, nodeClaims *clusternodeclaim.Store) *Controller {
 	return &Controller{
 		clock:         clk,
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
+		pods:          pods,
+		nodes:         nodes,
 		nodeClaims:    nodeClaims,
 	}
 }
 
-func (c *Controller) Reconcile(ctx context.Context, pod *corev1.Pod) (reconcile.Result, error) {
+func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+	// The pod and its Node are the stores' own, which the controller only reads.
+	pe, ok := c.pods.Get(req.NamespacedName, client.UnsafeDisableDeepCopy)
+	if !ok {
+		return reconcile.Result{}, nil
+	}
+	pod := pe.Object
 	// If the pod doesn't have a node name, we don't know which node this pod refers to.
 	// or if this is a daemonset
 	if pod.Spec.NodeName == "" || podutils.IsOwnedByDaemonSet(pod) {
 		return reconcile.Result{}, nil
 	}
 
-	node := &corev1.Node{}
-	if err := c.kubeClient.Get(ctx, types.NamespacedName{Name: pod.Spec.NodeName}, node); err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(fmt.Errorf("getting node, %w", err))
+	ne, ok := c.nodes.Get(pod.Spec.NodeName, client.UnsafeDisableDeepCopy)
+	if !ok {
+		return reconcile.Result{}, nil
 	}
-	// If there's no associated node claim, it's not a karpenter owned node.
-	nc, err := nodeutils.NodeClaimForNodeFrom(c.nodeClaims.Reader, node)
+	// If there's no associated node claim, it's not a karpenter owned node. The NodeClaim is a copy, which the
+	// controller patches.
+	nc, err := nodeutils.NodeClaimForNodeFrom(c.nodeClaims.Reader, ne.Object)
 	if err != nil {
 		// if the nodeclaim doesn't exist, or has duplicates, ignore.
 		return reconcile.Result{}, nodeutils.IgnoreDuplicateNodeClaimError(nodeutils.IgnoreNodeClaimNotFoundError(fmt.Errorf("getting nodeclaims for node, %w", err)))
@@ -106,24 +128,27 @@ func (c *Controller) Name() string {
 	return "nodeclaim.podevents"
 }
 
+// podEvent is what of a pod's entry is an event on its node: the Node it's bound to, and whether it's terminal or
+// terminating.
+//
+// +state:equal
+type podEvent struct {
+	NodeName    string
+	Terminal    bool
+	Terminating bool
+}
+
+// podEvents is the pod store narrowed to podEvent: a pod appearing, binding to a node, or going terminal or terminating
+// wakes it, and its other changes, such as its status, don't.
+func (c *Controller) podEvents() source.SyncingSource {
+	return c.pods.Source(state.SubsetOf(c.pods.Reader, func(_ types.NamespacedName, e clusterpod.Entry) podEvent {
+		return podEvent{NodeName: e.Object.Spec.NodeName, Terminal: podutils.IsTerminal(e.Object), Terminating: podutils.IsTerminating(e.Object)}
+	}))
+}
+
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		For(&corev1.Pod{}).
-		WithEventFilter(predicate.TypedFuncs[client.Object]{
-			// If a pod is bound to a node or goes terminal
-			UpdateFunc: func(e event.TypedUpdateEvent[client.Object]) bool {
-				oldPod := (e.ObjectOld).(*corev1.Pod)
-				newPod := (e.ObjectNew).(*corev1.Pod)
-				// if this is a newly bound pod
-				bound := oldPod.Spec.NodeName == "" && newPod.Spec.NodeName != ""
-				// if this is a newly terminal pod
-				terminal := (newPod.Spec.NodeName != "" && !podutils.IsTerminal(oldPod) && podutils.IsTerminal(newPod))
-				// if this is a newly terminating pod
-				terminating := (newPod.Spec.NodeName != "" && !podutils.IsTerminating(oldPod) && podutils.IsTerminating(newPod))
-				// return true if it was bound to a node, went terminal, or went terminating
-				return bound || terminal || terminating
-			},
-		}).
-		Complete(reconcile.AsReconciler(m.GetClient(), c))
+		WatchesRawSource(c.podEvents()).
+		Complete(c)
 }

@@ -16,6 +16,8 @@ limitations under the License.
 
 package registrationhealth
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 
@@ -29,37 +31,47 @@ import (
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+	"sigs.k8s.io/karpenter/pkg/controllers/nodepool/internal/nodeclasses"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
-	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 )
 
 // Controller derives each NodePool's NodeRegistrationHealthy condition from the launch outcomes the NodeClaim
 // lifecycle controller records for the NodePool's current spec. It's the condition's one writer, and writes nothing
 // to the recorded outcomes.
 type Controller struct {
-	kubeClient    client.Client
+	kubeClient    writer
 	cloudProvider cloudprovider.CloudProvider
-	// nodePools holds each NodePool's recorded launch outcomes, which go once the NodePool does.
-	nodePools *clusternodepool.Store
-	clock     clock.Clock
+	// nodePools holds each NodePool's recorded launch outcomes, which go once the NodePool does, and nodeClasses their
+	// NodeClasses.
+	nodePools   *clusternodepool.Store
+	nodeClasses *nodeclass.Stores
+	clock       clock.Clock
 }
 
-// NewController returns the controller that sets each NodePool's NodeRegistrationHealthy condition.
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodePools *clusternodepool.Store) *Controller {
+// writer is the client the controller writes NodePools' status through.
+type writer interface {
+	client.Writer
+	client.StatusClient
+}
+
+// NewController returns the controller that sets each NodePool's NodeRegistrationHealthy condition, reading the
+// NodePools from nodePools and their NodeClasses from nodeClasses.
+func NewController(clk clock.Clock, kubeClient writer, cloudProvider cloudprovider.CloudProvider, nodePools *clusternodepool.Store,
+	nodeClasses *nodeclass.Stores) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
 		nodePools:     nodePools,
+		nodeClasses:   nodeClasses,
 		clock:         clk,
 	}
 }
@@ -68,15 +80,19 @@ func (c *Controller) Name() string {
 	return "nodepool.registrationhealth"
 }
 
-func (c *Controller) Reconcile(ctx context.Context, nodePool *v1.NodePool) (reconcile.Result, error) {
+func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
-
-	nodeClass, err := nodepoolutils.GetNodeClass(ctx, c.kubeClient, nodePool, c.cloudProvider)
-	if err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(err)
+	// The NodePool is a copy of the store's, which the controller patches.
+	e, ok := c.nodePools.Get(req.Name)
+	if !ok {
+		return reconcile.Result{}, nil
 	}
-	// Ignore NodePools which aren't using a supported NodeClass
-	if nodeClass == nil {
+	nodePool := e.Object
+
+	// Ignore NodePools which aren't using a supported NodeClass, or whose NodeClass doesn't exist: the NodeClass
+	// appearing wakes the NodePool.
+	nodeClass, _, found := nodeclasses.Of(c.nodeClasses, nodePool)
+	if !found {
 		return reconcile.Result{}, nil
 	}
 	stored := nodePool.DeepCopy()
@@ -120,14 +136,30 @@ func (c *Controller) registrations() source.SyncingSource {
 	return clusternodepool.RegistrationSource(c.nodePools.Reader)
 }
 
+// generation is what the controller reads of a NodeClass's entry: whether it exists, and its generation.
+//
+// +state:equal
+type generation struct {
+	Exists     bool
+	Generation int64
+}
+
+// nodeClassSpecs wakes the NodePools of each NodeClass that appears, goes, or whose spec changes, which starts their
+// health over, and not on the NodeClass's status.
+func (c *Controller) nodeClassSpecs() source.SyncingSource {
+	return nodeclasses.Source(c.nodeClasses, c.nodePools.Reader, func(_ v1.NodeClassReference, e nodeclass.Entry) generation {
+		if e.Object == nil {
+			return generation{}
+		}
+		return generation{Exists: true, Generation: e.Object.GetGeneration()}
+	})
+}
+
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
-	b := controllerruntime.NewControllerManagedBy(m).
+	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(c.registrations()).
-		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000)})
-	for _, nodeClass := range c.cloudProvider.GetSupportedNodeClasses() {
-		// A NodeClass spec change starts its NodePools' health over.
-		b.Watches(nodeClass, nodepoolutils.NodeClassEventHandler(c.kubeClient), builder.WithPredicates(predicate.GenerationChangedPredicate{}))
-	}
-	return b.Complete(reconcile.AsReconciler(m.GetClient(), c))
+		WatchesRawSource(c.nodeClassSpecs()).
+		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000)}).
+		Complete(c)
 }

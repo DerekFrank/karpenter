@@ -25,6 +25,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -66,7 +67,7 @@ var _ = BeforeEach(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	env.Clock.SetTime(time.Now())
 	cs := NewClusterState(ctx, env, cp)
-	podEventsController = podevents.NewController(env.Clock, env.Overlay, cp, cs.NodeClaims)
+	podEventsController = podevents.NewController(env.Clock, env.Overlay, cp, cs.Pods, cs.Nodes.Reader, cs.NodeClaims)
 })
 
 var _ = AfterEach(func() {
@@ -99,27 +100,27 @@ var _ = Describe("PodEvents", func() {
 	It("should set the nodeclaim lastPodEvent", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node, pod)
 		timeToCheck := env.Clock.Now().Truncate(time.Second)
-		ExpectObjectReconciled(ctx, env.Client, podEventsController, pod)
+		ExpectReconcileSucceeded(ctx, podEventsController, client.ObjectKeyFromObject(pod))
 
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		Expect(nodeClaim.Status.LastPodEventTime.Time).To(BeEquivalentTo(timeToCheck))
 	})
 	It("should not set the nodeclaim lastPodEvent when the node does not exist", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, pod)
-		ExpectObjectReconciled(ctx, env.Client, podEventsController, pod)
+		ExpectReconcileSucceeded(ctx, podEventsController, client.ObjectKeyFromObject(pod))
 
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		Expect(nodeClaim.Status.LastPodEventTime.Time).To(BeZero())
 	})
 	It("should succeed when the nodeclaim lastPodEvent when the nodeclaim does not exist", func() {
 		ExpectApplied(ctx, env.Client, nodePool, node, pod)
-		ExpectObjectReconciled(ctx, env.Client, podEventsController, pod)
+		ExpectReconcileSucceeded(ctx, podEventsController, client.ObjectKeyFromObject(pod))
 	})
 	It("should set the nodeclaim lastPodEvent when it's been set before", func() {
 		nodeClaim.Status.LastPodEventTime.Time = env.Clock.Now().Add(-5 * time.Minute)
 		ExpectApplied(ctx, env.Client, nodePool, node, nodeClaim, pod)
 		timeToCheck := env.Clock.Now().Truncate(time.Second)
-		ExpectObjectReconciled(ctx, env.Client, podEventsController, pod)
+		ExpectReconcileSucceeded(ctx, podEventsController, client.ObjectKeyFromObject(pod))
 
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		Expect(nodeClaim.Status.LastPodEventTime.Time).To(BeEquivalentTo(timeToCheck))
@@ -127,7 +128,7 @@ var _ = Describe("PodEvents", func() {
 	It("should only set the nodeclaim lastPodEvent once within the dedupe timeframe", func() {
 		ExpectApplied(ctx, env.Client, nodePool, node, nodeClaim, pod)
 		timeToCheck := env.Clock.Now().Truncate(time.Second)
-		ExpectObjectReconciled(ctx, env.Client, podEventsController, pod)
+		ExpectReconcileSucceeded(ctx, podEventsController, client.ObjectKeyFromObject(pod))
 
 		// Expect that the lastPodEventTime is set
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
@@ -135,14 +136,14 @@ var _ = Describe("PodEvents", func() {
 
 		// step through half of the dedupe timeout, and re-reconcile, expecting the status to not change
 		env.Clock.Step(5 * time.Second)
-		ExpectObjectReconciled(ctx, env.Client, podEventsController, pod)
+		ExpectReconcileSucceeded(ctx, podEventsController, client.ObjectKeyFromObject(pod))
 
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		Expect(nodeClaim.Status.LastPodEventTime.Time).To(BeEquivalentTo(timeToCheck))
 
 		// step through rest of the dedupe timeout, and re-reconcile, expecting the status to change
 		env.Clock.Step(5 * time.Second)
-		ExpectObjectReconciled(ctx, env.Client, podEventsController, pod)
+		ExpectReconcileSucceeded(ctx, podEventsController, client.ObjectKeyFromObject(pod))
 
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		Expect(nodeClaim.Status.LastPodEventTime.Time).ToNot(BeEquivalentTo(timeToCheck))

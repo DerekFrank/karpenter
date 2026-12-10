@@ -111,20 +111,20 @@ func NewControllers(
 		disruption.NewController(ctx, clock, kubeClient, p, cloudProvider, recorder, s.NodeClaims, s.Nodes, s.Cluster.Reader, s.Pods.Reader, s.InstanceTypes, s.RepairPolicyMatcher, s.NodePools, disruptionQueue),
 		provisioning.NewPodController(kubeClient, p),
 		provisioning.NewNodeController(kubeClient, p, s.Nodes),
-		nodepoolhash.NewController(kubeClient, cloudProvider),
-		expiration.NewController(clock, kubeClient, cloudProvider),
+		nodepoolhash.NewController(kubeClient, cloudProvider, s.NodePools, s.NodeClaims.Reader),
+		expiration.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Pods.Reader),
 		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, s.Pods, evictionQueue, recorder), recorder, s.Nodes, s.Pods.Reader, s.NodeClaims, s.VolumeAttachments.Reader),
-		nodepoolreadiness.NewController(clock, kubeClient, cloudProvider),
-		nodepoolregistrationhealth.NewController(clock, kubeClient, cloudProvider, s.NodePools),
+		nodepoolreadiness.NewController(clock, kubeClient, cloudProvider, s.NodePools, s.NodeClasses),
+		nodepoolregistrationhealth.NewController(clock, kubeClient, cloudProvider, s.NodePools, s.NodeClasses),
 		nodepoolcounter.NewController(kubeClient, cloudProvider, s.NodePools),
-		nodepoolvalidation.NewController(clock, kubeClient, cloudProvider),
-		podevents.NewController(clock, kubeClient, cloudProvider, s.NodeClaims),
-		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder, s.NodeClaims.Reader, s.Nodes),
-		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.Pods.Reader, s.NodeClaims.Reader, s.NodePools, o.registrationHooks, s.ResourceSlices.Reader),
-		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Nodes),
-		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider, s.InstanceTypes),
-		nodeclaimhydration.NewController(kubeClient, cloudProvider),
-		nodehydration.NewController(kubeClient, cloudProvider, s.NodeClaims),
+		nodepoolvalidation.NewController(clock, kubeClient, cloudProvider, s.NodePools),
+		podevents.NewController(clock, kubeClient, cloudProvider, s.Pods, s.Nodes.Reader, s.NodeClaims),
+		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder, s.NodeClaims, s.Nodes),
+		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.Pods.Reader, s.NodeClaims.Reader, s.Nodes.Reader, s.NodePools, s.NodeClasses, o.registrationHooks, s.ResourceSlices.Reader),
+		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Nodes, s.Pods.Reader),
+		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider, s.InstanceTypes, s.NodeClaims, s.NodePools, s.NodeClasses),
+		nodeclaimhydration.NewController(kubeClient, cloudProvider, s.NodeClaims),
+		nodehydration.NewController(kubeClient, cloudProvider, s.NodeClaims, s.Nodes.Reader),
 	}
 
 	if !options.FromContext(ctx).DisableClusterStateObservability {
@@ -153,11 +153,11 @@ func NewControllers(
 
 	// The reboot controller only acts on NodeClaims with a committed reboot, so it always runs: a reboot already in flight
 	// finishes even if node repair is disabled or the provider stops selecting reboot.
-	controllers = append(controllers, nodeclaimreboot.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, s.Pods, evictionQueue, recorder), recorder, s.Nodes))
+	controllers = append(controllers, nodeclaimreboot.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, s.Pods, evictionQueue, recorder), recorder, s.NodeClaims, s.Nodes))
 	// The repair disruption method is registered in the disruption controller. --legacy-node-repair instead runs the
 	// legacy node.health controller.
 	if len(cloudProvider.RepairPolicies()) != 0 && options.FromContext(ctx).FeatureGates.NodeRepair && options.FromContext(ctx).LegacyNodeRepair {
-		controllers = append(controllers, legacyrepair.NewController(kubeClient, cloudProvider, s.Nodes, s.NodeClaims, s.NodePools.Reader, s.Cluster.Reader, s.NodePoolsUnhealthy, s.ClusterUnhealthy, clock, recorder))
+		controllers = append(controllers, legacyrepair.NewController(kubeClient, cloudProvider, s.Nodes, s.NodeClaims, s.Pods.Reader, s.NodePools.Reader, s.Cluster.Reader, s.NodePoolsUnhealthy, s.ClusterUnhealthy, clock, recorder))
 	}
 	// Cluster state enforces each CapacityQuota it holds, which it follows only with the CapacityQuota feature gate; the
 	// quota status controller reports whether each one's selector is valid.

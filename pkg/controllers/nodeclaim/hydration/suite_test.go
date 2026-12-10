@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -51,7 +52,11 @@ var _ = BeforeSuite(func() {
 	ctx = options.ToContext(ctx, test.Options())
 
 	cloudProvider = fake.NewCloudProvider()
-	hydrationController = hydration.NewController(env.Overlay, cloudProvider)
+})
+
+var _ = BeforeEach(func() {
+	cs := NewClusterState(ctx, env, cloudProvider)
+	hydrationController = hydration.NewController(env.Overlay, cloudProvider, cs.NodeClaims)
 })
 
 var _ = AfterSuite(func() {
@@ -83,7 +88,7 @@ var _ = Describe("Hydration", func() {
 			})
 			delete(nodeClaim.Labels, v1.NodeClassLabelKey(nodeClassRef.GroupKind()))
 			ExpectApplied(ctx, env.Client, nodeClaim)
-			ExpectObjectReconciled(ctx, env.Client, hydrationController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, hydrationController, client.ObjectKeyFromObject(nodeClaim))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			value, ok := nodeClaim.Labels[v1.NodeClassLabelKey(nodeClassRef.GroupKind())]

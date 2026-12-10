@@ -20,6 +20,8 @@ limitations under the License.
 // controller carries it out and hands back a terminal outcome. See designs/reboot-node-action.md.
 package reboot
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 	"fmt"
@@ -27,6 +29,7 @@ import (
 	"time"
 
 	"github.com/awslabs/operatorpkg/reasonable"
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -35,17 +38,17 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	rebootevents "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/reboot/events"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -73,8 +76,9 @@ type Controller struct {
 	cloudProvider cloudprovider.CloudProvider
 	terminator    *terminator.Terminator
 	recorder      events.Recorder
-	// nodes find a NodeClaim's Nodes by its providerID.
-	nodes *clusternode.Store
+	// nodeClaims are the NodeClaims it reboots, and nodes find a NodeClaim's Nodes by its providerID.
+	nodeClaims *clusternodeclaim.Store
+	nodes      *clusternode.Store
 
 	// Tracks when each NodeClaim's provider-accept retry window started.
 	// Process-local; a restart re-seeds the timeout in reconcileRequested.
@@ -83,13 +87,14 @@ type Controller struct {
 }
 
 func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, t *terminator.Terminator, recorder events.Recorder,
-	nodes *clusternode.Store) *Controller {
+	nodeClaims *clusternodeclaim.Store, nodes *clusternode.Store) *Controller {
 	return &Controller{
 		clock:           clk,
 		kubeClient:      kubeClient,
 		cloudProvider:   cloudProvider,
 		terminator:      t,
 		recorder:        recorder,
+		nodeClaims:      nodeClaims,
 		nodes:           nodes,
 		issuanceStarted: map[types.UID]time.Time{},
 	}
@@ -99,19 +104,43 @@ func (c *Controller) Name() string {
 	return "nodeclaim.reboot"
 }
 
+// rebooting is the NodeClaim of an entry while it carries a Rebooting condition, and nil otherwise.
+//
+// +state:equal
+type rebooting struct {
+	NodeClaim *v1.NodeClaim
+}
+
+// reboots is the NodeClaim store narrowed to rebooting: a NodeClaim that carries a Rebooting condition wakes the
+// controller on each of its changes, and one that doesn't wakes it only as it appears, goes, or gains the condition.
+func (c *Controller) reboots() source.SyncingSource {
+	return c.nodeClaims.Source(state.SubsetOf(c.nodeClaims.Reader, func(_ string, e clusternodeclaim.Entry) rebooting {
+		// WithObservedOnly keeps StatusConditions() from initializing conditions on the store's object.
+		if e.Object.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeRebooting) == nil {
+			return rebooting{}
+		}
+		return rebooting{NodeClaim: e.Object}
+	}))
+}
+
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		For(&v1.NodeClaim{}, builder.WithPredicates(nodeclaimutils.IsManagedPredicateFuncs(c.cloudProvider), predicate.NewPredicateFuncs(func(o client.Object) bool {
-			nc, ok := o.(*v1.NodeClaim)
-			// Predicates get the shared cached object; WithObservedOnly keeps StatusConditions() from initializing conditions on it
-			return ok && nc.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeRebooting) != nil
-		}))).
+		WatchesRawSource(c.reboots()).
 		WithOptions(controller.Options{RateLimiter: reasonable.RateLimiter(), MaxConcurrentReconciles: 10}).
-		Complete(reconcile.AsReconciler(m.GetClient(), c))
+		Complete(c)
 }
 
-func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {
+func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+	// The NodeClaim is a copy of the store's, which the controller patches.
+	e, ok := c.nodeClaims.Get(req.Name)
+	if !ok {
+		return reconcile.Result{}, nil
+	}
+	return c.reconcile(ctx, e.Object)
+}
+
+func (c *Controller) reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
 	if !nodeclaimutils.IsManaged(nodeClaim, c.cloudProvider) {
 		return reconcile.Result{}, nil

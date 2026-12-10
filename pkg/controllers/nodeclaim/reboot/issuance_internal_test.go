@@ -39,7 +39,7 @@ var _ = Describe("Reboot Issuance Timer", func() {
 		nodeClaim.StatusConditions().SetTrueWithReason(v1.ConditionTypeRebooting, v1.RebootReasonRequested, "rebooting")
 		c.ensureIssuanceStarted(nodeClaim.UID)
 
-		_, err := c.Reconcile(context.Background(), nodeClaim)
+		_, err := c.reconcile(context.Background(), nodeClaim)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(c.issuanceStarted).ToNot(HaveKey(nodeClaim.UID))
 	})

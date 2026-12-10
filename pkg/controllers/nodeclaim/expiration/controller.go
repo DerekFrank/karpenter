@@ -16,47 +16,67 @@ limitations under the License.
 
 package expiration
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
+
+	"github.com/awslabs/operatorpkg/state"
 
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/metrics"
-	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
+	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 )
 
 // Expiration is a nodeclaim controller that deletes expired nodeclaims based on expireAfter
 type Controller struct {
 	clock         clock.Clock
-	kubeClient    client.Client
+	kubeClient    client.Writer
 	cloudProvider cloudprovider.CloudProvider
+	// nodeClaims are the NodeClaims it expires, and pods the pods bound to their Nodes, which the disruption metric
+	// counts.
+	nodeClaims *clusternodeclaim.Store
+	pods       clusterpod.Reader
 }
 
-// NewController constructs a nodeclaim disruption controller
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider) *Controller {
+// NewController constructs the nodeclaim expiration controller, which reads the NodeClaims it expires from nodeClaims.
+func NewController(clk clock.Clock, kubeClient client.Writer, cloudProvider cloudprovider.CloudProvider, nodeClaims *clusternodeclaim.Store,
+	pods clusterpod.Reader) *Controller {
 	return &Controller{
 		clock:         clk,
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
+		nodeClaims:    nodeClaims,
+		pods:          pods,
 	}
 }
 
-func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {
+func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
+	// The NodeClaim is the store's own, which the controller only reads: it deletes a copy.
+	e, ok := c.nodeClaims.Get(req.Name, client.UnsafeDisableDeepCopy)
+	if !ok {
+		return reconcile.Result{}, nil
+	}
+	nodeClaim := e.Object
 	if nodeClaim.Status.NodeName != "" {
 		ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("Node", klog.KRef("", nodeClaim.Status.NodeName)))
 	}
@@ -79,7 +99,7 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 		return reconcile.Result{RequeueAfter: expirationTime.Sub(c.clock.Now())}, nil //statelint:deadline the NodeClaim's expireAfter
 	}
 	// 3. Otherwise, if the NodeClaim is expired we can forcefully expire the nodeclaim (by deleting it)
-	if err := c.kubeClient.Delete(ctx, nodeClaim); err != nil {
+	if err := c.kubeClient.Delete(ctx, nodeClaim.DeepCopy()); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
 	// 4. The deletion timestamp has successfully been set for the NodeClaim, update relevant metrics.
@@ -92,18 +112,11 @@ func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 		metrics.TerminationModeLabel:     nodeclaimutils.DisruptionTerminationMode(nodeClaim),
 	}
 	metrics.NodeClaimsDisruptedTotal.Inc(labels)
-	// Pods that haven't started draining yet still appear bound to the node, so the
-	// list call here captures the pre-disruption state. Errors are logged but do not
-	// fail the reconcile — the metric just reports 0 for this disruption event.
-	reschedulablePods, err := nodeutils.ReschedulablePods(ctx, c.kubeClient, nodeClaim.Status.NodeName)
-	if err != nil {
-		log.FromContext(ctx).V(1).Info("listing reschedulable pods for disruption metric", "error", err.Error())
-	}
-	metrics.PodsDisruptionInitiatedTotal.Add(float64(len(reschedulablePods)), labels)
-	// We sleep here after the delete operation since we want to ensure that we are able to read our own writes so that
-	// we avoid duplicating metrics and log lines due to quick re-queues.
-	// USE CAUTION when determining whether to increase this timeout or remove this line
-	c.clock.Sleep(time.Second)
+	// Pods that haven't started draining yet are still bound to the node, so the pod store holds the pre-disruption
+	// state.
+	metrics.PodsDisruptionInitiatedTotal.Add(float64(lo.CountBy(clusterpod.BoundTo(c.pods, nodeClaim.Status.NodeName), podutils.IsReschedulable)), labels)
+	// The overlay serves the deletion once Delete returns, so a requeue reads the NodeClaim as deleting and counts no
+	// expiry twice.
 	return reconcile.Result{}, nil
 }
 
@@ -111,9 +124,30 @@ func (c *Controller) Name() string {
 	return "nodeclaim.expiration"
 }
 
+// expiry is what the controller reads of a NodeClaim's entry: whether it's deleting, and its expireAfter.
+//
+// +state:equal
+type expiry struct {
+	Deleting    bool
+	Expires     bool
+	ExpireAfter time.Duration
+}
+
+// expiries is the NodeClaim store narrowed to expiry: a NodeClaim's expireAfter changing or its deletion starting wakes
+// it, and its other changes, such as its status, don't.
+func (c *Controller) expiries() source.SyncingSource {
+	return c.nodeClaims.Source(state.SubsetOf(c.nodeClaims.Reader, func(_ string, e clusternodeclaim.Entry) expiry {
+		return expiry{
+			Deleting:    !e.Object.DeletionTimestamp.IsZero(),
+			Expires:     e.Object.Spec.ExpireAfter.Duration != nil,
+			ExpireAfter: lo.FromPtr(e.Object.Spec.ExpireAfter.Duration),
+		}
+	}))
+}
+
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		For(&v1.NodeClaim{}, builder.WithPredicates(nodeclaimutils.IsManagedPredicateFuncs(c.cloudProvider))).
-		Complete(reconcile.AsReconciler(m.GetClient(), c))
+		WatchesRawSource(c.expiries()).
+		Complete(c)
 }
