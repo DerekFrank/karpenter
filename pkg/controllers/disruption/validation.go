@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
@@ -30,7 +31,6 @@ import (
 
 	"github.com/samber/lo"
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -108,7 +108,7 @@ type validation struct {
 	podsByNode    pod.Reader
 	instanceTypes *instancetype.Stores
 	nodePools     *nodepool.Store
-	kubeClient    client.Client
+	kubeClient    writer.Client
 	cloudProvider cloudprovider.CloudProvider
 	provisioner   *provisioning.Provisioner
 	recorder      events.Recorder

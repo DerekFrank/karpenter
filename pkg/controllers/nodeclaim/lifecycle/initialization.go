@@ -36,6 +36,7 @@ import (
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/resourceslice"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
@@ -43,7 +44,7 @@ import (
 )
 
 type Initialization struct {
-	kubeClient client.Client
+	kubeClient writer.Client
 	clock      clock.Clock
 	// resourceSlices are the ResourceSlices, by the Node each is local to, whose pools tell whether a Node's DRA drivers
 	// have published.

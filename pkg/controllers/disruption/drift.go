@@ -25,8 +25,8 @@ import (
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -38,14 +38,14 @@ import (
 
 // Drift is a subreconciler that deletes drifted candidates.
 type Drift struct {
-	kubeClient  client.Client
+	kubeClient  writer.Client
 	provisioner *provisioning.Provisioner
 	recorder    events.Recorder
 	clock       clock.Clock
 	backoff     *DriftBackoff
 }
 
-func NewDrift(kubeClient client.Client, provisioner *provisioning.Provisioner, recorder events.Recorder, clk clock.Clock, backoff *DriftBackoff) *Drift {
+func NewDrift(kubeClient writer.Client, provisioner *provisioning.Provisioner, recorder events.Recorder, clk clock.Clock, backoff *DriftBackoff) *Drift {
 	return &Drift{
 		kubeClient:  kubeClient,
 		provisioner: provisioner,

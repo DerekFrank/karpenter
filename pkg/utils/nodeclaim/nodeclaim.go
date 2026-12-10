@@ -37,6 +37,7 @@ import (
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/metrics"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 )
 
 func IsManaged(nodeClaim *v1.NodeClaim, cp cloudprovider.CloudProvider) bool {
@@ -58,7 +59,7 @@ func DisruptionTerminationMode(nodeClaim *v1.NodeClaim) string {
 }
 
 // PatchTerminationTimestampAnnotation sets the termination timestamp annotation using optimistic locking.
-func PatchTerminationTimestampAnnotation(ctx context.Context, kubeClient client.Client, nodeClaim *v1.NodeClaim, terminationTime time.Time) error {
+func PatchTerminationTimestampAnnotation(ctx context.Context, kubeClient writer.Client, nodeClaim *v1.NodeClaim, terminationTime time.Time) error {
 	stored := nodeClaim.DeepCopy()
 	nodeClaim.Annotations = lo.Assign(nodeClaim.Annotations, map[string]string{
 		v1.NodeClaimTerminationTimestampAnnotationKey: terminationTime.Format(time.RFC3339),
@@ -68,7 +69,7 @@ func PatchTerminationTimestampAnnotation(ctx context.Context, kubeClient client.
 
 // TightenTerminationTimestampAnnotation sets the termination timestamp annotation to terminationTime unless the
 // NodeClaim already has an earlier one, so a deadline can be tightened but never extended.
-func TightenTerminationTimestampAnnotation(ctx context.Context, kubeClient client.Client, nodeClaim *v1.NodeClaim, terminationTime time.Time) error {
+func TightenTerminationTimestampAnnotation(ctx context.Context, kubeClient writer.Client, nodeClaim *v1.NodeClaim, terminationTime time.Time) error {
 	if value, ok := nodeClaim.Annotations[v1.NodeClaimTerminationTimestampAnnotationKey]; ok {
 		if existing, err := time.Parse(time.RFC3339, value); err == nil && !existing.After(terminationTime) {
 			return nil

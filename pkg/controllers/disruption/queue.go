@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
@@ -102,7 +103,7 @@ type Queue struct {
 	sync.RWMutex
 	NodeClaimToCommand map[string]*Command // NodeClaim name -> command, maps a candidate to its command
 	source             chan event.TypedGenericEvent[*v1.NodeClaim]
-	kubeClient         client.Client
+	kubeClient         writer.Client
 	recorder           events.Recorder
 	nodeClaims         *clusternodeclaim.Store
 	nodes              clusternode.Reader
@@ -123,7 +124,7 @@ type Queue struct {
 // NewQueue creates a queue that will asynchronously orchestrate disruption commands, marking their candidates on
 // nodeClaims for deletion and holding their budgets on nodePools, and recording drift outcomes in backoff. It taints
 // the candidates' Nodes, read from nodes. Repair and static drift reserve their replacements through replicas.
-func NewQueue(kubeClient client.Client, recorder events.Recorder, nodeClaims *clusternodeclaim.Store, nodes clusternode.Reader, nodePools *nodepool.Store,
+func NewQueue(kubeClient writer.Client, recorder events.Recorder, nodeClaims *clusternodeclaim.Store, nodes clusternode.Reader, nodePools *nodepool.Store,
 	clock clock.Clock, provisioner *provisioning.Provisioner, replicas *nodepool.Replicas, backoff *DriftBackoff,
 ) *Queue {
 	queue := &Queue{

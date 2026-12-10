@@ -17,7 +17,6 @@ limitations under the License.
 package provisioning
 
 import (
-
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	resourcev1 "k8s.io/api/resource/v1"

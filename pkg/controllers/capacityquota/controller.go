@@ -24,6 +24,7 @@ import (
 	"context"
 
 	clustercapacityquota "sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -52,13 +53,13 @@ const (
 // enforces the quota from the CapacityQuota's spec whether or not this controller runs.
 type Controller struct {
 	clock      clock.Clock
-	kubeClient client.Client
+	kubeClient writer.Client
 	quotas     *clustercapacityquota.Store
 }
 
 // NewController returns the controller that reports each CapacityQuota's SelectorValid condition, which
 // controllers.NewControllers adds with the CapacityQuota feature gate.
-func NewController(clk clock.Clock, kubeClient client.Client, quotas *clustercapacityquota.Store) *Controller {
+func NewController(clk clock.Clock, kubeClient writer.Client, quotas *clustercapacityquota.Store) *Controller {
 	return &Controller{clock: clk, kubeClient: kubeClient, quotas: quotas}
 }
 

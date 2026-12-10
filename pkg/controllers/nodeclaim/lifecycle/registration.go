@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/status"
@@ -50,7 +51,7 @@ import (
 )
 
 type Registration struct {
-	kubeClient        client.Client
+	kubeClient        writer.Client
 	cloudProvider     cloudprovider.CloudProvider
 	recorder          events.Recorder
 	registrationHooks []cloudprovider.NodeLifecycleHook

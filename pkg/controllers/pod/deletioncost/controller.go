@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
@@ -66,7 +67,7 @@ const (
 
 type Controller struct {
 	clock         clock.Clock
-	kubeClient    client.Client
+	kubeClient    writer.Client
 	cloudProvider cloudprovider.CloudProvider
 	nodeClaims    *nodeclaim.Store
 	podsByNode    clusterpod.Reader
@@ -85,7 +86,7 @@ type Controller struct {
 
 func NewController(
 	clk clock.Clock,
-	kubeClient client.Client,
+	kubeClient writer.Client,
 	cloudProvider cloudprovider.CloudProvider,
 	nodeClaims *nodeclaim.Store,
 	podsByNode clusterpod.Reader,

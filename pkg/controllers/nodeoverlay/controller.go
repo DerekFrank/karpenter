@@ -38,19 +38,20 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	clusternodeoverlay "sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 )
 
 // Controller writes each NodeOverlay's ValidationSucceeded condition, its one writer. It only reports: cluster state
 // applies the valid NodeOverlays whether or not this controller runs.
 type Controller struct {
 	clock      clock.Clock
-	kubeClient client.Client
+	kubeClient writer.Client
 	overlays   *clusternodeoverlay.Store
 }
 
 // NewController returns the controller that reports each NodeOverlay's ValidationSucceeded condition, which
 // controllers.NewControllers adds with the NodeOverlay feature gate.
-func NewController(clk clock.Clock, kubeClient client.Client, overlays *clusternodeoverlay.Store) *Controller {
+func NewController(clk clock.Clock, kubeClient writer.Client, overlays *clusternodeoverlay.Store) *Controller {
 	return &Controller{clock: clk, kubeClient: kubeClient, overlays: overlays}
 }
 

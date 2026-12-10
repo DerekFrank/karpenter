@@ -40,6 +40,7 @@ import (
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 )
 
@@ -62,13 +63,13 @@ type Queue struct {
 
 	source     chan event.TypedGenericEvent[*corev1.Pod]
 	items      map[terminator.QueueKey]queueItem
-	kubeClient client.Client
+	kubeClient writer.Client
 	// pods are the pods the queue annotates, each read as the store holds it when the queue reaches it.
 	pods clusterpod.Reader
 }
 
 // NewQueue returns the queue that writes the deletion cost annotation of the pods it's handed, read from pods.
-func NewQueue(kubeClient client.Client, pods clusterpod.Reader) *Queue {
+func NewQueue(kubeClient writer.Client, pods clusterpod.Reader) *Queue {
 	return &Queue{
 		source:     make(chan event.TypedGenericEvent[*corev1.Pod], 10000),
 		items:      map[terminator.QueueKey]queueItem{},

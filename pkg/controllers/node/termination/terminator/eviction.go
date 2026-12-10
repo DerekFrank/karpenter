@@ -26,6 +26,7 @@ import (
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/samber/lo"
@@ -108,7 +109,7 @@ type Queue struct {
 	items map[QueueKey]queueItem
 
 	clock      clock.Clock
-	kubeClient client.Client
+	kubeClient writer.Client
 	recorder   events.Recorder
 	// nodeClaims finds an evicted pod's NodeClaim, whose disruption reason is the eviction's, and nodes its Node.
 	nodeClaims nodeclaim.Reader
@@ -119,7 +120,7 @@ type Queue struct {
 
 // NewQueue returns the queue that drains the pods it's handed, read from pods, and reports each drained pod's reason
 // from its Node in nodes and that Node's NodeClaim in nodeClaims.
-func NewQueue(clk clock.Clock, kubeClient client.Client, recorder events.Recorder, nodeClaims nodeclaim.Reader, nodes clusternode.Reader, pods clusterpod.Reader) *Queue {
+func NewQueue(clk clock.Clock, kubeClient writer.Client, recorder events.Recorder, nodeClaims nodeclaim.Reader, nodes clusternode.Reader, pods clusterpod.Reader) *Queue {
 	return &Queue{
 		source:     make(chan event.TypedGenericEvent[*corev1.Pod], 10000),
 		items:      map[QueueKey]queueItem{},

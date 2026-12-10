@@ -25,6 +25,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 	"sigs.k8s.io/karpenter/pkg/cluster/resourceslice"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
@@ -76,7 +77,7 @@ const (
 // after some liveness TTL are removed
 type Controller struct {
 	clock         clock.Clock
-	kubeClient    client.Client
+	kubeClient    writer.Client
 	cloudProvider cloudprovider.CloudProvider
 	recorder      events.Recorder
 
@@ -97,7 +98,7 @@ type Controller struct {
 // NewController returns the NodeClaim lifecycle controller, which reads the NodeClaims from nodeClaims, their Nodes
 // from nodes, the pods simulated on a NodeClaim from pods, a NodeClaim's NodePool from nodePools and its NodeClass from
 // nodeClasses, and holds the NodePools' registration outcomes on nodePools.
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, pods pod.Reader,
+func NewController(clk clock.Clock, kubeClient writer.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, pods pod.Reader,
 	nodeClaims clusternodeclaim.Reader, nodes clusternode.Reader, nodePools *nodepool.Store, nodeClasses *nodeclass.Stores,
 	registrationHooks []cloudprovider.NodeLifecycleHook, resourceSlices resourceslice.Reader) *Controller {
 	outcomes := &launchOutcomes{nodePools: nodePools.Reader, nodeClasses: nodeClasses}

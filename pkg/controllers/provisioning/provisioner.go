@@ -28,16 +28,17 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
 	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	clustercapacitybuffer "sigs.k8s.io/karpenter/pkg/cluster/capacitybuffer"
-	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
-	"sigs.k8s.io/karpenter/pkg/cluster/resourceslice"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
+	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
+	"sigs.k8s.io/karpenter/pkg/cluster/resourceslice"
 
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/reconciler"
@@ -109,7 +110,7 @@ func WithReason(reason string) func(*LaunchOptions) {
 // Provisioner waits for enqueued pods, batches them, creates capacity and binds the pods to the capacity.
 type Provisioner struct {
 	cloudProvider  cloudprovider.CloudProvider
-	kubeClient     client.Client
+	kubeClient     writer.Client
 	batcher        *Batcher[types.UID]
 	volumeTopology *scheduler.VolumeTopology
 	// nodeClaims are the managed nodes, nodes the Nodes, of which the unmanaged ones are capacity too, pods the pods,
@@ -157,7 +158,7 @@ type Provisioner struct {
 	capacityChanged atomic.Bool
 }
 
-func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
+func NewProvisioner(kubeClient writer.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
 	nodeClaims *nodeclaim.Store, nodes node.Reader, pods *clusterpod.Store, clusters clusterwide.Reader, daemonSets daemonset.Reader,
 	instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store, capacityQuotas *capacityquota.Store, clock clock.Clock,
 	devices *deviceallocation.Devices, virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, lookups *lookup.Lookup,

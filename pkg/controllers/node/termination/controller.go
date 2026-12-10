@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/awslabs/operatorpkg/status"
@@ -83,7 +84,7 @@ const (
 // Controller for the resource
 type Controller struct {
 	clock         clock.Clock
-	kubeClient    client.Client
+	kubeClient    writer.Client
 	cloudProvider cloudprovider.CloudProvider
 	terminator    *terminator.Terminator
 	recorder      events.Recorder
@@ -105,7 +106,7 @@ type Controller struct {
 // or leaves it, as the node state's pod store sees them, and when a VolumeAttachment attaches to it or detaches, as its
 // entry counts them (node.Derived.VolumeAttachments). It reads the VolumeAttachments from volumeAttachments, which lead
 // that count, and the PVC of a pod's volume whose driver cluster state hasn't resolved through lookups.
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, terminator *terminator.Terminator, recorder events.Recorder, nodes *clusternode.Store,
+func NewController(clk clock.Clock, kubeClient writer.Client, cloudProvider cloudprovider.CloudProvider, terminator *terminator.Terminator, recorder events.Recorder, nodes *clusternode.Store,
 	podsByNode clusterpod.Reader, nodeClaims *nodeclaim.Store, volumeAttachments volumeattachment.Reader, lookups *lookup.Lookup) *Controller {
 	return &Controller{
 		clock:         clk,

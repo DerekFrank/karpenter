@@ -20,9 +20,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 
 	"github.com/Pallinder/go-randomdata"
 	"github.com/imdario/mergo"

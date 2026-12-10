@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	"github.com/awslabs/operatorpkg/state"
 
@@ -49,13 +50,13 @@ const (
 
 // PodController for the resource
 type PodController struct {
-	kubeClient  client.Client
+	kubeClient  writer.Client
 	provisioner *Provisioner
 }
 
 // NewPodController constructs a controller instance. It acks each provisionable pod through the provisioner's handle of
 // what it decides about each pod, which the provisioner's Register claims.
-func NewPodController(kubeClient client.Client, provisioner *Provisioner) *PodController {
+func NewPodController(kubeClient writer.Client, provisioner *Provisioner) *PodController {
 	return &PodController{
 		kubeClient:  kubeClient,
 		provisioner: provisioner,
@@ -111,14 +112,14 @@ func (c *PodController) Register(ctx context.Context, m manager.Manager) error {
 
 // NodeController for the resource
 type NodeController struct {
-	kubeClient  client.Client
+	kubeClient  writer.Client
 	provisioner *Provisioner
 	// nodes are the Nodes, whose disrupted taint wakes the controller.
 	nodes *node.Store
 }
 
 // NewNodeController constructs a controller instance, which wakes on the Node store.
-func NewNodeController(kubeClient client.Client, provisioner *Provisioner, nodes *node.Store) *NodeController {
+func NewNodeController(kubeClient writer.Client, provisioner *Provisioner, nodes *node.Store) *NodeController {
 	return &NodeController{
 		kubeClient:  kubeClient,
 		provisioner: provisioner,

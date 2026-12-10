@@ -38,6 +38,7 @@ import (
 	clustercapacitybuffer "sigs.k8s.io/karpenter/pkg/cluster/capacitybuffer"
 	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
@@ -59,7 +60,7 @@ type ProvisionerTrigger interface {
 // (from podTemplateRef or scalableRef), computing target replica count, and
 // updating status so the provisioner knows what buffer capacity to maintain.
 type Controller struct {
-	kubeClient      client.Client
+	kubeClient      writer.Client
 	trigger         ProvisionerTrigger
 	virtualPodCache *virtualpods.Cache
 	// buffers are the CapacityBuffers, which the controller wakes on and reads, and lookup resolves the PodTemplate or
@@ -68,7 +69,7 @@ type Controller struct {
 	lookup  *lookup.Lookup
 }
 
-func NewController(kubeClient client.Client, trigger ProvisionerTrigger, virtualPodCache *virtualpods.Cache, buffers clustercapacitybuffer.Reader,
+func NewController(kubeClient writer.Client, trigger ProvisionerTrigger, virtualPodCache *virtualpods.Cache, buffers clustercapacitybuffer.Reader,
 	lookups *lookup.Lookup) *Controller {
 	return &Controller{
 		kubeClient:      kubeClient,

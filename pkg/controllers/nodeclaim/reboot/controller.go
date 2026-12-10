@@ -53,6 +53,7 @@ import (
 	rebootevents "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/reboot/events"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 )
@@ -72,7 +73,7 @@ const (
 // Controller drives the reboot lifecycle for NodeClaims carrying an active Rebooting condition.
 type Controller struct {
 	clock         clock.Clock
-	kubeClient    client.Client
+	kubeClient    writer.Client
 	cloudProvider cloudprovider.CloudProvider
 	terminator    *terminator.Terminator
 	recorder      events.Recorder
@@ -86,7 +87,7 @@ type Controller struct {
 	issuanceStarted   map[types.UID]time.Time
 }
 
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, t *terminator.Terminator, recorder events.Recorder,
+func NewController(clk clock.Clock, kubeClient writer.Client, cloudProvider cloudprovider.CloudProvider, t *terminator.Terminator, recorder events.Recorder,
 	nodeClaims *clusternodeclaim.Store, nodes *clusternode.Store) *Controller {
 	return &Controller{
 		clock:           clk,

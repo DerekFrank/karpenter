@@ -25,6 +25,7 @@ import (
 	"slices"
 
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
@@ -63,7 +64,7 @@ const (
 )
 
 type Controller struct {
-	kubeClient    client.Client
+	kubeClient    writer.Client
 	cloudProvider cloudprovider.CloudProvider
 	nodePools     *clusternodepool.Store
 	// nodeClaims and pods are the stores the NodePool's members and the pods bound to a candidate's Node are read from,
@@ -97,7 +98,7 @@ func (c *Controller) activeNodeClaimsOf(_ string, e clusternodepool.Entry) activ
 	return activeNodeClaims{Static: true, Active: e.Derived.CreatedNodeClaims.Active, Replicas: lo.FromPtr(np.Spec.Replicas)}
 }
 
-func NewController(kubeClient client.Client, nodePools *clusternodepool.Store, nodeClaims *nodeclaim.Store, pods *clusterpod.Store,
+func NewController(kubeClient writer.Client, nodePools *clusternodepool.Store, nodeClaims *nodeclaim.Store, pods *clusterpod.Store,
 	cloudProvider cloudprovider.CloudProvider, clock clock.Clock, recorder events.Recorder) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,

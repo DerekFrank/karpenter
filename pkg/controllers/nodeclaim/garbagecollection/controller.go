@@ -21,6 +21,7 @@ import (
 	"time"
 
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	"github.com/awslabs/operatorpkg/reconciler"
 
@@ -51,7 +52,7 @@ import (
 
 type Controller struct {
 	clock         clock.Clock
-	kubeClient    client.Client
+	kubeClient    writer.Client
 	cloudProvider cloudprovider.CloudProvider
 	// nodeClaims are the managed NodeClaims, and nodes the Nodes, which find a suspect NodeClaim's
 	// Nodes by its providerID, and pods the pods bound to them, which the disruption metric counts.
@@ -60,7 +61,7 @@ type Controller struct {
 	pods       clusterpod.Reader
 }
 
-func NewController(c clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodeClaims *clusternodeclaim.Store,
+func NewController(c clock.Clock, kubeClient writer.Client, cloudProvider cloudprovider.CloudProvider, nodeClaims *clusternodeclaim.Store,
 	nodes *clusternode.Store, pods clusterpod.Reader) *Controller {
 	return &Controller{
 		clock:         c,

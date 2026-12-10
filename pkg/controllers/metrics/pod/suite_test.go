@@ -19,9 +19,10 @@ package pod_test
 import (
 	"context"
 	"fmt"
-	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"testing"
 	"time"
+
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 

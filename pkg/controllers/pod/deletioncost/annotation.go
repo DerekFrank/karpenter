@@ -19,13 +19,15 @@ package deletioncost
 import (
 	"context"
 
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
+
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // The optimistic lock turns a concurrent writer into a 409, which Reconcile
 // records as Skipped and retries next cycle.
-func clearAnnotation(ctx context.Context, kubeClient client.Client, pod *corev1.Pod) error {
+func clearAnnotation(ctx context.Context, kubeClient writer.Client, pod *corev1.Pod) error {
 	// MergeFromWithOptions captures pod by pointer; mutate a copy so the diff is non-empty.
 	updated := pod.DeepCopy()
 	delete(updated.Annotations, corev1.PodDeletionCost)
@@ -34,7 +36,7 @@ func clearAnnotation(ctx context.Context, kubeClient client.Client, pod *corev1.
 }
 
 // patchAnnotation is the symmetric set; see clearAnnotation for the lock.
-func patchAnnotation(ctx context.Context, kubeClient client.Client, pod *corev1.Pod, value string) error {
+func patchAnnotation(ctx context.Context, kubeClient writer.Client, pod *corev1.Pod, value string) error {
 	updated := pod.DeepCopy()
 	if updated.Annotations == nil {
 		updated.Annotations = map[string]string{}

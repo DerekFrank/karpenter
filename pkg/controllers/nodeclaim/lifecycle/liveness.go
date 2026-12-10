@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	"github.com/awslabs/operatorpkg/serrors"
 	"k8s.io/klog/v2"
@@ -39,7 +40,7 @@ import (
 
 type Liveness struct {
 	clock         clock.Clock
-	kubeClient    client.Client
+	kubeClient    writer.Client
 	cloudProvider cloudprovider.CloudProvider
 	// outcomes records the NodeClaim's launch outcome on its NodePool.
 	outcomes *launchOutcomes

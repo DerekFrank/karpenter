@@ -27,6 +27,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
@@ -82,7 +83,7 @@ func hasBufferPods(nodeClaims *nodeclaim.Store, nodeClaimName string) bool {
 
 type Controller struct {
 	queue      *Queue
-	kubeClient client.Client
+	kubeClient writer.Client
 	// nodeClaims are the managed nodes, and nodes the Nodes, whose repair policy matches wake the controller.
 	nodeClaims *nodeclaim.Store
 	nodes      *node.Store
@@ -115,7 +116,7 @@ func WithMethods(methods ...Method) option.Function[ControllerOptions] {
 	}
 }
 
-func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Client, provisioner *provisioning.Provisioner,
+func NewController(ctx context.Context, clk clock.Clock, kubeClient writer.Client, provisioner *provisioning.Provisioner,
 	cp cloudprovider.CloudProvider, recorder events.Recorder, nodeClaims *nodeclaim.Store, nodes *node.Store,
 	clusters clusterwide.Reader, podsByNode pod.Reader, instanceTypes *instancetype.Stores,
 	repairPolicyMatcher *repair.PolicyMatcher, nodePools *clusternodepool.Store, queue *Queue,
@@ -147,7 +148,7 @@ func NewController(ctx context.Context, clk clock.Clock, kubeClient client.Clien
 // matches Nodes with, nil when node repair is disabled.
 func NewMethods(ctx context.Context, clk clock.Clock, nodeClaims *nodeclaim.Store, nodes *node.Store,
 	podsByNode pod.Reader, instanceTypes *instancetype.Stores, repairPolicyMatcher *repair.PolicyMatcher,
-	nodePools *clusternodepool.Store, kubeClient client.Client, provisioner *provisioning.Provisioner, cp cloudprovider.CloudProvider,
+	nodePools *clusternodepool.Store, kubeClient writer.Client, provisioner *provisioning.Provisioner, cp cloudprovider.CloudProvider,
 	recorder events.Recorder, queue *Queue) []Method {
 	c := MakeConsolidation(clk, nodeClaims, nodes, podsByNode, instanceTypes, nodePools, kubeClient, provisioner, cp, recorder, queue)
 	methods := []Method{}

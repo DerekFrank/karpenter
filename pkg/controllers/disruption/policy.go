@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/awslabs/operatorpkg/status"
@@ -72,7 +73,7 @@ func (u *UninitializedNodeError) Error() string {
 // RequireNoScheduleTaint will add/remove the karpenter.sh/disruption:NoSchedule taint from the candidates.
 // This is used to enforce no taints at the beginning of disruption, and
 // to add/remove taints while executing a disruption action. Each Node it patches is a copy of the one nodeStore holds.
-func RequireNoScheduleTaint(ctx context.Context, kubeClient client.Client, nodeStore clusternode.Reader, addTaint bool, nodes ...nodeclaim.Entry) error {
+func RequireNoScheduleTaint(ctx context.Context, kubeClient writer.Client, nodeStore clusternode.Reader, addTaint bool, nodes ...nodeclaim.Entry) error {
 	errs := make([]error, len(nodes))
 	workqueue.ParallelizeUntil(ctx, len(nodes), len(nodes), func(i int) {
 		// A managed node whose Node isn't linked yet has no Node to touch.
@@ -127,7 +128,7 @@ func RequireNoScheduleTaint(ctx context.Context, kubeClient client.Client, nodeS
 
 // ClearNodeClaimsCondition removes the conditionType from the status of each of the initialized NodeClaims. Each
 // NodeClaim it patches is a copy of the one nodeClaims holds.
-func ClearNodeClaimsCondition(ctx context.Context, kubeClient client.Client, nodeClaims nodeclaim.Reader, clk clock.Clock, conditionType string, nodes ...nodeclaim.Entry) error {
+func ClearNodeClaimsCondition(ctx context.Context, kubeClient writer.Client, nodeClaims nodeclaim.Reader, clk clock.Clock, conditionType string, nodes ...nodeclaim.Entry) error {
 	errs := make([]error, len(nodes))
 	workqueue.ParallelizeUntil(ctx, len(nodes), len(nodes), func(i int) {
 		if !nodeclaim.ViewOfNodeClaim(nodes[i]).Initialized() {

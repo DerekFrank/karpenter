@@ -30,19 +30,20 @@ import (
 
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/events"
+	"sigs.k8s.io/karpenter/pkg/operator/writer"
 	podutil "sigs.k8s.io/karpenter/pkg/utils/pod"
 )
 
 type Terminator struct {
 	clock      clock.Clock
-	kubeClient client.Client
+	kubeClient writer.Client
 	// pods are the pods a drain reads, by the Node they're bound to.
 	pods          *clusterpod.Store
 	evictionQueue *Queue
 	recorder      events.Recorder
 }
 
-func NewTerminator(clk clock.Clock, kubeClient client.Client, pods *clusterpod.Store, eq *Queue, recorder events.Recorder) *Terminator {
+func NewTerminator(clk clock.Clock, kubeClient writer.Client, pods *clusterpod.Store, eq *Queue, recorder events.Recorder) *Terminator {
 	return &Terminator{
 		clock:         clk,
 		kubeClient:    kubeClient,
