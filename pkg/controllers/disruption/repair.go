@@ -247,7 +247,7 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 			}}, nil
 		}
 		// Repair pre-spins for all reschedulable workload, including pods whose eviction is currently blocked.
-		results, terminateFirst, err := SimulateSchedulingWithReservedFallback(ctx, r.kubeClient, r.provisioner, r.clock, r.recorder, candidate,
+		results, terminateFirst, err := SimulateSchedulingWithReservedFallback(ctx, r.provisioner, r.clock, r.recorder, candidate,
 			terminateFirstEnabled, SimulationOptions{IncludeBlockedCandidatePods: true})
 		if err != nil {
 			if errors.Is(err, errCandidateDeleting) {

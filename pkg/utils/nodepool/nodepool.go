@@ -50,22 +50,6 @@ func IsStatic(np *v1.NodePool) bool {
 	return np.Spec.Replicas != nil
 }
 
-// GetNodeClass returns the NodePool's NodeClass, read through the client, or nil for a kind the cloud provider doesn't
-// support.
-//
-// Deprecated: read the NodeClass from the NodeClass stores with GetNodeClassFrom.
-func GetNodeClass(ctx context.Context, c client.Client, nodePool *v1.NodePool, cp cloudprovider.CloudProvider) (status.Object, error) {
-	if nodeClass, ok := lo.Find(cp.GetSupportedNodeClasses(), func(nodeClass status.Object) bool {
-		return object.GVK(nodeClass).GroupKind() == nodePool.Spec.Template.Spec.NodeClassRef.GroupKind()
-	}); ok {
-		if err := c.Get(ctx, client.ObjectKey{Name: nodePool.Spec.Template.Spec.NodeClassRef.Name}, nodeClass); err != nil {
-			return nodeClass, err
-		}
-		return nodeClass, nil
-	}
-	return nil, nil
-}
-
 // IsManagedPredicateFuncs is used to filter controller-runtime NodeClaim watches to NodeClaims managed by the given cloudprovider.
 func IsManagedPredicateFuncs(cp cloudprovider.CloudProvider) predicate.Funcs {
 	return predicate.NewPredicateFuncs(func(o client.Object) bool {
@@ -180,22 +164,6 @@ func NodeEventHandler() handler.EventHandler {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: name}}}
 	})
 
-}
-
-// NodeClassEventHandler is a watcher on v1.NodePool that maps NodeClass to NodePools based
-// on the nodeClassRef and enqueues reconcile.Requests for the NodePool
-func NodeClassEventHandler(c client.Client) handler.EventHandler {
-	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) (requests []reconcile.Request) {
-		nps := &v1.NodePoolList{}
-		if err := c.List(ctx, nps, ForNodeClass(o.(status.Object))); err != nil {
-			return nil
-		}
-		return lo.Map(nps.Items, func(np v1.NodePool, _ int) reconcile.Request {
-			return reconcile.Request{
-				NamespacedName: client.ObjectKeyFromObject(&np),
-			}
-		})
-	})
 }
 
 // OrderByWeight orders the NodePools in the provided slice by their priority weight in-place. This priority evaluates

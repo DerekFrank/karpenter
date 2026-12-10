@@ -25,12 +25,10 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -116,53 +114,5 @@ var _ = Describe("NodeUtils", func() {
 		Expect(err).To(MatchError(fmt.Sprintf("listing pods, %s (Node=%s)", listErr, node.Name)))
 		Expect(errors.Is(err, listErr)).To(BeTrue())
 
-		_, err = nodeutils.GetCurrentlyReschedulablePods(ctx, kubeClient, clusterpdb.Reader{}, env.Clock, test.NewEventRecorder(), node)
-		Expect(err).To(MatchError(fmt.Sprintf("listing pods, %s (Node=%s)", listErr, node.Name)))
-		Expect(errors.Is(err, listErr)).To(BeTrue())
-	})
-	Context("ReschedulablePods", func() {
-		It("should return no pods for an empty node name", func() {
-			pods, err := nodeutils.ReschedulablePods(ctx, env.Overlay, "")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(pods).To(BeEmpty())
-		})
-		It("should return no pods when no pods are bound to the node", func() {
-			testNode = test.Node()
-			ExpectApplied(ctx, env.Client, testNode)
-			pods, err := nodeutils.ReschedulablePods(ctx, env.Overlay, testNode.Name)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(pods).To(BeEmpty())
-		})
-		It("should return only reschedulable pods bound to the node", func() {
-			testNode = test.Node()
-			ExpectApplied(ctx, env.Client, testNode)
-			isController := true
-			// 2 reschedulable pods (active, no DaemonSet/Node owner).
-			pod1 := test.Pod(test.PodOptions{NodeName: testNode.Name})
-			pod2 := test.Pod(test.PodOptions{NodeName: testNode.Name})
-			// 1 DaemonSet-owned pod (excluded by IsReschedulable).
-			daemonsetPod := test.Pod(test.PodOptions{
-				NodeName: testNode.Name,
-				ObjectMeta: metav1.ObjectMeta{
-					OwnerReferences: []metav1.OwnerReference{{
-						APIVersion: "apps/v1",
-						Kind:       "DaemonSet",
-						Name:       "ds",
-						UID:        "ds-uid",
-						Controller: &isController,
-					}},
-				},
-			})
-			// 1 pod bound to a different node (excluded by field selector).
-			otherNode := test.Node()
-			ExpectApplied(ctx, env.Client, otherNode)
-			otherPod := test.Pod(test.PodOptions{NodeName: otherNode.Name})
-
-			ExpectApplied(ctx, env.Client, pod1, pod2, daemonsetPod, otherPod)
-
-			pods, err := nodeutils.ReschedulablePods(ctx, env.Overlay, testNode.Name)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(pods).To(HaveLen(2))
-		})
 	})
 })

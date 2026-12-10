@@ -159,14 +159,6 @@ func NodePoolNodeClassRefFieldIndexer(ctx context.Context) func(cache.Cache) err
 	}
 }
 
-func VolumeAttachmentFieldIndexer(ctx context.Context) func(cache.Cache) error {
-	return func(c cache.Cache) error {
-		return c.IndexField(ctx, &storagev1.VolumeAttachment{}, "spec.nodeName", func(obj client.Object) []string {
-			return []string{obj.(*storagev1.VolumeAttachment).Spec.NodeName}
-		})
-	}
-}
-
 func NewEnvironment(options ...option.Function[EnvironmentOptions]) *Environment {
 	opts := option.Resolve(options...)
 	ctx, cancel := context.WithCancel(context.Background())

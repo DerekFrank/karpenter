@@ -86,7 +86,7 @@ func IsManagedPredicateFuncs(cp cloudprovider.CloudProvider) predicate.Funcs {
 
 // ForNodePool selects the NodeClaims of the NodePool in a List through the client.
 //
-// Deprecated: read a NodePool's NodeClaims from the NodeClaim store with ManagedOfNodePool.
+// Deprecated: read a NodePool's NodeClaims from the NodeClaim store with clusternodeclaim.OfNodePool.
 func ForNodePool(nodePoolName string) client.ListOption {
 	return client.MatchingLabels(map[string]string{v1.NodePoolLabelKey: nodePoolName})
 }
@@ -144,44 +144,6 @@ func NodeEventHandler(managed clusternodeclaim.Reader) handler.EventHandler {
 func requestsFor(nodeClaims []*v1.NodeClaim) []reconcile.Request {
 	return lo.Map(nodeClaims, func(nc *v1.NodeClaim, _ int) reconcile.Request {
 		return reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nc)}
-	})
-}
-
-// NodePoolEventHandler is a watcher on v1.NodeClaim that maps NodePool to NodeClaims based
-// on the v1.NodePoolLabelKey and enqueues reconcile.Requests for the NodeClaim
-func NodePoolEventHandler(c client.Client, cloudProvider cloudprovider.CloudProvider) handler.EventHandler {
-	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) (requests []reconcile.Request) {
-		// Because we get so many NodeClaims from this response, we are not DeepCopying the cached data here
-		// DO NOT MUTATE NodeClaims in this function as this will affect the underlying cached NodeClaim
-		ncs, err := ListManaged(ctx, c, cloudProvider, ForNodePool(o.GetName()), client.UnsafeDisableDeepCopy)
-		if err != nil {
-			return nil
-		}
-		return lo.Map(ncs, func(nc *v1.NodeClaim, _ int) reconcile.Request {
-			return reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nc)}
-		})
-	})
-}
-
-// NodeClassEventHandler is a watcher on v1.NodeClaim that maps NodeClass to NodeClaims based
-// on the nodeClassRef and enqueues reconcile.Requests for the NodeClaim
-func NodeClassEventHandler(c client.Client) handler.EventHandler {
-	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) (requests []reconcile.Request) {
-		nodeClaimList := &v1.NodeClaimList{}
-		if err := c.List(ctx, nodeClaimList, client.MatchingFields{
-			"spec.nodeClassRef.group": object.GVK(o).Group,
-			"spec.nodeClassRef.kind":  object.GVK(o).Kind,
-			"spec.nodeClassRef.name":  o.GetName(),
-			// Because we get so many NodeClaims from this response, we are not DeepCopying the cached data here
-			// DO NOT MUTATE NodeClaims in this function as this will affect the underlying cached NodeClaim
-		}, client.UnsafeDisableDeepCopy); err != nil {
-			return requests
-		}
-		return lo.Map(nodeClaimList.Items, func(n v1.NodeClaim, _ int) reconcile.Request {
-			return reconcile.Request{
-				NamespacedName: client.ObjectKeyFromObject(&n),
-			}
-		})
 	})
 }
 

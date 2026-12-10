@@ -68,7 +68,7 @@ type SimulationOptions struct {
 }
 
 // SimulateScheduling determines whether candidate workloads can be rescheduled after disruption.
-func SimulateScheduling(ctx context.Context, kubeClient client.Client, provisioner *provisioning.Provisioner, clk clock.Clock, recorder events.Recorder,
+func SimulateScheduling(ctx context.Context, provisioner *provisioning.Provisioner, clk clock.Clock, recorder events.Recorder,
 	schedulerOpts []scheduling.Options, simulationOpts SimulationOptions, candidates ...*Candidate,
 ) (scheduling.Results, error) {
 	candidateKeys := sets.New(lo.Map(candidates, func(t *Candidate, i int) nodeclaim.NodeKey { return t.Key() })...)
@@ -196,7 +196,6 @@ func SimulateScheduling(ctx context.Context, kubeClient client.Client, provision
 // A false terminateFirst with pods still pending in the returned Results is the caller's Blocked signal, unchanged.
 func SimulateSchedulingWithReservedFallback(
 	ctx context.Context,
-	kubeClient client.Client,
 	provisioner *provisioning.Provisioner,
 	clk clock.Clock,
 	recorder events.Recorder,
@@ -205,7 +204,7 @@ func SimulateSchedulingWithReservedFallback(
 	simulationOpts SimulationOptions,
 ) (results scheduling.Results, terminateFirst bool, err error) {
 	// Pass 1: replace-first feasibility.
-	results, err = SimulateScheduling(ctx, kubeClient, provisioner, clk, recorder, nil, simulationOpts, candidate)
+	results, err = SimulateScheduling(ctx, provisioner, clk, recorder, nil, simulationOpts, candidate)
 	if err != nil || results.AllNonPendingPodsScheduled() {
 		return results, false, err
 	}
@@ -223,7 +222,7 @@ func SimulateSchedulingWithReservedFallback(
 
 	// Pass 2: terminate-first feasibility — credit the candidate's reservation slot back and require every pod to place
 	// under strict mode.
-	tfResults, err := SimulateScheduling(ctx, kubeClient, provisioner, clk, recorder,
+	tfResults, err := SimulateScheduling(ctx, provisioner, clk, recorder,
 		[]scheduling.Options{scheduling.DisableReservedCapacityFallback, scheduling.CreditReservationCapacity(reservationID, 1)}, simulationOpts, candidate)
 	if err != nil {
 		return results, false, err

@@ -80,7 +80,6 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(
 		test.WithCRDs(apis.CRDs...),
 		test.WithCRDs(v1alpha1.CRDs...),
-		test.WithFieldIndexers(test.VolumeAttachmentFieldIndexer(ctx)),
 	)
 	ctx = options.ToContext(ctx, test.Options())
 

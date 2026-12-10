@@ -17,14 +17,9 @@ limitations under the License.
 package volume
 
 import (
-	"context"
 	"fmt"
 
-	"github.com/awslabs/operatorpkg/serrors"
 	v1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/klog/v2"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // PersistentVolumeClaimName returns the name of the PersistentVolumeClaim of a pod's volume, or "" for a volume
@@ -39,17 +34,4 @@ func PersistentVolumeClaimName(pod *v1.Pod, volume v1.Volume) string {
 	default:
 		return ""
 	}
-}
-
-func GetPersistentVolumeClaim(ctx context.Context, kubeClient client.Client, pod *v1.Pod, volume v1.Volume) (*v1.PersistentVolumeClaim, error) {
-	pvcName := PersistentVolumeClaimName(pod, volume)
-	if pvcName == "" {
-		return nil, nil
-	}
-
-	pvc := &v1.PersistentVolumeClaim{}
-	if err := kubeClient.Get(ctx, types.NamespacedName{Namespace: pod.Namespace, Name: pvcName}, pvc); err != nil {
-		return nil, serrors.Wrap(fmt.Errorf("getting persistent volume claim, %w", err), "PersistentVolumeClaim", klog.KRef("", pvcName))
-	}
-	return pvc, nil
 }
