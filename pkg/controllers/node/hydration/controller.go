@@ -25,7 +25,6 @@ import (
 
 	"github.com/awslabs/operatorpkg/reasonable"
 	"github.com/samber/lo"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/klog/v2"
 	controllerruntime "sigs.k8s.io/controller-runtime"
@@ -40,6 +39,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 )
@@ -47,16 +47,18 @@ import (
 // Controller hydrates information to the Node which is expected in newer versions of Karpenter, but would not exist on
 // pre-existing nodes. It reconciles NodeClaims, the key of the store it wakes on, and labels each one's Node.
 type Controller struct {
-	kubeClient    client.Client
+	kubeClient    client.Writer
 	cloudProvider cloudprovider.CloudProvider
 	nodeClaims    *nodeclaim.Store
+	nodes         clusternode.Reader
 }
 
 // NewController returns the node hydration controller, which reconciles a NodeClaim when the Node it registered links
 // to it, or its NodeClass changes, as the NodeClaim store records them in the node state.
-func NewController(kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, nodeClaims *nodeclaim.Store) *Controller {
+func NewController(kubeClient client.Writer, cloudProvider cloudprovider.CloudProvider, nodeClaims *nodeclaim.Store, nodes clusternode.Reader) *Controller {
 	return &Controller{
 		nodeClaims:    nodeClaims,
+		nodes:         nodes,
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
 	}
@@ -73,10 +75,13 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 	nc := e.Object
 	ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("NodeClaim", klog.KObj(nc)))
-	n := &corev1.Node{}
-	if err := c.kubeClient.Get(ctx, client.ObjectKey{Name: nodeName}, n); err != nil {
-		return reconcile.Result{}, client.IgnoreNotFound(err)
+	// The Node is the one the NodeClaim's entry links, which the controller woke on: a copy of the store's, which it
+	// patches.
+	ne, ok := c.nodes.Get(nodeName)
+	if !ok {
+		return reconcile.Result{}, nil
 	}
+	n := ne.Object
 	stored := n.DeepCopy()
 	n.Labels = lo.Assign(n.Labels, map[string]string{
 		v1.NodeClassLabelKey(nc.Spec.NodeClassRef.GroupKind()): nc.Spec.NodeClassRef.Name,

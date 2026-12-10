@@ -119,12 +119,12 @@ func NewControllers(
 		nodepoolcounter.NewController(kubeClient, cloudProvider, s.NodePools),
 		nodepoolvalidation.NewController(clock, kubeClient, cloudProvider),
 		podevents.NewController(clock, kubeClient, cloudProvider, s.NodeClaims),
-		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder, s.NodeClaims.Reader, s.Nodes),
+		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder, s.NodeClaims, s.Nodes),
 		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.Pods.Reader, s.NodeClaims.Reader, s.NodePools, o.registrationHooks),
 		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Nodes),
 		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider, s.InstanceTypes),
-		nodeclaimhydration.NewController(kubeClient, cloudProvider),
-		nodehydration.NewController(kubeClient, cloudProvider, s.NodeClaims),
+		nodeclaimhydration.NewController(kubeClient, cloudProvider, s.NodeClaims),
+		nodehydration.NewController(kubeClient, cloudProvider, s.NodeClaims, s.Nodes.Reader),
 	}
 
 	if !options.FromContext(ctx).DisableClusterStateObservability {

@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -68,7 +69,7 @@ var _ = AfterSuite(func() {
 var _ = BeforeEach(func() {
 	recorder.Reset()
 	cs := NewClusterState(ctx, env, cp)
-	nodeClaimConsistencyController = consistency.NewController(env.Clock, env.Overlay, cp, recorder, cs.NodeClaims.Reader, cs.Nodes)
+	nodeClaimConsistencyController = consistency.NewController(env.Clock, env.Overlay, cp, recorder, cs.NodeClaims, cs.Nodes)
 })
 
 var _ = AfterEach(func() {
@@ -127,7 +128,7 @@ var _ = Describe("NodeClaimController", func() {
 				nodeClaim.StatusConditions().SetUnknown(v1.ConditionTypeConsistentStateFound)
 				ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 				ExpectMakeNodeClaimsInitialized(ctx, env.Client, env.Clock, nodeClaim)
-				ExpectObjectReconciled(ctx, env.Client, nodeClaimConsistencyController, nodeClaim)
+				ExpectReconcileSucceeded(ctx, nodeClaimConsistencyController, client.ObjectKeyFromObject(nodeClaim))
 				nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 				if isNodeClaimManaged {
 					Expect(nodeClaim.StatusConditions().IsTrue(v1.ConditionTypeConsistentStateFound)).To(BeTrue())
@@ -172,7 +173,7 @@ var _ = Describe("NodeClaimController", func() {
 			}
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 			ExpectMakeNodeClaimsInitialized(ctx, env.Client, env.Clock, nodeClaim)
-			ExpectObjectReconciled(ctx, env.Client, nodeClaimConsistencyController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, nodeClaimConsistencyController, client.ObjectKeyFromObject(nodeClaim))
 			Expect(recorder.DetectedEvent("expected 128Gi of resource memory, but found 64Gi (50.0% of expected)")).To(BeTrue())
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeConsistentStateFound).IsFalse()).To(BeTrue())
