@@ -3,6 +3,12 @@
 package provisioning
 
 // Equal reports whether a and b are equal, field by field.
+func (a provisionableView) Equal(b provisionableView) bool {
+	return a.Provisionable == b.Provisionable &&
+		a.UID == b.UID
+}
+
+// Equal reports whether a and b are equal, field by field.
 func (a disruptedView) Equal(b disruptedView) bool {
 	return a.Disrupted == b.Disrupted
 }

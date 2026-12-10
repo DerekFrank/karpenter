@@ -27,7 +27,6 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -56,9 +55,8 @@ func (p *Provisioner) ReserveLimits(ctx context.Context, nodeClaims []*scheduler
 		}
 		// The NodeClaim is named before anything is reserved for it, so that what's held names the NodeClaim it's for.
 		n.EnsureName()
-		nodePool := &v1.NodePool{}
-		err := p.kubeClient.Get(ctx, types.NamespacedName{Name: n.NodePoolName}, nodePool)
 		var reservations scheduler.Reservations
+		nodePool, err := p.nodePool(n.NodePoolName)
 		if err == nil {
 			reservations, err = p.reserveLimits(ctx, nodePool, n, replacing)
 		}

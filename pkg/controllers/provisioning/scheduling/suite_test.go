@@ -4716,7 +4716,7 @@ var _ = Context("Scheduling", func() {
 				ExpectApplied(ctx, env.Client, p)
 				_, ok := FindMetricWithLabelValues("karpenter_pods_scheduling_decision_duration_seconds", nil)
 				Expect(ok).To(BeFalse())
-				ExpectObjectReconciled(ctx, env.Client, podController, p)
+				ExpectReconcileSucceeded(ctx, podController, client.ObjectKeyFromObject(p))
 			}
 
 			// step the clock so the metric isn't 0
@@ -6042,5 +6042,5 @@ func ExpectInstancesWithLabel(instanceTypes []*cloudprovider.InstanceType, label
 // provisioner's Scheduling handle.
 func ack(pod *corev1.Pod) {
 	GinkgoHelper()
-	ExpectObjectReconciled(ctx, env.Client, podController, pod)
+	ExpectReconcileSucceeded(ctx, podController, client.ObjectKeyFromObject(pod))
 }

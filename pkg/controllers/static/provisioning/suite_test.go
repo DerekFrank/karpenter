@@ -89,18 +89,6 @@ func (f *timingOutClient) Create(ctx context.Context, obj client.Object, opts ..
 	return f.Client.Create(ctx, obj, opts...)
 }
 
-// timingOutNodePoolClient times out reading NodePools, which the provisioner does before it creates a NodeClaim.
-type timingOutNodePoolClient struct {
-	client.Client
-}
-
-func (f *timingOutNodePoolClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*v1.NodePool); ok {
-		return apierrors.NewTimeoutError("simulated timeout getting nodepools", 1)
-	}
-	return f.Client.Get(ctx, key, obj, opts...)
-}
-
 var (
 	cs            karpentercluster.State
 	ctx           context.Context
@@ -201,8 +189,6 @@ var _ = Describe("Static Provisioning Controller", func() {
 			Entry("when the create fails", func(c client.Client) client.Client { return &failingClient{Client: c} }, false, 0),
 			// A create that times out may have created the NodeClaim, so its reservation holds until it expires.
 			Entry("except when the create times out", func(c client.Client) client.Client { return &timingOutClient{Client: c} }, false, 2),
-			// A timeout before the create never created a NodeClaim.
-			Entry("when reading the NodePool times out", func(c client.Client) client.Client { return &timingOutNodePoolClient{Client: c} }, false, 0),
 			// A reconcile whose context is done creates none of them.
 			Entry("when the context is done", func(c client.Client) client.Client { return c }, true, 0),
 		)

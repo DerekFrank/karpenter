@@ -4060,6 +4060,6 @@ func AddInstanceResources(instanceTypes []*cloudprovider.InstanceType, resources
 func ack(pods ...*corev1.Pod) {
 	GinkgoHelper()
 	for _, pod := range pods {
-		ExpectObjectReconciled(ctx, env.Client, provisioning.NewPodController(env.Overlay, prov), pod)
+		ExpectReconcileSucceeded(ctx, provisioning.NewPodController(env.Overlay, prov), client.ObjectKeyFromObject(pod))
 	}
 }

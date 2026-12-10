@@ -46,6 +46,7 @@ import (
 	"go.uber.org/multierr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/util/workqueue"
@@ -62,6 +63,7 @@ import (
 
 	karpenterstate "github.com/awslabs/operatorpkg/state"
 
+	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
@@ -76,6 +78,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	daemonsetutils "sigs.k8s.io/karpenter/pkg/utils/daemonset"
+	"sigs.k8s.io/karpenter/pkg/utils/entries"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -389,13 +392,15 @@ func (p *Provisioner) GetPendingPods(ctx context.Context) []*corev1.Pod {
 	return pods
 }
 
-// provisionablePods returns a copy of each provisionable pod the pod store holds, so that every pod the provisioner
-// decides about has an entry to hold the decision. The scheduler relaxes a pod's preferences in place, so it gets a
-// copy, never the store's object.
+// pending returns whether a pod waits for the provisioner.
+func pending(e clusterpod.Entry) bool {
+	return e.Object.Spec.NodeName == "" && podutils.IsProvisionable(e.Object)
+}
+
 // podsPending returns whether a pod waits for the provisioner, as provisionablePods reads them, without copying any.
 func (p *Provisioner) podsPending() bool {
 	for _, e := range p.pods.List(client.UnsafeDisableDeepCopy) {
-		if e.Object.Spec.NodeName == "" && podutils.IsProvisionable(e.Object) {
+		if pending(e) {
 			return true
 		}
 	}
@@ -404,23 +409,14 @@ func (p *Provisioner) podsPending() bool {
 
 // pendingPodUIDs returns the UID of each pod that waits for the provisioner, as provisionablePods reads them.
 func (p *Provisioner) pendingPodUIDs() []types.UID {
-	var uids []types.UID
-	for _, e := range p.pods.List(client.UnsafeDisableDeepCopy) {
-		if e.Object.Spec.NodeName == "" && podutils.IsProvisionable(e.Object) {
-			uids = append(uids, e.Object.UID)
-		}
-	}
-	return uids
+	return lo.Map(entries.ObjectsWhere(p.pods.List(client.UnsafeDisableDeepCopy), pending), func(pod *corev1.Pod, _ int) types.UID { return pod.UID })
 }
 
+// provisionablePods returns a copy of each provisionable pod the pod store holds, so that every pod the provisioner
+// decides about has an entry to hold the decision. The scheduler relaxes a pod's preferences in place, so it gets a
+// copy, never the store's object.
 func (p *Provisioner) provisionablePods() []*corev1.Pod {
-	var pods []*corev1.Pod
-	for _, e := range p.pods.List(client.UnsafeDisableDeepCopy) {
-		if e.Object.Spec.NodeName == "" && podutils.IsProvisionable(e.Object) {
-			pods = append(pods, e.Object.DeepCopy())
-		}
-	}
-	return pods
+	return lo.Map(entries.ObjectsWhere(p.pods.List(client.UnsafeDisableDeepCopy), pending), func(pod *corev1.Pod, _ int) *corev1.Pod { return pod.DeepCopy() })
 }
 
 // consolidationWarnings potentially writes logs warning about possible unexpected interactions
@@ -704,11 +700,21 @@ func (p *Provisioner) RecordResults(ctx context.Context, recorder events.Recorde
 	results.Record(ctx, recorder, p.nomination)
 }
 
+// nodePool returns the store's NodePool by name, which the caller only reads, or a NotFound error when the store
+// doesn't hold it.
+func (p *Provisioner) nodePool(name string) (*v1.NodePool, error) {
+	e, ok := p.nodePools.Get(name, client.UnsafeDisableDeepCopy)
+	if !ok {
+		return nil, apierrors.NewNotFound(schema.GroupResource{Group: apis.Group, Resource: "nodepools"}, name)
+	}
+	return e.Object, nil
+}
+
 func (p *Provisioner) Create(ctx context.Context, n *scheduler.NodeClaim, opts ...option.Function[LaunchOptions]) (string, error) {
 	ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("NodePool", klog.KRef("", n.NodePoolName)))
 	options := option.Resolve(opts...)
-	latest := &v1.NodePool{}
-	if err := p.kubeClient.Get(ctx, types.NamespacedName{Name: n.NodePoolName}, latest); err != nil {
+	latest, err := p.nodePool(n.NodePoolName)
+	if err != nil {
 		return "", notCreatedError{fmt.Errorf("getting nodepool, %w", err)}
 	}
 	// The NodeClaim is named before anything is reserved for it, so that what's held names the NodeClaim it's for.
