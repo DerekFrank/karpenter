@@ -248,7 +248,7 @@ var _ = Describe("CapacityQuota", func() {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		DeferCleanup(cancel)
-		// The store starts as State.Register's runnable, and the gate State.RegisterControllers holds a controller
+		// The store starts as State.RegisterHydrators' runnable, and the gate State.RegisterControllers holds a controller
 		// behind waits for it to sync.
 		go func() { _ = c.Start(ctx) }()
 		Consistently(c.Synced, "300ms").Should(BeFalse(), "synced before the CapacityQuota source did")

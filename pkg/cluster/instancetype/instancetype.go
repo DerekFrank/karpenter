@@ -160,11 +160,11 @@ var byNodeClass = state.OrderedIndexOn(func(k Key, e Entry) []v1.NodeClassRefere
 // fields from capacity and price, the synthetic stores of the adjustments (nodeoverlay.Adjustments), keyed as the
 // entries are: capacity, by instance type, onto Derived.CapacityOverlays, and price, by offering, onto
 // OfferingDerived.PriceOverlays, each with a one-key DerivedField.
-func New(ctx context.Context, nodeClasses *nodeclass.Stores, capacity CapacityAdjustmentReader,
+func New(ctx context.Context, g *state.Gate, nodeClasses *nodeclass.Stores, capacity CapacityAdjustmentReader,
 	price PriceAdjustmentReader) *Stores {
 	// publish feeds the object it holds again for an equal instance type or offering, so identity is equality; a
 	// DeepEqual would walk the provider's Requirements while another publish of the same shared values prints them.
-	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived](
+	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived](state.WithGate(g),
 		state.WithEqual(func(a, b Offering) bool { return a == b }),
 		state.WithDerived(state.DerivedFieldOf[OfferingKey, Offering](state.EntrySubset(price),
 			func(k OfferingKey, _ PriceAdjustmentEntry) OfferingKey { return k },
@@ -172,7 +172,7 @@ func New(ctx context.Context, nodeClasses *nodeclass.Stores, capacity CapacityAd
 				return state.Value[PriceOverlays]{V: e.Object}
 			},
 			OfferingFields.PriceOverlays)))
-	store := state.NewStore[Key, Object, Derived](
+	store := state.NewStore[Key, Object, Derived](state.WithGate(g),
 		state.WithEqual(func(a, b Object) bool { return a == b }),
 		state.WithIndex(byNodeClass),
 		state.WithDerived(state.DerivedFieldOf[Key, Object](state.EntrySubset(capacity),

@@ -52,12 +52,12 @@ func Nodes(slice *resourcev1.ResourceSlice) []string {
 	return nodes
 }
 
-// New returns the ResourceSlice store, which follows from, the newest version of each ResourceSlice: State.Register
+// New returns the ResourceSlice store, which follows from, the newest version of each ResourceSlice: State.RegisterHydrators
 // starts it only without --ignore-dra-requests, and from is nil otherwise.
 //
 // The store is the ResourceSlices, by name: an object store, indexed by the Node each is local to (ByNode).
-func New(from *overlay.Source) *Store {
-	return state.NewObjectStore[string, *resourcev1.ResourceSlice, Derived](from, state.WithIndex(ByNode))
+func New(g *state.Gate, from *overlay.Source) *Store {
+	return state.NewObjectStore[string, *resourcev1.ResourceSlice, Derived](from, state.WithGate(g), state.WithIndex(ByNode))
 }
 
 // OfNode returns the ResourceSlices local to the Node, read-only.

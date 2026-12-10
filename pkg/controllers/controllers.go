@@ -85,7 +85,7 @@ func WithRegistrationHook(hook cloudprovider.NodeLifecycleHook) option.Function[
 }
 
 // NewControllers returns Karpenter's controllers, which read the cluster's state from s. The caller builds s with
-// cluster.New, starts its stores and hydrators with s.Register, and registers the controllers with
+// cluster.New, starts its stores and hydrators with s.RegisterHydrators, and registers the controllers with
 // s.RegisterControllers, which holds them until s is hydrated.
 func NewControllers(
 	ctx context.Context,
@@ -187,7 +187,7 @@ func NewControllers(
 		}
 	}
 
-	// The VPA prediction feed, which State.Register registers, records the events it decides on on the prediction store.
+	// The VPA prediction feed, which State.RegisterHydrators registers, records the events it decides on on the prediction store.
 	if options.FromContext(ctx).FeatureGates.PredictionEnabled && s.Predictions != nil {
 		controllers = append(controllers, vpa.NewController(s.Predictions, recorder))
 	}

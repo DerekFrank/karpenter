@@ -91,6 +91,6 @@ func BudgetOf(key types.NamespacedName, pdb *policyv1.PodDisruptionBudget) *Budg
 //
 // The store is the PDBs, by namespaced name: an object store, which derives each one's Budget from its own spec and
 // status.
-func New(from *overlay.Source) *Store {
-	return state.NewObjectStore[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived](from, state.WithDerived(budgets))
+func New(g *state.Gate, from *overlay.Source) *Store {
+	return state.NewObjectStore[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived](from, state.WithGate(g), state.WithDerived(budgets))
 }

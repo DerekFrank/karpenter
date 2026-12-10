@@ -94,7 +94,7 @@ func exportHydrators(pass *analysis.Pass, fact func() analysis.Fact) {
 
 // checkHydratorConstructors reports, outside pkg/cluster, tests and pkg/test, a call of a hydrator's constructor: a
 // pkg/cluster function or method that returns a type marked //storelint:hydrator, such as prediction.NewWriter. A
-// hydrator's constructor is exported for cluster.State.Register, which builds the operator's hydrators, and for
+// hydrator's constructor is exported for cluster.State.RegisterHydrators, which builds the operator's hydrators, and for
 // pkg/test's helpers, which build those a spec drives; a controller never holds one.
 func checkHydratorConstructors(c *checker) {
 	pass := c.pass
@@ -115,7 +115,7 @@ func checkHydratorConstructors(c *checker) {
 		for i := range results.Len() {
 			if rn, ok := namedOf(results.At(i).Type()); ok && inCluster(rn.Obj().Pkg().Path()) &&
 				pass.ImportObjectFact(rn.Origin().Obj(), new(constructsHydrator)) {
-				c.reportf(call.Pos(), "%s builds %s, a hydrator: only cluster.State.Register builds one, and pkg/test's helpers for a spec", types.ExprString(call.Fun), rn.Obj().Name())
+				c.reportf(call.Pos(), "%s builds %s, a hydrator: only cluster.State.RegisterHydrators builds one, and pkg/test's helpers for a spec", types.ExprString(call.Fun), rn.Obj().Name())
 				return
 			}
 		}

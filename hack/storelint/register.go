@@ -23,10 +23,10 @@ import (
 	"golang.org/x/tools/go/types/typeutil"
 )
 
-// checkRegister reports, outside pkg/cluster and tests, a call of a controller's Register(context.Context,
-// manager.Manager) error, of a type pkg/controllers declares or of operatorpkg's controller.Controller, and any call of
-// an Operator's WithControllers: a controller is registered only through cluster state's one entry point,
-// cluster.State.RegisterControllers, which starts the shared state before the controllers that read it.
+// checkRegister reports, outside pkg/cluster and tests, any call of an Operator's WithControllers, which registers
+// controllers straight with the manager: a controller is registered only through cluster.State.RegisterControllers,
+// which registers it through the state's gate. A controller's own Register called outside the gate is statelint's
+// gateregister.
 func checkRegister(c *checker) {
 	if inCluster(c.pass.Pkg.Path()) {
 		return
@@ -37,33 +37,15 @@ func checkRegister(c *checker) {
 			return
 		}
 		fn, ok := typeutil.Callee(c.pass.TypesInfo, call).(*types.Func)
-		if !ok || fn.Pkg() == nil {
+		if !ok || fn.Pkg() == nil || fn.Name() != "WithControllers" {
 			return
 		}
-		sig := fn.Type().(*types.Signature)
-		if sig.Recv() == nil {
+		recv := fn.Type().(*types.Signature).Recv()
+		if recv == nil {
 			return
 		}
-		switch fn.Name() {
-		case "WithControllers":
-			if n, ok := namedOf(sig.Recv().Type()); ok && n.Obj().Name() == "Operator" {
-				c.reportf(call.Pos(), "%s registers controllers: register them through cluster.State.RegisterControllers", types.ExprString(call.Fun))
-			}
-		case "Register":
-			if registerSignature(sig) && controllerType(sig.Recv().Type()) {
-				c.reportf(call.Pos(), "%s registers a controller: register it through cluster.State.RegisterControllers", types.ExprString(call.Fun))
-			}
+		if n, ok := namedOf(recv.Type()); ok && n.Obj().Name() == "Operator" {
+			c.reportf(call.Pos(), "%s registers controllers: register them through cluster.State.RegisterControllers", types.ExprString(call.Fun))
 		}
 	})
-}
-
-// controllerType returns whether t, a Register method's receiver, is a type pkg/controllers declares or operatorpkg's
-// controller.Controller.
-func controllerType(t types.Type) bool {
-	n, ok := namedOf(t)
-	if !ok {
-		return false
-	}
-	path := n.Obj().Pkg().Path()
-	return inControllers(path) || (path == controllerPkg && n.Obj().Name() == "Controller")
 }

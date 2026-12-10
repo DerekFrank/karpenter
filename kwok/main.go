@@ -43,7 +43,7 @@ func main() {
 		cluster.WithLegacyNodeHealth(repair.LegacyNodeHealthPolicy(ctx, cloudProvider)),
 		cluster.WithPredictions(op.GetClient()), cluster.WithVPAPrediction())
 	defer s.Close()
-	lo.Must0(s.Register(ctx, op.Manager))
+	lo.Must0(s.RegisterHydrators(ctx, op.Manager))
 	lo.Must0(s.RegisterControllers(ctx, op.Manager, controllers.NewControllers(
 		ctx,
 		op.Manager,

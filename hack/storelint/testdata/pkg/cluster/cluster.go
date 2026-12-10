@@ -1,5 +1,5 @@
 // Package cluster is a stand-in for pkg/cluster: it builds the shared stores, behind builders, adds them to the manager
-// only in State's Register, and reads without writing.
+// only in State's RegisterHydrators, and reads without writing.
 package cluster
 
 import (
@@ -48,14 +48,14 @@ func (s *State) Healthy() bool {
 	return ok
 }
 
-// Register starts the shared stores.
-func (s *State) Register(_ context.Context, m manager.Manager) error {
+// RegisterHydrators starts the shared stores.
+func (s *State) RegisterHydrators(_ context.Context, m manager.Manager) error {
 	return m.Add(s.NodeClaims)
 }
 
 // RegisterControllers is the one entry point a controller is registered through, which adds no store.
 func (s *State) RegisterControllers(ctx context.Context, m manager.Manager, cs ...controller.Controller) error {
-	if err := m.Add(s.NodeClaims); err != nil { // want `s.NodeClaims is a shared store: only cluster.State.Register adds it to the manager`
+	if err := m.Add(s.NodeClaims); err != nil { // want `s.NodeClaims is a shared store: only cluster.State.RegisterHydrators adds it to the manager`
 		return err
 	}
 	for _, c := range cs {
@@ -66,9 +66,9 @@ func (s *State) RegisterControllers(ctx context.Context, m manager.Manager, cs .
 	return nil
 }
 
-// Start isn't State's Register.
+// Start isn't State's RegisterHydrators.
 func (s *State) Start(m manager.Manager) error {
-	return m.Add(s.NodeClaims) // want `s.NodeClaims is a shared store: only cluster.State.Register adds it to the manager`
+	return m.Add(s.NodeClaims) // want `s.NodeClaims is a shared store: only cluster.State.RegisterHydrators adds it to the manager`
 }
 
 // Write writes the API server, which pkg/cluster never does.

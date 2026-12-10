@@ -42,7 +42,7 @@ import (
 // Controller is the VPA prediction feed, a hydrator: it periodically lists VerticalPodAutoscaler objects and maintains
 // a prediction cache of post-recreation resources for VPA-managed pods, which it marks hydrated after its first list.
 // It uses a singleton (polling) pattern rather than an informer to gracefully tolerate VPA CRD not being installed.
-// cluster.State.Register registers it, WithVPAPrediction.
+// cluster.State.RegisterHydrators registers it, WithVPAPrediction.
 //
 //storelint:hydrator
 type Controller struct {

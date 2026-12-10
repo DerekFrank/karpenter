@@ -209,9 +209,9 @@ var deleting = state.DeriveFromSelf(objectOf, func(name string, _ Object) string
 //
 // It's the one object store with a filter: a NodeClaim of another provider's node class is no node of Karpenter's, and
 // every reader, a DerivedField's key, a List, a Get and a controller's source, would otherwise have to leave it out.
-func New(ctx context.Context, clk clock.Clock, from *overlay.Source, managed []schema.GroupKind, nodes node.Reader, pods pod.Reader,
+func New(ctx context.Context, g *state.Gate, clk clock.Clock, from *overlay.Source, managed []schema.GroupKind, nodes node.Reader, pods pod.Reader,
 	instanceTypes *instancetype.Stores) *Store {
-	opts := []state.StoreOption{state.WithClock(clk),
+	opts := []state.StoreOption{state.WithGate(g), state.WithClock(clk),
 		state.WithFilter(func(nodeClaim *v1.NodeClaim) bool {
 			return nodeClaim.Spec.NodeClassRef != nil && slices.Contains(managed, nodeClaim.Spec.NodeClassRef.GroupKind())
 		}),

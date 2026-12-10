@@ -54,7 +54,7 @@ const (
 // Controller is the PVC driver feed, a hydrator: it resolves each PVC's CSI driver from its PersistentVolume or
 // StorageClass and feeds it to cluster state. It reconciles a PVC on its own events, and on the events of a pod that
 // mounts a PVC whose driver cluster state doesn't hold yet, for a PVC cluster state sees through a pod before its own
-// event. State.Register registers it.
+// event. State.RegisterHydrators registers it.
 //
 //storelint:hydrator
 type Controller struct {

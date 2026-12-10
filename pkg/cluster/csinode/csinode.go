@@ -35,6 +35,6 @@ type Derived struct{}
 //
 // The store is the CSINodes, by name, which is their Node's: an object store. Each one's drivers count the volumes its Node
 // can attach, on its Node's entry.
-func New(from *overlay.Source) *Store {
-	return state.NewObjectStore[string, *storagev1.CSINode, Derived](from)
+func New(g *state.Gate, from *overlay.Source) *Store {
+	return state.NewObjectStore[string, *storagev1.CSINode, Derived](from, state.WithGate(g))
 }

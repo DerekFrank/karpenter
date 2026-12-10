@@ -48,7 +48,7 @@ import (
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 )
 
-// startState starts the state's node, NodeClass and NodePool object stores, as State.Register does under the manager, marks srcs
+// startState starts the state's node, NodeClass and NodePool object stores, as State.RegisterHydrators does under the manager, marks srcs
 // synced, as the informers sync, and returns once the stores are synced. t is a spec's GinkgoT() or a benchmark's *testing.B.
 func startState(t interface {
 	Helper()

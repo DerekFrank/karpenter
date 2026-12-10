@@ -20,9 +20,9 @@ func Register(ctx context.Context, m manager.Manager, s *cluster.State, op *oper
 	a.Claim(s)
 	b.Claim(s)
 	p := disruption.Claim(s)
-	_ = p.Register(ctx, m) // want `p.Register registers a controller: register it through cluster.State.RegisterControllers`
+	_ = p.Register(ctx, m)
 	cs := []controller.Controller{p}
-	_ = cs[0].Register(ctx, m) // want `cs\[0\].Register registers a controller`
+	_ = cs[0].Register(ctx, m)
 	op.WithControllers(ctx, p) // want `op.WithControllers registers controllers`
 	return s.RegisterControllers(ctx, m, cs...)
 }

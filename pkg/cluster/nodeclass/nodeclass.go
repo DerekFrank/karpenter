@@ -118,10 +118,10 @@ func (k Kind) Ref(name string) v1.NodeClassReference {
 // New returns a store for each of the provider's NodeClass kinds, following sources.
 //
 // The store is one kind of NodeClass's object store, keyed by name within the kind.
-func New(clk clock.Clock, sources func(client.Object) *overlay.Source, kinds []status.Object) *Stores {
+func New(g *state.Gate, clk clock.Clock, sources func(client.Object) *overlay.Source, kinds []status.Object) *Stores {
 	n := &Stores{}
 	for _, example := range kinds {
-		store := state.NewObjectStore[string, status.Object, Derived](sources(example), state.WithClock(clk))
+		store := state.NewObjectStore[string, status.Object, Derived](sources(example), state.WithGate(g), state.WithClock(clk))
 		n.kinds = append(n.kinds, Kind{Store: store, GroupKind: object.GVK(example).GroupKind()})
 	}
 	return n

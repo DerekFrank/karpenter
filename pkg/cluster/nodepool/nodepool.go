@@ -160,12 +160,12 @@ func NodeIndexes(legacyUnhealthy func(*corev1.Node) bool) (*state.Index[string, 
 // NodePool's node and resource limits for NodeClaims about to be created. Read it through its Reader: Get and List
 // return the NodePool, a deep copy unless client.UnsafeDisableDeepCopy, with its fields. Its fields count what counts
 // toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
-func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader, matcher *repair.PolicyMatcher,
+func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader, matcher *repair.PolicyMatcher,
 	legacyUnhealthy func(*corev1.Node) bool, legacyByNodePool *state.Index[string, *corev1.Node, node.Derived, string]) (*Store, *node.Unhealthy[string]) {
 	expired := state.OnExpire(holds.CountExpiry(metrics.NodePoolHoldStore))
 	// Usage reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
 	// that moves them recounts it one hop later.
-	opts := []state.StoreOption{state.WithClock(clk), state.WithIndex(ByNodeClass),
+	opts := []state.StoreOption{state.WithGate(g), state.WithClock(clk), state.WithIndex(ByNodeClass),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim, nodeClaimUsageOf,
 			Fields.Usage, expired)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,

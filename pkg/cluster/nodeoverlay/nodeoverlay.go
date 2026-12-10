@@ -73,8 +73,8 @@ func ValidationOf(e Entry) Validation { return e.Derived.Validation }
 // New returns the NodeOverlay store, following from.
 //
 // The store is the NodeOverlays, an object store by name, which follows them with the NodeOverlay feature gate.
-func New(from *overlay.Source) *Store {
-	return state.NewObjectStore[string, *v1alpha1.NodeOverlay, Derived](from)
+func New(g *state.Gate, from *overlay.Source) *Store {
+	return state.NewObjectStore[string, *v1alpha1.NodeOverlay, Derived](from, state.WithGate(g))
 }
 
 // Validations is the handle of the NodeOverlays' validations, held-only fields of their entries, for the NodeOverlay

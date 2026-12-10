@@ -69,13 +69,13 @@ var (
 	})
 )
 
-// New returns the CapacityBuffer store, which follows from, the newest version of each CapacityBuffer: State.Register
+// New returns the CapacityBuffer store, which follows from, the newest version of each CapacityBuffer: State.RegisterHydrators
 // starts it only with the CapacityBuffer feature gate, and from is nil otherwise, so that it holds nothing.
 //
 // The store is the CapacityBuffers, by namespaced name: an object store, indexed by the PodTemplate (ByPodTemplate) or
 // the workload (ByWorkload) each resolves its pod shape from.
-func New(from *overlay.Source) *Store {
-	return state.NewObjectStore[types.NamespacedName, *autoscalingv1beta1.CapacityBuffer, Derived](from,
+func New(g *state.Gate, from *overlay.Source) *Store {
+	return state.NewObjectStore[types.NamespacedName, *autoscalingv1beta1.CapacityBuffer, Derived](from, state.WithGate(g),
 		state.WithIndex(ByPodTemplate), state.WithIndex(ByWorkload))
 }
 

@@ -20,6 +20,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -260,7 +261,7 @@ var _ = Describe("Controller", func() {
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
 		srcs := statetest.NewObjects()
-		pdbs := clusterpdb.New(srcs.Source(&policyv1.PodDisruptionBudget{}))
+		pdbs := clusterpdb.New(state.NewGate(), srcs.Source(&policyv1.PodDisruptionBudget{}))
 		DeferCleanup(pdbs.Close)
 		invalid := &policyv1.PodDisruptionBudget{
 			ObjectMeta: metav1.ObjectMeta{Name: "invalid", Namespace: pod.Namespace, UID: "invalid", ResourceVersion: "1"},

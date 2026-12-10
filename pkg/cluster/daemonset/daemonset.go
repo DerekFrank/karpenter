@@ -47,10 +47,10 @@ type Pods = pod.Reader
 // pod from pods, keyed by each pod's controlling DaemonSet.
 //
 // The store is the DaemonSets, by namespaced name: an object store, with each one's Latest pod.
-func New(from *overlay.Source, pods Pods) *Store {
+func New(g *state.Gate, from *overlay.Source, pods Pods) *Store {
 	latest := state.DerivedFieldOf[types.NamespacedName, *appsv1.DaemonSet](state.ObjectSubset(pods), ownerOf, latestOf,
 		Fields.Latest)
-	return state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived](from, state.WithDerived(latest))
+	return state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived](from, state.WithGate(g), state.WithDerived(latest))
 }
 
 // ownerOf is the DaemonSet that controls a pod, or none.

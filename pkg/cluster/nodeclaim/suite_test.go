@@ -72,15 +72,16 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 	clk := clock.RealClock{}
 	kinds := cloudProvider.GetSupportedNodeClasses()
 	managed := lo.Map(kinds, func(nodeClass status.Object, _ int) schema.GroupKind { return object.GVK(nodeClass).GroupKind() })
-	nodeClasses := nodeclass.New(clk, srcs.Source, kinds)
-	instanceTypes := instancetype.New(ctx, nodeClasses, state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived]().Reader,
+	g := state.NewGate()
+	nodeClasses := nodeclass.New(g, clk, srcs.Source, kinds)
+	instanceTypes := instancetype.New(ctx, g, nodeClasses, state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived]().Reader,
 		state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived]().Reader)
-	pods := pod.New(clk, srcs.Source(&corev1.Pod{}), pvc.New().Reader)
-	csiNodes := csinode.New(srcs.Source(&storagev1.CSINode{}))
-	daemonSets := daemonset.New(srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
-	vas := volumeattachment.New(srcs.Source(&storagev1.VolumeAttachment{}))
-	nodes := node.New(ctx, srcs.Source(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, vas.Reader, nil)
-	nodeClaims := New(ctx, clk, srcs.Source(&v1.NodeClaim{}), managed, nodes.Reader, pods.Reader, instanceTypes)
+	pods := pod.New(g, clk, srcs.Source(&corev1.Pod{}), pvc.New().Reader)
+	csiNodes := csinode.New(g, srcs.Source(&storagev1.CSINode{}))
+	daemonSets := daemonset.New(g, srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
+	vas := volumeattachment.New(g, srcs.Source(&storagev1.VolumeAttachment{}))
+	nodes := node.New(ctx, g, srcs.Source(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, vas.Reader, nil)
+	nodeClaims := New(ctx, g, clk, srcs.Source(&v1.NodeClaim{}), managed, nodes.Reader, pods.Reader, instanceTypes)
 	ginkgo.DeferCleanup(func() {
 		nodeClaims.Close()
 		nodes.Close()
@@ -102,7 +103,7 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 		NodeClaims: nodeClaims, nodes: nodes, pods: pods, csiNodes: csiNodes, daemonSets: daemonSets, vas: vas}, srcs
 }
 
-// start starts the object stores, as State.Register does under the manager, marks srcs synced, and returns once they
+// start starts the object stores, as State.RegisterHydrators does under the manager, marks srcs synced, and returns once they
 // are.
 func (h harness) start(ctx context.Context, srcs *statetest.Objects) {
 	ginkgo.GinkgoHelper()

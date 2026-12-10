@@ -20,12 +20,13 @@ package expectations
 import (
 	"context"
 
+	"github.com/awslabs/operatorpkg/controller"
+	"github.com/awslabs/operatorpkg/state"
 	. "github.com/onsi/ginkgo/v2" //nolint:revive
 	. "github.com/onsi/gomega"    //nolint:revive
 	"k8s.io/client-go/kubernetes/scheme"
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/config"
-	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -33,10 +34,9 @@ import (
 
 // ExpectRegistered registers each of cs on a manager of env's that's never started, as the operator registers them
 // before it starts its manager, so that each claims the holds it writes, for a spec that drives it without a running
-// manager. Register each writer once per cluster state: a field's holds have one claimant.
-func ExpectRegistered(ctx context.Context, env *test.Environment, cs ...interface {
-	Register(context.Context, manager.Manager) error
-}) {
+// manager. Each registers through a gate of its own, as every controller registers through one. Register each writer
+// once per cluster state: a field's holds have one claimant.
+func ExpectRegistered(ctx context.Context, env *test.Environment, cs ...controller.Controller) {
 	GinkgoHelper()
 	m, err := controllerruntime.NewManager(env.Config, controllerruntime.Options{
 		Scheme:     scheme.Scheme,
@@ -44,7 +44,5 @@ func ExpectRegistered(ctx context.Context, env *test.Environment, cs ...interfac
 		Controller: config.Controller{SkipNameValidation: new(true)},
 	})
 	Expect(err).ToNot(HaveOccurred())
-	for _, c := range cs {
-		Expect(c.Register(ctx, m)).To(Succeed())
-	}
+	Expect(state.NewGate().Register(ctx, m, cs...)).To(Succeed())
 }

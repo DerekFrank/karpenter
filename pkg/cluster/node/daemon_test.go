@@ -86,11 +86,12 @@ var _ = ginkgo.Describe("DaemonOverhead", func() {
 	}
 	ginkgo.BeforeEach(func() {
 		srcs, rv = statetest.NewObjects(), 0
-		pods := pod.New(clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvc.New().Reader)
-		daemonSets := daemonset.New(srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
-		nodes = New(options.ToContext(context.Background(), test.Options()), srcs.Source(&corev1.Node{}), pods.Reader,
-			csinode.New(srcs.Source(&storagev1.CSINode{})).Reader, daemonSets.Reader,
-			volumeattachment.New(srcs.Source(&storagev1.VolumeAttachment{})).Reader, nil)
+		g := state.NewGate()
+		pods := pod.New(g, clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvc.New().Reader)
+		daemonSets := daemonset.New(g, srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
+		nodes = New(options.ToContext(context.Background(), test.Options()), g, srcs.Source(&corev1.Node{}), pods.Reader,
+			csinode.New(g, srcs.Source(&storagev1.CSINode{})).Reader, daemonSets.Reader,
+			volumeattachment.New(g, srcs.Source(&storagev1.VolumeAttachment{})).Reader, nil)
 		// A change of an entry that existed and still does counts, and a write of its overhead moves its version.
 		overheadField := Fields.DaemonOverhead
 		seen := map[string]uint64{}

@@ -31,7 +31,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/awslabs/operatorpkg/controller"
 	"github.com/awslabs/operatorpkg/object"
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/go-logr/logr"
 	"github.com/leanovate/gopter"
@@ -58,7 +60,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -702,9 +703,7 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 // register registers each of cs, so that each claims the holds it writes, on a manager that's never started, over a
 // rest.Config no API server answers: solve schedules over an in-memory client, and Register only builds controllers,
 // whose sources aren't started, so nothing dials it.
-func register(ctx context.Context, t *caseT, cs ...interface {
-	Register(context.Context, manager.Manager) error
-}) {
+func register(ctx context.Context, t *caseT, cs ...controller.Controller) {
 	m, err := controllerruntime.NewManager(&rest.Config{Host: "https://127.0.0.1:1"}, controllerruntime.Options{
 		Scheme:     scheme.Scheme,
 		Metrics:    metricsserver.Options{BindAddress: "0"},
@@ -713,10 +712,8 @@ func register(ctx context.Context, t *caseT, cs ...interface {
 	if err != nil {
 		t.Fatalf("building a manager, %v", err)
 	}
-	for _, c := range cs {
-		if err := c.Register(ctx, m); err != nil {
-			t.Fatalf("registering, %v", err)
-		}
+	if err := state.NewGate().Register(ctx, m, cs...); err != nil {
+		t.Fatalf("registering, %v", err)
 	}
 }
 

@@ -195,7 +195,7 @@ var _ = Describe("Feed", func() {
 
 	Context("Under a manager", func() {
 		// start runs the feed, with its real sources, on a manager that runs s's stores and hydrators, as
-		// State.Register registers the feed.
+		// State.RegisterHydrators registers the feed.
 		start := func() {
 			GinkgoHelper()
 			m, err := controllerruntime.NewManager(env.Config, controllerruntime.Options{
@@ -204,7 +204,7 @@ var _ = Describe("Feed", func() {
 				Controller: config.Controller{SkipNameValidation: new(true)},
 			})
 			Expect(err).ToNot(HaveOccurred())
-			Expect(s.Register(ctx, m)).To(Succeed())
+			Expect(s.RegisterHydrators(ctx, m)).To(Succeed())
 			started, stop := context.WithCancel(ctx)
 			done := make(chan struct{})
 			go func() {

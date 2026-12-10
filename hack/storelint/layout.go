@@ -31,7 +31,7 @@ var builders = map[string]bool{
 }
 
 // stateRegisters are the methods of cluster.State that start the shared state: they alone add a store to a manager.
-var stateRegisters = map[string]bool{"Register": true}
+var stateRegisters = map[string]bool{"RegisterHydrators": true}
 
 // builds is the fact of a pkg/cluster function or method that builds a store, a DerivedField or an index, itself or
 // through a function of its package, or of another pkg/cluster package, that does, such as nodepool.NodeIndexes: a
@@ -74,7 +74,7 @@ func checkBuilderCalls(c *checker) {
 	})
 }
 
-// checkStoreAdds reports a manager's Add of a shared store anywhere but cluster.State's Register.
+// checkStoreAdds reports a manager's Add of a shared store anywhere but cluster.State's RegisterHydrators.
 func checkStoreAdds(c *checker) {
 	c.in.WithStack([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node, push bool, stack []ast.Node) bool {
 		call := n.(*ast.CallExpr)
@@ -82,7 +82,7 @@ func checkStoreAdds(c *checker) {
 			return true
 		}
 		if store, ok := addedSharedStore(c.pass, call); ok && !stateRegister(c.pass, enclosingFunc(stack)) {
-			c.reportf(call.Pos(), "%s is a shared store: only cluster.State.Register adds it to the manager", types.ExprString(store))
+			c.reportf(call.Pos(), "%s is a shared store: only cluster.State.RegisterHydrators adds it to the manager", types.ExprString(store))
 		}
 		return true
 	})
@@ -193,7 +193,7 @@ func registerSignature(sig *types.Signature) bool {
 		types.Identical(sig.Results().At(0).Type(), types.Universe.Lookup("error").Type())
 }
 
-// stateRegister returns whether fn is cluster.State's Register.
+// stateRegister returns whether fn is cluster.State's RegisterHydrators.
 func stateRegister(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 	if pass.Pkg.Path() != clusterPkg || fn == nil || fn.Recv == nil || !stateRegisters[fn.Name.Name] || len(fn.Recv.List) != 1 {
 		return false

@@ -128,7 +128,7 @@ func (c *Devices) Hydrated() bool {
 }
 
 // Controller is the device allocation feed, a hydrator: it seeds the Devices from every ResourceClaim once, then keeps
-// them current from each claim's events. cluster.State.Register registers it, without --ignore-dra-requests.
+// them current from each claim's events. cluster.State.RegisterHydrators registers it, without --ignore-dra-requests.
 //
 //storelint:hydrator
 type Controller struct {

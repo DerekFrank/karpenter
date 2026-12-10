@@ -117,21 +117,16 @@ func Deletion(s State) *nodepool.Deletion {
 }
 
 // Hydrated returns whether the state is hydrated, as the gate RegisterControllers holds the controllers behind waits
-// for: every store, and every DerivedField into it, has applied what its sources held (Synced), the PVC driver feed has
-// resolved its initial list, without --ignore-dra-requests the device allocation feed has seeded the Devices from every
-// ResourceClaim, and, with the PredictionEnabled feature gate and WithPredictions, a prediction source has hydrated the
-// prediction store (Unsynced); the instance type feed has finished its first attempt at every NodeClass's
-// current generation, whether it published or failed, so that one broken NodeClass doesn't hold every controller; and,
-// with the NodeOverlay feature gate, the NodeOverlay evaluation has matched the overlays against the instance types
-// of every published NodeClass a NodePool references (Unfed).
-func Hydrated(s State) bool { return s.unsynced() == "" && s.unfed() == "" }
+// for: every store New built has synced, and every hook await joined is hydrated. Unlike the gate's Hydrated, it
+// doesn't open the gate.
+func Hydrated(s State) bool {
+	name, _ := s.gate.Pending()
+	return name == ""
+}
 
-// Unsynced returns the first store, in dependency order, that hasn't synced, or "" once all have.
-func Unsynced(s State) string { return s.unsynced() }
-
-// Unfed returns the first NodeClass the instance type feed, or the NodeOverlay evaluation, hasn't caught up with, or ""
-// once it has every one.
-func Unfed(s State) string { return s.unfed() }
+// WaitingOn returns the first store or hook the gate waits on, in the order they joined, and what it says it waits on,
+// or "", "" once the state is hydrated.
+func WaitingOn(s State) (name, detail string) { return s.gate.Pending() }
 
 // UsageReservations is the provisioner's handle of the reservations against the NodePools' resource limits.
 func UsageReservations(s State) *nodepool.UsageReservations {

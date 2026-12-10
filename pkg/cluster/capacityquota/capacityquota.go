@@ -260,7 +260,7 @@ var (
 )
 
 // New returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores. Its CapacityQuota store follows
-// from, the newest version of each CapacityQuota: State.Register starts it only with the CapacityQuota feature gate.
+// from, the newest version of each CapacityQuota: State.RegisterHydrators starts it only with the CapacityQuota feature gate.
 //
 // The store holds each CapacityQuota's entry, by name, and what's held against them. A DerivedField from the
 // CapacityQuota store onto itself derives each entry's Enforced quota from its spec. A DerivedField from the NodeClaim
@@ -269,12 +269,12 @@ var (
 // every quota each may match at once; two more count the same into Counted, without holds. A change of an enforced
 // quota, a quota appearing, or going, re-checks every source against that quota in the commit that writes it, so no
 // reader sees a quota enforced without what it selects counted.
-func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader) *Store {
+func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader) *Store {
 	// Used reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
 	// that moves them recounts it one hop later. The NodeClaims' DerivedField of Used is the first, so it's the one
 	// Used's holds are for.
 	inputs := state.SubsetOf(nodeClaims, quotaInputsOf)
-	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, Derived](from, state.WithClock(clk),
+	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, Derived](from, state.WithGate(g), state.WithClock(clk),
 		state.WithIndex(byEnforced), state.WithIndex(byLabels),
 		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimQuotaUsage, Fields.Used,
 			state.OnExpire(holds.CountExpiry(metrics.CapacityQuotaHoldStore)))),

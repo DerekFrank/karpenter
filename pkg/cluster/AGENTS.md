@@ -122,13 +122,35 @@ may write it, and how controllers start on it.
 
 ## Startup
 
-- **Controllers in `pkg/controllers` start behind the hydration gate.**
-  `cluster.State.Register` adds the shared stores to the manager and
-  registers the hydrators, which start at once. The controllers are
-  registered only through `cluster.State.RegisterControllers`, which starts
-  them once cluster state has hydrated. Nothing else calls a
-  controller's `Register` or an operator's `WithControllers`, and nothing
-  else adds a shared store to a manager.
+- **Controllers in `pkg/controllers` start behind the state's gate.**
+  `cluster.New` builds one `state.Gate` (operatorpkg's, see its
+  `state/AGENTS.md`, Startup), and every kind's constructor takes it and
+  builds its object store `WithGate`, so the gate waits on the stores in the
+  order `New` builds them; a `NewStore` with a `DerivedField` from one joins
+  it too, and the instance type and offering stores join it `WithGate`.
+  There's no list of stores to keep. After the stores, `New` adds the
+  Karpenter hooks (`hydration.go`): `Await("PVCs")` for the PVC driver
+  feed's initial list; `Await("DeviceAllocations")` without
+  `--ignore-dra-requests`; `Await("Predictions")` with the
+  `PredictionEnabled` feature gate; `AwaitPending("InstanceTypes")` for the
+  instance type feed's first attempt at every NodeClass's current
+  generation, published or failed; and, with the NodeOverlay feature gate,
+  `AwaitPending("NodeOverlays")` for the evaluation of every published
+  NodeClass a NodePool references.
+- **`cluster.State.RegisterHydrators` adds the shared stores to the manager
+  and registers the hydrators** through `Gate.RegisterHydrators`, which
+  start at once. The controllers are registered only through
+  `cluster.State.RegisterControllers`, which is `Gate.Register`: each starts
+  once the state has hydrated. Nothing else calls a controller's `Register`
+  or an operator's `WithControllers`, and nothing else adds a shared store
+  to a manager.
+- **Every wait is bounded by the manager's `CacheSyncTimeout`,** the
+  instance type feed's included: a store or hook that isn't hydrated within
+  it, such as a NodeClass the feed can't attempt while the cloud provider is
+  down, fails the manager with an error naming it, so a replica that can't
+  hydrate fails its rollout. Meanwhile the gate logs `waiting-on` whenever it
+  changes, and every 10s. `karpenter_cluster_state_synced` reports the
+  NodeClaim and Node stores' sync, which is one-way.
 - **The CapacityQuota, NodeOverlay and CapacityBuffer stores are built
   whatever their feature gates**, as is the ResourceSlice store whatever
   `--ignore-dra-requests`, and follow their kinds only with them: without its gate a store
@@ -242,8 +264,10 @@ operatorpkg's `statelint`, which it runs too: `buildsite` (a store,
 `DerivedField` or index descriptor is built only in `pkg/cluster` or a test),
 `buildercall` (a `pkg/cluster` builder is called only from a controller's
 `Register`), `storeadd` (a shared store is added to a manager only by
-`cluster.State.Register`), `clusterwrite`, `nodefacts`, `register` (controllers are
-registered only through `cluster.State.RegisterControllers`),
+`cluster.State.RegisterHydrators`), `clusterwrite`, `nodefacts`, `register` (no
+operator's `WithControllers` is called; statelint's `gateregister` reports a
+controller's `Register` called outside a gate, and its `gatedstore` an object
+store built without `WithGate`),
 `hydratorwrite`, `hydratornew` (a hydrator's constructor, such as
 `prediction.NewWriter`, is called only in `pkg/cluster`, `pkg/test` and
 tests), `clusterio` (`pkg/cluster` makes no API writes),

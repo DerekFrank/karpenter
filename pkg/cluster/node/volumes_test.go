@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -73,10 +74,11 @@ var _ = ginkgo.Describe("Volumes", func() {
 	ginkgo.BeforeEach(func() {
 		srcs, rv, changes = statetest.NewObjects(), 0, map[string]int{}
 		pvcs = pvc.New()
-		pods := pod.New(clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvcs.Reader)
-		nodes = New(options.ToContext(context.Background(), test.Options()), srcs.Source(&corev1.Node{}), pods.Reader,
-			csinode.New(srcs.Source(&storagev1.CSINode{})).Reader, daemonset.New(srcs.Source(&appsv1.DaemonSet{}), pods.Reader).Reader,
-			volumeattachment.New(srcs.Source(&storagev1.VolumeAttachment{})).Reader, nil)
+		g := state.NewGate()
+		pods := pod.New(g, clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvcs.Reader)
+		nodes = New(options.ToContext(context.Background(), test.Options()), g, srcs.Source(&corev1.Node{}), pods.Reader,
+			csinode.New(g, srcs.Source(&storagev1.CSINode{})).Reader, daemonset.New(g, srcs.Source(&appsv1.DaemonSet{}), pods.Reader).Reader,
+			volumeattachment.New(g, srcs.Source(&storagev1.VolumeAttachment{})).Reader, nil)
 		ginkgo.DeferCleanup(statetest.Notified(pods.Source(nil), func(r reconcile.Request) {
 			mu.Lock()
 			defer mu.Unlock()

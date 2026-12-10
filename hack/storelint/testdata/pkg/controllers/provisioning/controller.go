@@ -35,7 +35,7 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	c.state.DeriveHealth(func(string) bool { return true })
 	_ = state.IndexOn(func(string, nodeclaim.Entry) []string { return nil }) // want `state.IndexOn builds a store`
 	c.nominations = nodeclaim.Fields.Nominations.Holds(c.state.NodeClaims)
-	return m.Add(c.state.NodeClaims) // want `c.state.NodeClaims is a shared store: only cluster.State.Register adds it to the manager`
+	return m.Add(c.state.NodeClaims) // want `c.state.NodeClaims is a shared store: only cluster.State.RegisterHydrators adds it to the manager`
 }
 
 // Reconcile writes cluster state other than through the holds it claims.

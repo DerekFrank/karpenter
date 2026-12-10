@@ -96,7 +96,7 @@ var _ = Describe("NewControllers", func() {
 			s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed(),
 				WithClusterOptions(cluster.WithRepairPolicyMatcher(lo.Must(repair.NewPolicyMatcher(ctx, cloudProvider))),
 					cluster.WithPredictions(env.Client), cluster.WithVPAPrediction()))
-			Expect(s.Register(ctx, m)).To(Succeed())
+			Expect(s.RegisterHydrators(ctx, m)).To(Succeed())
 			cs := controllers.NewControllers(ctx, m, env.Clock, env.Overlay, test.NewEventRecorder(), cloudProvider, s)
 			Expect(cs).ToNot(BeEmpty())
 			Expect(func() { Expect(s.RegisterControllers(ctx, m, cs...)).To(Succeed()) }).ToNot(Panic())

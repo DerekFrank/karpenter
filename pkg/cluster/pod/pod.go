@@ -139,7 +139,7 @@ var (
 // Volumes of the pods that mount it: the pods whose mounted claims contain the PVC, a selector the PVC store's
 // DerivedField resolves through byClaim, so that a pod that starts mounting a PVC gets its driver in its own write, and
 // a PVC's driver changes only the pods that mount it.
-func New(clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) *Store {
+func New(g *state.Gate, clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) *Store {
 	volumes := state.DerivedFieldOf[types.NamespacedName, *corev1.Pod](state.ObjectSubset(pvcs),
 		func(key types.NamespacedName, _ state.Object[pvc.Driver]) state.GenericSelector[types.NamespacedName] {
 			return state.Containing(byClaim, key)
@@ -148,7 +148,7 @@ func New(clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) *Store {
 			return state.Keyed[types.NamespacedName, pvc.Driver]{Key: key, Value: o.Object, Set: true}
 		},
 		Fields.Volumes)
-	return state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived](from, state.WithClock(clk),
+	return state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived](from, state.WithGate(g), state.WithClock(clk),
 		state.WithIndex(ByNode), state.WithIndex(ByNamespacedNode), state.WithIndex(ByDaemonSet), state.WithIndex(byClaim),
 		state.WithIndex(BySimulatedNodeClaim), state.WithDerived(volumes))
 }

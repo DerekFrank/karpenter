@@ -51,6 +51,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/overlay"
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
@@ -74,9 +75,9 @@ import (
 )
 
 // State holds every store, built once with New where the operator is wired, the unhealthy Nodes of the legacy node
-// health counts, and the handles of the holds more than one writer shares. Start its stores and the hydrators that
-// fill them with Register, register the controllers with RegisterControllers, which holds them until the state is
-// hydrated, give each controller the Readers it reads and the stores it writes or claims holds on, never State itself,
+// health counts, the handles of the holds more than one writer shares, and the startup gate every store joins as New
+// builds it. Start its stores and the hydrators that fill them with RegisterHydrators, register the controllers with
+// RegisterControllers, which holds them behind the gate until the state is hydrated, give each controller the Readers it reads and the stores it writes or claims holds on, never State itself,
 // so that each constructor says what it reads and writes, and Close it once the manager stops. A controller that
 // writes a hold claims the field's Holds in its Register.
 type State struct {
@@ -149,24 +150,25 @@ type State struct {
 
 	// stores are every store New built, which Close closes.
 	stores []interface{ Close() }
-	// followsQuotas and followsOverlays are the CapacityQuota and NodeOverlay feature gates, with which Register starts
+	// followsQuotas and followsOverlays are the CapacityQuota and NodeOverlay feature gates, with which RegisterHydrators starts
 	// the CapacityQuota and NodeOverlay stores, and the NodeOverlay evaluation, and followsBuffers the CapacityBuffer
 	// feature gate, with which it starts the CapacityBuffer store.
 	followsQuotas, followsOverlays, followsBuffers bool
-	// cloudProvider is the provider the instance type feed, which Register registers, asks for instance types.
+	// cloudProvider is the provider the instance type feed, which RegisterHydrators registers, asks for instance types.
 	cloudProvider cloudprovider.CloudProvider
 	// predictions is Predictions with the PredictionEnabled feature gate, which the gate waits for, or nil.
 	predictions *prediction.Store
-	// vpa makes Register register the VPA prediction feed into predictions.
+	// vpa makes RegisterHydrators register the VPA prediction feed into predictions.
 	vpa bool
-	// allocatesDevices is !--ignore-dra-requests, with which Register registers the device allocation feed, and the gate
+	// allocatesDevices is !--ignore-dra-requests, with which RegisterHydrators registers the device allocation feed, and the gate
 	// waits for Devices to hydrate.
 	allocatesDevices bool
 	// pvcsListed is whether the PVC driver feed has resolved the driver of every PVC its initial list held
 	// (pvc.Controller.Hydrate): the PVC store has no source of its own, so the gate waits on it as on a store's sync.
 	pvcsListed *atomic.Bool
-	// hydration is the gate RegisterControllers holds the controllers behind until the state is hydrated.
-	hydration *hydration
+	// gate is the startup gate every store New built joined, which RegisterControllers holds the controllers behind
+	// until the state is hydrated.
+	gate *state.Gate
 }
 
 // Options configure the state New builds.
@@ -186,7 +188,7 @@ func WithPredictions(kubeClient client.Reader) option.Function[Options] {
 	return func(o *Options) { o.predictionReader = kubeClient }
 }
 
-// WithVPAPrediction makes Register register the VPA prediction feed, a hydrator, as the source of WithPredictions'
+// WithVPAPrediction makes RegisterHydrators register the VPA prediction feed, a hydrator, as the source of WithPredictions'
 // store, State.Predictions, which it holds the one Writer of, with the PredictionEnabled feature gate: Karpenter then
 // uses VPA recommendations to size nodes during provisioning and disruption. Only VPAs targeting built-in workloads
 // (Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob, ReplicationController) are applied. The feed records
@@ -283,25 +285,26 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	// the usage of the pods bound to it; then the instance types and offerings, with the NodeOverlays' adjustments;
 	// then each tracked Node's entry, the pods' nominations and the instance types onto each NodeClaim's entry; then
 	// the cluster's, the NodePools' and the CapacityQuotas' counts.
+	g := state.NewGate()
 	pvcs := pvc.New()
-	pods := pod.New(clk, sources(&corev1.Pod{}), pvcs.Reader)
-	csiNodes := csinode.New(sources(&storagev1.CSINode{}))
-	daemonSets := daemonset.New(sources(&appsv1.DaemonSet{}), pods.Reader)
-	volumeAttachments := volumeattachment.New(sources(&storagev1.VolumeAttachment{}))
-	nodes := node.New(ctx, sources(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, volumeAttachments.Reader, o.repairPolicyMatcher,
+	pods := pod.New(g, clk, sources(&corev1.Pod{}), pvcs.Reader)
+	csiNodes := csinode.New(g, sources(&storagev1.CSINode{}))
+	daemonSets := daemonset.New(g, sources(&appsv1.DaemonSet{}), pods.Reader)
+	volumeAttachments := volumeattachment.New(g, sources(&storagev1.VolumeAttachment{}))
+	nodes := node.New(ctx, g, sources(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, volumeAttachments.Reader, o.repairPolicyMatcher,
 		append(nodePoolIndexes, clusterIndexes...)...)
-	nodeClasses := nodeclass.New(clk, sources, cloudProvider.GetSupportedNodeClasses())
+	nodeClasses := nodeclass.New(g, clk, sources, cloudProvider.GetSupportedNodeClasses())
 	adjustments := nodeoverlay.NewAdjustments()
-	instanceTypes := instancetype.New(ctx, nodeClasses, adjustments.Capacity(), adjustments.Price())
-	nodeClaims := nodeclaim.New(ctx, clk, sources(&v1.NodeClaim{}), managed, nodes.Reader, pods.Reader, instanceTypes)
+	instanceTypes := instancetype.New(ctx, g, nodeClasses, adjustments.Capacity(), adjustments.Price())
+	nodeClaims := nodeclaim.New(ctx, g, clk, sources(&v1.NodeClaim{}), managed, nodes.Reader, pods.Reader, instanceTypes)
 	clusters, clusterUnhealthy := clusterwide.New(nodeClaims.Reader, nodes.Reader, legacyUnhealthy, byCluster)
-	nodePools, nodePoolsUnhealthy := nodepool.New(clk, sources(&v1.NodePool{}), nodeClaims.Reader, nodes.Reader, o.repairPolicyMatcher,
+	nodePools, nodePoolsUnhealthy := nodepool.New(g, clk, sources(&v1.NodePool{}), nodeClaims.Reader, nodes.Reader, o.repairPolicyMatcher,
 		legacyUnhealthy, byNodePool)
-	quotaState := capacityquota.New(clk, quotas, nodeClaims.Reader, nodes.Reader)
-	nodeOverlays := nodeoverlay.New(overlays)
-	pdbs := pdb.New(sources(&policyv1.PodDisruptionBudget{}))
-	resourceSlices := resourceslice.New(optional(&resourcev1.ResourceSlice{}))
-	capacityBuffers := capacitybuffer.New(optional(&autoscalingv1beta1.CapacityBuffer{}))
+	quotaState := capacityquota.New(g, clk, quotas, nodeClaims.Reader, nodes.Reader)
+	nodeOverlays := nodeoverlay.New(g, overlays)
+	pdbs := pdb.New(g, sources(&policyv1.PodDisruptionBudget{}))
+	resourceSlices := resourceslice.New(g, optional(&resourcev1.ResourceSlice{}))
+	capacityBuffers := capacitybuffer.New(g, optional(&autoscalingv1beta1.CapacityBuffer{}))
 	stores := []interface{ Close() }{nodeClaims, nodes, pods, csiNodes, daemonSets, pvcs, clusters,
 		nodePools, quotaState, instanceTypes.InstanceTypes, instanceTypes.Offerings, nodeOverlays, adjustments,
 		pdbs, volumeAttachments, resourceSlices, capacityBuffers}
@@ -313,7 +316,7 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 		predictions = prediction.NewStore(o.predictionReader)
 		stores = append(stores, predictions)
 	}
-	return State{
+	s := State{
 		NodePools:           nodePools,
 		CapacityQuotas:      quotaState,
 		NodeClaims:          nodeClaims,
@@ -348,12 +351,14 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 		vpa:                 o.vpa,
 		allocatesDevices:    !options.FromContext(ctx).IgnoreDRARequests,
 		pvcsListed:          &atomic.Bool{},
-		hydration:           newHydration(),
+		gate:                g,
 	}
+	s.await()
+	return s
 }
 
 // PVCDriverFeed returns the PVC driver feed of the PVC store, a hydrator that reads the PVCs, their PersistentVolumes
-// and StorageClasses through kubeClient, and records its initial list as the gate waits for it. Register registers one.
+// and StorageClasses through kubeClient, and records its initial list as the gate waits for it. RegisterHydrators registers one.
 func (s State) PVCDriverFeed(kubeClient client.Reader) *pvc.Controller {
 	return pvc.NewController(kubeClient, s.PVCs, s.pvcsListed)
 }
@@ -367,15 +372,14 @@ func (s *State) Close() {
 	}
 }
 
-// Register adds every shared object store as a manager runnable, once, so that each applies what its source holds
-// once the manager's caches sync, and registers the hydrators, which fill the state from outside the informers: the
-// instance type feed, the PVC driver feed, without --ignore-dra-requests the device allocation feed, with the
-// NodeOverlay feature gate the NodeOverlay evaluation, and, with the PredictionEnabled feature gate and
-// WithVPAPrediction, the VPA prediction feed. A
-// hydrator starts at once, and waits only on the stores it reads, through its sources. The controllers, which
-// controllers.NewControllers builds, are registered through RegisterControllers, which holds them until the state is
-// hydrated.
-func (s State) Register(ctx context.Context, m manager.Manager) error {
+// RegisterHydrators adds every shared object store as a manager runnable, once, so that each applies what its source
+// holds once the manager's caches sync, and registers the hydrators through the gate, which doesn't hold them, since it
+// waits on what they fill: the instance type feed, the PVC driver feed, without --ignore-dra-requests the device
+// allocation feed, with the NodeOverlay feature gate the NodeOverlay evaluation, and, with the PredictionEnabled
+// feature gate and WithVPAPrediction, the VPA prediction feed. A hydrator starts at once, and waits only on the stores
+// it reads, through its sources. The controllers, which controllers.NewControllers builds, are registered through
+// RegisterControllers, which holds them until the state is hydrated.
+func (s State) RegisterHydrators(ctx context.Context, m manager.Manager) error {
 	stores := []manager.Runnable{s.NodeClaims, s.Nodes, s.Pods, s.csiNodes, s.DaemonSets, s.NodePools, s.PDBs, s.VolumeAttachments}
 	for _, k := range s.NodeClasses.Kinds() {
 		stores = append(stores, k.Store)
@@ -414,13 +418,5 @@ func (s State) Register(ctx context.Context, m manager.Manager) error {
 	if s.predictions != nil && s.vpa {
 		hydrators = append(hydrators, vpa.NewController(m.GetClient(), prediction.NewWriter(s.predictions)))
 	}
-	// A hydrator's sources are stores, which a standby never starts, so it registers without warmup, as the
-	// controllers do.
-	cold := gatedManager{Manager: m, done: opened}
-	for _, h := range hydrators {
-		if err := h.Register(ctx, cold); err != nil {
-			return fmt.Errorf("registering cluster state hydrator %T, %w", h, err)
-		}
-	}
-	return nil
+	return s.gate.RegisterHydrators(ctx, m, hydrators...)
 }

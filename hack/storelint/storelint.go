@@ -23,12 +23,14 @@ limitations under the License.
 //   - buildercall: outside pkg/cluster, a pkg/cluster builder, a function or method that builds one, itself or through
 //     what it calls (cluster.New aside), is called only from a controller's Register(context.Context, manager.Manager)
 //     error method, or a test.
-//   - storeadd: a shared store is added to a manager only by cluster.State's Register.
+//   - storeadd: a shared store is added to a manager only by cluster.State's RegisterHydrators.
 //   - clusterwrite: an object a pkg/cluster value shares with a store, such as a NodeClaim entry's Derived.Linked.Node,
 //     a NodeView's NodeClaim() or Node(), or an entry a pkg/cluster function returns, is neither passed to a client
 //     write nor written through.
 //   - nodefacts: outside pkg/cluster, a node fact NodeView owns is read through the NodeView, not from a node entry.
-//   - register: a controller of pkg/controllers is registered only through cluster.State.RegisterControllers.
+//   - register: no Operator's WithControllers is called: a controller is registered only through
+//     cluster.State.RegisterControllers, the state's gate. statelint's gateregister reports a controller's Register
+//     called outside a gate, and its gatedstore an object store built without WithGate.
 //   - hydratorwrite: pkg/controllers never calls a hydrator's write API: a store's Feed, or a method of a pkg/cluster
 //     type marked //storelint:hydrator.
 //   - hydratornew: outside pkg/cluster, tests and pkg/test's helpers, nothing calls a hydrator's constructor, a
@@ -62,7 +64,6 @@ import (
 const (
 	statePkg       = "github.com/awslabs/operatorpkg/state"
 	overlayPkg     = statePkg + "/overlay"
-	controllerPkg  = "github.com/awslabs/operatorpkg/controller"
 	karpenterPkg   = "sigs.k8s.io/karpenter"
 	clusterPkg     = karpenterPkg + "/pkg/cluster"
 	controllersPkg = karpenterPkg + "/pkg/controllers"
@@ -98,10 +99,10 @@ type rule struct {
 var rules = []rule{
 	{name: "buildsite", doc: "reports a store, DerivedField or index built outside pkg/cluster and tests", check: checkBuildSites},
 	{name: "buildercall", doc: "reports a pkg/cluster builder called outside a controller's Register and tests", facts: []analysis.Fact{new(builds)}, check: checkBuilderCalls},
-	{name: "storeadd", doc: "reports a shared store added to a manager outside cluster.State's Register", check: checkStoreAdds},
+	{name: "storeadd", doc: "reports a shared store added to a manager outside cluster.State's RegisterHydrators", check: checkStoreAdds},
 	{name: "clusterwrite", doc: "reports a client write of, or a write through, an object a pkg/cluster value shares with a store", check: checkClusterWrites},
 	{name: "nodefacts", doc: "reports a node fact NodeView owns read straight from a node entry outside pkg/cluster", check: checkNodeEntryFields},
-	{name: "register", doc: "reports a controller registered other than through cluster.State.RegisterControllers", check: checkRegister},
+	{name: "register", doc: "reports an Operator's WithControllers called outside pkg/cluster and tests", check: checkRegister},
 	{name: "hydratorwrite", doc: "reports a hydrator's write API called from pkg/controllers", facts: []analysis.Fact{new(hydrator)}, check: checkHydratorWrites},
 	{name: "hydratornew", doc: "reports a hydrator's constructor called outside pkg/cluster, pkg/test and tests", facts: []analysis.Fact{new(constructsHydrator)}, check: checkHydratorConstructors},
 	{name: "clusterio", doc: "reports an API write, or a client that can write, in pkg/cluster", check: checkClusterIO},
