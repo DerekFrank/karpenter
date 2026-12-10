@@ -50,6 +50,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -148,7 +149,7 @@ var IsConsolidationSimulation = func(opts *options) {
 
 func NewScheduler(
 	ctx context.Context,
-	kubeClient client.Client,
+	lookups *lookup.Lookup,
 	pools []*v1.NodePool,
 	deletingNodeNames sets.Set[string],
 	nodePools nodepool.Reader,
@@ -205,7 +206,7 @@ func NewScheduler(
 	})
 	s := &Scheduler{
 		uuid:                 uuid.NewUUID(),
-		kubeClient:           kubeClient,
+		lookup:               lookups,
 		nodeClaimTemplates:   templates,
 		topology:             topology,
 		daemonOverheadGroups: buildDaemonOverheadGroups(ctx, predictionStore, templates, daemonSetPods),
@@ -282,7 +283,9 @@ type Scheduler struct {
 	preferences          *Preferences
 	topology             *Topology
 	recorder             events.Recorder
-	kubeClient           client.Client
+	// lookup reads the kinds no store holds: the ResourceClaims of the pods it schedules, and the PVCs, PersistentVolumes
+	// and StorageClasses of a volume whose PVC's driver cluster state hasn't resolved yet.
+	lookup               *lookup.Lookup
 	clock                clock.Clock
 	reservationManager   *ReservationManager
 	reservedOfferingMode ReservedOfferingMode
@@ -657,7 +660,7 @@ func (s *Scheduler) add(ctx context.Context, pod *corev1.Pod) error {
 	}
 
 	// determine the volumes that will be mounted if the pod schedules
-	volumes, err := scheduling.GetVolumes(ctx, s.kubeClient, pod)
+	volumes, err := s.volumesOf(ctx, pod)
 	if err != nil {
 		return err
 	}

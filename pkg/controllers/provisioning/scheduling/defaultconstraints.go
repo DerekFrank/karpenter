@@ -28,9 +28,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	karpopts "sigs.k8s.io/karpenter/pkg/operator/options"
 )
 
@@ -54,7 +54,8 @@ var (
 // A single injector is used for one injection pass and caches its lookups, since a scheduling loop can ingest many pods
 // belonging to only a handful of namespaces and workloads.
 type DefaultTopologySpreadInjector struct {
-	kubeClient client.Client
+	// lookup reads the Services and the pods' controllers the default constraints are deduced from.
+	lookup *lookup.Lookup
 	// servicesByNamespace caches the Services in a namespace, keyed by namespace. A namespace with no Services caches
 	// an empty slice, so it isn't re-listed for every pod.
 	servicesByNamespace map[string][]corev1.Service
@@ -87,9 +88,9 @@ type selectorCacheKey struct {
 	labels string
 }
 
-func NewDefaultTopologySpreadInjector(kubeClient client.Client) *DefaultTopologySpreadInjector {
+func NewDefaultTopologySpreadInjector(lookups *lookup.Lookup) *DefaultTopologySpreadInjector {
 	return &DefaultTopologySpreadInjector{
-		kubeClient:             kubeClient,
+		lookup:                 lookups,
 		servicesByNamespace:    map[string][]corev1.Service{},
 		ownerContributionByUID: map[types.UID]*ownerContribution{},
 		selectorByPodShape:     map[selectorCacheKey]*metav1.LabelSelector{},
@@ -208,14 +209,14 @@ func (d *DefaultTopologySpreadInjector) services(ctx context.Context, namespace 
 	if cached, ok := d.servicesByNamespace[namespace]; ok {
 		return cached
 	}
-	serviceList := &corev1.ServiceList{}
-	if err := d.kubeClient.List(ctx, serviceList, client.InNamespace(namespace), client.UnsafeDisableDeepCopy); err != nil {
+	services, err := d.lookup.Services(ctx, namespace)
+	if err != nil {
 		log.FromContext(ctx).V(1).WithValues("namespace", namespace).Error(err, "ignoring services when deducing default topology spread constraints")
 		d.servicesByNamespace[namespace] = nil
 		return nil
 	}
-	d.servicesByNamespace[namespace] = serviceList.Items
-	return serviceList.Items
+	d.servicesByNamespace[namespace] = services
+	return services
 }
 
 // ownerContributionFor returns the contribution of the pod's controller, or nil if the pod has no controller, the
@@ -253,8 +254,8 @@ func (d *DefaultTopologySpreadInjector) resolveOwnerContribution(ctx context.Con
 	key := types.NamespacedName{Name: owner.Name, Namespace: namespace}
 	switch gv.WithKind(owner.Kind) {
 	case replicationControllerKind:
-		rc := &corev1.ReplicationController{}
-		if err := d.kubeClient.Get(ctx, key, rc, client.UnsafeDisableDeepCopy); err != nil {
+		rc, err := d.lookup.ReplicationController(ctx, key)
+		if err != nil {
 			return nil, fmt.Errorf("getting replicationcontroller, %w", err)
 		}
 		// A ReplicationController's selector is an equality-only map, so it carries no expressions.
@@ -263,14 +264,14 @@ func (d *DefaultTopologySpreadInjector) resolveOwnerContribution(ctx context.Con
 		}
 		return &ownerContribution{matchLabels: maps.Clone(rc.Spec.Selector)}, nil
 	case replicaSetKind:
-		rs := &appsv1.ReplicaSet{}
-		if err := d.kubeClient.Get(ctx, key, rs, client.UnsafeDisableDeepCopy); err != nil {
+		rs, err := d.lookup.ReplicaSet(ctx, key)
+		if err != nil {
 			return nil, fmt.Errorf("getting replicaset, %w", err)
 		}
 		return &ownerContribution{matchExpressions: requirementsFrom(rs.Spec.Selector)}, nil
 	case statefulSetKind:
-		ss := &appsv1.StatefulSet{}
-		if err := d.kubeClient.Get(ctx, key, ss, client.UnsafeDisableDeepCopy); err != nil {
+		ss, err := d.lookup.StatefulSet(ctx, key)
+		if err != nil {
 			return nil, fmt.Errorf("getting statefulset, %w", err)
 		}
 		return &ownerContribution{matchExpressions: requirementsFrom(ss.Spec.Selector)}, nil

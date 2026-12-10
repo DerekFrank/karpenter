@@ -72,7 +72,7 @@ var _ = Describe("Metrics", func() {
 		}
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.NodePools, cs.InstanceTypes, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.NodePools, cs.InstanceTypes, queue)
 		_, err := controller.Reconcile(ctx)
 		Expect(err).ToNot(HaveOccurred())
 

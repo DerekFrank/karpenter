@@ -23,10 +23,8 @@ import (
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	dracel "k8s.io/dynamic-resource-allocation/cel"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 )
@@ -121,12 +119,17 @@ type ClaimData struct {
 	Constraints []Constraint
 }
 
+// DeviceClasses reads the DeviceClasses a claim's requests name, such as cluster state's lookup.Lookup.
+type DeviceClasses interface {
+	DeviceClass(ctx context.Context, name string) (*resourcev1.DeviceClass, error)
+}
+
 // ValidateClaimRequest parses a ResourceClaim, resolves its DeviceClass references, and builds
 // the constraint and request metadata needed for allocation. Returns an error if any request
 // is invalid (missing class, unsupported selector/constraint type, etc.).
 func ValidateClaimRequest(
 	ctx context.Context,
-	kubeClient client.Client,
+	deviceClasses DeviceClasses,
 	claim *resourcev1.ResourceClaim,
 	pools []*Pool,
 	templateDevicesByIT map[InstanceTypeID][]DeviceWithID,
@@ -162,10 +165,10 @@ func ValidateClaimRequest(
 		var err error
 		switch {
 		case req.Exactly != nil:
-			rd, err = validateExactRequest(ctx, kubeClient, claim.Name, req.Name, req.Exactly, pools, templateDevicesByIT, celCache)
+			rd, err = validateExactRequest(ctx, deviceClasses, claim.Name, req.Name, req.Exactly, pools, templateDevicesByIT, celCache)
 
 		case len(req.FirstAvailable) > 0:
-			rd, err = validateFirstAvailableRequest(ctx, kubeClient, claim.Name, req.Name, req.FirstAvailable, pools, templateDevicesByIT, celCache)
+			rd, err = validateFirstAvailableRequest(ctx, deviceClasses, claim.Name, req.Name, req.FirstAvailable, pools, templateDevicesByIT, celCache)
 
 		default:
 			return nil, fmt.Errorf("claim %q request %q: only Exactly and FirstAvailable requests are supported", claim.Name, req.Name)
@@ -257,7 +260,7 @@ func ValidateClaimRequest(
 
 func validateExactRequest(
 	ctx context.Context,
-	kubeClient client.Client,
+	deviceClasses DeviceClasses,
 	claimName string,
 	requestName string,
 	req *resourcev1.ExactDeviceRequest,
@@ -265,7 +268,7 @@ func validateExactRequest(
 	templateDevicesByIT map[InstanceTypeID][]DeviceWithID,
 	celCache *dracel.Cache,
 ) (*RequestData, error) {
-	rd, err := buildRequestData(ctx, kubeClient, claimName, requestName, exactRequestAccessor{req}, pools, templateDevicesByIT, celCache)
+	rd, err := buildRequestData(ctx, deviceClasses, claimName, requestName, exactRequestAccessor{req}, pools, templateDevicesByIT, celCache)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +277,7 @@ func validateExactRequest(
 
 func validateFirstAvailableRequest(
 	ctx context.Context,
-	kubeClient client.Client,
+	deviceClasses DeviceClasses,
 	claimName string,
 	parentName string,
 	subRequests []resourcev1.DeviceSubRequest,
@@ -284,7 +287,7 @@ func validateFirstAvailableRequest(
 ) (*RequestData, error) {
 	parent := &RequestData{Name: RequestName{Parent: parentName}, SubRequests: make([]RequestData, 0, len(subRequests))}
 	for i := range subRequests {
-		rd, err := buildRequestData(ctx, kubeClient, claimName, subRequests[i].Name, subRequestAccessor{&subRequests[i]}, pools, templateDevicesByIT, celCache)
+		rd, err := buildRequestData(ctx, deviceClasses, claimName, subRequests[i].Name, subRequestAccessor{&subRequests[i]}, pools, templateDevicesByIT, celCache)
 		if err != nil {
 			return nil, err
 		}
@@ -298,7 +301,7 @@ func validateFirstAvailableRequest(
 
 func buildRequestData(
 	ctx context.Context,
-	kubeClient client.Client,
+	deviceClasses DeviceClasses,
 	claimName string,
 	requestName string,
 	req deviceRequestAccessor,
@@ -306,8 +309,8 @@ func buildRequestData(
 	templateDevicesByIT map[InstanceTypeID][]DeviceWithID,
 	celCache *dracel.Cache,
 ) (*RequestData, error) {
-	class := &resourcev1.DeviceClass{}
-	if err := kubeClient.Get(ctx, types.NamespacedName{Name: req.DeviceClassName()}, class); err != nil {
+	class, err := deviceClasses.DeviceClass(ctx, req.DeviceClassName())
+	if err != nil {
 		return nil, fmt.Errorf("claim %q request %q: DeviceClass %q not found: %w", claimName, requestName, req.DeviceClassName(), err)
 	}
 

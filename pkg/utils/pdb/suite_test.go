@@ -28,6 +28,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
 	. "sigs.k8s.io/karpenter/pkg/utils/testing"
 
@@ -44,11 +47,13 @@ import (
 var (
 	ctx       context.Context
 	env       *test.Environment
+	cs        karpentercluster.State
 	podLabels = map[string]string{"pdb-test": "value"}
 )
 
 func Test(t *testing.T) {
 	ctx = TestContextWithLogger(t)
+	ctx = options.ToContext(ctx, test.Options())
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "PDBUtils")
 }
@@ -59,6 +64,10 @@ var _ = BeforeSuite(func() {
 
 var _ = AfterSuite(func() {
 	Expect(env.Stop()).To(Succeed(), "Failed to stop environment")
+})
+
+var _ = BeforeEach(func() {
+	cs = NewClusterState(ctx, env, fake.NewCloudProvider())
 })
 
 var _ = AfterEach(func() {
@@ -82,7 +91,7 @@ var _ = Describe("CanEvictPods", func() {
 			Conditions: []v1.PodCondition{{Type: v1.PodReady, Status: v1.ConditionFalse}}})
 		ExpectApplied(ctx, env.Client, podDisruptionBudget, pod)
 
-		limits, err := pdb.NewLimits(ctx, env.Overlay)
+		limits, err := pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).NotTo(HaveOccurred())
 
 		violatingPDBs, canEvict := limits.CanEvictPods([]*v1.Pod{pod}, env.Clock, nil)
@@ -101,7 +110,7 @@ var _ = Describe("CanEvictPods", func() {
 			Conditions: []v1.PodCondition{{Type: v1.PodReady, Status: v1.ConditionFalse}}})
 		ExpectApplied(ctx, env.Client, podDisruptionBudget, pod)
 
-		limits, err := pdb.NewLimits(ctx, env.Overlay)
+		limits, err := pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).NotTo(HaveOccurred())
 
 		violatingPDBs, canEvict := limits.CanEvictPods([]*v1.Pod{pod}, env.Clock, nil)
@@ -119,7 +128,7 @@ var _ = Describe("CanEvictPods", func() {
 			}})
 		ExpectApplied(ctx, env.Client, podDisruptionBudget, pod)
 
-		limits, err := pdb.NewLimits(ctx, env.Overlay)
+		limits, err := pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).NotTo(HaveOccurred())
 
 		violatingPDBs, canEvict := limits.CanEvictPods([]*v1.Pod{pod}, env.Clock, nil)
@@ -141,7 +150,7 @@ var _ = Describe("CanEvictPods", func() {
 			lo.ForEach(podDisruptionBudgets, func(pdb *policyv1.PodDisruptionBudget, _ int) { ExpectApplied(ctx, env.Client, pdb) })
 			ExpectApplied(ctx, env.Client, pod1, pod2)
 
-			limits, err := pdb.NewLimits(ctx, env.Overlay)
+			limits, err := pdb.NewLimits(cs.PDBs.Reader)
 			Expect(err).NotTo(HaveOccurred())
 
 			violatingPDBs, canEvict := limits.CanEvictPods([]*v1.Pod{pod1, pod2}, env.Clock, nil)
@@ -187,7 +196,7 @@ var _ = Describe("CanEvictPods", func() {
 			lo.ForEach(podDisruptionBudgets, func(pdb *policyv1.PodDisruptionBudget, _ int) { ExpectApplied(ctx, env.Client, pdb) })
 			ExpectApplied(ctx, env.Client, pod1, pod2)
 
-			limits, err := pdb.NewLimits(ctx, env.Overlay)
+			limits, err := pdb.NewLimits(cs.PDBs.Reader)
 			Expect(err).NotTo(HaveOccurred())
 
 			violatingPDBs, canEvict := limits.CanEvictPods([]*v1.Pod{pod1, pod2}, env.Clock, nil)
@@ -241,7 +250,7 @@ var _ = Describe("IsCurrentlyReschedulable", func() {
 			Conditions: []v1.PodCondition{{Type: v1.PodReady, Status: v1.ConditionFalse}}})
 		ExpectApplied(ctx, env.Client, podDisruptionBudget, pod)
 
-		limits, err := pdb.NewLimits(ctx, env.Overlay)
+		limits, err := pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(limits.IsCurrentlyReschedulable(pod, env.Clock, nil)).To(BeTrue())
@@ -258,7 +267,7 @@ var _ = Describe("IsCurrentlyReschedulable", func() {
 			Conditions: []v1.PodCondition{{Type: v1.PodReady, Status: v1.ConditionFalse}}})
 		ExpectApplied(ctx, env.Client, podDisruptionBudget, pod)
 
-		limits, err := pdb.NewLimits(ctx, env.Overlay)
+		limits, err := pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(limits.IsCurrentlyReschedulable(pod, env.Clock, nil)).To(BeFalse())
@@ -273,7 +282,7 @@ var _ = Describe("IsCurrentlyReschedulable", func() {
 			}})
 		ExpectApplied(ctx, env.Client, podDisruptionBudget, pod)
 
-		limits, err := pdb.NewLimits(ctx, env.Overlay)
+		limits, err := pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(limits.IsCurrentlyReschedulable(pod, env.Clock, nil)).To(BeTrue())
@@ -288,7 +297,7 @@ var _ = Describe("IsCurrentlyReschedulable", func() {
 			lo.ForEach(podDisruptionBudgets, func(pdb *policyv1.PodDisruptionBudget, _ int) { ExpectApplied(ctx, env.Client, pdb) })
 			ExpectApplied(ctx, env.Client, pod)
 
-			limits, err := pdb.NewLimits(ctx, env.Overlay)
+			limits, err := pdb.NewLimits(cs.PDBs.Reader)
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(limits.IsCurrentlyReschedulable(pod, env.Clock, nil)).To(BeFalse())
@@ -327,7 +336,7 @@ var _ = Describe("IsCurrentlyReschedulable", func() {
 		})
 		ExpectApplied(ctx, env.Client, pod)
 
-		limits, err := pdb.NewLimits(ctx, env.Overlay)
+		limits, err := pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(limits.IsCurrentlyReschedulable(pod, env.Clock, nil)).To(BeFalse())

@@ -22,7 +22,9 @@ may write it, and how controllers start on it.
   neither each other nor `pvc`; `node`; `nodeclass`; `instancetype`, whose
   entries are a NodeClass's; `nodeclaim`, which reads both; `nodepool`, which
   counts the NodeClaims; `nodeoverlay` and `capacityquota`, which import
-  neither each other; then `clusterwide`, last. None imports `pkg/cluster`,
+  neither each other; then `clusterwide`, last. `pdb`, `volumeattachment`,
+  `resourceslice` and `capacitybuffer` are leaves, which import no other kind,
+  as is `lookup`. None imports `pkg/cluster`,
   and nothing in `pkg/cluster` imports `pkg/controllers`. depguard
   (`.golangci.yaml`, the `cluster*` rules) enforces the order.
 - **`pkg/cluster/internal`** holds what several kinds share: `holds`
@@ -34,6 +36,15 @@ may write it, and how controllers start on it.
   `WithPredictions`, reads a store of each prediction source's record
   (`prediction/internal/records`), which its `Writer`, the VPA feed's, feeds,
   and whose events the `pkg/controllers/vpa` publisher wakes on.
+- **`pkg/cluster/lookup` reads the kinds no store holds**, by key, by
+  namespace or by label selector, through the overlay client `New` is given:
+  the scheduler's Namespaces, Services, ReplicationControllers, ReplicaSets,
+  StatefulSets, ResourceClaims, DeviceClasses, PVCs, PersistentVolumes and
+  StorageClasses, and the PodTemplates and workloads a CapacityBuffer
+  resolves. `State.Lookup` is the one `Lookup`; a kind read on every change or
+  every pass gets a store instead. `capacitybuffer.WorkloadSources` wakes a
+  buffer on the PodTemplate or workload it names, the one informer watch
+  outside a store.
 - **`pkg/cluster` holds no kind of its own.** `state.go` wires the
   subpackages into `State`.
 - **`cluster.State`** holds every kind's store and the handles `New` claims
@@ -113,8 +124,9 @@ may write it, and how controllers start on it.
   them once cluster state has hydrated. Nothing else calls a
   controller's `Register` or an operator's `WithControllers`, and nothing
   else adds a shared store to a manager.
-- **The CapacityQuota and NodeOverlay stores are built whatever their feature
-  gates**, and follow their kinds only with them: without its gate a store
+- **The CapacityQuota, NodeOverlay and CapacityBuffer stores are built
+  whatever their feature gates**, as is the ResourceSlice store whatever
+  `--ignore-dra-requests`, and follow their kinds only with them: without its gate a store
   holds nothing, and the CapacityQuotas' `DerivedField`s count nothing. With
   it, the enforced quota is derived as the store applies each CapacityQuota,
   so the store is synced only once every quota is enforced and counting.

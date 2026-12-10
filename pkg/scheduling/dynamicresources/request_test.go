@@ -28,6 +28,7 @@ import (
 	dracel "k8s.io/dynamic-resource-allocation/cel"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -113,7 +114,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(data.Requests).To(HaveLen(1))
 			Expect(data.Requests[0].Name).To(Equal(dynamicresources.RequestName{Parent: "gpu-req"}))
@@ -145,7 +146,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(data.Requests).To(HaveLen(1))
 			Expect(data.Requests[0].CapacityRequests).To(HaveLen(1))
@@ -177,7 +178,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(data.Requests).To(HaveLen(2))
 			Expect(data.Requests[0].Name).To(Equal(dynamicresources.RequestName{Parent: "req-a"}))
@@ -195,7 +196,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(data.Requests).To(BeEmpty())
 			Expect(data.Constraints).To(BeEmpty())
@@ -219,7 +220,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("not found"))
 		})
@@ -236,7 +237,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("only Exactly and FirstAvailable requests are supported"))
 		})
@@ -257,7 +258,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("only Exactly and FirstAvailable requests are supported"))
 		})
@@ -284,7 +285,7 @@ var _ = Describe("Request Validation", func() {
 				Invalid: true,
 			}}
 
-			_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, invalidPools, nil, celCache, nil)
+			_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, invalidPools, nil, celCache, nil)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("invalid"))
 		})
@@ -311,7 +312,7 @@ var _ = Describe("Request Validation", func() {
 				Incomplete: true,
 			}}
 
-			_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, incompletePools, nil, celCache, nil)
+			_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, incompletePools, nil, celCache, nil)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("incomplete"))
 		})
@@ -337,7 +338,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).ToNot(HaveOccurred())
 			// 1 from class + 1 from request
 			Expect(data.Requests[0].Selectors).To(HaveLen(2))
@@ -364,7 +365,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("unsupported selector type"))
 		})
@@ -391,7 +392,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(data.Constraints).To(HaveLen(1))
 		})
@@ -428,7 +429,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(data.Constraints).To(HaveLen(1))
 			mac, ok := data.Constraints[0].(*dynamicresources.MatchAttributeConstraint)
@@ -461,7 +462,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(data.Constraints).To(HaveLen(2))
 			attrs := make([]resourcev1.QualifiedName, len(data.Constraints))
@@ -501,7 +502,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, fallback)
+			data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, fallback)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(data.Constraints).To(HaveLen(1))
 			mac, ok := data.Constraints[0].(*dynamicresources.MatchAttributeConstraint)
@@ -523,7 +524,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("DistinctAttribute"))
 			Expect(err.Error()).To(ContainSubstring("not done yet"))
@@ -541,7 +542,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("unsupported constraint type"))
 		})
@@ -572,7 +573,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).ToNot(HaveOccurred())
 		})
 
@@ -602,7 +603,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("exceeding maximum"))
 		})
@@ -628,7 +629,7 @@ var _ = Describe("Request Validation", func() {
 				},
 			}
 
-			_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+			_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("failed to compile"))
 		})
@@ -652,7 +653,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests).To(HaveLen(1))
 				Expect(data.Requests[0].AllocationMode).To(Equal(resourcev1.DeviceAllocationModeAll))
@@ -684,7 +685,7 @@ var _ = Describe("Request Validation", func() {
 				}
 
 				// Use empty pools so in-cluster devices don't interfere.
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, nil, templateDevices, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, nil, templateDevices, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests[0].AllTemplateDevicesByIT).To(HaveLen(2))
 			})
@@ -722,7 +723,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, gpuPools, nil, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, gpuPools, nil, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				// Only the H100 should match.
 				Expect(data.Requests[0].AllDevices).To(HaveLen(1))
@@ -774,7 +775,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, nil, templateDevices, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, nil, templateDevices, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests[0].AllTemplateDevicesByIT).To(HaveKey(c5Large))
 				Expect(data.Requests[0].AllTemplateDevicesByIT).ToNot(HaveKey(c5XLarge))
@@ -837,7 +838,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, inClusterPools, templateDevices, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, inClusterPools, templateDevices, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				// c5.large has a matching H100 template device.
 				Expect(data.Requests[0].AllTemplateDevicesByIT).To(HaveKey(c5Large))
@@ -905,7 +906,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, inClusterPools, templateDevices, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, inClusterPools, templateDevices, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				// In-cluster H100 should match.
 				Expect(data.Requests[0].AllDevices).To(HaveLen(1))
@@ -946,7 +947,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, multiPools, nil, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, multiPools, nil, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				// 2 from pool-a + 1 from pool-b = 3
 				Expect(data.Requests[0].AllDevices).To(HaveLen(3))
@@ -977,7 +978,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, mixedPools, nil, celCache, nil)
+				_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, mixedPools, nil, celCache, nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("invalid"))
 			})
@@ -1014,7 +1015,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, a100Pools, nil, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, a100Pools, nil, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests[0].AllDevices).To(BeEmpty())
 			})
@@ -1037,7 +1038,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, nil, nil, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, nil, nil, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests[0].AllDevices).To(BeEmpty())
 			})
@@ -1072,7 +1073,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, bigPools, nil, celCache, nil)
+				_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, bigPools, nil, celCache, nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("exceeding maximum"))
 			})
@@ -1103,7 +1104,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("exceeding maximum"))
 			})
@@ -1143,7 +1144,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, largePools, templateDevices, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, largePools, templateDevices, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests[0].AllDevices).To(HaveLen(20))
 				// c5.large should remain, c5.xlarge should be pruned.
@@ -1194,7 +1195,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, mixedPools, templateDevices, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, mixedPools, templateDevices, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests[0].AllDevices).To(HaveLen(15))
 				Expect(data.Requests[0].AllTemplateDevicesByIT).To(HaveKey(unique.Make("c5.large")))
@@ -1236,7 +1237,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, largePools, templateDevices, celCache, nil)
+				_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, largePools, templateDevices, celCache, nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("all instance types pruned"))
 			})
@@ -1264,7 +1265,7 @@ var _ = Describe("Request Validation", func() {
 				}
 
 				// ExactCount only — templateDevices are present but allITs is empty, no pruning occurs.
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, templateDevices, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, templateDevices, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests[0].AllocationMode).To(Equal(resourcev1.DeviceAllocationModeExactCount))
 			})
@@ -1295,7 +1296,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests).To(HaveLen(1))
 				Expect(data.Requests[0].Name).To(Equal(dynamicresources.RequestName{Parent: "gpu-req"}))
@@ -1338,7 +1339,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests[0].SubRequests).To(HaveLen(3))
 				// Order preserved
@@ -1392,7 +1393,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests[0].SubRequests[0].CapacityRequests).To(HaveLen(1))
 				Expect(data.Requests[0].SubRequests[0].CapacityRequests["gpu.example.com/vram"]).To(Equal(resource.MustParse("40Gi")))
@@ -1420,7 +1421,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("not found"))
 			})
@@ -1449,7 +1450,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("failed to compile"))
 			})
@@ -1478,7 +1479,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("unsupported selector type"))
 			})
@@ -1520,7 +1521,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("exceeding maximum"))
 			})
@@ -1562,7 +1563,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 			})
 
@@ -1604,7 +1605,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 			})
 
@@ -1629,7 +1630,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests[0].SubRequests[0].AllocationMode).To(Equal(resourcev1.DeviceAllocationModeAll))
 				Expect(data.Requests[0].SubRequests[0].NumDevices).To(Equal(0))
@@ -1661,7 +1662,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, nil, templateDevices, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, nil, templateDevices, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests[0].SubRequests[0].AllTemplateDevicesByIT).To(HaveLen(2))
 			})
@@ -1691,7 +1692,7 @@ var _ = Describe("Request Validation", func() {
 					Invalid: true,
 				}}
 
-				_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, invalidPools, nil, celCache, nil)
+				_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, invalidPools, nil, celCache, nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("invalid"))
 			})
@@ -1722,7 +1723,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests[0].SubRequests[0].AllocationMode).To(Equal(resourcev1.DeviceAllocationModeAll))
 				Expect(data.Requests[0].SubRequests[0].AllDevices).To(HaveLen(3))
@@ -1778,7 +1779,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, largePools, templateDevices, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, largePools, templateDevices, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				// c5.large should remain (min template count 10 fits).
 				Expect(data.Requests[0].SubRequests[0].AllTemplateDevicesByIT).To(HaveKey(unique.Make("c5.large")))
@@ -1824,7 +1825,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				_, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, bigPools, templateDevices, celCache, nil)
+				_, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, bigPools, templateDevices, celCache, nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("all instance types pruned"))
 			})
@@ -1876,7 +1877,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, medPools, templateDevices, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, medPools, templateDevices, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				// Neither IT is pruned: the template-free ExactCount fallback sets the MIN floor to 0.
 				Expect(data.Requests[0].SubRequests[0].AllTemplateDevicesByIT).To(HaveKey(unique.Make("c5.large")))
@@ -1916,7 +1917,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(data.Requests).To(HaveLen(2))
 				// First is Exactly
@@ -1949,7 +1950,7 @@ var _ = Describe("Request Validation", func() {
 					},
 				}
 
-				data, err := dynamicresources.ValidateClaimRequest(ctx, env.Overlay, claim, pools, nil, celCache, nil)
+				data, err := dynamicresources.ValidateClaimRequest(ctx, lookup.New(env.Overlay), claim, pools, nil, celCache, nil)
 				Expect(err).ToNot(HaveOccurred())
 				parent := data.Requests[0]
 				Expect(parent.Name).To(Equal(dynamicresources.RequestName{Parent: "gpu-req"}))

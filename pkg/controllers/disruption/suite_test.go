@@ -276,7 +276,7 @@ var _ = Describe("Simulate Scheduling", func() {
 		})
 		marks[0].Release()
 
-		pdbs, err := pdb.NewLimits(ctx, env.Overlay)
+		pdbs, err := pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).To(Succeed())
 
 		// Generate a candidate
@@ -1087,7 +1087,7 @@ var _ = Describe("Candidate Filtering", func() {
 			}),
 		}
 		var err error
-		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
+		pdbLimits, err = pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).ToNot(HaveOccurred())
 	})
 	It("should have checked a do-not-disrupt node repair disrupts for a nomination", func() {
@@ -1266,7 +1266,7 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 		// The PDB blocks the pod, which eventual disruption ignores within the terminationGracePeriod.
-		pdbLimits = lo.Must(pdb.NewLimits(ctx, env.Overlay))
+		pdbLimits = lo.Must(pdb.NewLimits(cs.PDBs.Reader))
 		c, err := disruption.NewCandidate(ctx, cs.Pods.Reader, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.EventualDisruptionClass)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(c.NodeClaim).ToNot(BeNil())
@@ -1327,7 +1327,7 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 		var err error
-		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
+		pdbLimits, err = pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).ToNot(HaveOccurred())
 
 		_, err = disruption.NewCandidate(ctx, cs.Pods.Reader, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
@@ -1388,7 +1388,7 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 		var err error
-		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
+		pdbLimits, err = pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).ToNot(HaveOccurred())
 
 		_, err = disruption.NewCandidate(ctx, cs.Pods.Reader, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.EventualDisruptionClass)
@@ -1517,7 +1517,7 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 		var err error
-		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
+		pdbLimits, err = pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).ToNot(HaveOccurred())
 
 		_, err = disruption.NewCandidate(ctx, cs.Pods.Reader, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
@@ -1560,7 +1560,7 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 		var err error
-		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
+		pdbLimits, err = pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).ToNot(HaveOccurred())
 
 		_, err = disruption.NewCandidate(ctx, cs.Pods.Reader, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
@@ -1606,7 +1606,7 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 		var err error
-		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
+		pdbLimits, err = pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).ToNot(HaveOccurred())
 
 		_, err = disruption.NewCandidate(ctx, cs.Pods.Reader, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
@@ -1651,7 +1651,7 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 		var err error
-		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
+		pdbLimits, err = pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).ToNot(HaveOccurred())
 
 		var c *disruption.Candidate
@@ -1682,7 +1682,7 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectManualBinding(ctx, env.Client, pod, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 		var err error
-		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
+		pdbLimits, err = pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).ToNot(HaveOccurred())
 
 		_, err = disruption.NewCandidate(ctx, cs.Pods.Reader, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
@@ -1715,7 +1715,7 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectManualBinding(ctx, env.Client, pod, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 		var err error
-		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
+		pdbLimits, err = pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).ToNot(HaveOccurred())
 
 		_, err = disruption.NewCandidate(ctx, cs.Pods.Reader, recorder, env.Clock, settledEntry(nodeClaim, node), pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
@@ -1758,7 +1758,7 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 		var err error
-		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
+		pdbLimits, err = pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).ToNot(HaveOccurred())
 
 		var c *disruption.Candidate
@@ -1796,7 +1796,7 @@ var _ = Describe("Candidate Filtering", func() {
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
 
 		var err error
-		pdbLimits, err = pdb.NewLimits(ctx, env.Overlay)
+		pdbLimits, err = pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).ToNot(HaveOccurred())
 
 		var c *disruption.Candidate
@@ -1833,7 +1833,7 @@ var _ = Describe("Candidate Filtering", func() {
 			return unmanaged
 		}).Should(ConsistOf(node.Name))
 		Expect(launchedNodeClaims()).To(BeEmpty())
-		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, env.Clock, cloudProvider, func(context.Context, *disruption.Candidate) bool { return true }, disruption.GracefulDisruptionClass, queue)
+		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, cs.PDBs.Reader, recorder, env.Clock, cloudProvider, func(context.Context, *disruption.Candidate) bool { return true }, disruption.GracefulDisruptionClass, queue)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(candidates).To(BeEmpty())
 	})
@@ -2375,7 +2375,7 @@ var _ = Describe("Metrics", func() {
 		c := disruption.MakeConsolidation(env.Clock, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, prov, cloudProvider, recorder, queue)
 		multiNodeConsolidation := disruption.NewMultiNodeConsolidation(c)
 		budgets := disruption.BuildDisruptionBudgetMapping(cs.NodePools, env.Clock, cloudProvider, recorder, multiNodeConsolidation.Reason())
-		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, env.Overlay, recorder, env.Clock, cloudProvider, multiNodeConsolidation.ShouldDisrupt, multiNodeConsolidation.Class(), queue)
+		candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, cs.PDBs.Reader, recorder, env.Clock, cloudProvider, multiNodeConsolidation.ShouldDisrupt, multiNodeConsolidation.Class(), queue)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(candidates).To(HaveLen(3))
 

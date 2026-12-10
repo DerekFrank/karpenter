@@ -32,6 +32,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -1344,7 +1345,7 @@ var _ = Describe("Topology", func() {
 					MaxSkew:           1,
 				}},
 			})
-			topology, err := scheduling.NewTopology(ctx, env.Overlay, cs.Nodes.Reader, cs.Pods.Reader, nil, []*v1.NodePool{nodePool},
+			topology, err := scheduling.NewTopology(ctx, lookup.New(env.Overlay), cs.Nodes.Reader, cs.Pods.Reader, nil, []*v1.NodePool{nodePool},
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList()}, []*corev1.Pod{pod})
 			Expect(err).ToNot(HaveOccurred())
 			Expect(pod.Spec.TopologySpreadConstraints[0].LabelSelector.MatchExpressions).To(BeEmpty())
@@ -1373,7 +1374,7 @@ var _ = Describe("Topology", func() {
 					MaxSkew:           1,
 				}},
 			}, 3)
-			_, err := scheduling.NewTopology(ctx, env.Overlay, cs.Nodes.Reader, cs.Pods.Reader, nil, []*v1.NodePool{nodePool},
+			_, err := scheduling.NewTopology(ctx, lookup.New(env.Overlay), cs.Nodes.Reader, cs.Pods.Reader, nil, []*v1.NodePool{nodePool},
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList()}, pods)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(selector.MatchExpressions).To(BeEmpty())

@@ -219,8 +219,8 @@ func (s *Scheduler) resolvePodClaims(ctx context.Context, pod *corev1.Pod) ([]*r
 		key := types.NamespacedName{Namespace: pod.Namespace, Name: claimName}
 		claim, ok := s.cachedResourceClaims[key]
 		if !ok {
-			claim = &resourcev1.ResourceClaim{}
-			if err := s.kubeClient.Get(ctx, key, claim); err != nil {
+			var err error
+			if claim, err = s.lookup.ResourceClaim(ctx, key); err != nil {
 				if errors.IsNotFound(err) {
 					return nil, fmt.Errorf("resourceclaim %q not found", key)
 				}

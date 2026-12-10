@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 )
@@ -89,7 +90,7 @@ func BenchmarkAllocate(b *testing.B) {
 			nc.calls = 0
 			b.ResetTimer()
 			for b.Loop() {
-				alloc := dynamicresources.NewAllocator(nil, dynamicresources.AllocatedDeviceState{ExclusiveDevices: sets.New[cloudprovider.DeviceID]()}, nil, kubeClient, nil)
+				alloc := dynamicresources.NewAllocator(nil, dynamicresources.AllocatedDeviceState{ExclusiveDevices: sets.New[cloudprovider.DeviceID]()}, nil, lookup.New(kubeClient), nil)
 				if _, err := alloc.Allocate(context.Background(), nc, claims); err != nil {
 					b.Fatal(err)
 				}

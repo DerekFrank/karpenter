@@ -28,6 +28,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
@@ -57,7 +58,7 @@ func BenchmarkNewTopology(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if _, err := scheduling.NewTopology(ctx, client, cl, state.Pods.Reader, nil, nodePools, itsByNP, pods); err != nil {
+				if _, err := scheduling.NewTopology(ctx, lookup.New(client), cl, state.Pods.Reader, nil, nodePools, itsByNP, pods); err != nil {
 					b.Fatalf("creating topology: %s", err)
 				}
 			}

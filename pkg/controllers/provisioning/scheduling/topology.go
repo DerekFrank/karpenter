@@ -35,6 +35,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -43,7 +44,8 @@ import (
 )
 
 type Topology struct {
-	kubeClient       client.Client
+	// lookup reads the Namespaces a pod affinity term's namespace selector selects.
+	lookup           *lookup.Lookup
 	preferencePolicy PreferencePolicy
 	// Both the topologyGroups and inverseTopologies are maps of the hash from TopologyGroup.Hash() to the topology group
 	// itself. This is used to allow us to store one topology group that tracks the topology of many pods instead of
@@ -68,7 +70,7 @@ type Topology struct {
 
 func NewTopology(
 	ctx context.Context,
-	kubeClient client.Client,
+	lookups *lookup.Lookup,
 	nodes clusternode.Reader,
 	pods clusterpod.Reader,
 	nodeViews []nodeclaim.NodeView,
@@ -78,7 +80,7 @@ func NewTopology(
 	opts ...Options,
 ) (*Topology, error) {
 	t := &Topology{
-		kubeClient:            kubeClient,
+		lookup:                lookups,
 		preferencePolicy:      option.Resolve(opts...).preferencePolicy,
 		nodes:                 nodes,
 		pods:                  pods,
@@ -524,18 +526,15 @@ func (t *Topology) buildNamespaceList(ctx context.Context, namespace string, nam
 	if selector == nil {
 		return sets.New(namespaces...), nil
 	}
-	var namespaceList corev1.NamespaceList
 	labelSelector, err := metav1.LabelSelectorAsSelector(selector)
 	if err != nil {
 		return nil, fmt.Errorf("parsing selector, %w", err)
 	}
-	if err := t.kubeClient.List(ctx, &namespaceList, &client.ListOptions{LabelSelector: labelSelector}); err != nil {
+	names, err := t.lookup.Namespaces(ctx, labelSelector)
+	if err != nil {
 		return nil, fmt.Errorf("listing namespaces, %w", err)
 	}
-	selected := sets.New[string]()
-	for _, namespace := range namespaceList.Items {
-		selected.Insert(namespace.Name)
-	}
+	selected := sets.New(names...)
 	selected.Insert(namespaces...)
 	return selected, nil
 }

@@ -157,7 +157,7 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 	recorder := events.NewRecorder(&record.FakeRecorder{})
 	prov := provisioning.NewProvisioner(kubeClient, recorder, cp, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader,
 		cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, clk, deviceallocation.NewDevices(),
-		virtualpods.NewVirtualPodCache(kubeClient), nil)
+		virtualpods.NewVirtualPodCache(kubeClient), nil, cs.Lookup, cs.PDBs.Reader)
 	queue := disruption.NewQueue(kubeClient, recorder, cs.NodeClaims, cs.NodePools, clk, prov, cs.Replicas, disruption.NewDriftBackoff(clk, cs.NodePools.Reader))
 	// The provisioner and the queue claim the holds they write in Register, on a manager that's never started, as the
 	// operator registers them before it starts its manager. Nothing serves the manager's config: it never connects.
@@ -182,7 +182,7 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 	} else {
 		method = disruption.NewSingleNodeConsolidation(c)
 	}
-	candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, kubeClient, recorder, clk, cp, method.ShouldDisrupt, method.Class(), queue)
+	candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, cs.PDBs.Reader, recorder, clk, cp, method.ShouldDisrupt, method.Class(), queue)
 	if err != nil {
 		b.Fatal(err)
 	}

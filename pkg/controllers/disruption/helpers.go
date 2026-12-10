@@ -23,6 +23,7 @@ import (
 	"time"
 
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
@@ -100,7 +101,7 @@ func SimulateScheduling(ctx context.Context, kubeClient client.Client, provision
 		// Since Karpenter doesn't know when these pods will be successfully evicted, spinning up capacity until
 		// these pods are evicted is wasteful. Repair opts out because its bounded drain owns when those pods leave,
 		// while replacement planning must still account for their demand.
-		pdbs, err := pdb.NewLimits(ctx, kubeClient)
+		pdbs, err := pdb.NewLimits(provisioner.PDBs())
 		if err != nil {
 			return scheduling.Results{}, fmt.Errorf("tracking PodDisruptionBudgets, %w", err)
 		}
@@ -245,10 +246,10 @@ func instanceTypesAreSubset(lhs []*cloudprovider.InstanceType, rhs []*cloudprovi
 // GetCandidates returns nodes that appear to be currently deprovisionable based off of their nodePool.
 // The candidates are the launched NodeClaims, with the pods bound to their Nodes, and their NodePools' instance types.
 func GetCandidates(ctx context.Context, nodeClaims *nodeclaim.Store, podsByNode pod.Reader,
-	instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+	instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store, pdbs clusterpdb.Reader, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
-	candidates, _, err := GetCandidatesWithTotals(ctx, nodeClaims, podsByNode, instanceTypes, kubeClient, recorder, clk, cloudProvider, shouldDisrupt, disruptionClass, queue, nodePools)
+	candidates, _, err := GetCandidatesWithTotals(ctx, nodeClaims, podsByNode, instanceTypes, pdbs, recorder, clk, cloudProvider, shouldDisrupt, disruptionClass, queue, nodePools)
 	return candidates, err
 }
 
@@ -257,11 +258,11 @@ func GetCandidates(ctx context.Context, nodeClaims *nodeclaim.Store, podsByNode 
 // The candidates' NodePools are read from nodePools, and TotalCost is each NodePool's
 // derived Cost rather than re-summed from candidates.
 func GetCandidatesWithTotals(ctx context.Context, nodeClaims *nodeclaim.Store, podsByNode pod.Reader,
-	instanceTypes *instancetype.Stores, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+	instanceTypes *instancetype.Stores, pdbReader clusterpdb.Reader, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, nodePools *clusternodepool.Store,
 ) ([]*Candidate, map[string]NodePoolTotals, error) {
 	nodePoolMap, nodePoolToInstanceTypesMap := BuildNodePoolMap(ctx, nodePools, cloudProvider, instanceTypes)
-	pdbs, err := pdb.NewLimits(ctx, kubeClient)
+	pdbs, err := pdb.NewLimits(pdbReader)
 	if err != nil {
 		return nil, nil, fmt.Errorf("tracking PodDisruptionBudgets, %w", err)
 	}
@@ -290,11 +291,11 @@ func GetCandidatesWithTotals(ctx context.Context, nodeClaims *nodeclaim.Store, p
 // from the store as it is now, such as a command's candidates as it's validated, without building a candidate of every
 // other node.
 func GetCandidatesOf(ctx context.Context, names []string, nodeClaims *nodeclaim.Store, podsByNode pod.Reader,
-	instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store, kubeClient client.Client, recorder events.Recorder, clk clock.Clock,
+	instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store, pdbReader clusterpdb.Reader, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
 	nodePoolMap, nodePoolToInstanceTypesMap := BuildNodePoolMap(ctx, nodePools, cloudProvider, instanceTypes)
-	pdbs, err := pdb.NewLimits(ctx, kubeClient)
+	pdbs, err := pdb.NewLimits(pdbReader)
 	if err != nil {
 		return nil, fmt.Errorf("tracking PodDisruptionBudgets, %w", err)
 	}

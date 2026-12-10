@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -57,7 +58,7 @@ var _ = Describe("DefaultTopologySpreadInjector", func() {
 	// inject runs the injector over the pod and returns the selector it deduced, or nil if the pod wasn't defaulted.
 	inject := func(pod *corev1.Pod) *metav1.LabelSelector {
 		GinkgoHelper()
-		scheduling.NewDefaultTopologySpreadInjector(env.Overlay).Inject(ctx, []*corev1.Pod{pod})
+		scheduling.NewDefaultTopologySpreadInjector(lookup.New(env.Overlay)).Inject(ctx, []*corev1.Pod{pod})
 		if len(pod.Spec.TopologySpreadConstraints) == 0 {
 			return nil
 		}
@@ -306,7 +307,7 @@ var _ = Describe("DefaultTopologySpreadInjector", func() {
 			frontend := ownedPod(map[string]string{"app": "web", "tier": "frontend"}, owner)
 			plain := ownedPod(map[string]string{"app": "web"}, owner)
 			// Inject both in a single pass, so they share one injector and therefore one cache.
-			scheduling.NewDefaultTopologySpreadInjector(env.Overlay).Inject(ctx, []*corev1.Pod{frontend, plain})
+			scheduling.NewDefaultTopologySpreadInjector(lookup.New(env.Overlay)).Inject(ctx, []*corev1.Pod{frontend, plain})
 
 			Expect(frontend.Spec.TopologySpreadConstraints[0].LabelSelector.MatchLabels).To(Equal(map[string]string{"tier": "frontend"}))
 			Expect(plain.Spec.TopologySpreadConstraints[0].LabelSelector.MatchLabels).To(BeEmpty())
@@ -320,7 +321,7 @@ var _ = Describe("DefaultTopologySpreadInjector", func() {
 			selected := ownedPod(map[string]string{"app": "web"})
 			other := ownedPod(map[string]string{"app": "web"})
 			other.Namespace = namespace.Name
-			scheduling.NewDefaultTopologySpreadInjector(env.Overlay).Inject(ctx, []*corev1.Pod{selected, other})
+			scheduling.NewDefaultTopologySpreadInjector(lookup.New(env.Overlay)).Inject(ctx, []*corev1.Pod{selected, other})
 
 			Expect(selected.Spec.TopologySpreadConstraints).To(HaveLen(1))
 			Expect(other.Spec.TopologySpreadConstraints).To(BeEmpty())
@@ -345,7 +346,7 @@ var _ = Describe("DefaultTopologySpreadInjector", func() {
 				},
 				TopologySpreadConstraints: own,
 			})
-			scheduling.NewDefaultTopologySpreadInjector(env.Overlay).Inject(ctx, []*corev1.Pod{pod})
+			scheduling.NewDefaultTopologySpreadInjector(lookup.New(env.Overlay)).Inject(ctx, []*corev1.Pod{pod})
 			Expect(pod.Spec.TopologySpreadConstraints).To(Equal(own))
 		})
 		It("should be a no-op when no defaults are configured", func() {
@@ -365,7 +366,7 @@ var _ = Describe("DefaultTopologySpreadInjector", func() {
 				ownedPod(map[string]string{"app": "web"}, owner),
 				ownedPod(map[string]string{"app": "web"}, owner),
 			}
-			scheduling.NewDefaultTopologySpreadInjector(env.Overlay).Inject(ctx, pods)
+			scheduling.NewDefaultTopologySpreadInjector(lookup.New(env.Overlay)).Inject(ctx, pods)
 			for _, p := range pods {
 				Expect(p.Spec.TopologySpreadConstraints).To(HaveLen(1))
 			}
@@ -393,7 +394,7 @@ var _ = Describe("DefaultTopologySpreadInjector", func() {
 			replicaSet := test.ReplicaSet(test.ReplicaSetOptions{Selector: map[string]string{"app": "web"}})
 			ExpectApplied(ctx, env.Client, replicaSet)
 			pod := ownedPod(map[string]string{"app": "web"}, controllerRef("apps/v1", "ReplicaSet", replicaSet.Name, replicaSet.UID))
-			scheduling.NewDefaultTopologySpreadInjector(env.Overlay).Inject(ctx, []*corev1.Pod{pod})
+			scheduling.NewDefaultTopologySpreadInjector(lookup.New(env.Overlay)).Inject(ctx, []*corev1.Pod{pod})
 			Expect(pod.Spec.TopologySpreadConstraints).To(HaveLen(1))
 			tsc := pod.Spec.TopologySpreadConstraints[0]
 			Expect(tsc.MaxSkew).To(BeEquivalentTo(4))
@@ -410,7 +411,7 @@ var _ = Describe("DefaultTopologySpreadInjector", func() {
 			web := ownedPod(map[string]string{"app": "web"}, controllerRef("apps/v1", "ReplicaSet", webRS.Name, webRS.UID))
 			api := ownedPod(map[string]string{"app": "api"}, controllerRef("apps/v1", "ReplicaSet", apiRS.Name, apiRS.UID))
 			undefaulted := ownedPod(map[string]string{"app": "orphan"})
-			scheduling.NewDefaultTopologySpreadInjector(env.Overlay).Inject(ctx, []*corev1.Pod{web, api, undefaulted})
+			scheduling.NewDefaultTopologySpreadInjector(lookup.New(env.Overlay)).Inject(ctx, []*corev1.Pod{web, api, undefaulted})
 			Expect(web.Spec.TopologySpreadConstraints[0].LabelSelector.MatchExpressions).To(ConsistOf(
 				metav1.LabelSelectorRequirement{Key: "app", Operator: metav1.LabelSelectorOpIn, Values: []string{"web"}},
 			))

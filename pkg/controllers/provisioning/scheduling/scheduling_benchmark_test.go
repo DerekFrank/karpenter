@@ -42,6 +42,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
@@ -232,7 +233,7 @@ func setupScheduler(ctx context.Context, b *testing.B, pods []*corev1.Pod, opts 
 	clock := &clock.RealClock{}
 	cs := emptyState(ctx, clock, cloudProvider)
 	b.Cleanup(cs.Close)
-	topology, err := scheduling.NewTopology(ctx, client, cs.Nodes.Reader, cs.Pods.Reader, nil, []*v1.NodePool{nodePool}, map[string][]*cloudprovider.InstanceType{
+	topology, err := scheduling.NewTopology(ctx, lookup.New(client), cs.Nodes.Reader, cs.Pods.Reader, nil, []*v1.NodePool{nodePool}, map[string][]*cloudprovider.InstanceType{
 		nodePool.Name: instanceTypes,
 	}, pods, opts...)
 	if err != nil {
@@ -241,7 +242,7 @@ func setupScheduler(ctx context.Context, b *testing.B, pods []*corev1.Pod, opts 
 
 	return scheduling.NewScheduler(
 		ctx,
-		client,
+		lookup.New(client),
 		[]*v1.NodePool{nodePool},
 		nil, // deletingNodeNames
 		cs.NodePools.Reader,

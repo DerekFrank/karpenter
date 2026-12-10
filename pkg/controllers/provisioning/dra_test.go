@@ -143,7 +143,7 @@ var _ = Describe("Dynamic Resource Allocation", func() {
 		// that relies on the in-cluster allocated-device set — see provisionDRA.
 		draDevices = deviceallocation.NewDevices()
 		draController = deviceallocation.NewController(env.Overlay, draDevices)
-		draProvisioner = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, draDevices, virtualpods.NewVirtualPodCache(env.Overlay), nil)
+		draProvisioner = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, draDevices, virtualpods.NewVirtualPodCache(env.Overlay), nil, cs.Lookup, cs.PDBs.Reader)
 		ExpectRegistered(ctx, env, draProvisioner)
 	})
 

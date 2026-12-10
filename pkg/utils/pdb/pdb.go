@@ -17,17 +17,13 @@ limitations under the License.
 package pdb
 
 import (
-	"context"
-
 	"github.com/samber/lo"
 	v1 "k8s.io/api/core/v1"
-	policyv1 "k8s.io/api/policy/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 	"sigs.k8s.io/karpenter/pkg/events"
 	podutil "sigs.k8s.io/karpenter/pkg/utils/pod"
 )
@@ -39,25 +35,27 @@ const (
 	fullyBlockingPDBs
 )
 
-// Limits is used to evaluate if evicting a list of pods is possible.
-type Limits []*pdbItem
+// Limits is used to evaluate if evicting a list of pods is possible: the PodDisruptionBudgets' budgets, by namespace.
+type Limits struct {
+	byNamespace map[string][]*clusterpdb.Budget
+}
 
-func NewLimits(ctx context.Context, kubeClient client.Client) (Limits, error) {
-	pdbs := []*pdbItem{}
-
-	var pdbList policyv1.PodDisruptionBudgetList
-	if err := kubeClient.List(ctx, &pdbList); err != nil {
-		return nil, err
-	}
-	for _, pdb := range pdbList.Items {
-		pi, err := newPdb(pdb)
-		if err != nil {
-			return nil, err
+// NewLimits returns the limits of every PodDisruptionBudget pdbs holds, each budget parsed once per version of its PDB
+// by the store. It fails if a PDB's selector doesn't parse.
+func NewLimits(pdbs clusterpdb.Reader) (Limits, error) {
+	l := Limits{byNamespace: map[string][]*clusterpdb.Budget{}}
+	for key, e := range pdbs.List(client.UnsafeDisableDeepCopy) {
+		budget := e.Derived.Budget
+		// A PDB whose budget the store hasn't derived yet parses its own.
+		if budget == nil {
+			budget = clusterpdb.BudgetOf(key, e.Object)
 		}
-		pdbs = append(pdbs, pi)
+		if budget.Err != nil {
+			return Limits{}, budget.Err
+		}
+		l.byNamespace[key.Namespace] = append(l.byNamespace[key.Namespace], budget)
 	}
-
-	return pdbs, nil
+	return l, nil
 }
 
 // CanEvictPods returns true if every pod in the list is evictable. They may not all be evictable simultaneously, but
@@ -90,22 +88,22 @@ func (l Limits) isEvictable(pod *v1.Pod, clk clock.Clock, recorder events.Record
 		return []client.ObjectKey{}, true
 	}
 
-	matchingPDBs := lo.Filter(l, func(pdb *pdbItem, _ int) bool {
-		return pdb.key.Namespace == pod.Namespace && pdb.selector.Matches(labels.Set(pod.Labels))
+	matchingPDBs := lo.Filter(l.byNamespace[pod.Namespace], func(pdb *clusterpdb.Budget, _ int) bool {
+		return pdb.Selector.Matches(labels.Set(pod.Labels))
 	})
 
 	// Regardless of whether the PDBs allow disruptions, Kubernetes doesn't support multiple PDBs on a single pod:
 	// https://github.com/kubernetes/kubernetes/blob/84cacae7046df93c1f6f8ea97c912d948e1ad06a/pkg/registry/core/pod/storage/eviction.go#L226
 	if len(matchingPDBs) > 1 {
-		return lo.Map(matchingPDBs, func(pdb *pdbItem, _ int) client.ObjectKey {
-			return pdb.key
+		return lo.Map(matchingPDBs, func(pdb *clusterpdb.Budget, _ int) client.ObjectKey {
+			return pdb.Key
 		}), false
 	}
 
 	for _, pdb := range matchingPDBs {
 		// if the PDB policy is set to allow evicting unhealthy pods, then it won't stop us from
 		// evicting unhealthy pods
-		if pdb.canAlwaysEvictUnhealthyPods {
+		if pdb.AlwaysEvictUnhealthy {
 			for _, c := range pod.Status.Conditions {
 				if c.Type == v1.PodReady && c.Status == v1.ConditionFalse {
 					return []client.ObjectKey{}, true
@@ -115,12 +113,12 @@ func (l Limits) isEvictable(pod *v1.Pod, clk clock.Clock, recorder events.Record
 
 		switch evictionBlocker {
 		case zeroDisruptions:
-			if pdb.disruptionsAllowed == 0 {
-				return []client.ObjectKey{pdb.key}, false
+			if pdb.DisruptionsAllowed == 0 {
+				return []client.ObjectKey{pdb.Key}, false
 			}
 		case fullyBlockingPDBs:
-			if pdb.isFullyBlocking {
-				return []client.ObjectKey{pdb.key}, false
+			if pdb.FullyBlocking {
+				return []client.ObjectKey{pdb.Key}, false
 			}
 		}
 	}
@@ -141,30 +139,4 @@ func (l Limits) IsCurrentlyReschedulable(pod *v1.Pod, clk clock.Clock, recorder 
 	return podutil.IsReschedulable(pod) &&
 		podutil.IsDisruptable(pod, clk, recorder) &&
 		!isFullyBlocked
-}
-
-type pdbItem struct {
-	key                         client.ObjectKey
-	selector                    labels.Selector
-	disruptionsAllowed          int32
-	isFullyBlocking             bool
-	canAlwaysEvictUnhealthyPods bool
-}
-
-func newPdb(pdb policyv1.PodDisruptionBudget) (*pdbItem, error) {
-	selector, err := metav1.LabelSelectorAsSelector(pdb.Spec.Selector)
-	if err != nil {
-		return nil, err
-	}
-	canAlwaysEvictUnhealthyPods := pdb.Spec.UnhealthyPodEvictionPolicy != nil && *pdb.Spec.UnhealthyPodEvictionPolicy == policyv1.AlwaysAllow
-
-	return &pdbItem{
-		key:                client.ObjectKeyFromObject(&pdb),
-		selector:           selector,
-		disruptionsAllowed: pdb.Status.DisruptionsAllowed,
-		isFullyBlocking: (pdb.Spec.MaxUnavailable != nil && pdb.Spec.MaxUnavailable.Type == intstr.Int && pdb.Spec.MaxUnavailable.IntVal == 0) ||
-			(pdb.Spec.MaxUnavailable != nil && pdb.Spec.MaxUnavailable.Type == intstr.String && pdb.Spec.MaxUnavailable.StrVal == "0%") ||
-			(pdb.Spec.MinAvailable != nil && pdb.Spec.MinAvailable.Type == intstr.String && pdb.Spec.MinAvailable.StrVal == "100%"),
-		canAlwaysEvictUnhealthyPods: canAlwaysEvictUnhealthyPods,
-	}, nil
 }

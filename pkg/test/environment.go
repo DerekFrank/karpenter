@@ -29,6 +29,8 @@ import (
 	"go.uber.org/multierr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/util/version"
@@ -232,7 +234,8 @@ func NewEnvironment(options ...option.Function[EnvironmentOptions]) *Environment
 func overlaidKinds(config *rest.Config) []client.Object {
 	mapper := lo.Must(apiutil.NewDynamicRESTMapper(config, lo.Must(rest.HTTPClientFor(config))))
 	return lo.Filter([]client.Object{&v1.NodeClaim{}, &v1.NodePool{}, &corev1.Node{}, &corev1.Pod{}, &storagev1.CSINode{}, &appsv1.DaemonSet{}, &autoscalingv1beta1.CapacityQuota{},
-		&testv1alpha1.TestNodeClass{}, &apisv1alpha1.NodeOverlay{}},
+		&testv1alpha1.TestNodeClass{}, &apisv1alpha1.NodeOverlay{}, &policyv1.PodDisruptionBudget{}, &storagev1.VolumeAttachment{},
+		&resourcev1.ResourceSlice{}, &autoscalingv1beta1.CapacityBuffer{}},
 		func(obj client.Object, _ int) bool {
 			gvk := lo.Must(apiutil.GVKForObject(obj, scheme.Scheme))
 			_, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)

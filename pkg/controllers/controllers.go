@@ -102,7 +102,7 @@ func NewControllers(
 	o := option.Resolve(opts...)
 	virtualPodCache := virtualpods.NewVirtualPodCache(kubeClient)
 	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.Nodes.Reader, s.Pods, s.Cluster.Reader, s.DaemonSets.Reader,
-		s.InstanceTypes, s.NodePools, s.CapacityQuotas, clock, s.Devices, virtualPodCache, s.Predictions)
+		s.InstanceTypes, s.NodePools, s.CapacityQuotas, clock, s.Devices, virtualPodCache, s.Predictions, s.Lookup, s.PDBs.Reader)
 	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder, s.NodeClaims.Reader)
 	disruptionQueue := disruption.NewQueue(kubeClient, recorder, s.NodeClaims, s.NodePools, clock, p, s.Replicas,
 		disruption.NewDriftBackoff(clock, s.NodePools.Reader))
@@ -198,7 +198,7 @@ func NewControllers(
 		deletionCostQueue := deletioncost.NewQueue(kubeClient)
 		controllers = append(controllers,
 			deletionCostQueue,
-			deletioncost.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Pods.Reader, s.NodePools, s.InstanceTypes, deletionCostQueue),
+			deletioncost.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Pods.Reader, s.PDBs.Reader, s.NodePools, s.InstanceTypes, deletionCostQueue),
 		)
 	}
 	return controllers
