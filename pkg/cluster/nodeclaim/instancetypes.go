@@ -90,7 +90,7 @@ func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 			return state.Keyed[instancetype.Key, LaunchOption]{Key: key, Value: LaunchOption{Capacity: e.Object.Capacity,
 				CapacityOverlays: e.Derived.CapacityOverlays}, Set: true}
 		},
-		func(d *Derived) *state.Map[instancetype.Key, LaunchOption] { return &d.InstanceTypes })))
+		Fields.InstanceTypes)))
 	// A NodeClaim is priced as one instance type, so one sets its PricedInstanceType, as a Value needs.
 	opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(instanceTypes.InstanceTypes.Reader),
 		func(key instancetype.Key, e instancetype.Entry) state.GenericSelector[string] {
@@ -102,7 +102,7 @@ func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 		func(_ instancetype.Key, e instancetype.Entry) state.Value[SharedInstanceType] {
 			return state.Value[SharedInstanceType]{V: SharedInstanceType{e.Object.InstanceType}}
 		},
-		func(d *Derived) *SharedInstanceType { return &d.PricedInstanceType })))
+		Fields.PricedInstanceType)))
 	// Only an offering an overlay prices contributes, so that a NodeClaim no overlay prices holds none.
 	opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(instanceTypes.Offerings.Reader),
 		func(key instancetype.OfferingKey, e instancetype.OfferingEntry) state.GenericSelector[string] {
@@ -115,9 +115,7 @@ func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 		func(key instancetype.OfferingKey, e instancetype.OfferingEntry) state.Keyed[instancetype.OfferingKey, instancetype.PriceOverlays] {
 			return state.Keyed[instancetype.OfferingKey, instancetype.PriceOverlays]{Key: key, Value: e.Derived.PriceOverlays, Set: true}
 		},
-		func(d *Derived) *state.Map[instancetype.OfferingKey, instancetype.PriceOverlays] {
-			return &d.PriceOverlays
-		})))
+		Fields.PriceOverlays)))
 	// A NodeClaim has one NodeClassRef, so one NodeClass of one kind sets its NodeClassEvaluated, as a Value needs.
 	for _, k := range instanceTypes.NodeClasses.Kinds() {
 		opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(k.Store.Reader),
@@ -127,7 +125,7 @@ func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 			func(_ string, e nodeclass.Entry) state.Value[bool] {
 				return state.Value[bool]{V: instancetype.Evaluated(instanceTypes, e)}
 			},
-			func(d *Derived) *bool { return &d.NodeClassEvaluated })))
+			Fields.NodeClassEvaluated)))
 	}
 	return opts
 }
@@ -304,7 +302,7 @@ var launchCapacity = state.DeriveFromSelf(launchInputsOf,
 	func(_ string, t launchInputs) state.Value[resources.Resources] {
 		return state.Value[resources.Resources]{V: resources.Resources(t.capacity())}
 	},
-	func(d *Derived) *resources.Resources { return &d.LaunchCapacity })
+	Fields.LaunchCapacity)
 
 // SameRequirements returns whether a NodeClaim's spec.requirements are the same as another's, by their keys,
 // operators, values and minValues, in order, which costs less than a semantic compare of many values: at once for the

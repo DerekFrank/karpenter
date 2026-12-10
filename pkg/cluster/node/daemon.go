@@ -200,5 +200,5 @@ func daemonOverhead(daemonSets daemonset.Reader) *state.DerivedField[types.Names
 		},
 
 		daemonRequestsOf,
-		func(f *Derived) **DaemonOverhead { return &f.DaemonOverhead })
+		Fields.DaemonOverhead)
 }

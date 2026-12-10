@@ -55,7 +55,7 @@ type TemplateSubset = state.Subset[types.NamespacedName, *appsv1.DaemonSet, Deri
 // The store is the DaemonSets, by namespaced name: an object store, with each one's Latest pod.
 func New(from *overlay.Source, pods Pods) *Store {
 	latest := state.DerivedFieldOf[types.NamespacedName, *appsv1.DaemonSet](state.ObjectSubset(pods), ownerOf, latestOf,
-		func(f *Derived) *Latest { return &f.Latest })
+		Fields.Latest)
 	return state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived](from, state.WithDerived(latest))
 }
 

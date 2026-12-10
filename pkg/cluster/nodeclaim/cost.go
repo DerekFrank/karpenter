@@ -91,7 +91,7 @@ func costOf(ctx context.Context) *state.DerivedField[string, string, *v1.NodeCla
 		func(_ string, e Entry) state.Value[float64] {
 			return state.Value[float64]{V: c.price(e)}
 		},
-		func(d *Derived) *float64 { return &d.Cost },
+		Fields.Cost,
 	)
 }
 

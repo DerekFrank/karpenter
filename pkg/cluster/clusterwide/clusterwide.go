@@ -85,17 +85,17 @@ func New(nodeClaims nodeclaim.Reader, nodes node.Reader, legacyUnhealthy func(*c
 		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodeClaims),
 			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), Cluster{}, TheCluster) },
 			countOne[nodeclaim.Object],
-			func(d *Derived) *int { return &d.UnlaunchedNodeClaims })),
+			Fields.UnlaunchedNodeClaims)),
 		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodeClaims),
 			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), TheCluster, Cluster{}) },
 			countOne[nodeclaim.Object],
-			func(d *Derived) *int { return &d.LaunchedNodeClaims })),
+			Fields.LaunchedNodeClaims)),
 		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodes),
 			func(_ string, o node.Object) Cluster {
 				return lo.Ternary(node.Unmanaged(o.Object), TheCluster, Cluster{})
 			},
 			countOne[node.Object],
-			func(d *Derived) *int { return &d.UnmanagedNodes })),
+			Fields.UnmanagedNodes)),
 	}
 	if legacyUnhealthy != nil {
 		opts = append(opts, state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodes),
@@ -103,7 +103,7 @@ func New(nodeClaims nodeclaim.Reader, nodes node.Reader, legacyUnhealthy func(*c
 				return lo.Ternary(node.Tracked(o.Object), TheCluster, Cluster{})
 			},
 			func(_ string, t node.Object) node.Count { return node.NewCount(legacyUnhealthy(t.Object)) },
-			func(d *Derived) *node.Counts { return &d.NodeHealth })))
+			Fields.NodeHealth)))
 	}
 	store := state.NewStore[Cluster, struct{}, Derived](opts...)
 	if legacyUnhealthy == nil {

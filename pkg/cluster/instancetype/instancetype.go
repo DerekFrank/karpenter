@@ -171,7 +171,7 @@ func New(ctx context.Context, nodeClasses *nodeclass.Stores, capacity CapacityAd
 			func(_ OfferingKey, e PriceAdjustmentEntry) state.Value[PriceOverlays] {
 				return state.Value[PriceOverlays]{V: e.Object}
 			},
-			func(f *OfferingDerived) *PriceOverlays { return &f.PriceOverlays })))
+			OfferingFields.PriceOverlays)))
 	store := state.NewStore[Key, Object, Derived](
 		state.WithEqual(func(a, b Object) bool { return a == b }),
 		state.WithIndex(byNodeClass),
@@ -180,7 +180,7 @@ func New(ctx context.Context, nodeClasses *nodeclass.Stores, capacity CapacityAd
 			func(_ Key, e CapacityAdjustmentEntry) state.Value[CapacityOverlays] {
 				return state.Value[CapacityOverlays]{V: e.Object}
 			},
-			func(f *Derived) *CapacityOverlays { return &f.CapacityOverlays })),
+			InstanceTypeFields.CapacityOverlays)),
 		// An offering with price adjustments counts on its instance type, so that a read knows to read its offerings.
 		state.WithDerived(state.DerivedFieldOf[Key, Object](state.EntrySubset(offerings.Reader),
 			func(k OfferingKey, e OfferingEntry) Key {
@@ -190,7 +190,7 @@ func New(ctx context.Context, nodeClasses *nodeclass.Stores, capacity CapacityAd
 				return k.InstanceTypeKey()
 			},
 			func(OfferingKey, OfferingEntry) state.Count { return 1 },
-			func(f *Derived) *int { return &f.OverlaidOfferings })))
+			InstanceTypeFields.OverlaidOfferings)))
 	return &Stores{InstanceTypes: store, Offerings: offerings, NodeClasses: nodeClasses,
 		overlays: options.FromContext(ctx).FeatureGates.NodeOverlay}
 }

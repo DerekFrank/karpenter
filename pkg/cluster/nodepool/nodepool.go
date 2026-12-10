@@ -158,32 +158,32 @@ func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nod
 	// that moves them recounts it one hop later.
 	opts := []state.StoreOption{state.WithClock(clk),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim, nodeClaimUsageOf,
-			func(f *Derived) *Usage { return &f.Usage }, expired)),
+			Fields.Usage, expired)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,
-			func(f *Derived) *corev1.ResourceList { return &f.StatusUsage })),
+			Fields.StatusUsage)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimCountOf,
-			func(f *Derived) *NodeClaimCounts { return &f.NodeClaims }, expired)),
+			Fields.NodeClaims, expired)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimCountOf,
-			func(f *Derived) *NodeClaimCounts { return &f.CreatedNodeClaims })),
+			Fields.CreatedNodeClaims)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimDrifted,
-			func(f *Derived) *int { return &f.Drifted })),
+			Fields.Drifted)),
 		// A NodeClaim's disruption counts read its linked Node and its deletion mark, and its cost its own Derived.Cost,
 		// so they recompute on every change of its entry.
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim, nodeClaimDisruptionOf,
-			func(f *Derived) *Disruption { return &f.Disruption }, expired)),
+			Fields.Disruption, expired)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim,
 			func(_ string, e nodeclaim.Entry) costSum { return costSum{cost: nodeclaim.CostOf(e.Derived.Cost)} },
-			func(f *Derived) *nodeclaim.Cost { return &f.Cost })),
+			Fields.Cost)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodes), nodePoolOfNodeObject,
 			func(_ string, t node.Object) node.Count {
 				return node.NewCount(matcher != nil && matcher.MatchesAny(t.Object))
 			},
-			func(f *Derived) *node.Counts { return &f.NodeHealth })),
+			Fields.NodeHealth)),
 	}
 	if legacyUnhealthy != nil {
 		opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodes), nodePoolOfNodeObject,
 			func(_ string, t node.Object) node.Count { return node.NewCount(legacyUnhealthy(t.Object)) },
-			func(f *Derived) *node.Counts { return &f.LegacyNodeHealth })))
+			Fields.LegacyNodeHealth)))
 	}
 	store := state.NewObjectStore[string, *v1.NodePool, Derived](from, opts...)
 	if legacyUnhealthy == nil {

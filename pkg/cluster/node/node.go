@@ -175,7 +175,7 @@ var requirements = state.DeriveFromSelf(labelsOf,
 	func(_ string, t labels) state.Value[scheduling.SharedRequirements] {
 		return state.Value[scheduling.SharedRequirements]{V: scheduling.Share(scheduling.NewLabelRequirements(t.labels))}
 	},
-	func(f *Derived) *scheduling.SharedRequirements { return &f.Requirements })
+	Fields.Requirements)
 
 // labels is the subset of a Node its Requirements read: its labels, so a change of the Node that leaves them as they
 // were, such as its status on each heartbeat, builds no requirements.
@@ -205,7 +205,7 @@ func repairMatchesOfPolicies(matcher *repair.PolicyMatcher) *state.DerivedField[
 		func(_ string, t state.Object[*corev1.Node]) state.Value[[]repair.Match] {
 			return state.Value[[]repair.Match]{V: matcher.Match(t.Object)}
 		},
-		func(f *Derived) *[]repair.Match { return &f.RepairPolicyMatches })
+		Fields.RepairPolicyMatches)
 }
 
 // csiDrivers carries each CSINode's drivers to its Node's entry: one contributor per key, the CSINode of the Node's
@@ -216,7 +216,7 @@ func csiDrivers(csiNodes csinode.Reader) *state.DerivedField[string, string, *co
 		func(_ string, t state.Object[*storagev1.CSINode]) state.Value[CSIDrivers] {
 			return state.Value[CSIDrivers]{V: t.Object.Spec.Drivers}
 		},
-		func(f *Derived) *CSIDrivers { return &f.CSIDrivers })
+		Fields.CSIDrivers)
 }
 
 // podUsage carries the usage of the pods bound to each Node to its entry, reading only each pod's pod.UsageInputs: the
@@ -224,7 +224,7 @@ func csiDrivers(csiNodes csinode.Reader) *state.DerivedField[string, string, *co
 // recomputes the pods that mount it one hop later. ctx carries the options that decide a pod's disruption cost.
 func podUsage(ctx context.Context, pods pod.Reader) *state.DerivedField[types.NamespacedName, string, *corev1.Node, Derived, podContribution] {
 	return state.DerivedFieldOf[string, *corev1.Node](pod.UsageInputsSubset.In(pods), podNodeKey, podContributionOf(ctx),
-		func(d *Derived) *Usage { return &d.Usage })
+		Fields.Usage)
 }
 
 // RepairSource is the Node store narrowed to RepairMatches. It enqueues every Node it holds, by name, then each managed

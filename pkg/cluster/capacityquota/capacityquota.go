@@ -238,11 +238,6 @@ func quotaUsage(capacity corev1.ResourceList) resources.Resources {
 	return resources.Resources(lo.Assign(capacity, corev1.ResourceList{resources.Node: oneNode}))
 }
 
-// enforcedField, usedField and countedField are the fields of a quota's entry its DerivedFields write.
-func enforcedField(f *Derived) **Quota             { return &f.Enforced }
-func usedField(f *Derived) *resources.Resources    { return &f.Used }
-func countedField(f *Derived) *resources.Resources { return &f.Counted }
-
 var (
 	// byEnforced indexes the quotas by their enforced quota, so that a change of one re-checks the quotaSelectors.
 	byEnforced = state.IndexOn(func(_ string, e Entry) []*Quota {
@@ -254,7 +249,7 @@ var (
 	// enforced derives each quota's Enforced from its own spec.
 	enforced = state.DeriveFromSelf(func(_ string, e Entry) state.Object[*autoscalingv1beta1.CapacityQuota] {
 		return state.Object[*autoscalingv1beta1.CapacityQuota]{Object: e.Object}
-	}, ownQuota, enforcedQuota, enforcedField)
+	}, ownQuota, enforcedQuota, Fields.Enforced)
 )
 
 // New returns the CapacityQuotas' entries, derived from the NodeClaim and Node stores. Its CapacityQuota store follows
@@ -274,11 +269,11 @@ func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nod
 	inputs := state.SubsetOf(nodeClaims, quotaInputsOf)
 	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, Derived](from, state.WithClock(clk),
 		state.WithIndex(byEnforced), state.WithIndex(byLabels),
-		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimQuotaUsage, usedField,
+		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimQuotaUsage, Fields.Used,
 			state.OnExpire(holds.CountExpiry(metrics.CapacityQuotaClaimStore)))),
-		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes), nodeQuotas, nodeQuotaUsage, usedField)),
-		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimCountedUsage, countedField)),
-		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes), nodeQuotas, nodeQuotaUsage, countedField)),
+		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes), nodeQuotas, nodeQuotaUsage, Fields.Used)),
+		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimCountedUsage, Fields.Counted)),
+		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes), nodeQuotas, nodeQuotaUsage, Fields.Counted)),
 		state.WithDerived(enforced))
 	return quotas
 }

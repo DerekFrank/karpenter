@@ -180,7 +180,7 @@ var (
 // deleting is the self-DerivedField of Derived.Deleting, which holds the deletion marks.
 var deleting = state.DeriveFromSelf(objectOf, func(name string, _ Object) string { return name },
 	func(_ string, o Object) Deleting { return Deleting(Deleted(o.Object)) },
-	func(f *Derived) *Deleting { return &f.Deleting },
+	Fields.Deleting,
 	state.OnExpire(holds.CountExpiry(metrics.NodeClaimClaimStore)))
 
 // New returns the NodeClaim store, which follows from, the newest version of each NodeClaim of a NodeClass kind in
@@ -218,7 +218,7 @@ func nominations(pods pod.Reader) *state.DerivedField[types.NamespacedName, stri
 	return state.DerivedFieldOf[string, *v1.NodeClaim](state.ObjectSubset(pods),
 		func(types.NamespacedName, state.Object[*corev1.Pod]) string { return "" },
 		func(types.NamespacedName, state.Object[*corev1.Pod]) Nominations { return 0 },
-		func(f *Derived) *Nominations { return &f.Nominations })
+		Fields.Nominations)
 }
 
 // linked carries each tracked Node and its usage to the Linked field of the entry of the NodeClaim its owner reference
@@ -227,7 +227,7 @@ func nominations(pods pod.Reader) *state.DerivedField[types.NamespacedName, stri
 // recreated under the name, is joined in its own write.
 func linked(nodes node.Reader) *state.DerivedField[string, string, *v1.NodeClaim, Derived, state.Value[LinkedNode]] {
 	return state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(nodes), linkedNodeKey, linkedNodeOf,
-		func(f *Derived) *LinkedNode { return &f.Linked })
+		Fields.Linked)
 }
 
 // Launched returns whether the NodeClaim has a providerID: its instance exists.
