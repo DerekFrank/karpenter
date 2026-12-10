@@ -249,10 +249,10 @@ func repairMatchesOf(_ string, e Entry) repairMatches {
 // can't change. The pods and Nodes are the stores': fn reads them.
 func ForPodsWithAntiAffinity(nodes Reader, fn func(p *corev1.Pod, n *corev1.Node) bool) {
 	for _, e := range nodes.List(client.UnsafeDisableDeepCopy) {
-		if len(e.Derived.Usage.AntiAffinityPods) == 0 || !Tracked(e.Object) {
+		if e.Derived.Usage.AntiAffinityPods.Len() == 0 || !Tracked(e.Object) {
 			continue
 		}
-		for _, pod := range e.Derived.Usage.AntiAffinityPods {
+		for _, pod := range e.Derived.Usage.AntiAffinityPods.All() {
 			if !fn(pod, e.Object) {
 				return
 			}

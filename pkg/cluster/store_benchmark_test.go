@@ -454,6 +454,45 @@ func BenchmarkPodsBoundTo(b *testing.B) {
 	}
 }
 
+// BenchmarkClusterPodResize changes a bound pod's cpu request, an update that moves its Node's usage, where every pod
+// of the Node has required anti-affinity or a host port, or neither: a pod's update writes the Node's anti-affinity
+// pods in O(log n) of them, and copies its host ports or volumes only when they move.
+func BenchmarkClusterPodResize(b *testing.B) {
+	for _, kind := range []string{"plain", "anti", "hostport"} {
+		for _, ppn := range []int{10, 50} {
+			b.Run(fmt.Sprintf("%s/nodes=1000/ppn=%d", kind, ppn), func(b *testing.B) {
+				f := newStoreFixture(1000, ppn)
+				defer f.cs.Close()
+				for i := range f.pods {
+					for j, pod := range f.pods[i] {
+						switch kind {
+						case "anti":
+							pod.Spec.Affinity = &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+								TopologyKey: corev1.LabelHostname, LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": pod.Name}},
+							}}}}
+						case "hostport":
+							pod.Spec.Containers[0].Ports = []corev1.ContainerPort{{HostPort: int32(10000 + j), ContainerPort: 80, Protocol: corev1.ProtocolTCP}}
+						}
+					}
+				}
+				f.ingest()
+				runtime.GC()
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := range b.N {
+					n, j := i%len(f.pods), (i/len(f.pods))%ppn
+					pod := f.pods[n][j].DeepCopy()
+					pod.Spec.Containers[0].Resources.Requests = corev1.ResourceList{
+						corev1.ResourceCPU: *resource.NewMilliQuantity(int64(100+100*(i%2)), resource.DecimalSI), corev1.ResourceMemory: resource.MustParse("128Mi")}
+					f.version(pod)
+					f.pods[n][j] = pod
+					f.srcs.Put(pod)
+				}
+			})
+		}
+	}
+}
+
 // BenchmarkProvisionablePods copies the 100 pods that wait for the provisioner among the bound ones, as each
 // provisioning pass does (provisionablePods): O(pending), whatever the pods bound.
 func BenchmarkProvisionablePods(b *testing.B) {

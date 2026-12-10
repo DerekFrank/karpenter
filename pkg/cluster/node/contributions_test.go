@@ -141,7 +141,7 @@ func nodeUsageEqual(x, y Usage) bool {
 	return x.Pods == y.Pods && x.Terminating == y.Terminating && x.DoNotDisrupt == y.DoNotDisrupt && x.DisruptionCost == y.DisruptionCost &&
 		same(x.Requests, y.Requests) && same(x.Limits, y.Limits) && same(x.DaemonSetRequests, y.DaemonSetRequests) &&
 		same(x.DaemonSetLimits, y.DaemonSetLimits) && reflect.DeepEqual(hostPorts(x.HostPorts), hostPorts(y.HostPorts)) &&
-		maps.Equal(x.Volumes, y.Volumes) && maps.Equal(x.AntiAffinityPods, y.AntiAffinityPods)
+		maps.Equal(x.Volumes, y.Volumes) && x.AntiAffinityPods.Equal(y.AntiAffinityPods, func(a, b *corev1.Pod) bool { return a == b })
 }
 
 // testMatcher returns a matcher of one policy: a Node whose BadNode condition is False needs replacing.

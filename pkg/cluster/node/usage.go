@@ -59,8 +59,9 @@ type Usage struct {
 	// Volumes counts the pods that mount each PersistentVolumeClaim, by the PVC and its CSI driver, which limits the
 	// volumes a node attaches. A PVC whose driver isn't resolved yet has no driver until the PVC store resolves it.
 	Volumes map[Volume]int // bounded: PVCs the pods per node mount
-	// AntiAffinityPods are the pods with required anti-affinity.
-	AntiAffinityPods map[types.NamespacedName]*corev1.Pod // bounded: pods per node
+	// AntiAffinityPods are the pods with required anti-affinity, by key: a persistent map, which a pod's change writes
+	// in O(log n) of them.
+	AntiAffinityPods state.Map[types.NamespacedName, *corev1.Pod] // bounded: pods per node
 }
 
 // Equal returns whether u and o are the same usage: equal counts, and the same maps by reference. A Usage is never
@@ -70,7 +71,7 @@ func (u Usage) Equal(o Usage) bool {
 	return u.Pods == o.Pods && u.Terminating == o.Terminating && u.DoNotDisrupt == o.DoNotDisrupt &&
 		u.DisruptionCost == o.DisruptionCost && u.HostPorts == o.HostPorts &&
 		same(u.Requests, o.Requests) && same(u.Limits, o.Limits) && same(u.DaemonSetRequests, o.DaemonSetRequests) &&
-		same(u.DaemonSetLimits, o.DaemonSetLimits) && same(u.Volumes, o.Volumes) && same(u.AntiAffinityPods, o.AntiAffinityPods)
+		same(u.DaemonSetLimits, o.DaemonSetLimits) && same(u.Volumes, o.Volumes) && u.AntiAffinityPods == o.AntiAffinityPods
 }
 
 // same returns whether two maps are the same one, by reference.
@@ -158,7 +159,10 @@ func (p podContribution) Update(f Usage, prev podContribution) Usage {
 	f.Terminating = count(p.terminating).Update(f.Terminating, count(prev.terminating))
 	f.DoNotDisrupt = count(p.doNotDisrupt).Update(f.DoNotDisrupt, count(prev.doNotDisrupt))
 	f.DisruptionCost = p.disruptionCost.Update(f.DisruptionCost, prev.disruptionCost)
-	if len(prev.hostPorts) > 0 || len(p.hostPorts) > 0 {
+	// The host ports and volumes are copied only when they move, so that a change of a pod that keeps them, such as a
+	// resize, copies neither. The anti-affinity pods are a persistent map, which a pod's change writes in O(log n).
+	samePod := p.pod != nil && prev.pod != nil && client.ObjectKeyFromObject(p.pod) == client.ObjectKeyFromObject(prev.pod)
+	if (len(prev.hostPorts) > 0 || len(p.hostPorts) > 0) && !(samePod && sameHostPorts(p.hostPorts, prev.hostPorts)) {
 		f.HostPorts = lo.TernaryF(f.HostPorts == nil, scheduling.NewHostPortUsage, f.HostPorts.DeepCopy)
 		if len(prev.hostPorts) > 0 {
 			f.HostPorts.DeletePod(client.ObjectKeyFromObject(prev.pod))
@@ -167,20 +171,23 @@ func (p podContribution) Update(f Usage, prev podContribution) Usage {
 			f.HostPorts.Add(p.pod, p.hostPorts)
 		}
 	}
-	if len(prev.volumes) > 0 || len(p.volumes) > 0 {
+	if (len(prev.volumes) > 0 || len(p.volumes) > 0) && !slices.Equal(p.volumes, prev.volumes) {
 		f.Volumes = countVolumes(countVolumes(maps.Clone(f.Volumes), prev.volumes, -1), p.volumes, 1)
 	}
-	if prev.antiAffinity || p.antiAffinity {
-		f.AntiAffinityPods = maps.Clone(f.AntiAffinityPods)
-		if prev.antiAffinity {
-			delete(f.AntiAffinityPods, client.ObjectKeyFromObject(prev.pod))
-		}
-		if p.antiAffinity {
-			f.AntiAffinityPods = lo.Assign(f.AntiAffinityPods, map[types.NamespacedName]*corev1.Pod{client.ObjectKeyFromObject(p.pod): p.pod})
-		}
-		f.AntiAffinityPods = lo.Ternary(len(f.AntiAffinityPods) == 0, nil, f.AntiAffinityPods)
+	if prev.antiAffinity && !(p.antiAffinity && samePod) {
+		f.AntiAffinityPods = f.AntiAffinityPods.Delete(client.ObjectKeyFromObject(prev.pod))
+	}
+	if p.antiAffinity {
+		f.AntiAffinityPods = f.AntiAffinityPods.Set(client.ObjectKeyFromObject(p.pod), p.pod)
 	}
 	return f
+}
+
+// sameHostPorts returns whether two pods' host ports are the same.
+func sameHostPorts(a, b []scheduling.HostPort) bool {
+	return slices.EqualFunc(a, b, func(a, b scheduling.HostPort) bool {
+		return a.Port == b.Port && a.Protocol == b.Protocol && a.IP.Equal(b.IP)
+	})
 }
 
 // countVolumes adds by to the count of each of volumes in counts, which it modifies, and drops the volumes it counts to
@@ -212,10 +219,7 @@ func (p podContribution) Equal(o podContribution) bool {
 	return p.daemonSet == o.daemonSet && p.antiAffinity == o.antiAffinity && p.disruptionCost == o.disruptionCost &&
 		p.terminating == o.terminating && p.doNotDisrupt == o.doNotDisrupt &&
 		p.requests.Equal(o.requests) && p.limits.Equal(o.limits) &&
-		slices.EqualFunc(p.hostPorts, o.hostPorts, func(a, b scheduling.HostPort) bool {
-			return a.Port == b.Port && a.Protocol == b.Protocol && a.IP.Equal(b.IP)
-		}) &&
-		slices.Equal(p.volumes, o.volumes)
+		sameHostPorts(p.hostPorts, o.hostPorts) && slices.Equal(p.volumes, o.volumes)
 }
 
 // podNodeKey is the Node a pod's usage counts on: the Node it's bound to, until it's terminal.
