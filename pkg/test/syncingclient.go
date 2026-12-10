@@ -448,8 +448,20 @@ func (c *SyncingClient) written(ctx context.Context, obj client.Object) error {
 // or its removal. It reads the object the delete left through client.ReturnRemainingObject.
 func (c *SyncingClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
 	rv := obj.GetResourceVersion()
+	// A delete by name waits for the object it deleted to drop, by its UID: waiting for the name to empty would wait out
+	// the timeout on a writer that recreates the name meanwhile.
+	uid := obj.GetUID()
+	if uid == "" {
+		current := obj.DeepCopyObject().(client.Object)
+		if err := c.direct.Get(ctx, client.ObjectKeyFromObject(obj), current); err == nil {
+			uid = current.GetUID()
+		}
+	}
 	if err := c.writer.Delete(ctx, obj, append(slices.Clip(opts), client.ReturnRemainingObject)...); err != nil {
 		return err
+	}
+	if obj.GetUID() == "" {
+		obj.SetUID(uid)
 	}
 	if obj.GetResourceVersion() != rv && obj.GetDeletionTimestamp() != nil && len(obj.GetFinalizers()) > 0 {
 		return c.synced(ctx, obj)
