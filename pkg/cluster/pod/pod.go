@@ -111,14 +111,12 @@ var (
 	ByNode = state.IndexOn(func(_ types.NamespacedName, e Entry) []string {
 		return lo.Ternary(e.Object.Spec.NodeName != "", []string{e.Object.Spec.NodeName}, nil)
 	})
-	// ByNamespacedNode indexes the pods bound to a Node by their namespace and spec.nodeName. A namespace's bound pods
-	// are those under it on each Node, so a reader of a namespace's pods reads it Node by Node, rather than the index
-	// holding every pod of a namespace under one value, whose keys each pod created or deleted in it would copy.
-	ByNamespacedNode = state.IndexOn(func(_ types.NamespacedName, e Entry) []NamespacedNode {
-		if e.Object.Spec.NodeName == "" {
-			return nil
-		}
-		return []NamespacedNode{{Namespace: e.Object.Namespace, Node: e.Object.Spec.NodeName}}
+	// ByBoundNamespace indexes the pods bound to a Node by their namespace, so that a reader of a namespace's bound
+	// pods, such as a topology group counting the pods it selects, reads them in O(its pods), whatever the Nodes. A
+	// namespace of many pods holds their keys in a persistent set, so a pod created or deleted in it copies O(log n) of
+	// them.
+	ByBoundNamespace = state.IndexOn(func(_ types.NamespacedName, e Entry) []string {
+		return lo.Ternary(e.Object.Spec.NodeName != "", []string{e.Object.Namespace}, nil)
 	})
 	// ByDaemonSet indexes the pods by the DaemonSet that controls them, whose newest pod DaemonSetPod samples.
 	ByDaemonSet = state.IndexOn(func(_ types.NamespacedName, e Entry) []types.NamespacedName {
@@ -182,7 +180,7 @@ func New(clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) *Store {
 		},
 		Fields.Volumes)
 	return state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived](from, state.WithClock(clk),
-		state.WithIndex(ByNode), state.WithIndex(ByNamespacedNode), state.WithIndex(ByDaemonSet), state.WithIndex(byClaim),
+		state.WithIndex(ByNode), state.WithIndex(ByBoundNamespace), state.WithIndex(ByDaemonSet), state.WithIndex(byClaim),
 		state.WithIndex(BySimulatedNodeClaim), state.WithIndex(byProvisionable), state.WithDerived(volumes))
 }
 
@@ -219,12 +217,6 @@ func SchedulingOf(pods Reader, pod *corev1.Pod) SchedulingFields {
 		return SchedulingFields{}
 	}
 	return e.Derived.Scheduling
-}
-
-// NamespacedNode is a namespace on a Node: the pods of the namespace bound to the Node.
-type NamespacedNode struct {
-	Namespace string
-	Node      string
 }
 
 // DaemonSetPod returns a copy of the DaemonSet's newest pod, a sample of its current template, or nil if cluster
