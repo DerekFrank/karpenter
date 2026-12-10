@@ -104,7 +104,7 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if statusChanged {
 		if err := c.kubeClient.Status().Patch(ctx, cb, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})); err != nil {
 			if errors.IsConflict(err) || errors.IsNotFound(err) {
-				return reconcile.Result{RequeueAfter: time.Second}, nil
+				return reconcile.Result{RequeueAfter: time.Second}, nil //statelint:poll the buffer, rereading it after a status patch that conflicted
 			}
 			return reconcile.Result{}, fmt.Errorf("patching status, %w", err)
 		}
@@ -134,7 +134,7 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// cluster.
 	c.trigger.Trigger(cb.UID)
 
-	return reconcile.Result{RequeueAfter: 30 * time.Second}, nil
+	return reconcile.Result{RequeueAfter: 30 * time.Second}, nil //statelint:poll the PodTemplates and workloads the buffer resolves, which no store holds
 }
 
 const (

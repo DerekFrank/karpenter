@@ -250,7 +250,7 @@ func (c *Controller) awaitDrain(
 		}
 		c.recorder.Publish(terminatorevents.NodeFailedToDrain(node, err))
 		// Pods binding to or leaving the node wake the controller, so it only waits on the pods' time-based changes.
-		return reconcile.Result{RequeueAfter: c.requeueBy(lo.Ternary(drainErr.RetryAt.IsZero(), nil, &drainErr.RetryAt))}, nil //statelint:deadline the drain's retry time or termination grace period
+		return reconcile.Result{RequeueAfter: c.requeueBy(lo.Ternary(drainErr.RetryAt.IsZero(), nil, &drainErr.RetryAt))}, nil //statelint:poll the evictions a PodDisruptionBudget allows, which no store holds, by the drain's retry time or termination grace period
 	}
 
 	// If the nodeclaim exists, check if minDrainTime has elapsed. If it hasn't we should requeue.
@@ -307,7 +307,7 @@ func (c *Controller) awaitVolumeDetachment(
 			nodeClaim.StatusConditions(status.WithClock(c.clock)).SetUnknownWithReason(v1.ConditionTypeVolumesDetached, "AwaitingVolumeDetachment", "AwaitingVolumeDetachment")
 		}
 		// VolumeAttachments changing wake the controller, so it only waits on the termination grace period elapsing.
-		return reconcile.Result{RequeueAfter: c.requeueBy(nodeTerminationTime)}, nil //statelint:deadline the termination grace period
+		return reconcile.Result{RequeueAfter: c.requeueBy(nodeTerminationTime)}, nil //statelint:poll the termination grace period, at most a recheckInterval apart
 	}
 
 	// There are volume attachments blocking instance termination remaining, but the nodeclaim's TGP has expired. In this
