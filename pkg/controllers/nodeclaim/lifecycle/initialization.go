@@ -97,9 +97,7 @@ func (i *Initialization) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim)
 		nodeClaim.StatusConditions(status.WithClock(i.clock)).SetUnknownWithReason(v1.ConditionTypeInitialized, "ResourceNotRegistered", fmt.Sprintf("Resource %q was requested but not registered", name))
 		return reconcile.Result{}, nil
 	}
-	if driver, ok, err := i.draDriverPoolsPublished(ctx, node, nodeClaim); err != nil {
-		return reconcile.Result{}, err
-	} else if !ok {
+	if driver, ok := i.draDriverPoolsPublished(ctx, node, nodeClaim); !ok {
 		nodeClaim.StatusConditions(status.WithClock(i.clock)).SetUnknownWithReason(v1.ConditionTypeInitialized, "DRADriverPoolsNotPublished", fmt.Sprintf("DRA driver %q has not published a complete resource pool", driver))
 		return reconcile.Result{}, nil
 	}
@@ -160,18 +158,17 @@ func RequestedResourcesRegistered(node *corev1.Node, nodeClaim *v1.NodeClaim) (c
 }
 
 // draDriverPoolsPublished reports whether the NodeClaim's expected DRA drivers have all published a complete pool for
-// the node. When DRA is disabled or the NodeClaim has no requested-dra-drivers annotation, it is a no-op and returns ("", true,
-// nil). Otherwise it lists the node's ResourceSlices and returns the first driver missing a complete pool (with ok
-// false), or ("", true, nil) when all expected drivers are satisfied.
-func (i *Initialization) draDriverPoolsPublished(ctx context.Context, node *corev1.Node, nodeClaim *v1.NodeClaim) (string, bool, error) {
+// the node. When DRA is disabled or the NodeClaim has no requested-dra-drivers annotation, it is a no-op and returns ("",
+// true). Otherwise it reads the node's ResourceSlices and returns the first driver missing a complete pool (with ok
+// false), or ("", true) when all expected drivers are satisfied.
+func (i *Initialization) draDriverPoolsPublished(ctx context.Context, node *corev1.Node, nodeClaim *v1.NodeClaim) (string, bool) {
 	if options.FromContext(ctx).IgnoreDRARequests {
-		return "", true, nil
+		return "", true
 	}
 	if _, ok := nodeClaim.Annotations[v1.DRADriversAnnotationKey]; !ok {
-		return "", true, nil
+		return "", true
 	}
-	driver, ok := DRADriversPublished(nodeClaim, i.resourceSlicesForNode(node))
-	return driver, ok, nil
+	return DRADriversPublished(nodeClaim, i.resourceSlicesForNode(node))
 }
 
 // resourceSlicesForNode returns the ResourceSlices local to the given node, read-only, from the ResourceSlice store's

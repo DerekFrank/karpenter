@@ -217,8 +217,8 @@ var _ = Describe("RegisterControllers", func() {
 		ExpectApplied(ctx, env.Client, &coordinationv1.Lease{
 			ObjectMeta: metav1.ObjectMeta{Name: leaseName, Namespace: "default"},
 			Spec: coordinationv1.LeaseSpec{
-				HolderIdentity:       lo.ToPtr("another-replica"),
-				LeaseDurationSeconds: lo.ToPtr(int32(3600)),
+				HolderIdentity:       new("another-replica"),
+				LeaseDurationSeconds: new(int32(3600)),
 				AcquireTime:          &metav1.MicroTime{Time: time.Now()},
 				RenewTime:            &metav1.MicroTime{Time: time.Now()},
 			},
@@ -232,7 +232,7 @@ var _ = Describe("RegisterControllers", func() {
 			LeaderElectionNamespace: "default",
 			Metrics:                 metricsserver.Options{BindAddress: "0"},
 			HealthProbeBindAddress:  "0",
-			Controller:              config.Controller{EnableWarmup: lo.ToPtr(true), CacheSyncTimeout: cacheSyncTimeout, SkipNameValidation: lo.ToPtr(true)},
+			Controller:              config.Controller{EnableWarmup: new(true), CacheSyncTimeout: cacheSyncTimeout, SkipNameValidation: new(true)},
 			NewClient: func(cfg *rest.Config, opts client.Options) (client.Client, error) {
 				c, err := client.New(cfg, opts)
 				if err != nil {

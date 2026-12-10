@@ -100,7 +100,7 @@ func startInstanceTypeFeed(ctx context.Context, env *test.Environment, cloudProv
 		RateLimiter:             reasonable.RateLimiter(),
 		MaxConcurrentReconciles: 10,
 		// Each spec runs its own.
-		SkipNameValidation: lo.ToPtr(true),
+		SkipNameValidation: new(true),
 	})
 	Expect(err).ToNot(HaveOccurred())
 	for _, src := range f.controller.Sources() {

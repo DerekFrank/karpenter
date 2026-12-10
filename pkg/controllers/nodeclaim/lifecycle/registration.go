@@ -204,7 +204,7 @@ func (o *launchOutcomes) record(nodeClaim *v1.NodeClaim, outcome clusternodepool
 		return nil
 	}
 	ref := lo.FromPtr(nodePool.Spec.Template.Spec.NodeClassRef)
-	if _, _, ok := o.nodeClasses.Kind(ref); !ok {
+	if _, _, known := o.nodeClasses.Kind(ref); !known {
 		return nil
 	}
 	nc, ok := nodeclass.Get(o.nodeClasses, ref, client.UnsafeDisableDeepCopy)

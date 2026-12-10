@@ -121,15 +121,6 @@ func buildWriters(predictions *prediction.Store) {
 		cs.Pods.Reader, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))
 }
 
-// useState replaces cs, for the rest of the spec, with a fresh cluster state whose provisioner schedules with the
-// prediction store predictions: each writer claims its holds once per cluster state, so a spec that needs a writer
-// built differently builds them all over a State of its own.
-func useState(predictions *prediction.Store) {
-	GinkgoHelper()
-	cs = NewClusterState(ctx, env, cloudProvider, WithClusterOptions(karpentercluster.WithRepairPolicyMatcher(repairPolicyMatcher)))
-	buildWriters(predictions)
-}
-
 // recordNomination records, through the provisioner, a scheduling pass that placed the pending pod podName on the
 // NodeClaim's node, which nominates the node for the nomination window of ctx's options unless the NodeClaim refuses it.
 func recordNomination(nodeClaimName, podName string) {
@@ -161,7 +152,7 @@ func expectBufferPods(counts map[*v1.NodeClaim]int) {
 		virtualPodCache.RemoveEntry(client.ObjectKey{Namespace: pod.Namespace, Name: pod.Annotations[autoscalingv1beta1.BufferNameAnnotation]})
 	}
 	for nodeClaim, n := range counts {
-		cb := test.ReadyBuffer("buffer-for-"+nodeClaim.Name, int32(n))
+		cb := test.ReadyBuffer("buffer-for-"+nodeClaim.Name, int32(n)) //nolint:gosec // a spec counts a handful of pods
 		virtualPodCache.UpdateEntry(cb, corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{corev1.LabelHostname: nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim)).HostName()},
 			Containers: []corev1.Container{{Name: "buffer", Image: "buffer", Resources: corev1.ResourceRequirements{

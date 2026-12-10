@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 

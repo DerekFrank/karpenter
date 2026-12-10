@@ -93,16 +93,16 @@ func listSynced(ctx context.Context, kubeClient client.Client, cloudProvider clo
 		}
 		held.Insert(name)
 	}
-	nodeClaims, err := nodeclaimutils.ListManaged(ctx, kubeClient, cloudProvider)
-	Expect(err).ToNot(HaveOccurred())
+	nodeClaims := &v1.NodeClaimList{}
+	Expect(kubeClient.List(ctx, nodeClaims)).To(Succeed())
 	nodes := &corev1.NodeList{}
 	Expect(kubeClient.List(ctx, nodes)).To(Succeed())
 	tracked := sets.New[string]()
 	for name := range s.Nodes.List(client.UnsafeDisableDeepCopy) {
 		tracked.Insert(name)
 	}
-	for _, nodeClaim := range nodeClaims {
-		if !held.Has(nodeClaim.Name) {
+	for i := range nodeClaims.Items {
+		if nodeClaim := &nodeClaims.Items[i]; nodeclaimutils.IsManaged(nodeClaim, cloudProvider) && !held.Has(nodeClaim.Name) {
 			return false
 		}
 	}

@@ -63,22 +63,22 @@ var _ = Describe("NewControllers", func() {
 	DescribeTable("should register every controller it wires, with every feature gate on",
 		func(legacyNodeRepair, disableClusterStateObservability bool) {
 			ctx := options.ToContext(ctx, test.Options(test.OptionsFields{
-				DisableClusterStateObservability: lo.ToPtr(disableClusterStateObservability),
-				IgnoreDRARequests:                lo.ToPtr(false),
-				LegacyNodeRepair:                 lo.ToPtr(legacyNodeRepair),
+				DisableClusterStateObservability: new(disableClusterStateObservability),
+				IgnoreDRARequests:                new(false),
+				LegacyNodeRepair:                 new(legacyNodeRepair),
 				FeatureGates: test.FeatureGates{
-					NodeRepair:                lo.ToPtr(true),
-					ReservedCapacity:          lo.ToPtr(true),
-					SpotToSpotConsolidation:   lo.ToPtr(true),
-					NodeOverlay:               lo.ToPtr(true),
-					StaticCapacity:            lo.ToPtr(true),
-					CapacityBuffer:            lo.ToPtr(true),
-					CapacityQuota:             lo.ToPtr(true),
-					TerminateFirstDrift:       lo.ToPtr(true),
-					TerminateFirstRepair:      lo.ToPtr(true),
-					PodDeletionCostManagement: lo.ToPtr(true),
-					PredictionEnabled:         lo.ToPtr(true),
-					NodePoolDriftBackoff:      lo.ToPtr(true),
+					NodeRepair:                new(true),
+					ReservedCapacity:          new(true),
+					SpotToSpotConsolidation:   new(true),
+					NodeOverlay:               new(true),
+					StaticCapacity:            new(true),
+					CapacityBuffer:            new(true),
+					CapacityQuota:             new(true),
+					TerminateFirstDrift:       new(true),
+					TerminateFirstRepair:      new(true),
+					PodDeletionCostManagement: new(true),
+					PredictionEnabled:         new(true),
+					NodePoolDriftBackoff:      new(true),
 				},
 			}))
 			cloudProvider := fake.NewCloudProvider()
@@ -88,7 +88,7 @@ var _ = Describe("NewControllers", func() {
 			m, err := controllerruntime.NewManager(env.Config, controllerruntime.Options{
 				Scheme:     scheme.Scheme,
 				Metrics:    metricsserver.Options{BindAddress: "0"},
-				Controller: config.Controller{SkipNameValidation: lo.ToPtr(true)},
+				Controller: config.Controller{SkipNameValidation: new(true)},
 			})
 			Expect(err).ToNot(HaveOccurred())
 			// Cluster state is built as the operator builds it, with the repair policy matcher node repair reads, and without

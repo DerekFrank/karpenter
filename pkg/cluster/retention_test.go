@@ -49,7 +49,7 @@ func heapInuse() int64 {
 	runtime.GC()
 	runtime.GC()
 	runtime.ReadMemStats(&m)
-	return int64(m.HeapInuse)
+	return int64(m.HeapInuse) //nolint:gosec // the heap in use fits an int64
 }
 
 // claimHeldOnlyFields claims the holds of the held-only fields of the NodeClaims and the pods, as the provisioner and

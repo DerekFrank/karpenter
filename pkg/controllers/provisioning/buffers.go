@@ -92,10 +92,7 @@ type bufferProvisioningStatus struct {
 // CapacityBuffer, based on whether its virtual pods ended up on existing
 // capacity (Provisioning=True) or required new NodeClaims (Provisioning=False).
 func (p *Provisioner) updateBufferProvisioningStatus(ctx context.Context, results scheduler.Results) error {
-	buffers, err := p.listAllBuffers(ctx)
-	if err != nil {
-		return err
-	}
+	buffers := p.listAllBuffers()
 	if len(buffers) == 0 {
 		return nil
 	}
@@ -129,12 +126,12 @@ func (p *Provisioner) updateBufferProvisioningStatus(ctx context.Context, result
 // Provisioning condition to False with the appropriate reason.
 //
 // Each is a copy from the CapacityBuffer store, which the provisioner changes and patches.
-func (p *Provisioner) listAllBuffers(_ context.Context) ([]*autoscalingv1beta1.CapacityBuffer, error) {
+func (p *Provisioner) listAllBuffers() []*autoscalingv1beta1.CapacityBuffer {
 	var out []*autoscalingv1beta1.CapacityBuffer
 	for _, e := range p.capacityBuffers.List() {
 		out = append(out, e.Object)
 	}
-	return out, nil
+	return out
 }
 
 // computeProvisioningCondition returns the Provisioning condition the

@@ -87,8 +87,8 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 	cp.SetInstanceTypes(cloudprovider.InstanceTypes{it})
 
 	srcs := statetest.NewObjects()
-	cs := karpentercluster.New(ctx, clk, srcs.Client(karpentercluster.Kinds(ctx)...), cp)
-	b.Cleanup(cs.Close)
+	fixtureState := karpentercluster.New(ctx, clk, srcs.Client(karpentercluster.Kinds(ctx)...), cp)
+	b.Cleanup(fixtureState.Close)
 	var rv int
 	version := func(obj client.Object) client.Object { rv++; obj.SetResourceVersion(strconv.Itoa(rv)); return obj }
 	var objs []client.Object
@@ -101,7 +101,7 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 		Budgets: []v1.Budget{{Nodes: "100%"}},
 	}}})
 	put(nodePool)
-	if err := expectations.PublishInstanceTypes(ctx, cs, cp, nodeClass.Name); err != nil {
+	if err := expectations.PublishInstanceTypes(ctx, fixtureState, cp, nodeClass.Name); err != nil {
 		b.Fatal(err)
 	}
 	for d := range nDaemonSets {
@@ -137,7 +137,7 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 		for j := range podsPerNode {
 			put(&corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pod-%d-%d", i, j), Namespace: "default", UID: types.UID(fmt.Sprintf("pod-%d-%d", i, j)), Labels: labels,
-					OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "rs", UID: "rs", Controller: lo.ToPtr(true)}}},
+					OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "rs", UID: "rs", Controller: new(true)}}},
 				Spec: corev1.PodSpec{NodeName: node.Name,
 					Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
 						corev1.ResourceCPU: resource.MustParse(fmt.Sprintf("%dm", 3600/podsPerNode))}}}},
@@ -155,16 +155,16 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 		return o
 	})...).WithStatusSubresource(&v1.NodeClaim{}, &v1.NodePool{}).Build()
 	recorder := events.NewRecorder(&record.FakeRecorder{})
-	prov := provisioning.NewProvisioner(kubeClient, recorder, cp, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader,
-		cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, clk, deviceallocation.NewDevices(),
-		virtualpods.NewVirtualPodCache(kubeClient), nil, cs.Lookup, cs.PDBs.Reader, cs.CapacityBuffers.Reader, cs.ResourceSlices.Reader, cs.PVCs.Reader)
-	queue := disruption.NewQueue(kubeClient, recorder, cs.NodeClaims, cs.Nodes.Reader, cs.NodePools, clk, prov, cs.Replicas, disruption.NewDriftBackoff(clk, cs.NodePools.Reader))
+	prov := provisioning.NewProvisioner(kubeClient, recorder, cp, fixtureState.NodeClaims, fixtureState.Nodes.Reader, fixtureState.Pods, fixtureState.Cluster.Reader, fixtureState.DaemonSets.Reader,
+		fixtureState.InstanceTypes, fixtureState.NodePools, fixtureState.CapacityQuotas, clk, deviceallocation.NewDevices(),
+		virtualpods.NewVirtualPodCache(kubeClient), nil, fixtureState.Lookup, fixtureState.PDBs.Reader, fixtureState.CapacityBuffers.Reader, fixtureState.ResourceSlices.Reader, fixtureState.PVCs.Reader)
+	fixtureQueue := disruption.NewQueue(kubeClient, recorder, fixtureState.NodeClaims, fixtureState.Nodes.Reader, fixtureState.NodePools, clk, prov, fixtureState.Replicas, disruption.NewDriftBackoff(clk, fixtureState.NodePools.Reader))
 	// The provisioner and the queue claim the holds they write in Register, on a manager that's never started, as the
 	// operator registers them before it starts its manager. Nothing serves the manager's config: it never connects.
 	m, err := controllerruntime.NewManager(&rest.Config{Host: "http://127.0.0.1:0"}, controllerruntime.Options{
 		Scheme:     scheme.Scheme,
 		Metrics:    metricsserver.Options{BindAddress: "0"},
-		Controller: config.Controller{SkipNameValidation: lo.ToPtr(true)},
+		Controller: config.Controller{SkipNameValidation: new(true)},
 	})
 	if err != nil {
 		b.Fatal(err)
@@ -172,24 +172,24 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 	if err := prov.Register(ctx, m); err != nil {
 		b.Fatal(err)
 	}
-	if err := queue.Register(ctx, m); err != nil {
+	if err := fixtureQueue.Register(ctx, m); err != nil {
 		b.Fatal(err)
 	}
-	c := disruption.MakeConsolidation(clk, cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, kubeClient, prov, cp, recorder, queue)
+	c := disruption.MakeConsolidation(clk, fixtureState.NodeClaims, fixtureState.Nodes, fixtureState.Pods.Reader, fixtureState.InstanceTypes, fixtureState.NodePools, kubeClient, prov, cp, recorder, fixtureQueue)
 	var method disruption.Method
 	if multi {
 		method = disruption.NewMultiNodeConsolidation(c)
 	} else {
 		method = disruption.NewSingleNodeConsolidation(c)
 	}
-	candidates, err := disruption.GetCandidates(ctx, cs.NodeClaims, cs.Pods.Reader, cs.InstanceTypes, cs.NodePools, cs.PDBs.Reader, recorder, clk, cp, method.ShouldDisrupt, method.Class(), queue)
+	candidates, err := disruption.GetCandidates(ctx, fixtureState.NodeClaims, fixtureState.Pods.Reader, fixtureState.InstanceTypes, fixtureState.NodePools, fixtureState.PDBs.Reader, recorder, clk, cp, method.ShouldDisrupt, method.Class(), fixtureQueue)
 	if err != nil {
 		b.Fatal(err)
 	}
 	if len(candidates) != n {
 		b.Fatalf("%d candidates of %d nodes", len(candidates), n)
 	}
-	return &consolidationFixture{ctx: ctx, cs: cs, consolidate: method, candidates: candidates, budgets: map[string]int{nodePool.Name: n}}
+	return &consolidationFixture{ctx: ctx, cs: fixtureState, consolidate: method, candidates: candidates, budgets: map[string]int{nodePool.Name: n}}
 }
 
 // simulations returns how many scheduling simulations have run: each builds one topology.

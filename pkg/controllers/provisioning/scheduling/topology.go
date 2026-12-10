@@ -186,7 +186,7 @@ func (t *Topology) Update(ctx context.Context, p *corev1.Pod) error {
 		hash := tg.Hash()
 		// Avoid recomputing topology counts if we've already seen this group
 		if existing, ok := t.topologyGroups[hash]; !ok {
-			if err := t.countDomains(ctx, tg); err != nil {
+			if err := t.countDomains(tg); err != nil {
 				return err
 			}
 			t.topologyGroups[hash] = tg
@@ -361,7 +361,7 @@ func (t *Topology) updateInverseAntiAffinity(ctx context.Context, pod *corev1.Po
 
 // countDomains initializes the topology group by registereding any well known domains and performing pod counts
 // against the cluster for any existing pods.
-func (t *Topology) countDomains(ctx context.Context, tg *TopologyGroup) error {
+func (t *Topology) countDomains(tg *TopologyGroup) error {
 
 	// capture new domain values from existing nodes that may not have any pods selected by the topology group
 	// scheduled to them already

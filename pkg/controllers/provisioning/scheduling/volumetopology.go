@@ -191,7 +191,7 @@ func (v *VolumeTopology) getRequirements(ctx context.Context, pod *v1.Pod, volum
 
 	// Persistent Volume Requirements
 	if volumeName != "" {
-		requirements, err := v.getPersistentVolumeRequirements(ctx, pod, volumeName)
+		requirements, err := v.getPersistentVolumeRequirements(ctx, volumeName)
 		if err != nil {
 			return nil, fmt.Errorf("getting existing requirements, %w", err)
 		}
@@ -227,7 +227,7 @@ func (v *VolumeTopology) getStorageClassRequirements(ctx context.Context, storag
 	return alternatives, nil
 }
 
-func (v *VolumeTopology) getPersistentVolumeRequirements(ctx context.Context, pod *v1.Pod, volumeName string) ([]scheduling.Requirements, error) {
+func (v *VolumeTopology) getPersistentVolumeRequirements(ctx context.Context, volumeName string) ([]scheduling.Requirements, error) {
 	pv, err := v.lookup.PersistentVolume(ctx, volumeName)
 	if err != nil {
 		return nil, serrors.Wrap(fmt.Errorf("getting persistent volume, %w", err), "PersistentVolume", klog.KRef("", volumeName))

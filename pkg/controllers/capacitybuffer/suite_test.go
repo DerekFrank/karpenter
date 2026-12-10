@@ -54,7 +54,7 @@ var (
 func TestCapacityBuffer(t *testing.T) {
 	ctx = TestContextWithLogger(t)
 	// The CapacityBuffer store follows the buffers only with the feature gate.
-	ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityBuffer: lo.ToPtr(true)}}))
+	ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityBuffer: new(true)}}))
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "CapacityBuffer Controller")
 }

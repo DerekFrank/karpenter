@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	clustercapacityquota "sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
 
 	. "github.com/onsi/ginkgo/v2"

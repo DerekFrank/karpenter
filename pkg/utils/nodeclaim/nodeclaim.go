@@ -106,7 +106,7 @@ func ForNodeClass(nodeClass status.Object) client.ListOption {
 // ListManaged lists the NodeClaims of the cloud provider through the client.
 //
 // Deprecated: read the NodeClaims from the NodeClaim store, which holds only the cloud provider's, such as with
-// ManagedOfNodePool. The AWS provider still calls this.
+// clusternodeclaim.OfNodePool. The AWS provider still calls this.
 func ListManaged(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, opts ...client.ListOption) ([]*v1.NodeClaim, error) {
 	nodeClaimList := &v1.NodeClaimList{}
 	if err := c.List(ctx, nodeClaimList, opts...); err != nil {

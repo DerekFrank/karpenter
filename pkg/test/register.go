@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/samber/lo"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	controllerruntime "sigs.k8s.io/controller-runtime"
@@ -39,7 +38,7 @@ func RegisterUnstarted(ctx context.Context, cs ...interface {
 	m, err := controllerruntime.NewManager(&rest.Config{Host: "https://127.0.0.1:1"}, controllerruntime.Options{
 		Scheme:     scheme.Scheme,
 		Metrics:    metricsserver.Options{BindAddress: "0"},
-		Controller: config.Controller{SkipNameValidation: lo.ToPtr(true)},
+		Controller: config.Controller{SkipNameValidation: new(true)},
 	})
 	if err != nil {
 		return fmt.Errorf("building a manager, %w", err)

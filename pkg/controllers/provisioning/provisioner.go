@@ -531,10 +531,7 @@ func (p *Provisioner) NewScheduler(
 	if err != nil {
 		return nil, fmt.Errorf("tracking topology counts, %w", err)
 	}
-	daemonSetPods, err := p.getDaemonSetPods(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("getting daemon pods, %w", err)
-	}
+	daemonSetPods := p.getDaemonSetPods()
 
 	// Build the DRA device allocator for this scheduling loop. Slice/device gathering happens here (rather than in the
 	// scheduler) so the same filtering can be reused by other schedulers, e.g. disruption. When DRA support is disabled,
@@ -810,7 +807,7 @@ func instanceTypeList(names []string) string {
 
 // getDaemonSetPods returns a pod for each DaemonSet the store holds: a copy of its newest pod, or a pod built from a
 // copy of its template, which PodForDaemonSet changes. The DaemonSets are the store's own, read-only.
-func (p *Provisioner) getDaemonSetPods(_ context.Context) ([]*corev1.Pod, error) {
+func (p *Provisioner) getDaemonSetPods() []*corev1.Pod {
 	var pods []*corev1.Pod
 	for _, e := range p.daemonSets.List(client.UnsafeDisableDeepCopy) {
 		d := e.Object
@@ -832,7 +829,7 @@ func (p *Provisioner) getDaemonSetPods(_ context.Context) ([]*corev1.Pod, error)
 		}
 		pods = append(pods, pod)
 	}
-	return pods, nil
+	return pods
 }
 
 func (p *Provisioner) Validate(ctx context.Context, pod *corev1.Pod) error {

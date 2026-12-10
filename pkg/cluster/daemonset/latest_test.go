@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/awslabs/operatorpkg/state/statetest"
+
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
