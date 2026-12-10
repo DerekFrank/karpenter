@@ -102,17 +102,27 @@ type podContribution struct {
 	antiAffinity   bool
 }
 
+// onePod is the count of one pod, which each pod's requests and limits hold, copied into them.
+var onePod = *resource.NewQuantity(1, resource.DecimalExponent)
+
 // podContributionOf returns a pod's contribution to its Node. It reads the drivers of the pod's PVCs from its own
 // entry's Volumes, which change the pod's entry when one resolves. ctx carries the options that decide a pod's
 // disruption cost.
 func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.UsageInputs) podContribution {
 	return func(_ types.NamespacedName, in pod.UsageInputs) podContribution {
 		obj := in.Pod
-		// The same as RequestsForPods and LimitsForPods, from one Ceiling.
+		// The same as RequestsForPods and LimitsForPods, from one Ceiling, whose lists are new, so they take the pod
+		// count in place.
 		ceiling := resources.Ceiling(obj)
-		requests, limits := resources.Merge(ceiling.Requests), resources.Merge(ceiling.Limits)
-		requests[corev1.ResourcePods] = *resource.NewQuantity(1, resource.DecimalExponent)
-		limits[corev1.ResourcePods] = *resource.NewQuantity(1, resource.DecimalExponent)
+		requests, limits := ceiling.Requests, ceiling.Limits
+		if requests == nil {
+			requests = corev1.ResourceList{}
+		}
+		if limits == nil {
+			limits = corev1.ResourceList{}
+		}
+		requests[corev1.ResourcePods] = onePod
+		limits[corev1.ResourcePods] = onePod
 		_, doNotDisrupt := obj.Annotations[v1.DoNotDisruptAnnotationKey]
 		p := podContribution{
 			pod:          obj,
