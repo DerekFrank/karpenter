@@ -178,7 +178,7 @@ func ownQuota(name string, _ state.Object[*autoscalingv1beta1.CapacityQuota]) st
 // selects returns whether q, nil for a quota that isn't enforced, selects the node.
 func selects(q *Quota, view nodeclaim.NodeView) bool { return q != nil && q.Selects(view) }
 
-// nodeClaimQuotaUsage is a NodeClaim's contribution to a quota's Used and Counted: its status.capacity and one
+// nodeClaimQuotaUsage is a NodeClaim's contribution to a quota's Used: its status.capacity and one
 // resources.Node. In Used it covers what's held for the NodeClaim once it counts its launched capacity
 // (resources.Resources.Covers); until then what's held, the most it could launch with, counts in its place, and a
 // NodeClaim that goes before it launches ends the hold.
@@ -207,10 +207,29 @@ func (q quotaInputs) view() nodeclaim.NodeView {
 	return nodeclaim.ViewOfLinked(q.nodeClaim, q.node, q.requirements)
 }
 
-// nodeQuotaUsage is a Node's contribution to a quota's Used: its capacity and one resources.Node.
-func nodeQuotaUsage(_ string, e node.Entry) resources.Resources {
-	return quotaUsage(e.Object.Status.Capacity)
+// countedUsage is a NodeClaim's or a Node's contribution to a quota's Counted, and a Node's to its Used, which hold
+// nothing: its capacity, by reference, and one resources.Node, as quotaUsage copies them for the NodeClaims' holdable
+// Used.
+type countedUsage struct{ ref resources.Ref }
+
+func countedOf(capacity corev1.ResourceList) countedUsage {
+	return countedUsage{ref: resources.Ref{List: capacity, Node: true}}
 }
+
+// nodeClaimCountedUsage is a NodeClaim's contribution to a quota's Counted.
+func nodeClaimCountedUsage(_ string, q quotaInputs) countedUsage { return countedOf(q.nodeClaim.Status.Capacity) }
+
+// nodeCountedUsage is a Node's contribution to a quota's Used and Counted.
+func nodeCountedUsage(_ string, e node.Entry) countedUsage { return countedOf(e.Object.Status.Capacity) }
+
+func (c countedUsage) Update(f resources.Resources, prev countedUsage) resources.Resources {
+	return resources.Resources(c.ref.Update(corev1.ResourceList(f), prev.ref))
+}
+
+func (c countedUsage) Equal(o countedUsage) bool { return c.ref.Equal(o.ref) }
+
+// Covers returns false: nothing holds what a countedUsage contributes to.
+func (countedUsage) Covers(countedUsage) bool { return false }
 
 // oneNode is the resources.Node of one node, parsed once rather than on each of the contributions that compute it.
 var oneNode = resource.MustParse("1")
@@ -250,9 +269,9 @@ func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nod
 		state.WithIndex(byEnforced), state.WithIndex(byLabels),
 		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimQuotaUsage, Fields.Used,
 			state.OnExpire(holds.CountExpiry(metrics.CapacityQuotaClaimStore)))),
-		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes), nodeQuotas, nodeQuotaUsage, Fields.Used)),
-		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimQuotaUsage, Fields.Counted)),
-		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes), nodeQuotas, nodeQuotaUsage, Fields.Counted)),
+		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes), nodeQuotas, nodeCountedUsage, Fields.Used)),
+		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimCountedUsage, Fields.Counted)),
+		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes), nodeQuotas, nodeCountedUsage, Fields.Counted)),
 		state.WithDerived(enforced))
 	return quotas
 }
@@ -290,7 +309,10 @@ type quotaFilter struct{ view nodeclaim.NodeView }
 // Matches returns whether the quota's enforced quota, as the store holds it, selects the node.
 func (q quotaFilter) Matches(_ string, e Entry) bool { return selects(e.Derived.Enforced, q.view) }
 
-func (q quotaFilter) Terms() []state.Term { return []state.Term{state.AnyTerm(byEnforced)} }
+func (q quotaFilter) Terms() []state.Term { return enforcedTerms }
+
+// enforcedTerms are every quotaFilter's Terms, shared, never changed: any quota's enforced quota.
+var enforcedTerms = []state.Term{state.AnyTerm(byEnforced)}
 
 // Equal compares what Selects reads of the views: whether each is complete, and the Node's requirements, by reference,
 // for a complete one, or the NodeClaim's spec.requirements for one that isn't, so that a write of the node that leaves
