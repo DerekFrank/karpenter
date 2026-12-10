@@ -31,8 +31,11 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
+	clustercapacitybuffer "sigs.k8s.io/karpenter/pkg/cluster/capacitybuffer"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/reconciler"
@@ -125,6 +128,12 @@ type Provisioner struct {
 	devices         *deviceallocation.Devices
 	virtualPodCache *virtualpods.Cache
 	predictionStore *prediction.Store
+	// lookup reads the kinds no store holds, which the scheduler reads, and pdbs the PodDisruptionBudgets, which decide
+	// which pods can reschedule now.
+	lookup *lookup.Lookup
+	pdbs   clusterpdb.Reader
+	// capacityBuffers are the CapacityBuffers, whose Provisioning condition the provisioner sets after each pass.
+	capacityBuffers clustercapacitybuffer.Reader
 	// nomination is the handle of the holds the provisioner makes on NodeClaims, bufferPods that of the buffer pods its
 	// last pass placed on each NodeClaim's node, podScheduling that of what it decides about each pod, and usage and
 	// quotas those of what it reserves against the NodePools' and CapacityQuotas' limits. Register claims them.
@@ -144,13 +153,14 @@ type Provisioner struct {
 func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
 	nodeClaims *nodeclaim.Store, nodes node.Reader, pods *clusterpod.Store, clusters clusterwide.Reader, daemonSets daemonset.Reader,
 	instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store, capacityQuotas *capacityquota.Store, clock clock.Clock,
-	devices *deviceallocation.Devices, virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store,
+	devices *deviceallocation.Devices, virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, lookups *lookup.Lookup,
+	pdbs clusterpdb.Reader, capacityBuffers clustercapacitybuffer.Reader,
 ) *Provisioner {
 	p := &Provisioner{
 		batcher:        NewBatcher[types.UID](clock),
 		cloudProvider:  cloudProvider,
 		kubeClient:     kubeClient,
-		volumeTopology: scheduler.NewVolumeTopology(kubeClient),
+		volumeTopology: scheduler.NewVolumeTopology(lookups),
 		nodeClaims:     nodeClaims,
 		nodes:          nodes,
 		pods:           pods,
@@ -167,6 +177,9 @@ func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudPro
 		devices:         devices,
 		virtualPodCache: virtualPodCache,
 		predictionStore: predictionStore,
+		lookup:          lookups,
+		pdbs:            pdbs,
+		capacityBuffers: capacityBuffers,
 	}
 	return p
 }
@@ -507,11 +520,11 @@ func (p *Provisioner) NewScheduler(
 	// synthesis, ScheduleAnyway relaxation, and consolidation - flows through the existing per-pod path with no new
 	// logic. The injected constraints exist only on these scheduling-time copies and are never written back to the API
 	// server.
-	scheduler.NewDefaultTopologySpreadInjector(p.kubeClient).Inject(ctx, pods)
+	scheduler.NewDefaultTopologySpreadInjector(p.lookup).Inject(ctx, pods)
 
 	// Calculate cluster topology, if a context error occurs, it is wrapped and returned
 	stopTopologyTimer := metrics.Measure(scheduler.TopologyBuildDurationSeconds, map[string]string{scheduler.ControllerLabel: injection.GetControllerName(ctx)})
-	topology, err := scheduler.NewTopology(ctx, p.kubeClient, p.nodes, p.pods.Reader, nodeViews, nodePools, instanceTypes, pods, opts...)
+	topology, err := scheduler.NewTopology(ctx, p.lookup, p.nodes, p.pods.Reader, nodeViews, nodePools, instanceTypes, pods, opts...)
 	stopTopologyTimer()
 	if err != nil {
 		return nil, fmt.Errorf("tracking topology counts, %w", err)
@@ -531,7 +544,7 @@ func (p *Provisioner) NewScheduler(
 			return nil, fmt.Errorf("gathering resourceslices, %w", err)
 		}
 		allocatedDevices := p.gatherAllocatedDevices(deletingPodUIDs)
-		allocator = dynamicresources.NewAllocator(inClusterSlices, allocatedDevices, dynamicresources.BuildAttributeBindings(instanceTypes), p.kubeClient, deletingPodUIDs)
+		allocator = dynamicresources.NewAllocator(inClusterSlices, allocatedDevices, dynamicresources.BuildAttributeBindings(instanceTypes), p.lookup, deletingPodUIDs)
 	}
 
 	predictionStore := lo.Ternary(options.FromContext(ctx).FeatureGates.PredictionEnabled, p.predictionStore, nil)
@@ -543,7 +556,7 @@ func (p *Provisioner) NewScheduler(
 			deletingNodeNames.Insert(name)
 		}
 	}
-	return scheduler.NewScheduler(ctx, p.kubeClient, nodePools, deletingNodeNames, p.nodePools.Reader, p.capacityQuotas.Reader, nodeViews, topology, instanceTypes, daemonSetPods, p.recorder, p.clock, volumeReqs, allocator, deletingPodUIDs, predictionStore, opts...), nil
+	return scheduler.NewScheduler(ctx, p.lookup, nodePools, deletingNodeNames, p.nodePools.Reader, p.capacityQuotas.Reader, nodeViews, topology, instanceTypes, daemonSetPods, p.recorder, p.clock, volumeReqs, allocator, deletingPodUIDs, predictionStore, opts...), nil
 }
 
 // ExistingNodes returns the nodes the scheduler schedules onto, active, and the nodes going away, whose pods
@@ -583,12 +596,15 @@ func (p *Provisioner) CurrentlyReschedulablePods(ctx context.Context, nodes ...n
 	if len(pods) == 0 {
 		return nil, nil
 	}
-	pdbs, err := pdb.NewLimits(ctx, p.kubeClient)
+	pdbs, err := pdb.NewLimits(p.pdbs)
 	if err != nil {
 		return nil, fmt.Errorf("tracking PodDisruptionBudgets, %w", err)
 	}
 	return lo.Filter(pods, func(pod *corev1.Pod, _ int) bool { return pdbs.IsCurrentlyReschedulable(pod, p.clock, p.recorder) }), nil
 }
+
+// PDBs returns the PodDisruptionBudgets the provisioner reads, which disruption's simulations read too.
+func (p *Provisioner) PDBs() clusterpdb.Reader { return p.pdbs }
 
 func (p *Provisioner) Schedule(ctx context.Context) (scheduler.Results, error) {
 	defer metrics.Measure(scheduler.DurationSeconds, map[string]string{scheduler.ControllerLabel: injection.GetControllerName(ctx)})()

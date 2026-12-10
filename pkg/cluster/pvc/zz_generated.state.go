@@ -10,6 +10,7 @@ import (
 // Equal reports whether a and b are equal, field by field.
 func (a Driver) Equal(b Driver) bool {
 	return a.Driver == b.Driver &&
+		a.VolumeName == b.VolumeName &&
 		a.Resolved == b.Resolved
 }
 

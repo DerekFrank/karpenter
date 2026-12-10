@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"testing"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -204,7 +205,7 @@ func buildScenario(tb testing.TB, s Scenario) *ScenarioFixture {
 	for _, np := range nodePools {
 		itsByNP[np.Name] = instanceTypes
 	}
-	topology, err := scheduling.NewTopology(ctx, c, cl.Reader, cs.Pods.Reader, nil, nodePools, itsByNP, makeDiversePods(s.Nodes*s.PodsPerNode))
+	topology, err := scheduling.NewTopology(ctx, lookup.New(c), cl.Reader, cs.Pods.Reader, nil, nodePools, itsByNP, makeDiversePods(s.Nodes*s.PodsPerNode))
 	if err != nil {
 		tb.Fatalf("creating topology: %s", err)
 	}
@@ -224,7 +225,7 @@ func buildScenario(tb testing.TB, s Scenario) *ScenarioFixture {
 func newSchedulerFromScenario(f *ScenarioFixture) *scheduling.Scheduler {
 	return scheduling.NewScheduler(
 		f.ctx,
-		f.client,
+		lookup.New(f.client),
 		f.nodePools,
 		nil, // deletingNodeNames
 		f.clusterState.NodePools.Reader,

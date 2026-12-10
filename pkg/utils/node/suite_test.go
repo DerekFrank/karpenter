@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
+	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -115,7 +116,7 @@ var _ = Describe("NodeUtils", func() {
 		Expect(err).To(MatchError(fmt.Sprintf("listing pods, %s (Node=%s)", listErr, node.Name)))
 		Expect(errors.Is(err, listErr)).To(BeTrue())
 
-		_, err = nodeutils.GetCurrentlyReschedulablePods(ctx, kubeClient, env.Clock, test.NewEventRecorder(), node)
+		_, err = nodeutils.GetCurrentlyReschedulablePods(ctx, kubeClient, clusterpdb.Reader{}, env.Clock, test.NewEventRecorder(), node)
 		Expect(err).To(MatchError(fmt.Sprintf("listing pods, %s (Node=%s)", listErr, node.Name)))
 		Expect(errors.Is(err, listErr)).To(BeTrue())
 	})

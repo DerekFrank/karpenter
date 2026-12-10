@@ -21,7 +21,6 @@ import (
 	"fmt"
 
 	"github.com/awslabs/operatorpkg/serrors"
-	"github.com/samber/lo"
 	v1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -32,8 +31,6 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-
-	volumeutil "sigs.k8s.io/karpenter/pkg/utils/volume"
 )
 
 //go:generate go tool -modfile=../../go.tools.mod controller-gen object:headerFile="../../hack/boilerplate.go.txt" paths="."
@@ -84,35 +81,6 @@ func (u Volumes) Insert(volumes Volumes) {
 		}
 		existing.Insert(sets.List(v)...)
 	}
-}
-
-func GetVolumes(ctx context.Context, kubeClient client.Client, pod *v1.Pod) (Volumes, error) {
-	podPVCs := Volumes{}
-	for _, volume := range pod.Spec.Volumes {
-		pvc, err := volumeutil.GetPersistentVolumeClaim(ctx, kubeClient, pod, volume)
-		// If the PVC is not found it was manually deleted and its finalizer removed. We should ignore this volume when
-		// computing limits, otherwise Karpenter may never be able to update its cluster state.
-		if err != nil {
-			if errors.IsNotFound(err) {
-				log.FromContext(ctx).WithValues("Pod", klog.KObj(pod), "volume", volume.Name).Error(err, "failed tracking CSI volume limits for volume")
-				continue
-			}
-			return nil, fmt.Errorf("failed updating volume limits, %w", err)
-		}
-		// Not all volume types have PVCs, e.g. emptyDir, hostPath, etc.
-		if pvc == nil {
-			continue
-		}
-		driverName, err := ResolveDriver(ctx, kubeClient, pod, volume.Name, pvc, lo.FromPtr(pvc.Spec.StorageClassName))
-		if err != nil {
-			return nil, err
-		}
-		// might be a non-CSI driver, something we don't currently handle
-		if driverName != "" {
-			podPVCs.Add(driverName, client.ObjectKeyFromObject(pvc).String())
-		}
-	}
-	return podPVCs, nil
 }
 
 // ResolveDriver resolves the storage driver name in the following order:

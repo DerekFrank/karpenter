@@ -102,7 +102,7 @@ func NewControllers(
 	o := option.Resolve(opts...)
 	virtualPodCache := virtualpods.NewVirtualPodCache(kubeClient)
 	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.Nodes.Reader, s.Pods, s.Cluster.Reader, s.DaemonSets.Reader,
-		s.InstanceTypes, s.NodePools, s.CapacityQuotas, clock, s.Devices, virtualPodCache, s.Predictions)
+		s.InstanceTypes, s.NodePools, s.CapacityQuotas, clock, s.Devices, virtualPodCache, s.Predictions, s.Lookup, s.PDBs.Reader, s.CapacityBuffers.Reader)
 	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder, s.NodeClaims.Reader)
 	disruptionQueue := disruption.NewQueue(kubeClient, recorder, s.NodeClaims, s.NodePools, clock, p, s.Replicas,
 		disruption.NewDriftBackoff(clock, s.NodePools.Reader))
@@ -113,14 +113,14 @@ func NewControllers(
 		provisioning.NewNodeController(kubeClient, p, s.Nodes),
 		nodepoolhash.NewController(kubeClient, cloudProvider),
 		expiration.NewController(clock, kubeClient, cloudProvider),
-		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, s.Pods, evictionQueue, recorder), recorder, s.Nodes, s.Pods.Reader, s.NodeClaims),
+		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, s.Pods, evictionQueue, recorder), recorder, s.Nodes, s.Pods.Reader, s.NodeClaims, s.VolumeAttachments.Reader),
 		nodepoolreadiness.NewController(clock, kubeClient, cloudProvider),
 		nodepoolregistrationhealth.NewController(clock, kubeClient, cloudProvider, s.NodePools),
 		nodepoolcounter.NewController(kubeClient, cloudProvider, s.NodePools),
 		nodepoolvalidation.NewController(clock, kubeClient, cloudProvider),
 		podevents.NewController(clock, kubeClient, cloudProvider, s.NodeClaims),
 		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder, s.NodeClaims.Reader, s.Nodes),
-		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.Pods.Reader, s.NodeClaims.Reader, s.NodePools, o.registrationHooks),
+		nodeclaimlifecycle.NewController(clock, kubeClient, cloudProvider, recorder, s.Pods.Reader, s.NodeClaims.Reader, s.NodePools, o.registrationHooks, s.ResourceSlices.Reader),
 		nodeclaimgarbagecollection.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Nodes),
 		nodeclaimdisruption.NewController(clock, kubeClient, cloudProvider, s.InstanceTypes),
 		nodeclaimhydration.NewController(kubeClient, cloudProvider),
@@ -174,7 +174,7 @@ func NewControllers(
 	}
 
 	if options.FromContext(ctx).FeatureGates.CapacityBuffer {
-		controllers = append(controllers, capacitybuffer.NewController(kubeClient, p, virtualPodCache))
+		controllers = append(controllers, capacitybuffer.NewController(kubeClient, p, virtualPodCache, s.CapacityBuffers.Reader, s.Lookup))
 		if !options.FromContext(ctx).DisableClusterStateObservability {
 			// Emit the operator_capacitybuffer_status_condition_* metrics for CapacityBuffer.
 			// A GenericObjectController reads status.conditions reflectively, so the
@@ -198,7 +198,7 @@ func NewControllers(
 		deletionCostQueue := deletioncost.NewQueue(kubeClient)
 		controllers = append(controllers,
 			deletionCostQueue,
-			deletioncost.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Pods.Reader, s.NodePools, s.InstanceTypes, deletionCostQueue),
+			deletioncost.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Pods.Reader, s.PDBs.Reader, s.NodePools, s.InstanceTypes, deletionCostQueue),
 		)
 	}
 	return controllers

@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/capacitybuffer"
 	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
 	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
@@ -31,6 +32,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay"
 
@@ -41,6 +43,8 @@ import (
 	"github.com/samber/lo"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/clock"
@@ -57,10 +61,13 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
+	"sigs.k8s.io/karpenter/pkg/cluster/pdb"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
+	"sigs.k8s.io/karpenter/pkg/cluster/resourceslice"
+	"sigs.k8s.io/karpenter/pkg/cluster/volumeattachment"
 	"sigs.k8s.io/karpenter/pkg/cluster/vpa"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 )
@@ -102,6 +109,18 @@ type State struct {
 	InstanceTypes *instancetype.Stores
 	// NodeOverlays are the NodeOverlays, by name, which the store follows with the NodeOverlay feature gate.
 	NodeOverlays *nodeoverlay.Store
+	// PDBs are the PodDisruptionBudgets, by namespaced name, each with its budget parsed (pdb.Derived.Budget).
+	PDBs *pdb.Store
+	// VolumeAttachments are the VolumeAttachments, by name, indexed by the Node each attaches to.
+	VolumeAttachments *volumeattachment.Store
+	// ResourceSlices are the ResourceSlices, by name, indexed by the Node each is local to, which the store follows
+	// without --ignore-dra-requests.
+	ResourceSlices *resourceslice.Store
+	// CapacityBuffers are the CapacityBuffers, by namespaced name, which the store follows with the CapacityBuffer
+	// feature gate.
+	CapacityBuffers *capacitybuffer.Store
+	// Lookup reads the kinds no store holds, which the scheduler reads by key or by namespace a few times a pass.
+	Lookup *lookup.Lookup
 	// Devices are the devices the cluster's ResourceClaims have allocated, which the device allocation feed fills
 	// without --ignore-dra-requests.
 	Devices *deviceallocation.Devices
@@ -127,8 +146,9 @@ type State struct {
 	// stores are every store New built, which Close closes.
 	stores []interface{ Close() }
 	// followsQuotas and followsOverlays are the CapacityQuota and NodeOverlay feature gates, with which Register starts
-	// the CapacityQuota and NodeOverlay stores, and the NodeOverlay evaluation.
-	followsQuotas, followsOverlays bool
+	// the CapacityQuota and NodeOverlay stores, and the NodeOverlay evaluation, and followsBuffers the CapacityBuffer
+	// feature gate, with which it starts the CapacityBuffer store.
+	followsQuotas, followsOverlays, followsBuffers bool
 	// cloudProvider is the provider the instance type feed, which Register registers, asks for instance types.
 	cloudProvider cloudprovider.CloudProvider
 	// predictions is Predictions with the PredictionEnabled feature gate, which the gate waits for, or nil.
@@ -186,24 +206,33 @@ func WithRepairPolicyMatcher(matcher *repair.PolicyMatcher) option.Function[Opti
 }
 
 // Kinds are the kinds core's cluster state follows, which the overlay client must overlay: each object store reads its
-// kind's newest version through the overlay. CapacityQuotas and NodeOverlays are overlaid, and so followed, only with
-// their feature gates, since their CRDs are installed only with them. The kinds of NodeClass the cloud provider
+// kind's newest version through the overlay. CapacityQuotas, NodeOverlays and CapacityBuffers are overlaid, and so
+// followed, only with their feature gates, since their CRDs are installed only with them, and ResourceSlices only
+// without --ignore-dra-requests, since resource.k8s.io is read only with DRA. The kinds of NodeClass the cloud provider
 // supports aren't among them: New overlays its GetSupportedNodeClasses on the client it's given.
 func Kinds(ctx context.Context) []client.Object {
-	kinds := []client.Object{&v1.NodeClaim{}, &v1.NodePool{}, &corev1.Node{}, &corev1.Pod{}, &storagev1.CSINode{}, &appsv1.DaemonSet{}}
+	kinds := []client.Object{&v1.NodeClaim{}, &v1.NodePool{}, &corev1.Node{}, &corev1.Pod{}, &storagev1.CSINode{}, &appsv1.DaemonSet{},
+		&policyv1.PodDisruptionBudget{}, &storagev1.VolumeAttachment{}}
 	if options.FromContext(ctx).FeatureGates.CapacityQuota {
 		kinds = append(kinds, &autoscalingv1beta1.CapacityQuota{})
 	}
 	if options.FromContext(ctx).FeatureGates.NodeOverlay {
 		kinds = append(kinds, &v1alpha1.NodeOverlay{})
 	}
+	if options.FromContext(ctx).FeatureGates.CapacityBuffer {
+		kinds = append(kinds, &autoscalingv1beta1.CapacityBuffer{})
+	}
+	if !options.FromContext(ctx).IgnoreDRARequests {
+		kinds = append(kinds, &resourcev1.ResourceSlice{})
+	}
 	return kinds
 }
 
 // Sources are what cluster state follows each kind's newest versions through: an overlay client's Sources, onto which
-// New overlays the cloud provider's kinds of NodeClass. An *overlay.Client is one; cluster state reads it, and writes
-// nothing through it.
+// New overlays the cloud provider's kinds of NodeClass, and its reads, through which Lookup reads the kinds no store
+// holds. An *overlay.Client is one; cluster state reads it, and writes nothing through it.
 type Sources interface {
+	client.Reader
 	Overlay(ctx context.Context, kinds ...client.Object) error
 	Source(obj client.Object) (*overlay.Source, error)
 }
@@ -219,7 +248,8 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	if err := overlaid.Overlay(ctx, nodeClassKinds...); err != nil {
 		panic(fmt.Sprintf("overlaying the cloud provider's NodeClasses, %s", err))
 	}
-	// CapacityQuotas and NodeOverlays are overlaid only with their feature gates: without one, its store holds nothing.
+	// CapacityQuotas, NodeOverlays and CapacityBuffers are overlaid only with their feature gates, and ResourceSlices only
+	// without --ignore-dra-requests: without one, its store holds nothing.
 	optional := func(obj client.Object) *overlay.Source {
 		src, err := overlaid.Source(obj)
 		if err != nil {
@@ -264,8 +294,13 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 		legacyUnhealthy, byNodePool)
 	quotaState := capacityquota.New(clk, quotas, nodeClaims.Reader, nodes.Reader)
 	nodeOverlays := nodeoverlay.New(overlays)
+	pdbs := pdb.New(sources(&policyv1.PodDisruptionBudget{}))
+	volumeAttachments := volumeattachment.New(sources(&storagev1.VolumeAttachment{}))
+	resourceSlices := resourceslice.New(optional(&resourcev1.ResourceSlice{}))
+	capacityBuffers := capacitybuffer.New(optional(&autoscalingv1beta1.CapacityBuffer{}))
 	stores := []interface{ Close() }{nodeClaims, nodes, pods, csiNodes, daemonSets, pvcs, clusters,
-		nodePools, quotaState, instanceTypes.InstanceTypes, instanceTypes.Offerings, nodeOverlays, adjustments}
+		nodePools, quotaState, instanceTypes.InstanceTypes, instanceTypes.Offerings, nodeOverlays, adjustments,
+		pdbs, volumeAttachments, resourceSlices, capacityBuffers}
 	for _, k := range nodeClasses.Kinds() {
 		stores = append(stores, k.Store)
 	}
@@ -287,6 +322,11 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 		NodeClasses:         nodeClasses,
 		InstanceTypes:       instanceTypes,
 		NodeOverlays:        nodeOverlays,
+		PDBs:                pdbs,
+		VolumeAttachments:   volumeAttachments,
+		ResourceSlices:      resourceSlices,
+		CapacityBuffers:     capacityBuffers,
+		Lookup:              lookup.New(overlaid),
 		Devices:             deviceallocation.NewDevices(),
 		RepairPolicyMatcher: o.repairPolicyMatcher,
 		ClusterUnhealthy:    clusterUnhealthy,
@@ -297,6 +337,7 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 		stores:              stores,
 		followsQuotas:       options.FromContext(ctx).FeatureGates.CapacityQuota,
 		followsOverlays:     options.FromContext(ctx).FeatureGates.NodeOverlay,
+		followsBuffers:      options.FromContext(ctx).FeatureGates.CapacityBuffer,
 		cloudProvider:       cloudProvider,
 		predictions:         lo.Ternary(options.FromContext(ctx).FeatureGates.PredictionEnabled, predictions, nil),
 		vpa:                 o.vpa,
@@ -330,7 +371,7 @@ func (s *State) Close() {
 // controllers.NewControllers builds, are registered through RegisterControllers, which holds them until the state is
 // hydrated.
 func (s State) Register(ctx context.Context, m manager.Manager) error {
-	stores := []manager.Runnable{s.NodeClaims, s.Nodes, s.Pods, s.csiNodes, s.DaemonSets, s.NodePools}
+	stores := []manager.Runnable{s.NodeClaims, s.Nodes, s.Pods, s.csiNodes, s.DaemonSets, s.NodePools, s.PDBs, s.VolumeAttachments}
 	for _, k := range s.NodeClasses.Kinds() {
 		stores = append(stores, k.Store)
 	}
@@ -341,6 +382,14 @@ func (s State) Register(ctx context.Context, m manager.Manager) error {
 	}
 	if s.followsOverlays {
 		stores = append(stores, s.NodeOverlays)
+	}
+	// The CapacityBuffer store follows its source only with the CapacityBuffer feature gate, and the ResourceSlice store
+	// only without --ignore-dra-requests.
+	if s.followsBuffers {
+		stores = append(stores, s.CapacityBuffers)
+	}
+	if s.allocatesDevices {
+		stores = append(stores, s.ResourceSlices)
 	}
 	for _, store := range stores {
 		if err := m.Add(store); err != nil {

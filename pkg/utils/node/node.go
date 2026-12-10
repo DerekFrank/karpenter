@@ -40,6 +40,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
 	"sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -187,14 +188,14 @@ func ReschedulablePods(ctx context.Context, kubeClient client.Client, nodeNames 
 }
 
 // GetCurrentlyReschedulablePods grabs all pods from the passed nodes that satisfy the IsReschedulable criteria
-func GetCurrentlyReschedulablePods(ctx context.Context, kubeClient client.Client, clk clock.Clock, recorder events.Recorder, nodes ...*corev1.Node) ([]*corev1.Pod, error) {
+func GetCurrentlyReschedulablePods(ctx context.Context, kubeClient client.Client, pdbReader clusterpdb.Reader, clk clock.Clock, recorder events.Recorder, nodes ...*corev1.Node) ([]*corev1.Pod, error) {
 	nodeNames := lo.Map(nodes, func(n *corev1.Node, _ int) string { return n.Name })
 	pods, err := GetPods(ctx, kubeClient, nodeNames...)
 	if err != nil {
 		return nil, err
 	}
 
-	pdbs, err := pdb.NewLimits(ctx, kubeClient)
+	pdbs, err := pdb.NewLimits(pdbReader)
 	if err != nil {
 		return nil, fmt.Errorf("tracking PodDisruptionBudgets, %w", err)
 	}

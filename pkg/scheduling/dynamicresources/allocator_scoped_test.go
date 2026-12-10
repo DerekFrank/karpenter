@@ -32,6 +32,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -133,7 +134,7 @@ var _ = Describe("Requirement-scoped template sets", func() {
 				}},
 			},
 		)
-		alloc = dynamicresources.NewAllocator(nil, dynamicresources.AllocatedDeviceState{ExclusiveDevices: sets.New[cloudprovider.DeviceID]()}, nil, env.Overlay, nil)
+		alloc = dynamicresources.NewAllocator(nil, dynamicresources.AllocatedDeviceState{ExclusiveDevices: sets.New[cloudprovider.DeviceID]()}, nil, lookup.New(env.Overlay), nil)
 	})
 
 	It("should contribute a scoped set's requirements when one of its devices is allocated", func() {
@@ -281,7 +282,7 @@ var _ = Describe("Requirement-scoped template sets", func() {
 			)
 		}
 
-		alloc = dynamicresources.NewAllocator(nil, dynamicresources.AllocatedDeviceState{ExclusiveDevices: sets.New[cloudprovider.DeviceID]()}, bindings, env.Overlay, nil)
+		alloc = dynamicresources.NewAllocator(nil, dynamicresources.AllocatedDeviceState{ExclusiveDevices: sets.New[cloudprovider.DeviceID]()}, bindings, lookup.New(env.Overlay), nil)
 		nc := scopedNodeClaim([]string{"it-1"}, map[string][]dynamicresources.ResourceSlice{
 			"it-1": {
 				scopedSlice(gpuModeKey, "x", makeTemplate("gpu.example.com", "pool-x", "gpu-x0")),
@@ -369,7 +370,7 @@ var _ = Describe("Requirement-scoped template sets", func() {
 				deviceID("gpu.example.com", "gpus", "gpu-0").DeviceID, deviceID("gpu.example.com", "gpus", "gpu-1").DeviceID,
 			}})
 			bindings := dynamicresources.BuildAttributeBindings(map[string][]*cloudprovider.InstanceType{"test-np": {it}})
-			alloc = dynamicresources.NewAllocator(nil, dynamicresources.AllocatedDeviceState{ExclusiveDevices: sets.New[cloudprovider.DeviceID]()}, bindings, env.Overlay, nil)
+			alloc = dynamicresources.NewAllocator(nil, dynamicresources.AllocatedDeviceState{ExclusiveDevices: sets.New[cloudprovider.DeviceID]()}, bindings, lookup.New(env.Overlay), nil)
 			nc := scopedNodeClaim([]string{"it-reuse"}, map[string][]dynamicresources.ResourceSlice{"it-reuse": instanceTypeSlices(it)})
 			claim := makeClaimWithConstraints("c-bound",
 				[]resourcev1.DeviceConstraint{{MatchAttribute: new(resourcev1.FullyQualifiedName(numa))}},
@@ -389,7 +390,7 @@ var _ = Describe("Requirement-scoped template sets", func() {
 				deviceID("gpu.example.com", "gpus", "gpu-0").DeviceID,
 			}})
 			bindings := dynamicresources.BuildAttributeBindings(map[string][]*cloudprovider.InstanceType{"test-np": {it}})
-			alloc = dynamicresources.NewAllocator(nil, dynamicresources.AllocatedDeviceState{ExclusiveDevices: sets.New[cloudprovider.DeviceID]()}, bindings, env.Overlay, nil)
+			alloc = dynamicresources.NewAllocator(nil, dynamicresources.AllocatedDeviceState{ExclusiveDevices: sets.New[cloudprovider.DeviceID]()}, bindings, lookup.New(env.Overlay), nil)
 			nc := scopedNodeClaim([]string{"it-reuse"}, map[string][]dynamicresources.ResourceSlice{"it-reuse": instanceTypeSlices(it)})
 			claim := makeClaimWithConstraints("c-unbound",
 				[]resourcev1.DeviceConstraint{{MatchAttribute: new(resourcev1.FullyQualifiedName(numa))}},

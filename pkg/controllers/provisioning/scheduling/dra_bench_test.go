@@ -32,6 +32,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 )
@@ -98,7 +99,7 @@ func benchmarkDRAAllocate(b *testing.B, n int, scoped, cold bool) {
 			nc.InstanceTypeOptions = buildInstanceTypes()
 			b.StartTimer()
 		}
-		alloc := dynamicresources.NewAllocator(nil, dynamicresources.AllocatedDeviceState{ExclusiveDevices: sets.New[cloudprovider.DeviceID]()}, nil, kubeClient, nil)
+		alloc := dynamicresources.NewAllocator(nil, dynamicresources.AllocatedDeviceState{ExclusiveDevices: sets.New[cloudprovider.DeviceID]()}, nil, lookup.New(kubeClient), nil)
 		if _, err := alloc.Allocate(ctx, &draNodeClaim{nc: nc, requirements: nc.Requirements}, []*resourcev1.ResourceClaim{claim}); err != nil {
 			b.Fatal(err)
 		}

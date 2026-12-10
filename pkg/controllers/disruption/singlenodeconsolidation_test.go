@@ -250,7 +250,7 @@ func createCandidates(disruptionCost float64, nodesPerNodePool ...int) ([]*disru
 		}
 	}
 
-	limits, err := pdb.NewLimits(ctx, env.Overlay)
+	limits, err := pdb.NewLimits(cs.PDBs.Reader)
 	if err != nil {
 		return nil, err
 	}

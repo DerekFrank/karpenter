@@ -61,7 +61,7 @@ var _ = Describe("Consolidation/DRA", func() {
 	simulateConsolidation := func(nodes ...*corev1.Node) pscheduling.Results {
 		GinkgoHelper()
 		ExpectDeviceAllocationReconciled(ctx, env.Client, draController)
-		pdbs, err := pdb.NewLimits(ctx, env.Overlay)
+		pdbs, err := pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).To(Succeed())
 		nodePoolMap, nodePoolToInstanceTypesMap := disruption.BuildNodePoolMap(ctx, cs.NodePools, cloudProvider, cs.InstanceTypes)
 		candidates := lo.Map(nodes, func(node *corev1.Node, _ int) *disruption.Candidate {
@@ -349,7 +349,7 @@ var _ = Describe("Consolidation/DRA", func() {
 				nil,
 			} {
 				_, node := modeNodeClaimAndNode(labels)
-				pdbs, err := pdb.NewLimits(ctx, env.Overlay)
+				pdbs, err := pdb.NewLimits(cs.PDBs.Reader)
 				Expect(err).To(Succeed())
 				nodePoolMap, nodePoolToInstanceTypesMap := disruption.BuildNodePoolMap(ctx, cs.NodePools, cloudProvider, cs.InstanceTypes)
 				candidate, err := disruption.NewCandidate(ctx, cs.Pods.Reader, recorder, env.Clock, entryOfNode(node), pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruption.GracefulDisruptionClass)

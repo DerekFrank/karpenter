@@ -45,6 +45,7 @@ import (
 	"k8s.io/csi-translation-lib/plugins"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
@@ -110,7 +111,7 @@ func newState() {
 		clusternodepool.Fields.Disruption.Holds(cs.NodePools))
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
-	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewDevices(), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore)
+	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewDevices(), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Lookup, cs.PDBs.Reader, cs.CapacityBuffers.Reader)
 	ExpectRegistered(ctx, env, prov)
 	podController = provisioning.NewPodController(env.Overlay, prov)
 }
@@ -5785,10 +5786,10 @@ var _ = Context("Scheduling", func() {
 
 			// When IgnoreDRARequests = true (default): only appPod counts (1 CPU total)
 			ctx1 := options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(true)}))
-			topology1, err := scheduling.NewTopology(ctx1, env.Overlay, cs.Nodes.Reader, cs.Pods.Reader, nil, []*v1.NodePool{nodePool},
+			topology1, err := scheduling.NewTopology(ctx1, lookup.New(env.Overlay), cs.Nodes.Reader, cs.Pods.Reader, nil, []*v1.NodePool{nodePool},
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList()}, []*corev1.Pod{appPod})
 			Expect(err).ToNot(HaveOccurred())
-			scheduler1 := scheduling.NewScheduler(ctx1, env.Overlay, []*v1.NodePool{nodePool}, nil, cs.NodePools.Reader, cs.CapacityQuotas.Reader, nil, topology1,
+			scheduler1 := scheduling.NewScheduler(ctx1, lookup.New(env.Overlay), []*v1.NodePool{nodePool}, nil, cs.NodePools.Reader, cs.CapacityQuotas.Reader, nil, topology1,
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList()},
 				[]*corev1.Pod{draDaemonPod}, events.NewRecorder(&record.FakeRecorder{}), env.Clock, nil, nil, nil, nil)
 			results1, err := scheduler1.Solve(ctx1, []*corev1.Pod{appPod})
@@ -5798,10 +5799,10 @@ var _ = Context("Scheduling", func() {
 
 			// When IgnoreDRARequests = false: both draDaemonPod + appPod count (3+1=4 CPU total)
 			ctx2 := options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(false)}))
-			topology2, err := scheduling.NewTopology(ctx2, env.Overlay, cs.Nodes.Reader, cs.Pods.Reader, nil, []*v1.NodePool{nodePool},
+			topology2, err := scheduling.NewTopology(ctx2, lookup.New(env.Overlay), cs.Nodes.Reader, cs.Pods.Reader, nil, []*v1.NodePool{nodePool},
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList()}, []*corev1.Pod{appPod})
 			Expect(err).ToNot(HaveOccurred())
-			scheduler2 := scheduling.NewScheduler(ctx2, env.Overlay, []*v1.NodePool{nodePool}, nil, cs.NodePools.Reader, cs.CapacityQuotas.Reader, nil, topology2,
+			scheduler2 := scheduling.NewScheduler(ctx2, lookup.New(env.Overlay), []*v1.NodePool{nodePool}, nil, cs.NodePools.Reader, cs.CapacityQuotas.Reader, nil, topology2,
 				map[string][]*cloudprovider.InstanceType{nodePool.Name: cloudProvider.InstanceTypeList()},
 				[]*corev1.Pod{draDaemonPod}, events.NewRecorder(&record.FakeRecorder{}), env.Clock, nil, nil, nil, nil)
 			results2, err := scheduler2.Solve(ctx2, []*corev1.Pod{appPod})

@@ -127,14 +127,12 @@ func (p *Provisioner) updateBufferProvisioningStatus(ctx context.Context, result
 // listAllBuffers returns every CapacityBuffer; unlike listBuffersReadyForProvisioning
 // we also want to observe buffers that are NotReady so we can set their
 // Provisioning condition to False with the appropriate reason.
-func (p *Provisioner) listAllBuffers(ctx context.Context) ([]*autoscalingv1beta1.CapacityBuffer, error) {
-	list := &autoscalingv1beta1.CapacityBufferList{}
-	if err := p.kubeClient.List(ctx, list); err != nil {
-		return nil, err
-	}
-	out := make([]*autoscalingv1beta1.CapacityBuffer, 0, len(list.Items))
-	for i := range list.Items {
-		out = append(out, &list.Items[i])
+//
+// Each is a copy from the CapacityBuffer store, which the provisioner changes and patches.
+func (p *Provisioner) listAllBuffers(_ context.Context) ([]*autoscalingv1beta1.CapacityBuffer, error) {
+	var out []*autoscalingv1beta1.CapacityBuffer
+	for _, e := range p.capacityBuffers.List() {
+		out = append(out, e.Object)
 	}
 	return out, nil
 }

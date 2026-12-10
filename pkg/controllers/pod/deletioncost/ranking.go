@@ -35,6 +35,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	disruptionutils "sigs.k8s.io/karpenter/pkg/utils/disruption"
@@ -49,7 +50,7 @@ import (
 // has its annotations cleared. nodeClaims holds the nodes it ranks, podsByNode
 // their pods, and nodePools count the same managed nodes per NodePool for the
 // disruption budgets bounding groupBC.
-func RankNodes(ctx context.Context, kubeClient client.Client, clk clock.Clock, nodeClaims *nodeclaim.Store, podsByNode clusterpod.Reader, nodePools *clusternodepool.Store, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType) (groupA, groupBC, groupD []nodeclaim.Entry, err error) {
+func RankNodes(ctx context.Context, pdbReader clusterpdb.Reader, clk clock.Clock, nodeClaims *nodeclaim.Store, podsByNode clusterpod.Reader, nodePools *clusternodepool.Store, nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType) (groupA, groupBC, groupD []nodeclaim.Entry, err error) {
 	// PDC only annotates pods on nodes Karpenter owns, the nodes the budgets
 	// count: the launched NodeClaims. An unmanaged node with a deletion
 	// timestamp would otherwise reach Group A and get MinInt32 written on every
@@ -61,7 +62,7 @@ func RankNodes(ctx context.Context, kubeClient client.Client, clk clock.Clock, n
 		return nil, nil, nil, nil
 	}
 
-	pdbs, err := pdb.NewLimits(ctx, kubeClient)
+	pdbs, err := pdb.NewLimits(pdbReader)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("listing pod disruption budgets, %w", err)
 	}

@@ -46,6 +46,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -69,6 +70,7 @@ type Controller struct {
 	cloudProvider cloudprovider.CloudProvider
 	nodeClaims    *nodeclaim.Store
 	podsByNode    clusterpod.Reader
+	pdbs          clusterpdb.Reader
 	nodePools     *nodepool.Store
 	instanceTypes *instancetype.Stores
 	queue         *Queue
@@ -87,6 +89,7 @@ func NewController(
 	cloudProvider cloudprovider.CloudProvider,
 	nodeClaims *nodeclaim.Store,
 	podsByNode clusterpod.Reader,
+	pdbs clusterpdb.Reader,
 	nodePools *nodepool.Store,
 	instanceTypes *instancetype.Stores,
 	queue *Queue,
@@ -98,6 +101,7 @@ func NewController(
 		cloudProvider: cloudProvider,
 		nodeClaims:    nodeClaims,
 		podsByNode:    podsByNode,
+		pdbs:          pdbs,
 		nodePools:     nodePools,
 		queue:         queue,
 	}
@@ -151,7 +155,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	// Shared with consolidation so both resolve instance types identically.
 	nodePoolMap, nodePoolToInstanceTypesMap := disruption.BuildNodePoolMap(ctx, c.nodePools, c.cloudProvider, c.instanceTypes)
 
-	groupA, groupBC, groupD, err := RankNodes(ctx, c.kubeClient, c.clock, c.nodeClaims, c.podsByNode, c.nodePools, nodePoolMap, nodePoolToInstanceTypesMap)
+	groupA, groupBC, groupD, err := RankNodes(ctx, c.pdbs, c.clock, c.nodeClaims, c.podsByNode, c.nodePools, nodePoolMap, nodePoolToInstanceTypesMap)
 	if err != nil {
 		return reconciler.Result{}, fmt.Errorf("ranking nodes, %w", err)
 	}

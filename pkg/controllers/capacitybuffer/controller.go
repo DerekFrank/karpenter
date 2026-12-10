@@ -23,26 +23,24 @@ import (
 
 	"github.com/awslabs/operatorpkg/reasonable"
 	"github.com/samber/lo"
-	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	clustercapacitybuffer "sigs.k8s.io/karpenter/pkg/cluster/capacitybuffer"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
 
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
-	"sigs.k8s.io/karpenter/pkg/utils/apps"
 )
 
 // ProvisionerTrigger is the minimal surface of the provisioner that the buffer
@@ -64,13 +62,20 @@ type Controller struct {
 	kubeClient      client.Client
 	trigger         ProvisionerTrigger
 	virtualPodCache *virtualpods.Cache
+	// buffers are the CapacityBuffers, which the controller wakes on and reads, and lookup resolves the PodTemplate or
+	// workload each names, which no store holds.
+	buffers clustercapacitybuffer.Reader
+	lookup  *lookup.Lookup
 }
 
-func NewController(kubeClient client.Client, trigger ProvisionerTrigger, virtualPodCache *virtualpods.Cache) *Controller {
+func NewController(kubeClient client.Client, trigger ProvisionerTrigger, virtualPodCache *virtualpods.Cache, buffers clustercapacitybuffer.Reader,
+	lookups *lookup.Lookup) *Controller {
 	return &Controller{
 		kubeClient:      kubeClient,
 		trigger:         trigger,
 		virtualPodCache: virtualPodCache,
+		buffers:         buffers,
+		lookup:          lookups,
 	}
 }
 
@@ -81,17 +86,17 @@ func (c *Controller) Name() string {
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
 
-	cb := &autoscalingv1beta1.CapacityBuffer{}
-	if err := c.kubeClient.Get(ctx, req.NamespacedName, cb); err != nil {
-		if errors.IsNotFound(err) {
-			// The buffer was deleted; drop its virtual pods from the cache and
-			// wake the provisioner so it refreshes cluster state (e.g.
-			// bufferPodCounts).
-			c.virtualPodCache.RemoveEntry(req.NamespacedName)
-			c.trigger.TriggerReconcile()
-		}
-		return reconcile.Result{}, client.IgnoreNotFound(err)
+	// The store's copy of the buffer, which the controller changes and patches.
+	e, ok := c.buffers.Get(req.NamespacedName)
+	if !ok {
+		// The buffer was deleted; drop its virtual pods from the cache and
+		// wake the provisioner so it refreshes cluster state (e.g.
+		// bufferPodCounts).
+		c.virtualPodCache.RemoveEntry(req.NamespacedName)
+		c.trigger.TriggerReconcile()
+		return reconcile.Result{}, nil
 	}
+	cb := e.Object
 
 	stored := cb.DeepCopy()
 
@@ -137,67 +142,17 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	return reconcile.Result{RequeueAfter: 30 * time.Second}, nil //statelint:poll the PodTemplates and workloads the buffer resolves, which no store holds
 }
 
-const (
-	// podTemplateRefIndex indexes CapacityBuffers by spec.podTemplateRef.name.
-	podTemplateRefIndex = "spec.podTemplateRef.name"
-	// scalableRefIndex indexes CapacityBuffers by the workload their spec.scalableRef names, keyed by scalableRefKey.
-	scalableRefIndex = "spec.scalableRef"
-)
-
-// scalableRefKey identifies a workload for scalableRefIndex. An empty group means apps, as in apps.ResolveScalableRef.
-func scalableRefKey(group, kind, name string) string {
-	return fmt.Sprintf("%s/%s/%s", lo.CoalesceOrEmpty(group, appsv1.GroupName), kind, name)
-}
-
-// indexFields registers the field indexes the watch mappers list buffers by.
-func indexFields(ctx context.Context, indexer client.FieldIndexer) error {
-	if err := indexer.IndexField(ctx, &autoscalingv1beta1.CapacityBuffer{}, podTemplateRefIndex, func(o client.Object) []string {
-		if ref := o.(*autoscalingv1beta1.CapacityBuffer).Spec.PodTemplateRef; ref != nil {
-			return []string{ref.Name}
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("indexing %s, %w", podTemplateRefIndex, err)
-	}
-	if err := indexer.IndexField(ctx, &autoscalingv1beta1.CapacityBuffer{}, scalableRefIndex, func(o client.Object) []string {
-		if ref := o.(*autoscalingv1beta1.CapacityBuffer).Spec.ScalableRef; ref != nil {
-			return []string{scalableRefKey(ref.APIGroup, ref.Kind, ref.Name)}
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("indexing %s, %w", scalableRefIndex, err)
-	}
-	return nil
-}
-
-func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
-	if err := indexFields(ctx, m.GetFieldIndexer()); err != nil {
-		return err
-	}
-	return controllerruntime.NewControllerManagedBy(m).
+// Register wakes the controller on each change of a buffer, from the CapacityBuffer store, and of the PodTemplate or
+// the workload a buffer resolves its pod shape from (clustercapacitybuffer.WorkloadSources). A buffer whose
+// scalableRef doesn't exist yet otherwise only re-resolves on its periodic requeue.
+func (c *Controller) Register(_ context.Context, m manager.Manager) error {
+	b := controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		For(&autoscalingv1beta1.CapacityBuffer{}).
-		Watches(
-			&v1.PodTemplate{},
-			handler.EnqueueRequestsFromMapFunc(c.podTemplateToBuffers),
-		).
-		// A buffer whose scalableRef doesn't exist yet otherwise only re-resolves on its periodic requeue. Spec changes
-		// (including replicas) bump generation; status-only updates can't change the resolved shape or replica count.
-		Watches(
-			&appsv1.Deployment{},
-			handler.EnqueueRequestsFromMapFunc(c.scalableRefToBuffers(autoscalingv1beta1.KindDeployment)),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
-		).
-		Watches(
-			&appsv1.StatefulSet{},
-			handler.EnqueueRequestsFromMapFunc(c.scalableRefToBuffers(autoscalingv1beta1.KindStatefulSet)),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
-		).
-		Watches(
-			&appsv1.ReplicaSet{},
-			handler.EnqueueRequestsFromMapFunc(c.scalableRefToBuffers(autoscalingv1beta1.KindReplicaSet)),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
-		).
+		WatchesRawSource(c.buffers.Source(nil))
+	for _, src := range clustercapacitybuffer.WorkloadSources(m, c.buffers) {
+		b = b.WatchesRawSource(src)
+	}
+	return b.
 		WithOptions(controller.Options{
 			MaxConcurrentReconciles: 10,
 			RateLimiter:             reasonable.RateLimiter(),
@@ -205,24 +160,14 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 		Complete(c)
 }
 
-func (c *Controller) podTemplateToBuffers(ctx context.Context, obj client.Object) []reconcile.Request {
-	return c.buffersMatching(ctx, obj.GetNamespace(), podTemplateRefIndex, obj.GetName())
+func (c *Controller) podTemplateToBuffers(_ context.Context, obj client.Object) []reconcile.Request {
+	return clustercapacitybuffer.OfPodTemplate(c.buffers, obj)
 }
 
 func (c *Controller) scalableRefToBuffers(kind string) handler.MapFunc {
-	return func(ctx context.Context, obj client.Object) []reconcile.Request {
-		return c.buffersMatching(ctx, obj.GetNamespace(), scalableRefIndex, scalableRefKey(appsv1.GroupName, kind, obj.GetName()))
+	return func(_ context.Context, obj client.Object) []reconcile.Request {
+		return clustercapacitybuffer.OfWorkload(c.buffers, kind, obj)
 	}
-}
-
-func (c *Controller) buffersMatching(ctx context.Context, namespace, index, value string) []reconcile.Request {
-	buffers := &autoscalingv1beta1.CapacityBufferList{}
-	if err := c.kubeClient.List(ctx, buffers, client.InNamespace(namespace), client.MatchingFields{index: value}); err != nil {
-		return nil
-	}
-	return lo.Map(buffers.Items, func(cb autoscalingv1beta1.CapacityBuffer, _ int) reconcile.Request {
-		return reconcile.Request{NamespacedName: types.NamespacedName{Name: cb.Name, Namespace: cb.Namespace}}
-	})
 }
 
 // resolveAndUpdateStatus resolves the buffer's pod spec, computes replicas, and
@@ -237,7 +182,7 @@ func (c *Controller) resolveAndUpdateStatus(ctx context.Context, cb *autoscaling
 		return false, nil, nil
 	}
 
-	result, err := apps.ResolveCapacityBuffer(ctx, c.kubeClient, cb)
+	result, err := c.lookup.CapacityBuffer(ctx, cb)
 	if err != nil {
 		reason := ReasonScalableRefNotFound
 		if cb.Spec.PodTemplateRef != nil {

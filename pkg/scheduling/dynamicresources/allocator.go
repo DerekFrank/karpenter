@@ -32,7 +32,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	dracel "k8s.io/dynamic-resource-allocation/cel"
 	"k8s.io/klog/v2"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -49,7 +48,7 @@ const allocateTimeout = 5 * time.Second
 type Allocator struct {
 	allocationTracker *AllocationTracker
 	attributeBindings AttributeBindings
-	kubeClient        client.Client
+	deviceClasses     DeviceClasses
 
 	// inClusterSlices represents the set of ResourceSlices that are already present on the API server.
 	inClusterSlices []ResourceSlice
@@ -157,7 +156,7 @@ func NewAllocator(
 	inClusterSlices []ResourceSlice,
 	allocatedState AllocatedDeviceState,
 	attributeBindings AttributeBindings,
-	kubeClient client.Client,
+	deviceClasses DeviceClasses,
 	deletingPodUIDs sets.Set[types.UID],
 ) *Allocator {
 	if deletingPodUIDs == nil {
@@ -166,7 +165,7 @@ func NewAllocator(
 	a := &Allocator{
 		allocationTracker:       NewAllocationTracker(allocatedState),
 		attributeBindings:       attributeBindings,
-		kubeClient:              kubeClient,
+		deviceClasses:           deviceClasses,
 		inClusterSlices:         inClusterSlices,
 		poolCache:               make(map[NodeClaimID][]*Pool),
 		claimAllocationMetadata: make(map[ResourceClaimID]*ResourceClaimAllocationMetadata),
@@ -366,7 +365,7 @@ func (a *Allocator) Allocate(
 	// set per-IT before each DFS run since it depends on the instance type.
 	child.claimData = make([]*ClaimData, len(classifyRes.unallocatedClaims))
 	for i, claim := range classifyRes.unallocatedClaims {
-		cd, err := ValidateClaimRequest(ctx, a.kubeClient, claim, pools, templateDevicesByIT, child.celCache, nil)
+		cd, err := ValidateClaimRequest(ctx, a.deviceClasses, claim, pools, templateDevicesByIT, child.celCache, nil)
 		if err != nil {
 			return nil, fmt.Errorf("validating claim %q: %w", claim.Name, err)
 		}

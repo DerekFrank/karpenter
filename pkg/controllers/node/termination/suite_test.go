@@ -93,7 +93,7 @@ var _ = BeforeEach(func() {
 	nodeState = clusterState.Nodes
 	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, clusterState.NodeClaims.Reader)
 	terminationController = termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, clusterState.Pods, queue, recorder), recorder, nodeState,
-		clusterState.Pods.Reader, clusterState.NodeClaims)
+		clusterState.Pods.Reader, clusterState.NodeClaims, clusterState.VolumeAttachments.Reader)
 })
 
 var _ = AfterSuite(func() {
@@ -1114,7 +1114,7 @@ var _ = Describe("Termination Wakes", func() {
 		ctx := options.ToContext(ctx, test.Options())
 		nodes = nodeState
 		c := termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, clusterState.Pods, queue, recorder), recorder, nodes,
-			clusterState.Pods.Reader, clusterState.NodeClaims)
+			clusterState.Pods.Reader, clusterState.NodeClaims, clusterState.VolumeAttachments.Reader)
 		m, err := controllerruntime.NewManager(env.Config, controllerruntime.Options{
 			Scheme:     scheme.Scheme,
 			Metrics:    metricsserver.Options{BindAddress: "0"},

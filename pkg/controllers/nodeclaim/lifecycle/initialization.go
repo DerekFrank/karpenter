@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cluster/resourceslice"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
@@ -43,6 +44,9 @@ import (
 type Initialization struct {
 	kubeClient client.Client
 	clock      clock.Clock
+	// resourceSlices are the ResourceSlices, by the Node each is local to, whose pools tell whether a Node's DRA drivers
+	// have published.
+	resourceSlices resourceslice.Reader
 }
 
 // Reconcile checks for initialization based on if:
@@ -161,44 +165,21 @@ func (i *Initialization) draDriverPoolsPublished(ctx context.Context, node *core
 	if _, ok := nodeClaim.Annotations[v1.DRADriversAnnotationKey]; !ok {
 		return "", true, nil
 	}
-	slices, err := i.resourceSlicesForNode(ctx, node)
-	if err != nil {
-		return "", false, err
-	}
-	driver, ok := DRADriversPublished(nodeClaim, slices)
+	driver, ok := DRADriversPublished(nodeClaim, i.resourceSlicesForNode(node))
 	return driver, ok, nil
 }
 
-// resourceSlicesForNode lists the ResourceSlices belonging to the given node. A slice belongs to the node when it pins
-// itself via spec.nodeName or carries a Node owner reference naming the node — the two forms node-local DRA drivers
-// use. Cluster-wide (AllNodes) slices are not node-owned and are intentionally excluded.
-func (i *Initialization) resourceSlicesForNode(ctx context.Context, node *corev1.Node) ([]resourcev1.ResourceSlice, error) {
-	sliceList := &resourcev1.ResourceSliceList{}
-	if err := i.kubeClient.List(ctx, sliceList); err != nil {
-		return nil, fmt.Errorf("listing resourceslices, %w", err)
+// resourceSlicesForNode returns the ResourceSlices local to the given node, read-only, from the ResourceSlice store's
+// index of them by Node (resourceslice.ByNode): a slice is local to the node when it pins itself via spec.nodeName or
+// carries a Node owner reference naming the node, the two forms node-local DRA drivers use. Cluster-wide (AllNodes)
+// slices are not node-owned and are intentionally excluded.
+func (i *Initialization) resourceSlicesForNode(node *corev1.Node) []resourcev1.ResourceSlice {
+	slices := resourceslice.OfNode(i.resourceSlices, node.Name)
+	out := make([]resourcev1.ResourceSlice, 0, len(slices))
+	for _, slice := range slices {
+		out = append(out, *slice)
 	}
-	var slices []resourcev1.ResourceSlice
-	for i := range sliceList.Items {
-		slice := &sliceList.Items[i]
-		if sliceBelongsToNode(slice, node.Name) {
-			slices = append(slices, *slice)
-		}
-	}
-	return slices, nil
-}
-
-// sliceBelongsToNode reports whether a ResourceSlice is local to the named node, via spec.nodeName or a Node owner
-// reference.
-func sliceBelongsToNode(slice *resourcev1.ResourceSlice, nodeName string) bool {
-	if lo.FromPtr(slice.Spec.NodeName) == nodeName {
-		return true
-	}
-	for _, ref := range slice.OwnerReferences {
-		if ref.Kind == "Node" && ref.Name == nodeName {
-			return true
-		}
-	}
-	return false
+	return out
 }
 
 // DRADriversPublished checks whether every DRA driver recorded in the NodeClaim's requested-dra-drivers annotation has published

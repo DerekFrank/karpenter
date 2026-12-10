@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"testing"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
@@ -87,7 +88,7 @@ func BenchmarkNewTopologyExistingNodes(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				if _, err := scheduling.NewTopology(ctx, kubeClient, state.Nodes.Reader, state.Pods.Reader, views, nodePools, itsByNP, pods); err != nil {
+				if _, err := scheduling.NewTopology(ctx, lookup.New(kubeClient), state.Nodes.Reader, state.Pods.Reader, views, nodePools, itsByNP, pods); err != nil {
 					b.Fatalf("creating topology: %s", err)
 				}
 			}

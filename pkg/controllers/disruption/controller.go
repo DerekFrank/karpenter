@@ -305,7 +305,7 @@ func (c *Controller) disrupt(ctx context.Context, disruption Method) (bool, erro
 		metrics.ReasonLabel:    strings.ToLower(string(disruption.Reason())),
 		ConsolidationTypeLabel: disruption.ConsolidationType(),
 	})()
-	candidates, nodePoolTotals, err := GetCandidatesWithTotals(ctx, c.nodeClaims, c.podsByNode, c.instanceTypes, c.kubeClient,
+	candidates, nodePoolTotals, err := GetCandidatesWithTotals(ctx, c.nodeClaims, c.podsByNode, c.instanceTypes, c.provisioner.PDBs(),
 		c.recorder, c.clock, c.cloudProvider, disruption.ShouldDisrupt, disruption.Class(), c.queue, c.nodePools)
 	if err != nil {
 		return false, fmt.Errorf("determining candidates, %w", err)

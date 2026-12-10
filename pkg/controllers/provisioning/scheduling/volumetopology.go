@@ -28,9 +28,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/component-helpers/storage/volume"
 	"k8s.io/klog/v2"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/operator/logging"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	volumeutil "sigs.k8s.io/karpenter/pkg/utils/volume"
@@ -45,12 +45,28 @@ var UnsupportedProvisioners = sets.New[string]()
 // created by Karpenter will never satisfy the topology requirement.
 var UnsupportedTopologyKeys = sets.New[string]()
 
-func NewVolumeTopology(kubeClient client.Client) *VolumeTopology {
-	return &VolumeTopology{kubeClient: kubeClient}
+func NewVolumeTopology(lookups *lookup.Lookup) *VolumeTopology {
+	return &VolumeTopology{lookup: lookups}
 }
 
+// VolumeTopology reads the PVCs, PersistentVolumes and StorageClasses of the pods' volumes, which it validates and takes
+// the topology requirements of, through lookup: it reads each PVC's status, annotations and deletion as well as its
+// volume, which the PVC store doesn't hold.
 type VolumeTopology struct {
-	kubeClient client.Client
+	lookup *lookup.Lookup
+}
+
+// persistentVolumeClaim returns the PVC of the pod's volume, or nil for a volume without one.
+func (v *VolumeTopology) persistentVolumeClaim(ctx context.Context, pod *v1.Pod, volume v1.Volume) (*v1.PersistentVolumeClaim, error) {
+	name := volumeutil.PersistentVolumeClaimName(pod, volume)
+	if name == "" {
+		return nil, nil
+	}
+	pvc, err := v.lookup.PersistentVolumeClaim(ctx, types.NamespacedName{Namespace: pod.Namespace, Name: name})
+	if err != nil {
+		return nil, serrors.Wrap(fmt.Errorf("getting persistent volume claim, %w", err), "PersistentVolumeClaim", klog.KRef("", name))
+	}
+	return pvc, nil
 }
 
 // GetRequirements returns the volume topology requirements for the pod as a list of alternatives.
@@ -141,7 +157,7 @@ func mergeVolumeRequirements(existing, volReq scheduling.Requirements) schedulin
 }
 
 func (v *VolumeTopology) getRequirements(ctx context.Context, pod *v1.Pod, volume v1.Volume) ([]scheduling.Requirements, error) {
-	pvc, err := volumeutil.GetPersistentVolumeClaim(ctx, v.kubeClient, pod, volume)
+	pvc, err := v.persistentVolumeClaim(ctx, pod, volume)
 	if err != nil {
 		return nil, fmt.Errorf("discovering persistent volume claim, %w", err)
 	}
@@ -170,8 +186,8 @@ func (v *VolumeTopology) getRequirements(ctx context.Context, pod *v1.Pod, volum
 }
 
 func (v *VolumeTopology) getStorageClassRequirements(ctx context.Context, storageClassName string) ([]scheduling.Requirements, error) {
-	storageClass := &storagev1.StorageClass{}
-	if err := v.kubeClient.Get(ctx, types.NamespacedName{Name: storageClassName}, storageClass); err != nil {
+	storageClass, err := v.lookup.StorageClass(ctx, storageClassName)
+	if err != nil {
 		return nil, serrors.Wrap(fmt.Errorf("getting storage class, %w", err), "StorageClass", klog.KRef("", storageClassName))
 	}
 	var alternatives []scheduling.Requirements
@@ -189,8 +205,8 @@ func (v *VolumeTopology) getStorageClassRequirements(ctx context.Context, storag
 }
 
 func (v *VolumeTopology) getPersistentVolumeRequirements(ctx context.Context, pod *v1.Pod, volumeName string) ([]scheduling.Requirements, error) {
-	pv := &v1.PersistentVolume{}
-	if err := v.kubeClient.Get(ctx, types.NamespacedName{Name: volumeName, Namespace: pod.Namespace}, pv); err != nil {
+	pv, err := v.lookup.PersistentVolume(ctx, volumeName)
+	if err != nil {
 		return nil, serrors.Wrap(fmt.Errorf("getting persistent volume, %w", err), "PersistentVolume", klog.KRef("", volumeName))
 	}
 	if pv.Spec.NodeAffinity == nil || pv.Spec.NodeAffinity.Required == nil {
@@ -225,7 +241,7 @@ func (v *VolumeTopology) getPersistentVolumeRequirements(ctx context.Context, po
 // PVCs (e.g. the PVC is not found or references an unknown storage class).
 func (v *VolumeTopology) ValidatePersistentVolumeClaims(ctx context.Context, pod *v1.Pod) error {
 	for _, vol := range pod.Spec.Volumes {
-		pvc, err := volumeutil.GetPersistentVolumeClaim(ctx, v.kubeClient, pod, vol)
+		pvc, err := v.persistentVolumeClaim(ctx, pod, vol)
 		if err != nil {
 			return err
 		}
@@ -257,8 +273,8 @@ func (v *VolumeTopology) ValidatePersistentVolumeClaims(ctx context.Context, pod
 			if storageClassName == "" {
 				return serrors.Wrap(fmt.Errorf("unbound pvc must define a storage class"), "PersistentVolumeClaim", klog.KObj(pvc), "StorageClass", klog.KRef("", storageClassName))
 			}
-			storageClass := &storagev1.StorageClass{}
-			if err = v.kubeClient.Get(ctx, types.NamespacedName{Name: storageClassName}, storageClass); err != nil {
+			storageClass, err := v.lookup.StorageClass(ctx, storageClassName)
+			if err != nil {
 				return serrors.Wrap(fmt.Errorf("failed to validate pvc, failed to get storage class, %w", err), "PersistentVolumeClaim", klog.KObj(pvc), "StorageClass", klog.KRef("", storageClassName))
 			}
 			// Ignore pods than have unbound pvc for volumeBindingMode immediate
@@ -276,7 +292,7 @@ func (v *VolumeTopology) ValidatePersistentVolumeClaims(ctx context.Context, pod
 			}
 		}
 		// Finally, validate that the driver is in the set of supported drivers
-		driver, err := scheduling.ResolveDriver(log.IntoContext(ctx, logging.NopLogger), v.kubeClient, pod, vol.Name, pvc, lo.FromPtr(pvc.Spec.StorageClassName))
+		driver, err := v.lookup.Driver(log.IntoContext(ctx, logging.NopLogger), pod, vol.Name, pvc)
 		if err != nil {
 			return serrors.Wrap(fmt.Errorf("failed to validate pvc, %w", err), "PersistentVolumeClaim", klog.KObj(pvc), "StorageClass", klog.KRef("", storageClassName))
 		}
@@ -290,8 +306,8 @@ func (v *VolumeTopology) ValidatePersistentVolumeClaims(ctx context.Context, pod
 func (v *VolumeTopology) validateVolume(ctx context.Context, volumeName string) error {
 	// we have a volume name, so ensure that it exists
 	if volumeName != "" {
-		pv := &v1.PersistentVolume{}
-		if err := v.kubeClient.Get(ctx, types.NamespacedName{Name: volumeName}, pv); err != nil {
+		pv, err := v.lookup.PersistentVolume(ctx, volumeName)
+		if err != nil {
 			return err
 		}
 		if !pv.DeletionTimestamp.IsZero() {

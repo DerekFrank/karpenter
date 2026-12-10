@@ -73,6 +73,10 @@ func (s State) unsynced() string {
 		{"Cluster", s.Cluster.Synced},
 		{"NodePools", s.NodePools.Synced},
 		{"CapacityQuotas", s.CapacityQuotas.Synced},
+		{"PodDisruptionBudgets", s.PDBs.Synced},
+		{"VolumeAttachments", s.VolumeAttachments.Synced},
+		{"ResourceSlices", s.ResourceSlices.Synced},
+		{"CapacityBuffers", s.CapacityBuffers.Synced},
 	}
 	if s.allocatesDevices {
 		stores = append(stores, struct {
