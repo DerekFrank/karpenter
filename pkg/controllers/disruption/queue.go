@@ -27,6 +27,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/awslabs/operatorpkg/serrors"
@@ -35,7 +36,6 @@ import (
 	"go.uber.org/multierr"
 	"golang.org/x/time/rate"
 	"k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
@@ -105,6 +105,7 @@ type Queue struct {
 	kubeClient         client.Client
 	recorder           events.Recorder
 	nodeClaims         *clusternodeclaim.Store
+	nodes              clusternode.Reader
 	nodePools          *nodepool.Store
 	clock              clock.Clock
 	provisioner        *provisioning.Provisioner
@@ -120,9 +121,9 @@ type Queue struct {
 }
 
 // NewQueue creates a queue that will asynchronously orchestrate disruption commands, marking their candidates on
-// nodeClaims for deletion and holding their budgets on nodePools, and recording drift outcomes in backoff. Repair and
-// static drift reserve their replacements through replicas.
-func NewQueue(kubeClient client.Client, recorder events.Recorder, nodeClaims *clusternodeclaim.Store, nodePools *nodepool.Store,
+// nodeClaims for deletion and holding their budgets on nodePools, and recording drift outcomes in backoff. It taints
+// the candidates' Nodes, read from nodes. Repair and static drift reserve their replacements through replicas.
+func NewQueue(kubeClient client.Client, recorder events.Recorder, nodeClaims *clusternodeclaim.Store, nodes clusternode.Reader, nodePools *nodepool.Store,
 	clock clock.Clock, provisioner *provisioning.Provisioner, replicas *nodepool.Replicas, backoff *DriftBackoff,
 ) *Queue {
 	queue := &Queue{
@@ -133,6 +134,7 @@ func NewQueue(kubeClient client.Client, recorder events.Recorder, nodeClaims *cl
 		kubeClient:         kubeClient,
 		recorder:           recorder,
 		nodeClaims:         nodeClaims,
+		nodes:              nodes,
 		nodePools:          nodePools,
 		clock:              clock,
 		provisioner:        provisioner,
@@ -161,13 +163,17 @@ func (q *Queue) Register(ctx context.Context, m manager.Manager) error {
 			),
 			MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 100, 1000),
 		}).
-		Complete(reconcile.AsReconciler(m.GetClient(), q))
+		Complete(q)
 }
 
-func (q *Queue) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {
+// Reconcile runs the command of the candidate NodeClaim the request names, while the NodeClaim store holds it.
+func (q *Queue) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, q.Name())
+	if _, ok := q.nodeClaims.Get(req.Name, client.UnsafeDisableDeepCopy); !ok {
+		return reconcile.Result{}, nil
+	}
 	q.RLock()
-	cmd, exists := q.NodeClaimToCommand[nodeClaim.Name]
+	cmd, exists := q.NodeClaimToCommand[req.Name]
 	q.RUnlock()
 	if !exists {
 		log.FromContext(ctx).Error(fmt.Errorf("no command found"), "")
@@ -193,8 +199,8 @@ func (q *Queue) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconci
 			ConsolidationTypeLabel: cmd.ConsolidationType(),
 		})
 		entries := lo.Map(cmd.Candidates, func(c *Candidate, _ int) clusternodeclaim.Entry { return c.Entry })
-		multiErr := multierr.Combine(err, RequireNoScheduleTaint(ctx, q.kubeClient, false, entries...))
-		multiErr = multierr.Combine(multiErr, ClearNodeClaimsCondition(ctx, q.kubeClient, q.clock, v1.ConditionTypeDisruptionReason, entries...))
+		multiErr := multierr.Combine(err, RequireNoScheduleTaint(ctx, q.kubeClient, q.nodes, false, entries...))
+		multiErr = multierr.Combine(multiErr, ClearNodeClaimsCondition(ctx, q.kubeClient, q.nodeClaims.Reader, q.clock, v1.ConditionTypeDisruptionReason, entries...))
 		// Log the error
 		log.FromContext(ctx).Error(multiErr, "failed terminating nodes while executing a disruption command")
 	} else {
@@ -259,18 +265,14 @@ func (q *Queue) waitOrTerminate(ctx context.Context, cmd *Command) (err error) {
 		if cmd.Replacements[i].Initialized {
 			continue
 		}
-		// Get the nodeclaim
-		nodeClaim := &v1.NodeClaim{}
-		if err := q.kubeClient.Get(ctx, types.NamespacedName{Name: cmd.Replacements[i].Name}, nodeClaim); err != nil {
-			// The NodeClaim got deleted after an initial eventual consistency delay
-			// This means that there was an ICE error or the Node initializationTTL expired
-			// In this case, the error is unrecoverable, so don't requeue.
-			if _, held := q.nodeClaims.Get(cmd.Replacements[i].Name, client.UnsafeDisableDeepCopy); errors.IsNotFound(err) && !held {
-				return NewUnrecoverableError(fmt.Errorf("replacement was deleted, %w", err))
-			}
-			waitErrs[i] = fmt.Errorf("getting node claim, %w", err)
-			continue
+		// The queue created the replacement through the overlay, so the store holds it from then on. A replacement the
+		// store no longer holds was deleted, after an ICE error or its Node's initializationTTL expired: the error is
+		// unrecoverable, so don't requeue. The NodeClaim is a copy, since reading its conditions may change it.
+		e, ok := q.nodeClaims.Get(cmd.Replacements[i].Name)
+		if !ok {
+			return NewUnrecoverableError(serrors.Wrap(fmt.Errorf("replacement was deleted"), "NodeClaim", klog.KRef("", cmd.Replacements[i].Name)))
 		}
+		nodeClaim := e.Object
 		// We emitted this event when disruption was blocked on launching/termination.
 		// This does not block other forms of deprovisioning, but we should still emit this.
 		q.recorder.Publish(disruptionevents.Launching(nodeClaim, string(cmd.Reason())))
@@ -298,10 +300,12 @@ func (q *Queue) waitOrTerminate(ctx context.Context, cmd *Command) (err error) {
 		if tgp := cmd.Candidates[i].TerminationGracePeriod; tgp != nil {
 			deadline := q.clock.Now().Add(*tgp)
 			if err := retry.OnError(retry.DefaultBackoff, errors.IsConflict, func() error {
-				stored := &v1.NodeClaim{}
-				if err := q.kubeClient.Get(ctx, client.ObjectKeyFromObject(cmd.Candidates[i].NodeClaim), stored); err != nil {
-					return client.IgnoreNotFound(err)
+				// A copy of the store's NodeClaim, which the patch writes into.
+				e, ok := q.nodeClaims.Get(cmd.Candidates[i].NodeClaim.Name)
+				if !ok {
+					return nil
 				}
+				stored := e.Object
 				if err := nodeclaimutils.TightenTerminationTimestampAnnotation(ctx, q.kubeClient, stored, deadline); err != nil {
 					return err
 				}
@@ -369,16 +373,17 @@ func recordCandidateDisrupted(cmd *Command, candidate *Candidate) {
 func (q *Queue) markDisrupted(ctx context.Context, cmd *Command) ([]*Candidate, error) {
 	errs := make([]error, len(cmd.Candidates))
 	workqueue.ParallelizeUntil(ctx, len(cmd.Candidates), len(cmd.Candidates), func(i int) {
-		if err := RequireNoScheduleTaint(ctx, q.kubeClient, true, cmd.Candidates[i].Entry); err != nil {
+		if err := RequireNoScheduleTaint(ctx, q.kubeClient, q.nodes, true, cmd.Candidates[i].Entry); err != nil {
 			errs[i] = serrors.Wrap(fmt.Errorf("tainting nodes, %w", err), "taint", pretty.Taint(v1.DisruptedNoScheduleTaint))
 			return
 		}
-		// refresh nodeclaim before updating status
-		nodeClaim := &v1.NodeClaim{}
+		// Refresh the NodeClaim before updating its status: a copy of the store's, which the patch writes into.
 		if err := retry.OnError(retry.DefaultBackoff, func(err error) bool { return client.IgnoreNotFound(err) != nil }, func() error {
-			if e := q.kubeClient.Get(ctx, client.ObjectKeyFromObject(cmd.Candidates[i].NodeClaim), nodeClaim); e != nil {
-				return e
+			e, ok := q.nodeClaims.Get(cmd.Candidates[i].NodeClaim.Name)
+			if !ok {
+				return nil
 			}
+			nodeClaim := e.Object
 			stored := nodeClaim.DeepCopy()
 			nodeClaim.StatusConditions(status.WithClock(q.clock)).SetTrueWithReason(v1.ConditionTypeDisruptionReason, string(cmd.Reason()), string(cmd.Reason()))
 			// The merge patch replaces the whole conditions list, so it's locked to the version it read: a condition

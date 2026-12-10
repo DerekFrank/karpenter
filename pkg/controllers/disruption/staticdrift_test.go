@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -161,7 +162,7 @@ var _ = Describe("StaticDrift", func() {
 			Expect(cmds).To(HaveLen(2))
 			for _, cmd := range cmds {
 				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
-				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
+				ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 				// Cascade any deletion of the nodeClaims to the nodes
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
 			}
@@ -219,7 +220,7 @@ var _ = Describe("StaticDrift", func() {
 			Expect(cmds).To(HaveLen(1))
 			for _, cmd := range cmds {
 				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
-				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
+				ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 
 				// Cascade any deletion of the nodeClaims to the nodes
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
@@ -374,7 +375,7 @@ var _ = Describe("StaticDrift", func() {
 			// Execute the commands
 			for _, cmd := range cmds {
 				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
-				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
+				ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 				// Cascade any deletion of the nodeClaims to the nodes
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
 			}
@@ -483,7 +484,7 @@ var _ = Describe("StaticDrift", func() {
 			Expect(recorder.Calls(events.DisruptionBlocked)).To(Equal(0))
 			for _, cmd := range cmds {
 				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
-				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
+				ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 				// Cascade any deletion of the nodeClaims to the nodes
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
 			}
@@ -540,7 +541,7 @@ var _ = Describe("StaticDrift", func() {
 			Expect(cmds).To(HaveLen(2))
 			for _, cmd := range cmds {
 				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
-				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
+				ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 				// Cascade any deletion of the nodeClaims to the nodes
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
 			}
@@ -595,7 +596,7 @@ var _ = Describe("StaticDrift", func() {
 					ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
 					// Any point in time we should not go over limit
 					Expect(len(ExpectNodeClaims(ctx, env.Client))).To(Equal(6))
-					ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
+					ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 					// Cascade any deletion of the nodeClaims to the nodes
 					ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
 				}
@@ -700,7 +701,7 @@ var _ = Describe("StaticDrift", func() {
 			Expect(cmds).To(HaveLen(1))
 			for _, cmd := range cmds {
 				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
-				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
+				ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 				// Cascade any deletion of the nodeClaims to the nodes
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
 			}
@@ -855,7 +856,7 @@ var _ = Describe("StaticDrift", func() {
 			// Execute the commands
 			for _, cmd := range cmds {
 				ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmd)
-				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
+				ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 				// Cascade any deletion of the nodeClaims to the nodes
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, cmd.Candidates[0].NodeClaim)
 			}

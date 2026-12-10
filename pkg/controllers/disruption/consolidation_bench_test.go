@@ -158,7 +158,7 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 	prov := provisioning.NewProvisioner(kubeClient, recorder, cp, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader,
 		cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, clk, deviceallocation.NewDevices(),
 		virtualpods.NewVirtualPodCache(kubeClient), nil)
-	queue := disruption.NewQueue(kubeClient, recorder, cs.NodeClaims, cs.NodePools, clk, prov, cs.Replicas, disruption.NewDriftBackoff(clk, cs.NodePools.Reader))
+	queue := disruption.NewQueue(kubeClient, recorder, cs.NodeClaims, cs.Nodes.Reader, cs.NodePools, clk, prov, cs.Replicas, disruption.NewDriftBackoff(clk, cs.NodePools.Reader))
 	// The provisioner and the queue claim the holds they write in Register, on a manager that's never started, as the
 	// operator registers them before it starts its manager. Nothing serves the manager's config: it never connects.
 	m, err := controllerruntime.NewManager(&rest.Config{Host: "http://127.0.0.1:0"}, controllerruntime.Options{

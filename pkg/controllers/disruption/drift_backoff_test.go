@@ -240,7 +240,7 @@ var _ = Describe("Drift back-off", func() {
 			Expect(env.Client.Get(ctx, types.NamespacedName{Name: replacementName}, replacementNC)).To(Succeed())
 			ExpectDeleted(ctx, env.Client, replacementNC)
 
-			ExpectObjectReconciled(ctx, env.Client, queue, cmds[0].Candidates[0].NodeClaim)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmds[0].Candidates[0].NodeClaim))
 			Expect(driftBackedOff(stuck)).To(BeTrue())
 			ExpectExists(ctx, env.Client, stuckNC)
 

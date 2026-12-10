@@ -563,7 +563,7 @@ var _ = Describe("TerminateFirstDrift", func() {
 			Expect(cmds).To(HaveLen(1))
 			Expect(cmds[0].Decision()).To(Equal(disruption.TerminateFirstDecision))
 			recorder.Reset()
-			ExpectObjectReconciled(ctx, env.Client, queue, cmds[0].Candidates[0].NodeClaim)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmds[0].Candidates[0].NodeClaim))
 
 			// The RFC allows a distinct reason or message, so check them together.
 			nodeEvents := lo.FilterMap(recorder.Events(), func(e events.Event, _ int) (string, bool) {

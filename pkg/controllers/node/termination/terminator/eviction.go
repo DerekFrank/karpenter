@@ -23,7 +23,9 @@ import (
 	"sync"
 	"time"
 
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/samber/lo"
@@ -108,11 +110,16 @@ type Queue struct {
 	clock      clock.Clock
 	kubeClient client.Client
 	recorder   events.Recorder
-	// nodeClaims finds an evicted pod's NodeClaim, whose disruption reason is the eviction's.
+	// nodeClaims finds an evicted pod's NodeClaim, whose disruption reason is the eviction's, and nodes its Node.
 	nodeClaims nodeclaim.Reader
+	nodes      clusternode.Reader
+	// pods are the pods the queue drains, each read as the store holds it when the queue reaches it.
+	pods clusterpod.Reader
 }
 
-func NewQueue(clk clock.Clock, kubeClient client.Client, recorder events.Recorder, nodeClaims nodeclaim.Reader) *Queue {
+// NewQueue returns the queue that drains the pods it's handed, read from pods, and reports each drained pod's reason
+// from its Node in nodes and that Node's NodeClaim in nodeClaims.
+func NewQueue(clk clock.Clock, kubeClient client.Client, recorder events.Recorder, nodeClaims nodeclaim.Reader, nodes clusternode.Reader, pods clusterpod.Reader) *Queue {
 	return &Queue{
 		source:     make(chan event.TypedGenericEvent[*corev1.Pod], 10000),
 		items:      map[QueueKey]queueItem{},
@@ -120,6 +127,8 @@ func NewQueue(clk clock.Clock, kubeClient client.Client, recorder events.Recorde
 		kubeClient: kubeClient,
 		recorder:   recorder,
 		nodeClaims: nodeClaims,
+		nodes:      nodes,
+		pods:       pods,
 	}
 }
 
@@ -147,7 +156,7 @@ func (q *Queue) Register(ctx context.Context, m manager.Manager) error {
 			),
 			MaxConcurrentReconciles: maxConcurrentReconciles,
 		}).
-		Complete(reconcile.AsReconciler(m.GetClient(), q))
+		Complete(q)
 }
 
 // Add enqueues pods for drain. The queue decides per reconcile whether to
@@ -220,8 +229,23 @@ func (q *Queue) Has(pod *corev1.Pod) bool {
 	return ok
 }
 
-func (q *Queue) Reconcile(ctx context.Context, pod *corev1.Pod) (reconcile.Result, error) {
+// Reconcile drains the pod the request names, while the pod store holds it. The pod is a copy of the store's, which the
+// client writes into as it deletes it. A pod the store no longer holds is gone, and so is every pod the queue holds by
+// its name: the queue drops them, since nothing wakes it for them again.
+func (q *Queue) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, q.Name())
+	e, exists := q.pods.Get(req.NamespacedName)
+	if !exists {
+		q.Lock()
+		for qk := range q.items {
+			if qk.NamespacedName == req.NamespacedName {
+				delete(q.items, qk)
+			}
+		}
+		q.Unlock()
+		return reconcile.Result{}, nil
+	}
+	pod := e.Object
 
 	q.Lock()
 	item, ok := q.items[NewQueueKey(pod)]
@@ -309,7 +333,7 @@ func (q *Queue) evict(ctx context.Context, pod *corev1.Pod) (reconcile.Result, e
 		// Regardless of whether the PDBs allow disruptions, Kubernetes doesn't support multiple PDBs on a single pod:
 		// https://github.com/kubernetes/kubernetes/blob/84cacae7046df93c1f6f8ea97c912d948e1ad06a/pkg/registry/core/pod/storage/eviction.go#L226
 		if apierrors.IsTooManyRequests(err) || message == multiplePodDisruptionBudgetsError {
-			node, err2 := podutils.NodeForPod(ctx, q.kubeClient, pod)
+			node, err2 := podutils.NodeForPodFrom(q.nodes, pod)
 			if err2 != nil {
 				// If the pod has no node, we should exit without evicting
 				if apierrors.IsNotFound(err2) {
@@ -325,7 +349,7 @@ func (q *Queue) evict(ctx context.Context, pod *corev1.Pod) (reconcile.Result, e
 		return reconcile.Result{}, err
 	}
 	PodsEvictionRequestsTotal.Inc(map[string]string{CodeLabel: "200"})
-	reason := evictionReason(ctx, pod, q.kubeClient, q.nodeClaims)
+	reason := evictionReason(ctx, pod, q.nodes, q.nodeClaims)
 	q.recorder.Publish(terminatorevents.EvictPod(pod, reason))
 	PodsDrainedTotal.Inc(map[string]string{metrics.ReasonLabel: reason})
 	q.complete(pod)
@@ -361,7 +385,7 @@ func (q *Queue) deleteByDeadline(ctx context.Context, pod *corev1.Pod, nodeTermi
 		"delete.gracePeriodSeconds", lo.FromPtr(gracePeriodSeconds),
 		"nodeclaim.terminationTime", lo.FromPtr(nodeTerminationTime),
 	).V(1).Info("deleting pod")
-	PodsDrainedTotal.Inc(map[string]string{metrics.ReasonLabel: evictionReason(ctx, pod, q.kubeClient, q.nodeClaims)})
+	PodsDrainedTotal.Inc(map[string]string{metrics.ReasonLabel: evictionReason(ctx, pod, q.nodes, q.nodeClaims)})
 	q.complete(pod)
 	return reconcile.Result{}, nil
 }
@@ -373,8 +397,8 @@ func (q *Queue) complete(pod *corev1.Pod) {
 	delete(q.items, NewQueueKey(pod))
 }
 
-func evictionReason(ctx context.Context, pod *corev1.Pod, kubeClient client.Client, nodeClaims nodeclaim.Reader) string {
-	node, err := podutils.NodeForPod(ctx, kubeClient, pod)
+func evictionReason(ctx context.Context, pod *corev1.Pod, nodes clusternode.Reader, nodeClaims nodeclaim.Reader) string {
+	node, err := podutils.NodeForPodFrom(nodes, pod)
 	if err != nil {
 		log.FromContext(ctx).V(1).Error(err, "pod has no node, failed looking up pod eviction reason")
 		return ""

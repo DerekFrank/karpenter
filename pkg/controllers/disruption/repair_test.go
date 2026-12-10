@@ -227,7 +227,7 @@ var _ = Describe("Repair", func() {
 		Expect(found).To(BeFalse())
 
 		ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmds[0])
-		ExpectObjectReconciled(ctx, env.Client, queue, cmds[0].Candidates[0].NodeClaim)
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmds[0].Candidates[0].NodeClaim))
 		ExpectMetricCounterValue(disruption.NodeClaimsUnhealthyDisruptedTotal, 1, metricLabels)
 		ExpectNodeClaimsCascadeDeletion(ctx, env.Client, nodeClaim)
 		ExpectNotFound(ctx, env.Client, nodeClaim)
@@ -948,7 +948,7 @@ var _ = Describe("Repair", func() {
 		Expect(ExpectExists(ctx, env.Client, nodeClaim).Annotations).ToNot(HaveKey(v1.NodeClaimTerminationTimestampAnnotationKey))
 		// ...stamped immediately before the queue requests candidate deletion.
 		ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmds[0])
-		ExpectObjectReconciled(ctx, env.Client, queue, cmds[0].Candidates[0].NodeClaim)
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmds[0].Candidates[0].NodeClaim))
 		Expect(ExpectExists(ctx, env.Client, nodeClaim).Annotations).To(
 			HaveKeyWithValue(v1.NodeClaimTerminationTimestampAnnotationKey, env.Clock.Now().Format(time.RFC3339)))
 	})
@@ -975,7 +975,7 @@ var _ = Describe("Repair", func() {
 		})
 		Expect(env.Client.Update(ctx, current)).To(Succeed())
 
-		ExpectObjectReconciled(ctx, env.Client, queue, cmds[0].Candidates[0].NodeClaim)
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmds[0].Candidates[0].NodeClaim))
 		Expect(ExpectExists(ctx, env.Client, nodeClaim).Annotations).To(
 			HaveKeyWithValue(v1.NodeClaimTerminationTimestampAnnotationKey, deadline.Format(time.RFC3339)))
 	})
@@ -1002,7 +1002,7 @@ var _ = Describe("Repair", func() {
 		Expect(cmds).To(HaveLen(1))
 		ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmds[0])
 
-		result := ExpectObjectReconciled(ctx, failingClient, failingQueue, cmds[0].Candidates[0].NodeClaim)
+		result := ExpectReconcileSucceeded(ctx, failingQueue, client.ObjectKeyFromObject(cmds[0].Candidates[0].NodeClaim))
 		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
 		Expect(failingClient.failNext).To(BeFalse())
 		Expect(cmds[0].Candidates[0].NodeClaim.Annotations).ToNot(HaveKey(v1.NodeClaimTerminationTimestampAnnotationKey))
@@ -1010,7 +1010,7 @@ var _ = Describe("Repair", func() {
 		Expect(current.Annotations).ToNot(HaveKey(v1.NodeClaimTerminationTimestampAnnotationKey))
 		Expect(current.DeletionTimestamp.IsZero()).To(BeTrue())
 
-		ExpectObjectReconciled(ctx, failingClient, failingQueue, cmds[0].Candidates[0].NodeClaim)
+		ExpectReconcileSucceeded(ctx, failingQueue, client.ObjectKeyFromObject(cmds[0].Candidates[0].NodeClaim))
 		Expect(ExpectExists(ctx, env.Client, nodeClaim).Annotations).To(
 			HaveKeyWithValue(v1.NodeClaimTerminationTimestampAnnotationKey, env.Clock.Now().Format(time.RFC3339)))
 	})
@@ -1031,7 +1031,7 @@ var _ = Describe("Repair", func() {
 		cmds := queue.GetCommands()
 		Expect(cmds).To(HaveLen(1))
 		ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, cmds[0])
-		ExpectObjectReconciled(ctx, env.Client, queue, cmds[0].Candidates[0].NodeClaim)
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmds[0].Candidates[0].NodeClaim))
 		// min(20m, 5m) -> 5m, stamped immediately before the delete request.
 		Expect(ExpectExists(ctx, env.Client, nodeClaim).Annotations).To(
 			HaveKeyWithValue(v1.NodeClaimTerminationTimestampAnnotationKey, env.Clock.Now().Add(5*time.Minute).Format(time.RFC3339)))
@@ -1053,7 +1053,7 @@ var _ = Describe("Repair", func() {
 		ExpectSingletonReconciled(ctx, repairController)
 		cmds := queue.GetCommands()
 		Expect(cmds).To(HaveLen(1))
-		ExpectObjectReconciled(ctx, env.Client, queue, cmds[0].Candidates[0].NodeClaim)
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmds[0].Candidates[0].NodeClaim))
 		Expect(ExpectExists(ctx, env.Client, nodeClaim).Annotations).To(
 			HaveKeyWithValue(v1.NodeClaimTerminationTimestampAnnotationKey, env.Clock.Now().Add(5*time.Minute).Format(time.RFC3339)))
 		ExpectMetricCounterValue(disruption.NodeClaimsUnhealthyDisruptedTotal, 1, map[string]string{
@@ -1081,7 +1081,7 @@ var _ = Describe("Repair", func() {
 		cmds := queue.GetCommands()
 		Expect(cmds).To(HaveLen(1))
 		// Do NOT make the replacement ready; reconciling the queue must neither terminate nor stamp the original.
-		ExpectObjectReconciled(ctx, env.Client, queue, cmds[0].Candidates[0].NodeClaim)
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmds[0].Candidates[0].NodeClaim))
 		nc := ExpectExists(ctx, env.Client, nodeClaim)
 		Expect(nc.DeletionTimestamp.IsZero()).To(BeTrue())
 		Expect(nc.Annotations).ToNot(HaveKey(v1.NodeClaimTerminationTimestampAnnotationKey))
@@ -1338,7 +1338,7 @@ var _ = Describe("Repair", func() {
 			Expect(cmds).To(HaveLen(1))
 			Expect(cmds[0].Decision()).To(Equal(disruption.DeleteDecision))
 
-			ExpectObjectReconciled(ctx, env.Client, queue, cmds[0].Candidates[0].NodeClaim)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmds[0].Candidates[0].NodeClaim))
 			ExpectNodeClaimsCascadeDeletion(ctx, env.Client, nodeClaim)
 			ExpectNotFound(ctx, env.Client, nodeClaim)
 			ExpectMetricCounterValue(disruption.NodeClaimsUnhealthyDisruptedTotal, 1, map[string]string{

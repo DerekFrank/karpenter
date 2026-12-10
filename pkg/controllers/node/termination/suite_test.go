@@ -91,7 +91,7 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	clusterState = NewClusterState(ctx, env, cloudProvider)
 	nodeState = clusterState.Nodes
-	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, clusterState.NodeClaims.Reader)
+	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, clusterState.NodeClaims.Reader, clusterState.Nodes.Reader, clusterState.Pods.Reader)
 	terminationController = termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, clusterState.Pods, queue, recorder), recorder, nodeState,
 		clusterState.Pods.Reader, clusterState.NodeClaims)
 })
@@ -272,7 +272,7 @@ var _ = Describe("Termination", func() {
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
 			env.Clock.Step(2 * termination.MinDrainTime)
 			Expect(queue.Has(podSkip)).To(BeFalse())
-			ExpectObjectReconciled(ctx, env.Client, queue, podEvict)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(podEvict))
 
 			// Expect node to exist and be draining
 			ExpectNodeWithNodeClaimDraining(env.Client, node.Name)
@@ -303,7 +303,7 @@ var _ = Describe("Termination", func() {
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
 			Expect(queue.Has(podSkip)).To(BeFalse())
 			env.Clock.Step(2 * termination.MinDrainTime)
-			ExpectObjectReconciled(ctx, env.Client, queue, podEvict)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(podEvict))
 
 			// Expect node to exist and be draining
 			ExpectNodeWithNodeClaimDraining(env.Client, node.Name)
@@ -333,7 +333,7 @@ var _ = Describe("Termination", func() {
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
 			env.Clock.Step(2 * termination.MinDrainTime)
-			ExpectObjectReconciled(ctx, env.Client, queue, podEvict)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(podEvict))
 
 			// Expect node to exist and be draining
 			ExpectNodeWithNodeClaimDraining(env.Client, node.Name)
@@ -362,7 +362,7 @@ var _ = Describe("Termination", func() {
 
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
 			env.Clock.Step(2 * termination.MinDrainTime)
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 
 			// Expect pod with no owner ref to be enqueued for eviction
 			EventuallyExpectTerminating(ctx, env.Client, pod)
@@ -431,7 +431,7 @@ var _ = Describe("Termination", func() {
 			Expect(queue.Has(podNoEvict)).To(BeTrue())
 
 			// Attempt to evict the pod
-			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, queue, podNoEvict))
+			ExpectRequeued(ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(podNoEvict)))
 
 			// Expect podNoEvict to fail eviction due to PDB, and be retried
 			Expect(queue.Has(podNoEvict)).To(BeTrue())
@@ -494,7 +494,7 @@ var _ = Describe("Termination", func() {
 				ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
 				ExpectNodeWithNodeClaimDraining(env.Client, node.Name)
 				for _, pod := range podGroup {
-					ExpectObjectReconciled(ctx, env.Client, queue, pod)
+					ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 				}
 				// Start draining the pod group, but don't complete it yet
 				EventuallyExpectTerminating(ctx, env.Client, lo.Map(podGroup, func(p *corev1.Pod, _ int) client.Object { return p })...)
@@ -528,7 +528,7 @@ var _ = Describe("Termination", func() {
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation (non-critical)
-			ExpectObjectReconciled(ctx, env.Client, queue, podEvict)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(podEvict))
 
 			// Expect node to exist and be draining
 			ExpectNodeWithNodeClaimDraining(env.Client, node.Name)
@@ -540,8 +540,8 @@ var _ = Describe("Termination", func() {
 			// Expect the critical pods to be evicted and deleted
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation (critical)
-			ExpectObjectReconciled(ctx, env.Client, queue, podNodeCritical)
-			ExpectObjectReconciled(ctx, env.Client, queue, podClusterCritical)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(podNodeCritical))
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(podClusterCritical))
 
 			EventuallyExpectTerminating(ctx, env.Client, podNodeCritical, podClusterCritical)
 			ExpectDeleted(ctx, env.Client, podNodeCritical)
@@ -574,7 +574,7 @@ var _ = Describe("Termination", func() {
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
-			ExpectObjectReconciled(ctx, env.Client, queue, podEvict)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(podEvict))
 
 			// Expect mirror pod to not be queued for eviction
 			Expect(queue.Has(podNoEvict)).To(BeFalse())
@@ -604,8 +604,8 @@ var _ = Describe("Termination", func() {
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
-			ExpectObjectReconciled(ctx, env.Client, queue, pods[0])
-			ExpectObjectReconciled(ctx, env.Client, queue, pods[1])
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pods[0]))
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pods[1]))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrained).IsUnknown()).To(BeTrue())
@@ -651,8 +651,8 @@ var _ = Describe("Termination", func() {
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
-			ExpectObjectReconciled(ctx, env.Client, queue, pods[0])
-			ExpectObjectReconciled(ctx, env.Client, queue, pods[1])
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pods[0]))
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pods[1]))
 
 			// Expect the pods to be evicted
 			EventuallyExpectTerminating(ctx, env.Client, pods[0], pods[1])
@@ -682,8 +682,8 @@ var _ = Describe("Termination", func() {
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
-			ExpectObjectReconciled(ctx, env.Client, queue, pods[0])
-			ExpectObjectReconciled(ctx, env.Client, queue, pods[1])
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pods[0]))
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pods[1]))
 
 			// Expect the pods to be evicted
 			EventuallyExpectTerminating(ctx, env.Client, pods[0], pods[1])
@@ -714,7 +714,7 @@ var _ = Describe("Termination", func() {
 			// Before grace period, node should not delete
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 
 			ExpectNodeExists(ctx, env.Client, node.Name)
 			EventuallyExpectTerminating(ctx, env.Client, pod)
@@ -802,7 +802,7 @@ var _ = Describe("Termination", func() {
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			env.Clock.Step(2 * termination.MinDrainTime)
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 
 			ExpectNodeExists(ctx, env.Client, node.Name)
 			pod = ExpectExists(ctx, env.Client, pod)
@@ -836,7 +836,7 @@ var _ = Describe("Termination", func() {
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
 			env.Clock.Step(2 * termination.MinDrainTime)
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
-			ExpectObjectReconciled(ctx, env.Client, queue, podCritical)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(podCritical))
 
 			podCritical = ExpectExists(ctx, env.Client, podCritical)
 			Expect(podCritical.DeletionTimestamp.IsZero()).To(BeFalse())
@@ -871,7 +871,7 @@ var _ = Describe("Termination", func() {
 			// The pod should be deleted 60 seconds before the node's TGP expires
 			env.Clock.Step(175 * time.Second)
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			pod = ExpectExists(ctx, env.Client, pod)
 			Expect(pod.DeletionTimestamp.IsZero()).To(BeFalse())
 
@@ -903,7 +903,7 @@ var _ = Describe("Termination", func() {
 			// expect pod still exists
 			env.Clock.Step(90 * time.Second)
 			ExpectRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node)) // DrainInitiation
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			ExpectNodeWithNodeClaimDraining(env.Client, node.Name)
 			ExpectNodeExists(ctx, env.Client, node.Name)
 			pod = ExpectExists(ctx, env.Client, pod)

@@ -40,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/events"
@@ -70,8 +71,8 @@ func (u *UninitializedNodeError) Error() string {
 
 // RequireNoScheduleTaint will add/remove the karpenter.sh/disruption:NoSchedule taint from the candidates.
 // This is used to enforce no taints at the beginning of disruption, and
-// to add/remove taints while executing a disruption action.
-func RequireNoScheduleTaint(ctx context.Context, kubeClient client.Client, addTaint bool, nodes ...nodeclaim.Entry) error {
+// to add/remove taints while executing a disruption action. Each Node it patches is a copy of the one nodeStore holds.
+func RequireNoScheduleTaint(ctx context.Context, kubeClient client.Client, nodeStore clusternode.Reader, addTaint bool, nodes ...nodeclaim.Entry) error {
 	errs := make([]error, len(nodes))
 	workqueue.ParallelizeUntil(ctx, len(nodes), len(nodes), func(i int) {
 		// A managed node whose Node isn't linked yet has no Node to touch.
@@ -79,11 +80,12 @@ func RequireNoScheduleTaint(ctx context.Context, kubeClient client.Client, addTa
 		if nodeName == "" {
 			return
 		}
-		node := &corev1.Node{}
 		if err := retry.OnError(retry.DefaultBackoff, func(err error) bool { return client.IgnoreNotFound(err) != nil }, func() error {
-			if e := kubeClient.Get(ctx, client.ObjectKey{Name: nodeName}, node); e != nil {
-				return e
+			e, ok := nodeStore.Get(nodeName)
+			if !ok {
+				return nil
 			}
+			node := e.Object
 			// If the node already has the taint, continue to the next
 			_, hasTaint := lo.Find(node.Spec.Taints, func(taint corev1.Taint) bool {
 				return taint.MatchTaint(&v1.DisruptedNoScheduleTaint)
@@ -123,18 +125,20 @@ func RequireNoScheduleTaint(ctx context.Context, kubeClient client.Client, addTa
 	return multierr.Combine(errs...)
 }
 
-// ClearNodeClaimsCondition removes the conditionType from the status of each of the initialized NodeClaims
-func ClearNodeClaimsCondition(ctx context.Context, kubeClient client.Client, clk clock.Clock, conditionType string, nodes ...nodeclaim.Entry) error {
+// ClearNodeClaimsCondition removes the conditionType from the status of each of the initialized NodeClaims. Each
+// NodeClaim it patches is a copy of the one nodeClaims holds.
+func ClearNodeClaimsCondition(ctx context.Context, kubeClient client.Client, nodeClaims nodeclaim.Reader, clk clock.Clock, conditionType string, nodes ...nodeclaim.Entry) error {
 	errs := make([]error, len(nodes))
 	workqueue.ParallelizeUntil(ctx, len(nodes), len(nodes), func(i int) {
 		if !nodeclaim.ViewOfNodeClaim(nodes[i]).Initialized() {
 			return
 		}
-		nodeClaim := &v1.NodeClaim{}
 		if err := retry.OnError(retry.DefaultBackoff, func(err error) bool { return client.IgnoreNotFound(err) != nil }, func() error {
-			if e := kubeClient.Get(ctx, client.ObjectKeyFromObject(nodes[i].Object), nodeClaim); e != nil {
-				return e
+			e, ok := nodeClaims.Get(nodes[i].Object.Name)
+			if !ok {
+				return nil
 			}
+			nodeClaim := e.Object
 			stored := nodeClaim.DeepCopy()
 			_ = nodeClaim.StatusConditions(status.WithClock(clk)).Clear(conditionType)
 			if !equality.Semantic.DeepEqual(stored, nodeClaim) {

@@ -25,11 +25,13 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/controllers/pod/deletioncost"
@@ -61,6 +63,19 @@ type notFoundClient struct {
 
 func (c *notFoundClient) Patch(_ context.Context, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
 	return apierrors.NewNotFound(corev1.Resource("pods"), obj.GetName())
+}
+
+// racingClient runs race, a racing writer's update, before each Patch it passes on.
+type racingClient struct {
+	client.Client
+	race func(context.Context) error
+}
+
+func (c *racingClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if err := c.race(ctx); err != nil {
+		return err
+	}
+	return c.Client.Patch(ctx, obj, patch, opts...)
 }
 
 // Holds the first Patch in flight until proceed closes, signaling entry on entered.
@@ -99,7 +114,7 @@ func (c *countingClient) PatchCount() int {
 func enqueueAndReconcile(pod *corev1.Pod, rank int, clear bool) {
 	GinkgoHelper()
 	queue.Add(pod, rank, clear)
-	ExpectObjectReconciled(ctx, env.Client, queue, pod)
+	ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 }
 
 var _ = Describe("Annotation", func() {
@@ -253,10 +268,10 @@ var _ = Describe("Annotation", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
 			counter := &countingClient{Client: env.Overlay}
-			q := deletioncost.NewQueue(counter)
+			q := deletioncost.NewQueue(counter, cs.Pods.Reader)
 			before := podAnnotationWritesDelta(map[string]string{deletioncost.Result.Name: deletioncost.ResultSkippedUnchanged.Name})
 			q.Add(pod, rank, false)
-			ExpectObjectReconciled(ctx, env.Client, q, pod)
+			ExpectReconcileSucceeded(ctx, q, client.ObjectKeyFromObject(pod))
 			after := podAnnotationWritesDelta(map[string]string{deletioncost.Result.Name: deletioncost.ResultSkippedUnchanged.Name})
 
 			Expect(counter.PatchCount()).To(Equal(0))
@@ -277,16 +292,17 @@ var _ = Describe("Annotation", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
 			throttler := newThrottlingClient(env.Overlay, 1)
-			q := deletioncost.NewQueue(throttler)
+			q := deletioncost.NewQueue(throttler, cs.Pods.Reader)
 			before := podAnnotationWritesDelta(map[string]string{deletioncost.Result.Name: deletioncost.ResultError.Name})
 			q.Add(pod, -11, false)
-			err := ExpectObjectReconcileFailed(ctx, env.Client, q, pod)
+			_, err := q.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
+			Expect(err).To(HaveOccurred())
 			Expect(apierrors.IsTooManyRequests(err)).To(BeTrue())
 			after := podAnnotationWritesDelta(map[string]string{deletioncost.Result.Name: deletioncost.ResultError.Name})
 			Expect(after-before).To(Equal(1.0), "retryable error should increment pod_annotation_writes_total{result=error}")
 			Expect(q.Has(pod)).To(BeTrue())
 
-			ExpectObjectReconciled(ctx, env.Client, q, pod)
+			ExpectReconcileSucceeded(ctx, q, client.ObjectKeyFromObject(pod))
 			Expect(q.Has(pod)).To(BeFalse())
 
 			updated := &corev1.Pod{}
@@ -311,19 +327,18 @@ var _ = Describe("Annotation", func() {
 
 			snapshot := &corev1.Pod{}
 			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(pod), snapshot)).To(Succeed())
-			live := snapshot.DeepCopy()
-			if live.Labels == nil {
-				live.Labels = map[string]string{}
-			}
-			live.Labels["racing-writer"] = "true"
-			Expect(env.Client.Update(ctx, live)).To(Succeed())
-
+			// The racing writer updates the pod after the queue reads it from the store, and before its patch.
+			q := deletioncost.NewQueue(&racingClient{Client: env.Overlay, race: func(ctx context.Context) error {
+				live := snapshot.DeepCopy()
+				live.Labels = lo.Assign(live.Labels, map[string]string{"racing-writer": "true"})
+				return env.Client.Update(ctx, live)
+			}}, cs.Pods.Reader)
 			before := podAnnotationWritesDelta(map[string]string{deletioncost.Result.Name: deletioncost.ResultSkippedConflict.Name})
-			queue.Add(snapshot, -1, false)
-			result, err := queue.Reconcile(ctx, snapshot)
+			q.Add(snapshot, -1, false)
+			result, err := q.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(snapshot)})
 			Expect(err).ToNot(HaveOccurred(), "409 must not surface as an error; the queue treats it as terminal")
 			Expect(result).To(BeZero())
-			Expect(queue.Has(snapshot)).To(BeFalse(), "queue must drop the item after Conflict")
+			Expect(q.Has(snapshot)).To(BeFalse(), "queue must drop the item after Conflict")
 			after := podAnnotationWritesDelta(map[string]string{deletioncost.Result.Name: deletioncost.ResultSkippedConflict.Name})
 			Expect(after-before).To(Equal(1.0), "Conflict should increment pods_updated_total{result=skipped_conflict}")
 
@@ -342,10 +357,10 @@ var _ = Describe("Annotation", func() {
 			live := &corev1.Pod{}
 			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(pod), live)).To(Succeed())
 
-			q := deletioncost.NewQueue(&notFoundClient{Client: env.Overlay})
+			q := deletioncost.NewQueue(&notFoundClient{Client: env.Overlay}, cs.Pods.Reader)
 			before := podAnnotationWritesDelta(map[string]string{deletioncost.Result.Name: deletioncost.ResultSkippedNotFound.Name})
 			q.Add(live, -1, false)
-			_, err := q.Reconcile(ctx, live)
+			_, err := q.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(live)})
 			Expect(err).ToNot(HaveOccurred(), "NotFound must not surface as an error; the queue treats it as terminal")
 			Expect(q.Has(live)).To(BeFalse(), "queue must drop the item after NotFound")
 			after := podAnnotationWritesDelta(map[string]string{deletioncost.Result.Name: deletioncost.ResultSkippedNotFound.Name})
@@ -354,13 +369,15 @@ var _ = Describe("Annotation", func() {
 
 		It("should treat a UID mismatch as a race and drop the reconcile silently", func() {
 			// The queue is keyed by (namespace, name, UID), so a fresh UID is a different pod.
-			pod := rsOwnedPod(test.PodOptions{})
+			// The pod the store holds is the replacement of the one queued.
+			replacement := rsOwnedPod(test.PodOptions{})
+			ExpectApplied(ctx, env.Client, replacement)
+			pod := replacement.DeepCopy()
+			pod.UID = "different-uid"
 			queue.Add(pod, -1, false)
 			Expect(queue.Has(pod)).To(BeTrue())
 
-			replacement := pod.DeepCopy()
-			replacement.UID = "different-uid"
-			result, err := queue.Reconcile(ctx, replacement)
+			result, err := queue.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(replacement)})
 			Expect(err).ToNot(HaveOccurred())
 			Expect(result).To(BeZero())
 			Expect(queue.Has(pod)).To(BeTrue())
@@ -381,7 +398,7 @@ var _ = Describe("Annotation", func() {
 
 			queue.Add(pod, -1, false)
 			queue.Add(pod, -5, false)
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 
 			updated := &corev1.Pod{}
 			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(pod), updated)).To(Succeed())
@@ -411,13 +428,13 @@ var _ = Describe("Annotation", func() {
 				entered: make(chan struct{}),
 				proceed: make(chan struct{}),
 			}
-			q := deletioncost.NewQueue(blocker)
+			q := deletioncost.NewQueue(blocker, cs.Pods.Reader)
 			q.Add(pod, -1, false)
 
 			done := make(chan error, 1)
 			go func() {
 				defer GinkgoRecover()
-				_, err := q.Reconcile(ctx, pod)
+				_, err := q.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
 				done <- err
 			}()
 
@@ -428,7 +445,7 @@ var _ = Describe("Annotation", func() {
 
 			Expect(q.Has(pod)).To(BeTrue(),
 				"mid-flight Add(pod,-5) must leave the pod enqueued so the next Reconcile picks up the newer desired state")
-			ExpectObjectReconciled(ctx, env.Client, q, pod)
+			ExpectReconcileSucceeded(ctx, q, client.ObjectKeyFromObject(pod))
 
 			updated := &corev1.Pod{}
 			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(pod), updated)).To(Succeed())
@@ -452,7 +469,7 @@ var _ = Describe("Annotation", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
 			throttler := newThrottlingClient(env.Overlay, 2)
-			q := deletioncost.NewQueue(throttler)
+			q := deletioncost.NewQueue(throttler, cs.Pods.Reader)
 			q.Add(podA, -3, false)
 			q.Add(podB, -3, false)
 
@@ -463,7 +480,8 @@ var _ = Describe("Annotation", func() {
 				go func(pod *corev1.Pod) {
 					defer GinkgoRecover()
 					defer wg.Done()
-					err := ExpectObjectReconcileFailed(ctx, env.Client, q, pod)
+					_, err := q.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
+					Expect(err).To(HaveOccurred())
 					errs <- err
 				}(p)
 			}
@@ -546,9 +564,9 @@ var _ = Describe("Annotation", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
 			counter := &countingClient{Client: env.Overlay}
-			q := deletioncost.NewQueue(counter)
+			q := deletioncost.NewQueue(counter, cs.Pods.Reader)
 			q.Add(pod, 0, true)
-			ExpectObjectReconciled(ctx, env.Client, q, pod)
+			ExpectReconcileSucceeded(ctx, q, client.ObjectKeyFromObject(pod))
 
 			Expect(counter.PatchCount()).To(Equal(0))
 			updated := &corev1.Pod{}

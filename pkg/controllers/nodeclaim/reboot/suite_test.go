@@ -19,9 +19,12 @@ package reboot_test
 import (
 	"context"
 	"fmt"
-	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"testing"
 	"time"
+
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
@@ -70,7 +73,7 @@ var _ = BeforeSuite(func() {
 	cloudProvider = fake.NewCloudProvider()
 	recorder = test.NewEventRecorder()
 	// Each spec replaces the queue in place with one over its own cluster state.
-	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, clusternodeclaim.Reader{})
+	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, clusternodeclaim.Reader{}, clusternode.Reader{}, clusterpod.Reader{})
 })
 
 // nodeClaimDeleteErrorClient fails every NodeClaim delete with err.
@@ -94,7 +97,7 @@ var cs cluster.State
 
 var _ = BeforeEach(func() {
 	cs = NewClusterState(options.ToContext(ctx, test.Options()), env, cloudProvider)
-	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, cs.NodeClaims.Reader))
+	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, cs.NodeClaims.Reader, cs.Nodes.Reader, cs.Pods.Reader))
 	rebootController = reboot.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, cs.Pods, queue, recorder), recorder,
 		cs.Nodes)
 })
@@ -404,12 +407,12 @@ var _ = Describe("Reboot Lifecycle", func() {
 
 			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
 			for _, pod := range pods {
-				ExpectObjectReconciled(ctx, env.Client, queue, pod)
+				ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			}
 			env.Clock.Step(45 * time.Second)
 			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
 			for _, pod := range pods {
-				ExpectObjectReconciled(ctx, env.Client, queue, pod)
+				ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 				Expect(ExpectExists(ctx, env.Client, pod).DeletionTimestamp.IsZero()).To(BeTrue())
 			}
 			Expect(cloudProvider.RebootCalls).To(BeEmpty())
@@ -418,7 +421,7 @@ var _ = Describe("Reboot Lifecycle", func() {
 			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
 			Expect(cloudProvider.RebootCalls).To(HaveLen(1))
 			for _, pod := range pods {
-				ExpectObjectReconciled(ctx, env.Client, queue, pod)
+				ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 				Expect(queue.Has(pod)).To(BeFalse())
 				Expect(ExpectExists(ctx, env.Client, pod).DeletionTimestamp.IsZero()).To(BeTrue())
 			}
