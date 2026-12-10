@@ -173,7 +173,7 @@ func (p podContribution) Update(f Usage, prev podContribution) Usage {
 	// resize, copies neither. The anti-affinity pods are a persistent map, which a pod's change writes in O(log n).
 	samePod := p.pod != nil && prev.pod != nil && client.ObjectKeyFromObject(p.pod) == client.ObjectKeyFromObject(prev.pod)
 	if (len(prev.hostPorts) > 0 || len(p.hostPorts) > 0) && !(samePod && sameHostPorts(p.hostPorts, prev.hostPorts)) {
-		f.HostPorts = lo.TernaryF(f.HostPorts == nil, scheduling.NewHostPortUsage, f.HostPorts.DeepCopy)
+		f.HostPorts = lo.TernaryF(f.HostPorts == nil, scheduling.NewHostPortUsage, f.HostPorts.Clone)
 		if len(prev.hostPorts) > 0 {
 			f.HostPorts.DeletePod(client.ObjectKeyFromObject(prev.pod))
 		}

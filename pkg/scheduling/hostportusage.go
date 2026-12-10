@@ -18,6 +18,7 @@ package scheduling
 
 import (
 	"fmt"
+	"maps"
 	"net"
 
 	"github.com/awslabs/operatorpkg/serrors"
@@ -65,6 +66,12 @@ func NewHostPortUsage() *HostPortUsage {
 	return &HostPortUsage{
 		reserved: map[types.NamespacedName][]HostPort{},
 	}
+}
+
+// Clone returns a copy of u that shares each pod's ports with u: Add and DeletePod of either leave the other as it
+// was, so long as neither changes the ports a pod was added with, which Add's callers never do.
+func (u *HostPortUsage) Clone() *HostPortUsage {
+	return &HostPortUsage{reserved: maps.Clone(u.reserved)}
 }
 
 // Add adds a port to the HostPortUsage
