@@ -109,14 +109,20 @@ func (p *Progresses) Record(key types.NamespacedName, progress Progress) {
 var (
 	// ByNode indexes the pods by spec.nodeName.
 	ByNode = state.IndexOn(func(_ types.NamespacedName, e Entry) []string {
-		return lo.Ternary(e.Object.Spec.NodeName != "", []string{e.Object.Spec.NodeName}, nil)
+		if e.Object.Spec.NodeName == "" {
+			return nil
+		}
+		return []string{e.Object.Spec.NodeName}
 	})
 	// ByBoundNamespace indexes the pods bound to a Node by their namespace, so that a reader of a namespace's bound
 	// pods, such as a topology group counting the pods it selects, reads them in O(its pods), whatever the Nodes. A
 	// namespace of many pods holds their keys in a persistent set, so a pod created or deleted in it copies O(log n) of
 	// them.
 	ByBoundNamespace = state.IndexOn(func(_ types.NamespacedName, e Entry) []string {
-		return lo.Ternary(e.Object.Spec.NodeName != "", []string{e.Object.Namespace}, nil)
+		if e.Object.Spec.NodeName == "" {
+			return nil
+		}
+		return []string{e.Object.Namespace}
 	})
 	// ByDaemonSet indexes the pods by the DaemonSet that controls them, whose newest pod DaemonSetPod samples.
 	ByDaemonSet = state.IndexOn(func(_ types.NamespacedName, e Entry) []types.NamespacedName {
@@ -130,7 +136,10 @@ var (
 	// BySimulatedNodeClaim indexes the pods by Derived.Scheduling.NodeClaim: the NodeClaim the provisioner's most recent
 	// scheduling simulation of each placed it on.
 	BySimulatedNodeClaim = state.IndexOn(func(_ types.NamespacedName, e Entry) []string {
-		return lo.Ternary(e.Derived.Scheduling.NodeClaim != "", []string{e.Derived.Scheduling.NodeClaim}, nil)
+		if e.Derived.Scheduling.NodeClaim == "" {
+			return nil
+		}
+		return []string{e.Derived.Scheduling.NodeClaim}
 	})
 	// byProvisionable indexes the pods that wait for the provisioner (IsProvisionable) under one value, so that a pass
 	// reads them (Provisionable) in O(pending), whatever the pods bound.
