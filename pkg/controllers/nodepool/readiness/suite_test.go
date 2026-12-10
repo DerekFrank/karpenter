@@ -26,11 +26,15 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/workqueue"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodepool/readiness"
+	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -55,7 +59,11 @@ func TestAPIs(t *testing.T) {
 var _ = BeforeSuite(func() {
 	cloudProvider = fake.NewCloudProvider()
 	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(v1alpha1.CRDs...))
-	controller = readiness.NewController(env.Clock, env.Overlay, cloudProvider)
+	ctx = options.ToContext(ctx, test.Options())
+})
+var _ = BeforeEach(func() {
+	cs := NewClusterState(ctx, env, cloudProvider)
+	controller = readiness.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodePools, cs.NodeClasses)
 })
 var _ = AfterEach(func() {
 	ExpectCleanedUp(ctx, env.Client)
@@ -81,19 +89,19 @@ var _ = Describe("Readiness", func() {
 			Name:  "default",
 		}
 		ExpectApplied(ctx, env.Client, nodePool, nodeClass)
-		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		Expect(nodePool.StatusConditions().Get(status.ConditionReady).IsUnknown()).To(BeFalse())
 	})
 	It("should have status condition on nodePool as not ready when nodeClass does not exist", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
-		ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		Expect(nodePool.StatusConditions().Get(status.ConditionReady).IsFalse()).To(BeTrue())
 	})
 	It("should have status condition on nodePool as ready if nodeClass is ready", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClass)
-		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		nodePool.StatusConditions().SetTrue(v1.ConditionTypeValidationSucceeded)
 		Expect(nodePool.StatusConditions().IsTrue(status.ConditionReady)).To(BeTrue())
@@ -111,7 +119,7 @@ var _ = Describe("Readiness", func() {
 			},
 		}
 		ExpectApplied(ctx, env.Client, nodePool, nodeClass)
-		ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		Expect(nodePool.StatusConditions().IsTrue(status.ConditionReady)).To(BeFalse())
 	})
@@ -120,15 +128,62 @@ var _ = Describe("Readiness", func() {
 			Conditions: []status.Condition{},
 		}
 		ExpectApplied(ctx, env.Client, nodePool, nodeClass)
-		ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		Expect(nodePool.StatusConditions().IsTrue(status.ConditionReady)).To(BeFalse())
 	})
 	It("should mark NodeClassReady status condition on nodePool as NotReady if nodeClass is terminating", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClass)
 		ExpectDeletionTimestampSet(ctx, env.Client, nodeClass)
-		ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		Expect(nodePool.StatusConditions().Get(status.ConditionReady).IsFalse()).To(BeTrue())
+	})
+})
+
+var _ = Describe("Readiness Wakes", func() {
+	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
+	BeforeEach(func() {
+		nodePool = test.NodePool()
+		nodeClass = test.NodeClass(v1alpha1.TestNodeClass{
+			ObjectMeta: metav1.ObjectMeta{Name: nodePool.Spec.Template.Spec.NodeClassRef.Name},
+		})
+		nodePool.Spec.Template.Spec.NodeClassRef.Group = object.GVK(nodeClass).Group
+		nodePool.Spec.Template.Spec.NodeClassRef.Kind = object.GVK(nodeClass).Kind
+		queue = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(queue.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(controller.NodeClassChanges().Start(started, queue)).To(Succeed())
+	})
+	drain := func() []string {
+		var names []string
+		for queue.Len() > 0 {
+			req, _ := queue.Get()
+			names = append(names, req.Name)
+			queue.Done(req)
+		}
+		return names
+	}
+	It("should wake a NodePool when its NodeClass's readiness changes, and read the change on the wake", func() {
+		ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+		Eventually(drain).Should(Equal([]string{nodePool.Name}))
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
+		Expect(ExpectExists(ctx, env.Client, nodePool).StatusConditions().IsTrue(v1.ConditionTypeNodeClassReady)).To(BeTrue())
+		ExpectQuiet(queue)
+
+		nodeClass.StatusConditions().SetFalse(status.ConditionReady, "NotReady", "not ready")
+		ExpectApplied(ctx, env.Client, nodeClass)
+		// The one reconcile the wake starts reads the NodeClass the wake saw, so it sets the NodePool's condition from it.
+		Eventually(drain).Should(Equal([]string{nodePool.Name}))
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
+		Expect(ExpectExists(ctx, env.Client, nodePool).StatusConditions().Get(v1.ConditionTypeNodeClassReady).IsFalse()).To(BeTrue())
+	})
+	It("should not wake a NodePool for a NodeClass it doesn't name", func() {
+		ExpectApplied(ctx, env.Client, nodePool)
+		ExpectQuiet(queue)
+		other := test.NodeClass()
+		ExpectApplied(ctx, env.Client, other)
+		Consistently(drain).Should(BeEmpty())
 	})
 })

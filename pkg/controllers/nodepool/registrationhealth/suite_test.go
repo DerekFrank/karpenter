@@ -20,17 +20,20 @@ import (
 	"context"
 	"testing"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"sigs.k8s.io/karpenter/pkg/controllers/nodepool/registrationhealth"
 
 	"github.com/awslabs/operatorpkg/object"
+	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/workqueue"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
@@ -52,6 +55,7 @@ var (
 	nodeClass     *v1alpha1.TestNodeClass
 	registrations *nodepool.Registrations
 	nodePools     *nodepool.Store
+	nodeClasses   *nodeclass.Stores
 )
 
 func TestAPIs(t *testing.T) {
@@ -69,9 +73,10 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	cs := NewClusterState(ctx, env, cloudProvider)
 	nodePools = cs.NodePools
+	nodeClasses = cs.NodeClasses
 	// The suite records launch outcomes itself, as the NodeClaim lifecycle controller does, so it claims them.
 	registrations = nodepool.NewRegistrations(nodePools.Reader, nodepool.Fields.Registration.Holds(nodePools))
-	controller = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
+	controller = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools, nodeClasses)
 })
 var _ = AfterEach(func() {
 	ExpectCleanedUp(ctx, env.Client)
@@ -129,19 +134,19 @@ var _ = Describe("RegistrationHealth", func() {
 			Name:  "default",
 		}
 		ExpectApplied(ctx, env.Client, nodePool, nodeClass)
-		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		Expect(nodePool.StatusConditions().Get(v1.ConditionTypeNodeRegistrationHealthy)).To(BeNil())
 	})
 	It("should not set NodeRegistrationHealthy status condition on nodePool when nodeClass does not exist", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
-		ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		Expect(nodePool.StatusConditions().Get(v1.ConditionTypeNodeRegistrationHealthy)).To(BeNil())
 	})
 	It("should set NodeRegistrationHealthy status condition on a new nodePool as Unknown", func() {
 		apply()
-		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		expectCondition(metav1.ConditionUnknown)
 		Expect(nodePool.Status.NodeClassObservedGeneration).To(Equal(nodeClass.GetGeneration()))
 		expectRecordUntouched()
@@ -149,7 +154,7 @@ var _ = Describe("RegistrationHealth", func() {
 	It("should set NodeRegistrationHealthy status condition to True once a recorded NodeClaim registers", func() {
 		apply()
 		record(true)
-		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		expectCondition(metav1.ConditionTrue)
 	})
 	It("should set NodeRegistrationHealthy status condition to False with the newest failure's reason once recorded failures reach the threshold", func() {
@@ -157,11 +162,11 @@ var _ = Describe("RegistrationHealth", func() {
 		apply()
 		record(true)
 		record(false)
-		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		expectCondition(metav1.ConditionTrue)
 
 		Expect(registrations.Record(nodePool, nodeClass.GetGeneration(), nodepool.RegistrationOutcome{Reason: "RegistrationFailed", Message: "Failed to register node"})).To(Succeed())
-		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		expectCondition(metav1.ConditionFalse)
 		cond := nodePool.StatusConditions().Get(v1.ConditionTypeNodeRegistrationHealthy)
 		Expect(cond.Reason).To(Equal("RegistrationFailed"))
@@ -172,12 +177,12 @@ var _ = Describe("RegistrationHealth", func() {
 		record(false)
 		record(false)
 		record(true)
-		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		expectCondition(metav1.ConditionFalse)
 
 		record(true)
 		record(true)
-		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		expectCondition(metav1.ConditionTrue)
 	})
 	It("should set NodeRegistrationHealthy status condition on nodePool as Unknown, ignoring the recorded outcomes, if the nodeClass generation changes", func() {
@@ -186,19 +191,19 @@ var _ = Describe("RegistrationHealth", func() {
 		apply()
 		record(false)
 		record(false)
-		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		expectCondition(metav1.ConditionFalse)
 
 		nodeClass.Spec.Tags = map[string]string{"keyTag-1": "valueTag-1"}
 		ExpectApplied(ctx, env.Client, nodeClass)
 		Expect(nodeClass.GetGeneration()).To(Equal(int64(2)))
-		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		expectCondition(metav1.ConditionUnknown)
 		Expect(nodePool.Status.NodeClassObservedGeneration).To(Equal(int64(2)))
 
 		// Outcomes recorded for the new NodeClass generation decide the condition.
 		record(true)
-		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		expectCondition(metav1.ConditionTrue)
 	})
 	It("should set NodeRegistrationHealthy status condition on nodePool as Unknown, ignoring the recorded outcomes, if the nodePool is updated", func() {
@@ -210,7 +215,7 @@ var _ = Describe("RegistrationHealth", func() {
 
 		nodePool.Spec.Limits = map[corev1.ResourceName]resource.Quantity{corev1.ResourceCPU: resource.MustParse("14")}
 		apply()
-		_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		expectCondition(metav1.ConditionUnknown)
 		Expect(nodepool.RegistrationHealthOf(nodePools.Reader, nodePool, nodeClass.GetGeneration()).Status).To(Equal(nodepool.RegistrationUnknown))
 	})
@@ -220,13 +225,13 @@ var _ = Describe("RegistrationHealth", func() {
 			set(nodePool)
 			nodePool.Status.NodeClassObservedGeneration = int64(1)
 			apply()
-			_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			expectCondition(want)
 			expectRecordUntouched()
 
 			// A single failure doesn't decide the health, so the persisted condition still stands.
 			record(false)
-			_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			expectCondition(want)
 		},
 		Entry("True", func(np *v1.NodePool) { np.StatusConditions().SetTrue(v1.ConditionTypeNodeRegistrationHealthy) }, metav1.ConditionTrue),
@@ -265,7 +270,7 @@ var _ = Describe("RegistrationHealth", func() {
 var _ = Describe("RegistrationHealth Wakes", func() {
 	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
 	BeforeEach(func() {
-		c := registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
+		c := registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools, nodeClasses)
 		queue = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		DeferCleanup(queue.ShutDown)
 		started, stop := context.WithCancel(ctx)
@@ -312,5 +317,51 @@ var _ = Describe("RegistrationHealth Wakes", func() {
 		ExpectQuiet(queue)
 		ExpectDeleted(ctx, env.Client, np)
 		Eventually(drain).Should(Equal([]string{np.Name}), "want the NodePool once it's gone")
+	})
+})
+
+var _ = Describe("RegistrationHealth NodeClass Wakes", func() {
+	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
+	BeforeEach(func() {
+		nodePool = test.NodePool()
+		nodeClass = test.NodeClass(v1alpha1.TestNodeClass{
+			ObjectMeta: metav1.ObjectMeta{Name: nodePool.Spec.Template.Spec.NodeClassRef.Name},
+		})
+		nodePool.Spec.Template.Spec.NodeClassRef.Group = object.GVK(nodeClass).Group
+		nodePool.Spec.Template.Spec.NodeClassRef.Kind = object.GVK(nodeClass).Kind
+		queue = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(queue.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(controller.NodeClassSpecs().Start(started, queue)).To(Succeed())
+	})
+	drain := func() []string {
+		var names []string
+		for queue.Len() > 0 {
+			req, _ := queue.Get()
+			names = append(names, req.Name)
+			queue.Done(req)
+		}
+		return names
+	}
+	It("should wake a NodePool when its NodeClass's spec changes, not on its status, and read the new generation on the wake", func() {
+		ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+		Eventually(drain).Should(Equal([]string{nodePool.Name}), "want the NodePool once its NodeClass is seen")
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
+		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+		Expect(ExpectExists(ctx, env.Client, nodePool).Status.NodeClassObservedGeneration).To(Equal(nodeClass.Generation))
+		ExpectQuiet(queue)
+
+		nodeClass.StatusConditions().SetTrue(status.ConditionReady)
+		ExpectApplied(ctx, env.Client, nodeClass)
+		Consistently(drain).Should(BeEmpty(), "want nothing for the NodeClass's status")
+
+		nodeClass.Spec.Tags = map[string]string{"key": "value"}
+		ExpectApplied(ctx, env.Client, nodeClass)
+		nodeClass = ExpectExists(ctx, env.Client, nodeClass)
+		// The one reconcile the wake starts reads the NodeClass the wake saw.
+		Eventually(drain).Should(Equal([]string{nodePool.Name}), "want the NodePool once its NodeClass's spec changes")
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
+		Expect(ExpectExists(ctx, env.Client, nodePool).Status.NodeClassObservedGeneration).To(Equal(nodeClass.Generation))
 	})
 })

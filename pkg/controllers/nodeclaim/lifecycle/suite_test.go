@@ -19,12 +19,14 @@ package lifecycle_test
 import (
 	"context"
 	"fmt"
-	"k8s.io/client-go/tools/record"
-	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/events"
 	"strings"
 	"testing"
 	"time"
+
+	"k8s.io/client-go/tools/record"
+
+	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/events"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
@@ -37,6 +39,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"sigs.k8s.io/karpenter/pkg/operator/logging"
@@ -101,7 +104,7 @@ var _ = BeforeEach(func() {
 	nodePools = cs.NodePools
 	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cs.Pods.Reader, cs.NodeClaims.Reader, cs.NodePools, nil)
 	ExpectRegistered(ctx, env, nodeClaimController)
-	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
+	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools, cs.NodeClasses)
 })
 
 // newHookController returns a lifecycle controller with hooks, registered on a cluster state of its own, which the
@@ -111,7 +114,7 @@ func newHookController(hooks []cloudprovider.NodeLifecycleHook) *nodeclaimlifecy
 	GinkgoHelper()
 	cs = NewClusterState(ctx, env, cloudProvider)
 	nodePools = cs.NodePools
-	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
+	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools, cs.NodeClasses)
 	c := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, events.NewRecorder(&record.FakeRecorder{}),
 		cs.Pods.Reader, cs.NodeClaims.Reader, cs.NodePools, hooks)
 	ExpectRegistered(ctx, env, c)
@@ -127,7 +130,7 @@ func registrationNodeClass(nodePool *v1.NodePool) *v1alpha1.TestNodeClass {
 // lifecycle controller recorded, as the registration health controller does, and expects it to be want.
 func expectNodeRegistrationHealthy(nodePool *v1.NodePool, want metav1.ConditionStatus) {
 	GinkgoHelper()
-	ExpectObjectReconciled(ctx, env.Client, registrationHealthController, nodePool)
+	ExpectReconcileSucceeded(ctx, registrationHealthController, client.ObjectKeyFromObject(nodePool))
 	cond := ExpectExists(ctx, env.Client, nodePool).StatusConditions().Get(v1.ConditionTypeNodeRegistrationHealthy)
 	Expect(cond).ToNot(BeNil(), "NodeRegistrationHealthy is unset")
 	Expect(cond.Status).To(Equal(want), "NodeRegistrationHealthy = %+v", cond)
