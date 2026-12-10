@@ -163,7 +163,7 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 // adjustmentsOf matches the valid overlays, highest weight first, against each NodeClass's instance types and
 // offerings. An overlay's requirements on keys an instance type defines, other than the NodePool label, match against
 // the instance type; the rest, which only a NodePool's name and template labels can meet, are the adjustment's
-// condition, which a NodePool's read resolves. An offering matches the overlay's requirements as it always did.
+// condition, which a NodePool's read resolves. An offering matches all of the overlay's requirements, against its own.
 func adjustmentsOf(overlays []v1alpha1.NodeOverlay, nodeClasses map[v1.NodeClassReference]cloudprovider.InstanceTypes) (
 	map[instancetype.Key]instancetype.CapacityOverlays, map[instancetype.OfferingKey]instancetype.PriceOverlays) {
 	capacity := map[instancetype.Key]instancetype.CapacityOverlays{}

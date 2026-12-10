@@ -15,7 +15,7 @@ func (a published) Equal(b published) bool {
 }
 
 // Equal reports whether a and b are equal, field by field.
-func (a wakeTile) Equal(b wakeTile) bool {
+func (a wakeInputs) Equal(b wakeInputs) bool {
 	return a.managed == b.managed &&
 		a.status.Equal(b.status) &&
 		maps.EqualFunc(a.statusUsage, b.statusUsage, func(x, y resource.Quantity) bool { return x.Cmp(y) == 0 })

@@ -70,7 +70,7 @@ type Derived struct {
 	Used resources.Resources // bounded: resource names
 	// Counted is what the NodeClaims and Nodes count by their status.capacity: Used without what's held or what an
 	// in-flight NodeClaim could launch with. Used less Counted is what counts for NodeClaims that don't count their
-	// launched capacity yet (QuotaHeld).
+	// launched capacity yet (Held).
 	Counted resources.Resources // bounded: resource names
 }
 
@@ -277,7 +277,7 @@ func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nod
 	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, Derived](from, state.WithClock(clk),
 		state.WithIndex(byEnforced), state.WithIndex(byLabels),
 		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimQuotaUsage, Fields.Used,
-			state.OnExpire(holds.CountExpiry(metrics.CapacityQuotaClaimStore)))),
+			state.OnExpire(holds.CountExpiry(metrics.CapacityQuotaHoldStore)))),
 		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes), nodeQuotas, nodeQuotaUsage, Fields.Used)),
 		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimCountedUsage, Fields.Counted)),
 		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes), nodeQuotas, nodeQuotaUsage, Fields.Counted)),
@@ -411,7 +411,7 @@ func (s *Reservations) Reserve(nodeClaimName string, requirements []scheduling.R
 	return hold, nil
 }
 
-// QuotaHeld returns what counts against the quota beyond what its NodeClaims and Nodes count by their status.capacity:
+// Held returns what counts against the quota beyond what its NodeClaims and Nodes count by their status.capacity:
 // its Used less its Counted, which is the most each NodeClaim held for, or in flight, could launch with, less what the
 // NodeClaim counts by its status.capacity.
 // It drops the resources it holds none of.

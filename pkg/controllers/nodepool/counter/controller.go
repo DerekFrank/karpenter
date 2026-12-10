@@ -117,20 +117,20 @@ func statusOf(nodePool clusternodepool.Entry) published {
 	return published{Resources: res, Nodes: new(nodes.Value())}
 }
 
-// wakeTile is what Reconcile reads of a NodePool's entry: whether it's managed, its StatusUsage, and the status it
+// wakeInputs is what Reconcile reads of a NodePool's entry: whether it's managed, its StatusUsage, and the status it
 // publishes from it. The status terms reconcile a NodePool whose status something else wrote.
 //
 // +state:equal
-type wakeTile struct {
+type wakeInputs struct {
 	managed     bool
 	statusUsage corev1.ResourceList
 	status      published
 }
 
-// wakes is the NodePool store narrowed to wakeTile.
+// wakes is the NodePool store narrowed to wakeInputs.
 func (c *Controller) wakes() source.SyncingSource {
-	return c.nodePools.Source(state.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) wakeTile {
-		return wakeTile{
+	return c.nodePools.Source(state.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) wakeInputs {
+		return wakeInputs{
 			managed:     nodepoolutils.IsManaged(e.Object, c.cloudProvider),
 			statusUsage: e.Derived.StatusUsage,
 			status:      published{Resources: e.Object.Status.Resources, Nodes: e.Object.Status.Nodes},

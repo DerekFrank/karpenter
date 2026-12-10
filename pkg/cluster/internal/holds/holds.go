@@ -27,24 +27,24 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
-// ClaimsExpiredTotal counts holds that expired: what they were reserved for never counted itself in their place, nor
+// HoldsExpiredTotal counts holds that expired: what they were reserved for never counted itself in their place, nor
 // did the caller release them, such as after an ambiguous write failure, or a NodeClaim that never counted a capacity.
 // A steady rate means a caller drops holds it should release.
-var ClaimsExpiredTotal = opmetrics.NewPrometheusCounter(
+var HoldsExpiredTotal = opmetrics.NewPrometheusCounter(
 	crmetrics.Registry,
 	prometheus.CounterOpts{
 		Namespace: metrics.Namespace,
 		Subsystem: "cluster_state",
-		Name:      "claims_expired_total",
+		Name:      "holds_expired_total",
 		Help:      "Number of holds against limits that expired because what they were reserved for never counted itself in their place, and the caller didn't release them. Labeled by store.",
 	},
-	[]opmetrics.Label{metrics.ClaimStore},
+	[]opmetrics.Label{metrics.HoldStore},
 	opmetrics.Alpha,
 )
 
 // CountExpiry returns a state.OnExpire func that counts each hold that expires against store.
 func CountExpiry(store opmetrics.Value) func() {
-	return func() { ClaimsExpiredTotal.Inc(map[string]string{metrics.ClaimStoreLabel: store.Name}) }
+	return func() { HoldsExpiredTotal.Inc(map[string]string{metrics.HoldStore.Name: store.Name}) }
 }
 
 // Beyond returns what a field counts with holds beyond what it counts without, dropping each resource it holds

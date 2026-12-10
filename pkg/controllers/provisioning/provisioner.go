@@ -219,8 +219,7 @@ func (p *Provisioner) wakes() source.SyncingSource {
 // capacityWakePeriod is the shortest time between two of capacityWakes' wakes. The feed publishes a NodeClass's
 // instance types entry by entry, so a republish changes an offering's terms or an instance type's shape on each of
 // hundreds, and each would run its own pass, which finds nothing to do unless a pod is pending. A second is the
-// batcher's idle duration's default, and mainline's requeue while it waited on a trigger, so a pending pod's pass
-// starts no later than it would have there.
+// batcher's idle duration's default, so a pending pod's pass starts no later than its batch would close.
 const capacityWakePeriod = time.Second
 
 // capacityWakes are the offerings' terms and the instance types' shapes, which can make a pending pod schedulable, and

@@ -82,29 +82,28 @@ const (
 	TerminationModeLabel     = "termination_mode"
 	ControllerLabel          = "controller"
 	// StoreLabel is the dimension of the cluster state store a metric is about.
-	StoreLabel      = "store"
-	ClaimStoreLabel = StoreLabel
+	StoreLabel = "store"
 )
 
-// Names of the claim store dimension's values: the cluster state stores that hold claims.
+// Names of the hold store dimension's values: the cluster state stores that take holds.
 const (
-	nodePoolClaimStore      = "nodepool"
-	capacityQuotaClaimStore = "capacityquota"
-	nodeClaimClaimStore     = "nodeclaim"
+	nodePoolHoldStore      = "nodepool"
+	capacityQuotaHoldStore = "capacityquota"
+	nodeClaimHoldStore     = "nodeclaim"
 )
 
 // Shared core metric dimensions. Provider packages and core controllers should
 // reference these rather than redeclaring the same dimension.
 var (
-	// NodePoolClaimStore, CapacityQuotaClaimStore and NodeClaimClaimStore are the values of the ClaimStore dimension.
-	NodePoolClaimStore      = opmetrics.Value{Name: nodePoolClaimStore, Help: "NodePool limits and disruption budgets: static node counts, resource limits and the disruptions held against each budget."}
-	CapacityQuotaClaimStore = opmetrics.Value{Name: capacityQuotaClaimStore, Help: "CapacityQuota limits."}
-	NodeClaimClaimStore     = opmetrics.Value{Name: nodeClaimClaimStore, Help: "NodeClaims: their nodes' deletion marks."}
-	// ClaimStore is the cluster state store a claim was held in.
-	ClaimStore = opmetrics.Label{
-		Name:   ClaimStoreLabel,
-		Help:   "The cluster state store the claim was held in.",
-		Values: []opmetrics.Value{NodePoolClaimStore, CapacityQuotaClaimStore, NodeClaimClaimStore},
+	// NodePoolHoldStore, CapacityQuotaHoldStore and NodeClaimHoldStore are the values of the HoldStore dimension.
+	NodePoolHoldStore      = opmetrics.Value{Name: nodePoolHoldStore, Help: "NodePool limits and disruption budgets: static node counts, resource limits and the disruptions held against each budget."}
+	CapacityQuotaHoldStore = opmetrics.Value{Name: capacityQuotaHoldStore, Help: "CapacityQuota limits."}
+	NodeClaimHoldStore     = opmetrics.Value{Name: nodeClaimHoldStore, Help: "NodeClaims: their nodes' deletion marks."}
+	// HoldStore is the cluster state store a hold was held in.
+	HoldStore = opmetrics.Label{
+		Name:   StoreLabel,
+		Help:   "The cluster state store the hold was held in.",
+		Values: []opmetrics.Value{NodePoolHoldStore, CapacityQuotaHoldStore, NodeClaimHoldStore},
 	}
 	NodePool = opmetrics.Label{
 		Name: NodePoolLabel,

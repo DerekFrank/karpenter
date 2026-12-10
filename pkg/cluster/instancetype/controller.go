@@ -95,7 +95,7 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, errors.Join(errs...)
 	}
 	if requeue {
-		return reconcile.Result{Requeue: true}, nil //nolint:staticcheck // backoff from the rate limiter until the provider observes the NodeClass, or the intent writes stop conflicting
+		return reconcile.Result{Requeue: true}, nil //nolint:staticcheck // backoff from the rate limiter until the provider observes the NodeClass, or a publish stops conflicting with the NodeClass's changes
 	}
 	if !held {
 		return reconcile.Result{}, nil

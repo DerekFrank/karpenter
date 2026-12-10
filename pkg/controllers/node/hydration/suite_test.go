@@ -146,7 +146,7 @@ var _ = Describe("Hydration Wakes", func() {
 	}
 	It("should wake for a NodeClaim once it's seen with the Node it registered, and not on the NodeClaim's updates", func() {
 		nodeClaim, node := test.NodeClaimAndNode()
-		// Apply the Node first without linking it to the NodeClaim, so neither the Node's change nor the Derive it
+		// Apply the Node first without linking it to the NodeClaim, so neither the Node's change nor the DerivedField it
 		// feeds reaches a NodeClaim entry, and the wake queue stays empty.
 		ExpectApplied(ctx, env.Client, node)
 		Consistently(drain).Should(BeEmpty(), "want nothing before the NodeClaim is seen")

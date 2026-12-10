@@ -362,7 +362,7 @@ func BuildNodePoolMap(ctx context.Context, nodePools *clusternodepool.Store, clo
 // the repair budget would let a wave of unhealthy nodes starve the very budget that repairs them (a node.health cohort
 // could zero the budget and freeze repair). An in-flight repair still counts once its candidate carries the deletion mark.
 // Other reasons keep the reason-agnostic "unhealthy nodes consume budget" semantics introduced for consolidation/drift
-// (kubernetes-sigs/karpenter#981). Cluster state derives the counts as nodes change; karpentercluster.NodePoolFields.Disruption
+// (kubernetes-sigs/karpenter#981). Cluster state derives the counts as nodes change; clusternodepool.Fields.Disruption
 // says which nodes count.
 func NodePoolStats(nodePools *clusternodepool.Store, nodePool string, reason v1.DisruptionReason) (numNodes, disrupting int) {
 	e, _ := nodePools.Get(nodePool, client.UnsafeDisableDeepCopy)
@@ -376,7 +376,7 @@ func budgetStats(d clusternodepool.Disruption, reason v1.DisruptionReason) (numN
 }
 
 // budgetAllows returns the admit of a disruption held against a NodePool's budget for reason
-// (karpentercluster.NodePools.ReserveDisruption): it accepts the NodePool's entry while the nodes it counts as consuming
+// (clusternodepool.Deletion.ReserveDisruption): it accepts the NodePool's entry while the nodes it counts as consuming
 // the budget, the held one among them, are within what the NodePool's budgets allow. It reads each budget's schedule at
 // the time it's made, so that it never reads the clock under the store's lock.
 func budgetAllows(clk clock.Clock, reason v1.DisruptionReason) func(clusternodepool.Entry) bool {

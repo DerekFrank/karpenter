@@ -1247,8 +1247,8 @@ var _ = Describe("Repair", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(candidates).To(HaveLen(1))
 
-		// The simulation reads its NodePools from cluster state, so the failure is injected in a list it still makes
-		// through the client.
+		// The simulation reads its NodePools from cluster state, so the failure is injected in its ResourceSlice list,
+		// which it makes through the client.
 		injectedErr := errors.New("injected resourceslice list failure")
 		failingClient := &resourceSliceListErrorClient{Client: env.Overlay, err: injectedErr}
 		// The suite's provisioner claimed its holds over cs, so it's the one the failing repair simulates with, writing

@@ -396,7 +396,7 @@ func BenchmarkNodeClaimsList(b *testing.B) {
 
 // BenchmarkClusterNodeClaimLaunchOptions creates an in-flight NodeClaim whose requirements name 600 instance types,
 // patches its status, and removes it, among 450 other in-flight NodeClaims naming the same instance types, as a
-// scale-out's parallel creates do: the instance types' Derive onto the NodeClaims indexes each one by every instance
+// scale-out's parallel creates do: the instance types' DerivedField onto the NodeClaims indexes each one by every instance
 // type it names.
 func BenchmarkClusterNodeClaimLaunchOptions(b *testing.B) {
 	names := make([]string, 600)

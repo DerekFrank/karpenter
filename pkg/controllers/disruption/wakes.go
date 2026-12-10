@@ -59,8 +59,8 @@ func (c *changes) count() uint64 { return c.n.Load() }
 type changeTracker interface{ trackChanges(*changes) }
 
 // wakes are the sources the controller wakes on. Each change of the NodeClaim and Node stores' inputs, of an
-// offering's terms (InstanceTypes.Terms), of an instance type's shape (InstanceTypes.Shapes), and of a
-// NodeClass's feed status (karpentercluster.FeedInputs), which ends the wait on pending instance types, counts, as the sources enqueue it, so the run it wakes sees it, and so
+// offering's terms (instancetype.Terms), of an instance type's shape (instancetype.Shapes), and of a
+// NodeClass's feed status (nodeclass.FeedInputs), which ends the wait on pending instance types, counts, as the sources enqueue it, so the run it wakes sees it, and so
 // does a managed NodePool's spec changing, through its generation. The cluster's counts changing NodeClaimsLaunched,
 // which ends the wait on it once the counts hold the change, doesn't count, since a launch also changes the NodeClaim's
 // inputs, and neither does a NodePool's drift back-off window arming or expiring, which only drift reads.
@@ -97,8 +97,8 @@ type managedSpec struct {
 }
 
 // wakePeriod is the shortest time between two wakes of the controller. A scale-out changes disruption's inputs on
-// every NodeClaim it launches, and each pass reads every candidate, so a burst of changes runs one pass a period, as
-// mainline's one-second requeue while cluster state wasn't synced did, rather than one per change.
+// every NodeClaim it launches, and each pass reads every candidate, so a burst of changes runs one pass a period
+// rather than one per change.
 const wakePeriod = time.Second
 
 // coalescedWakes are the controller's wakes, enqueued at most once a wakePeriod.

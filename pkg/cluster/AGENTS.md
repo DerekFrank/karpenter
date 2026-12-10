@@ -26,7 +26,7 @@ may write it, and how controllers start on it.
   and nothing in `pkg/cluster` imports `pkg/controllers`. depguard
   (`.golangci.yaml`, the `cluster*` rules) enforces the order.
 - **`pkg/cluster/internal`** holds what several kinds share: `holds`
-  (`ClaimsExpiredTotal`, `CountExpiry`, `WithinLimits`, `Beyond`) and `bound`
+  (`HoldsExpiredTotal`, `CountExpiry`, `WithinLimits`, `Beyond`) and `bound`
   (an index bound to its store's `Reader`). `pkg/cluster/repair` holds the
   repair policy matcher, and `pkg/cluster/prediction` and
   `pkg/cluster/virtualpods` the prediction store and the CapacityBuffer

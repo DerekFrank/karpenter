@@ -189,7 +189,7 @@ func (c *Controller) Name() string {
 
 // Register wakes the controller on the changes that can open a disruption decision, and has the consolidation methods
 // skip their work until one comes:
-//   - the NodeClaim store, narrowed to disruption's inputs (NodeClaims.DisruptionSource): a NodeClaim coming,
+//   - the NodeClaim store, narrowed to disruption's inputs (nodeclaim.DisruptionSource): a NodeClaim coming,
 //     launching, linking its Node, starting to delete or going; being marked for deletion; its Drifted,
 //     Consolidatable or Rebooting condition or its do-not-disrupt annotation changing; or its buffer pods coming or going. Its
 //     nomination, status heartbeats and other conditions don't wake it. The same source carries its Node's inputs, on
@@ -197,7 +197,7 @@ func (c *Controller) Name() string {
 //     a pod binds to it or leaves it, starts to terminate, or gains or loses the do-not-disrupt annotation. A pod's
 //     status, its other metadata, pods waiting to schedule, which have no Node, and the Node's heartbeat don't wake
 //     it.
-//   - the Node store, narrowed to each managed Node's repair policy matches (Nodes.RepairSource): their number
+//   - the Node store, narrowed to each managed Node's repair policy matches (node.RepairSource): their number
 //     changing, on the Node's entry, which repair reads by following its NodeClaim's link.
 //   - a managed NodePool's spec changing, through its generation (NodePoolSpecSource).
 //   - the cluster's LaunchedSource: the counts NodeClaimsLaunched reads changing it, which ends the wait on it once

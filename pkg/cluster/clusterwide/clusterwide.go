@@ -118,7 +118,7 @@ func New(nodeClaims nodeclaim.Reader, nodes node.Reader, legacyUnhealthy func(*c
 		func(reconcile.Request) Cluster { return TheCluster })
 }
 
-// countOne is a DeriveFrom's contribution of one, whatever its source.
+// countOne is a DerivedField's contribution of one, whatever its source.
 func countOne[T any](string, T) state.Count { return 1 }
 
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,

@@ -181,7 +181,7 @@ var (
 var deleting = state.DeriveFromSelf(objectOf, func(name string, _ Object) string { return name },
 	func(_ string, o Object) Deleting { return Deleting(Deleted(o.Object)) },
 	Fields.Deleting,
-	state.OnExpire(holds.CountExpiry(metrics.NodeClaimClaimStore)))
+	state.OnExpire(holds.CountExpiry(metrics.NodeClaimHoldStore)))
 
 // New returns the NodeClaim store, which follows from, the newest version of each NodeClaim of a NodeClass kind in
 // managed, with the fields derived about each: its Deleting, from its own object; its Linked Node, from nodes; its
@@ -284,8 +284,8 @@ func (n LinkedNode) Equal(o LinkedNode) bool {
 // same returns whether two maps or two slices are the same one, by reference.
 func same(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }
 
-// deleted returns whether the NodeClaim is being deleted or its instance is terminating: the NodeClaim's own part of
-// NodeView.Deleting, which a DeriveFrom of the object subset, reading neither the deletion mark nor the linked Node,
+// Deleted returns whether the NodeClaim is being deleted or its instance is terminating: the NodeClaim's own part of
+// NodeView.Deleting, which a DerivedField of the object subset, reading neither the deletion mark nor the linked Node,
 // reads alone.
 func Deleted(nodeClaim *v1.NodeClaim) bool {
 	return !nodeClaim.DeletionTimestamp.IsZero() || ConditionTrue(nodeClaim, v1.ConditionTypeInstanceTerminating)
