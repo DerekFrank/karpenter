@@ -88,6 +88,8 @@ func IsManagedPredicateFuncs(cp cloudprovider.CloudProvider) predicate.Funcs {
 }
 
 // ForNodePool selects the NodeClaims of the NodePool in a List through the client.
+//
+// Deprecated: read a NodePool's NodeClaims from the NodeClaim store with ManagedOfNodePool.
 func ForNodePool(nodePoolName string) client.ListOption {
 	return client.MatchingLabels(map[string]string{v1.NodePoolLabelKey: nodePoolName})
 }
@@ -104,6 +106,9 @@ func ForNodeClass(nodeClass status.Object) client.ListOption {
 }
 
 // ListManaged lists the NodeClaims of the cloud provider through the client.
+//
+// Deprecated: read the NodeClaims from the NodeClaim store, which holds only the cloud provider's, such as with
+// ManagedOfNodePool. The AWS provider still calls this.
 func ListManaged(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, opts ...client.ListOption) ([]*v1.NodeClaim, error) {
 	nodeClaimList := &v1.NodeClaimList{}
 	if err := c.List(ctx, nodeClaimList, opts...); err != nil {
@@ -262,6 +267,8 @@ func IgnoreDuplicateNodeError(err error) error {
 // This function will return errors if:
 //  1. No corev1.Nodes match the v1.NodeClaim providerID
 //  2. Multiple corev1.Nodes match the v1.NodeClaim providerID
+//
+// Deprecated: read the Node from the Node store with NodeForNodeClaimFrom. The AWS provider still calls this.
 func NodeForNodeClaim(ctx context.Context, c client.Client, nodeClaim *v1.NodeClaim) (*corev1.Node, error) {
 	nodes, err := AllNodesForNodeClaim(ctx, c, nodeClaim)
 	if err != nil {
@@ -278,6 +285,8 @@ func NodeForNodeClaim(ctx context.Context, c client.Client, nodeClaim *v1.NodeCl
 
 // AllNodesForNodeClaim is a helper function that takes a v1.NodeClaim and finds ALL matching corev1.Nodes by their providerID
 // If the providerID is not resolved for a NodeClaim, then no Nodes will map to it
+//
+// Deprecated: read the Nodes from the Node store with AllNodesForNodeClaimFrom. The AWS provider still calls this.
 func AllNodesForNodeClaim(ctx context.Context, c client.Client, nodeClaim *v1.NodeClaim) ([]*corev1.Node, error) {
 	// NodeClaims that have no resolved providerID have no nodes mapped to them
 	if nodeClaim.Status.ProviderID == "" {
