@@ -109,6 +109,8 @@ func IgnoreDuplicateNodeClaimError(err error) error {
 // GetPods grabs all pods that are currently bound to the passed node names.
 // Empty node names are skipped so callers operating on un-registered NodeClaims
 // don't accidentally match unscheduled pods via the "spec.nodeName" field selector.
+//
+// Deprecated: read the pods from the pod store with clusterpod.BoundTo. The AWS provider still calls this.
 func GetPods(ctx context.Context, kubeClient client.Client, nodeNames ...string) ([]*corev1.Pod, error) {
 	var pods []*corev1.Pod
 	for _, nodeName := range nodeNames {
@@ -184,6 +186,8 @@ func NodeClaimForNodeFrom(nodeClaims clusternodeclaim.Reader, node *corev1.Node)
 // a DaemonSet, not a mirror pod). This mirrors disruption.Candidate.reschedulablePods
 // so per-disruption-reason metrics across queue/expiration/health/GC controllers
 // count pods consistently.
+//
+// Deprecated: read the pods from the pod store with ReschedulablePodsFrom.
 func ReschedulablePods(ctx context.Context, kubeClient client.Client, nodeNames ...string) ([]*corev1.Pod, error) {
 	pods, err := GetPods(ctx, kubeClient, nodeNames...)
 	if err != nil {

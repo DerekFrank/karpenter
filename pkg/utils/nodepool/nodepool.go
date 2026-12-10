@@ -52,6 +52,8 @@ func IsStatic(np *v1.NodePool) bool {
 
 // GetNodeClass returns the NodePool's NodeClass, read through the client, or nil for a kind the cloud provider doesn't
 // support.
+//
+// Deprecated: read the NodeClass from the NodeClass stores with GetNodeClassFrom.
 func GetNodeClass(ctx context.Context, c client.Client, nodePool *v1.NodePool, cp cloudprovider.CloudProvider) (status.Object, error) {
 	if nodeClass, ok := lo.Find(cp.GetSupportedNodeClasses(), func(nodeClass status.Object) bool {
 		return object.GVK(nodeClass).GroupKind() == nodePool.Spec.Template.Spec.NodeClassRef.GroupKind()
