@@ -20,6 +20,8 @@ import (
 	"github.com/onsi/ginkgo/v2"
 
 	"github.com/awslabs/operatorpkg/state/statetest"
+
+	"sigs.k8s.io/karpenter/pkg/test"
 )
 
 var _ = ginkgo.Describe("Contributions", func() {
@@ -30,5 +32,7 @@ var _ = ginkgo.Describe("Contributions", func() {
 		for _, b := range []Nominations{0, 2} {
 			statetest.ExpectContribution(ginkgo.GinkgoT(), b, Nominations(1), Nominations(0))
 		}
+		// A LinkedNode holds a persistent map, which equality.Semantic can't walk, so it compares as the store does.
+		statetest.ExpectContributionWith(ginkgo.GinkgoT(), LinkedNode.Equal, LinkedNode{}, linkedNode{v: LinkedNode{Node: test.Node()}}, linkedNode{v: LinkedNode{Node: test.Node()}})
 	})
 })
