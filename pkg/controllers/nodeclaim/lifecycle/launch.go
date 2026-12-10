@@ -96,7 +96,7 @@ func (l *Launch) launchNodeClaim(ctx context.Context, nodeClaim *v1.NodeClaim) (
 		switch {
 		case cloudprovider.IsInsufficientCapacityError(err):
 			l.recorder.Publish(InsufficientCapacityErrorEvent(nodeClaim, err))
-			l.publishPodInsufficientCapacityEvents(ctx, nodeClaim, err)
+			l.publishPodInsufficientCapacityEvents(nodeClaim, err)
 			log.FromContext(ctx).Error(err, "failed launching nodeclaim")
 
 			if err = l.kubeClient.Delete(ctx, nodeClaim); err != nil {
@@ -144,11 +144,12 @@ func (l *Launch) launchNodeClaim(ctx context.Context, nodeClaim *v1.NodeClaim) (
 // publishPodInsufficientCapacityEvents emits an InsufficientCapacityError event for each pod that was simulated to schedule
 // against the NodeClaim, so that users can discover that insufficient capacity is preventing their pods from
 // scheduling without requiring access to the Karpenter logs.
-func (l *Launch) publishPodInsufficientCapacityEvents(ctx context.Context, nodeClaim *v1.NodeClaim, launchErr error) {
-	for podKey := range clusterpod.BySimulatedNodeClaim.List(l.simulated, nodeClaim.Name, client.UnsafeDisableDeepCopy) {
-		pod := &corev1.Pod{}
+func (l *Launch) publishPodInsufficientCapacityEvents(nodeClaim *v1.NodeClaim, launchErr error) {
+	// The pods are the store's own, which it only reads.
+	for _, e := range clusterpod.BySimulatedNodeClaim.List(l.simulated, nodeClaim.Name, client.UnsafeDisableDeepCopy) {
+		pod := e.Object
 		// This also skips CapacityBuffer virtual pods since they never exist in the API server
-		if err := l.kubeClient.Get(ctx, podKey, pod); err != nil {
+		if pod == nil {
 			continue
 		}
 		// Only emit events for pods that are still unscheduled and alive. Between the scheduling simulation and this

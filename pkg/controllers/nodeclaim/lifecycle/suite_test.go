@@ -102,7 +102,7 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cloudProvider)
 	nodePools = cs.NodePools
-	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cs.Pods.Reader, cs.NodeClaims.Reader, cs.NodePools, nil)
+	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cs.Pods.Reader, cs.NodeClaims.Reader, cs.Nodes.Reader, cs.NodePools, cs.NodeClasses, nil)
 	ExpectRegistered(ctx, env, nodeClaimController)
 	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools, cs.NodeClasses)
 })
@@ -116,7 +116,7 @@ func newHookController(hooks []cloudprovider.NodeLifecycleHook) *nodeclaimlifecy
 	nodePools = cs.NodePools
 	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools, cs.NodeClasses)
 	c := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, events.NewRecorder(&record.FakeRecorder{}),
-		cs.Pods.Reader, cs.NodeClaims.Reader, cs.NodePools, hooks)
+		cs.Pods.Reader, cs.NodeClaims.Reader, cs.Nodes.Reader, cs.NodePools, cs.NodeClasses, hooks)
 	ExpectRegistered(ctx, env, c)
 	return c
 }
@@ -171,7 +171,7 @@ var _ = Describe("Finalizer", func() {
 				},
 			})
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-			ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			_, ok := lo.Find(nodeClaim.Finalizers, func(f string) bool {
@@ -195,7 +195,7 @@ var _ = Describe("Finalizer", func() {
 				},
 			})
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-			ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			_, ok := lo.Find(nodeClaim.Finalizers, func(f string) bool {
@@ -213,11 +213,11 @@ var _ = Describe("Finalizer", func() {
 			})
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 			ExpectMakeNodeClaimsInitialized(ctx, env.Client, env.Clock, nodeClaim)
-			ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			// add a finalizer so we can make assertions about all status conditions
 			ExpectDeletionTimestampSet(ctx, env.Client, nodeClaim)
-			ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeLaunched).IsTrue()).To(BeTrue())
@@ -229,7 +229,7 @@ var _ = Describe("Finalizer", func() {
 			Expect(nodeClaim.StatusConditions().Get(status.ConditionReady).IsTrue()).To(BeTrue())
 			Expect(nodeClaim.StatusConditions().Get(status.ConditionReady).ObservedGeneration).To(Equal(nodeClaim.Generation))
 
-			ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeInstanceTerminating).IsTrue()).To(BeTrue())
 			Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeInstanceTerminating).ObservedGeneration).To(Equal(nodeClaim.Generation))
@@ -255,7 +255,7 @@ var _ = Describe("Finalizer", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-		ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 
 		node := test.Node(test.NodeOptions{
@@ -264,7 +264,7 @@ var _ = Describe("Finalizer", func() {
 		})
 		ExpectApplied(ctx, env.Client, node)
 
-		ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 		ExpectMakeNodesReady(ctx, env.Client, env.Clock, node) // Remove the not-ready taint
 
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
@@ -283,7 +283,7 @@ var _ = Describe("Finalizer", func() {
 			corev1.ResourcePods:   resource.MustParse("110"),
 		}
 		ExpectApplied(ctx, env.Client, node)
-		ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeRegistered).IsTrue()).To(BeTrue())
@@ -294,7 +294,7 @@ var _ = Describe("Finalizer", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim)
 
 		// Expect that when the object re-reconciles, all of the observedGenerations across all status condition match
-		ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeLaunched).IsTrue()).To(BeTrue())
@@ -348,7 +348,7 @@ var _ = Describe("DRA Initialization Gating", func() {
 		}
 		nodeClaim := test.NodeClaim(ncOpts)
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-		ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 
 		node := test.Node(test.NodeOptions{
@@ -356,7 +356,7 @@ var _ = Describe("DRA Initialization Gating", func() {
 			Taints:     []corev1.Taint{v1.UnregisteredNoExecuteTaint},
 		})
 		ExpectApplied(ctx, env.Client, node)
-		ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 		ExpectMakeNodesReady(ctx, env.Client, env.Clock, node)
 		return nodeClaim, ExpectExists(ctx, env.Client, node)
 	}
@@ -379,7 +379,7 @@ var _ = Describe("DRA Initialization Gating", func() {
 	}
 	reconcile := func(nodeClaim *v1.NodeClaim) *v1.NodeClaim {
 		GinkgoHelper()
-		ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 		return ExpectExists(ctx, env.Client, nodeClaim)
 	}
 

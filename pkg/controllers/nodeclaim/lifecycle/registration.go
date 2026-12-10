@@ -24,7 +24,6 @@ import (
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"github.com/awslabs/operatorpkg/object"
-	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	"go.uber.org/multierr"
@@ -32,7 +31,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
@@ -43,20 +41,23 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
-	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 )
 
 type Registration struct {
 	kubeClient        client.Client
 	cloudProvider     cloudprovider.CloudProvider
 	recorder          events.Recorder
-	registrations     *clusternodepool.Registrations
 	registrationHooks []cloudprovider.NodeLifecycleHook
 	clock             clock.Clock
+	// nodes are the Nodes it registers a NodeClaim's Node from, and outcomes records the NodeClaim's registration.
+	nodes    clusternode.Reader
+	outcomes *launchOutcomes
 }
 
 func (r *Registration) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {
@@ -65,7 +66,8 @@ func (r *Registration) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (
 		nodeClaim.StatusConditions(status.WithClock(r.clock)).Set(*cond)
 		return reconcile.Result{}, nil
 	}
-	node, err := nodeclaimutils.NodeForNodeClaim(ctx, r.kubeClient, nodeClaim)
+	// The Node is a copy of the store's, which registration patches.
+	node, err := nodeclaimutils.NodeForNodeClaimFrom(r.nodes, nodeClaim)
 	if err != nil {
 		if nodeclaimutils.IsNodeNotFoundError(err) {
 			nodeClaim.StatusConditions(status.WithClock(r.clock)).SetUnknownWithReason(v1.ConditionTypeRegistered, "NodeNotFound", "Node not registered with cluster")
@@ -126,7 +128,7 @@ func (r *Registration) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (
 		metrics.NodePoolLabel: nodeClaim.Labels[v1.NodePoolLabelKey],
 		metrics.ZoneLabel:     nodeClaim.Labels[corev1.LabelTopologyZone],
 	})
-	if err := recordLaunchOutcome(ctx, r.kubeClient, r.cloudProvider, r.registrations, nodeClaim, clusternodepool.RegistrationOutcome{Registered: true}); client.IgnoreNotFound(err) != nil {
+	if err := r.outcomes.record(nodeClaim, clusternodepool.RegistrationOutcome{Registered: true}); err != nil {
 		return reconcile.Result{}, err
 	}
 	return reconcile.Result{}, nil
@@ -172,34 +174,43 @@ func (r *Registration) checkRegistrationHooks(ctx context.Context, nodeClaim *v1
 	return reconcile.Result{}, nil
 }
 
-// recordLaunchOutcome records the NodeClaim's launch outcome against the spec of the NodePool that owns it and its
-// NodeClass. It writes only the NodePool's Registration record: the registration health controller derives the
-// NodePool's NodeRegistrationHealthy condition from it. A NodeClaim whose NodePool is gone, or was replaced by another
-// of the same name, records nothing.
-func recordLaunchOutcome(ctx context.Context, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, registrations *clusternodepool.Registrations,
-	nodeClaim *v1.NodeClaim, outcome clusternodepool.RegistrationOutcome) error {
+// launchOutcomes records NodeClaims' launch outcomes, reading each NodeClaim's NodePool from nodePools and its NodeClass
+// from nodeClasses. Register sets registrations once it claims them.
+type launchOutcomes struct {
+	nodePools     clusternodepool.Reader
+	nodeClasses   *nodeclass.Stores
+	registrations *clusternodepool.Registrations
+}
+
+// record records the NodeClaim's launch outcome against the spec of the NodePool that owns it and its NodeClass. It
+// writes only the NodePool's Registration record: the registration health controller derives the NodePool's
+// NodeRegistrationHealthy condition from it. A NodeClaim whose NodePool is gone, or was replaced by another of the same
+// name, or whose NodePool's NodeClass is gone or of a kind the provider doesn't support, records nothing.
+func (o *launchOutcomes) record(nodeClaim *v1.NodeClaim, outcome clusternodepool.RegistrationOutcome) error {
 	nodePoolName := nodeClaim.Labels[v1.NodePoolLabelKey]
 	if nodePoolName == "" {
 		return nil
 	}
-	nodePool := &v1.NodePool{}
-	if err := kubeClient.Get(ctx, types.NamespacedName{Name: nodePoolName}, nodePool); err != nil {
-		return serrors.Wrap(fmt.Errorf("getting nodepool, %w", err), "NodePool", klog.KRef("", nodePoolName))
+	// The NodePool and its NodeClass are the stores' own, which it only reads.
+	np, ok := o.nodePools.Get(nodePoolName, client.UnsafeDisableDeepCopy)
+	if !ok || np.Object == nil {
+		return nil
 	}
-	if _, found := lo.Find(nodeClaim.GetOwnerReferences(), func(o metav1.OwnerReference) bool {
-		return o.Kind == object.GVK(nodePool).Kind && o.UID == nodePool.UID
+	nodePool := np.Object
+	if _, found := lo.Find(nodeClaim.GetOwnerReferences(), func(ref metav1.OwnerReference) bool {
+		return ref.Kind == object.GVK(nodePool).Kind && ref.UID == nodePool.UID
 	}); !found {
 		return nil
 	}
-	nodeClass, err := nodepoolutils.GetNodeClass(ctx, kubeClient, nodePool, cloudProvider)
-	if err != nil {
-		return serrors.Wrap(fmt.Errorf("getting nodeclass, %w", err), "NodePool", klog.KObj(nodePool))
-	}
-	// A NodePool without a supported NodeClass has no registration health.
-	if nodeClass == nil {
+	ref := lo.FromPtr(nodePool.Spec.Template.Spec.NodeClassRef)
+	if _, _, ok := o.nodeClasses.Kind(ref); !ok {
 		return nil
 	}
-	return registrations.Record(nodePool, nodeClass.GetGeneration(), outcome)
+	nc, ok := nodeclass.Get(o.nodeClasses, ref, client.UnsafeDisableDeepCopy)
+	if !ok || nc.Object == nil {
+		return nil
+	}
+	return o.registrations.Record(nodePool, nc.Object.GetGeneration(), outcome)
 }
 
 // syncNode mutates the node in memory to sync labels, annotations, taints, finalizer, and owner references

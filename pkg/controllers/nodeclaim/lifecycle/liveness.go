@@ -41,8 +41,8 @@ type Liveness struct {
 	clock         clock.Clock
 	kubeClient    client.Client
 	cloudProvider cloudprovider.CloudProvider
-	// registrations records the NodeClaim's launch outcome on its NodePool.
-	registrations *nodepool.Registrations
+	// outcomes records the NodeClaim's launch outcome on its NodePool.
+	outcomes *launchOutcomes
 }
 
 // registrationTimeout is a heuristic time that we expect the node to register within
@@ -73,7 +73,7 @@ func (l *Liveness) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reco
 			// This should never occur because if we failed to launch we requeue the object with error instead of this requeueAfter
 			return reconcile.Result{RequeueAfter: timeUntilTimeout}, nil //statelint:deadline launch timeout
 		}
-		if err := l.recordFailure(ctx, nodeClaim); client.IgnoreNotFound(err) != nil {
+		if err := l.recordFailure(nodeClaim); err != nil {
 			return reconcile.Result{}, err
 		}
 		if err := l.deleteNodeClaimForTimeout(ctx, LaunchTimeout, launchTimeoutReason, nodeClaim); err != nil {
@@ -91,7 +91,7 @@ func (l *Liveness) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reco
 	if timeUntilTimeout := registrationTimeout - l.clock.Since(registered.LastTransitionTime.Time); timeUntilTimeout > 0 {
 		return reconcile.Result{RequeueAfter: timeUntilTimeout}, nil //statelint:deadline registration timeout
 	}
-	if err := l.recordFailure(ctx, nodeClaim); client.IgnoreNotFound(err) != nil {
+	if err := l.recordFailure(nodeClaim); err != nil {
 		return reconcile.Result{}, err
 	}
 	// Delete the NodeClaim if we believe the NodeClaim won't register since we haven't seen the node
@@ -106,12 +106,12 @@ func (l *Liveness) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reco
 
 // recordFailure records that the NodeClaim failed to launch or register, with the launch failure's reason and message
 // when it didn't launch.
-func (l *Liveness) recordFailure(ctx context.Context, nodeClaim *v1.NodeClaim) error {
+func (l *Liveness) recordFailure(nodeClaim *v1.NodeClaim) error {
 	outcome := nodepool.RegistrationOutcome{Reason: "RegistrationFailed", Message: "Failed to register node"}
 	if launched := nodeClaim.StatusConditions().Get(v1.ConditionTypeLaunched); !launched.IsTrue() {
 		outcome.Reason, outcome.Message = launched.Reason, launched.Message
 	}
-	return recordLaunchOutcome(ctx, l.kubeClient, l.cloudProvider, l.registrations, nodeClaim, outcome)
+	return l.outcomes.record(nodeClaim, outcome)
 }
 
 func (l *Liveness) deleteNodeClaimForTimeout(ctx context.Context, timeout time.Duration, reason string, nodeClaim *v1.NodeClaim) error {

@@ -30,6 +30,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
@@ -79,12 +81,12 @@ var _ = Describe("Liveness", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
 			nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeLaunched)
 			ExpectApplied(ctx, env.Client, nodeClaim)
-			ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 
 			// If the node hasn't registered in the registration timeframe, then we deprovision the NodeClaim
 			env.Clock.Step(time.Minute * 20)
-			ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+			ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 			ExpectFinalizersRemoved(ctx, env.Client, nodeClaim)
 			if isManagedNodeClaim {
 				ExpectNotFound(ctx, env.Client, nodeClaim)
@@ -118,14 +120,14 @@ var _ = Describe("Liveness", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-		ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		node := test.NodeClaimLinkedNode(nodeClaim)
 		ExpectApplied(ctx, env.Client, node)
 
 		// Node and nodeClaim should still exist
 		env.Clock.Step(time.Minute * 20)
-		ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 		ExpectExists(ctx, env.Client, nodeClaim)
 		ExpectExists(ctx, env.Client, node)
 	})
@@ -149,12 +151,12 @@ var _ = Describe("Liveness", func() {
 		})
 		cloudProvider.AllowedCreateCalls = 0 // Don't allow Create() calls to succeed
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 
 		// If the node hasn't launched in the launch timeout timeframe, then we deprovision the nodeClaim
 		env.Clock.Step(time.Minute * 6)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 		ExpectFinalizersRemoved(ctx, env.Client, nodeClaim)
 		ExpectNotFound(ctx, env.Client, nodeClaim)
 	})
@@ -178,12 +180,12 @@ var _ = Describe("Liveness", func() {
 		})
 		cloudProvider.AllowedCreateCalls = 0 // Don't allow Create() calls to succeed
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 
 		// try again a minute later but before the launch timeout
 		env.Clock.Step(time.Minute * 1)
-		_ = operatorpkg.ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 		// expect that the nodeclaim was not deleted
 		ExpectExists(ctx, env.Client, nodeClaim)
 	})
@@ -209,17 +211,17 @@ var _ = Describe("Liveness", func() {
 		})
 		cloudProvider.AllowedCreateCalls = 0 // Don't allow Create() calls to succeed
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 
 		// Before the custom 45s timeout, the NodeClaim should still exist
 		env.Clock.Step(time.Second * 30)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 		ExpectExists(ctx, env.Client, nodeClaim)
 
 		// Past the custom 45s timeout but well before the default 5m timeout, it should be deleted
 		env.Clock.Step(time.Second * 30)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 		ExpectFinalizersRemoved(ctx, env.Client, nodeClaim)
 		ExpectNotFound(ctx, env.Client, nodeClaim)
 	})
@@ -244,7 +246,7 @@ var _ = Describe("Liveness", func() {
 		// the result cannot be tested with launch because if the launch fails the error is returned instead of requeue after
 		cloudProvider.AllowedCreateCalls = 0 // Don't allow Create() calls to succeed
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 
 		conditions := nodeClaim.Status.Conditions
@@ -257,7 +259,7 @@ var _ = Describe("Liveness", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		// advance the clock to show that the timeout is not based on creation timestamp when considering launch timeout
 		env.Clock.Step(12 * time.Minute)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 
 		// expect that the nodeclaim was not deleted after the timeout
 		ExpectExists(ctx, env.Client, nodeClaim)
@@ -282,7 +284,7 @@ var _ = Describe("Liveness", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
-		ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+		ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 
 		conditions := nodeClaim.Status.Conditions
@@ -295,7 +297,7 @@ var _ = Describe("Liveness", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		// advance the clock to show that the timeout is not based on creation timestamp when considering registration timeout
 		env.Clock.Step(16 * time.Minute)
-		result := ExpectObjectReconciled(ctx, env.Client, nodeClaimController, nodeClaim)
+		result := ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
 		Expect(result.RequeueAfter).To(Not(Equal(0 * time.Second)))
 		Expect(result.RequeueAfter > 0*time.Second && result.RequeueAfter < 15*time.Minute).To(BeTrue())
 
@@ -342,15 +344,15 @@ var _ = Describe("Liveness", func() {
 		})
 		cloudProvider.AllowedCreateCalls = 0 // Don't allow Create() calls to succeed
 		ExpectApplied(ctx, env.Client, nodeClaim1, nodeClaim2)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim1)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim2)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim1)})
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim2)})
 		launched := ExpectExists(ctx, env.Client, nodeClaim2).StatusConditions().Get(v1.ConditionTypeLaunched)
 		stored := ExpectExists(ctx, env.Client, nodePool)
 
 		// If the node hasn't registered in the registration timeframe, then we deprovision the nodeClaim
 		env.Clock.Step(time.Minute * 6)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim1)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim2)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim1)})
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim2)})
 
 		// The lifecycle controller records the failures, and leaves the NodePool's status to the registration health
 		// controller.
@@ -400,13 +402,13 @@ var _ = Describe("Liveness", func() {
 		})
 		cloudProvider.AllowedCreateCalls = 0 // Don't allow Create() calls to succeed
 		ExpectApplied(ctx, env.Client, nodeClaim1, nodeClaim2)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim1)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim2)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim1)})
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim2)})
 
 		// If the node hasn't registered in the registration timeframe, then we deprovision the nodeClaim
 		env.Clock.Step(time.Minute * 6)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim1)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim2)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim1)})
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim2)})
 
 		// NodeClaim registration failed twice which is greater than our threshold so update the NodeRegistrationHealthy status condition
 		expectNodeRegistrationHealthy(nodePool, metav1.ConditionFalse)
@@ -440,7 +442,7 @@ var _ = Describe("Liveness", func() {
 		})
 		cloudProvider.AllowedCreateCalls = 0 // Don't allow Create() calls to succeed
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		// Delete the nodePool referenced on the nodeClaim
 		ExpectDeleted(ctx, env.Client, nodePool)
@@ -457,7 +459,7 @@ var _ = Describe("Liveness", func() {
 
 		// If the node hasn't registered in the registration timeframe, then we deprovision the nodeClaim
 		env.Clock.Step(time.Minute * 20)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, nodeClaimController, nodeClaim)
+		_ = ExpectReconciledFailed(ctx, nodeClaimController, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 		// The failure is the deleted NodePool's, so the recreated one records none.
 		_, ok := nodePools.Get(nodePool.Name)
 		Expect(ok).To(BeTrue())

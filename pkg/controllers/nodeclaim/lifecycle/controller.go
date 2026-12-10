@@ -16,6 +16,8 @@ limitations under the License.
 
 package lifecycle
 
+//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
+
 import (
 	"context"
 	"fmt"
@@ -23,8 +25,12 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+	"sigs.k8s.io/karpenter/pkg/controllers/internal/mapped"
 
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/patrickmn/go-cache"
 	"go.uber.org/multierr"
@@ -37,13 +43,13 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	terminatorevents "sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator/events"
@@ -79,45 +85,82 @@ type Controller struct {
 	initialization *Initialization
 	liveness       *Liveness
 
-	// nodeClaims maps a Node's and a ResourceSlice's events to the NodeClaim with the Node's providerID, and nodePools
-	// are the NodePools whose registration outcomes Register claims.
+	// nodeClaims are the NodeClaims it reconciles, which a Node's and a ResourceSlice's events map to through the Node's
+	// providerID, nodes their Nodes, and nodePools the NodePools whose registration outcomes Register claims.
 	nodeClaims clusternodeclaim.Reader
+	nodes      clusternode.Reader
 	nodePools  *nodepool.Store
 }
 
-// NewController returns the NodeClaim lifecycle controller, which reads the pods simulated on a NodeClaim from pods,
-// the NodeClaim of a Node from nodeClaims, and holds the NodePools' registration outcomes on nodePools.
+// NewController returns the NodeClaim lifecycle controller, which reads the NodeClaims from nodeClaims, their Nodes
+// from nodes, the pods simulated on a NodeClaim from pods, a NodeClaim's NodePool from nodePools and its NodeClass from
+// nodeClasses, and holds the NodePools' registration outcomes on nodePools.
 func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, pods pod.Reader,
-	nodeClaims clusternodeclaim.Reader, nodePools *nodepool.Store, registrationHooks []cloudprovider.NodeLifecycleHook) *Controller {
+	nodeClaims clusternodeclaim.Reader, nodes clusternode.Reader, nodePools *nodepool.Store, nodeClasses *nodeclass.Stores,
+	registrationHooks []cloudprovider.NodeLifecycleHook) *Controller {
+	outcomes := &launchOutcomes{nodePools: nodePools.Reader, nodeClasses: nodeClasses}
 	return &Controller{
 		nodeClaims:    nodeClaims,
+		nodes:         nodes,
 		nodePools:     nodePools,
 		clock:         clk,
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
 		recorder:      recorder,
 
-		launch:         &Launch{kubeClient: kubeClient, cloudProvider: cloudProvider, simulated: pods, cache: cache.New(time.Hour, time.Minute), recorder: recorder, clock: clk},
-		registration:   &Registration{kubeClient: kubeClient, cloudProvider: cloudProvider, recorder: recorder, registrationHooks: registrationHooks, clock: clk},
-		initialization: &Initialization{kubeClient: kubeClient, clock: clk},
-		liveness:       &Liveness{clock: clk, kubeClient: kubeClient, cloudProvider: cloudProvider},
+		launch: &Launch{kubeClient: kubeClient, cloudProvider: cloudProvider, simulated: pods, cache: cache.New(time.Hour, time.Minute), recorder: recorder, clock: clk},
+		registration: &Registration{kubeClient: kubeClient, cloudProvider: cloudProvider, recorder: recorder, registrationHooks: registrationHooks, clock: clk,
+			nodes: nodes, outcomes: outcomes},
+		initialization: &Initialization{kubeClient: kubeClient, clock: clk, nodes: nodes},
+		liveness:       &Liveness{clock: clk, kubeClient: kubeClient, cloudProvider: cloudProvider, outcomes: outcomes},
 	}
+}
+
+// nodeClaimAndNode is what wakes a NodeClaim of its own entry: its object, and the Node its owner reference links once
+// registration syncs it, so that the Node's deletion wakes a NodeClaim that finalize holds until its Nodes are gone.
+//
+// +state:equal
+type nodeClaimAndNode struct {
+	NodeClaim *v1.NodeClaim
+	Node      *corev1.Node
+}
+
+// nodeClaimChanges wakes a NodeClaim on each change of its object or of its linked Node.
+func (c *Controller) nodeClaimChanges() source.SyncingSource {
+	return c.nodeClaims.Source(state.SubsetOf(c.nodeClaims, func(_ string, e clusternodeclaim.Entry) nodeClaimAndNode {
+		return nodeClaimAndNode{NodeClaim: e.Object, Node: clusternodeclaim.ViewOfNodeClaim(e).Node()}
+	}))
+}
+
+// nodeChanges wakes the NodeClaims with a Node's providerID on each change of the Node, before registration links them
+// and after: the NodeClaim store's providerID index maps the Node's request to them when the Node store enqueues it,
+// so a NodeClaim's reconcile reads the Node it woke on. A Node that's gone maps to none: a linked one wakes its
+// NodeClaim through nodeClaimChanges, and an unlinked one is no NodeClaim's to register.
+func (c *Controller) nodeChanges() source.SyncingSource {
+	return mapped.Source(c.nodes.Source(state.ObjectSubset(c.nodes)), func(r reconcile.Request) []reconcile.Request {
+		e, ok := c.nodes.Get(r.Name, client.UnsafeDisableDeepCopy)
+		if !ok || e.Object == nil {
+			return nil
+		}
+		var reqs []reconcile.Request
+		for _, nodeClaim := range nodeclaimutils.WithProviderID(c.nodeClaims, e.Object.Spec.ProviderID, client.UnsafeDisableDeepCopy) {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
+		}
+		return reqs
+	})
 }
 
 // Register claims the NodePools' registration outcomes, which registration and liveness hold, and starts the controller.
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	registrations := nodepool.NewRegistrations(c.nodePools.Reader, nodepool.Fields.Registration.Holds(c.nodePools))
-	c.registration.registrations = registrations
-	c.liveness.registrations = registrations
+	c.registration.outcomes.registrations = registrations
 	// higher concurrency limit since we want fast reaction to node syncing and launch
 	maxConcurrentReconciles := utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), minReconciles, maxReconciles)
 	qps, bucketSize := utilscontroller.GetTypedBucketConfigs(10, minReconciles, maxConcurrentReconciles)
 	b := controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		For(&v1.NodeClaim{}, builder.WithPredicates(nodeclaimutils.IsManagedPredicateFuncs(c.cloudProvider))).
-		// A Node wakes the NodeClaim with its providerID, before registration links them and after, through the
-		// NodeClaim store's providerID index.
-		Watches(&corev1.Node{}, nodeclaimutils.NodeEventHandler(c.nodeClaims))
+		WatchesRawSource(c.nodeClaimChanges()).
+		WatchesRawSource(c.nodeChanges())
 	// When DRA is enabled, watch ResourceSlices so a NodeClaim is re-evaluated for initialization as its DRA drivers
 	// publish their pools. The watch (and its resource.k8s.io RBAC) is only wired up when DRA support is on.
 	if !options.FromContext(ctx).IgnoreDRARequests {
@@ -136,15 +179,21 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 			),
 			MaxConcurrentReconciles: maxConcurrentReconciles,
 		}).
-		Complete(reconcile.AsReconciler(m.GetClient(), c))
+		Complete(c)
 }
 
 func (c *Controller) Name() string {
 	return "nodeclaim.lifecycle"
 }
 
-func (c *Controller) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {
+func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
+	// The NodeClaim is a copy of the store's, which the controller patches.
+	e, ok := c.nodeClaims.Get(req.Name)
+	if !ok || e.Object == nil {
+		return reconcile.Result{}, nil
+	}
+	nodeClaim := e.Object
 	if nodeClaim.Status.ProviderID != "" {
 		ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("provider-id", nodeClaim.Status.ProviderID))
 	}
@@ -223,17 +272,14 @@ func (c *Controller) finalize(ctx context.Context, nodeClaim *v1.NodeClaim) (rec
 	// instance is terminated by CCM.
 	// Upstream Kubelet Fix: https://github.com/kubernetes/kubernetes/pull/119661
 	if nodeClaim.StatusConditions().Get(v1.ConditionTypeRegistered).IsTrue() {
-		nodes, err := nodeclaimutils.AllNodesForNodeClaim(ctx, c.kubeClient, nodeClaim)
-		if err != nil {
-			return reconcile.Result{}, err
-		}
+		nodes := nodeclaimutils.AllNodesForNodeClaimFrom(c.nodes, nodeClaim)
 		for _, node := range nodes {
 			// If we still get the Node, but it's already marked as terminating, we don't need to call Delete again
 			if !node.DeletionTimestamp.IsZero() {
 				continue
 			}
 			// We delete nodes to trigger the node finalization and deletion flow
-			if err = c.kubeClient.Delete(ctx, node); client.IgnoreNotFound(err) != nil {
+			if err := c.kubeClient.Delete(ctx, node); client.IgnoreNotFound(err) != nil {
 				return reconcile.Result{}, err
 			}
 		}
