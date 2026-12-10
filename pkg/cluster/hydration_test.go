@@ -87,6 +87,13 @@ func (c startedController) Start(ctx context.Context) error {
 
 func (c startedController) NeedLeaderElection() bool { return c.leader }
 
+// warmedController is a controller whose one runnable warms up, as a controller-runtime controller with warmup on does.
+type warmedController struct{ startedController }
+
+func (c warmedController) Register(_ context.Context, m manager.Manager) error { return m.Add(c) }
+
+func (c warmedController) Warmup(context.Context) error { return nil }
+
 var _ = Describe("RegisterControllers", func() {
 	// newState builds cluster state over overlaid, closed when the spec ends, with its PVC drivers' initial list
 	// resolved, as the PVC driver feed State.Register registers resolves it. No instance type feed runs against it.
@@ -194,5 +201,11 @@ var _ = Describe("RegisterControllers", func() {
 		Expect(m.runnables).To(HaveLen(3))
 		Expect(m.runnables[1].(manager.LeaderElectionRunnable).NeedLeaderElection()).To(BeTrue())
 		Expect(m.runnables[2].(manager.LeaderElectionRunnable).NeedLeaderElection()).To(BeFalse())
+	})
+	It("should add a controller's runnable without its warmup, which would wait on stores a standby never starts", func() {
+		Expect(cs.RegisterControllers(ctx, m, warmedController{c})).To(Succeed())
+		Expect(m.runnables).To(HaveLen(2))
+		_, warms := m.runnables[1].(interface{ Warmup(context.Context) error })
+		Expect(warms).To(BeFalse())
 	})
 })

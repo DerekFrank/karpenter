@@ -204,19 +204,11 @@ type gatedManager struct {
 	done <-chan struct{}
 }
 
-// Add adds r to the manager, held until the gate opens. It keeps the group r runs in: leader-elected or not, and its
-// warmup, which starts its sources early, ungated.
+// Add adds r to the manager, held until the gate opens. It keeps the group r runs in, leader-elected or not, and drops
+// r's warmup: a warmup starts r's sources before leader election and waits for them to sync, and a state source syncs
+// only once its store starts, which a standby replica's leader-elected stores don't.
 func (g gatedManager) Add(r manager.Runnable) error {
-	gated := gatedRunnable{runnable: r, done: g.done}
-	if w, ok := r.(warmupRunnable); ok {
-		return g.Manager.Add(gatedWarmupRunnable{gatedRunnable: gated, warmup: w})
-	}
-	return g.Manager.Add(gated)
-}
-
-// warmupRunnable is a runnable controller-runtime warms up before leader election, as its manager's warmup group does.
-type warmupRunnable interface {
-	Warmup(context.Context) error
+	return g.Manager.Add(gatedRunnable{runnable: r, done: g.done})
 }
 
 // gatedRunnable is a runnable that starts once done is closed, or never, if ctx is done first.
@@ -241,10 +233,3 @@ func (g gatedRunnable) NeedLeaderElection() bool {
 	}
 	return true
 }
-
-type gatedWarmupRunnable struct {
-	gatedRunnable
-	warmup warmupRunnable
-}
-
-func (g gatedWarmupRunnable) Warmup(ctx context.Context) error { return g.warmup.Warmup(ctx) }
