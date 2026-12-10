@@ -48,11 +48,11 @@ type Disruption struct {
 // countsForDisruption returns whether a NodeClaim counts toward its NodePool's disruption budgets. A rebooted
 // NodeClaim counts until it re-initializes, though it's uninitialized from the reboot's issuance until then. A
 // NodeClaim's instance is terminating only once the node is drained and the cloud provider deleted it.
-func countsForDisruption(e nodeclaim.Entry) bool {
-	if !nodeclaim.Launched(e) || nodeclaim.ConditionTrue(e.Object, v1.ConditionTypeInstanceTerminating) {
+func countsForDisruption(nodeClaim *v1.NodeClaim) bool {
+	if nodeClaim.Status.ProviderID == "" || nodeclaim.ConditionTrue(nodeClaim, v1.ConditionTypeInstanceTerminating) {
 		return false
 	}
-	return nodeclaim.ConditionTrue(e.Object, v1.ConditionTypeInitialized) || rebootDisrupting(e.Object)
+	return nodeclaim.ConditionTrue(nodeClaim, v1.ConditionTypeInitialized) || rebootDisrupting(nodeClaim)
 }
 
 // rebootDisrupting returns whether a NodeClaim's reboot is still disrupting it: the reboot is in progress, or it
@@ -71,13 +71,30 @@ func rebootDisrupting(nodeClaim *v1.NodeClaim) bool {
 	return ok && cond.Status == metav1.ConditionFalse && cond.Reason == v1.RebootReasonSucceeded
 }
 
+// disruptionInputs is the subset of a NodeClaim's entry its contribution to its NodePool's disruption counts reads: the
+// NodeClaim, its linked Node, and whether it's deleting, as its view reads it (nodeclaim.NodeView.Deleting), so that a
+// write of its entry that moves none of them, such as a pod binding to its Node, recomputes nothing.
+//
+// +state:equal
+type disruptionInputs struct {
+	nodeClaim *v1.NodeClaim
+	node      *corev1.Node
+	deleting  bool
+}
+
+func disruptionInputsOf(_ string, e nodeclaim.Entry) disruptionInputs {
+	return disruptionInputs{nodeClaim: e.Object, node: e.Derived.Linked.Node, deleting: nodeclaim.ViewOfNodeClaim(e).Deleting()}
+}
+
+func (in disruptionInputs) claim() *v1.NodeClaim { return in.nodeClaim }
+
 // nodeClaimDisruptionOf returns a NodeClaim's contribution to its NodePool's disruption counts, which reads its linked
 // Node from its own entry: nothing unless it counts for disruption.
-func nodeClaimDisruptionOf(_ string, e nodeclaim.Entry) Disruption {
-	if !countsForDisruption(e) {
+func nodeClaimDisruptionOf(_ string, in disruptionInputs) Disruption {
+	if !countsForDisruption(in.nodeClaim) {
 		return Disruption{}
 	}
-	return nodeClaimDisruption(e, e.Derived.Linked.Node)
+	return nodeClaimDisruption(in)
 }
 
 // Update returns f with c in place of prev, count by count, so the zero Disruption removes prev part by part.
@@ -100,11 +117,11 @@ func (c Disruption) Equal(o Disruption) bool { return c == o }
 // nodeClaimDisruption returns a counted NodeClaim's contribution to its NodePool's disruption counts. A NodeClaim
 // without a linked Node reads as not Ready: an initialized NodeClaim's Node has registered, so it has the owner
 // reference that links it, and a missing one is gone.
-func nodeClaimDisruption(e nodeclaim.Entry, node *corev1.Node) Disruption {
-	if nodeclaim.ViewOfNodeClaim(e).Deleting() || rebootDisrupting(e.Object) {
+func nodeClaimDisruption(in disruptionInputs) Disruption {
+	if in.deleting || rebootDisrupting(in.nodeClaim) {
 		return Disruption{Nodes: 1, Disrupting: 1}
 	}
-	if node == nil || nodeutils.GetCondition(node, corev1.NodeReady).Status != corev1.ConditionTrue {
+	if in.node == nil || nodeutils.GetCondition(in.node, corev1.NodeReady).Status != corev1.ConditionTrue {
 		return Disruption{Nodes: 1, NotReady: 1}
 	}
 	return Disruption{Nodes: 1}

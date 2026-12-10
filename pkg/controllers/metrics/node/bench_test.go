@@ -112,7 +112,7 @@ func BenchmarkScrape(b *testing.B) {
 	for _, size := range benchSizes {
 		b.Run(fmt.Sprintf("nodes=%d", size.nodes), func(b *testing.B) {
 			cs := benchState(b, size.nodes, size.pods)
-			c := NewController(cs.NodeClaims, cs.Nodes, cs.Cluster)
+			c := NewController(cs.NodeClaims, cs.Nodes, cs.Cluster, cs.Hydrated)
 			registry := prometheus.NewRegistry()
 			// Register registers the Collectors. Only the first size registers on the global registry; the scrape reads its own.
 			_ = c.Register(context.Background(), nil)

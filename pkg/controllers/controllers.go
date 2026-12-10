@@ -113,7 +113,7 @@ func NewControllers(
 		termination.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, s.Pods, evictionQueue, recorder), recorder, s.Nodes, s.Pods.Reader, s.NodeClaims, s.VolumeAttachments.Reader, s.Lookup),
 		nodepoolreadiness.NewController(clock, kubeClient, cloudProvider, s.NodePools, s.NodeClasses),
 		nodepoolregistrationhealth.NewController(clock, kubeClient, cloudProvider, s.NodePools, s.NodeClasses),
-		nodepoolcounter.NewController(kubeClient, cloudProvider, s.NodePools),
+		nodepoolcounter.NewController(clock, kubeClient, cloudProvider, s.NodePools),
 		nodepoolvalidation.NewController(clock, kubeClient, cloudProvider, s.NodePools),
 		podevents.NewController(clock, kubeClient, cloudProvider, s.Pods, s.Nodes.Reader, s.NodeClaims),
 		nodeclaimconsistency.NewController(clock, kubeClient, cloudProvider, recorder, s.NodeClaims, s.Nodes),
@@ -128,7 +128,7 @@ func NewControllers(
 		controllers = append(controllers,
 			metricspod.NewController(s.Pods, s.Nodes),
 			metricsnodepool.NewController(clock, s.NodePools, cloudProvider),
-			metricsnode.NewController(s.NodeClaims, s.Nodes, s.Cluster),
+			metricsnode.NewController(s.NodeClaims, s.Nodes, s.Cluster, s.Hydrated),
 			status.NewController[*v1.NodeClaim](
 				kubeClient,
 				mgr.GetEventRecorderFor("karpenter"), //nolint:staticcheck // SA1019: will be replaced by mgr.GetEventRecorder once operatorpkg is updated

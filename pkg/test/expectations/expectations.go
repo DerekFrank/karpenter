@@ -1324,3 +1324,10 @@ func NewClusterState(ctx context.Context, env *test.Environment, cloudProvider c
 	}
 	return s
 }
+
+// ExpectPVCDriversListed resolves the PVC driver feed's initial list, as the feed does once it starts, so that s can
+// hydrate (karpentercluster.State.Hydrated) without a manager.
+func ExpectPVCDriversListed(ctx context.Context, env *test.Environment, s karpentercluster.State) {
+	GinkgoHelper()
+	Expect(s.PVCDriverFeed(env.Overlay).Hydrate(ctx)).To(Succeed())
+}

@@ -25,22 +25,32 @@ import (
 	"time"
 
 	"github.com/awslabs/operatorpkg/state"
+	"github.com/go-logr/zapr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	fakeclock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/awslabs/operatorpkg/state/statetest"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
+	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 )
 
 var _ = Describe("Cost", func() {
@@ -143,6 +153,51 @@ var _ = Describe("Cost", func() {
 		}}))
 		Eventually(nodeClaimCost(cs, nc)).Should(BeNumerically("~", 0.50, 1e-9))
 		Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 0.50, 1e-9))
+	})
+	Context("Logging", func() {
+		// The specs build cluster state over sources, with a logger that records what it logs, and publish the NodeClass's
+		// instance types, as the feed does, so that the NodeClaims priced as them are priced.
+		var logs *observer.ObservedLogs
+		var srcs *statetest.Objects
+		var published karpentercluster.State
+		var ref v1.NodeClassReference
+		BeforeEach(func() {
+			var core zapcore.Core
+			core, logs = observer.New(zapcore.InfoLevel)
+			ctx := options.ToContext(log.IntoContext(ctx, zapr.NewLogger(zap.New(core))), test.Options())
+			srcs = statetest.NewObjects()
+			published = karpentercluster.New(ctx, fakeclock.NewFakeClock(time.Now()), srcs.Client(karpentercluster.Kinds(ctx)...), cloudProvider)
+			DeferCleanup(published.Close)
+			ref = *test.NodeClaim().Spec.NodeClassRef
+			srcs.Put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
+			e, _ := nodeclass.Get(published.NodeClasses, ref)
+			Expect(karpentercluster.Publisher(published).Publish(ref, &e, cloudprovider.InstanceTypeSet{
+				Items: cloudprovider.InstanceTypes{instanceType}, ObservedGeneration: 1})).To(Succeed())
+		})
+		errorLogs := func() []observer.LoggedEntry { return logs.FilterLevelExact(zapcore.ErrorLevel).All() }
+		It("should log nothing for a NodeClaim whose instance type its NodeClass's instance types drop", func() {
+			nc := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeOnDemand)
+			nc.Name = "dropped"
+			srcs.Put(nc)
+			Expect(nodeClaimCost(published, nc)()).To(BeNumerically("~", 3.00, 1e-9))
+			// The feed drops a NodeClass's instance types once it's gone, which can reach the NodeClaim before the
+			// NodeClass's removal does: its NodeClassEvaluated still holds.
+			karpentercluster.Publisher(published).Drop(ref)
+			e, _ := published.NodeClaims.Get(nc.Name, client.UnsafeDisableDeepCopy)
+			Expect(e.Derived.NodeClassEvaluated).To(BeTrue())
+			Expect(e.Derived.Cost).To(BeZero())
+			Expect(errorLogs()).To(BeEmpty())
+		})
+		It("should log, once, an offering its published instance type doesn't have", func() {
+			for i := range 2 {
+				nc := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeReserved)
+				nc.Name = fmt.Sprintf("unoffered-%d", i)
+				srcs.Put(nc)
+				Expect(nodeClaimCost(published, nc)()).To(BeZero())
+			}
+			Expect(errorLogs()).To(HaveLen(1))
+			Expect(errorLogs()[0].Message).To(ContainSubstring("offering price unknown"))
+		})
 	})
 	It("should return a NodePool's cost to exactly zero once the NodeClaims it summed are gone", func() {
 		// 0.1 + 0.2 - 0.1 - 0.2 isn't 0 in float64.

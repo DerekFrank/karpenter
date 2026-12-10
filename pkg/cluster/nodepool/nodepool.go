@@ -163,11 +163,13 @@ func NodeIndexes(legacyUnhealthy func(*corev1.Node) bool) (*state.Index[string, 
 func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader, matcher *repair.PolicyMatcher,
 	legacyUnhealthy func(*corev1.Node) bool, legacyByNodePool *state.Index[string, *corev1.Node, node.Derived, string]) (*Store, *node.Unhealthy[string]) {
 	expired := state.OnExpire(holds.CountExpiry(metrics.NodePoolHoldStore))
-	// Usage reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
-	// that moves them recounts it one hop later.
+	// Usage reads the largest capacity an in-flight NodeClaim could launch with from its own entry, so that a publish of
+	// an instance type that moves it recounts it one hop later. Usage, Disruption and Cost each read a subset of the
+	// NodeClaim's entry, so that a write of it that moves none of what they read, such as a pod binding to its Node,
+	// which moves its linked Node's usage alone, recomputes none of them.
 	opts := []state.StoreOption{state.WithGate(g), state.WithClock(clk), state.WithIndex(ByNodeClass),
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim, nodeClaimUsageOf,
-			Fields.Usage, expired)),
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.SubsetOf(nodeClaims, usageInputsOf), nodePoolOfInputs[usageInputs],
+			nodeClaimUsageOf, Fields.Usage, expired)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,
 			Fields.StatusUsage)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimCountOf,
@@ -176,12 +178,11 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 			Fields.CreatedNodeClaims)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimDrifted,
 			Fields.Drifted)),
-		// A NodeClaim's disruption counts read its linked Node and its deletion mark, and its cost its own Derived.Cost,
-		// so they recompute on every change of its entry.
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim, nodeClaimDisruptionOf,
-			Fields.Disruption, expired)),
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim,
-			func(_ string, e nodeclaim.Entry) costSum { return costSum{cost: nodeclaim.CostOf(e.Derived.Cost)} },
+		// A NodeClaim's disruption counts read its linked Node and its deletion mark, and its cost its own Derived.Cost.
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.SubsetOf(nodeClaims, disruptionInputsOf),
+			nodePoolOfInputs[disruptionInputs], nodeClaimDisruptionOf, Fields.Disruption, expired)),
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.SubsetOf(nodeClaims, costInputsOf), nodePoolOfInputs[costInputs],
+			func(_ string, in costInputs) costSum { return costSum{cost: nodeclaim.CostOf(in.cost)} },
 			Fields.Cost)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodes), nodePoolOfNodeObject,
 			func(_ string, t node.Object) node.Count {
@@ -208,6 +209,52 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 func nodePoolOfNodeClaim(_ string, e nodeclaim.Entry) string {
 	return e.Object.Labels[v1.NodePoolLabelKey]
 }
+
+// claimInputs is a subset of a NodeClaim's entry that holds the NodeClaim.
+type claimInputs interface{ claim() *v1.NodeClaim }
+
+// nodePoolOfInputs is nodePoolOfNodeClaim, of a subset of the NodeClaim's entry that holds the NodeClaim.
+func nodePoolOfInputs[T claimInputs](_ string, in T) string {
+	return in.claim().Labels[v1.NodePoolLabelKey]
+}
+
+// usageInputs is the subset of a NodeClaim's entry its contribution to its NodePool's Usage reads: the NodeClaim and its
+// Derived.LaunchCapacity, which it counts until it launches (launchCapacity).
+//
+// +state:equal
+type usageInputs struct {
+	nodeClaim *v1.NodeClaim
+	largest   resources.Resources // bounded: resource names
+}
+
+func usageInputsOf(_ string, e nodeclaim.Entry) usageInputs {
+	return usageInputs{nodeClaim: e.Object, largest: e.Derived.LaunchCapacity}
+}
+
+func (in usageInputs) claim() *v1.NodeClaim { return in.nodeClaim }
+
+// launchCapacity is nodeclaim.LaunchCapacity of the entry in is the subset of.
+func (in usageInputs) launchCapacity() corev1.ResourceList {
+	if capacity := in.nodeClaim.Status.Capacity; len(capacity) > 0 {
+		return capacity
+	}
+	return corev1.ResourceList(in.largest)
+}
+
+// costInputs is the subset of a NodeClaim's entry its contribution to its NodePool's Cost reads: the NodeClaim, for its
+// NodePool, and its Derived.Cost.
+//
+// +state:equal
+type costInputs struct {
+	nodeClaim *v1.NodeClaim
+	cost      float64
+}
+
+func costInputsOf(_ string, e nodeclaim.Entry) costInputs {
+	return costInputs{nodeClaim: e.Object, cost: e.Derived.Cost}
+}
+
+func (in costInputs) claim() *v1.NodeClaim { return in.nodeClaim }
 
 // nodePoolOfNodeClaimObject is nodePoolOfNodeClaim, of the NodeClaim's object subset.
 func nodePoolOfNodeClaimObject(_ string, o nodeclaim.Object) string {
@@ -236,21 +283,24 @@ type Usage struct {
 	Deleting        bool
 }
 
+// oneNode is the resources.Node of one node, parsed once rather than on each of the contributions that compute it.
+var oneNode = resource.MustParse("1")
+
 // newUsage returns the contribution of a NodeClaim that counts capacity and one resources.Node.
 func newUsage(capacity corev1.ResourceList) Usage {
 	return Usage{
-		Resources:       lo.Assign(capacity, corev1.ResourceList{resources.Node: resource.MustParse("1")}),
+		Resources:       lo.Assign(capacity, corev1.ResourceList{resources.Node: oneNode}),
 		CapacityCounted: len(capacity) > 0,
 	}
 }
 
 // nodeClaimUsageOf is a NodeClaim's contribution to its NodePool's Usage: its launch capacity (launchCapacity) and one
 // resources.Node, while it isn't deleting.
-func nodeClaimUsageOf(_ string, e nodeclaim.Entry) Usage {
-	if nodeclaim.DeletingForLimits(e.Object) {
+func nodeClaimUsageOf(_ string, in usageInputs) Usage {
+	if nodeclaim.DeletingForLimits(in.nodeClaim) {
 		return Usage{Deleting: true}
 	}
-	return newUsage(nodeclaim.LaunchCapacity(e))
+	return newUsage(in.launchCapacity())
 }
 
 // Update returns f with c's resources in place of prev's.

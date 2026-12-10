@@ -88,3 +88,8 @@ func (s State) unevaluated() string {
 func (s State) RegisterControllers(ctx context.Context, m manager.Manager, controllers ...controller.Controller) error {
 	return s.gate.Register(ctx, m, controllers...)
 }
+
+// Hydrated returns whether the state's gate is open: every store New built has synced and every hook await joined was
+// hydrated at once. It's one-way, as the gate is, so a metric reads it as whether the state has hydrated since the
+// replica started.
+func (s State) Hydrated() bool { return s.gate.Hydrated() }

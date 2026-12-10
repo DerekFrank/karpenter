@@ -15,6 +15,13 @@ import (
 )
 
 // Equal reports whether a and b are equal, field by field.
+func (a disruptionInputs) Equal(b disruptionInputs) bool {
+	return a.nodeClaim == b.nodeClaim &&
+		a.node == b.node &&
+		a.deleting == b.deleting
+}
+
+// Equal reports whether a and b are equal, field by field.
 func (a DriftBackoff) Equal(b DriftBackoff) bool {
 	return a.Level == b.Level &&
 		a.LastFailure.Equal(b.LastFailure)
@@ -107,6 +114,18 @@ func (x NodeClaimCounts) Update(f NodeClaimCounts, prev NodeClaimCounts) NodeCla
 func (x NodeClaimCounts) Covers(NodeClaimCounts) bool {
 	return x.Active != 0 ||
 		x.Deleting != 0
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a usageInputs) Equal(b usageInputs) bool {
+	return a.nodeClaim == b.nodeClaim &&
+		a.largest.Equal(b.largest)
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a costInputs) Equal(b costInputs) bool {
+	return a.nodeClaim == b.nodeClaim &&
+		a.cost == b.cost
 }
 
 // Equal reports whether a and b are equal, field by field.

@@ -39,7 +39,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
@@ -91,7 +90,7 @@ func (r *Repair) ShouldDisrupt(ctx context.Context, c *Candidate) bool {
 		panic(fmt.Sprintf("repair candidate has no Node: %#v", c))
 	}
 	// Cluster state matches the Node against the repair policies as it changes; only the toleration is resolved here.
-	c.RepairPolicyResult = repairResult(r.nodes, c.Entry, r.clock.Now())
+	c.RepairPolicyResult = repairResult(&c.Entry, r.clock.Now())
 	// Resolve rejects an empty Action, so this also skips healthy Nodes and those still within toleration.
 	if !r.rebootHistory.Resolve(c) {
 		return false
@@ -371,23 +370,20 @@ func (r *Repair) Class() string { return RepairDisruptionClass }
 func (r *Repair) ConsolidationType() string { return "" }
 
 // repairResult returns the repair decision for the managed node's Node at now, from the policy matches cluster state
-// keeps current on the entry of the Node its NodeClaim's entry links. A node in flight has none. An empty Action means
-// no policy applies or none has waited out its toleration yet. Tolerations are measured from no earlier than the end
-// of the last reboot, since a node rejoins uninitialized after a successful reboot and its conditions may not have
-// caught up yet.
-func repairResult(nodes *clusternode.Store, e nodeclaim.Entry, now time.Time) repair.Result {
-	if nodeclaim.InFlight(e) {
-		return repair.Result{}
-	}
-	node, ok := nodes.Get(nodeclaim.ViewOfNodeClaim(e).NodeName(), client.UnsafeDisableDeepCopy)
-	if !ok {
+// keeps current on the Node's entry, which its NodeClaim's entry carries as it links the Node. A node in flight has
+// none. An empty Action means no policy applies or none has waited out its toleration yet. Tolerations are measured
+// from no earlier than the end of the last reboot, since a node rejoins uninitialized after a successful reboot and its
+// conditions may not have caught up yet.
+func repairResult(e *nodeclaim.Entry, now time.Time) repair.Result {
+	matches := e.Derived.Linked.RepairPolicyMatches
+	if len(matches) == 0 {
 		return repair.Result{}
 	}
 	var rebootFinishedAt time.Time
 	for i := range e.Object.Status.Conditions {
-		if c := e.Object.Status.Conditions[i]; c.Type == v1.ConditionTypeRebooting && c.Status == metav1.ConditionFalse {
+		if c := &e.Object.Status.Conditions[i]; c.Type == v1.ConditionTypeRebooting && c.Status == metav1.ConditionFalse {
 			rebootFinishedAt = c.LastTransitionTime.Time
 		}
 	}
-	return repair.Resolve(node.Derived.RepairPolicyMatches, now, rebootFinishedAt)
+	return repair.Resolve(matches, now, rebootFinishedAt)
 }

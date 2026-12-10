@@ -64,7 +64,7 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	s := NewClusterState(ctx, env, cloudProvider)
 	nodePools = s.NodePools
-	nodePoolController = counter.NewController(env.Overlay, cloudProvider, nodePools)
+	nodePoolController = counter.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
 })
 
 var _ = AfterSuite(func() {
@@ -76,11 +76,13 @@ var nodeClaim, nodeClaim2 *v1.NodeClaim
 var expected corev1.ResourceList
 
 // expectReconciled reconciles np until its status passes check, and returns it as the API server has it: the counts
-// the controller writes follow from a test write, which cluster state settles asynchronously.
+// the controller writes follow from a test write, which cluster state settles asynchronously. Each reconcile is
+// MinPatchInterval after the last, so that it patches what it reads.
 func expectReconciled(np *v1.NodePool, check func(g Gomega, np *v1.NodePool)) *v1.NodePool {
 	GinkgoHelper()
 	var got *v1.NodePool
 	Eventually(func(g Gomega) {
+		env.Clock.Step(counter.MinPatchInterval)
 		_, err := nodePoolController.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(np)})
 		g.Expect(err).ToNot(HaveOccurred())
 		got = np.DeepCopy()
@@ -276,6 +278,25 @@ var _ = Describe("Counter", func() {
 				g.Expect(nodePool.Status.Nodes).To(Equal(new(int64(0))))
 			})
 		})
+	})
+	It("should coalesce a NodePool's usage changes within MinPatchInterval of its last patch into one patch at its end", func() {
+		// The BeforeEach patched the NodePool's status just now.
+		ExpectApplied(ctx, env.Client, nodeClaim)
+		Eventually(func() int64 {
+			q := state.DerivedOf(nodePools.Reader, nodePool.Name).StatusUsage[resources.Node]
+			return q.Value()
+		}).Should(Equal(int64(1)))
+		env.Clock.Step(counter.MinPatchInterval / 2)
+		result, err := nodePoolController.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodePool)})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(counter.MinPatchInterval / 2))
+		Expect(ExpectExists(ctx, env.Client, nodePool).Status.Nodes).To(Equal(new(int64(0))))
+
+		env.Clock.Step(counter.MinPatchInterval / 2)
+		result, err = nodePoolController.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodePool)})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeZero())
+		Expect(ExpectExists(ctx, env.Client, nodePool).Status.Nodes).To(Equal(new(int64(1))))
 	})
 	It("should zero out the counter when all NodeClaims are deleted", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim)

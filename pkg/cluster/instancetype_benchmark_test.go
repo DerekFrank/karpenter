@@ -55,7 +55,8 @@ type instanceTypeFixture struct {
 func newInstanceTypeFixture(b *testing.B) *instanceTypeFixture {
 	srcs := statetest.NewObjects()
 	provider := fakecp.NewCloudProvider()
-	state := karpentercluster.New(options.ToContext(context.Background(), test.Options()), clock.NewFakeClock(time.Now()), srcs.Client(karpentercluster.Kinds(ctx)...), provider)
+	ctx := options.ToContext(context.Background(), test.Options())
+	state := karpentercluster.New(ctx, clock.NewFakeClock(time.Now()), srcs.Client(karpentercluster.Kinds(ctx)...), provider)
 	b.Cleanup(state.Close)
 	np := test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "default"}})
 	ref := np.Spec.Template.Spec.NodeClassRef

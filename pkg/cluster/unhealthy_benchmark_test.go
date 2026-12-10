@@ -187,7 +187,11 @@ func BenchmarkClusterUpdateNode(b *testing.B) {
 					b.ReportAllocs()
 					b.ResetTimer()
 					for i := 0; i < b.N; i++ {
-						srcs.Put(versions[(i/n)%2][i%n])
+						// Put versions each object it holds, so each update clears the version it took when last Put: it's
+						// newest again, and not dropped as an older version of the one held.
+						node := versions[(i/n)%2][i%n]
+						node.ResourceVersion = ""
+						srcs.Put(node)
 					}
 				})
 			}
@@ -211,15 +215,15 @@ func BenchmarkRepairDecision(b *testing.B) {
 					nodes = append(nodes, node)
 				}
 				if repairable := lo.CountBy(nodes, func(node nodeclaim.Entry) bool {
-					return repairResult(clusterState.Nodes, node, now).Action != ""
+					return repairResult(&node, now).Action != ""
 				}); repairable != unhealthy {
 					b.Fatalf("expected %d repairable nodes, got %d", unhealthy, repairable)
 				}
 				b.ReportAllocs()
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
-					for _, node := range nodes {
-						benchmarkRepairResult = repairResult(clusterState.Nodes, node, now)
+					for i := range nodes {
+						benchmarkRepairResult = repairResult(&nodes[i], now)
 					}
 				}
 			})
