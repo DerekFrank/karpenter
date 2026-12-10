@@ -31,7 +31,6 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -43,6 +42,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
+	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	karpenterevents "sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -55,13 +55,6 @@ type terminationTimestampPatchErrorClient struct {
 	client.Client
 	err      error
 	failNext bool
-}
-
-// resourceSliceListErrorClient fails every ResourceSlice list with err, which a simulation makes while DRA requests
-// aren't ignored.
-type resourceSliceListErrorClient struct {
-	client.Client
-	err error
 }
 
 // rebootStatusPatchErrorClient fails every status patch that writes a NodeClaim's Rebooting condition with err.
@@ -84,13 +77,6 @@ func (w rebootStatusPatchErrorWriter) Patch(ctx context.Context, obj client.Obje
 		return w.err
 	}
 	return w.SubResourceWriter.Patch(ctx, obj, patch, opts...)
-}
-
-func (c *resourceSliceListErrorClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	if _, ok := list.(*resourcev1.ResourceSliceList); ok {
-		return c.err
-	}
-	return c.Client.List(ctx, list, opts...)
 }
 
 func (c *terminationTimestampPatchErrorClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
@@ -1247,20 +1233,20 @@ var _ = Describe("Repair", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(candidates).To(HaveLen(1))
 
-		// The simulation reads its NodePools from cluster state, so the failure is injected in its ResourceSlice list,
-		// which it makes through the client.
-		injectedErr := errors.New("injected resourceslice list failure")
-		failingClient := &resourceSliceListErrorClient{Client: env.Overlay, err: injectedErr}
-		// The suite's provisioner claimed its holds over cs, so it's the one the failing repair simulates with, writing
-		// through the failing client.
-		suiteClient.Use(failingClient)
-		failingProvisioner := prov
+		// The simulation reads everything from cluster state, so the failure is a NodePool that stopped being ready after
+		// the candidate was found: the simulation has no NodePool to schedule the replacement to.
+		nodePool.StatusConditions().SetFalse(status.ConditionReady, "NotReady", "the NodePool stopped being ready")
+		ExpectApplied(ctx, env.Client, nodePool)
+		Eventually(func() bool {
+			e, ok := cs.NodePools.Get(nodePool.Name)
+			return ok && e.Object.StatusConditions(status.WithObservedOnly()).IsTrue(status.ConditionReady)
+		}).Should(BeFalse())
 		failingRepair := disruption.NewRepair(disruption.MakeConsolidation(
 			env.Clock,
 			cs.NodeClaims, cs.Nodes, cs.Pods.Reader, cs.InstanceTypes,
 			cs.NodePools,
-			failingClient,
-			failingProvisioner,
+			suiteClient,
+			prov,
 			cloudProvider,
 			recorder,
 			queue,
@@ -1269,7 +1255,7 @@ var _ = Describe("Repair", func() {
 		draCtx := options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(false), FeatureGates: test.FeatureGates{NodeRepair: new(true)}}))
 		commands, err := failingRepair.ComputeCommands(draCtx, map[string]int{nodePool.Name: 1}, candidates...)
 		Expect(commands).To(BeEmpty())
-		Expect(err).To(MatchError(ContainSubstring(injectedErr.Error())))
+		Expect(err).To(MatchError(provisioning.ErrNodePoolsNotFound))
 	})
 
 	It("should explicitly exclude standalone NodeClaims that have no safe replacement template", func() {
