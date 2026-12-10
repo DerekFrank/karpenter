@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
@@ -77,7 +78,7 @@ var (
 			Namespace: metrics.Namespace,
 			Subsystem: "cluster_state",
 			Name:      "synced",
-			Help:      "Returns 1 if cluster state is synced and 0 otherwise. Synced checks that nodeclaims and nodes that are stored in the APIServer have the same representation as Karpenter's cluster state",
+			Help:      "Returns 1 if cluster state is synced and 0 otherwise. Synced checks that cluster state has hydrated: every store holds what the APIServer held when it started, and the instance types of every NodeClass are fed, as the controllers wait for before they start",
 		},
 		[]opmetrics.Label{},
 		opmetrics.GA,
@@ -216,8 +217,13 @@ type Controller struct {
 	// clusters holds the node count ClusterStateNodesCount publishes, the cluster entry's LaunchedNodeClaims and
 	// UnmanagedNodes.
 	clusters *clusterwide.Store
-	// created is when the controller was built, from which ClusterStateUnsyncedTimeSeconds counts until the stores sync.
+	// created is when the controller was built, from which ClusterStateUnsyncedTimeSeconds counts until cluster state
+	// hydrates.
 	created time.Time
+	// hydrated returns whether cluster state has hydrated, as the gate the controllers start behind waits for, and
+	// wasHydrated latches it: the gate opens once.
+	hydrated    func() bool
+	wasHydrated atomic.Bool
 }
 
 // nodeCount is how many nodes cluster state reads: the launched NodeClaims, and the unmanaged Nodes.
@@ -228,10 +234,11 @@ func (c *Controller) nodeCount() int {
 }
 
 // NewController returns the node metrics, which read the managed nodes from the NodeClaim store, the unmanaged Nodes
-// from the Node store and the node count from the cluster entry at scrape time.
-func NewController(nodeClaims *nodeclaim.Store, nodes *clusternode.Store, clusters *clusterwide.Store) *Controller {
+// from the Node store and the node count from the cluster entry at scrape time, and report whether cluster state has
+// hydrated by hydrated, the cluster.State's Hydrated.
+func NewController(nodeClaims *nodeclaim.Store, nodes *clusternode.Store, clusters *clusterwide.Store, hydrated func() bool) *Controller {
 	initializeMetrics()
-	return &Controller{nodeClaims: nodeClaims, nodes: nodes, clusters: clusters, created: time.Now()}
+	return &Controller{nodeClaims: nodeClaims, nodes: nodes, clusters: clusters, created: time.Now(), hydrated: hydrated}
 }
 
 func (c *Controller) Name() string {
@@ -252,16 +259,31 @@ func (c *Controller) Register(_ context.Context, _ manager.Manager) error {
 // DerivedFields read other stores.
 func (c *Controller) synced() bool { return c.nodeClaims.Synced() && c.nodes.Synced() }
 
+// hydratedOnce returns whether cluster state has hydrated, as the gate the controllers start behind waits for
+// (cluster.State.Hydrated): it covers every store, as the NodeClaim and Node stores' sync alone doesn't, and the
+// instance type feed's first attempt at every NodeClass. It's one-way, as the gate is: a NodeClass falling out of sync
+// later, as its spec changes, doesn't unsync it.
+func (c *Controller) hydratedOnce() bool {
+	if c.wasHydrated.Load() {
+		return true
+	}
+	if !c.synced() || !c.hydrated() {
+		return false
+	}
+	c.wasHydrated.Store(true)
+	return true
+}
+
 // syncedCollector builds whether cluster state is synced, and for how long it hasn't been. It isn't gated on the
 // stores' sync, which is what it reports.
 func (c *Controller) syncedCollector() *metrics.Collector {
 	return metrics.NewCollector(func() bool { return true }, c.collectSynced, ClusterStateSynced, ClusterStateUnsyncedTimeSeconds)
 }
 
-// collectSynced emits whether the NodeClaim and Node stores are synced, and for how long since the controller was
-// built they haven't been. A store's sync is one-way, so the unsynced time is zero from the moment they sync.
+// collectSynced emits whether cluster state has hydrated (hydratedOnce), and for how long since the controller was
+// built it hasn't. It's one-way, so the unsynced time is zero from the moment it hydrates.
 func (c *Controller) collectSynced(emit metrics.Emit) {
-	if c.synced() {
+	if c.hydratedOnce() {
 		emit.Gauge(ClusterStateSynced, 1)
 		emit.Gauge(ClusterStateUnsyncedTimeSeconds, 0)
 		return

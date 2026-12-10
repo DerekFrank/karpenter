@@ -68,7 +68,8 @@ var _ = BeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	cs := NewClusterState(ctx, env, cloudProvider)
-	c := node.NewController(cs.NodeClaims, cs.Nodes, cs.Cluster)
+	ExpectPVCDriversListed(ctx, env, cs)
+	c := node.NewController(cs.NodeClaims, cs.Nodes, cs.Cluster, cs.Hydrated)
 	// Register registers the collectors, as the operator does.
 	Expect(c.Register(ctx, nil)).To(Succeed())
 	DeferCleanup(func() {
@@ -173,14 +174,14 @@ var _ = Describe("Node Metrics", func() {
 })
 
 var _ = Describe("Cluster State Synced", func() {
-	It("should report cluster state synced once its NodeClaim and Node stores are", func() {
+	It("should report cluster state synced once it has hydrated", func() {
 		expectGauge("karpenter_cluster_state_synced", 1)
 		expectGauge("karpenter_cluster_state_unsynced_time_seconds", 0)
 	})
 	It("should report how long cluster state has been unsynced while its stores are", func() {
 		sources := statetest.NewUnsyncedObjects()
 		unsynced := karpentercluster.New(ctx, env.Clock, sources.Client(karpentercluster.Kinds(ctx)...), cloudProvider)
-		c := node.NewController(unsynced.NodeClaims, unsynced.Nodes, unsynced.Cluster)
+		c := node.NewController(unsynced.NodeClaims, unsynced.Nodes, unsynced.Cluster, unsynced.Hydrated)
 		registry := prometheus.NewRegistry()
 		Expect(registry.Register(c.SyncedCollector())).To(Succeed())
 		Consistently(func() map[string]float64 {
@@ -190,6 +191,21 @@ var _ = Describe("Cluster State Synced", func() {
 			HaveKeyWithValue("karpenter_cluster_state_synced", 0.0),
 			HaveKeyWithValue("karpenter_cluster_state_unsynced_time_seconds", BeNumerically(">", 0)),
 		))
+	})
+	It("should report cluster state unsynced while it hasn't hydrated, though its NodeClaim and Node stores have synced", func() {
+		// The PVC driver feed hasn't resolved its initial list, which the gate the controllers start behind waits for.
+		unhydrated := NewClusterState(ctx, env, cloudProvider)
+		Expect(unhydrated.NodeClaims.Synced() && unhydrated.Nodes.Synced()).To(BeTrue())
+		c := node.NewController(unhydrated.NodeClaims, unhydrated.Nodes, unhydrated.Cluster, unhydrated.Hydrated)
+		registry := prometheus.NewRegistry()
+		Expect(registry.Register(c.SyncedCollector())).To(Succeed())
+		gauges := func() map[string]float64 {
+			families := lo.Must(registry.Gather())
+			return lo.SliceToMap(families, func(f *dto.MetricFamily) (string, float64) { return f.GetName(), f.Metric[0].GetGauge().GetValue() })
+		}
+		Expect(gauges()).To(HaveKeyWithValue("karpenter_cluster_state_synced", 0.0))
+		ExpectPVCDriversListed(ctx, env, unhydrated)
+		Eventually(gauges).Should(HaveKeyWithValue("karpenter_cluster_state_synced", 1.0))
 	})
 })
 

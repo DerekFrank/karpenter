@@ -1319,6 +1319,13 @@ func WithoutInstanceTypeFeed() option.Function[ClusterStateOptions] {
 // instanceTypeFeed.unpublished), and NewClusterState returns once the NodeClasses the API server already holds are.
 // The feed stops when the spec ends, before the State closes: its cleanup is registered after the State's, and Ginkgo
 // runs cleanups last registered first. It stops once no reconcile of it runs, so none reads a closing store.
+// ExpectPVCDriversListed resolves the PVC driver feed's initial list, as the feed does once it starts, so that s can
+// hydrate (karpentercluster.State.Hydrated) without a manager.
+func ExpectPVCDriversListed(ctx context.Context, env *test.Environment, s karpentercluster.State) {
+	GinkgoHelper()
+	Expect(s.PVCDriverFeed(env.Overlay).Hydrate(ctx)).To(Succeed())
+}
+
 func NewClusterState(ctx context.Context, env *test.Environment, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[ClusterStateOptions]) karpentercluster.State {
 	GinkgoHelper()
 	o := option.Resolve(opts...)

@@ -19,6 +19,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -142,12 +143,19 @@ func (s State) hydrate(timeout time.Duration) manager.RunnableFunc {
 		poll := time.NewTicker(hydrationPoll)
 		defer poll.Stop()
 		var logged time.Time
+		// stage is what the gate last logged waiting on, by its kind: a store, or the instance types or NodeOverlays of
+		// some NodeClass, and storesSynced how long the stores took, so that the log says where the gate spent its time.
+		var stage string
+		var storesSynced time.Duration
 		synced := false
 		for {
 			store := ""
 			if !synced {
 				store = s.Unsynced()
 				synced = store == ""
+				if synced {
+					storesSynced = time.Since(started)
+				}
 			}
 			if !synced && time.Since(started) >= timeout {
 				return serrors.Wrap(fmt.Errorf("cluster state didn't sync, timed out"), "store", store, "timeout", timeout.String())
@@ -155,12 +163,14 @@ func (s State) hydrate(timeout time.Duration) manager.RunnableFunc {
 			pending := lo.Ternary(synced, s.Unfed(), "store "+store)
 			if pending == "" {
 				close(s.hydration.done)
-				log.FromContext(ctx).WithValues("duration", time.Since(started).String()).Info("cluster state hydrated, starting controllers")
+				log.FromContext(ctx).WithValues("duration", time.Since(started).String(), "stores-synced-after", storesSynced.String()).
+					Info("cluster state hydrated, starting controllers")
 				return nil
 			}
-			if time.Since(logged) >= hydrationLog {
-				logged = time.Now()
-				log.FromContext(ctx).WithValues("waiting-on", pending).Info("waiting for cluster state to hydrate before starting controllers")
+			if next := hydrationStage(pending); next != stage || time.Since(logged) >= hydrationLog {
+				stage, logged = next, time.Now()
+				log.FromContext(ctx).WithValues("waiting-on", pending, "elapsed", time.Since(started).String()).
+					Info("waiting for cluster state to hydrate before starting controllers")
 			}
 			select {
 			case <-ctx.Done():
@@ -169,6 +179,16 @@ func (s State) hydrate(timeout time.Duration) manager.RunnableFunc {
 			}
 		}
 	}
+}
+
+// hydrationStage is the kind of what the gate waits on, pending as Unsynced and Unfed name it: the store, or what of
+// a NodeClass the gate waits on, without the NodeClass, so that the gate logs once per stage rather than per NodeClass.
+func hydrationStage(pending string) string {
+	if strings.HasPrefix(pending, "store ") {
+		return pending
+	}
+	stage, _, _ := strings.Cut(pending, " of ")
+	return stage
 }
 
 // RegisterControllers registers controllers with m, each holding its Start until the state is hydrated (Hydrated): it
