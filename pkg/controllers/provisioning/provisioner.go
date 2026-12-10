@@ -204,7 +204,7 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 		// the wait's end wakes schedules every pending pod.
 		WatchesRawSource(p.batcher.Source(p.awaiting.Load)).
 		WatchesRawSource(p.wakes()).
-		WatchesRawSource(p.capacityWakes(capacityWakePeriod)).
+		WatchesRawSource(p.capacityWakes()).
 		Complete(singleton.AsReconciler(p))
 }
 
@@ -223,13 +223,13 @@ func (p *Provisioner) wakes() source.SyncingSource {
 const capacityWakePeriod = time.Second
 
 // capacityWakes are the offerings' terms and the instance types' shapes, which can make a pending pod schedulable, and
-// which count, so that the pass they wake triggers a batch while a pod is pending, coalesced to one wake a period on
-// the real clock: the first change after a quiet period wakes the provisioner at once, and the changes within a period
+// which count, so that the pass they wake triggers a batch while a pod is pending, coalesced to one wake a
+// capacityWakePeriod on the real clock: the first change after a quiet period wakes the provisioner at once, and the changes within a period
 // of it wake it once more, as the period ends. They fold into the singleton's one request, which wakes keeps apart,
 // so that a republish never delays the wake that ends a wait.
-func (p *Provisioner) capacityWakes(period time.Duration) source.SyncingSource {
+func (p *Provisioner) capacityWakes() source.SyncingSource {
 	return utilscontroller.Coalesce(karpenterstate.Wake(func() { p.capacityChanged.Store(true) },
-		p.instanceTypes.Offerings.Source(instancetype.Terms(p.instanceTypes.Offerings.Reader)), p.instanceTypes.InstanceTypes.Source(instancetype.Shapes(p.instanceTypes.InstanceTypes.Reader))), period, clock.RealClock{})
+		p.instanceTypes.Offerings.Source(instancetype.Terms(p.instanceTypes.Offerings.Reader)), p.instanceTypes.InstanceTypes.Source(instancetype.Shapes(p.instanceTypes.InstanceTypes.Reader))), capacityWakePeriod, clock.RealClock{})
 }
 
 func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, err error) {

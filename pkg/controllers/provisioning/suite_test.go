@@ -536,12 +536,12 @@ var _ = Describe("Provisioning", func() {
 		})
 	})
 	It("should run a bounded number of reconciles for a burst of 1000 instance type changes, and one after the last", func() {
-		const period = 100 * time.Millisecond
+		const period = provisioning.CapacityWakePeriod
 		wakes := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		DeferCleanup(wakes.ShutDown)
 		started, stop := context.WithCancel(ctx)
 		DeferCleanup(stop)
-		Expect(prov.CapacityWakes(period).Start(started, wakes)).To(Succeed())
+		Expect(prov.CapacityWakes().Start(started, wakes)).To(Succeed())
 		// Each reconcile takes the request and is done with it at once, as one with no pod pending is.
 		var reconciles, last atomic.Int64
 		go func() {

@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"sort"
 	"sync"
 	"time"
 
@@ -91,18 +90,6 @@ type SourceEvent struct {
 	Source  types.NamespacedName
 	Version string
 	Event   events.Event
-}
-
-// events returns the event recorded for each source (Writer.RecordEvent), ordered by source.
-func (s *Store) events() []SourceEvent {
-	var out []SourceEvent
-	for source, e := range s.records.List(client.UnsafeDisableDeepCopy) {
-		if e.Object.Event != nil {
-			out = append(out, sourceEventOf(source, e.Object.Event))
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Source.String() < out[j].Source.String() })
-	return out
 }
 
 // Event returns the event recorded for source, and whether there is one.
@@ -224,17 +211,6 @@ func (s *Store) Hydrated() bool {
 	default:
 		return false
 	}
-}
-
-// activeWorkloads returns the number of workloads with an active prediction.
-func (s *Store) activeWorkloads() int {
-	workloads := sets.New[WorkloadReference]()
-	for _, e := range s.records.List(client.UnsafeDisableDeepCopy) {
-		if e.Object.Prediction != nil {
-			workloads.Insert(e.Object.Workload)
-		}
-	}
-	return len(workloads)
 }
 
 // predicts returns whether any workload has an active prediction.

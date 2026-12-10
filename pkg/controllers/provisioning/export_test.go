@@ -17,7 +17,6 @@ limitations under the License.
 package provisioning
 
 import (
-	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
@@ -28,8 +27,9 @@ func (p *Provisioner) Wakes() source.SyncingSource { return p.wakes() }
 // Triggers is the batcher's Source the provisioner wakes on, for a spec to start on a workqueue.
 func (p *Provisioner) Triggers() source.Source { return p.batcher.Source(p.awaiting.Load) }
 
-// CapacityWakes are the coalesced wakes on the offerings' terms and the instance types' shapes Register starts,
-// coalesced to one a period rather than capacityWakePeriod, for a spec to start on a workqueue.
-func (p *Provisioner) CapacityWakes(period time.Duration) source.SyncingSource {
-	return p.capacityWakes(period)
-}
+// CapacityWakePeriod is the shortest time between two of CapacityWakes' wakes.
+const CapacityWakePeriod = capacityWakePeriod
+
+// CapacityWakes are the coalesced wakes on the offerings' terms and the instance types' shapes Register starts, for a
+// spec to start on a workqueue.
+func (p *Provisioner) CapacityWakes() source.SyncingSource { return p.capacityWakes() }
