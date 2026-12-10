@@ -29,8 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
-	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"

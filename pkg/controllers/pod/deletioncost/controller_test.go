@@ -72,8 +72,8 @@ var _ = Describe("Controller", func() {
 		result, err := controller.Reconcile(ctx)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(result.RequeueAfter).To(Equal(5 * time.Minute))
-		ExpectObjectReconciled(ctx, env.Client, queue, pod0)
-		ExpectObjectReconciled(ctx, env.Client, queue, pod1)
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod0))
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod1))
 
 		// Pin the exact rank set so a swap or a dropped node surfaces here.
 		updatedPod0 := &corev1.Pod{}
@@ -119,7 +119,7 @@ var _ = Describe("Controller", func() {
 		Expect(queue.Has(rsPod)).To(BeTrue())
 		Expect(queue.Has(jobPod)).To(BeFalse())
 
-		ExpectObjectReconciled(ctx, env.Client, queue, rsPod)
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(rsPod))
 		for _, expectation := range []struct {
 			pod       *corev1.Pod
 			annotated bool
@@ -232,7 +232,7 @@ var _ = Describe("Controller", func() {
 
 		_, err = controller.Reconcile(ctx)
 		Expect(err).To(Succeed())
-		ExpectObjectReconciled(ctx, env.Client, queue, pod)
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 
 		observed := &corev1.Pod{}
 		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(pod), observed)).To(Succeed())
@@ -258,7 +258,7 @@ var _ = Describe("Controller", func() {
 		result, err := controller.Reconcile(ctx)
 		Expect(err).To(Succeed())
 		Expect(result.RequeueAfter).To(Equal(5 * time.Minute))
-		ExpectObjectReconciled(ctx, env.Client, queue, pod)
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 
 		afterFirst := &corev1.Pod{}
 		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(pod), afterFirst)).To(Succeed())

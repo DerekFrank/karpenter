@@ -17,7 +17,6 @@ limitations under the License.
 package provisioning
 
 import (
-
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 

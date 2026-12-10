@@ -89,18 +89,6 @@ func (f *timingOutClient) Create(ctx context.Context, obj client.Object, opts ..
 	return f.Client.Create(ctx, obj, opts...)
 }
 
-// timingOutNodePoolClient times out reading NodePools, which the provisioner does before it creates a NodeClaim.
-type timingOutNodePoolClient struct {
-	client.Client
-}
-
-func (f *timingOutNodePoolClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*v1.NodePool); ok {
-		return apierrors.NewTimeoutError("simulated timeout getting nodepools", 1)
-	}
-	return f.Client.Get(ctx, key, obj, opts...)
-}
-
 var (
 	cs            karpentercluster.State
 	ctx           context.Context
@@ -165,7 +153,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			failing := registeredProvisioner(&failingClient{Client: env.Overlay})
 			failingController := static.NewController(cloudProvider, cs.NodeClaims, cs.NodePools, cs.Replicas, failing)
 
-			result, err := failingController.Reconcile(ctx, nodePool)
+			result, err := failingController.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodePool)})
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("creating nodeclaims"))
 			Expect(result.RequeueAfter).To(BeZero())
@@ -191,7 +179,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 					cancel()
 				}
 
-				_, err := reconciler.Reconcile(reconcileCtx, nodePool)
+				_, err := reconciler.Reconcile(reconcileCtx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodePool)})
 				Expect(err).To(HaveOccurred())
 				nodeClaims := &v1.NodeClaimList{}
 				Expect(env.Client.List(ctx, nodeClaims)).To(Succeed())
@@ -201,8 +189,6 @@ var _ = Describe("Static Provisioning Controller", func() {
 			Entry("when the create fails", func(c client.Client) client.Client { return &failingClient{Client: c} }, false, 0),
 			// A create that times out may have created the NodeClaim, so its reservation holds until it expires.
 			Entry("except when the create times out", func(c client.Client) client.Client { return &timingOutClient{Client: c} }, false, 2),
-			// A timeout before the create never created a NodeClaim.
-			Entry("when reading the NodePool times out", func(c client.Client) client.Client { return &timingOutNodePoolClient{Client: c} }, false, 0),
 			// A reconcile whose context is done creates none of them.
 			Entry("when the context is done", func(c client.Client) client.Client { return c }, true, 0),
 		)
@@ -213,7 +199,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			ExpectApplied(ctx, env.Client, nodePool)
 			replacements, _ := cs.Replicas.ReserveReplacements(nodePool.Name, replicas, math.MaxInt64, 1)
 			Expect(replacements).To(HaveLen(1))
-			ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(replicas - 1))
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, replicas-1, 0, 1)
 			replacements.Release()
@@ -262,7 +248,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 					}
 				}()
 				<-started
-				_, err := controller.Reconcile(ctx, nodePool)
+				_, err := controller.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodePool)})
 				close(done)
 				<-replacer
 				unsubscribe()
@@ -281,7 +267,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			}
 			ExpectApplied(ctx, env.Client, nodePool)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should not create any NodeClaims
@@ -295,7 +281,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			nodePool.StatusConditions().SetFalse(v1.ConditionTypeValidationSucceeded, "ValidationFailed", "Validation failed")
 			ExpectApplied(ctx, env.Client, nodePool)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should not create any NodeClaims
@@ -309,7 +295,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			ExpectApplied(ctx, env.Client, nodePool)
 			ExpectDeletionTimestampSet(ctx, env.Client, nodePool)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should not create any NodeClaims
@@ -322,7 +308,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			nodePool.Spec.Replicas = nil
 			ExpectApplied(ctx, env.Client, nodePool)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should not create any NodeClaims
@@ -370,7 +356,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			Expect(NodeViews(cs)).To(HaveLen(2))
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 0)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should not create any additional NodeClaims
@@ -384,7 +370,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			nodePool.Spec.Replicas = new(int64(2))
 			ExpectApplied(ctx, env.Client, nodePool)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should create 2 NodeClaims
@@ -424,7 +410,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			Expect(NodeViews(cs)).To(HaveLen(1))
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 3, 0, 0)
 
@@ -475,7 +461,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 
 			// Reconcile multiple times
 			for range 10 {
-				_ = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+				_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			}
 
 			// Should have just 3 NodeClaims
@@ -512,7 +498,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			Expect(NodeViews(cs)).To(HaveLen(1))
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should not create additional NodeClaims (3 desired - 1 existing = 2 new but limit is 1)
@@ -529,7 +515,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			}
 
 			ExpectApplied(ctx, env.Client, nodePool)
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should create 3 NodeClaims
@@ -555,7 +541,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 				ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, &nodeClaim)
 			}
 
-			result = ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should have 10 NodeClaims and not go over limits
@@ -577,7 +563,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			nodePool.Spec.Replicas = new(int64(0))
 			ExpectApplied(ctx, env.Client, nodePool)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should not create any NodeClaims
@@ -628,7 +614,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{}, []*v1.NodeClaim{})
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should create 4 NodeClaim with template specifications
@@ -650,7 +636,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 
 			Eventually(func(g Gomega) int {
 				// TODO: remove Eventually when 1.31 is deprecated https://github.com/kubernetes/enhancements/issues/4420
-				_, _ = reconcile.AsReconciler(env.Overlay, controller).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodePool)})
+				_, _ = controller.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodePool)})
 				nodeClaims := &v1.NodeClaimList{}
 				Expect(env.Client.List(ctx, nodeClaims)).To(Succeed())
 				return len(nodeClaims.Items)
@@ -671,7 +657,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			for range n {
 				go func() {
 					defer GinkgoRecover()
-					_, e := controller.Reconcile(ctx, nodePool)
+					_, e := controller.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodePool)})
 					errs <- e
 				}()
 			}
@@ -694,7 +680,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 			n := 50
 			lo.ForEach(lo.Range(n), func(i int, _ int) {
 				defer GinkgoRecover()
-				ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+				ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 
 				// we should never observe > limit NodeClaims.
 				var list v1.NodeClaimList
@@ -702,7 +688,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 				Expect(len(list.Items)).To(BeNumerically("<=", 10))
 			})
 
-			ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			// at the end the NodePool has exactly replicas NodeClaims
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 5, 0, 0)
 		})
@@ -824,7 +810,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		reservations := cs.Replicas.ReserveReplicas(nodePool.Name, 2, 10)
 		Expect(reservations).To(HaveLen(2))
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 2)
-		result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		Expect(result.RequeueAfter).To(BeZero())
 		// The reservations make up the shortfall, so the reconcile launches nothing.
 		ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 2)
@@ -835,7 +821,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		env.Clock.Step(nodepool.ReservationTTL)
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 0)
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}))
-		ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		nodeClaims := &v1.NodeClaimList{}
 		Expect(env.Client.List(ctx, nodeClaims)).To(Succeed())
 		Expect(nodeClaims.Items).To(HaveLen(2))

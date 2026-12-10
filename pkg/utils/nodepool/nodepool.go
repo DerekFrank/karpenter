@@ -19,11 +19,14 @@ package nodepool
 import (
 	"context"
 	"sort"
+	"strings"
 
 	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -34,6 +37,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 )
 
 func IsManaged(nodePool *v1.NodePool, cp cloudprovider.CloudProvider) bool {
@@ -46,6 +50,8 @@ func IsStatic(np *v1.NodePool) bool {
 	return np.Spec.Replicas != nil
 }
 
+// GetNodeClass returns the NodePool's NodeClass, read through the client, or nil for a kind the cloud provider doesn't
+// support.
 func GetNodeClass(ctx context.Context, c client.Client, nodePool *v1.NodePool, cp cloudprovider.CloudProvider) (status.Object, error) {
 	if nodeClass, ok := lo.Find(cp.GetSupportedNodeClasses(), func(nodeClass status.Object) bool {
 		return object.GVK(nodeClass).GroupKind() == nodePool.Spec.Template.Spec.NodeClassRef.GroupKind()
@@ -74,6 +80,9 @@ func IsStaticPredicateFuncs() predicate.Funcs {
 	})
 }
 
+// ForNodeClass selects the NodePools of the NodeClass in a List through the client.
+//
+// Deprecated: read the NodePools from the NodePool store. The AWS provider still calls this.
 func ForNodeClass(nc status.Object) client.ListOption {
 	return client.MatchingFields{
 		"spec.template.spec.nodeClassRef.group": object.GVK(nc).Group,
@@ -82,6 +91,9 @@ func ForNodeClass(nc status.Object) client.ListOption {
 	}
 }
 
+// ListManaged lists the NodePools of the cloud provider through the client.
+//
+// Deprecated: read the NodePools from the NodePool store with ManagedFrom. The AWS provider still calls this.
 func ListManaged(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, opts ...client.ListOption) ([]*v1.NodePool, error) {
 	nodePoolList := &v1.NodePoolList{}
 	if err := c.List(ctx, nodePoolList, opts...); err != nil {
@@ -198,4 +210,20 @@ func OrderByWeight(nps []*v1.NodePool) {
 		}
 		return weightA > weightB
 	})
+}
+
+// GetNodeClassFrom returns the NodePool's NodeClass as nodeClasses hold it, as GetNodeClass does: nil and no error for
+// a kind the cloud provider doesn't support, and a NotFound error for one the stores don't hold. The NodeClass is the
+// store's own, which the caller never changes.
+func GetNodeClassFrom(nodeClasses *nodeclass.Stores, nodePool *v1.NodePool) (status.Object, error) {
+	ref := lo.FromPtr(nodePool.Spec.Template.Spec.NodeClassRef)
+	kind, _, ok := nodeClasses.Kind(ref)
+	if !ok {
+		return nil, nil
+	}
+	e, ok := kind.Store.Get(ref.Name, client.UnsafeDisableDeepCopy)
+	if !ok {
+		return nil, apierrors.NewNotFound(schema.GroupResource{Group: kind.GroupKind.Group, Resource: strings.ToLower(kind.GroupKind.Kind)}, ref.Name)
+	}
+	return e.Object, nil
 }

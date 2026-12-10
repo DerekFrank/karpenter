@@ -62,22 +62,10 @@ import (
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
+	"sigs.k8s.io/karpenter/pkg/utils/entries"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 )
-
-// launchedNodeClaims returns the entries of the launched NodeClaims, the nodes disruption considers, with the store's
-// own objects: a caller copies one before changing or writing it. Disruption reads only the NodeClaim store for nodes;
-// the scheduling simulations read the rest of the cluster's capacity through the provisioner.
-func launchedNodeClaims(nodeClaims *nodeclaim.Store) []nodeclaim.Entry {
-	var nodes []nodeclaim.Entry
-	for _, e := range nodeClaims.List(client.UnsafeDisableDeepCopy) {
-		if nodeclaim.Launched(e) {
-			nodes = append(nodes, e)
-		}
-	}
-	return nodes
-}
 
 // nominated returns whether the NodeClaim's node is nominated for a pending pod now, read from the store as it is now.
 func nominated(nodeClaims *nodeclaim.Store, nodeClaimName string) bool {
@@ -253,7 +241,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	// If Karpenter restarts or fails with an error during a disruption action, some nodes can be left tainted.
 	// Idempotently remove this taint from candidates that are not in the orchestration queue before continuing.
 	// Reboot bypasses the queue, so preserve its DisruptionReason during drain.
-	outdatedNodes := lo.Reject(launchedNodeClaims(c.nodeClaims), func(e nodeclaim.Entry, _ int) bool {
+	outdatedNodes := lo.Reject(entries.Where(c.nodeClaims.List(client.UnsafeDisableDeepCopy), nodeclaim.Launched), func(e nodeclaim.Entry, _ int) bool {
 		return c.queue.HasNode(e) || nodeclaim.ViewOfNodeClaim(e).Deleting() || nodeclaim.ViewOfNodeClaim(e).RebootInProgress()
 	})
 	// Only the nodes whose entries still carry the taint or the condition are read from and patched through the client:
@@ -265,13 +253,13 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	conditioned := lo.Filter(outdatedNodes, func(e nodeclaim.Entry, _ int) bool {
 		return e.Object.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeDisruptionReason) != nil
 	})
-	if err := RequireNoScheduleTaint(ctx, c.kubeClient, false, tainted...); err != nil {
+	if err := RequireNoScheduleTaint(ctx, c.kubeClient, c.nodes.Reader, false, tainted...); err != nil {
 		if errors.IsConflict(err) {
 			return reconciler.Result{Requeue: true}, nil
 		}
 		return reconciler.Result{}, serrors.Wrap(fmt.Errorf("removing taint from nodes, %w", err), "taint", pretty.Taint(v1.DisruptedNoScheduleTaint))
 	}
-	if err := ClearNodeClaimsCondition(ctx, c.kubeClient, c.clock, v1.ConditionTypeDisruptionReason, conditioned...); err != nil {
+	if err := ClearNodeClaimsCondition(ctx, c.kubeClient, c.nodeClaims.Reader, c.clock, v1.ConditionTypeDisruptionReason, conditioned...); err != nil {
 		if errors.IsConflict(err) {
 			return reconciler.Result{Requeue: true}, nil
 		}

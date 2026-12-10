@@ -44,7 +44,7 @@ import (
 func drainQueueForPod(pod *corev1.Pod) {
 	GinkgoHelper()
 	if queue.Has(pod) {
-		ExpectObjectReconciled(ctx, env.Client, queue, pod)
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 	}
 }
 
@@ -521,7 +521,7 @@ var _ = Describe("Ranking", func() {
 			controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.NodePools, cs.InstanceTypes, queue)
 			_, err := controller.Reconcile(ctx)
 			Expect(err).ToNot(HaveOccurred())
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 
 			Expect(expectPodRank(pod)).To(BeNumerically("<", 0))
 		})

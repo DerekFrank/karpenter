@@ -20,6 +20,7 @@ import (
 	"context"
 	"testing"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	clustercapacityquota "sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -95,7 +96,7 @@ var _ = Describe("CapacityQuota status", func() {
 		q := capacityQuota(&metav1.LabelSelector{MatchLabels: map[string]string{"team": "a"}})
 		ExpectApplied(ctx, env.Client, q)
 		Expect(clustercapacityquota.Quotas(quotas.Reader)).To(HaveLen(1), "applying the CapacityQuota enforces it")
-		ExpectObjectReconciled(ctx, env.Client, controller, q)
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(q))
 		cond := selectorValid(q)
 		Expect(cond).ToNot(BeNil())
 		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
@@ -106,7 +107,7 @@ var _ = Describe("CapacityQuota status", func() {
 		q := capacityQuota(invalid)
 		ExpectApplied(ctx, env.Client, q)
 		Expect(clustercapacityquota.Quotas(quotas.Reader)).To(BeEmpty(), "enforced an invalid selector")
-		ExpectObjectReconciled(ctx, env.Client, controller, q)
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(q))
 		cond := selectorValid(q)
 		Expect(cond).ToNot(BeNil())
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
@@ -117,7 +118,7 @@ var _ = Describe("CapacityQuota status", func() {
 		q.Spec.Selector = nil
 		ExpectApplied(ctx, env.Client, q)
 		Expect(clustercapacityquota.Quotas(quotas.Reader)).To(HaveLen(1))
-		ExpectObjectReconciled(ctx, env.Client, controller, q)
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(q))
 		cond = selectorValid(q)
 		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 		Expect(cond.ObservedGeneration).To(Equal(q.Generation))
@@ -127,7 +128,7 @@ var _ = Describe("CapacityQuota status", func() {
 		ExpectApplied(ctx, env.Client, q)
 		enforced := clustercapacityquota.Quotas(quotas.Reader)
 		Expect(enforced).To(HaveLen(1))
-		ExpectObjectReconciled(ctx, env.Client, controller, q)
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(q))
 		Eventually(func(g Gomega) {
 			e, ok := quotas.Get(q.Name)
 			g.Expect(ok).To(BeTrue())

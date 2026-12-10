@@ -114,8 +114,15 @@ func (c *Controller) Name() string {
 	return "static.deprovisioning"
 }
 
-func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.Result, error) {
+// Reconcile deletes the NodeClaims the static NodePool the request names is over its replicas by. It only reads the
+// store's NodePool.
+func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
+	e, ok := c.nodePools.Get(req.Name, client.UnsafeDisableDeepCopy)
+	if !ok {
+		return reconcile.Result{}, nil
+	}
+	np := e.Object
 
 	if !nodepoolutils.IsManaged(np, c.cloudProvider) || np.Spec.Replicas == nil || !np.DeletionTimestamp.IsZero() {
 		return reconcile.Result{}, nil
@@ -172,7 +179,7 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 		// the NodePool over its replicas.
 		WatchesRawSource(c.active).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 10}).
-		Complete(reconcile.AsReconciler(m.GetClient(), c))
+		Complete(c)
 }
 
 // Returns NodeClaims suitable for deprovisioning, prioritizing:

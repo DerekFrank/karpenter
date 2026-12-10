@@ -19,9 +19,14 @@ package terminator_test
 import (
 	"context"
 	"errors"
-	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"testing"
 	"time"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
@@ -69,7 +74,7 @@ var _ = BeforeSuite(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	recorder = test.NewEventRecorder()
 	// Each spec replaces the queue in place with one over its own cluster state.
-	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, clusternodeclaim.Reader{})
+	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, clusternodeclaim.Reader{}, clusternode.Reader{}, clusterpod.Reader{})
 })
 
 var _ = AfterSuite(func() {
@@ -82,7 +87,7 @@ var _ = BeforeEach(func() {
 	recorder.Reset() // Reset the events that we captured during the run
 	cs = NewClusterState(ctx, env, fake.NewCloudProvider())
 	// Shut down the queue and restart it to ensure no races
-	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, cs.NodeClaims.Reader))
+	*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Overlay, recorder, cs.NodeClaims.Reader, cs.Nodes.Reader, cs.Pods.Reader))
 })
 
 var _ = AfterEach(func() {
@@ -110,7 +115,7 @@ var _ = Describe("Eviction/Queue", func() {
 
 	Context("Eviction API", func() {
 		It("should succeed with no event when the pod is not found", func() {
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			Expect(recorder.Events()).To(HaveLen(0))
 		})
 		It("should succeed with no event when the pod UID conflicts", func() {
@@ -122,7 +127,7 @@ var _ = Describe("Eviction/Queue", func() {
 		It("should succeed with an evicted event when there are no PDBs", func() {
 			ExpectApplied(ctx, env.Client, pod, node)
 			queue.Add(nil, pod)
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			ExpectMetricCounterValue(terminator.PodsEvictionRequestsTotal, 1, map[string]string{terminator.CodeLabel: "200"})
 			Expect(recorder.Calls(events.Evicted)).To(Equal(1))
 		})
@@ -133,14 +138,14 @@ var _ = Describe("Eviction/Queue", func() {
 			})
 			ExpectApplied(ctx, env.Client, pod, node)
 			queue.Add(nil, pod)
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			Expect(recorder.Calls(events.Evicted)).To(Equal(1))
 		})
 		It("should return a NodeDrainError event when a PDB is blocking", func() {
 			ExpectApplied(ctx, env.Client, pdb, pod, node)
 			ExpectManualBinding(ctx, env.Client, pod, node)
 			queue.Add(nil, pod)
-			result := ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			result := ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			//nolint:staticcheck
 			Expect(result.Requeue).To(BeTrue())
 			ExpectMetricCounterValue(terminator.PodsEvictionRequestsTotal, 1, map[string]string{terminator.CodeLabel: "429"})
@@ -157,7 +162,7 @@ var _ = Describe("Eviction/Queue", func() {
 			ExpectApplied(ctx, env.Client, pdb, pdb2, pod, node)
 			ExpectManualBinding(ctx, env.Client, pod, node)
 			queue.Add(nil, pod)
-			result := ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			result := ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			//nolint:staticcheck
 			Expect(result.Requeue).To(BeTrue())
 			ExpectMetricCounterValue(terminator.PodsEvictionRequestsTotal, 1, map[string]string{terminator.CodeLabel: "500"})
@@ -184,14 +189,14 @@ var _ = Describe("Eviction/Queue", func() {
 			}
 
 			for _, pod = range pods {
-				ExpectObjectReconciled(ctx, env.Client, queue, pod)
+				ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			}
 
 		})
 		It("should increment PodsDrainedTotal metric when a pod is evicted", func() {
 			ExpectApplied(ctx, env.Client, pod, node)
 			queue.Add(nil, pod)
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			ExpectMetricCounterValue(terminator.PodsDrainedTotal, 1, map[string]string{metrics.ReasonLabel: ""})
 			ExpectMetricCounterValue(terminator.PodsEvictionRequestsTotal, 1, map[string]string{terminator.CodeLabel: "200"})
 			Expect(recorder.Calls(events.Evicted)).To(Equal(1))
@@ -216,7 +221,7 @@ var _ = Describe("Eviction/Queue", func() {
 			ExpectApplied(ctx, env.Client, nodeClaim, node, pod)
 			ExpectManualBinding(ctx, env.Client, pod, node)
 			queue.Add(nil, pod)
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 
 			ExpectMetricCounterValue(terminator.PodsDrainedTotal, 1, map[string]string{metrics.ReasonLabel: "SpotInterruption"})
 			ExpectMetricCounterValue(terminator.PodsEvictionRequestsTotal, 1, map[string]string{terminator.CodeLabel: "200"})
@@ -232,7 +237,7 @@ var _ = Describe("Eviction/Queue", func() {
 
 			nodeTerminationTime := env.Clock.Now().Add(time.Minute * 1)
 			queue.Add(&nodeTerminationTime, pod)
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			// The blocking PDB (MaxUnavailable: 0) would reject an eviction; force-delete
 			// issues a Delete directly, so the pod gets a deletion timestamp regardless.
 			pod = ExpectExists(ctx, env.Client, pod)
@@ -251,7 +256,7 @@ var _ = Describe("Eviction/Queue", func() {
 			nodeTerminationTime := env.Clock.Now().Add(time.Minute * 1)
 			queue.Add(&nodeTerminationTime, pod)
 
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			// Had the deadline stayed nil, the blocking PDB would reject the eviction and
 			// the pod would have no deletion timestamp. The timestamp proves the upgrade took effect.
 			pod = ExpectExists(ctx, env.Client, pod)
@@ -273,7 +278,7 @@ var _ = Describe("Eviction/Queue", func() {
 			looseDeadline := env.Clock.Now().Add(time.Hour)
 			queue.Add(&looseDeadline, pod)
 
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			// Tight deadline retained, so force-delete triggers despite the blocking PDB.
 			pod = ExpectExists(ctx, env.Client, pod)
 			Expect(pod.DeletionTimestamp.IsZero()).To(BeFalse())
@@ -285,7 +290,7 @@ var _ = Describe("Eviction/Queue", func() {
 			ExpectManualBinding(ctx, env.Client, pod, node)
 
 			queue.AddWithTimeout(env.Clock.Now().Add(time.Minute), pod)
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			Expect(ExpectExists(ctx, env.Client, pod).DeletionTimestamp.IsZero()).To(BeTrue())
 			Expect(queue.Has(pod)).To(BeTrue())
 		})
@@ -295,7 +300,7 @@ var _ = Describe("Eviction/Queue", func() {
 
 			queue.AddWithTimeout(env.Clock.Now().Add(time.Minute), pod)
 			env.Clock.Step(2 * time.Minute)
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			Expect(queue.Has(pod)).To(BeFalse())
 			Expect(ExpectExists(ctx, env.Client, pod).DeletionTimestamp.IsZero()).To(BeTrue())
 			Expect(recorder.Calls(events.Disrupted)).To(Equal(0))
@@ -308,7 +313,7 @@ var _ = Describe("Eviction/Queue", func() {
 			queue.AddWithTimeout(env.Clock.Now().Add(-time.Minute), pod)
 			nodeTerminationTime := env.Clock.Now().Add(time.Minute)
 			queue.Add(&nodeTerminationTime, pod)
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			Expect(ExpectExists(ctx, env.Client, pod).DeletionTimestamp.IsZero()).To(BeFalse())
 			Expect(recorder.Calls(events.Disrupted)).To(Equal(1))
 		})
@@ -320,7 +325,7 @@ var _ = Describe("Eviction/Queue", func() {
 			nodeTerminationTime := env.Clock.Now().Add(time.Minute)
 			queue.Add(&nodeTerminationTime, pod)
 			queue.AddWithTimeout(env.Clock.Now().Add(time.Hour), pod)
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 			Expect(ExpectExists(ctx, env.Client, pod).DeletionTimestamp.IsZero()).To(BeFalse())
 		})
 		It("should clean up the queue entry when the pod is already gone", func() {
@@ -329,7 +334,7 @@ var _ = Describe("Eviction/Queue", func() {
 			// The pod was never created, so the force-delete sees a NotFound and clears the entry.
 			// Reconcile is called directly because AsReconciler (used by ExpectObjectReconciled)
 			// would short-circuit on the missing pod before reaching the queue.
-			_, err := queue.Reconcile(ctx, pod)
+			_, err := queue.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
 			Expect(err).ToNot(HaveOccurred())
 			Expect(queue.Has(pod)).To(BeFalse())
 		})
@@ -351,7 +356,7 @@ var _ = Describe("Eviction/Queue", func() {
 			// to the API (force-delete). The clamp must produce >= 1.
 			pastTerminationTime := env.Clock.Now().Add(-1 * time.Hour)
 			queue.Add(&pastTerminationTime, pod)
-			ExpectObjectReconciled(ctx, env.Client, queue, pod)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 
 			// Verify the delete was graceful (not a force-delete): the Disrupted event must have
 			// been published and contain "1 seconds of grace-period" in the message, proving the

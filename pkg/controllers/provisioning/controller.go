@@ -24,6 +24,7 @@ import (
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -35,6 +36,7 @@ import (
 	"github.com/awslabs/operatorpkg/state"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	"sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -65,12 +67,16 @@ func (c *PodController) Name() string {
 	return "provisioner.trigger.pod"
 }
 
-func (c *PodController) Reconcile(ctx context.Context, p *corev1.Pod) (reconcile.Result, error) {
+// Reconcile triggers the provisioner for the pod the request names while the pod store holds it provisionable, and acks
+// it. It only reads the store's pod.
+func (c *PodController) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name()) //nolint:ineffassign,staticcheck
 
-	if !pod.IsProvisionable(p) {
+	e, ok := c.provisioner.pods.Get(req.NamespacedName, client.UnsafeDisableDeepCopy)
+	if !ok || !pod.IsProvisionable(e.Object) {
 		return reconcile.Result{}, nil
 	}
+	p := e.Object
 	c.provisioner.Trigger(p.UID)
 	// ACK the pending pod when first observed so that total time spent pending due to Karpenter is tracked.
 	c.provisioner.podScheduling.Ack(p)
@@ -81,12 +87,26 @@ func (c *PodController) Reconcile(ctx context.Context, p *corev1.Pod) (reconcile
 	return reconcile.Result{RequeueAfter: 10 * time.Second}, nil //statelint:poll what can make a pending pod schedulable that no store holds, such as its volumes' topology and the DaemonSets; the instance types and offerings wake the provisioner
 }
 
+// provisionableView is what the PodController reads of a pod's entry: whether the pod is provisionable, and which pod
+// it is.
+//
+// +state:equal
+type provisionableView struct {
+	Provisionable bool
+	UID           types.UID
+}
+
+// Register wakes the controller on each pod as it comes, goes, or starts or stops being provisionable, from the pod
+// store. A provisionable pod requeues itself until it isn't.
 func (c *PodController) Register(ctx context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		For(&corev1.Pod{}).
+		WatchesRawSource(c.provisioner.pods.Source(state.SubsetOf(c.provisioner.pods.Reader,
+			func(_ types.NamespacedName, e clusterpod.Entry) provisionableView {
+				return provisionableView{Provisionable: pod.IsProvisionable(e.Object), UID: e.Object.UID}
+			}))).
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), minReconciles, maxReconciles)}).
-		Complete(reconcile.AsReconciler(m.GetClient(), c))
+		Complete(c)
 }
 
 // NodeController for the resource
@@ -111,10 +131,17 @@ func (c *NodeController) Name() string {
 	return "provisioner.trigger.node"
 }
 
-func (c *NodeController) Reconcile(ctx context.Context, n *corev1.Node) (reconcile.Result, error) {
+// Reconcile triggers the provisioner for the Node the request names while the Node store holds it with the disrupted
+// taint. It only reads the store's Node.
+func (c *NodeController) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	//nolint:ineffassign
 	ctx = injection.WithControllerName(ctx, c.Name()) //nolint:ineffassign,staticcheck
 
+	e, ok := c.nodes.Get(req.Name, client.UnsafeDisableDeepCopy)
+	if !ok {
+		return reconcile.Result{}, nil
+	}
+	n := e.Object
 	// If the disruption taint doesn't exist and the deletion timestamp isn't set, it's not being disrupted.
 	// We don't check the deletion timestamp here, as we expect the termination controller to eventually set
 	// the taint when it picks up the node from being deleted.
@@ -136,7 +163,7 @@ func (c *NodeController) Register(ctx context.Context, m manager.Manager) error 
 		WatchesRawSource(c.nodes.Source(state.SubsetOf(c.nodes.Reader,
 			func(_ string, e node.Entry) disruptedView { return disruptedView{Disrupted: disrupted(e.Object)} }))).
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), minReconciles, maxReconciles)}).
-		Complete(reconcile.AsReconciler(m.GetClient(), c))
+		Complete(c)
 }
 
 // disruptedView is what the NodeController reads of a Node's entry: whether the Node carries the disrupted taint.

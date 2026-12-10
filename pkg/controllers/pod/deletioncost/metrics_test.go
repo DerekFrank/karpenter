@@ -24,6 +24,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/controllers/pod/deletioncost"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -94,7 +96,7 @@ var _ = Describe("Metrics", func() {
 
 		before := podAnnotationWritesDelta(map[string]string{deletioncost.Result.Name: deletioncost.ResultUpdated.Name})
 		queue.Add(pod, -13, false)
-		ExpectObjectReconciled(ctx, env.Client, queue, pod)
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(pod))
 		after := podAnnotationWritesDelta(map[string]string{deletioncost.Result.Name: deletioncost.ResultUpdated.Name})
 		Expect(after-before).To(Equal(1.0),
 			"pod_annotation_writes_total{result=updated} should increment on a successful patch")
@@ -114,10 +116,10 @@ var _ = Describe("Metrics", func() {
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
 		throttler := newThrottlingClient(env.Overlay, 1)
-		q := deletioncost.NewQueue(throttler)
+		q := deletioncost.NewQueue(throttler, cs.Pods.Reader)
 		before := podAnnotationWritesDelta(map[string]string{deletioncost.Result.Name: deletioncost.ResultError.Name})
 		q.Add(pod, -7, false)
-		_ = ExpectObjectReconcileFailed(ctx, env.Client, q, pod)
+		ExpectReconciledFailed(ctx, q, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
 		after := podAnnotationWritesDelta(map[string]string{deletioncost.Result.Name: deletioncost.ResultError.Name})
 		Expect(after-before).To(Equal(1.0),
 			"pod_annotation_writes_total{result=error} should increment on a per-pod patch failure")

@@ -204,7 +204,7 @@ var _ = Describe("Queue", func() {
 			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeTrue())
 			// The replacement never initializes, so the command times out.
 			env.Clock.Step(11 * time.Minute)
-			ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 			Expect(disrupting()).To(BeZero(), "the failed command kept its candidate's budget")
 			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeFalse())
 		})
@@ -228,7 +228,7 @@ var _ = Describe("Queue", func() {
 				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
 			}
 			Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
-			ExpectObjectReconciled(ctx, env.Client, queue, want)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(want))
 
 			Expect(ExpectExists(ctx, env.Client, nodeClaim1).DeletionTimestamp.IsZero()).To(BeFalse())
 			Expect(held).To(Equal(want))
@@ -281,7 +281,7 @@ var _ = Describe("Queue", func() {
 			node1 = ExpectNodeExists(ctx, env.Client, node1.Name)
 			Expect(node1.Spec.Taints).To(ContainElement(v1.DisruptedNoScheduleTaint))
 
-			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeEntry.Object))
 
 			// Update state
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
@@ -310,7 +310,7 @@ var _ = Describe("Queue", func() {
 				Replacements:      replacements,
 			}
 			Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
-			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeEntry.Object))
 			Expect(queue.HasAny(nodeEntry.Object.Name)).To(BeTrue()) // Expect the command to still be in the queue
 		})
 		It("should not return an error when the NodeClaim doesn't exist but the NodeCliam is in cluster state", func() {
@@ -339,7 +339,7 @@ var _ = Describe("Queue", func() {
 			replacementNodeClaim := &v1.NodeClaim{}
 			Expect(env.Client.Get(ctx, types.NamespacedName{Name: cmd.Replacements[0].Name}, replacementNodeClaim))
 			ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, replacementNodeClaim)
-			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeEntry.Object))
 			Expect(queue.HasAny(nodeEntry.Object.Name)).To(BeTrue()) // Expect the command to still be in the queue
 		})
 		It("should untaint nodes when a command times out", func() {
@@ -368,7 +368,7 @@ var _ = Describe("Queue", func() {
 			// Step the clock to trigger the timeout.
 			env.Clock.Step(11 * time.Minute)
 
-			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeEntry.Object))
 			node1 = ExpectNodeExists(ctx, env.Client, node1.Name)
 			Expect(node1.Spec.Taints).ToNot(ContainElement(v1.DisruptedNoScheduleTaint))
 		})
@@ -406,7 +406,7 @@ var _ = Describe("Queue", func() {
 
 			// Step the clock to trigger the timeout so the command fails.
 			env.Clock.Step(11 * time.Minute)
-			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeEntry.Object))
 
 			ExpectMetricCounterValue(disruption.DisruptionQueueFailuresTotal, 1, map[string]string{
 				disruption.ConsolidationTypeLabel: disruption.SingleNodeConsolidationType.Name,
@@ -439,7 +439,7 @@ var _ = Describe("Queue", func() {
 			Expect(env.Client.Get(ctx, types.NamespacedName{Name: cmd.Replacements[0].Name}, replacementNodeClaim))
 			replacementNodeClaim, replacementNode := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, replacementNodeClaim)
 
-			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeEntry.Object))
 			// Get the command
 			Expect(cmd.Replacements[0].Initialized).To(BeFalse())
 
@@ -449,7 +449,7 @@ var _ = Describe("Queue", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock,
 				[]*corev1.Node{replacementNode}, []*v1.NodeClaim{replacementNodeClaim})
 
-			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeEntry.Object))
 			Expect(cmd.Replacements[0].Initialized).To(BeTrue())
 
 			terminatingEvents := disruptionevents.Terminating(node1, nodeClaim1, string(cmd.Reason()), "")
@@ -495,21 +495,21 @@ var _ = Describe("Queue", func() {
 			Expect(env.Client.Get(ctx, types.NamespacedName{Name: cmd.Replacements[1].Name}, replacementNodeClaim2))
 			replacementNodeClaim2, replacementNode2 := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, replacementNodeClaim2)
 
-			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeEntry.Object))
 			Expect(cmd.Replacements[0].Initialized).To(BeFalse())
 			Expect(recorder.DetectedEvent(disruptionevents.WaitingOnReadiness(nodeClaim1).Message)).To(BeTrue())
 			Expect(cmd.Replacements[1].Initialized).To(BeFalse())
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{replacementNode1}, []*v1.NodeClaim{replacementNodeClaim1})
 
-			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeEntry.Object))
 			Expect(cmd.Replacements[0].Initialized).To(BeTrue())
 			Expect(cmd.Replacements[1].Initialized).To(BeFalse())
 			Expect(recorder.DetectedEvent(disruptionevents.WaitingOnReadiness(nodeClaim1).Message)).To(BeTrue())
 
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{replacementNode2}, []*v1.NodeClaim{replacementNodeClaim2})
 
-			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeEntry.Object))
 			Expect(cmd.Replacements[0].Initialized).To(BeTrue())
 			Expect(cmd.Replacements[1].Initialized).To(BeTrue())
 
@@ -532,7 +532,7 @@ var _ = Describe("Queue", func() {
 			}
 			Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
 
-			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeEntry.Object))
 
 			terminatingEvents := disruptionevents.Terminating(node1, nodeClaim1, string(cmd.Reason()), "")
 			Expect(recorder.DetectedEvent(terminatingEvents[0].Message)).To(BeTrue())
@@ -557,7 +557,7 @@ var _ = Describe("Queue", func() {
 					TerminateFirstReason: reason,
 				}
 				Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
-				ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
+				ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeEntry.Object))
 
 				Expect(recorder.DetectedEvent("Disrupting Node: Drifted" + suffix)).To(BeTrue())
 				Expect(recorder.DetectedEvent("Disrupting NodeClaim: Drifted" + suffix)).To(BeTrue())
@@ -615,7 +615,7 @@ var _ = Describe("Queue", func() {
 			replacementNodeClaim2, replacementNode2 := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, replacementNodeClaim2)
 
 			// Reconcile the first command and expect nothing to be initialized
-			ExpectObjectReconciled(ctx, env.Client, queue, nodeEntry.Object)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeEntry.Object))
 			Expect(cmd.Replacements[0].Initialized).To(BeFalse())
 			Expect(recorder.DetectedEvent(disruptionevents.WaitingOnReadiness(nodeClaim1).Message)).To(BeTrue())
 			Expect(cmd2.Replacements[0].Initialized).To(BeFalse())
@@ -624,14 +624,14 @@ var _ = Describe("Queue", func() {
 			// Make the first command's node initialized
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{replacementNode1}, []*v1.NodeClaim{replacementNodeClaim1})
 			// Reconcile the second command and expect nothing to be initialized
-			ExpectObjectReconciled(ctx, env.Client, queue, cmd2.Candidates[0].NodeClaim)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd2.Candidates[0].NodeClaim))
 			Expect(cmd.Replacements[0].Initialized).To(BeFalse())
 			Expect(recorder.DetectedEvent(disruptionevents.WaitingOnReadiness(nodeClaim1).Message)).To(BeTrue())
 			Expect(cmd2.Replacements[0].Initialized).To(BeFalse())
 			Expect(recorder.DetectedEvent(disruptionevents.WaitingOnReadiness(nodeClaim2).Message)).To(BeTrue())
 
 			// Reconcile the first command and expect the replacement to be initialized
-			ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 			Expect(cmd.Replacements[0].Initialized).To(BeTrue())
 			Expect(cmd2.Replacements[0].Initialized).To(BeFalse())
 
@@ -642,7 +642,7 @@ var _ = Describe("Queue", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{replacementNode2}, []*v1.NodeClaim{replacementNodeClaim2})
 
 			// Reconcile the second command and expect the replacement to be initialized
-			ExpectObjectReconciled(ctx, env.Client, queue, cmd2.Candidates[0].NodeClaim)
+			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd2.Candidates[0].NodeClaim))
 			Expect(cmd.Replacements[0].Initialized).To(BeTrue())
 			Expect(cmd2.Replacements[0].Initialized).To(BeTrue())
 
@@ -676,7 +676,7 @@ var _ = Describe("Queue", func() {
 				Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
 				// Step past the command timeout so the replacement never initializes -> unrecoverable failure.
 				env.Clock.Step(11 * time.Minute)
-				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
+				ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 			}
 			completeViaLaunchFailure := func(cmd *disruption.Command) {
 				// A provisioner whose NodeClaim creates fail, so createReplacementNodeClaims (and therefore StartCommand)
@@ -700,7 +700,7 @@ var _ = Describe("Queue", func() {
 					replacementNodeClaim, replacementNode := ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, replacementNodeClaim)
 					ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{replacementNode}, []*v1.NodeClaim{replacementNodeClaim})
 				}
-				ExpectObjectReconciled(ctx, env.Client, queue, cmd.Candidates[0].NodeClaim)
+				ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, nodeClaim1)
 			}
 
@@ -776,7 +776,7 @@ var _ = Describe("Queue", func() {
 				// unsynced State, whose stores follow the same overlay.
 				p := newProvisioner(unsynced, env.Overlay, store)
 				backoff := disruption.NewDriftBackoff(env.Clock, unsynced.NodePools.Reader)
-				q := disruption.NewQueue(env.Overlay, recorder, unsynced.NodeClaims, unsynced.NodePools, env.Clock, p, unsynced.Replicas, backoff)
+				q := disruption.NewQueue(env.Overlay, recorder, unsynced.NodeClaims, unsynced.Nodes.Reader, unsynced.NodePools, env.Clock, p, unsynced.Replicas, backoff)
 				ExpectRegistered(ctx, env, p, q)
 				startRefused(q, p, backoff)
 				_, _, backedOff := backoff.Get(nodePool)

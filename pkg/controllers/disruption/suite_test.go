@@ -73,6 +73,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	disruptionutils "sigs.k8s.io/karpenter/pkg/utils/disruption"
+	"sigs.k8s.io/karpenter/pkg/utils/entries"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
 	. "sigs.k8s.io/karpenter/pkg/utils/testing"
 )
@@ -480,7 +481,7 @@ var _ = Describe("Simulate Scheduling", func() {
 		ExpectMakeNewNodeClaimsReady(ctx, env.Client, env.Clock, cloudProvider, queue.GetCommands()[0])
 
 		// Process the item so that the nodes can be deleted.
-		ExpectObjectReconciled(ctx, env.Client, queue, nodeClaim)
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeClaim))
 		// Cascade any deletion of the nodeClaim to the node
 		ExpectNodeClaimsCascadeDeletion(ctx, env.Client, nodeClaim)
 
@@ -713,7 +714,7 @@ var _ = Describe("Disruption Taints", func() {
 		ExpectNodeClaimsCascadeDeletion(ctx, env.Client, createdNodeClaim[0])
 		ExpectNotFound(ctx, env.Client, createdNodeClaim[0])
 
-		ExpectObjectReconciled(ctx, env.Client, queue, nodeClaim)
+		ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(nodeClaim))
 
 		node = ExpectNodeExists(ctx, env.Client, node.Name)
 		Expect(node.Spec.Taints).ToNot(ContainElement(v1.DisruptedNoScheduleTaint))
@@ -2519,13 +2520,7 @@ func driftBackedOff(nodePool *v1.NodePool) bool {
 // launchedNodeClaims returns the entries of the launched NodeClaims, the nodes disruption considers, with cluster
 // state's own objects.
 func launchedNodeClaims() []nodeclaim.Entry {
-	var nodes []nodeclaim.Entry
-	for _, e := range cs.NodeClaims.List(client.UnsafeDisableDeepCopy) {
-		if nodeclaim.Launched(e) {
-			nodes = append(nodes, e)
-		}
-	}
-	return nodes
+	return entries.Where(cs.NodeClaims.List(client.UnsafeDisableDeepCopy), nodeclaim.Launched)
 }
 
 // entryOfNode returns the entry of the launched NodeClaim whose Node is node, with cluster state's own objects, once

@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
@@ -62,13 +63,17 @@ type Queue struct {
 	source     chan event.TypedGenericEvent[*corev1.Pod]
 	items      map[terminator.QueueKey]queueItem
 	kubeClient client.Client
+	// pods are the pods the queue annotates, each read as the store holds it when the queue reaches it.
+	pods clusterpod.Reader
 }
 
-func NewQueue(kubeClient client.Client) *Queue {
+// NewQueue returns the queue that writes the deletion cost annotation of the pods it's handed, read from pods.
+func NewQueue(kubeClient client.Client, pods clusterpod.Reader) *Queue {
 	return &Queue{
 		source:     make(chan event.TypedGenericEvent[*corev1.Pod], 10000),
 		items:      map[terminator.QueueKey]queueItem{},
 		kubeClient: kubeClient,
+		pods:       pods,
 	}
 }
 
@@ -93,7 +98,7 @@ func (q *Queue) Register(ctx context.Context, m manager.Manager) error {
 			),
 			MaxConcurrentReconciles: maxConcurrentReconciles,
 		}).
-		Complete(reconcile.AsReconciler(m.GetClient(), q))
+		Complete(q)
 }
 
 // Add is last-writer-wins on the desired state, and pushes to the channel only
@@ -123,8 +128,15 @@ func (q *Queue) complete(qk terminator.QueueKey) {
 	delete(q.items, qk)
 }
 
-func (q *Queue) Reconcile(ctx context.Context, pod *corev1.Pod) (reconcile.Result, error) {
+// Reconcile writes the annotation the queue holds for the pod the request names, while the store holds it. The pod is
+// the store's own: the patch writes a copy, locked to the version the store read.
+func (q *Queue) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, q.Name())
+	e, exists := q.pods.Get(req.NamespacedName, client.UnsafeDisableDeepCopy)
+	if !exists {
+		return reconcile.Result{}, nil
+	}
+	pod := e.Object
 
 	qk := terminator.NewQueueKey(pod)
 	q.Lock()

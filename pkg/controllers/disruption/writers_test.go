@@ -115,7 +115,7 @@ func buildWriters(predictions *prediction.Store) {
 	GinkgoHelper()
 	prov = newProvisioner(cs, suiteClient, predictions)
 	driftBackoff = disruption.NewDriftBackoff(env.Clock, cs.NodePools.Reader)
-	*queue = lo.FromPtr(disruption.NewQueue(suiteClient, recorder, cs.NodeClaims, cs.NodePools, env.Clock, prov, cs.Replicas, driftBackoff))
+	*queue = lo.FromPtr(disruption.NewQueue(suiteClient, recorder, cs.NodeClaims, cs.Nodes.Reader, cs.NodePools, env.Clock, prov, cs.Replicas, driftBackoff))
 	ExpectRegistered(ctx, env, prov, queue)
 	disruptionController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster.Reader,
 		cs.Pods.Reader, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))

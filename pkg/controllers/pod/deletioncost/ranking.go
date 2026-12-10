@@ -39,6 +39,7 @@ import (
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
 	disruptionutils "sigs.k8s.io/karpenter/pkg/utils/disruption"
+	"sigs.k8s.io/karpenter/pkg/utils/entries"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
 	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -57,7 +58,7 @@ func RankNodes(ctx context.Context, pdbReader clusterpdb.Reader, clk clock.Clock
 	// pod, uncapped. The entries are the store's, not deep copies: torn reads
 	// are acceptable, since the writes are best-effort and the next reconcile
 	// picks up any drift.
-	nodes := launchedNodeClaims(nodeClaims)
+	nodes := entries.Where(nodeClaims.List(client.UnsafeDisableDeepCopy), nodeclaim.Launched)
 	if len(nodes) == 0 {
 		return nil, nil, nil, nil
 	}
@@ -286,17 +287,6 @@ func sortBySavingsRatio(ctx context.Context, podsByNode clusterpod.Reader, nodes
 		}
 		return name(nodes[i]) < name(nodes[j])
 	})
-}
-
-// launchedNodeClaims returns the entries of the launched NodeClaims, the managed nodes, with the store's own objects.
-func launchedNodeClaims(nodeClaims *nodeclaim.Store) []nodeclaim.Entry {
-	var nodes []nodeclaim.Entry
-	for _, e := range nodeClaims.List(client.UnsafeDisableDeepCopy) {
-		if nodeclaim.Launched(e) {
-			nodes = append(nodes, e)
-		}
-	}
-	return nodes
 }
 
 // labelsOf returns the labels of the managed node: its NodeClaim's until its Node registers, then the Node's.

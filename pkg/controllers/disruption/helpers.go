@@ -54,6 +54,7 @@ import (
 	operatorlogging "sigs.k8s.io/karpenter/pkg/operator/logging"
 	pkgscheduling "sigs.k8s.io/karpenter/pkg/scheduling"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
+	"sigs.k8s.io/karpenter/pkg/utils/entries"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
 )
@@ -272,7 +273,7 @@ func GetCandidatesWithTotals(ctx context.Context, nodeClaims *nodeclaim.Store, p
 	// We don't want the order in which candidates are evaluated to affect their DisruptionCost.
 	var fixedNowClk clock.Clock = fixedNowClock{Clock: clk, now: clk.Now()}
 	// The candidates only read their entries; one that's written is copied first.
-	allNodes := launchedNodeClaims(nodeClaims)
+	allNodes := entries.Where(nodeClaims.List(client.UnsafeDisableDeepCopy), nodeclaim.Launched)
 	allCandidates := lo.FilterMap(allNodes, func(n nodeclaim.Entry, _ int) (*Candidate, bool) {
 		cn, e := NewCandidate(ctx, podsByNode, recorder,
 			fixedNowClk, n, pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruptionClass)

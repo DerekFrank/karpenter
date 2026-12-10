@@ -103,8 +103,8 @@ func NewControllers(
 	virtualPodCache := virtualpods.NewVirtualPodCache(kubeClient)
 	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.Nodes.Reader, s.Pods, s.Cluster.Reader, s.DaemonSets.Reader,
 		s.InstanceTypes, s.NodePools, s.CapacityQuotas, clock, s.Devices, virtualPodCache, s.Predictions, s.Lookup, s.PDBs.Reader, s.CapacityBuffers.Reader)
-	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder, s.NodeClaims.Reader)
-	disruptionQueue := disruption.NewQueue(kubeClient, recorder, s.NodeClaims, s.NodePools, clock, p, s.Replicas,
+	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder, s.NodeClaims.Reader, s.Nodes.Reader, s.Pods.Reader)
+	disruptionQueue := disruption.NewQueue(kubeClient, recorder, s.NodeClaims, s.Nodes.Reader, s.NodePools, clock, p, s.Replicas,
 		disruption.NewDriftBackoff(clock, s.NodePools.Reader))
 	controllers := []controller.Controller{
 		p, evictionQueue, disruptionQueue,
@@ -195,7 +195,7 @@ func NewControllers(
 		controllers = append(controllers, vpa.NewController(s.Predictions, recorder))
 	}
 	if options.FromContext(ctx).FeatureGates.PodDeletionCostManagement {
-		deletionCostQueue := deletioncost.NewQueue(kubeClient)
+		deletionCostQueue := deletioncost.NewQueue(kubeClient, s.Pods.Reader)
 		controllers = append(controllers,
 			deletionCostQueue,
 			deletioncost.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Pods.Reader, s.PDBs.Reader, s.NodePools, s.InstanceTypes, deletionCostQueue),
