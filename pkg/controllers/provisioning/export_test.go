@@ -19,7 +19,6 @@ package provisioning
 import (
 	"time"
 
-	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
@@ -30,7 +29,7 @@ func (p *Provisioner) Wakes() source.SyncingSource { return p.wakes() }
 func (p *Provisioner) Triggers() source.Source { return p.batcher.Source(p.awaiting.Load) }
 
 // CapacityWakes are the coalesced wakes on the offerings' terms and the instance types' shapes Register starts,
-// coalesced to one a period, timed by clk, for a spec to start on a workqueue.
-func (p *Provisioner) CapacityWakes(period time.Duration, clk clock.WithDelayedExecution) source.SyncingSource {
-	return p.capacityWakes(period, clk)
+// coalesced to one a period rather than capacityWakePeriod, for a spec to start on a workqueue.
+func (p *Provisioner) CapacityWakes(period time.Duration) source.SyncingSource {
+	return p.capacityWakes(period)
 }

@@ -65,7 +65,9 @@ func IsManagedPredicateFuncs(cp cloudprovider.CloudProvider) predicate.Funcs {
 	})
 }
 
-// IsStaticPredicateFunc is used to filter controller-runtime NodePool watches to Static NodePools
+// IsStaticPredicateFuncs is used to filter controller-runtime NodePool watches to Static NodePools.
+//
+// Deprecated: unused by Karpenter and will be removed in v1.18.
 func IsStaticPredicateFuncs() predicate.Funcs {
 	return predicate.NewPredicateFuncs(func(o client.Object) bool {
 		return IsStatic(o.(*v1.NodePool))
@@ -103,19 +105,31 @@ func ManagedFrom[D any](nodePools state.Reader[string, *v1.NodePool, D], cloudPr
 	return managed
 }
 
+// NodeClaimHandlerOption configures NodeClaimEventHandler.
+//
+// Deprecated: unused by Karpenter and will be removed in v1.18.
 type NodeClaimHandlerOption struct {
 	staticOnly bool
 	client     client.Client // used only if staticOnly && nameFilter == nil
 }
 
+// WithStaticOnly has NodeClaimEventHandler enqueue only static NodePools.
+//
+// Deprecated: unused by Karpenter and will be removed in v1.18.
 func WithStaticOnly(o *NodeClaimHandlerOption) {
 	o.staticOnly = true
 }
 
+// WithClient is the client NodeClaimEventHandler reads NodePools with.
+//
+// Deprecated: unused by Karpenter and will be removed in v1.18.
 func WithClient(c client.Client) func(*NodeClaimHandlerOption) {
 	return func(o *NodeClaimHandlerOption) { o.client = c }
 }
 
+// NodeClaimEventHandler is a watcher on NodeClaims that enqueues each NodeClaim's NodePool.
+//
+// Deprecated: unused by Karpenter and will be removed in v1.18.
 func NodeClaimEventHandler(opts ...option.Function[NodeClaimHandlerOption]) handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		o := option.Resolve(opts...)

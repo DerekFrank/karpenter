@@ -109,13 +109,37 @@ func Progresses(s State) *pod.Progresses {
 	return claimed(s.Pods, "Progress", func() *pod.Progresses { return pod.NewProgresses(pod.Fields.Progress.Holds(s.Pods)) })
 }
 
+// Marks is the handle of the deletion marks Deletion marks through, for a spec that takes a mark apart from its budget
+// hold.
+func Marks(s State) *nodeclaim.Marks {
+	return claimed(s.NodeClaims, "Deleting", func() *nodeclaim.Marks {
+		return nodeclaim.NewMarks(nodeclaim.Fields.Deleting.Holds(s.NodeClaims))
+	})
+}
+
 // Deletion is the disruption queue's handle of the deletion marks and disruption budgets.
 func Deletion(s State) *nodepool.Deletion {
 	return claimed(s.NodePools, "Disruption", func() *nodepool.Deletion {
-		return nodepool.NewDeletion(env.Clock, s.NodeClaims.Reader, nodeclaim.NewMarks(nodeclaim.Fields.Deleting.Holds(s.NodeClaims)),
-			nodepool.Fields.Disruption.Holds(s.NodePools))
+		return nodepool.NewDeletion(env.Clock, s.NodeClaims.Reader, Marks(s), nodepool.Fields.Disruption.Holds(s.NodePools))
 	})
 }
+
+// Hydrated returns whether the state is hydrated, as the gate RegisterControllers holds the controllers behind waits
+// for: every store, and every DerivedField into it, has applied what its sources held (Synced), the PVC driver feed has
+// resolved its initial list, without --ignore-dra-requests the device allocation feed has seeded the Devices from every
+// ResourceClaim, and, with the PredictionEnabled feature gate and WithPredictions, a prediction source has hydrated the
+// prediction store (Unsynced); the instance type feed has finished its first attempt at every NodeClass's
+// current generation, whether it published or failed, so that one broken NodeClass doesn't hold every controller; and,
+// with the NodeOverlay feature gate, the NodeOverlay evaluation has matched the overlays against the instance types
+// of every published NodeClass a NodePool references (Unfed).
+func Hydrated(s State) bool { return s.unsynced() == "" && s.unfed() == "" }
+
+// Unsynced returns the first store, in dependency order, that hasn't synced, or "" once all have.
+func Unsynced(s State) string { return s.unsynced() }
+
+// Unfed returns the first NodeClass the instance type feed, or the NodeOverlay evaluation, hasn't caught up with, or ""
+// once it has every one.
+func Unfed(s State) string { return s.unfed() }
 
 // UsageReservations is the provisioner's handle of the reservations against the NodePools' resource limits.
 func UsageReservations(s State) *nodepool.UsageReservations {

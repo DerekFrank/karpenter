@@ -93,8 +93,8 @@ type SourceEvent struct {
 	Event   events.Event
 }
 
-// Events returns the event recorded for each source (Writer.RecordEvent), ordered by source.
-func (s *Store) Events() []SourceEvent {
+// events returns the event recorded for each source (Writer.RecordEvent), ordered by source.
+func (s *Store) events() []SourceEvent {
 	var out []SourceEvent
 	for source, e := range s.records.List(client.UnsafeDisableDeepCopy) {
 		if e.Object.Event != nil {
@@ -226,8 +226,8 @@ func (s *Store) Hydrated() bool {
 	}
 }
 
-// Len returns the number of workloads with an active prediction.
-func (s *Store) Len() int {
+// activeWorkloads returns the number of workloads with an active prediction.
+func (s *Store) activeWorkloads() int {
 	workloads := sets.New[WorkloadReference]()
 	for _, e := range s.records.List(client.UnsafeDisableDeepCopy) {
 		if e.Object.Prediction != nil {

@@ -82,7 +82,7 @@ type Derived struct {
 	// Drifted counts the NodePool's NodeClaims whose Drifted condition is true, until they're Deleting: they have a
 	// deletionTimestamp or their instance is terminating.
 	Drifted int
-	// Cost is what the NodePool's NodeClaims cost per hour: the sum of their NodeClaimDerived.Cost, each until it's
+	// Cost is what the NodePool's NodeClaims cost per hour: the sum of their nodeclaim.Derived.Cost, each until it's
 	// gone, summed in millionths so that it returns exactly to what it was once the NodeClaims it added are gone.
 	Cost nodeclaim.Cost
 	// NodeHealth counts the NodePool's tracked Nodes by their NodePool label, and those with a condition that matches

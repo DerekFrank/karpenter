@@ -40,14 +40,8 @@ type Derived struct {
 	Latest Latest
 }
 
-// PodEntry is a pod's entry in the pod store, which the Latest DerivedField reads.
-type PodEntry = pod.Entry
-
 // Pods is the pod store's Reader, which the Latest DerivedField follows.
 type Pods = pod.Reader
-
-// TemplateSubset is the Subset of each DaemonSet's Template.
-type TemplateSubset = state.Subset[types.NamespacedName, *appsv1.DaemonSet, Derived, Template]
 
 // New returns the DaemonSet store, which follows from, the newest version of each DaemonSet, with each one's Latest
 // pod from pods, keyed by each pod's controlling DaemonSet.

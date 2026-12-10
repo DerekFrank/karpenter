@@ -49,7 +49,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/workqueue"
-	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -542,7 +541,7 @@ var _ = Describe("Provisioning", func() {
 		DeferCleanup(wakes.ShutDown)
 		started, stop := context.WithCancel(ctx)
 		DeferCleanup(stop)
-		Expect(prov.CapacityWakes(period, clock.RealClock{}).Start(started, wakes)).To(Succeed())
+		Expect(prov.CapacityWakes(period).Start(started, wakes)).To(Succeed())
 		// Each reconcile takes the request and is done with it at once, as one with no pod pending is.
 		var reconciles, last atomic.Int64
 		go func() {

@@ -55,9 +55,3 @@ func Resolved(r Reader, pvc types.NamespacedName) bool {
 	_, ok := r.Get(pvc)
 	return ok
 }
-
-// DriverOf returns the PVC's resolved driver, or "" for one the store doesn't hold.
-func DriverOf(r Reader, pvc types.NamespacedName) string {
-	e, _ := r.Get(pvc)
-	return e.Object.Driver
-}

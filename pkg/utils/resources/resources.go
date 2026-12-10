@@ -40,6 +40,8 @@ func RequestsForPods(pods ...*v1.Pod) v1.ResourceList {
 }
 
 // LimitsForPods returns the total resources of a variadic list of podspecs
+//
+// Deprecated: unused by Karpenter and will be removed in v1.18.
 func LimitsForPods(pods ...*v1.Pod) v1.ResourceList {
 	var resources []v1.ResourceList
 	for _, pod := range pods {

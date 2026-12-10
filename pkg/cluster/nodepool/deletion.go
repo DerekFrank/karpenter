@@ -46,10 +46,6 @@ func NewDeletion(clk clock.Clock, nodeClaims nodeclaim.Reader, marks *nodeclaim.
 	return &Deletion{marks: marks, nodeClaims: nodeClaims, disruption: disruption, clock: clk}
 }
 
-// Marks is the handle of the deletion marks the Deletion marks through, for a spec that takes a mark apart from its
-// budget hold.
-func (d *Deletion) Marks() *nodeclaim.Marks { return d.marks }
-
 // DisruptionHold is what's held for one node a disruption command disrupts: its disruption against its NodePool's
 // disruption budget, from Reserve, and then its deletion mark, from Mark. Release ends both.
 type DisruptionHold struct {

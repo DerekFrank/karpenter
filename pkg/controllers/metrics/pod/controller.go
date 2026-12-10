@@ -373,7 +373,7 @@ func (c *Controller) collectPod(emit metrics.Emit, now time.Time, e clusterpod.E
 	emit.Gauge(PodState, 1, c.podLabelValues(values, pod)...)
 
 	cond, scheduled := condition(pod, corev1.PodScheduled)
-	sched := clusterpod.SchedulingOf(c.pods.Reader, pod)
+	sched := e.Derived.Scheduling
 	if sched.DecidedAt.IsZero() && !scheduled && pod.Spec.NodeName == "" && !podutils.IsTerminal(pod) && !sched.AckedAt.IsZero() {
 		emit.Gauge(PodSchedulingUndecidedTimeSeconds, now.Sub(sched.AckedAt).Seconds(), pod.Name, pod.Namespace)
 	}

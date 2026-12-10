@@ -79,15 +79,15 @@ func fieldOf(pass *analysis.Pass, e ast.Expr) (*types.Selection, bool) {
 	return s, ok && s.Kind() == types.FieldVal && s.Obj().Pkg() != nil
 }
 
-// nodeEntry returns whether t is a NodeClaim's or a Node's entry: a state.Entry whose Derived is
-// cluster.NodeClaimDerived, nodeclaim.Derived or node.Derived.
+// nodeEntry returns whether t is a NodeClaim's or a Node's entry: a state.Entry whose Derived is nodeclaim.Derived or
+// node.Derived.
 func nodeEntry(t types.Type) bool {
 	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != statePkg || n.Obj().Name() != "Entry" || n.TypeArgs().Len() != 2 {
 		return false
 	}
 	d := n.TypeArgs().At(1)
-	return named(d, clusterPkg, "NodeClaimDerived") || named(d, nodeClaimPkg, "Derived") || named(d, nodePkg, "Derived")
+	return named(d, nodeClaimPkg, "Derived") || named(d, nodePkg, "Derived")
 }
 
 // definition is where a local variable gets its value: the expression of an assignment or a declaration, the i-th of

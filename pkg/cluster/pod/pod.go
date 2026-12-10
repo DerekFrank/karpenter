@@ -178,16 +178,6 @@ type UsageInputs struct {
 	Volumes state.Versioned[state.Map[types.NamespacedName, pvc.Driver]]
 }
 
-// SchedulingOf returns what the provisioner decided about pod: its entry's Derived.Scheduling, if pods holds a pod of
-// its UID, and none otherwise.
-func SchedulingOf(pods Reader, pod *corev1.Pod) SchedulingFields {
-	e, ok := pods.Get(client.ObjectKeyFromObject(pod), client.UnsafeDisableDeepCopy)
-	if !ok || e.Object.UID != pod.UID {
-		return SchedulingFields{}
-	}
-	return e.Derived.Scheduling
-}
-
 // NamespacedNode is a namespace on a Node: the pods of the namespace bound to the Node.
 type NamespacedNode struct {
 	Namespace string

@@ -49,6 +49,7 @@ var env *test.Environment
 var store *prediction.Store
 var controller *vpa.Controller
 var target prediction.WorkloadReference
+var rollout prediction.WorkloadReference
 var targetRef autoscalingv1.CrossVersionObjectReference
 var dep *appsv1.Deployment
 
@@ -79,7 +80,19 @@ var _ = BeforeEach(func() {
 		NamespacedName: types.NamespacedName{Namespace: "default", Name: "app"},
 	}
 	targetRef = autoscalingv1.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "app"}
+	rollout = prediction.WorkloadReference{
+		GroupKind:      schema.GroupKind{Group: "argoproj.io", Kind: "Rollout"},
+		NamespacedName: types.NamespacedName{Namespace: "default", Name: "app"},
+	}
 })
+
+// eventOf returns the event the store records for vpa.
+func eventOf(vpa client.Object) prediction.SourceEvent {
+	GinkgoHelper()
+	e, ok := store.Event(client.ObjectKeyFromObject(vpa))
+	Expect(ok).To(BeTrue(), "the store records no event for the VPA")
+	return e
+}
 
 var _ = AfterEach(func() {
 	vpaList := &vpav1.VerticalPodAutoscalerList{}
@@ -371,18 +384,18 @@ var _ = Describe("VPA Controller", func() {
 			"main": {corev1.ResourceCPU: resource.MustParse("500m")},
 		})
 		ExpectSingletonReconciled(ctx, controller)
-		Expect(store.Events()).To(ConsistOf(HaveField("Event.Reason", events.PredictionStored)))
-		first := store.Events()[0].Version
+		Expect(eventOf(vpa)).To(HaveField("Event.Reason", events.PredictionStored))
+		first := eventOf(vpa).Version
 		Expect(first).To(Equal(ExpectExists(ctx, env.Client, vpa).ResourceVersion))
 
 		ExpectSingletonReconciled(ctx, controller)
-		Expect(store.Events()).To(ConsistOf(HaveField("Version", first)))
+		Expect(eventOf(vpa)).To(HaveField("Version", first))
 
 		test.UpdateVPARecommendation(ctx, env.Client, vpa, map[string]corev1.ResourceList{
 			"main": {corev1.ResourceCPU: resource.MustParse("800m")},
 		})
 		ExpectSingletonReconciled(ctx, controller)
-		Expect(store.Events()).To(ConsistOf(And(HaveField("Event.Reason", events.PredictionStored), Not(HaveField("Version", first)))))
+		Expect(eventOf(vpa)).To(And(HaveField("Event.Reason", events.PredictionStored), Not(HaveField("Version", first))))
 	})
 
 	It("should not store a prediction for an unsupported target kind and publish an event", func() {
@@ -395,8 +408,9 @@ var _ = Describe("VPA Controller", func() {
 		})
 		ExpectSingletonReconciled(ctx, controller)
 
-		Expect(store.Len()).To(Equal(0))
-		Expect(store.Events()).To(ConsistOf(HaveField("Event.Reason", events.PredictionTargetUnsupported)))
+		_, ok := store.Get(rollout)
+		Expect(ok).To(BeFalse())
+		Expect(eventOf(vpa)).To(HaveField("Event.Reason", events.PredictionTargetUnsupported))
 		Expect(store.Hydrated()).To(BeTrue())
 	})
 
@@ -414,6 +428,9 @@ var _ = Describe("VPA Controller", func() {
 		vpa.Spec.TargetRef = &autoscalingv1.CrossVersionObjectReference{APIVersion: "argoproj.io/v1alpha1", Kind: "Rollout", Name: "app"}
 		ExpectApplied(ctx, env.Client, vpa)
 		ExpectSingletonReconciled(ctx, controller)
-		Expect(store.Len()).To(Equal(0))
+		_, ok = store.Get(target)
+		Expect(ok).To(BeFalse())
+		_, ok = store.Get(rollout)
+		Expect(ok).To(BeFalse())
 	})
 })

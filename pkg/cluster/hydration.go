@@ -53,19 +53,9 @@ type hydration struct {
 
 func newHydration() *hydration { return &hydration{done: make(chan struct{})} }
 
-// Hydrated returns whether the state is hydrated, as the gate RegisterControllers holds the controllers behind waits
-// for: every store, and every DerivedField into it, has applied what its sources held (Synced), the PVC driver feed has
-// resolved its initial list, without --ignore-dra-requests the device allocation feed has seeded the Devices from every
-// ResourceClaim, and, with the PredictionEnabled feature gate and WithPredictions, a prediction source has hydrated the
-// prediction store (Unsynced); the instance type feed has finished its first attempt at every NodeClass's
-// current generation, whether it published or failed, so that one broken NodeClass doesn't hold every controller; and,
-// with the NodeOverlay feature gate, the NodeOverlay evaluation has matched the overlays against the instance types
-// of every published NodeClass a NodePool references (Unfed).
-func (s State) Hydrated() bool { return s.Unsynced() == "" && s.Unfed() == "" }
-
-// Unsynced returns the first store, in dependency order, that hasn't synced, as Hydrated waits for, or "" once all
+// unsynced returns the first store, in dependency order, that hasn't synced, as the gate waits for, or "" once all
 // have: the part of the gate that fails the manager after its CacheSyncTimeout, as an informer that never syncs does.
-func (s State) Unsynced() string {
+func (s State) unsynced() string {
 	stores := []struct {
 		name   string
 		synced func() bool
@@ -104,10 +94,10 @@ func (s State) Unsynced() string {
 	return ""
 }
 
-// Unfed returns the first NodeClass the instance type feed, or the NodeOverlay evaluation, hasn't caught up with, as
+// unfed returns the first NodeClass the instance type feed, or the NodeOverlay evaluation, hasn't caught up with, as
 // Hydrated waits for, or "" once it has every one: the part of the gate with no timeout, since the feed asks the cloud
 // provider, which may be down.
-func (s State) Unfed() string {
+func (s State) unfed() string {
 	for ref, e := range nodeclass.List(s.NodeClasses) {
 		if nodeclass.FeedStatusOf(e, true) == nodeclass.FeedPending {
 			return fmt.Sprintf("instance types of %s %s", ref.Kind, ref.Name)
@@ -146,13 +136,13 @@ func (s State) hydrate(timeout time.Duration) manager.RunnableFunc {
 		for {
 			store := ""
 			if !synced {
-				store = s.Unsynced()
+				store = s.unsynced()
 				synced = store == ""
 			}
 			if !synced && time.Since(started) >= timeout {
 				return serrors.Wrap(fmt.Errorf("cluster state didn't sync, timed out"), "store", store, "timeout", timeout.String())
 			}
-			pending := lo.Ternary(synced, s.Unfed(), "store "+store)
+			pending := lo.Ternary(synced, s.unfed(), "store "+store)
 			if pending == "" {
 				close(s.hydration.done)
 				log.FromContext(ctx).WithValues("duration", time.Since(started).String()).Info("cluster state hydrated, starting controllers")

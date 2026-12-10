@@ -151,7 +151,7 @@ var _ = Describe("Deletion", func() {
 		// A DisruptionHold's two holds, taken apart, as Reserve and Mark take them.
 		budget := Deletion(s).ReserveDisruption("nc-0", time.Hour, withinOne)
 		Expect(budget).ToNot(BeNil())
-		mark := Deletion(s).Marks().Mark("nc-0", time.Hour, true)
+		mark := Marks(s).Mark("nc-0", time.Hour, true)
 		Expect(mark).ToNot(BeNil())
 		Expect(disruption().Disrupting).To(Equal(1))
 		// The budget hold ended when the mark covered it, so the mark alone keeps the candidate disrupting.
