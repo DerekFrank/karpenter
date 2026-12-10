@@ -19,6 +19,8 @@ package pvc
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
+	"sync"
 	"sync/atomic"
 
 	"time"
@@ -60,6 +62,10 @@ type Controller struct {
 	pvcs       *Store
 	// listed is set once Hydrate has resolved the initial list, which the startup gate waits for.
 	listed *atomic.Bool
+	// resolving serializes the resolves of one PVC, by its key's stripe, so that Hydrate's resolve of a PVC and a
+	// worker's of the same PVC feed in the order they read it: a resolve that read the PVC before it was deleted never
+	// feeds its driver after the one that saw it gone.
+	resolving [64]sync.Mutex
 }
 
 // NewController returns the PVC driver feed of pvcs, which reads the PVCs, their PersistentVolumes and StorageClasses
@@ -74,6 +80,9 @@ func (c *Controller) Name() string {
 
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
+	mu := c.stripe(req.NamespacedName)
+	mu.Lock()
+	defer mu.Unlock()
 	pvc := &corev1.PersistentVolumeClaim{}
 	if err := c.kubeClient.Get(ctx, req.NamespacedName, pvc); err != nil {
 		// A PVC that's gone was deleted and its finalizer removed, so its volume no longer counts.
@@ -93,6 +102,15 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// "" is a PVC whose volume no driver limits, and is held, because Resolved makes it other than the zero object.
 	c.pvcs.Feed(req.NamespacedName, Driver{Driver: driver, Resolved: true})
 	return reconcile.Result{}, nil
+}
+
+// stripe returns the mutex that serializes the resolves of the PVC key names.
+func (c *Controller) stripe(key types.NamespacedName) *sync.Mutex {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key.Namespace))
+	_, _ = h.Write([]byte{'/'})
+	_, _ = h.Write([]byte(key.Name))
+	return &c.resolving[h.Sum32()%uint32(len(c.resolving))]
 }
 
 // Hydrate resolves the driver of every PVC the cache holds once it has synced, then sets listed: the

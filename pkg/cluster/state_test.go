@@ -41,10 +41,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	cloudproviderapi "k8s.io/cloud-provider/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
+	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -111,6 +113,31 @@ var _ = Describe("Volume Usage/Limits", func() {
 				csiProvider: sets.New("test"),
 			})).ToNot(BeNil())
 		})
+	})
+	It("should drop the driver of a PVC deleted while the initial list resolved it", func() {
+		pvc := test.PersistentVolumeClaim(test.PersistentVolumeClaimOptions{StorageClassName: new(sc.Name)})
+		ExpectApplied(ctx, env.Client, sc, pvc)
+		reader := &blockingStorageClassReader{Reader: env.Overlay, blocked: make(chan struct{}), release: make(chan struct{})}
+		feed := cs.PVCDriverFeed(reader)
+		hydrated := make(chan error, 1)
+		go func() { hydrated <- feed.Hydrate(ctx) }()
+		Eventually(reader.blocked).Should(BeClosed(), "the initial list read the PVC, and is resolving its driver")
+		ExpectDeleted(ctx, env.Client, pvc)
+		reconciled := make(chan error, 1)
+		go func() {
+			_, err := feed.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pvc)})
+			reconciled <- err
+		}()
+		// A worker the initial list doesn't hold back feeds the PVC gone within this.
+		select {
+		case <-reconciled:
+			reconciled <- nil
+		case <-time.After(time.Second):
+		}
+		close(reader.release)
+		Eventually(hydrated).Should(Receive(Succeed()))
+		Eventually(reconciled).Should(Receive(Succeed()))
+		Expect(clusterpvc.Resolved(cs.PVCs.Reader, client.ObjectKeyFromObject(pvc))).To(BeFalse(), "held the driver of a PVC that's gone")
 	})
 	DescribeTable("should treat a published driver without an attachment limit as unbounded",
 		func(allocatable *storagev1.VolumeNodeResources) {
@@ -1610,4 +1637,24 @@ func nodeClaimEntryOf(node *corev1.Node) nodeclaim.Entry {
 func hasBufferPods(nodeClaimName string) bool {
 	e, _ := cs.NodeClaims.Get(nodeClaimName)
 	return nodeclaim.HasBufferPods(e)
+}
+
+// blockingStorageClassReader is a reader whose first StorageClass Get closes blocked and waits for release, as a
+// resolve of a PVC's driver that's slow, while the PVC is deleted.
+type blockingStorageClassReader struct {
+	client.Reader
+	blocked, release chan struct{}
+	once             sync.Once
+}
+
+func (r *blockingStorageClassReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*storagev1.StorageClass); ok {
+		first := false
+		r.once.Do(func() { first = true })
+		if first {
+			close(r.blocked)
+			<-r.release
+		}
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
 }
