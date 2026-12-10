@@ -123,9 +123,7 @@ func (c *Controller) processVPA(vpa *vpav1.VerticalPodAutoscaler, key types.Name
 		NamespacedName: types.NamespacedName{Namespace: vpa.Namespace, Name: vpa.Spec.TargetRef.Name},
 	}
 	if !prediction.SupportedTargets.Has(workload.GroupKind) {
-		// Delete drops the source's event too, so the event is recorded after it.
-		c.store.Delete(key)
-		c.store.RecordEvent(key, vpa.ResourceVersion, PredictionTargetUnsupportedEvent(vpa))
+		c.store.DeleteWithEvent(key, vpa.ResourceVersion, PredictionTargetUnsupportedEvent(vpa))
 		return
 	}
 	if c.store.Set(key, workload, p, vpa.CreationTimestamp.Time) {

@@ -28,6 +28,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
+
+	"sigs.k8s.io/karpenter/pkg/events"
 )
 
 func TestPrediction(t *testing.T) {
@@ -121,6 +123,30 @@ var _ = Describe("Store", func() {
 		Expect(ok).To(BeFalse())
 
 		Expect(func() { NewWriter(store).Delete(source) }).NotTo(Panic())
+	})
+
+	It("should delete a prediction and record an event in its place", func() {
+		source := types.NamespacedName{Namespace: "default", Name: "vpa-1"}
+		target := WorkloadReference{GroupKind: schema.GroupKind{Group: "apps", Kind: "Deployment"}, NamespacedName: types.NamespacedName{Namespace: "default", Name: "app"}}
+		pred := &Prediction{Containers: map[string]corev1.ResourceList{
+			"c": {corev1.ResourceCPU: resource.MustParse("100m")},
+		}}
+		NewWriter(store).Set(source, target, pred, time.Now())
+		NewWriter(store).RecordEvent(source, "1", events.Event{Reason: events.PredictionStored})
+
+		Expect(NewWriter(store).DeleteWithEvent(source, "2", events.Event{Reason: events.PredictionTargetUnsupported})).To(BeTrue())
+		_, ok := store.Get(target)
+		Expect(ok).To(BeFalse())
+		Expect(store.Len()).To(Equal(0))
+		Expect(store.Events()).To(ConsistOf(SourceEvent{Source: source, Version: "2", Event: events.Event{Reason: events.PredictionTargetUnsupported}}))
+		e, ok := store.Event(source)
+		Expect(ok).To(BeTrue())
+		Expect(e.Version).To(Equal("2"))
+
+		Expect(NewWriter(store).Delete(source)).To(BeFalse())
+		Expect(store.Events()).To(BeEmpty())
+		_, ok = store.Event(source)
+		Expect(ok).To(BeFalse())
 	})
 
 	It("should report whether the active prediction changed", func() {

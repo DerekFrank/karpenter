@@ -119,6 +119,10 @@ type State struct {
 	// Adjustments is the handle of the NodeOverlays' adjustments of the instance types and offerings, plain stores, for
 	// the NodeOverlay evaluation, their one writer.
 	Adjustments *nodeoverlay.Adjustments
+	// Predictions are the predicted requests of the workloads, by each prediction source's record, which New builds
+	// WithPredictions, and is nil without: the VPA prediction feed, WithVPAPrediction, writes them, and the provisioner
+	// and disruption read them with the PredictionEnabled feature gate.
+	Predictions *prediction.Store
 
 	// stores are every store New built, which Close closes.
 	stores []interface{ Close() }
@@ -127,7 +131,7 @@ type State struct {
 	followsQuotas, followsOverlays bool
 	// cloudProvider is the provider the instance type feed, which Register registers, asks for instance types.
 	cloudProvider cloudprovider.CloudProvider
-	// predictions is the prediction store the gate waits for with the PredictionEnabled feature gate, or nil.
+	// predictions is Predictions with the PredictionEnabled feature gate, which the gate waits for, or nil.
 	predictions *prediction.Store
 	// vpa makes Register register the VPA prediction feed into predictions.
 	vpa bool
@@ -145,21 +149,22 @@ type State struct {
 type Options struct {
 	repairPolicyMatcher *repair.PolicyMatcher
 	legacyUnhealthy     func(*corev1.Node) bool
-	predictions         *prediction.Store
+	predictionReader    client.Reader
 	vpa                 bool
 }
 
-// WithPredictions makes the startup gate, with the PredictionEnabled feature gate, wait for store to hydrate: for a
+// WithPredictions makes New build the prediction store, State.Predictions, which resolves pods' owners through
+// kubeClient, and makes the startup gate, with the PredictionEnabled feature gate, wait for it to hydrate: for a
 // prediction source to mark it hydrated once it has listed what it predicts from. With the feature gate, a source must
 // be registered, such as WithVPAPrediction's, or the gate fails the manager once the store doesn't hydrate within the
 // manager's CacheSyncTimeout.
-func WithPredictions(store *prediction.Store) option.Function[Options] {
-	return func(o *Options) { o.predictions = store }
+func WithPredictions(kubeClient client.Reader) option.Function[Options] {
+	return func(o *Options) { o.predictionReader = kubeClient }
 }
 
 // WithVPAPrediction makes Register register the VPA prediction feed, a hydrator, as the source of WithPredictions'
-// store, which it holds the one Writer of, with the PredictionEnabled feature gate: Karpenter then uses VPA
-// recommendations to size nodes during provisioning and disruption. Only VPAs targeting built-in workloads
+// store, State.Predictions, which it holds the one Writer of, with the PredictionEnabled feature gate: Karpenter then
+// uses VPA recommendations to size nodes during provisioning and disruption. Only VPAs targeting built-in workloads
 // (Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob, ReplicationController) are applied. The feed records
 // the events it decides on on the store, which the gated pkg/controllers/vpa controller publishes.
 func WithVPAPrediction() option.Function[Options] {
@@ -264,6 +269,11 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	for _, k := range nodeClasses.Kinds() {
 		stores = append(stores, k.Store)
 	}
+	var predictions *prediction.Store
+	if o.predictionReader != nil {
+		predictions = prediction.NewStore(o.predictionReader)
+		stores = append(stores, predictions)
+	}
 	return State{
 		NodePools:           nodePools,
 		CapacityQuotas:      quotaState,
@@ -283,11 +293,12 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 		NodePoolsUnhealthy:  nodePoolsUnhealthy,
 		Replicas:            nodepool.NewReplicas(nodepool.Fields.NodeClaims.Holds(nodePools)),
 		Adjustments:         adjustments,
+		Predictions:         predictions,
 		stores:              stores,
 		followsQuotas:       options.FromContext(ctx).FeatureGates.CapacityQuota,
 		followsOverlays:     options.FromContext(ctx).FeatureGates.NodeOverlay,
 		cloudProvider:       cloudProvider,
-		predictions:         lo.Ternary(options.FromContext(ctx).FeatureGates.PredictionEnabled, o.predictions, nil),
+		predictions:         lo.Ternary(options.FromContext(ctx).FeatureGates.PredictionEnabled, predictions, nil),
 		vpa:                 o.vpa,
 		allocatesDevices:    !options.FromContext(ctx).IgnoreDRARequests,
 		pvcsListed:          &atomic.Bool{},

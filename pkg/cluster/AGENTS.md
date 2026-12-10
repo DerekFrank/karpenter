@@ -30,7 +30,10 @@ may write it, and how controllers start on it.
   (an index bound to its store's `Reader`). `pkg/cluster/repair` holds the
   repair policy matcher, and `pkg/cluster/prediction` and
   `pkg/cluster/virtualpods` the prediction store and the CapacityBuffer
-  virtual pods.
+  virtual pods. The prediction store, `State.Predictions`, which `New` builds
+  `WithPredictions`, reads a store of each prediction source's record
+  (`prediction/internal/records`), which its `Writer`, the VPA feed's, feeds,
+  and whose events the `pkg/controllers/vpa` publisher wakes on.
 - **`pkg/cluster` holds no kind of its own.** `state.go` wires the
   subpackages into `State`.
 - **`cluster.State`** holds every kind's store, the indexes other packages

@@ -19,27 +19,24 @@ package vpa
 
 import (
 	"context"
-	"time"
+	"sync"
 
-	"github.com/awslabs/operatorpkg/reconciler"
-	"github.com/awslabs/operatorpkg/singleton"
 	"k8s.io/apimachinery/pkg/types"
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/events"
 )
 
-// period is how often the controller publishes the events recorded since its last pass: the feed records them on the
-// prediction store, which has no source to wake on.
-const period = 10 * time.Second
-
 // Controller publishes the events the VPA prediction feed records on the prediction store (prediction.SourceEvent),
-// each once per source version: the feed, in pkg/cluster, writes nothing to the API server.
+// each once per source version: the feed, in pkg/cluster, writes nothing to the API server. It reconciles each source
+// as its recorded event changes (prediction.Store.EventSource).
 type Controller struct {
 	store    *prediction.Store
 	recorder events.Recorder
+	mu       sync.Mutex
 	// published is, by source, the version whose event the controller last published.
 	published map[types.NamespacedName]string
 }
@@ -52,29 +49,27 @@ func (c *Controller) Name() string {
 	return "vpa.events"
 }
 
-// Reconcile publishes each recorded event whose version it hasn't published, and forgets the sources whose events are
-// gone.
-func (c *Controller) Reconcile(_ context.Context) (reconciler.Result, error) {
-	recorded := map[types.NamespacedName]bool{}
-	for _, e := range c.store.Events() {
-		recorded[e.Source] = true
-		if c.published[e.Source] == e.Version {
-			continue
-		}
-		c.recorder.Publish(e.Event)
-		c.published[e.Source] = e.Version
+// Reconcile publishes the source's recorded event unless it has published its version, and forgets a source whose
+// event is gone.
+func (c *Controller) Reconcile(_ context.Context, req reconcile.Request) (reconcile.Result, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.store.Event(req.NamespacedName)
+	if !ok {
+		delete(c.published, req.NamespacedName)
+		return reconcile.Result{}, nil
 	}
-	for source := range c.published {
-		if !recorded[source] {
-			delete(c.published, source)
-		}
+	if c.published[e.Source] == e.Version {
+		return reconcile.Result{}, nil
 	}
-	return reconciler.Result{RequeueAfter: period}, nil //statelint:poll the prediction store's events, which no source wakes on
+	c.recorder.Publish(e.Event)
+	c.published[e.Source] = e.Version
+	return reconcile.Result{}, nil
 }
 
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		WatchesRawSource(singleton.Source()).
-		Complete(singleton.AsReconciler(c))
+		WatchesRawSource(c.store.EventSource()).
+		Complete(c)
 }

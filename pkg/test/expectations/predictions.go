@@ -37,6 +37,12 @@ func SetPrediction(store *prediction.Store, source types.NamespacedName, workloa
 	return prediction.NewWriter(store).Set(source, workload, p, createdAt)
 }
 
+// DeletePrediction removes source's prediction, and its event, from store, as prediction.Writer.Delete does, and
+// reports whether an active prediction changed.
+func DeletePrediction(store *prediction.Store, source types.NamespacedName) bool {
+	return prediction.NewWriter(store).Delete(source)
+}
+
 // MarkPredictionsHydrated marks store hydrated, as a prediction source does once it has listed what it predicts from.
 func MarkPredictionsHydrated(store *prediction.Store) {
 	prediction.NewWriter(store).MarkHydrated()

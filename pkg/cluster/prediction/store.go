@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/awslabs/operatorpkg/serrors"
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/samber/lo"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -40,7 +41,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/prediction/internal/records"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
@@ -59,42 +62,26 @@ var SupportedTargets = sets.New(
 
 // WorkloadReference identifies the workload a prediction applies to by name rather than UID, matching how a VPA targets
 // workloads, so a workload that's deleted and recreated with the same name keeps its prediction.
-type WorkloadReference struct {
-	schema.GroupKind
-	types.NamespacedName
-}
+type WorkloadReference = records.WorkloadReference
 
 // Prediction holds the predicted resource requests for all containers of a workload.
 // Maps container name to its predicted resource requests.
-type Prediction struct {
-	Containers map[string]corev1.ResourceList
-}
+type Prediction = records.Prediction
 
-// workloadEntry pairs a prediction with metadata about its source for tie-breaking.
-type workloadEntry struct {
-	prediction *Prediction
-	source     types.NamespacedName
-	createdAt  time.Time
-}
-
-// Store is a thread-safe cache of predictions, indexed for O(1) lookup
-// by workload. When multiple sources target the same workload,
-// the store uses VPA's tie-breaking semantics (earliest creation time wins,
-// then lexicographically smallest name) to determine which prediction is active.
+// Store is the read view of the predictions, a state store of each prediction source's record, by source, which its
+// Writer feeds. A workload's active prediction is its strongest source's, by VPA's tie-breaking semantics: the earliest
+// creation time wins, then the lexicographically smallest name. Readers, such as the provisioner and disruption, take
+// the Store; cluster.New builds it, WithPredictions.
 type Store struct {
-	sync.RWMutex
+	records *records.Store
 	// kubeClient resolves a pod's owners to the workload its prediction is stored under
 	kubeClient    client.Reader
 	hydrationCh   chan struct{}
 	hydrationOnce sync.Once
-	// byWorkload indexes all contending predictions by the workload they apply to.
-	// Entries are sorted by strength (strongest first).
-	byWorkload map[WorkloadReference][]workloadEntry
-	// bySource maps the prediction source identity to its WorkloadReference, for deletion cleanup.
-	bySource    map[types.NamespacedName]WorkloadReference
-	targetKinds sets.Set[schema.GroupKind]
-	// events are, by source, the event the source's writer last decided on, which a gated controller publishes.
-	events map[types.NamespacedName]SourceEvent
+	targetKinds   sets.Set[schema.GroupKind]
+	// write serializes the Writer's writes, each a read of a source's record and a feed of the next, and of the
+	// active predictions they report changed.
+	write sync.Mutex
 }
 
 // SourceEvent is the event a prediction source's writer decided on for a source, such as a VPA whose prediction it
@@ -108,14 +95,33 @@ type SourceEvent struct {
 
 // Events returns the event recorded for each source (Writer.RecordEvent), ordered by source.
 func (s *Store) Events() []SourceEvent {
-	s.RLock()
-	defer s.RUnlock()
-	out := make([]SourceEvent, 0, len(s.events))
-	for _, e := range s.events {
-		out = append(out, e)
+	var out []SourceEvent
+	for source, e := range s.records.List(client.UnsafeDisableDeepCopy) {
+		if e.Object.Event != nil {
+			out = append(out, sourceEventOf(source, e.Object.Event))
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Source.String() < out[j].Source.String() })
 	return out
+}
+
+// Event returns the event recorded for source, and whether there is one.
+func (s *Store) Event(source types.NamespacedName) (SourceEvent, bool) {
+	e, ok := s.records.Get(source, client.UnsafeDisableDeepCopy)
+	if !ok || e.Object.Event == nil {
+		return SourceEvent{}, false
+	}
+	return sourceEventOf(source, e.Object.Event), true
+}
+
+// EventSource enqueues each source, by its namespaced name, whose recorded event appears, goes, or moves to another
+// version, for the controller that publishes them.
+func (s *Store) EventSource() source.SyncingSource {
+	return s.records.Source(state.SubsetOf(s.records.Reader, records.EventVersionOf))
+}
+
+func sourceEventOf(source types.NamespacedName, e *records.Event) SourceEvent {
+	return SourceEvent{Source: source, Version: e.Version, Event: e.Event}
 }
 
 // Writer is the write handle of a Store, for its one prediction source, such as the VPA feed: it sets and deletes the
@@ -149,25 +155,37 @@ func (w *Writer) Set(source types.NamespacedName, workload WorkloadReference, p 
 
 // Delete removes the prediction from the given source, and its event, and reports whether the workload's active
 // prediction changed.
-func (w *Writer) Delete(source types.NamespacedName) bool { return w.s.delete(source) }
+func (w *Writer) Delete(source types.NamespacedName) bool { return w.s.delete(source, nil) }
+
+// DeleteWithEvent removes the prediction from the given source and records e as the event decided for it at version,
+// in one write, so that the event's publisher never sees the source's record go between the two, and reports whether
+// the workload's active prediction changed.
+func (w *Writer) DeleteWithEvent(source types.NamespacedName, version string, e events.Event) bool {
+	return w.s.delete(source, &records.Event{Version: version, Event: e})
+}
 
 // RecordEvent records e as the event decided for source at version, replacing the one recorded before.
 func (w *Writer) RecordEvent(source types.NamespacedName, version string, e events.Event) {
-	w.s.Lock()
-	defer w.s.Unlock()
-	w.s.events[source] = SourceEvent{Source: source, Version: version, Event: e}
+	w.s.write.Lock()
+	defer w.s.write.Unlock()
+	r := w.s.record(source)
+	r.Event = &records.Event{Version: version, Event: e}
+	w.s.records.Feed(source, r)
 }
 
+// NewStore returns an empty prediction store, which resolves pods' owners through kubeClient. cluster.New builds the
+// operator's, WithPredictions; a spec builds its own.
 func NewStore(kubeClient client.Reader) *Store {
 	return &Store{
+		records:     records.New(),
 		kubeClient:  kubeClient,
 		hydrationCh: make(chan struct{}),
-		byWorkload:  make(map[WorkloadReference][]workloadEntry),
-		bySource:    make(map[types.NamespacedName]WorkloadReference),
 		targetKinds: sets.New[schema.GroupKind](),
-		events:      make(map[types.NamespacedName]SourceEvent),
 	}
 }
+
+// Close stops the store, as cluster.State.Close does every store it holds.
+func (s *Store) Close() { s.records.Close() }
 
 func (s *Store) registerTargetKinds(ctx context.Context, informers cache.Informers, kinds ...schema.GroupKind) error {
 	for _, kind := range kinds {
@@ -208,119 +226,119 @@ func (s *Store) Hydrated() bool {
 	}
 }
 
-// reset removes all predictions, and their events, and reports whether any were active.
-func (s *Store) reset() bool {
-	s.Lock()
-	defer s.Unlock()
-	changed := len(s.byWorkload) > 0
-	s.byWorkload = make(map[WorkloadReference][]workloadEntry)
-	s.bySource = make(map[types.NamespacedName]WorkloadReference)
-	s.events = make(map[types.NamespacedName]SourceEvent)
-	return changed
+// Len returns the number of workloads with an active prediction.
+func (s *Store) Len() int {
+	workloads := sets.New[WorkloadReference]()
+	for _, e := range s.records.List(client.UnsafeDisableDeepCopy) {
+		if e.Object.Prediction != nil {
+			workloads.Insert(e.Object.Workload)
+		}
+	}
+	return len(workloads)
 }
 
-func (s *Store) Len() int {
-	s.RLock()
-	defer s.RUnlock()
-	return len(s.byWorkload)
+// predicts returns whether any workload has an active prediction.
+func (s *Store) predicts() bool {
+	for _, e := range s.records.List(client.UnsafeDisableDeepCopy) {
+		if e.Object.Prediction != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// record returns source's record, the zero one if it has none.
+func (s *Store) record(source types.NamespacedName) records.Record {
+	e, _ := s.records.Get(source, client.UnsafeDisableDeepCopy)
+	return e.Object
+}
+
+// reset removes all predictions, and their events, and reports whether any were active.
+func (s *Store) reset() bool {
+	s.write.Lock()
+	defer s.write.Unlock()
+	changed := s.predicts()
+	var sources []types.NamespacedName
+	for source := range s.records.List(client.UnsafeDisableDeepCopy) {
+		sources = append(sources, source)
+	}
+	for _, source := range sources {
+		s.records.Feed(source, records.Record{})
+	}
+	return changed
 }
 
 // set stores a prediction from the given source for the given workload and reports whether the active prediction of any
 // workload changed. If the source previously targeted a different workload, the old entry is removed.
 func (s *Store) set(source types.NamespacedName, workload WorkloadReference, p *Prediction, createdAt time.Time) bool {
-	s.Lock()
-	defer s.Unlock()
-
-	changed := false
-	if prev, ok := s.bySource[source]; ok && prev != workload {
-		changed = s.removeEntry(prev, source)
+	s.write.Lock()
+	defer s.write.Unlock()
+	prev := s.record(source)
+	moved := prev.Prediction != nil && prev.Workload != workload
+	var beforePrev *Prediction
+	if moved {
+		beforePrev, _ = s.active(prev.Workload)
 	}
 	before, _ := s.active(workload)
-
-	s.bySource[source] = workload
-
-	entries := s.byWorkload[workload]
-	found := false
-	for i := range entries {
-		if entries[i].source == source {
-			entries[i].prediction = p
-			entries[i].createdAt = createdAt
-			found = true
-			break
-		}
-	}
-	if !found {
-		entries = append(entries, workloadEntry{
-			prediction: p,
-			source:     source,
-			createdAt:  createdAt,
-		})
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		return stronger(entries[i], entries[j])
-	})
-	s.byWorkload[workload] = entries
+	next := prev
+	next.Workload, next.Prediction, next.CreatedAt = workload, p, createdAt
+	s.records.Feed(source, next)
 	after, _ := s.active(workload)
+	changed := false
+	if moved {
+		afterPrev, _ := s.active(prev.Workload)
+		changed = !equality.Semantic.DeepEqual(beforePrev, afterPrev)
+	}
 	// Compare by value since sources recompute their prediction on every update, even when it's unchanged
 	return !equality.Semantic.DeepEqual(before, after) || changed
 }
 
-// delete removes the prediction from the given source, and its event, and reports whether the workload's active
-// prediction changed. If other sources target the same workload, the next-strongest is automatically promoted.
-func (s *Store) delete(source types.NamespacedName) bool {
-	s.Lock()
-	defer s.Unlock()
-	delete(s.events, source)
-
-	workload, ok := s.bySource[source]
-	if !ok {
+// delete removes the prediction from the given source, and its event, recording event in its place if it isn't nil,
+// and reports whether the workload's active prediction changed. If other sources target the same workload, the
+// next-strongest is automatically promoted.
+func (s *Store) delete(source types.NamespacedName, event *records.Event) bool {
+	s.write.Lock()
+	defer s.write.Unlock()
+	prev := s.record(source)
+	before, _ := s.active(prev.Workload)
+	s.records.Feed(source, records.Record{Event: event})
+	if prev.Prediction == nil {
 		return false
 	}
-	delete(s.bySource, source)
-	return s.removeEntry(workload, source)
+	after, _ := s.active(prev.Workload)
+	return !equality.Semantic.DeepEqual(before, after)
 }
 
 // Get returns the active (strongest) prediction for the given workload.
 // Callers should not mutate the returned Prediction.
 func (s *Store) Get(workload WorkloadReference) (*Prediction, bool) {
-	s.RLock()
-	defer s.RUnlock()
 	return s.active(workload)
 }
 
-// removeEntry removes the entry for the given source from the workload's list and reports whether the workload's active
-// prediction changed. If the list becomes empty, the workload is removed from the map.
-func (s *Store) removeEntry(workload WorkloadReference, source types.NamespacedName) bool {
-	before, _ := s.active(workload)
-	entries := s.byWorkload[workload]
-	for i := range entries {
-		if entries[i].source == source {
-			entries = append(entries[:i], entries[i+1:]...)
-			break
+// active returns the prediction of the workload's strongest source, from the sources the store indexes under it.
+func (s *Store) active(workload WorkloadReference) (*Prediction, bool) {
+	var strongest records.Record
+	var strongestSource types.NamespacedName
+	found := false
+	for source, e := range records.ByWorkload.List(s.records.Reader, workload, client.UnsafeDisableDeepCopy) {
+		// A record that changed since the index's keys were read may no longer apply to the workload.
+		if r := e.Object; r.Prediction != nil && r.Workload == workload && (!found || stronger(source, r, strongestSource, strongest)) {
+			strongest, strongestSource, found = r, source, true
 		}
 	}
-	if len(entries) == 0 {
-		delete(s.byWorkload, workload)
-	} else {
-		s.byWorkload[workload] = entries
-	}
-	after, _ := s.active(workload)
-	return !equality.Semantic.DeepEqual(before, after)
-}
-
-func (s *Store) active(workload WorkloadReference) (*Prediction, bool) {
-	entries := s.byWorkload[workload]
-	if len(entries) == 0 {
+	if !found {
 		return nil, false
 	}
-	return entries[0].prediction, true
+	return strongest.Prediction, true
 }
 
-func stronger(a, b workloadEntry) bool {
-	if !a.createdAt.Equal(b.createdAt) {
-		return a.createdAt.Before(b.createdAt)
+// stronger returns whether source a's record a wins over source b's record b: the earlier creation time, then the
+// lexicographically smaller name.
+func stronger(aSource types.NamespacedName, a records.Record, bSource types.NamespacedName, b records.Record) bool {
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.Before(b.CreatedAt)
 	}
-	return a.source.String() < b.source.String()
+	return aSource.String() < bSource.String()
 }
 
 var podCountOne = resource.MustParse("1")
@@ -333,7 +351,7 @@ type OwnerResolutions map[types.UID]WorkloadReference
 // a prediction, it replaces current requests with the predicted value. Containers without a prediction, and pods
 // whose workload has no prediction, keep their current requests. cachedOwnerResolutions may be nil.
 func (s *Store) PredictedRequests(ctx context.Context, cachedOwnerResolutions OwnerResolutions, pods ...*corev1.Pod) corev1.ResourceList {
-	if s.Len() == 0 {
+	if !s.predicts() {
 		return resources.RequestsForPods(pods...)
 	}
 	return resources.Merge(lo.Map(pods, func(pod *corev1.Pod, _ int) corev1.ResourceList {

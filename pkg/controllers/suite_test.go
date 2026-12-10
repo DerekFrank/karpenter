@@ -31,7 +31,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/controllers"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -96,10 +95,9 @@ var _ = Describe("NewControllers", func() {
 			// the env-run instance type feed: the manager runs the production one.
 			s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed(),
 				WithClusterOptions(cluster.WithRepairPolicyMatcher(lo.Must(repair.NewPolicyMatcher(ctx, cloudProvider))),
-					cluster.WithPredictions(prediction.NewStore(env.Client)), cluster.WithVPAPrediction()))
+					cluster.WithPredictions(env.Client), cluster.WithVPAPrediction()))
 			Expect(s.Register(ctx, m)).To(Succeed())
-			cs := controllers.NewControllers(ctx, m, env.Clock, env.Overlay, test.NewEventRecorder(), cloudProvider, s,
-				prediction.NewStore(env.Client))
+			cs := controllers.NewControllers(ctx, m, env.Clock, env.Overlay, test.NewEventRecorder(), cloudProvider, s)
 			Expect(cs).ToNot(BeEmpty())
 			Expect(func() { Expect(s.RegisterControllers(ctx, m, cs...)).To(Succeed()) }).ToNot(Panic())
 		},
