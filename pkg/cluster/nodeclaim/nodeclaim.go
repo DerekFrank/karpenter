@@ -214,7 +214,7 @@ func nominations(pods pod.Reader) *state.DerivedField[types.NamespacedName, stri
 // names, by its UID (linkedNodeKey). It reads the Node's whole entry, so a pod bound to the Node changes the
 // NodeClaim's entry too, and its selector resolves through the NodeClaims' UIDs, so a NodeClaim that appears, or is
 // recreated under the name, is joined in its own write.
-func linked(nodes node.Reader) *state.DerivedField[string, string, *v1.NodeClaim, Derived, state.Value[LinkedNode]] {
+func linked(nodes node.Reader) *state.DerivedField[string, string, *v1.NodeClaim, Derived, linkedNode] {
 	return state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(nodes), linkedNodeKey, linkedNodeOf,
 		Fields.Linked)
 }
@@ -257,8 +257,8 @@ func linkedNodeKey(_ string, e node.Entry) state.GenericSelector[string] {
 // linkedNodeOf is a tracked Node's contribution to the NodeClaim its owner reference names: the Node and its usage. A
 // NodeClaim has one such Node, as a Value needs; were two to name it, the last to change would be its Node, and the
 // first to leave would zero it.
-func linkedNodeOf(_ string, e node.Entry) state.Value[LinkedNode] {
-	return state.Value[LinkedNode]{V: LinkedNode{Node: e.Object, Usage: e.Derived.Usage, CSIDrivers: e.Derived.CSIDrivers,
+func linkedNodeOf(_ string, e node.Entry) linkedNode {
+	return linkedNode{v: LinkedNode{Node: e.Object, Usage: e.Derived.Usage, CSIDrivers: e.Derived.CSIDrivers,
 		Requirements: e.Derived.Requirements, DaemonOverhead: e.Derived.DaemonOverhead}}
 }
 
@@ -269,6 +269,18 @@ func (n LinkedNode) Equal(o LinkedNode) bool {
 	return n.Node == o.Node && n.Usage.Equal(o.Usage) && len(n.CSIDrivers) == len(o.CSIDrivers) && same(n.CSIDrivers, o.CSIDrivers) &&
 		n.Requirements.Same(o.Requirements) && n.DaemonOverhead == o.DaemonOverhead
 }
+
+// linkedNode is a tracked Node's contribution to its NodeClaim's Linked, as a state.Value of it would be, compared
+// with LinkedNode's Equal directly, so that a compare on every change of a Node's entry boxes no LinkedNode.
+type linkedNode struct{ v LinkedNode }
+
+// Update returns the Node's LinkedNode.
+func (l linkedNode) Update(LinkedNode, linkedNode) LinkedNode { return l.v }
+
+func (l linkedNode) Equal(o linkedNode) bool { return l.v.Equal(o.v) }
+
+// Covers returns whether the contribution links a Node.
+func (l linkedNode) Covers(linkedNode) bool { return !l.Equal(linkedNode{}) }
 
 // same returns whether two maps or two slices are the same one, by reference.
 func same(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }
