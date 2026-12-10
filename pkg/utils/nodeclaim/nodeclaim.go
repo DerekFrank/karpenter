@@ -39,6 +39,7 @@ import (
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/metrics"
+	"sigs.k8s.io/karpenter/pkg/utils/entries"
 )
 
 func IsManaged(nodeClaim *v1.NodeClaim, cp cloudprovider.CloudProvider) bool {
@@ -86,10 +87,14 @@ func IsManagedPredicateFuncs(cp cloudprovider.CloudProvider) predicate.Funcs {
 	})
 }
 
+// ForNodePool selects the NodeClaims of the NodePool in a List through the client.
 func ForNodePool(nodePoolName string) client.ListOption {
 	return client.MatchingLabels(map[string]string{v1.NodePoolLabelKey: nodePoolName})
 }
 
+// ForNodeClass selects the NodeClaims of the NodeClass in a List through the client.
+//
+// Deprecated: read the NodeClaims from the NodeClaim store. The AWS provider still calls this.
 func ForNodeClass(nodeClass status.Object) client.ListOption {
 	return client.MatchingFields{
 		"spec.nodeClassRef.group": object.GVK(nodeClass).Group,
@@ -98,6 +103,7 @@ func ForNodeClass(nodeClass status.Object) client.ListOption {
 	}
 }
 
+// ListManaged lists the NodeClaims of the cloud provider through the client.
 func ListManaged(ctx context.Context, c client.Client, cloudProvider cloudprovider.CloudProvider, opts ...client.ListOption) ([]*v1.NodeClaim, error) {
 	nodeClaimList := &v1.NodeClaimList{}
 	if err := c.List(ctx, nodeClaimList, opts...); err != nil {
@@ -329,4 +335,10 @@ func UpdateNodeOwnerReferences(nodeClaim *v1.NodeClaim, node *corev1.Node) *core
 		BlockOwnerDeletion: new(true),
 	})
 	return node
+}
+
+// ManagedOfNodePool returns the NodeClaims of the NodePool, read from the NodeClaim store's ByNodePool index, which
+// holds only the cloud provider's NodeClaims. They're copies unless opts hold client.UnsafeDisableDeepCopy.
+func ManagedOfNodePool(nodeClaims clusternodeclaim.Reader, nodePoolName string, opts ...client.ListOption) []*v1.NodeClaim {
+	return entries.Objects(clusternodeclaim.ByNodePool.List(nodeClaims, nodePoolName, opts...))
 }

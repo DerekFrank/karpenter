@@ -40,6 +40,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
 	"sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -127,6 +128,8 @@ func GetPods(ctx context.Context, kubeClient client.Client, nodeNames ...string)
 // GetNodeClaims grabs all NodeClaims with a providerID that matches the provided Node, through the NodeClaim
 // status.providerID field index the operator registers. Core reads NodeClaims by providerID through cluster state's
 // NodeClaimsByProviderID; the AWS provider calls this through NodeClaimForNode.
+//
+// Deprecated: read the NodeClaims from the NodeClaim store with nodeclaimutils.WithProviderID.
 func GetNodeClaims(ctx context.Context, kubeClient client.Client, node *corev1.Node) ([]*v1.NodeClaim, error) {
 	// Nodes without providerID should not match any NodeClaims to prevent false positives
 	// with NodeClaims that also have empty providerIDs (e.g., during NodeClaim creation)
@@ -145,6 +148,8 @@ func GetNodeClaims(ctx context.Context, kubeClient client.Client, node *corev1.N
 // This function will return errors if:
 //  1. No v1.NodeClaims match the corev1.Node's providerID
 //  2. Multiple v1.NodeClaims match the corev1.Node's providerID
+//
+// Deprecated: read the NodeClaim from the NodeClaim store with NodeClaimForNodeFrom.
 func NodeClaimForNode(ctx context.Context, c client.Client, node *corev1.Node) (*v1.NodeClaim, error) {
 	nodeClaims, err := GetNodeClaims(ctx, c, node)
 	if err != nil {
@@ -253,4 +258,14 @@ func NodeClaimEventHandler(c client.Client) handler.EventHandler {
 			return reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&n)}
 		})
 	})
+}
+
+// ReschedulablePodsFrom returns copies of the pods bound to the named nodes, read from the pod store's ByNode index,
+// that satisfy the pod.IsReschedulable criteria, as ReschedulablePods does. Empty node names are skipped.
+func ReschedulablePodsFrom(pods clusterpod.Reader, nodeNames ...string) []*corev1.Pod {
+	var reschedulable []*corev1.Pod
+	for _, nodeName := range nodeNames {
+		reschedulable = append(reschedulable, lo.Filter(clusterpod.BoundTo(pods, nodeName), func(p *corev1.Pod, _ int) bool { return pod.IsReschedulable(p) })...)
+	}
+	return reschedulable
 }
