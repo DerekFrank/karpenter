@@ -143,7 +143,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaims[0], nodes[0])
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should not delete any NodeClaims
@@ -156,7 +156,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			nodePool.Spec.Replicas = nil
 			ExpectApplied(ctx, env.Client, nodePool)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 
 			Expect(result.RequeueAfter).To(BeZero())
 		})
@@ -188,7 +188,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			Expect(NodeViews(cs)).To(HaveLen(2))
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 0)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should not delete any NodeClaims since nodepool is being deleted
@@ -225,7 +225,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			// Verify the NodePool's counts
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 0)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 
 			Expect(result.RequeueAfter).To(BeZero())
 
@@ -274,7 +274,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			// Verify the NodePool's counts
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 3, 0)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should terminate 0 NodeClaims as 3 NodeClaims are deleting
@@ -312,7 +312,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			// Verify the NodePool's counts
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 4, 0, 0)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should terminate 2 NodeClaims (4 current - 2 desired = 2 to terminate)
@@ -351,7 +351,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			// Verify the NodePool's counts
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 3, 0, 0)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			// Should terminate all NodeClaims
@@ -367,7 +367,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			nodePool.Spec.Replicas = new(int64(0))
 			ExpectApplied(ctx, env.Client, nodePool)
 
-			result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+			result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(result.RequeueAfter).To(BeZero())
 
 			existingNodeClaims := &v1.NodeClaimList{}
@@ -410,7 +410,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 				// Verify the NodePool's counts
 				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 3, 0, 0)
 
-				_, err := failingController.Reconcile(ctx, nodePool)
+				_, err := failingController.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodePool)})
 				Expect(err).To(HaveOccurred())
 
 				// Verify that some nodeclaims still exist (deletion didn't complete as expected)
@@ -481,7 +481,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 				// Verify the NodePool's counts (resolved + unresolved)
 				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 4, 0, 0)
 
-				result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+				result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 				Expect(result.RequeueAfter).To(BeZero())
 
 				// Should terminate 3 NodeClaims (3 total - 1 desired = 2 to terminate)
@@ -544,7 +544,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 				// Verify the NodePool's counts
 				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 4, 0, 0)
 
-				result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+				result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 				Expect(result.RequeueAfter).To(BeZero())
 
 				// Should terminate 2 NodeClaims (4 current - 2 desired = 2 to terminate)
@@ -601,7 +601,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 				Expect(NodeViews(cs)).To(HaveLen(4))
 				ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 4, 0, 0)
 
-				result := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+				result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 				Expect(result.RequeueAfter).To(BeZero())
 
 				// Should terminate 3 NodeClaims (4 current - 1 desired = 3 to terminate)
@@ -673,7 +673,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 						append(nodes, otherNodes...), append(nodeClaims, otherNodeClaims...))
 					ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 3, 0, 0)
 
-					ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+					ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 
 					// 3 running - 1 desired: the unresolved NodeClaim first, then the empty node, all from nodePool.
 					Expect(remaining()).To(ConsistOf(nodeClaims[1].Name, otherNodeClaims[0].Name, otherNodeClaims[1].Name, otherUnresolved.Name))
@@ -692,7 +692,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 						test.Pod(test.PodOptions{NodeName: nodes[1].Name}))
 					ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-					ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+					ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 
 					Expect(remaining()).To(ConsistOf(nodeClaims[0].Name))
 				})
@@ -709,7 +709,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 					ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 					ExpectMarkedForDeletion(deletion, nodeClaims[0].Name)
 
-					ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+					ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 
 					Expect(remaining()).To(ConsistOf(nodeClaims[0].Name, nodeClaims[2].Name))
 				})
@@ -837,7 +837,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 						ExpectApplied(ctx, env.Client, nodePool)
 						ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 8, 0, 0)
 
-						res := ExpectObjectReconciled(ctx, env.Client, controller, nodePool)
+						res := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 						Expect(res.RequeueAfter).To(BeZero())
 						ExpectNodePoolCounts(cs.NodePools, nodePool.Name, int(replicas), 0, 0)
 

@@ -46,7 +46,6 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 
-	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
@@ -112,8 +111,15 @@ func (c *Controller) Name() string {
 	return "static.provisioning"
 }
 
-func (c *Controller) Reconcile(ctx context.Context, np *v1.NodePool) (reconcile.Result, error) {
+// Reconcile creates the NodeClaims the static NodePool the request names is short of, read from a copy of the store's
+// NodePool, since reading its root condition may change it.
+func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
+	e, ok := c.nodePools.Get(req.Name)
+	if !ok {
+		return reconcile.Result{}, nil
+	}
+	np := e.Object
 
 	if !nodepoolutils.IsManaged(np, c.cloudProvider) || !np.StatusConditions().Root().IsTrue() || np.Spec.Replicas == nil || !np.DeletionTimestamp.IsZero() {
 		return reconcile.Result{}, nil
@@ -178,5 +184,5 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 		// or being created, and a reservation ending, change its nodeCounts.
 		WatchesRawSource(c.counts).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 10}).
-		Complete(reconcile.AsReconciler(m.GetClient(), c))
+		Complete(c)
 }
