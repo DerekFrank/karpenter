@@ -22,11 +22,20 @@ import (
 	"time"
 
 	"github.com/awslabs/operatorpkg/option"
+	"github.com/awslabs/operatorpkg/state/overlay"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
@@ -201,6 +210,44 @@ var _ = Describe("RegisterControllers", func() {
 		Expect(m.runnables).To(HaveLen(3))
 		Expect(m.runnables[1].(manager.LeaderElectionRunnable).NeedLeaderElection()).To(BeTrue())
 		Expect(m.runnables[2].(manager.LeaderElectionRunnable).NeedLeaderElection()).To(BeFalse())
+	})
+	It("should run a standby with warmup on, whose hydrators wait on stores it never starts", func() {
+		// Another replica holds the lease, so this one stays a standby: its leader-elected stores never start.
+		const leaseName = "standby-warmup"
+		ExpectApplied(ctx, env.Client, &coordinationv1.Lease{
+			ObjectMeta: metav1.ObjectMeta{Name: leaseName, Namespace: "default"},
+			Spec: coordinationv1.LeaseSpec{
+				HolderIdentity:       lo.ToPtr("another-replica"),
+				LeaseDurationSeconds: lo.ToPtr(int32(3600)),
+				AcquireTime:          &metav1.MicroTime{Time: time.Now()},
+				RenewTime:            &metav1.MicroTime{Time: time.Now()},
+			},
+		})
+		const cacheSyncTimeout = time.Second
+		var overlaid *overlay.Client
+		mgr := lo.Must(manager.New(env.Config, manager.Options{
+			Scheme:                  scheme.Scheme,
+			LeaderElection:          true,
+			LeaderElectionID:        leaseName,
+			LeaderElectionNamespace: "default",
+			Metrics:                 metricsserver.Options{BindAddress: "0"},
+			HealthProbeBindAddress:  "0",
+			Controller:              config.Controller{EnableWarmup: lo.ToPtr(true), CacheSyncTimeout: cacheSyncTimeout, SkipNameValidation: lo.ToPtr(true)},
+			NewClient: func(cfg *rest.Config, opts client.Options) (client.Client, error) {
+				c, err := client.New(cfg, opts)
+				if err != nil {
+					return nil, err
+				}
+				overlaid, err = overlay.New(ctx, c, opts.Cache.Reader.(cache.Informers), karpentercluster.Kinds(ctx)...)
+				return overlaid, err
+			},
+		}))
+		s := karpentercluster.New(ctx, env.Clock, overlaid, cloudProvider)
+		DeferCleanup(s.Close)
+		Expect(s.Register(ctx, mgr)).To(Succeed())
+		failed := make(chan error, 1)
+		go func() { failed <- mgr.Start(started) }()
+		Consistently(failed, 4*cacheSyncTimeout).ShouldNot(Receive(), "the standby's manager failed")
 	})
 	It("should add a controller's runnable without its warmup, which would wait on stores a standby never starts", func() {
 		Expect(cs.RegisterControllers(ctx, m, warmedController{c})).To(Succeed())

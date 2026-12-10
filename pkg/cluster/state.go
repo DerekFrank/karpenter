@@ -360,8 +360,11 @@ func (s State) Register(ctx context.Context, m manager.Manager) error {
 	if s.predictions != nil && s.vpa {
 		hydrators = append(hydrators, vpa.NewController(m.GetClient(), prediction.NewWriter(s.predictions)))
 	}
+	// A hydrator's sources are stores, which a standby never starts, so it registers without warmup, as the
+	// controllers do.
+	cold := gatedManager{Manager: m, done: opened}
 	for _, h := range hydrators {
-		if err := h.Register(ctx, m); err != nil {
+		if err := h.Register(ctx, cold); err != nil {
 			return fmt.Errorf("registering cluster state hydrator %T, %w", h, err)
 		}
 	}

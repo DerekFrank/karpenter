@@ -254,7 +254,8 @@ func NewOperator(o ...option.Function[Options]) (context.Context, *Operator) {
 		Controller: ctrlconfig.Controller{
 			// EnableWarmup allows controllers to start their sources (watches/informers) before leader election
 			// is won. This pre-populates caches and improves leader failover time. Only effective when leader
-			// election is enabled, so we only set it when both conditions are true.
+			// election is enabled, so we only set it when both conditions are true. The controllers and hydrators cluster
+			// state registers drop it, since their sources are stores a standby never starts.
 			EnableWarmup: new(!options.FromContext(ctx).DisableLeaderElection && !options.FromContext(ctx).DisableControllerWarmup),
 		},
 	}

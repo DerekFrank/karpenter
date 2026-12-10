@@ -95,7 +95,7 @@ func (s State) unsynced() string {
 }
 
 // unfed returns the first NodeClass the instance type feed, or the NodeOverlay evaluation, hasn't caught up with, as
-// Hydrated waits for, or "" once it has every one: the part of the gate with no timeout, since the feed asks the cloud
+// the gate waits for, or "" once it has every one: the part of the gate with no timeout, since the feed asks the cloud
 // provider, which may be down.
 func (s State) unfed() string {
 	for ref, e := range nodeclass.List(s.NodeClasses) {
@@ -187,6 +187,13 @@ func (s State) RegisterControllers(ctx context.Context, m manager.Manager, contr
 	}
 	return nil
 }
+
+// opened is a gate that is open, for a gatedManager that only drops its runnables' warmup.
+var opened = func() <-chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}()
 
 // gatedManager is a manager whose runnables, a controller's, start once done is closed.
 type gatedManager struct {
