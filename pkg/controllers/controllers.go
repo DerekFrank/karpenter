@@ -153,7 +153,7 @@ func NewControllers(
 
 	// The reboot controller only acts on NodeClaims with a committed reboot, so it always runs: a reboot already in flight
 	// finishes even if node repair is disabled or the provider stops selecting reboot.
-	controllers = append(controllers, nodeclaimreboot.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, s.Pods, evictionQueue, recorder), recorder, s.Nodes))
+	controllers = append(controllers, nodeclaimreboot.NewController(clock, kubeClient, cloudProvider, terminator.NewTerminator(clock, kubeClient, s.Pods, evictionQueue, recorder), recorder, s.NodeClaims, s.Nodes))
 	// The repair disruption method is registered in the disruption controller. --legacy-node-repair instead runs the
 	// legacy node.health controller.
 	if len(cloudProvider.RepairPolicies()) != 0 && options.FromContext(ctx).FeatureGates.NodeRepair && options.FromContext(ctx).LegacyNodeRepair {
