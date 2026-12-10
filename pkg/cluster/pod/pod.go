@@ -19,6 +19,7 @@ limitations under the License.
 package pod
 
 import (
+	"iter"
 	"time"
 
 	"github.com/samber/lo"
@@ -133,7 +134,39 @@ var (
 	BySimulatedNodeClaim = state.IndexOn(func(_ types.NamespacedName, e Entry) []string {
 		return lo.Ternary(e.Derived.Scheduling.NodeClaim != "", []string{e.Derived.Scheduling.NodeClaim}, nil)
 	})
+	// byProvisionable indexes the pods that wait for the provisioner (IsProvisionable) under one value, so that a pass
+	// reads them (Provisionable) in O(pending), whatever the pods bound.
+	byProvisionable = state.IndexOn(func(_ types.NamespacedName, e Entry) []provisionable {
+		if !IsProvisionable(e.Object) {
+			return nil
+		}
+		return waiting
+	})
 )
+
+// provisionable is the one value byProvisionable indexes a pod under.
+type provisionable struct{}
+
+// waiting is a waiting pod's values in byProvisionable, shared, never changed.
+var waiting = []provisionable{{}}
+
+// IsProvisionable returns whether the pod waits for the provisioner: it's unbound, and provisionable
+// (podutils.IsProvisionable).
+func IsProvisionable(pod *corev1.Pod) bool {
+	return pod.Spec.NodeName == "" && podutils.IsProvisionable(pod)
+}
+
+// Provisionable returns the pods that wait for the provisioner (IsProvisionable), read from pods' byProvisionable, in
+// O(pending). It takes the options Reader.List does. The index's keys may be older than an entry, so it re-checks each.
+func Provisionable(pods Reader, opts ...client.ListOption) iter.Seq2[types.NamespacedName, Entry] {
+	return func(yield func(types.NamespacedName, Entry) bool) {
+		for k, e := range byProvisionable.List(pods, provisionable{}, opts...) {
+			if IsProvisionable(e.Object) && !yield(k, e) {
+				return
+			}
+		}
+	}
+}
 
 // New returns the pod store, which follows from, the newest version of each pod. It carries each PVC's driver to the
 // Volumes of the pods that mount it: the pods whose mounted claims contain the PVC, a selector the PVC store's
@@ -150,7 +183,7 @@ func New(clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) *Store {
 		Fields.Volumes)
 	return state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived](from, state.WithClock(clk),
 		state.WithIndex(ByNode), state.WithIndex(ByNamespacedNode), state.WithIndex(ByDaemonSet), state.WithIndex(byClaim),
-		state.WithIndex(BySimulatedNodeClaim), state.WithDerived(volumes))
+		state.WithIndex(BySimulatedNodeClaim), state.WithIndex(byProvisionable), state.WithDerived(volumes))
 }
 
 // MountedClaims returns the PVCs a pod mounts, by namespaced name.

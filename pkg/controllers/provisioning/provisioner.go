@@ -78,7 +78,6 @@ import (
 	daemonsetutils "sigs.k8s.io/karpenter/pkg/utils/daemonset"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
-	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 )
 
@@ -390,15 +389,10 @@ func (p *Provisioner) GetPendingPods(ctx context.Context) []*corev1.Pod {
 	return pods
 }
 
-// provisionablePods returns a copy of each provisionable pod the pod store holds, so that every pod the provisioner
-// decides about has an entry to hold the decision. The scheduler relaxes a pod's preferences in place, so it gets a
-// copy, never the store's object.
 // podsPending returns whether a pod waits for the provisioner, as provisionablePods reads them, without copying any.
 func (p *Provisioner) podsPending() bool {
-	for _, e := range p.pods.List(client.UnsafeDisableDeepCopy) {
-		if e.Object.Spec.NodeName == "" && podutils.IsProvisionable(e.Object) {
-			return true
-		}
+	for range clusterpod.Provisionable(p.pods.Reader, client.UnsafeDisableDeepCopy) {
+		return true
 	}
 	return false
 }
@@ -406,20 +400,19 @@ func (p *Provisioner) podsPending() bool {
 // pendingPodUIDs returns the UID of each pod that waits for the provisioner, as provisionablePods reads them.
 func (p *Provisioner) pendingPodUIDs() []types.UID {
 	var uids []types.UID
-	for _, e := range p.pods.List(client.UnsafeDisableDeepCopy) {
-		if e.Object.Spec.NodeName == "" && podutils.IsProvisionable(e.Object) {
-			uids = append(uids, e.Object.UID)
-		}
+	for _, e := range clusterpod.Provisionable(p.pods.Reader, client.UnsafeDisableDeepCopy) {
+		uids = append(uids, e.Object.UID)
 	}
 	return uids
 }
 
+// provisionablePods returns a copy of each provisionable pod the pod store holds, read in O(pending)
+// (clusterpod.Provisionable), so that every pod the provisioner decides about has an entry to hold the decision. The
+// scheduler relaxes a pod's preferences in place, so it gets a copy, never the store's object.
 func (p *Provisioner) provisionablePods() []*corev1.Pod {
 	var pods []*corev1.Pod
-	for _, e := range p.pods.List(client.UnsafeDisableDeepCopy) {
-		if e.Object.Spec.NodeName == "" && podutils.IsProvisionable(e.Object) {
-			pods = append(pods, e.Object.DeepCopy())
-		}
+	for _, e := range clusterpod.Provisionable(p.pods.Reader, client.UnsafeDisableDeepCopy) {
+		pods = append(pods, e.Object.DeepCopy())
 	}
 	return pods
 }

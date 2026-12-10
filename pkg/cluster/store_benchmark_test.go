@@ -22,6 +22,7 @@ package cluster_test
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -448,6 +449,37 @@ func BenchmarkPodsBoundTo(b *testing.B) {
 					b.Fatalf("got %d pods, want %d", got, pods)
 				}
 				i++
+			}
+		})
+	}
+}
+
+// BenchmarkProvisionablePods copies the 100 pods that wait for the provisioner among the bound ones, as each
+// provisioning pass does (provisionablePods): O(pending), whatever the pods bound.
+func BenchmarkProvisionablePods(b *testing.B) {
+	for _, sz := range []struct{ nodes, pods int }{{1000, 10}, {1000, 50}, {5000, 10}} {
+		b.Run(fmt.Sprintf("nodes=%d/ppn=%d", sz.nodes, sz.pods), func(b *testing.B) {
+			f := newStoreFixture(sz.nodes, sz.pods)
+			defer f.cs.Close()
+			f.ingest()
+			for i := range 100 {
+				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pending-%d", i), Namespace: "default"},
+					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c"}}}, Status: corev1.PodStatus{Phase: corev1.PodPending,
+						Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable}}}}
+				f.version(pod)
+				f.srcs.Put(pod)
+			}
+			runtime.GC()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				var pods []*corev1.Pod
+				for _, e := range clusterpod.Provisionable(f.cs.Pods.Reader, client.UnsafeDisableDeepCopy) {
+					pods = append(pods, e.Object.DeepCopy())
+				}
+				if len(pods) != 100 {
+					b.Fatalf("got %d pods, want 100", len(pods))
+				}
 			}
 		})
 	}

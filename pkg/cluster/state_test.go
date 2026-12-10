@@ -45,6 +45,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	clusterdaemonset "sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -1077,6 +1078,39 @@ var _ = Describe("NodeClaimsLaunched", func() {
 
 		ExpectDeleted(ctx, env.Client, nodeClaim)
 		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
+	})
+})
+
+var _ = Describe("Provisionable Pods", func() {
+	provisionable := func() []string {
+		var names []string
+		for _, e := range clusterpod.Provisionable(cs.Pods.Reader, client.UnsafeDisableDeepCopy) {
+			names = append(names, e.Object.Name)
+		}
+		return names
+	}
+	It("should list the pods that wait for the provisioner, until they bind", func() {
+		waiting, other := test.UnschedulablePod(), test.UnschedulablePod()
+		unmarked := test.Pod() // pending, which the kube-scheduler hasn't marked unschedulable
+		ExpectApplied(ctx, env.Client, waiting, other, unmarked)
+		Eventually(provisionable).Should(ConsistOf(waiting.Name, other.Name))
+
+		node := test.Node()
+		ExpectApplied(ctx, env.Client, node)
+		ExpectManualBinding(ctx, env.Client, waiting, node)
+		Eventually(provisionable).Should(ConsistOf(other.Name))
+
+		ExpectDeleted(ctx, env.Client, other)
+		Eventually(provisionable).Should(BeEmpty())
+	})
+	It("should list a pod once the kube-scheduler marks it unschedulable", func() {
+		pod := test.Pod()
+		ExpectApplied(ctx, env.Client, pod)
+		Consistently(provisionable).Should(BeEmpty())
+
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable}}
+		ExpectApplied(ctx, env.Client, pod)
+		Eventually(provisionable).Should(ConsistOf(pod.Name))
 	})
 })
 
