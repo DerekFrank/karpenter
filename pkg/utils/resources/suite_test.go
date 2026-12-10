@@ -786,9 +786,10 @@ var _ = Describe("Resources contribution", func() {
 		} {
 			Expect(real.Covers(held)).To(BeTrue(), "%v counts launched capacity, which covers the hold, however little", real)
 		}
-		for _, real := range []resources.Resources{nil, {}, {resources.Node: resource.MustParse("1")}} {
-			Expect(real.Covers(held)).To(BeFalse(), "%v counts no launched capacity, and covered the hold", real)
+		for _, real := range []resources.Resources{nil, {}} {
+			Expect(real.Covers(held)).To(BeTrue(), "%v counts nothing, and never will, which covers the hold", real)
 		}
+		Expect(resources.Resources{resources.Node: resource.MustParse("1")}.Covers(held)).To(BeFalse(), "a node without launched capacity covered the hold")
 	})
 	It("should drop the resources it sums to zero, and leave the field it gets intact", func() {
 		f := list("2", "1Gi")

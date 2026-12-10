@@ -183,14 +183,21 @@ func selects(q *Quota, view nodeclaim.NodeView) bool { return q != nil && q.Sele
 // nodeClaimQuotaUsage is a NodeClaim's contribution to a quota's Used: its launch capacity (launchCapacity) and one
 // resources.Node. It covers what's held for the NodeClaim once it counts a capacity (resources.Resources.Covers), the
 // largest it could launch with or its launched capacity; until then what's held, the most it could launch with,
-// counts in its place, and a NodeClaim that goes before it counts one ends the hold.
+// counts in its place. A NodeClaim that's deleting (nodeclaim.DeletingForLimits) contributes nothing, which covers the
+// hold too, since it never will count one, as does a NodeClaim that goes before it counts one.
 func nodeClaimQuotaUsage(_ string, q quotaInputs) resources.Resources {
+	if nodeclaim.DeletingForLimits(q.nodeClaim) {
+		return nil
+	}
 	return quotaUsage(q.launchCapacity())
 }
 
 // nodeClaimCountedUsage is a NodeClaim's contribution to a quota's Counted: its status.capacity and one
-// resources.Node.
+// resources.Node, while it isn't deleting.
 func nodeClaimCountedUsage(_ string, q quotaInputs) resources.Resources {
+	if nodeclaim.DeletingForLimits(q.nodeClaim) {
+		return nil
+	}
 	return quotaUsage(q.nodeClaim.Status.Capacity)
 }
 
@@ -278,12 +285,9 @@ func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nod
 	return quotas
 }
 
-// nodeClaimQuotas are the quotas a NodeClaim counts against: those whose enforced selector selects its node, while it
-// counts.
+// nodeClaimQuotas are the quotas a NodeClaim counts against: those whose enforced selector selects its node. One that's
+// deleting keeps them, contributing nothing, so that its commit ends a hold for it (nodeClaimQuotaUsage).
 func nodeClaimQuotas(_ string, q quotaInputs) state.GenericSelector[string] {
-	if nodeclaim.DeletingForLimits(q.nodeClaim) {
-		return nil
-	}
 	return quotaSelector(q.view())
 }
 

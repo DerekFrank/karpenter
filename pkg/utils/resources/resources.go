@@ -230,16 +230,17 @@ func (r Resources) UpdateList(f v1.ResourceList, prev Resources) v1.ResourceList
 }
 
 // Equal returns whether r and o hold equal quantities of the same resources, an empty list being equal to nil.
-// Covers returns whether the real resources count launched capacity: a resource besides the one Node every node's
+// Covers returns whether the real resources count launched capacity, a resource besides the one Node every node's
 // contribution carries, such as a NodeClaim's status.capacity once it has launched, which counts in place of the most
-// it could launch with. A capacity of Node alone, which no provider reports, reads as uncounted.
+// it could launch with; or nothing at all, as a NodeClaim that's deleting does, which never will. A capacity of Node
+// alone, which no provider reports, reads as uncounted.
 func (r Resources) Covers(Resources) bool {
 	_, node := r[Node]
 	n := 0
 	if node {
 		n = 1
 	}
-	return len(r) > n
+	return len(r) == 0 || len(r) > n
 }
 
 func (r Resources) Equal(o Resources) bool {
