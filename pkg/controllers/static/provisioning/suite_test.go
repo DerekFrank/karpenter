@@ -71,7 +71,8 @@ type failingClient struct {
 
 func (f *failingClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
 	if _, ok := obj.(*v1.NodeClaim); ok {
-		return fmt.Errorf("simulated error creating nodeclaims")
+		// The API server refused the create, so it created nothing.
+		return apierrors.NewBadRequest("simulated error creating nodeclaims")
 	}
 	return f.Client.Create(ctx, obj, opts...)
 }
