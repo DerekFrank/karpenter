@@ -18,7 +18,11 @@ package lifecycle
 
 import "sigs.k8s.io/controller-runtime/pkg/source"
 
-// NodeClaimChanges and NodeChanges are the sources Register wakes a NodeClaim on for its own and its linked Node's
-// changes, and for a Node's of its providerID, for tests to start on a queue.
+// NodeClaimChanges, NodeChanges and ResourceSliceChanges are the sources Register wakes a NodeClaim on for its own and
+// its linked Node's changes, for a Node's of its providerID, and for a ResourceSlice's local to that Node, for tests to
+// start on a queue.
 func (c *Controller) NodeClaimChanges() source.SyncingSource { return c.nodeClaimChanges() }
 func (c *Controller) NodeChanges() source.SyncingSource      { return c.nodeChanges() }
+func (c *Controller) ResourceSliceChanges() source.SyncingSource {
+	return c.resourceSliceChanges()
+}

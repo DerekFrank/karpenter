@@ -37,7 +37,6 @@ import (
 	"go.uber.org/multierr"
 	"golang.org/x/time/rate"
 	corev1 "k8s.io/api/core/v1"
-	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/workqueue"
@@ -91,6 +90,8 @@ type Controller struct {
 	nodeClaims clusternodeclaim.Reader
 	nodes      clusternode.Reader
 	nodePools  *nodepool.Store
+	// resourceSlices are the ResourceSlices, whose changes wake the NodeClaims of the Nodes they're local to.
+	resourceSlices resourceslice.Reader
 }
 
 // NewController returns the NodeClaim lifecycle controller, which reads the NodeClaims from nodeClaims, their Nodes
@@ -101,13 +102,14 @@ func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider clou
 	registrationHooks []cloudprovider.NodeLifecycleHook, resourceSlices resourceslice.Reader) *Controller {
 	outcomes := &launchOutcomes{nodePools: nodePools.Reader, nodeClasses: nodeClasses}
 	return &Controller{
-		nodeClaims:    nodeClaims,
-		nodes:         nodes,
-		nodePools:     nodePools,
-		clock:         clk,
-		kubeClient:    kubeClient,
-		cloudProvider: cloudProvider,
-		recorder:      recorder,
+		nodeClaims:     nodeClaims,
+		nodes:          nodes,
+		nodePools:      nodePools,
+		resourceSlices: resourceSlices,
+		clock:          clk,
+		kubeClient:     kubeClient,
+		cloudProvider:  cloudProvider,
+		recorder:       recorder,
 
 		launch: &Launch{kubeClient: kubeClient, cloudProvider: cloudProvider, simulated: pods, cache: cache.New(time.Hour, time.Minute), recorder: recorder, clock: clk},
 		registration: &Registration{kubeClient: kubeClient, cloudProvider: cloudProvider, recorder: recorder, registrationHooks: registrationHooks, clock: clk,
@@ -151,6 +153,30 @@ func (c *Controller) nodeChanges() source.SyncingSource {
 	})
 }
 
+// resourceSliceChanges wakes the NodeClaims of the Nodes a ResourceSlice is local to (resourceslice.Nodes) on each
+// change of the slice, through the Node store's providerID and the NodeClaim store's index of it, as the slice store
+// enqueues it. A slice that's gone wakes none, since its Nodes go with its entry: a pool losing a slice never completes
+// a NodeClaim's initialization.
+func (c *Controller) resourceSliceChanges() source.SyncingSource {
+	return mapped.Source(c.resourceSlices.Source(state.ObjectSubset(c.resourceSlices)), func(r reconcile.Request) []reconcile.Request {
+		e, ok := c.resourceSlices.Get(r.Name, client.UnsafeDisableDeepCopy)
+		if !ok || e.Object == nil {
+			return nil
+		}
+		var reqs []reconcile.Request
+		for _, name := range resourceslice.Nodes(e.Object) {
+			n, ok := c.nodes.Get(name, client.UnsafeDisableDeepCopy)
+			if !ok || n.Object == nil {
+				continue
+			}
+			for _, nodeClaim := range nodeclaimutils.WithProviderID(c.nodeClaims, n.Object.Spec.ProviderID, client.UnsafeDisableDeepCopy) {
+				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
+			}
+		}
+		return reqs
+	})
+}
+
 // Register claims the NodePools' registration outcomes, which registration and liveness hold, and starts the controller.
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	registrations := nodepool.NewRegistrations(c.nodePools.Reader, nodepool.Fields.Registration.Holds(c.nodePools))
@@ -162,13 +188,10 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 		Named(c.Name()).
 		WatchesRawSource(c.nodeClaimChanges()).
 		WatchesRawSource(c.nodeChanges())
-	// When DRA is enabled, watch ResourceSlices so a NodeClaim is re-evaluated for initialization as its DRA drivers
-	// publish their pools. The watch (and its resource.k8s.io RBAC) is only wired up when DRA support is on.
+	// When DRA is enabled, a NodeClaim is re-evaluated for initialization as its DRA drivers publish their pools. The
+	// ResourceSlice store follows its kind only without --ignore-dra-requests.
 	if !options.FromContext(ctx).IgnoreDRARequests {
-		b = b.Watches(
-			&resourcev1.ResourceSlice{},
-			nodeclaimutils.ResourceSliceEventHandler(c.kubeClient, c.nodeClaims),
-		)
+		b = b.WatchesRawSource(c.resourceSliceChanges())
 	}
 	return b.
 		WithOptions(controller.Options{

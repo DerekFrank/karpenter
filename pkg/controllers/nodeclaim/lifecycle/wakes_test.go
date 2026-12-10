@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -78,6 +79,22 @@ var _ = Describe("Lifecycle Wakes", func() {
 
 		ExpectApplied(ctx, env.Client, test.Node(test.NodeOptions{ProviderID: test.RandomProviderID()}))
 		Consistently(drain).Should(BeEmpty())
+	})
+	It("should wake a NodeClaim on a ResourceSlice local to its Node, and not on one local to another Node", func() {
+		if env.Version.Minor() < 34 {
+			Skip("DRA is only available in K8s versions >= 1.34.x")
+		}
+		DeferCleanup(func() { Expect(env.Client.DeleteAllOf(ctx, &resourcev1.ResourceSlice{})).To(Succeed()) })
+		node := test.Node(test.NodeOptions{ProviderID: nodeClaim.Status.ProviderID})
+		other := test.Node(test.NodeOptions{ProviderID: test.RandomProviderID()})
+		ExpectApplied(ctx, env.Client, node, other)
+		start(nodeClaimController.ResourceSliceChanges())
+		ExpectQuiet(queue)
+
+		ExpectApplied(ctx, env.Client, test.NodeLocalSlice(other, "other.example.com", "dev-0"))
+		Consistently(drain).Should(BeEmpty())
+		ExpectApplied(ctx, env.Client, test.NodeLocalSlice(node, "test.example.com", "dev-0"))
+		Eventually(drain).Should(Equal([]string{nodeClaim.Name}))
 	})
 	It("should wake a registered NodeClaim on its Node's deletion, and terminate its instance once the Node is gone", func() {
 		node := test.Node(test.NodeOptions{ProviderID: nodeClaim.Status.ProviderID, Taints: []corev1.Taint{v1.UnregisteredNoExecuteTaint}})

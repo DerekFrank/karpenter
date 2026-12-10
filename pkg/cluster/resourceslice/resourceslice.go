@@ -34,21 +34,23 @@ import (
 // +state:derived:store=ResourceSlice,key=string,object=*resourcev1.ResourceSlice
 type Derived struct{}
 
-// ByNode indexes the ResourceSlices by the Node they're local to: the Node their spec.nodeName pins them to, or a Node
-// owner reference names, the two forms node-local DRA drivers use. A cluster-wide slice, such as an AllNodes one, is
-// local to no Node.
-var ByNode = state.IndexOn(func(_ string, e Entry) []string {
+// ByNode indexes the ResourceSlices by the Node they're local to (Nodes).
+var ByNode = state.IndexOn(func(_ string, e Entry) []string { return Nodes(e.Object) })
+
+// Nodes returns the Nodes the slice is local to: the Node its spec.nodeName pins it to, or a Node owner reference
+// names, the two forms node-local DRA drivers use. A cluster-wide slice, such as an AllNodes one, is local to no Node.
+func Nodes(slice *resourcev1.ResourceSlice) []string {
 	var nodes []string
-	if name := lo.FromPtr(e.Object.Spec.NodeName); name != "" {
+	if name := lo.FromPtr(slice.Spec.NodeName); name != "" {
 		nodes = append(nodes, name)
 	}
-	for _, ref := range e.Object.OwnerReferences {
+	for _, ref := range slice.OwnerReferences {
 		if ref.Kind == "Node" && ref.Name != "" {
 			nodes = append(nodes, ref.Name)
 		}
 	}
 	return nodes
-})
+}
 
 // New returns the ResourceSlice store, which follows from, the newest version of each ResourceSlice: State.Register
 // starts it only without --ignore-dra-requests, and from is nil otherwise.
