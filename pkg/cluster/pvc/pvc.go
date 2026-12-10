@@ -36,6 +36,9 @@ type Driver struct {
 	// VolumeName is the PersistentVolume the PVC is bound to (spec.volumeName), or "" for an unbound PVC: a Node's
 	// termination matches a pod's PVCs to the VolumeAttachments it waits on by it.
 	VolumeName string
+	// StorageClassName is the StorageClass the PVC names (spec.storageClassName), or "" for none: the scheduler takes an
+	// unbound PVC's topology requirements from it.
+	StorageClassName string
 	// Resolved is true for every driver the store holds, so that a PVC whose volume no driver limits, "", isn't the
 	// zero driver, which Feed drops.
 	Resolved bool

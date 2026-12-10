@@ -78,7 +78,7 @@ type offeringSlot struct {
 // without what it reads. It returns the indexes and DerivedFields the NodeClaim store is built with.
 func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 	opts := []state.StoreOption{state.WithIndex(byLaunchOption), state.WithIndex(byPricedInstanceType),
-		state.WithIndex(byOffering), state.WithIndex(byNodeClass)}
+		state.WithIndex(byOffering), state.WithIndex(ByNodeClass)}
 	opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(instanceTypes.InstanceTypes.Reader),
 		func(key instancetype.Key, e instancetype.Entry) state.GenericSelector[string] {
 			if e.Object.InstanceType == nil {
@@ -120,7 +120,7 @@ func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 	for _, k := range instanceTypes.NodeClasses.Kinds() {
 		opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(k.Store.Reader),
 			func(name string, _ nodeclass.Entry) state.GenericSelector[string] {
-				return state.Containing(byNodeClass, k.Ref(name))
+				return state.Containing(ByNodeClass, k.Ref(name))
 			},
 			func(_ string, e nodeclass.Entry) state.Value[bool] {
 				return state.Value[bool]{V: instancetype.Evaluated(instanceTypes, e)}
@@ -149,8 +149,9 @@ var (
 		}
 		return nil
 	})
-	// byNodeClass indexes the NodeClaims by their NodeClassRef.
-	byNodeClass = state.IndexOnSubset(objectOf, func(_ string, nc Object) []v1.NodeClassReference {
+	// ByNodeClass indexes the NodeClaims by their NodeClassRef, which a NodeClass's controllers map its changes to its
+	// NodeClaims through, with each kind's Ref of its name.
+	ByNodeClass = state.IndexOnSubset(objectOf, func(_ string, nc Object) []v1.NodeClassReference {
 		if ref := nc.Object.Spec.NodeClassRef; ref != nil {
 			return []v1.NodeClassReference{*ref}
 		}

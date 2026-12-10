@@ -11,6 +11,7 @@ import (
 func (a Driver) Equal(b Driver) bool {
 	return a.Driver == b.Driver &&
 		a.VolumeName == b.VolumeName &&
+		a.StorageClassName == b.StorageClassName &&
 		a.Resolved == b.Resolved
 }
 

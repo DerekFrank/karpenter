@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
+	"sigs.k8s.io/karpenter/pkg/cluster/volumeattachment"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 )
 
@@ -70,6 +71,9 @@ type Derived struct {
 	// never as pods bind to the Node. It's a new value on each change, never changed once stored, and nil while no
 	// DaemonSet schedules to the Node.
 	DaemonOverhead *DaemonOverhead
+	// VolumeAttachments is how many VolumeAttachments attach to the Node, contributed by the VolumeAttachment store
+	// keyed by spec.nodeName, so that a deleting Node's termination, which waits for them to detach, wakes as each goes.
+	VolumeAttachments int
 }
 
 // CSIDrivers are the drivers of a Node's CSINode.
@@ -96,8 +100,8 @@ var (
 )
 
 // New returns the Node store, which follows from, the newest version of each Node, with the fields derived about each:
-// its Requirements, from its labels; its CSIDrivers, from csiNodes; its DaemonOverhead, from daemonSets; its Usage, from
-// pods, reading the options ctx carries, which decide a pod's disruption cost; and, with a matcher, its
+// its Requirements, from its labels; its CSIDrivers, from csiNodes; its DaemonOverhead, from daemonSets; its
+// VolumeAttachments, from volumeAttachments; its Usage, from pods, reading the options ctx carries, which decide a pod's disruption cost; and, with a matcher, its
 // RepairPolicyMatches. opts are the indexes a pkg/cluster builder whose index is on the Nodes adds, such as the
 // unhealthy Nodes of a controller's node health counts. A Node is cluster-scoped, so its name is its key.
 //
@@ -107,7 +111,7 @@ var (
 // is read from this store, through UnmanagedNodes. A controller that matches a NodeClaim to its Nodes by providerID,
 // and so needs every Node with it, linked or not, reads them through ByProviderID.
 func New(ctx context.Context, from *overlay.Source, pods pod.Reader, csiNodes csinode.Reader, daemonSets daemonset.Reader,
-	matcher *repair.PolicyMatcher, opts ...state.StoreOption) *Store {
+	volumeAttachments volumeattachment.Reader, matcher *repair.PolicyMatcher, opts ...state.StoreOption) *Store {
 	options := []state.StoreOption{
 		state.WithIndex(byUnmanaged), state.WithIndex(ByProviderID), state.WithIndex(byLabels), state.WithIndex(byTaints),
 		state.WithDerived(requirements),
@@ -116,7 +120,7 @@ func New(ctx context.Context, from *overlay.Source, pods pod.Reader, csiNodes cs
 		options = append(options, state.WithDerived(repairMatchesOfPolicies(matcher)))
 	}
 	options = append(options, state.WithDerived(csiDrivers(csiNodes)), state.WithDerived(daemonOverhead(daemonSets)),
-		state.WithDerived(podUsage(ctx, pods)))
+		state.WithDerived(attachments(volumeAttachments)), state.WithDerived(podUsage(ctx, pods)))
 	return state.NewObjectStore[string, *corev1.Node, Derived](from, append(options, opts...)...)
 }
 
@@ -217,6 +221,14 @@ func csiDrivers(csiNodes csinode.Reader) *state.DerivedField[string, string, *co
 			return state.Value[CSIDrivers]{V: t.Object.Spec.Drivers}
 		},
 		Fields.CSIDrivers)
+}
+
+// attachments counts each VolumeAttachment onto the entry of the Node it attaches to, spec.nodeName.
+func attachments(volumeAttachments volumeattachment.Reader) *state.DerivedField[string, string, *corev1.Node, Derived, state.Count] {
+	return state.DerivedFieldOf[string, *corev1.Node](state.ObjectSubset(volumeAttachments),
+		func(_ string, t state.Object[*storagev1.VolumeAttachment]) string { return t.Object.Spec.NodeName },
+		func(string, state.Object[*storagev1.VolumeAttachment]) state.Count { return 1 },
+		Fields.VolumeAttachments)
 }
 
 // podUsage carries the usage of the pods bound to each Node to its entry, reading only each pod's pod.UsageInputs: the

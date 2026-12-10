@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
+	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/operator/logging"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 	volumeutil "sigs.k8s.io/karpenter/pkg/utils/volume"
@@ -45,14 +46,19 @@ var UnsupportedProvisioners = sets.New[string]()
 // created by Karpenter will never satisfy the topology requirement.
 var UnsupportedTopologyKeys = sets.New[string]()
 
-func NewVolumeTopology(lookups *lookup.Lookup) *VolumeTopology {
-	return &VolumeTopology{lookup: lookups}
+// NewVolumeTopology returns the VolumeTopology that reads the PVCs' volumes and StorageClasses from pvcs, and the PVCs
+// pvcs doesn't hold, PersistentVolumes and StorageClasses through lookups.
+func NewVolumeTopology(pvcs clusterpvc.Reader, lookups *lookup.Lookup) *VolumeTopology {
+	return &VolumeTopology{pvcs: pvcs, lookup: lookups}
 }
 
 // VolumeTopology reads the PVCs, PersistentVolumes and StorageClasses of the pods' volumes, which it validates and takes
-// the topology requirements of, through lookup: it reads each PVC's status, annotations and deletion as well as its
-// volume, which the PVC store doesn't hold.
+// the topology requirements of. It takes a PVC's topology requirements from its volume and StorageClass, which the PVC
+// store holds once the PVC driver feed resolves it, and reads a PVC the store doesn't hold yet through lookup. It
+// validates a PVC through lookup, since it reads each PVC's status, annotations and deletion, which the store doesn't
+// hold.
 type VolumeTopology struct {
+	pvcs   clusterpvc.Reader
 	lookup *lookup.Lookup
 }
 
@@ -156,26 +162,43 @@ func mergeVolumeRequirements(existing, volReq scheduling.Requirements) schedulin
 	return merged
 }
 
-func (v *VolumeTopology) getRequirements(ctx context.Context, pod *v1.Pod, volume v1.Volume) ([]scheduling.Requirements, error) {
+// claimVolume returns the PersistentVolume and StorageClass the PVC of the pod's volume names, from the PVC store once
+// the PVC driver feed has resolved it, or through lookup before, and whether the volume has a PVC.
+func (v *VolumeTopology) claimVolume(ctx context.Context, pod *v1.Pod, volume v1.Volume) (volumeName, storageClassName string, ok bool, err error) {
+	name := volumeutil.PersistentVolumeClaimName(pod, volume)
+	// Not all volume types have PVCs, e.g. emptyDir, hostPath, etc.
+	if name == "" {
+		return "", "", false, nil
+	}
+	if e, held := v.pvcs.Get(types.NamespacedName{Namespace: pod.Namespace, Name: name}); held {
+		return e.Object.VolumeName, e.Object.StorageClassName, true, nil
+	}
 	pvc, err := v.persistentVolumeClaim(ctx, pod, volume)
+	if err != nil {
+		return "", "", false, err
+	}
+	return pvc.Spec.VolumeName, lo.FromPtr(pvc.Spec.StorageClassName), true, nil
+}
+
+func (v *VolumeTopology) getRequirements(ctx context.Context, pod *v1.Pod, volume v1.Volume) ([]scheduling.Requirements, error) {
+	volumeName, storageClassName, ok, err := v.claimVolume(ctx, pod, volume)
 	if err != nil {
 		return nil, fmt.Errorf("discovering persistent volume claim, %w", err)
 	}
-	// Not all volume types have PVCs, e.g. emptyDir, hostPath, etc.
-	if pvc == nil {
+	if !ok {
 		return nil, nil
 	}
 
 	// Persistent Volume Requirements
-	if pvc.Spec.VolumeName != "" {
-		requirements, err := v.getPersistentVolumeRequirements(ctx, pod, pvc.Spec.VolumeName)
+	if volumeName != "" {
+		requirements, err := v.getPersistentVolumeRequirements(ctx, pod, volumeName)
 		if err != nil {
 			return nil, fmt.Errorf("getting existing requirements, %w", err)
 		}
 		return requirements, nil
 	}
 	// Storage Class Requirements
-	if sc := lo.FromPtr(pvc.Spec.StorageClassName); sc != "" {
+	if sc := storageClassName; sc != "" {
 		requirements, err := v.getStorageClassRequirements(ctx, sc)
 		if err != nil {
 			return nil, err

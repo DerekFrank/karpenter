@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
+	"sigs.k8s.io/karpenter/pkg/cluster/volumeattachment"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
@@ -74,7 +75,8 @@ var _ = ginkgo.Describe("Volumes", func() {
 		pvcs = pvc.New()
 		pods := pod.New(clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvcs.Reader)
 		nodes = New(options.ToContext(context.Background(), test.Options()), srcs.Source(&corev1.Node{}), pods.Reader,
-			csinode.New(srcs.Source(&storagev1.CSINode{})).Reader, daemonset.New(srcs.Source(&appsv1.DaemonSet{}), pods.Reader).Reader, nil)
+			csinode.New(srcs.Source(&storagev1.CSINode{})).Reader, daemonset.New(srcs.Source(&appsv1.DaemonSet{}), pods.Reader).Reader,
+			volumeattachment.New(srcs.Source(&storagev1.VolumeAttachment{})).Reader, nil)
 		ginkgo.DeferCleanup(statetest.Notified(pods.Source(nil), func(r reconcile.Request) {
 			mu.Lock()
 			defer mu.Unlock()

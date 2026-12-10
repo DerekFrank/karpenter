@@ -44,6 +44,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
+	"sigs.k8s.io/karpenter/pkg/cluster/volumeattachment"
 )
 
 func TestNodeClaim(t *testing.T) {
@@ -62,6 +63,7 @@ type harness struct {
 	pods       *pod.Store
 	csiNodes   *csinode.Store
 	daemonSets *daemonset.Store
+	vas        *volumeattachment.Store
 }
 
 // newHarness builds the stores over sources that haven't synced.
@@ -76,11 +78,13 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 	pods := pod.New(clk, srcs.Source(&corev1.Pod{}), pvc.New().Reader)
 	csiNodes := csinode.New(srcs.Source(&storagev1.CSINode{}))
 	daemonSets := daemonset.New(srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
-	nodes := node.New(ctx, srcs.Source(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, nil)
+	vas := volumeattachment.New(srcs.Source(&storagev1.VolumeAttachment{}))
+	nodes := node.New(ctx, srcs.Source(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, vas.Reader, nil)
 	nodeClaims := New(ctx, clk, srcs.Source(&v1.NodeClaim{}), managed, nodes.Reader, pods.Reader, instanceTypes)
 	ginkgo.DeferCleanup(func() {
 		nodeClaims.Close()
 		nodes.Close()
+		vas.Close()
 		pods.Close()
 		instanceTypes.InstanceTypes.Close()
 		instanceTypes.Offerings.Close()
@@ -95,14 +99,14 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 		attempted = append(attempted, nodeclass.Fields.Attempted.Holds(k.Store))
 	}
 	return harness{NodeClasses: nodeClasses, InstanceTypePublisher: instancetype.NewPublisher(instanceTypes, nodeclass.NewFeed(nodeClasses, published, attempted)),
-		NodeClaims: nodeClaims, nodes: nodes, pods: pods, csiNodes: csiNodes, daemonSets: daemonSets}, srcs
+		NodeClaims: nodeClaims, nodes: nodes, pods: pods, csiNodes: csiNodes, daemonSets: daemonSets, vas: vas}, srcs
 }
 
 // start starts the object stores, as State.Register does under the manager, marks srcs synced, and returns once they
 // are.
 func (h harness) start(ctx context.Context, srcs *statetest.Objects) {
 	ginkgo.GinkgoHelper()
-	stores := []interface{ Start(context.Context) error }{h.NodeClaims, h.nodes, h.pods, h.csiNodes, h.daemonSets}
+	stores := []interface{ Start(context.Context) error }{h.NodeClaims, h.nodes, h.pods, h.csiNodes, h.daemonSets, h.vas}
 	for _, k := range h.NodeClasses.Kinds() {
 		stores = append(stores, k.Store)
 	}

@@ -40,6 +40,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
+	"sigs.k8s.io/karpenter/pkg/cluster/volumeattachment"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
@@ -88,7 +89,8 @@ var _ = ginkgo.Describe("DaemonOverhead", func() {
 		pods := pod.New(clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvc.New().Reader)
 		daemonSets := daemonset.New(srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
 		nodes = New(options.ToContext(context.Background(), test.Options()), srcs.Source(&corev1.Node{}), pods.Reader,
-			csinode.New(srcs.Source(&storagev1.CSINode{})).Reader, daemonSets.Reader, nil)
+			csinode.New(srcs.Source(&storagev1.CSINode{})).Reader, daemonSets.Reader,
+			volumeattachment.New(srcs.Source(&storagev1.VolumeAttachment{})).Reader, nil)
 		// A change of an entry that existed and still does counts, and a write of its overhead moves its version.
 		overheadField := Fields.DaemonOverhead
 		seen := map[string]uint64{}

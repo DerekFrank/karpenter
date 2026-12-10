@@ -19,7 +19,8 @@ may write it, and how controllers start on it.
   `Change` and `Fields` of a `+state:derived` kind in `zz_generated.state.go`.
 - **The subpackages import each other in one order:** `pvc`; `pod`, whose
   `Volumes` read the PVCs' drivers; `csinode` and `daemonset`, which import
-  neither each other nor `pvc`; `node`; `nodeclass`; `instancetype`, whose
+  neither each other nor `pvc`; `node`, which counts each Node's
+  VolumeAttachments; `nodeclass`; `instancetype`, whose
   entries are a NodeClass's; `nodeclaim`, which reads both; `nodepool`, which
   counts the NodeClaims; `nodeoverlay` and `capacityquota`, which import
   neither each other; then `clusterwide`, last. `pdb`, `volumeattachment`,
@@ -171,7 +172,7 @@ may write it, and how controllers start on it.
   functions of a `nodeclaim.Entry`. Karpenter holds nothing on unmanaged
   nodes.
 - **Nodes are every Node.** A Node's `Derived` holds the usage of the pods
-  bound to it, its CSINode's drivers, its repair policy matches, its
+  bound to it, its CSINode's drivers, the count of its VolumeAttachments, its repair policy matches, its
   requirements, derived from its labels, and its `DaemonOverhead`, which the
   DaemonSets whose `Template` schedules to it contribute. An unmanaged Node
   has no owning NodeClaim and no `karpenter.sh/nodepool` label, and is read

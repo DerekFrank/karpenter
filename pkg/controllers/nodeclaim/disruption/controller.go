@@ -181,14 +181,15 @@ func (c *Controller) nodePoolChanges() source.SyncingSource {
 
 // nodeClassChanges wakes the NodeClaims of each NodeClass that appears, goes, or changes: drift reads the NodeClass's
 // status as well as its spec, such as the images, subnets and security groups it resolves, so every NodeClass update
-// wakes its NodeClaims, those whose nodeClassRef names a NodeClass of its name.
+// wakes its NodeClaims, those whose nodeClassRef names a NodeClass of its name, of a kind the provider supports, through
+// the NodeClaims' index of it (clusternodeclaim.ByNodeClass).
 func (c *Controller) nodeClassChanges() source.SyncingSource {
 	return mapped.Source(nodeclass.NamedSource(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) state.Object[status.Object] {
 		return state.Object[status.Object]{Object: e.Object}
 	}), func(r reconcile.Request) []reconcile.Request {
 		var reqs []reconcile.Request
-		for name, e := range c.nodeClaims.List(client.UnsafeDisableDeepCopy) {
-			if ref := e.Object.Spec.NodeClassRef; ref != nil && ref.Name == r.Name {
+		for _, k := range c.nodeClasses.Kinds() {
+			for name := range clusternodeclaim.ByNodeClass.List(c.nodeClaims.Reader, k.Ref(r.Name), client.UnsafeDisableDeepCopy) {
 				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 			}
 		}

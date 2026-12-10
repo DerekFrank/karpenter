@@ -93,7 +93,7 @@ var _ = BeforeEach(func() {
 	nodeState = clusterState.Nodes
 	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, clusterState.NodeClaims.Reader, clusterState.Nodes.Reader, clusterState.Pods.Reader)
 	terminationController = termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, clusterState.Pods, queue, recorder), recorder, nodeState,
-		clusterState.Pods.Reader, clusterState.NodeClaims, clusterState.VolumeAttachments.Reader)
+		clusterState.Pods.Reader, clusterState.NodeClaims, clusterState.VolumeAttachments.Reader, clusterState.Lookup)
 })
 
 var _ = AfterSuite(func() {
@@ -1114,7 +1114,7 @@ var _ = Describe("Termination Wakes", func() {
 		ctx := options.ToContext(ctx, test.Options())
 		nodes = nodeState
 		c := termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, clusterState.Pods, queue, recorder), recorder, nodes,
-			clusterState.Pods.Reader, clusterState.NodeClaims, clusterState.VolumeAttachments.Reader)
+			clusterState.Pods.Reader, clusterState.NodeClaims, clusterState.VolumeAttachments.Reader, clusterState.Lookup)
 		m, err := controllerruntime.NewManager(env.Config, controllerruntime.Options{
 			Scheme:     scheme.Scheme,
 			Metrics:    metricsserver.Options{BindAddress: "0"},
@@ -1181,5 +1181,19 @@ var _ = Describe("Termination Wakes", func() {
 		stored.Status.Conditions = append(stored.Status.Conditions, corev1.NodeCondition{Type: corev1.NodeReady, Status: next})
 		ExpectApplied(ctx, env.Client, stored)
 		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node for its Ready status changing")
+	})
+	It("should wake for a deleting Node whose VolumeAttachments attach or detach", func() {
+		ExpectDeletionTimestampSet(ctx, env.Client, node)
+		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node once it's deleting")
+
+		ExpectQuiet(wakes)
+		va := test.VolumeAttachment(test.VolumeAttachmentOptions{NodeName: node.Name, VolumeName: "foo"})
+		ExpectApplied(ctx, env.Client, va)
+		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node for a VolumeAttachment attaching to it")
+		ExpectQuiet(wakes)
+		ExpectApplied(ctx, env.Client, test.VolumeAttachment(test.VolumeAttachmentOptions{NodeName: "other", VolumeName: "bar"}))
+		Consistently(drain).Should(BeEmpty(), "want nothing for a VolumeAttachment to another Node")
+		ExpectDeleted(ctx, env.Client, va)
+		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node for its VolumeAttachment detaching")
 	})
 })

@@ -119,6 +119,15 @@ type NodeClaimCounts struct {
 	Deleting int
 }
 
+// ByNodeClass indexes the NodePools by the NodeClassRef of their template, which a NodeClass's controllers map its
+// changes to its NodePools through, with each kind's Ref of its name.
+var ByNodeClass = state.IndexOn(func(_ string, e Entry) []v1.NodeClassReference {
+	if ref := e.Object.Spec.Template.Spec.NodeClassRef; ref != nil {
+		return []v1.NodeClassReference{*ref}
+	}
+	return nil
+})
+
 // legacyUnhealthyByNodePool indexes each tracked Node that the legacy unhealthy policy accepts under its NodePool.
 func legacyUnhealthyByNodePool(unhealthy func(*corev1.Node) bool) *state.Index[string, *corev1.Node, node.Derived, string] {
 	return state.IndexOn(func(name string, e node.Entry) []string {
@@ -156,7 +165,7 @@ func New(clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nod
 	expired := state.OnExpire(holds.CountExpiry(metrics.NodePoolHoldStore))
 	// Usage reads the instance types an in-flight NodeClaim could launch as from its own entry, so that a publish of one
 	// that moves them recounts it one hop later.
-	opts := []state.StoreOption{state.WithClock(clk),
+	opts := []state.StoreOption{state.WithClock(clk), state.WithIndex(ByNodeClass),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim, nodeClaimUsageOf,
 			Fields.Usage, expired)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,

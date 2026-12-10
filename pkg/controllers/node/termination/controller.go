@@ -43,7 +43,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -55,6 +54,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/volumeattachment"
@@ -93,6 +93,8 @@ type Controller struct {
 	podsByNode clusterpod.Reader
 	// volumeAttachments are the VolumeAttachments, by the Node each attaches to, which a deleting Node waits to detach.
 	volumeAttachments volumeattachment.Reader
+	// lookup reads the PVC of a pod's volume whose driver cluster state hasn't resolved.
+	lookup *lookup.Lookup
 	// nodeClaims find a deleting Node's NodeClaim by its providerID.
 	nodeClaims *nodeclaim.Store
 	// draining is the Node store as a source narrowed to the pod count of each deleting managed Node, built in Register.
@@ -100,9 +102,11 @@ type Controller struct {
 }
 
 // NewController constructs a controller instance. It reconciles a deleting Node when it changes, when a pod binds to it
-// or leaves it, as the node state's pod store sees them, and when a VolumeAttachment of it changes.
+// or leaves it, as the node state's pod store sees them, and when a VolumeAttachment attaches to it or detaches, as its
+// entry counts them (node.Derived.VolumeAttachments). It reads the VolumeAttachments from volumeAttachments, which lead
+// that count, and the PVC of a pod's volume whose driver cluster state hasn't resolved through lookups.
 func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, terminator *terminator.Terminator, recorder events.Recorder, nodes *clusternode.Store,
-	podsByNode clusterpod.Reader, nodeClaims *nodeclaim.Store, volumeAttachments volumeattachment.Reader) *Controller {
+	podsByNode clusterpod.Reader, nodeClaims *nodeclaim.Store, volumeAttachments volumeattachment.Reader, lookups *lookup.Lookup) *Controller {
 	return &Controller{
 		clock:         clk,
 		kubeClient:    kubeClient,
@@ -114,6 +118,7 @@ func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider clou
 		nodeClaims:    nodeClaims,
 
 		volumeAttachments: volumeAttachments,
+		lookup:            lookups,
 	}
 }
 
@@ -232,13 +237,14 @@ func (c *Controller) finalize(ctx context.Context, node *corev1.Node) (reconcile
 }
 
 // drainingView is what of a Node's entry wakes the controller: whether it's a deleting managed Node, and, while it
-// is, its pod count and Ready status.
+// is, its pod count, its VolumeAttachments count and its Ready status.
 //
 // +state:equal
 type drainingView struct {
-	Draining bool
-	Pods     int
-	Ready    corev1.ConditionStatus
+	Draining          bool
+	Pods              int
+	VolumeAttachments int
+	Ready             corev1.ConditionStatus
 }
 
 type terminationFunc func(context.Context, *v1.NodeClaim, *corev1.Node, *time.Time) (reconcile.Result, error)
@@ -372,14 +378,14 @@ func (c *Controller) hasTerminationGracePeriodElapsed(nodeTerminationTime *time.
 // pendingVolumeAttachments returns the VolumeAttachments to the Node, read-only, that its termination waits to detach.
 func (c *Controller) pendingVolumeAttachments(ctx context.Context, node *corev1.Node) ([]*storagev1.VolumeAttachment, error) {
 	// Filter out VolumeAttachments associated with not drain-able Pods
-	return filterVolumeAttachments(ctx, c.kubeClient, c.podsByNode, node, volumeattachment.OfNode(c.volumeAttachments, node.Name), c.clock)
+	return filterVolumeAttachments(ctx, c.lookup, c.podsByNode, node, volumeattachment.OfNode(c.volumeAttachments, node.Name), c.clock)
 }
 
 // filterVolumeAttachments filters out storagev1.VolumeAttachments that should not block the termination
 // of the passed corev1.Node: those of the PersistentVolumes the PVCs of its pods that won't drain are bound to, read
 // from each pod's entry (pod.Derived.Volumes). A PVC whose driver cluster state hasn't resolved, such as one bound to a
-// PersistentVolume that's gone, is read through kubeClient.
-func filterVolumeAttachments(ctx context.Context, kubeClient client.Reader, podsByNode clusterpod.Reader, node *corev1.Node,
+// PersistentVolume that's gone, is read through lookups.
+func filterVolumeAttachments(ctx context.Context, lookups *lookup.Lookup, podsByNode clusterpod.Reader, node *corev1.Node,
 	volumeAttachments []*storagev1.VolumeAttachment, clk clock.Clock) ([]*storagev1.VolumeAttachment, error) {
 	// No need to filter empty VolumeAttachments list
 	if len(volumeAttachments) == 0 {
@@ -408,8 +414,8 @@ func filterVolumeAttachments(ctx context.Context, kubeClient client.Reader, pods
 					continue
 				}
 			}
-			pvc := &corev1.PersistentVolumeClaim{}
-			if err := kubeClient.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: name}, pvc); err != nil {
+			pvc, err := lookups.PersistentVolumeClaim(ctx, types.NamespacedName{Namespace: p.Namespace, Name: name})
+			if err != nil {
 				if errors.IsNotFound(err) {
 					continue
 				}
@@ -480,8 +486,9 @@ func (c *Controller) Name() string {
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	maxConcurrentReconciles := utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), minReconciles, maxReconciles)
 	qps, bucketSize := utilscontroller.GetTypedBucketConfigs(10, minReconciles, maxConcurrentReconciles)
-	// draining narrows each Node's entry to its pod count and Ready status while it's a deleting managed Node, so a pod
-	// binding to or leaving any other Node, or a pod's status changing, doesn't wake the controller. A Node starting to
+	// draining narrows each Node's entry to its pod count, its VolumeAttachments count and its Ready status while it's a
+	// deleting managed Node, so a pod binding to or leaving any other Node, or a pod's status changing, doesn't wake the
+	// controller, and a VolumeAttachment of it detaching does. A Node starting to
 	// delete or becoming managed wakes it, as does its Ready status changing, which decides whether finalize asks the
 	// cloud provider if the instance is gone.
 	c.draining = c.nodes.Source(karpenterstate.SubsetOf(c.nodes.Reader, func(_ string, e clusternode.Entry) drainingView {
@@ -490,16 +497,13 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 		if e.Object.DeletionTimestamp.IsZero() || !nodeutils.IsManaged(e.Object, c.cloudProvider) {
 			return drainingView{}
 		}
-		return drainingView{Draining: true, Pods: nodeclaim.ViewOfNode(e).Pods(), Ready: nodeutils.GetCondition(e.Object, corev1.NodeReady).Status}
-
+		return drainingView{Draining: true, Pods: nodeclaim.ViewOfNode(e).Pods(), VolumeAttachments: e.Derived.VolumeAttachments,
+			Ready: nodeutils.GetCondition(e.Object, corev1.NodeReady).Status}
 	}))
 
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(c.draining).
-		Watches(&storagev1.VolumeAttachment{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
-			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: o.(*storagev1.VolumeAttachment).Spec.NodeName}}}
-		})).
 		WithOptions(
 			controller.Options{
 				RateLimiter: workqueue.NewTypedMaxOfRateLimiter[reconcile.Request](

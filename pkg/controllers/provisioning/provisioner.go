@@ -32,6 +32,8 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	clustercapacitybuffer "sigs.k8s.io/karpenter/pkg/cluster/capacitybuffer"
+	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
+	"sigs.k8s.io/karpenter/pkg/cluster/resourceslice"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
@@ -137,6 +139,8 @@ type Provisioner struct {
 	pdbs   clusterpdb.Reader
 	// capacityBuffers are the CapacityBuffers, whose Provisioning condition the provisioner sets after each pass.
 	capacityBuffers clustercapacitybuffer.Reader
+	// resourceSlices are the published ResourceSlices, the DRA allocator's universe of in-cluster devices.
+	resourceSlices resourceslice.Reader
 	// nomination is the handle of the holds the provisioner makes on NodeClaims, bufferPods that of the buffer pods its
 	// last pass placed on each NodeClaim's node, podScheduling that of what it decides about each pod, and usage and
 	// quotas those of what it reserves against the NodePools' and CapacityQuotas' limits. Register claims them.
@@ -157,13 +161,13 @@ func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudPro
 	nodeClaims *nodeclaim.Store, nodes node.Reader, pods *clusterpod.Store, clusters clusterwide.Reader, daemonSets daemonset.Reader,
 	instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store, capacityQuotas *capacityquota.Store, clock clock.Clock,
 	devices *deviceallocation.Devices, virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, lookups *lookup.Lookup,
-	pdbs clusterpdb.Reader, capacityBuffers clustercapacitybuffer.Reader,
+	pdbs clusterpdb.Reader, capacityBuffers clustercapacitybuffer.Reader, resourceSlices resourceslice.Reader, pvcs clusterpvc.Reader,
 ) *Provisioner {
 	p := &Provisioner{
 		batcher:        NewBatcher[types.UID](clock),
 		cloudProvider:  cloudProvider,
 		kubeClient:     kubeClient,
-		volumeTopology: scheduler.NewVolumeTopology(lookups),
+		volumeTopology: scheduler.NewVolumeTopology(pvcs, lookups),
 		nodeClaims:     nodeClaims,
 		nodes:          nodes,
 		pods:           pods,
@@ -183,6 +187,7 @@ func NewProvisioner(kubeClient client.Client, recorder events.Recorder, cloudPro
 		lookup:          lookups,
 		pdbs:            pdbs,
 		capacityBuffers: capacityBuffers,
+		resourceSlices:  resourceSlices,
 	}
 	return p
 }
@@ -535,10 +540,7 @@ func (p *Provisioner) NewScheduler(
 	// the allocator is left nil and the scheduler short-circuits DRA pods.
 	var allocator *dynamicresources.Allocator
 	if !options.FromContext(ctx).IgnoreDRARequests {
-		inClusterSlices, err := p.gatherResourceSlices(ctx, nodeViews)
-		if err != nil {
-			return nil, fmt.Errorf("gathering resourceslices, %w", err)
-		}
+		inClusterSlices := p.gatherResourceSlices(nodeViews)
 		allocatedDevices := p.gatherAllocatedDevices(deletingPodUIDs)
 		allocator = dynamicresources.NewAllocator(inClusterSlices, allocatedDevices, dynamicresources.BuildAttributeBindings(instanceTypes), p.lookup, deletingPodUIDs)
 	}

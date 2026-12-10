@@ -136,18 +136,13 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 // NodePool. Since, we cannot rely on the `nodepool-hash` on the NodeClaims, due to the breaking change, we will need to re-calculate the hash and update the annotation.
 // For more information on the Drift Hash Versioning: https://github.com/kubernetes-sigs/karpenter/blob/main/designs/drift-hash-versioning.md
 func (c *Controller) updateNodeClaimHash(ctx context.Context, np *v1.NodePool) error {
-	// The NodeClaims are copies of the store's, which the controller patches. An entry that changed since the index
-	// read its keys may have left the NodePool.
-	var nodeClaims []*v1.NodeClaim
-	for _, e := range clusternodeclaim.ByNodePool.List(c.nodeClaims, np.Name) {
-		if e.Object.GetLabels()[v1.NodePoolLabelKey] == np.Name {
-			nodeClaims = append(nodeClaims, e.Object)
-		}
-	}
+	// The NodeClaims are the store's, so the controller patches a copy of each.
+	nodeClaims := clusternodeclaim.OfNodePool(c.nodeClaims, np.Name, client.UnsafeDisableDeepCopy)
 
 	errs := make([]error, len(nodeClaims))
-	for i, nc := range nodeClaims {
-		stored := nc.DeepCopy()
+	for i, shared := range nodeClaims {
+		stored := shared.DeepCopy()
+		nc := shared.DeepCopy()
 
 		if nc.Annotations[v1.NodePoolHashVersionAnnotationKey] != v1.NodePoolHashVersion {
 			nc.Annotations = lo.Assign(nc.Annotations, map[string]string{

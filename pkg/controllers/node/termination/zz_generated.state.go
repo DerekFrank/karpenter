@@ -6,5 +6,6 @@ package termination
 func (a drainingView) Equal(b drainingView) bool {
 	return a.Draining == b.Draining &&
 		a.Pods == b.Pods &&
+		a.VolumeAttachments == b.VolumeAttachments &&
 		a.Ready == b.Ready
 }

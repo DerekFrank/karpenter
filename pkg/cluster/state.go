@@ -67,6 +67,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/cluster/resourceslice"
+	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
 	"sigs.k8s.io/karpenter/pkg/cluster/volumeattachment"
 	"sigs.k8s.io/karpenter/pkg/cluster/vpa"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -121,6 +122,9 @@ type State struct {
 	CapacityBuffers *capacitybuffer.Store
 	// Lookup reads the kinds no store holds, which the scheduler reads by key or by namespace a few times a pass.
 	Lookup *lookup.Lookup
+	// VirtualPods are the virtual pods of the CapacityBuffers ready for provisioning, which the CapacityBuffer controller
+	// keeps and the provisioner schedules, hydrated once through the overlay client New is given.
+	VirtualPods *virtualpods.Cache
 	// Devices are the devices the cluster's ResourceClaims have allocated, which the device allocation feed fills
 	// without --ignore-dra-requests.
 	Devices *deviceallocation.Devices
@@ -283,7 +287,8 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	pods := pod.New(clk, sources(&corev1.Pod{}), pvcs.Reader)
 	csiNodes := csinode.New(sources(&storagev1.CSINode{}))
 	daemonSets := daemonset.New(sources(&appsv1.DaemonSet{}), pods.Reader)
-	nodes := node.New(ctx, sources(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, o.repairPolicyMatcher,
+	volumeAttachments := volumeattachment.New(sources(&storagev1.VolumeAttachment{}))
+	nodes := node.New(ctx, sources(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, volumeAttachments.Reader, o.repairPolicyMatcher,
 		append(nodePoolIndexes, clusterIndexes...)...)
 	nodeClasses := nodeclass.New(clk, sources, cloudProvider.GetSupportedNodeClasses())
 	adjustments := nodeoverlay.NewAdjustments()
@@ -295,7 +300,6 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	quotaState := capacityquota.New(clk, quotas, nodeClaims.Reader, nodes.Reader)
 	nodeOverlays := nodeoverlay.New(overlays)
 	pdbs := pdb.New(sources(&policyv1.PodDisruptionBudget{}))
-	volumeAttachments := volumeattachment.New(sources(&storagev1.VolumeAttachment{}))
 	resourceSlices := resourceslice.New(optional(&resourcev1.ResourceSlice{}))
 	capacityBuffers := capacitybuffer.New(optional(&autoscalingv1beta1.CapacityBuffer{}))
 	stores := []interface{ Close() }{nodeClaims, nodes, pods, csiNodes, daemonSets, pvcs, clusters,
@@ -327,6 +331,7 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 		ResourceSlices:      resourceSlices,
 		CapacityBuffers:     capacityBuffers,
 		Lookup:              lookup.New(overlaid),
+		VirtualPods:         virtualpods.NewVirtualPodCache(overlaid),
 		Devices:             deviceallocation.NewDevices(),
 		RepairPolicyMatcher: o.repairPolicyMatcher,
 		ClusterUnhealthy:    clusterUnhealthy,

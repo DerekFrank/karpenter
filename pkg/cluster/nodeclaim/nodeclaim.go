@@ -177,6 +177,19 @@ var (
 	})
 )
 
+// OfNodePool returns the NodeClaims of the NodePool, read from the NodeClaims' index by NodePool label (ByNodePool)
+// rather than a scan of every node. An entry that changed since the index read its keys may have left the NodePool, so
+// each is checked for its label again. They're copies unless opts hold client.UnsafeDisableDeepCopy.
+func OfNodePool(nodeClaims Reader, nodePoolName string, opts ...client.ListOption) []*v1.NodeClaim {
+	var out []*v1.NodeClaim
+	for _, e := range ByNodePool.List(nodeClaims, nodePoolName, opts...) {
+		if e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName {
+			out = append(out, e.Object)
+		}
+	}
+	return out
+}
+
 // deleting is the self-DerivedField of Derived.Deleting, which holds the deletion marks.
 var deleting = state.DeriveFromSelf(objectOf, func(name string, _ Object) string { return name },
 	func(_ string, o Object) Deleting { return Deleting(Deleted(o.Object)) },

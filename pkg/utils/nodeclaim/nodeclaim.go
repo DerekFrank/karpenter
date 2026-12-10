@@ -37,7 +37,6 @@ import (
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/metrics"
-	"sigs.k8s.io/karpenter/pkg/utils/entries"
 )
 
 func IsManaged(nodeClaim *v1.NodeClaim, cp cloudprovider.CloudProvider) bool {
@@ -306,10 +305,4 @@ func UpdateNodeOwnerReferences(nodeClaim *v1.NodeClaim, node *corev1.Node) *core
 		BlockOwnerDeletion: new(true),
 	})
 	return node
-}
-
-// ManagedOfNodePool returns the NodeClaims of the NodePool, read from the NodeClaim store's ByNodePool index, which
-// holds only the cloud provider's NodeClaims. They're copies unless opts hold client.UnsafeDisableDeepCopy.
-func ManagedOfNodePool(nodeClaims clusternodeclaim.Reader, nodePoolName string, opts ...client.ListOption) []*v1.NodeClaim {
-	return entries.Objects(clusternodeclaim.ByNodePool.List(nodeClaims, nodePoolName, opts...))
 }

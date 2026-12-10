@@ -17,8 +17,6 @@ limitations under the License.
 package provisioning
 
 import (
-	"context"
-	"fmt"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
@@ -26,13 +24,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/scheduling/dynamicresources"
 )
 
-// gatherResourceSlices lists the in-cluster ResourceSlices and filters them down to the set the DRA allocator should
+// gatherResourceSlices reads the in-cluster ResourceSlices from the ResourceSlice store, read-only, and filters them down to the set the DRA allocator should
 // treat as the published universe of in-cluster devices. A slice is dropped when it is owned by a Node that is not
 // represented by an initialized, included node view:
 //   - Slices owned by nodes that aren't in the provided node views (deleting nodes, disruption candidates) are
@@ -42,11 +41,7 @@ import (
 //
 // Ownership is determined via metadata.ownerReferences (Kind == "Node"), not spec.nodeName, which only indicates
 // accessibility. Slices with no Node owner reference (e.g. cluster-wide slices) are always included.
-func (p *Provisioner) gatherResourceSlices(ctx context.Context, nodeViews []nodeclaim.NodeView) ([]dynamicresources.ResourceSlice, error) {
-	sliceList := &resourcev1.ResourceSliceList{}
-	if err := p.kubeClient.List(ctx, sliceList); err != nil {
-		return nil, fmt.Errorf("listing resourceslices, %w", err)
-	}
+func (p *Provisioner) gatherResourceSlices(nodeViews []nodeclaim.NodeView) []dynamicresources.ResourceSlice {
 
 	includedNodeNames := sets.New[string]()
 	for _, n := range nodeViews {
@@ -55,15 +50,14 @@ func (p *Provisioner) gatherResourceSlices(ctx context.Context, nodeViews []node
 		}
 	}
 
-	slices := make([]dynamicresources.ResourceSlice, 0, len(sliceList.Items))
-	for i := range sliceList.Items {
-		slice := &sliceList.Items[i]
-		if ownerNode, ok := nodeOwnerName(slice); ok && !includedNodeNames.Has(ownerNode) {
+	var slices []dynamicresources.ResourceSlice
+	for _, e := range p.resourceSlices.List(client.UnsafeDisableDeepCopy) {
+		if ownerNode, ok := nodeOwnerName(e.Object); ok && !includedNodeNames.Has(ownerNode) {
 			continue
 		}
-		slices = append(slices, dynamicresources.NewAPIServerSlice(slice))
+		slices = append(slices, dynamicresources.NewAPIServerSlice(e.Object))
 	}
-	return slices, nil
+	return slices
 }
 
 // nodeOwnerName returns the name of the Node that owns the ResourceSlice via an ownerReference, along with whether such
