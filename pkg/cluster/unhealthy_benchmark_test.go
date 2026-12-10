@@ -215,15 +215,15 @@ func BenchmarkRepairDecision(b *testing.B) {
 					nodes = append(nodes, node)
 				}
 				if repairable := lo.CountBy(nodes, func(node nodeclaim.Entry) bool {
-					return repairResult(clusterState.Nodes, node, now).Action != ""
+					return repairResult(&node, now).Action != ""
 				}); repairable != unhealthy {
 					b.Fatalf("expected %d repairable nodes, got %d", unhealthy, repairable)
 				}
 				b.ReportAllocs()
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
-					for _, node := range nodes {
-						benchmarkRepairResult = repairResult(clusterState.Nodes, node, now)
+					for i := range nodes {
+						benchmarkRepairResult = repairResult(&nodes[i], now)
 					}
 				}
 			})

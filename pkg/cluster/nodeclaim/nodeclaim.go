@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/internal/holds"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
+	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -141,9 +142,9 @@ func (b BufferPodCount) Equal(o BufferPodCount) bool { return b == o }
 // Covers returns whether b counts any pod.
 func (b BufferPodCount) Covers(BufferPodCount) bool { return b != 0 }
 
-// LinkedNode is the tracked Node whose owner reference names a NodeClaim, and the usage on that Node's entry. The
-// repair policies the Node's conditions match stay on the Node's entry (node.Derived.RepairPolicyMatches): a reader of
-// them Gets the Node this names from the Node store.
+// LinkedNode is the tracked Node whose owner reference names a NodeClaim, and what that Node's entry carries: its
+// usage, CSI drivers, requirements, daemon overhead and the repair policies its conditions match, so that a reader of
+// a managed node reads its NodeClaim's entry alone.
 type LinkedNode struct {
 	// Node is the Node, or nil for none. It's the Node store's object, read-only.
 	Node *corev1.Node
@@ -156,6 +157,9 @@ type LinkedNode struct {
 	Requirements scheduling.SharedRequirements
 	// DaemonOverhead is the Node's daemon overhead, from its entry. It's nil while Node is nil.
 	DaemonOverhead *node.DaemonOverhead
+	// RepairPolicyMatches are the repair policies the Node's conditions match, from its entry
+	// (node.Derived.RepairPolicyMatches). They're empty while Node is nil.
+	RepairPolicyMatches []repair.Match // bounded: repair policies
 }
 
 // objectOf is the object subset of a NodeClaim's entry, for an index or a DerivedField that reads the NodeClaim alone,
@@ -265,12 +269,13 @@ func linkedNodeKey(_ string, e node.Entry) state.GenericSelector[string] {
 	return state.Containing(byUID, owner.UID)
 }
 
-// linkedNodeOf is a tracked Node's contribution to the NodeClaim its owner reference names: the Node and its usage. A
+// linkedNodeOf is a tracked Node's contribution to the NodeClaim its owner reference names: the Node and what its entry
+// carries. A
 // NodeClaim has one such Node, as a Value needs; were two to name it, the last to change would be its Node, and the
 // first to leave would zero it.
 func linkedNodeOf(_ string, e node.Entry) state.Value[LinkedNode] {
 	return state.Value[LinkedNode]{V: LinkedNode{Node: e.Object, Usage: e.Derived.Usage, CSIDrivers: e.Derived.CSIDrivers,
-		Requirements: e.Derived.Requirements, DaemonOverhead: e.Derived.DaemonOverhead}}
+		Requirements: e.Derived.Requirements, DaemonOverhead: e.Derived.DaemonOverhead, RepairPolicyMatches: e.Derived.RepairPolicyMatches}}
 }
 
 // Equal reports whether both are the same Node entry's: a Node entry's fields never change once stored, so the same
@@ -278,7 +283,8 @@ func linkedNodeOf(_ string, e node.Entry) state.Value[LinkedNode] {
 // the Value's comparison on every change of a Node's entry, so it compares by reference rather than reflection.
 func (n LinkedNode) Equal(o LinkedNode) bool {
 	return n.Node == o.Node && n.Usage.Equal(o.Usage) && len(n.CSIDrivers) == len(o.CSIDrivers) && same(n.CSIDrivers, o.CSIDrivers) &&
-		n.Requirements.Same(o.Requirements) && n.DaemonOverhead == o.DaemonOverhead
+		n.Requirements.Same(o.Requirements) && n.DaemonOverhead == o.DaemonOverhead &&
+		len(n.RepairPolicyMatches) == len(o.RepairPolicyMatches) && same(n.RepairPolicyMatches, o.RepairPolicyMatches)
 }
 
 // same returns whether two maps or two slices are the same one, by reference.

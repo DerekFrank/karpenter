@@ -26,7 +26,6 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -71,14 +70,14 @@ var _ = Describe("Unhealthy Nodes", func() {
 			g.Expect(ok).To(BeTrue(), "cluster state holds no Node %s", node.Name)
 			e, ok := cs.NodeClaims.Get(clusternode.OwnerNodeClaim(n.Object))
 			g.Expect(ok).To(BeTrue(), "cluster state holds no NodeClaim for Node %s", node.Name)
-			check(g, repairResult(cs.Nodes, e, now))
+			check(g, repairResult(&e, now))
 		}).Should(Succeed())
 	}
 	unhealthyNames := func() []string {
 		var names []string
 		for _, e := range cs.NodeClaims.List() {
 			// Past every policy's toleration, so this lists Nodes that match any policy.
-			if repairResult(cs.Nodes, e, env.Clock.Now().Add(24*time.Hour)).Action != "" {
+			if repairResult(&e, env.Clock.Now().Add(24*time.Hour)).Action != "" {
 				names = append(names, e.Derived.Linked.Node.Name)
 			}
 		}
@@ -190,7 +189,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 
 		Eventually(unhealthyNames).Should(BeEmpty())
 		for _, e := range cs.NodeClaims.List() {
-			Expect(repairResult(cs.Nodes, e, env.Clock.Now().Add(time.Hour)).Action).To(BeEmpty())
+			Expect(repairResult(&e, env.Clock.Now().Add(time.Hour)).Action).To(BeEmpty())
 		}
 	})
 	It("should match nodes in a newly constructed cluster", func() {
@@ -198,7 +197,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 		cs := NewClusterState(ctx, env, cloudProvider, WithClusterOptions(karpentercluster.WithRepairPolicyMatcher(matcher)))
 		var matched bool
 		for _, e := range cs.NodeClaims.List() {
-			matched = matched || repairResult(cs.Nodes, e, env.Clock.Now().Add(24*time.Hour)).Action != ""
+			matched = matched || repairResult(&e, env.Clock.Now().Add(24*time.Hour)).Action != ""
 		}
 		Expect(matched).To(BeTrue())
 	})
@@ -214,19 +213,16 @@ var _ = Describe("Unhealthy Nodes", func() {
 // repairResult is the repair decision for a managed node at now, as disruption's repair resolves it: from the policy
 // matches on the entry of the Node its NodeClaim's entry links, with tolerations measured from no earlier than the end
 // of the last reboot.
-func repairResult(nodes *clusternode.Store, e nodeclaim.Entry, now time.Time) repair.Result {
-	if e.Derived.Linked.Node == nil {
-		return repair.Result{}
-	}
-	node, ok := nodes.Get(e.Derived.Linked.Node.Name, client.UnsafeDisableDeepCopy)
-	if !ok {
+func repairResult(e *nodeclaim.Entry, now time.Time) repair.Result {
+	matches := e.Derived.Linked.RepairPolicyMatches
+	if len(matches) == 0 {
 		return repair.Result{}
 	}
 	var rebootFinishedAt time.Time
-	for _, c := range e.Object.Status.Conditions {
-		if c.Type == v1.ConditionTypeRebooting && c.Status == metav1.ConditionFalse {
+	for i := range e.Object.Status.Conditions {
+		if c := &e.Object.Status.Conditions[i]; c.Type == v1.ConditionTypeRebooting && c.Status == metav1.ConditionFalse {
 			rebootFinishedAt = c.LastTransitionTime.Time
 		}
 	}
-	return repair.Resolve(node.Derived.RepairPolicyMatches, now, rebootFinishedAt)
+	return repair.Resolve(matches, now, rebootFinishedAt)
 }
