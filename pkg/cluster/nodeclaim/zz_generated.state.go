@@ -10,6 +10,27 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
+// priceInputsSubset is the subset of the entries of the NodeClaim store that priceInputs holds.
+var priceInputsSubset = state.SubsetSpec[string, *v1.NodeClaim, Derived, priceInputs]{
+	Of: func(_ string, e Entry) priceInputs {
+		var s priceInputs
+		s.NodeClaim = e.Object
+		s.NodeClassEvaluated = e.Derived.NodeClassEvaluated
+		s.PricedInstanceType = state.VersionedOf(Fields.PricedInstanceType, e)
+		s.PriceOverlays = state.VersionedOf(Fields.PriceOverlays, e)
+		return s
+	},
+	ReadsDerived: []int{Fields.PricedInstanceType.Slot(), Fields.PriceOverlays.Slot(), Fields.NodeClassEvaluated.Slot()},
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a priceInputs) Equal(b priceInputs) bool {
+	return a.NodeClaim == b.NodeClaim &&
+		a.NodeClassEvaluated == b.NodeClassEvaluated &&
+		a.PricedInstanceType.Version == b.PricedInstanceType.Version &&
+		a.PriceOverlays.Version == b.PriceOverlays.Version
+}
+
 // Equal reports whether a and b are equal, field by field.
 func (a disruptionInputs) Equal(b disruptionInputs) bool {
 	return a.Launched == b.Launched &&
