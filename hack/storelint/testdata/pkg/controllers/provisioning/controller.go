@@ -42,6 +42,8 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 func (c *Controller) Reconcile(ctx context.Context) {
 	c.state.NodeClaims.Feed("a", nil) // want `c.state.NodeClaims.Feed feeds a store, which is a hydrator's write`
 	c.state.Publisher.Publish(nil)    // want `c.state.Publisher.Publish is a hydrator's write`
+	_ = cluster.NewPublisher(nil)     // want `cluster.NewPublisher builds Publisher, a hydrator`
+	_ = c.state.PublisherOf()         // want `c.state.PublisherOf builds Publisher, a hydrator`
 	_ = c.state.Publisher.Published() // want `c.state.Publisher.Published is a hydrator's write`
 }
 

@@ -22,4 +22,6 @@ func TestController(t *testing.T) {
 	_ = NewController(s).Register(context.Background(), m)
 	_ = nodeclaim.Fields.Usage.Holds(store)
 	store.Feed("a", nil) // want `store.Feed feeds a store, which is a hydrator's write`
+	// A spec may build a hydrator, to drive it.
+	_ = cluster.NewPublisher(store)
 }

@@ -217,7 +217,9 @@ operatorpkg's `statelint`, which it runs too: `buildsite` (a store,
 `buildercall`, `storeadd` (a shared store is added to a manager only by
 `cluster.State`), `clusterwrite`, `nodefacts`, `register` (controllers are
 registered only through `cluster.State.RegisterControllers`),
-`hydratorwrite`, `clusterio` (`pkg/cluster` makes no API writes),
+`hydratorwrite`, `hydratornew` (a hydrator's constructor, such as
+`prediction.NewWriter`, is called only in `pkg/cluster`, `pkg/test` and
+tests), `clusterio` (`pkg/cluster` makes no API writes),
 `holdsclaim` (one package claims each field's `Holds`), `spelledout` (the
 kind's generated alias) and `subsetvalue` (a `SubsetOf` value is a comparable
 scalar or a `+state:equal` type). Its package doc describes each.

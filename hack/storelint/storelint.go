@@ -31,6 +31,8 @@ limitations under the License.
 //   - register: a controller of pkg/controllers is registered only through cluster.State.RegisterControllers.
 //   - hydratorwrite: pkg/controllers never calls a hydrator's write API: a store's Feed, or a method of a pkg/cluster
 //     type marked //storelint:hydrator.
+//   - hydratornew: outside pkg/cluster, tests and pkg/test's helpers, nothing calls a hydrator's constructor, a
+//     pkg/cluster function or method that returns a type marked //storelint:hydrator, such as prediction.NewWriter.
 //   - clusterio: pkg/cluster makes no API writes, publishes no events, and takes no client or recorder that could.
 //   - holdsclaim: each HoldableField's Holds is called from one package.
 //   - spelledout: a state.Reader, state.Entry or state.Change is named by the kind's generated alias.
@@ -56,6 +58,7 @@ const (
 	karpenterPkg   = "sigs.k8s.io/karpenter"
 	clusterPkg     = karpenterPkg + "/pkg/cluster"
 	controllersPkg = karpenterPkg + "/pkg/controllers"
+	testPkg        = karpenterPkg + "/pkg/test"
 	nodePkg        = clusterPkg + "/node"
 	nodeClaimPkg   = clusterPkg + "/nodeclaim"
 	managerPkg     = "sigs.k8s.io/controller-runtime/pkg/manager"
@@ -92,6 +95,7 @@ var rules = []rule{
 	{name: "nodefacts", doc: "reports a node fact NodeView owns read straight from a node entry outside pkg/cluster", check: checkNodeEntryFields},
 	{name: "register", doc: "reports a controller registered other than through cluster.State.RegisterControllers", check: checkRegister},
 	{name: "hydratorwrite", doc: "reports a hydrator's write API called from pkg/controllers", facts: []analysis.Fact{new(hydrator)}, check: checkHydratorWrites},
+	{name: "hydratornew", doc: "reports a hydrator's constructor called outside pkg/cluster, pkg/test and tests", facts: []analysis.Fact{new(constructsHydrator)}, check: checkHydratorConstructors},
 	{name: "clusterio", doc: "reports an API write, or a client that can write, in pkg/cluster", check: checkClusterIO},
 	{name: "holdsclaim", doc: "reports a HoldableField whose Holds a second package calls", facts: []analysis.Fact{new(holdsClaims)}, check: checkHoldsClaims},
 	{name: "spelledout", doc: "reports a spelled-out state.Reader, state.Entry or state.Change rather than the kind's generated alias", check: checkSpelledOut},
@@ -144,6 +148,12 @@ func inCluster(path string) bool {
 // inControllers returns whether path is pkg/controllers or one of its subpackages.
 func inControllers(path string) bool {
 	return path == controllersPkg || strings.HasPrefix(path, controllersPkg+"/")
+}
+
+// inTestHelpers returns whether path is pkg/test or one of its subpackages, whose helpers build the hydrators a spec
+// drives.
+func inTestHelpers(path string) bool {
+	return path == testPkg || strings.HasPrefix(path, testPkg+"/")
 }
 
 // inState returns whether path is the state package or one of its subpackages.

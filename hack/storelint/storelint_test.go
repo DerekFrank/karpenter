@@ -31,7 +31,7 @@ import (
 // TestRules checks each rule with a passing and a failing case, on testdata that builds on the real state package,
 // controller-runtime and k8s.io/api: where stores are built and pkg/cluster builders called, shared stores added to the
 // manager, objects pkg/cluster values share written, node facts read from node entries, controllers registered,
-// hydrators written from pkg/controllers, API writes from pkg/cluster, HoldableFields claimed by two packages,
+// hydrators written from pkg/controllers, hydrators built outside pkg/cluster and pkg/test, API writes from pkg/cluster, HoldableFields claimed by two packages,
 // spelled-out state types, and SubsetOf values without a generated Equal.
 func TestRules(t *testing.T) {
 	analysistest.Run(packageFacts{t}, module(t), storelint.Analyzer, "./...")

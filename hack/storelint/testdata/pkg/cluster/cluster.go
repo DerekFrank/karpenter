@@ -109,9 +109,17 @@ func (s *State) own(v *NodeView) {
 // Publisher publishes instance types into cluster state from outside the informers.
 //
 //storelint:hydrator
-type Publisher struct { // want Publisher:"hydrator"
+type Publisher struct { // want Publisher:"hydrator" Publisher:"hydrator"
 	store *state.Store[string, *corev1.Node, nodeclaim.Derived]
 }
+
+// NewPublisher is the Publisher's constructor, which only pkg/cluster and pkg/test's helpers call.
+func NewPublisher(store *state.Store[string, *corev1.Node, nodeclaim.Derived]) *Publisher {
+	return &Publisher{store: store}
+}
+
+// PublisherOf is a method that constructs a Publisher, which only pkg/cluster and pkg/test's helpers call.
+func (s *State) PublisherOf() *Publisher { return NewPublisher(s.NodeClaims) }
 
 // Publish feeds the store.
 func (p *Publisher) Publish(node *corev1.Node) { p.store.Feed("a", node) }
