@@ -20,6 +20,8 @@ package counter
 
 import (
 	"context"
+	"sync"
+	"time"
 
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
@@ -27,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -43,12 +46,23 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
+// MinPatchInterval is the least time between two of the controller's status patches of a NodePool. A NodePool's usage
+// changes with every NodeClaim launched, registered or deleted, and each patch is a NodePool update that every
+// controller watching NodePools reconciles, so a NodePool's changes within the interval coalesce into one patch at its
+// end. The status the controller publishes is at most MinPatchInterval behind its usage, as it was when the controller
+// polled each NodePool at this interval; a NodePool whose usage doesn't change is never reconciled.
+var MinPatchInterval = 5 * time.Second
+
 // Controller for the resource
 type Controller struct {
+	clock clock.Clock
 	// kubeClient only writes: NodePools are read through nodePools.
 	kubeClient    writer
 	cloudProvider cloudprovider.CloudProvider
 	nodePools     *clusternodepool.Store
+	// patched is when the controller last patched each NodePool's status, by name, which paces its patches
+	// (MinPatchInterval). A NodePool's is dropped once cluster state doesn't hold it.
+	patched sync.Map // map[string]time.Time
 }
 
 var BaseResources = corev1.ResourceList{
@@ -65,9 +79,10 @@ type writer interface {
 }
 
 // NewController is a constructor. The controller reconciles a NodePool when it's created and whenever its fields
-// change.
-func NewController(kubeClient writer, cloudProvider cloudprovider.CloudProvider, nodePools *clusternodepool.Store) *Controller {
+// change, and patches its status at most once per MinPatchInterval.
+func NewController(clk clock.Clock, kubeClient writer, cloudProvider cloudprovider.CloudProvider, nodePools *clusternodepool.Store) *Controller {
 	return &Controller{
+		clock:         clk,
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
 		nodePools:     nodePools,
@@ -84,20 +99,31 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// The NodePool is the store's own, which the controller only reads: it patches a copy.
 	nodePool, ok := c.nodePools.Get(req.Name, client.UnsafeDisableDeepCopy)
 	if !ok {
+		c.patched.Delete(req.Name)
 		return reconcile.Result{}, nil
 	}
 	if !nodepoolutils.IsManaged(nodePool.Object, c.cloudProvider) {
 		return reconcile.Result{}, nil
 	}
 	status := statusOf(nodePool)
-	if !equality.Semantic.DeepEqual(status, published{Resources: nodePool.Object.Status.Resources, Nodes: nodePool.Object.Status.Nodes}) {
-		patched := nodePool.Object.DeepCopy()
-		patched.Status.Resources = status.Resources
-		patched.Status.Nodes = status.Nodes
-		if err := c.kubeClient.Status().Patch(ctx, patched, client.MergeFrom(nodePool.Object)); err != nil {
-			return reconcile.Result{}, client.IgnoreNotFound(err)
+	if equality.Semantic.DeepEqual(status, published{Resources: nodePool.Object.Status.Resources, Nodes: nodePool.Object.Status.Nodes}) {
+		return reconcile.Result{}, nil
+	}
+	// A patch within MinPatchInterval of the last waits for its end, when the reconcile publishes the status as it is
+	// then: the changes meanwhile, each of which wakes the NodePool again, coalesce into it.
+	now := c.clock.Now()
+	if last, ok := c.patched.Load(req.Name); ok {
+		if wait := last.(time.Time).Add(MinPatchInterval).Sub(now); wait > 0 {
+			return reconcile.Result{RequeueAfter: wait}, nil //statelint:deadline the end of the NodePool's patch interval
 		}
 	}
+	patched := nodePool.Object.DeepCopy()
+	patched.Status.Resources = status.Resources
+	patched.Status.Nodes = status.Nodes
+	if err := c.kubeClient.Status().Patch(ctx, patched, client.MergeFrom(nodePool.Object)); err != nil {
+		return reconcile.Result{}, client.IgnoreNotFound(err)
+	}
+	c.patched.Store(req.Name, now)
 	return reconcile.Result{}, nil
 }
 
