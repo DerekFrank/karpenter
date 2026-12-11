@@ -86,7 +86,8 @@ func RequireNoScheduleTaint(ctx context.Context, kubeClient writer.Client, nodeS
 			if !ok {
 				return nil
 			}
-			node := e.Object
+			// A copy of the store's Node, which the patch writes into.
+			node := e.Object.DeepCopy()
 			// If the node already has the taint, continue to the next
 			_, hasTaint := lo.Find(node.Spec.Taints, func(taint corev1.Taint) bool {
 				return taint.MatchTaint(&v1.DisruptedNoScheduleTaint)
@@ -139,7 +140,7 @@ func ClearNodeClaimsCondition(ctx context.Context, kubeClient writer.Client, nod
 			if !ok {
 				return nil
 			}
-			nodeClaim := e.Object
+			nodeClaim := e.Object.DeepCopy()
 			stored := nodeClaim.DeepCopy()
 			_ = nodeClaim.StatusConditions(status.WithClock(clk)).Clear(conditionType)
 			if !equality.Semantic.DeepEqual(stored, nodeClaim) {

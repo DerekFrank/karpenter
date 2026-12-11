@@ -61,12 +61,12 @@ func NewController(kubeClient client.Writer, cloudProvider cloudprovider.CloudPr
 
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
-	// The NodeClaim is a copy of the store's, which the controller patches.
 	e, ok := c.nodeClaims.Get(req.Name)
 	if !ok {
 		return reconcile.Result{}, nil
 	}
-	nc := e.Object
+	// A copy of the store's NodeClaim, which the controller patches.
+	nc := e.Object.DeepCopy()
 	if nc.Status.NodeName != "" {
 		ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("Node", klog.KRef("", nc.Status.NodeName)))
 	}

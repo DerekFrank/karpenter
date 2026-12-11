@@ -77,13 +77,12 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 	nc := e.Object
 	ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("NodeClaim", klog.KObj(nc)))
-	// The Node is the one the NodeClaim's entry links, which the controller woke on: a copy of the store's, which it
-	// patches.
+	// The Node is the one the NodeClaim's entry links, which the controller woke on: it patches a copy of the store's.
 	ne, ok := c.nodes.Get(nodeName)
 	if !ok {
 		return reconcile.Result{}, nil
 	}
-	n := ne.Object
+	n := ne.Object.DeepCopy()
 	stored := n.DeepCopy()
 	n.Labels = lo.Assign(n.Labels, map[string]string{
 		v1.NodeClassLabelKey(nc.Spec.NodeClassRef.GroupKind()): nc.Spec.NodeClassRef.Name,

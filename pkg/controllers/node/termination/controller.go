@@ -122,12 +122,12 @@ func NewController(clk clock.Clock, kubeClient writer.Client, cloudProvider clou
 }
 
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	// The Node is a copy of the store's, which the controller patches.
 	e, ok := c.nodes.Get(req.Name)
 	if !ok {
 		return reconcile.Result{}, nil
 	}
-	n := e.Object
+	// A copy of the store's Node, which the controller patches.
+	n := e.Object.DeepCopy()
 	if !n.GetDeletionTimestamp().IsZero() {
 		return c.finalize(ctx, n)
 	}
@@ -150,6 +150,8 @@ func (c *Controller) finalize(ctx context.Context, node *corev1.Node) (reconcile
 	if nodeutils.IgnoreDuplicateNodeClaimError(nodeutils.IgnoreNodeClaimNotFoundError(err)) != nil {
 		return reconcile.Result{}, err
 	}
+	// A copy of the store's NodeClaim, or nil, which the controller deletes and patches.
+	nodeClaim = nodeClaim.DeepCopy()
 	if nodeClaim != nil {
 		ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("NodeClaim", klog.KObj(nodeClaim)))
 		if nodeClaim.DeletionTimestamp.IsZero() {

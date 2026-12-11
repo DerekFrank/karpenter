@@ -210,12 +210,12 @@ func (c *Controller) Name() string {
 
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
-	// The NodeClaim is a copy of the store's, which the controller patches.
 	e, ok := c.nodeClaims.Get(req.Name)
 	if !ok || e.Object == nil {
 		return reconcile.Result{}, nil
 	}
-	nodeClaim := e.Object
+	// A copy of the store's NodeClaim, which the controller patches.
+	nodeClaim := e.Object.DeepCopy()
 	if nodeClaim.Status.ProviderID != "" {
 		ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("provider-id", nodeClaim.Status.ProviderID))
 	}
@@ -299,7 +299,8 @@ func (c *Controller) finalize(ctx context.Context, nodeClaim *v1.NodeClaim) (rec
 				continue
 			}
 			// We delete nodes to trigger the node finalization and deletion flow
-			if err := c.kubeClient.Delete(ctx, node); client.IgnoreNotFound(err) != nil {
+			// The client writes the response into the Node it deletes, and the Node is the store's.
+			if err := c.kubeClient.Delete(ctx, node.DeepCopy()); client.IgnoreNotFound(err) != nil {
 				return reconcile.Result{}, err
 			}
 		}

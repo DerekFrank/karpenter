@@ -64,7 +64,8 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if !ok {
 		return reconcile.Result{}, nil
 	}
-	overlay := e.Object
+	// A copy of the store's NodeOverlay, which the controller patches.
+	overlay := e.Object.DeepCopy()
 	validation := clusternodeoverlay.ValidationOf(e)
 	if validation.Generation != overlay.Generation {
 		return reconcile.Result{}, nil

@@ -76,7 +76,7 @@ func (i *Initialization) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim)
 	if !nodeClaim.StatusConditions().Get(v1.ConditionTypeRegistered).IsTrue() {
 		return reconcile.Result{}, nil
 	}
-	// The Node is a copy of the store's, which initialization patches.
+	// The Node is the store's: initialization patches a copy of it.
 	node, err := nodeclaimutils.NodeForNodeClaimFrom(i.nodes, nodeClaim)
 	if err != nil {
 		nodeClaim.StatusConditions(status.WithClock(i.clock)).SetUnknownWithReason(v1.ConditionTypeInitialized, "NodeNotFound", "Node not registered with cluster")
@@ -102,7 +102,8 @@ func (i *Initialization) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim)
 		nodeClaim.StatusConditions(status.WithClock(i.clock)).SetUnknownWithReason(v1.ConditionTypeInitialized, "DRADriverPoolsNotPublished", fmt.Sprintf("DRA driver %q has not published a complete resource pool", driver))
 		return reconcile.Result{}, nil
 	}
-	stored := node.DeepCopy()
+	stored := node
+	node = node.DeepCopy()
 	node.Labels = lo.Assign(node.Labels, map[string]string{v1.NodeInitializedLabelKey: "true"})
 	if !equality.Semantic.DeepEqual(stored, node) {
 		if err = i.kubeClient.Patch(ctx, node, client.MergeFrom(stored)); err != nil {

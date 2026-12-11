@@ -87,7 +87,6 @@ func (c *Controller) Name() string {
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
 
-	// The store's copy of the buffer, which the controller changes and patches.
 	e, ok := c.buffers.Get(req.NamespacedName)
 	if !ok {
 		// The buffer was deleted; drop its virtual pods from the cache and
@@ -97,7 +96,8 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		c.trigger.TriggerReconcile()
 		return reconcile.Result{}, nil
 	}
-	cb := e.Object
+	// A copy of the store's buffer, which the controller changes and patches.
+	cb := e.Object.DeepCopy()
 
 	stored := cb.DeepCopy()
 

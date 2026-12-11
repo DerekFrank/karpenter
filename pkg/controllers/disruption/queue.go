@@ -268,7 +268,7 @@ func (q *Queue) waitOrTerminate(ctx context.Context, cmd *Command) (err error) {
 		}
 		// The queue created the replacement through the overlay, so the store holds it from then on. A replacement the
 		// store no longer holds was deleted, after an ICE error or its Node's initializationTTL expired: the error is
-		// unrecoverable, so don't requeue. The NodeClaim is a copy, since reading its conditions may change it.
+		// unrecoverable, so don't requeue. The NodeClaim is the store's, so its conditions are read as observed.
 		e, ok := q.nodeClaims.Get(cmd.Replacements[i].Name)
 		if !ok {
 			return NewUnrecoverableError(serrors.Wrap(fmt.Errorf("replacement was deleted"), "NodeClaim", klog.KRef("", cmd.Replacements[i].Name)))
@@ -277,7 +277,7 @@ func (q *Queue) waitOrTerminate(ctx context.Context, cmd *Command) (err error) {
 		// We emitted this event when disruption was blocked on launching/termination.
 		// This does not block other forms of deprovisioning, but we should still emit this.
 		q.recorder.Publish(disruptionevents.Launching(nodeClaim, string(cmd.Reason())))
-		initializedStatus := nodeClaim.StatusConditions().Get(v1.ConditionTypeInitialized)
+		initializedStatus := nodeClaim.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeInitialized)
 		if !initializedStatus.IsTrue() {
 			q.recorder.Publish(disruptionevents.WaitingOnReadiness(nodeClaim))
 			waitErrs[i] = serrors.Wrap(fmt.Errorf("nodeclaim not initialized"), "NodeClaim", klog.KRef("", nodeClaim.Name))
@@ -306,7 +306,7 @@ func (q *Queue) waitOrTerminate(ctx context.Context, cmd *Command) (err error) {
 				if !ok {
 					return nil
 				}
-				stored := e.Object
+				stored := e.Object.DeepCopy()
 				if err := nodeclaimutils.TightenTerminationTimestampAnnotation(ctx, q.kubeClient, stored, deadline); err != nil {
 					return err
 				}
@@ -384,7 +384,7 @@ func (q *Queue) markDisrupted(ctx context.Context, cmd *Command) ([]*Candidate, 
 			if !ok {
 				return nil
 			}
-			nodeClaim := e.Object
+			nodeClaim := e.Object.DeepCopy()
 			stored := nodeClaim.DeepCopy()
 			nodeClaim.StatusConditions(status.WithClock(q.clock)).SetTrueWithReason(v1.ConditionTypeDisruptionReason, string(cmd.Reason()), string(cmd.Reason()))
 			// The merge patch replaces the whole conditions list, so it's locked to the version it read: a condition

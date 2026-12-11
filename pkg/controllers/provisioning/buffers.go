@@ -106,11 +106,13 @@ func (p *Provisioner) updateBufferProvisioningStatus(ctx context.Context, result
 
 	var errs []error
 	for key, cb := range byKey {
-		stored := cb.DeepCopy()
 		newCondition := computeProvisioningCondition(cb, summary[key])
 		if newCondition == nil {
 			continue
 		}
+		// The store's buffer is the patch's base, and a copy of it what the patch writes.
+		stored := cb
+		cb = cb.DeepCopy()
 		apimeta.SetStatusCondition(&cb.Status.Conditions, *newCondition)
 		if err := p.kubeClient.Status().Patch(ctx, cb, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})); err != nil {
 			errs = append(errs, fmt.Errorf("patching buffer %q: %w", key, err))

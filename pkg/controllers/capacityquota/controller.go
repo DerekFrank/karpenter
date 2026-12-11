@@ -71,7 +71,8 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if !ok {
 		return reconcile.Result{}, nil
 	}
-	capacityQuota := e.Object
+	// A copy of the store's CapacityQuota, which the controller changes and patches.
+	capacityQuota := e.Object.DeepCopy()
 	stored := capacityQuota.DeepCopy()
 	condition := metav1.Condition{
 		Type:               autoscalingv1beta1.SelectorValidCondition,

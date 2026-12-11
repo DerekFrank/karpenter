@@ -109,8 +109,8 @@ func (c *Controller) Name() string {
 	return "static.provisioning"
 }
 
-// Reconcile creates the NodeClaims the static NodePool the request names is short of, read from a copy of the store's
-// NodePool, since reading its root condition may change it.
+// Reconcile creates the NodeClaims the static NodePool the request names is short of, read from the store's NodePool,
+// whose root condition it reads as observed.
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
 	e, ok := c.nodePools.Get(req.Name)
@@ -119,7 +119,7 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 	np := e.Object
 
-	if !nodepoolutils.IsManaged(np, c.cloudProvider) || !np.StatusConditions().Root().IsTrue() || np.Spec.Replicas == nil || !np.DeletionTimestamp.IsZero() {
+	if !nodepoolutils.IsManaged(np, c.cloudProvider) || !np.StatusConditions(status.WithObservedOnly()).Root().IsTrue() || np.Spec.Replicas == nil || !np.DeletionTimestamp.IsZero() {
 		return reconcile.Result{}, nil
 	}
 

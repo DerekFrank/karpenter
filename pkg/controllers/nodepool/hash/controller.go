@@ -68,12 +68,12 @@ func (c *Controller) Name() string {
 
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
-	// The NodePool is a copy of the store's, which the controller patches.
 	e, ok := c.nodePools.Get(req.Name)
 	if !ok {
 		return reconcile.Result{}, nil
 	}
-	np := e.Object
+	// A copy of the store's NodePool, which the controller patches.
+	np := e.Object.DeepCopy()
 	if !nodepoolutils.IsManaged(np, c.cloudProvider) {
 		return reconcile.Result{}, nil
 	}

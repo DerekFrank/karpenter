@@ -95,8 +95,8 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if !ok {
 		return reconcile.Result{}, nil
 	}
-	// If there's no associated node claim, it's not a karpenter owned node. The NodeClaim is a copy, which the
-	// controller patches.
+	// If there's no associated node claim, it's not a karpenter owned node. The NodeClaim is the store's: the
+	// controller patches a copy of it.
 	nc, err := nodeutils.NodeClaimForNodeFrom(c.nodeClaims.Reader, ne.Object)
 	if err != nil {
 		// if the nodeclaim doesn't exist, or has duplicates, ignore.
@@ -112,7 +112,8 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	// otherwise, set the pod event time to now
-	stored := nc.DeepCopy()
+	stored := nc
+	nc = nc.DeepCopy()
 	nc.Status.LastPodEventTime.Time = c.clock.Now()
 	if !equality.Semantic.DeepEqual(stored, nc) {
 		if err = c.kubeClient.Status().Patch(ctx, nc, client.MergeFrom(stored)); err != nil {

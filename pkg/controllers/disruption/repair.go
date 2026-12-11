@@ -283,14 +283,14 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 // Rebooting condition.
 func (r *Repair) commitReboot(ctx context.Context, candidate *Candidate) (bool, error) {
 	// Re-read the NodeClaim as the store holds it now, since the candidate's entry is from when the pass began: another
-	// decision may have started its reboot or deletion since. The read is a copy, which the patches write into. It
+	// decision may have started its reboot or deletion since. It copies the read, which the patches write into. It
 	// guards nothing on its own: the budget hold below admits one reboot at a time, and the optimistic locks reject a
 	// patch of a NodeClaim that changed after this read.
 	e, ok := r.nodeClaims.Get(candidate.NodeClaim.Name)
 	if !ok {
 		return false, nil
 	}
-	nodeClaim := e.Object
+	nodeClaim := e.Object.DeepCopy()
 	if nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting).IsTrue() || !nodeClaim.DeletionTimestamp.IsZero() {
 		return false, nil
 	}

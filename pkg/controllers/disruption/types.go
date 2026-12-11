@@ -236,7 +236,11 @@ func NewCandidate(ctx context.Context, podsByNode clusterpod.Reader, nodes clust
 			return nil, serrors.Wrap(fmt.Errorf("validating pod disruption, %w", err), "Node", klog.KObj(node.Node))
 		}
 	}
-	reschedulable := lo.Filter(pods, func(p *corev1.Pod, _ int) bool { return pod.IsReschedulable(p) })
+	// Copies of the reschedulable pods, since a scheduling simulation injects default topology spread constraints into
+	// the pods it schedules.
+	reschedulable := lo.FilterMap(pods, func(p *corev1.Pod, _ int) (*corev1.Pod, bool) {
+		return p.DeepCopy(), pod.IsReschedulable(p)
+	})
 	price, _ := cloudprovider.PriceNodeClaim(ctx, node.NodeClaim, instanceType)
 	return &Candidate{
 		NodeView:            node.NodeView,

@@ -67,7 +67,6 @@ func (r *Registration) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (
 		nodeClaim.StatusConditions(status.WithClock(r.clock)).Set(*cond)
 		return reconcile.Result{}, nil
 	}
-	// The Node is a copy of the store's, which registration patches.
 	node, err := nodeclaimutils.NodeForNodeClaimFrom(r.nodes, nodeClaim)
 	if err != nil {
 		if nodeclaimutils.IsNodeNotFoundError(err) {
@@ -80,6 +79,8 @@ func (r *Registration) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (
 		}
 		return reconcile.Result{}, fmt.Errorf("getting node for nodeclaim, %w", err)
 	}
+	// A copy of the store's Node, which registration patches.
+	node = node.DeepCopy()
 	_, hasStartupTaint := lo.Find(node.Spec.Taints, func(t corev1.Taint) bool {
 		return t.MatchTaint(&v1.UnregisteredNoExecuteTaint)
 	})

@@ -609,7 +609,10 @@ func (p *Provisioner) CurrentlyReschedulablePods(ctx context.Context, nodes ...n
 	if err != nil {
 		return nil, fmt.Errorf("tracking PodDisruptionBudgets, %w", err)
 	}
-	return lo.Filter(pods, func(pod *corev1.Pod, _ int) bool { return pdbs.IsCurrentlyReschedulable(pod, p.clock, p.recorder) }), nil
+	// Copies, since the scheduler injects default topology spread constraints into the pods it schedules.
+	return lo.FilterMap(pods, func(pod *corev1.Pod, _ int) (*corev1.Pod, bool) {
+		return pod.DeepCopy(), pdbs.IsCurrentlyReschedulable(pod, p.clock, p.recorder)
+	}), nil
 }
 
 // PDBs returns the PodDisruptionBudgets the provisioner reads, which disruption's simulations read too.

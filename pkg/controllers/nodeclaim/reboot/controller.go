@@ -131,12 +131,12 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 }
 
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	// The NodeClaim is a copy of the store's, which the controller patches.
 	e, ok := c.nodeClaims.Get(req.Name)
 	if !ok {
 		return reconcile.Result{}, nil
 	}
-	return c.reconcile(ctx, e.Object)
+	// A copy of the store's NodeClaim, which the controller patches.
+	return c.reconcile(ctx, e.Object.DeepCopy())
 }
 
 func (c *Controller) reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {
@@ -157,6 +157,8 @@ func (c *Controller) reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (re
 	}
 
 	node, err := nodeclaimutils.NodeForNodeClaimFrom(c.nodes.Reader, nodeClaim)
+	// A copy of the store's Node, which the reboot taints, labels and patches.
+	node = node.DeepCopy()
 	if err != nil {
 		if !nodeclaimutils.IsNodeNotFoundError(err) {
 			return reconcile.Result{}, err

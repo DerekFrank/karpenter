@@ -82,12 +82,12 @@ func (c *Controller) Name() string {
 
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
-	// The NodePool is a copy of the store's, which the controller patches.
 	e, ok := c.nodePools.Get(req.Name)
 	if !ok {
 		return reconcile.Result{}, nil
 	}
-	nodePool := e.Object
+	// A copy of the store's NodePool, which the controller patches.
+	nodePool := e.Object.DeepCopy()
 
 	// Ignore NodePools which aren't using a supported NodeClass, or whose NodeClass doesn't exist: the NodeClass
 	// appearing wakes the NodePool.

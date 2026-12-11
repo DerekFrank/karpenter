@@ -98,12 +98,12 @@ func (c *Controller) Name() string {
 
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
-	// The NodeClaim is a copy of the store's, which the controller patches.
 	e, ok := c.nodeClaims.Get(req.Name)
 	if !ok {
 		return reconcile.Result{}, nil
 	}
-	nodeClaim := e.Object
+	// A copy of the store's NodeClaim, which the controller patches.
+	nodeClaim := e.Object.DeepCopy()
 	if nodeClaim.Status.NodeName != "" {
 		ctx = log.IntoContext(ctx, log.FromContext(ctx).WithValues("Node", klog.KRef("", nodeClaim.Status.NodeName)))
 	}
@@ -117,7 +117,7 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if !ok {
 		return reconcile.Result{}, nil
 	}
-	// The NodePool is a copy of the store's: drift and consolidation only read it.
+	// The NodePool is the store's: drift and consolidation only read it.
 	np, ok := c.nodePools.Get(nodePoolName)
 	if !ok {
 		return reconcile.Result{}, nil
