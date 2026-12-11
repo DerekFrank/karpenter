@@ -51,6 +51,20 @@ func heapInuse() int64 {
 	return int64(m.HeapInuse) //nolint:gosec // the heap in use fits an int64
 }
 
+// leastOf returns the least of several measurements. Work the process runs alongside a measurement, such as the suite's
+// environment catching up under load, adds to the heap it reads, while what a store retains is in every one of them:
+// the least is the closest to what the store retains.
+func leastOf(measure func() int64) int64 {
+	least := measure()
+	for range measurements - 1 {
+		least = min(least, measure())
+	}
+	return least
+}
+
+// measurements is how many times leastOf measures.
+const measurements = 5
+
 // claimHeldOnlyFields claims the holds of the held-only fields of the NodeClaims and the pods, as the provisioner and
 // the pod metrics controller do in Register: each is kept by a DerivedField of its store's entries onto themselves,
 // which a store builds only once its holds are claimed.
@@ -108,7 +122,8 @@ var _ = Describe("Retention", func() {
 			runtime.KeepAlive(f)
 			return n
 		}
-		launched, inFlight := retained(false), retained(true)
+		launched := leastOf(func() int64 { return retained(false) })
+		inFlight := leastOf(func() int64 { return retained(true) })
 		GinkgoWriter.Printf("HeapInuse retained per launched NodeClaim: %d B created launched, %d B created in flight\n", launched, inFlight)
 		// Anything kept per instance type the NodeClaim names, 600 of them, takes over 32KB.
 		Expect(inFlight-launched).To(BeNumerically("<=", 32<<10), "the heap a NodeClaim created in flight retains once launched, beyond one created launched")
@@ -155,7 +170,8 @@ var _ = Describe("Retention", func() {
 			runtime.KeepAlive(f)
 			return n
 		}
-		final, updated := retained(false), retained(true)
+		final := leastOf(func() int64 { return retained(false) })
+		updated := leastOf(func() int64 { return retained(true) })
 		GinkgoWriter.Printf("HeapInuse retained per pod: %d B created in its final version, %d B created pending and updated\n", final, updated)
 		// A superseded version of a pod takes over 16KB.
 		Expect(updated-final).To(BeNumerically("<=", 8<<10), "the heap a pod created pending and updated retains, beyond one created in its final version")
