@@ -16,7 +16,7 @@ may write it, and how controllers start on it.
   descriptors, its handles, and its hydrators. Inside a subpackage, names drop
   the kind the package name carries: `Store`, `Entry`, `Derived`, `Reader`,
   `Index[V]`, `Fields` and `New`. `state-gen` writes the `Entry`, `Reader`,
-  `Change` and `Fields` of a `+state:derived` kind in `zz_generated.state.go`.
+  `Store` and `Fields` of a `+state:derived` kind in `zz_generated.state.go`.
   One run writes every package's: the `//go:generate` in the root
   `generate.go`, which `go generate ./...` runs. A package needs no directive
   of its own; its markers are enough.
@@ -132,14 +132,14 @@ may write it, and how controllers start on it.
   order `New` builds them; a `NewStore` with a `DerivedField` from one joins
   it too, and the instance type and offering stores join it `WithGate`.
   There's no list of stores to keep. After the stores, `New` adds the
-  Karpenter hooks (`hydration.go`): `Await("PVCs")` for the PVC driver
-  feed's initial list; `Await("DeviceAllocations")` without
-  `--ignore-dra-requests`; `Await("Predictions")` with the
-  `PredictionEnabled` feature gate; `AwaitPending("InstanceTypes")` for the
-  instance type feed's first attempt at every NodeClass's current
-  generation, published or failed; and, with the NodeOverlay feature gate,
-  `AwaitPending("NodeOverlays")` for the evaluation of every published
-  NodeClass a NodePool references.
+  Karpenter hooks (`hydration.go`), each a `Gate.Await(name, pending)`, whose
+  `pending` names what's still awaited, or "" once nothing is: `"PVCs"` for
+  the PVC driver feed's initial list; `"DeviceAllocations"` without
+  `--ignore-dra-requests`; `"Predictions"` with the `PredictionEnabled`
+  feature gate; `"InstanceTypes"` for the instance type feed's first attempt
+  at every NodeClass's current generation, published or failed; and, with the
+  NodeOverlay feature gate, `"NodeOverlays"` for the evaluation of every
+  published NodeClass a NodePool references.
 - **`cluster.State.RegisterHydrators` adds the shared stores to the manager
   and registers the hydrators** through `Gate.RegisterHydrators`, which
   start at once. The controllers are registered only through
@@ -169,8 +169,8 @@ may write it, and how controllers start on it.
 
 - **Read-only code takes `<kind>.Reader`**, the generated alias, such as
   `nodeclaim.Reader` or `pod.Reader`, never the kind's `*Store`, and names
-  entries and changes by the kind's `Entry` and `Change`, never a spelled-out
-  `state.Reader[...]`, `state.Entry[...]` or `state.Change[...]`.
+  entries by the kind's `Entry`, never a spelled-out `state.Reader[...]` or
+  `state.Entry[...]`.
 - **A node's facts are read through its `NodeView`**
   (`nodeclaim.ViewOfNodeClaim(e)`, `nodeclaim.ViewOfNode(e)`): outside
   `pkg/cluster`, never from a NodeClaim entry's `Derived.Linked.Node`, nor the
