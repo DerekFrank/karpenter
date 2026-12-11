@@ -92,6 +92,21 @@ func ForNodePool(nodePoolName string) client.ListOption {
 	return client.MatchingLabels(map[string]string{v1.NodePoolLabelKey: nodePoolName})
 }
 
+// NodePoolIndex is the cache index of NodeClaims by NodePool label, which IndexNodePool computes.
+const NodePoolIndex = "metadata.labels.nodepool"
+
+func IndexNodePool(o client.Object) []string {
+	if nodePool, ok := o.GetLabels()[v1.NodePoolLabelKey]; ok {
+		return []string{nodePool}
+	}
+	return nil
+}
+
+// ForNodePoolIndex lists, from a cache, only the NodePool's NodeClaims.
+func ForNodePoolIndex(nodePoolName string) client.ListOption {
+	return client.MatchingFields{NodePoolIndex: nodePoolName}
+}
+
 func ForNodeClass(nodeClass status.Object) client.ListOption {
 	return client.MatchingFields{
 		"spec.nodeClassRef.group": object.GVK(nodeClass).Group,

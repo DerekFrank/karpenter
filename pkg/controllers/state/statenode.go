@@ -668,8 +668,9 @@ func RequireNoScheduleTaint(ctx context.Context, kubeClient client.Client, addTa
 	return multierr.Combine(errs...)
 }
 
-// ClearNodeClaimsCondition will remove the conditionType from the NodeClaim status of the provided statenodes
-func ClearNodeClaimsCondition(ctx context.Context, kubeClient client.Client, clk clock.Clock, conditionType string, nodes ...*StateNode) error {
+// ClearNodeClaimsCondition will remove the conditionType from the NodeClaim status of the provided statenodes. A
+// NodeClaim whose DisruptionReason it clears stops counting as leaving toward its NodePool.
+func (c *Cluster) ClearNodeClaimsCondition(ctx context.Context, kubeClient client.Client, clk clock.Clock, conditionType string, nodes ...*StateNode) error {
 	errs := make([]error, len(nodes))
 	workqueue.ParallelizeUntil(ctx, len(nodes), len(nodes), func(i int) {
 		if !nodes[i].Initialized() || nodes[i].NodeClaim == nil {
@@ -682,8 +683,14 @@ func ClearNodeClaimsCondition(ctx context.Context, kubeClient client.Client, clk
 			}
 			stored := nodeClaim.DeepCopy()
 			_ = nodeClaim.StatusConditions(status.WithClock(clk)).Clear(conditionType)
-			if !equality.Semantic.DeepEqual(stored, nodeClaim) {
-				return kubeClient.Status().Patch(ctx, nodeClaim, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{}))
+			if equality.Semantic.DeepEqual(stored, nodeClaim) {
+				return nil
+			}
+			if e := kubeClient.Status().Patch(ctx, nodeClaim, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})); e != nil {
+				return e
+			}
+			if conditionType == v1.ConditionTypeDisruptionReason {
+				c.NodePoolState.UnmarkLeaving(nodeClaim.Labels[v1.NodePoolLabelKey], nodeClaim.Name)
 			}
 			return nil
 		}); err != nil {
