@@ -17,6 +17,9 @@ may write it, and how controllers start on it.
   the kind the package name carries: `Store`, `Entry`, `Derived`, `Reader`,
   `Index[V]`, `Fields` and `New`. `state-gen` writes the `Entry`, `Reader`,
   `Change` and `Fields` of a `+state:derived` kind in `zz_generated.state.go`.
+  One run writes every package's: the `//go:generate` in the root
+  `generate.go`, which `go generate ./...` runs. A package needs no directive
+  of its own; its markers are enough.
 - **The subpackages import each other in one order:** `pvc`; `pod`, whose
   `Volumes` read the PVCs' drivers; `daemonset`, which imports no `pvc`;
   `node`, which holds the CSINodes too and counts each Node's

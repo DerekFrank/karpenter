@@ -44,8 +44,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 )
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 // Derived are the fields derived about a Node from other stores, and from its own conditions. It has no NodeClaim:
 // from a Node to its NodeClaim, follow the Node's owner reference (OwnerNodeClaim) and Get the NodeClaim.
 //

@@ -20,8 +20,6 @@ limitations under the License.
 // controller carries it out and hands back a terminal outcome. See designs/reboot-node-action.md.
 package reboot
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 import (
 	"context"
 	"fmt"

@@ -32,8 +32,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 )
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 // Derived are a DaemonSet's derived fields.
 //
 // +state:derived:store=DaemonSet,key=types.NamespacedName,object=*appsv1.DaemonSet

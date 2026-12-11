@@ -16,8 +16,6 @@ limitations under the License.
 
 package validation
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 import (
 	"context"
 

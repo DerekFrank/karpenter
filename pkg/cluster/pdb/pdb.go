@@ -18,8 +18,6 @@ limitations under the License.
 // pkg/cluster/AGENTS.md.
 package pdb
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 import (
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"

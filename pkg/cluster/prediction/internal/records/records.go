@@ -18,8 +18,6 @@ limitations under the License.
 // what its Writer, a hydrator, feeds.
 package records
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 import (
 	"time"
 

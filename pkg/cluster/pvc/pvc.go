@@ -18,8 +18,6 @@ limitations under the License.
 // and feeds them. See pkg/cluster/AGENTS.md.
 package pvc
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 import (
 	"k8s.io/apimachinery/pkg/types"
 

@@ -16,8 +16,6 @@ limitations under the License.
 
 package counter
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 import (
 	"context"
 	"sync"

@@ -17,6 +17,8 @@ A file for [guiding coding agents](https://agents.md/).
 - **Lint/codegen:** `make verify`
   - Runs `go generate`, CRD validation scripts, `go vet`, and golangci-lint.
     Fails if it leaves a diff, so run it after changing APIs in `pkg/apis`.
+  - After changing `+state` markers, `go generate .` (the root `generate.go`)
+    reruns only state-gen, over every package at once.
 - **Everything (pre-commit):** `make presubmit`
 - **E2E:** `TEST_SUITE=<suite> make e2etests` (needs a cluster with the KWOK
   provider installed: `make install-kwok apply`)

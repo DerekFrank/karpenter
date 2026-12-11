@@ -31,8 +31,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 )
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 // Derived is what's derived of a NodeOverlay.
 //
 // +state:derived:store=NodeOverlay,key=string,object=*v1alpha1.NodeOverlay

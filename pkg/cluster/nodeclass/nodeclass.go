@@ -33,8 +33,6 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 )
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 // Derived are the fields derived about a NodeClass: the instance type feed's progress on it (FeedProgress).
 // Each is a held-only field of the NodeClass's entry (+state:holds), written by its one writer with a write that
 // reads no other: it goes with the NodeClass, so a NodeClass recreated under the name never reads its predecessor's.

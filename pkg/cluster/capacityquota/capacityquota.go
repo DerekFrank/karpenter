@@ -47,8 +47,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 // Derived are the fields derived about each CapacityQuota, on its entry, by name.
 //
 // +state:derived:store=CapacityQuota,key=string,object=*autoscalingv1beta1.CapacityQuota

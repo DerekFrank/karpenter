@@ -33,8 +33,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 // NodePoolFields are the fields derived about each NodePool, on its entry, so that a reservation against the NodePool's
 // node limit is admitted atomically with the counts it checks.
 //

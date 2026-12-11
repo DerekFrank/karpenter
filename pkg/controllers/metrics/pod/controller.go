@@ -16,8 +16,6 @@ limitations under the License.
 
 package pod
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 import (
 	"context"
 	"fmt"

@@ -75,8 +75,6 @@ type Offering struct {
 	Generation int64
 }
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 // Derived are the fields derived about an instance type.
 //
 // +state:derived:store=InstanceType,key=Key,object=Object

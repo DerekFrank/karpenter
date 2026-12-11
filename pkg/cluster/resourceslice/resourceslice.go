@@ -18,8 +18,6 @@ limitations under the License.
 // published their pools. See pkg/cluster/AGENTS.md.
 package resourceslice
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 import (
 	"github.com/samber/lo"
 	resourcev1 "k8s.io/api/resource/v1"

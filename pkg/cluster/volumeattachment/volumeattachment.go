@@ -18,8 +18,6 @@ limitations under the License.
 // See pkg/cluster/AGENTS.md.
 package volumeattachment
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 import (
 	storagev1 "k8s.io/api/storage/v1"
 

@@ -18,8 +18,6 @@ limitations under the License.
 // sources that wake a buffer on the PodTemplate or workload it resolves. See pkg/cluster/AGENTS.md.
 package capacitybuffer
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 import (
 	"context"
 	"iter"

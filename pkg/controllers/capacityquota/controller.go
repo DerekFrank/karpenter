@@ -18,8 +18,6 @@ limitations under the License.
 // which it derives from the CapacityQuota's spec.
 package capacityquota
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 import (
 	"context"
 

@@ -16,8 +16,6 @@ limitations under the License.
 
 package termination
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 import (
 	"context"
 	stderrors "errors"

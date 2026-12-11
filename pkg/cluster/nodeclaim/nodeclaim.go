@@ -43,8 +43,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 )
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 // Derived are the fields derived about a NodeClaim from other stores. A managed node reads only its NodeClaim's entry.
 //
 // +state:derived:store=NodeClaim,key=string,object=*v1.NodeClaim

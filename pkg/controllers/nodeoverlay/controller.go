@@ -18,8 +18,6 @@ limitations under the License.
 // evaluation in cluster state holds on its entry.
 package nodeoverlay
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 import (
 	"context"
 

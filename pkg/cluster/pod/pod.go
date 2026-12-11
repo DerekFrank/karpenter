@@ -38,8 +38,6 @@ import (
 	volumeutil "sigs.k8s.io/karpenter/pkg/utils/volume"
 )
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
 // Derived are the fields derived about a pod.
 //
 // +state:derived:store=Pod,key=types.NamespacedName,object=*corev1.Pod
