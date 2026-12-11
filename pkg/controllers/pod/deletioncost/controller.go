@@ -38,7 +38,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/source"
@@ -153,7 +152,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 
 	// RankNodes reads the nodes from cluster state; skip the NodePool lookups when there are none. A node appearing
 	// wakes the controller.
-	if _, ok := first(c.nodeClaims.List(client.UnsafeDisableDeepCopy)); !ok {
+	if _, ok := first(c.nodeClaims.List()); !ok {
 		return reconciler.Result{}, nil
 	}
 

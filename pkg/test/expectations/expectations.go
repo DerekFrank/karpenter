@@ -1094,7 +1094,7 @@ func ExpectNodeClaims(ctx context.Context, c client.Client) []*v1.NodeClaim {
 // PodSchedulingOf returns what the provisioner decided about the pod the pod store holds under the namespaced name,
 // from its entry, or none for a pod it doesn't hold.
 func PodSchedulingOf(pods *clusterpod.Store, pod types.NamespacedName) clusterpod.SchedulingFields {
-	e, ok := pods.Get(pod, client.UnsafeDisableDeepCopy)
+	e, ok := pods.Get(pod)
 	if !ok {
 		return clusterpod.SchedulingFields{}
 	}
@@ -1105,12 +1105,12 @@ func PodSchedulingOf(pods *clusterpod.Store, pod types.NamespacedName) clusterpo
 // counts more than the scheduler's existing capacity, which skips deleting nodes. Their objects are the stores'.
 func NodeViews(cluster karpentercluster.State) iter.Seq[clusternodeclaim.NodeView] {
 	return func(yield func(clusternodeclaim.NodeView) bool) {
-		for _, e := range cluster.NodeClaims.List(client.UnsafeDisableDeepCopy) {
+		for _, e := range cluster.NodeClaims.List() {
 			if clusternodeclaim.Launched(e) && !yield(clusternodeclaim.ViewOfNodeClaim(e, cluster.Nodes.Reader)) {
 				return
 			}
 		}
-		for _, e := range clusternode.UnmanagedNodes(cluster.Nodes.Reader, client.UnsafeDisableDeepCopy) {
+		for _, e := range clusternode.UnmanagedNodes(cluster.Nodes.Reader) {
 			if !yield(clusternodeclaim.ViewOfNode(e)) {
 				return
 			}
@@ -1120,7 +1120,7 @@ func NodeViews(cluster karpentercluster.State) iter.Seq[clusternodeclaim.NodeVie
 
 // ExpectNodeViewExists returns the view of the node whose Node is node: the launched NodeClaim's entry that links
 // it, or its own entry for an unmanaged Node, once cluster state shows one, since the link settles asynchronously. Its
-// objects are copies.
+// objects are the stores'.
 func ExpectNodeViewExists(cluster karpentercluster.State, node *corev1.Node) clusternodeclaim.NodeView {
 	GinkgoHelper()
 	var view clusternodeclaim.NodeView
@@ -1163,7 +1163,7 @@ func ExpectNominated(ctx context.Context, nomination *clusternodeclaim.Nominatio
 }
 
 // ExpectNodeClaimEntryExists returns the entry of the NodeClaim named nodeClaim's name in the NodeClaim store. Its
-// object is a copy.
+// object is the store's.
 func ExpectNodeClaimEntryExists(cluster karpentercluster.State, nodeClaim *v1.NodeClaim) clusternodeclaim.Entry {
 	GinkgoHelper()
 	e, ok := cluster.NodeClaims.Get(nodeClaim.Name)

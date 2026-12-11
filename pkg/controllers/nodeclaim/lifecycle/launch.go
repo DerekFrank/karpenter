@@ -147,7 +147,7 @@ func (l *Launch) launchNodeClaim(ctx context.Context, nodeClaim *v1.NodeClaim) (
 // scheduling without requiring access to the Karpenter logs.
 func (l *Launch) publishPodInsufficientCapacityEvents(nodeClaim *v1.NodeClaim, launchErr error) {
 	// The pods are the store's own, which it only reads.
-	for _, e := range clusterpod.BySimulatedNodeClaim.List(l.simulated, nodeClaim.Name, client.UnsafeDisableDeepCopy) {
+	for _, e := range clusterpod.BySimulatedNodeClaim.List(l.simulated, nodeClaim.Name) {
 		pod := e.Object
 		// This also skips CapacityBuffer virtual pods since they never exist in the API server
 		if pod == nil {

@@ -87,7 +87,7 @@ func unsyncedState(ctx context.Context, cloudProvider cloudprovider.CloudProvide
 func listSynced(ctx context.Context, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, s State) bool {
 	GinkgoHelper()
 	held := sets.New[string]()
-	for name, e := range s.NodeClaims.List(client.UnsafeDisableDeepCopy) {
+	for name, e := range s.NodeClaims.List() {
 		if e.Object.Status.ProviderID == "" {
 			return false
 		}
@@ -98,7 +98,7 @@ func listSynced(ctx context.Context, kubeClient client.Client, cloudProvider clo
 	nodes := &corev1.NodeList{}
 	Expect(kubeClient.List(ctx, nodes)).To(Succeed())
 	tracked := sets.New[string]()
-	for name := range s.Nodes.List(client.UnsafeDisableDeepCopy) {
+	for name := range s.Nodes.List() {
 		tracked.Insert(name)
 	}
 	for i := range nodeClaims.Items {
@@ -162,7 +162,7 @@ var _ = Describe("Node stores", func() {
 		startState(GinkgoT(), ctx, s, srcs)
 		var linked []bool
 		DeferCleanup(statetest.Notified(s.NodeClaims.Source(nil), func(r reconcile.Request) {
-			if e, ok := s.NodeClaims.Get(r.Name, client.UnsafeDisableDeepCopy); ok {
+			if e, ok := s.NodeClaims.Get(r.Name); ok {
 				linked = append(linked, e.Derived.Linked.Node != nil)
 			}
 		}))

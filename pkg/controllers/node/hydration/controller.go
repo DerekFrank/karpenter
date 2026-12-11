@@ -70,7 +70,7 @@ func NewController(kubeClient client.Writer, cloudProvider cloudprovider.CloudPr
 // holds only the cloud provider's NodeClaims.
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
-	e, ok := c.nodeClaims.Get(req.Name, client.UnsafeDisableDeepCopy)
+	e, ok := c.nodeClaims.Get(req.Name)
 	nodeName := nodeclaim.LinkedViewOfNodeClaim(e).NodeName()
 	if !ok || nodeName == "" || e.Object.Spec.NodeClassRef == nil {
 		return reconcile.Result{}, nil
@@ -146,11 +146,11 @@ func (c *Controller) nodeLabels() source.SyncingSource {
 			return nodeClassLabel{Labeled: labeled, Value: value}
 		})}
 	}), func(r reconcile.Request) []reconcile.Request {
-		e, ok := c.nodes.Get(r.Name, client.UnsafeDisableDeepCopy)
+		e, ok := c.nodes.Get(r.Name)
 		if !ok || e.Object == nil {
 			return nil
 		}
-		return lo.Map(nodeclaimutils.WithProviderID(c.nodeClaims.Reader, e.Object.Spec.ProviderID, client.UnsafeDisableDeepCopy),
+		return lo.Map(nodeclaimutils.WithProviderID(c.nodeClaims.Reader, e.Object.Spec.ProviderID),
 			func(nc *v1.NodeClaim, _ int) reconcile.Request {
 				return reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nc)}
 			})

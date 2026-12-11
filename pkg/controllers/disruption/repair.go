@@ -177,7 +177,7 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 		// Static NodePools aren't reactively scheduled, so repair can't simulate a replacement — it mirrors StaticDrift.
 		if candidate.OwnedByStaticNodePool() {
 			np := candidate.NodePool
-			e, _ := r.nodePools.Get(np.Name, client.UnsafeDisableDeepCopy)
+			e, _ := r.nodePools.Get(np.Name)
 			active := e.Derived.CreatedNodeClaims.Active
 
 			// Skip until scale-down completes: a replacement would just be surplus the deprovisioner deletes.
@@ -340,7 +340,7 @@ func (r *Repair) commitReboot(ctx context.Context, candidate *Candidate) (bool, 
 // as soon as one of its current conditions matches the provider policy set, regardless of policy toleration. The
 // threshold rounds up so one unhealthy node does not halt repair in small pools.
 func (r *Repair) breakerTripped(nodePool string) bool {
-	e, _ := r.nodePools.Get(nodePool, client.UnsafeDisableDeepCopy)
+	e, _ := r.nodePools.Get(nodePool)
 	counts := e.Derived.NodeHealth
 	thresholdValue := intstr.FromString(repairUnhealthyThreshold)
 	return counts.Unhealthy > lo.Must(intstr.GetScaledValueFromIntOrPercent(&thresholdValue, counts.Nodes, true))

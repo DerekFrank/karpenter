@@ -24,8 +24,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
 	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/overlay"
 
@@ -70,7 +68,7 @@ func ownerOf(_ types.NamespacedName, o state.Object[*corev1.Pod]) types.Namespac
 func Pod(pods Pods, e Entry) *corev1.Pod {
 	key := types.NamespacedName{Namespace: e.Object.Namespace, Name: e.Object.Name}
 	if latest := e.Derived.Latest.Pod; latest != (types.NamespacedName{}) {
-		if p, ok := pods.Get(latest, client.UnsafeDisableDeepCopy); ok && ownerOf(latest, state.Object[*corev1.Pod]{Object: p.Object}) == key {
+		if p, ok := pods.Get(latest); ok && ownerOf(latest, state.Object[*corev1.Pod]{Object: p.Object}) == key {
 			return p.Object.DeepCopy()
 		}
 	}

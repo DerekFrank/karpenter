@@ -33,7 +33,6 @@ import (
 	"go.uber.org/multierr"
 	corev1 "k8s.io/api/core/v1"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -103,14 +102,14 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 
 	var evaluatedNodePoolItems []v1.NodePool
 	var errs error
-	for name, e := range c.nodePools.List(client.UnsafeDisableDeepCopy) {
+	for name, e := range c.nodePools.List() {
 		ref := e.Object.Spec.Template.Spec.NodeClassRef
 		// The NodePool's instance types without NodeOverlays: its NodeClass's.
 		var its cloudprovider.InstanceTypes
 		ok := ref != nil
 		var published int64
 		if ok {
-			nc, _ := nodeclass.Get(c.nodeClasses, *ref, client.UnsafeDisableDeepCopy)
+			nc, _ := nodeclass.Get(c.nodeClasses, *ref)
 			published = nodeclass.ProgressOf(nc).Published
 			its, ok = instancetype.NodeClass(c.instanceTypes, *ref)
 		}

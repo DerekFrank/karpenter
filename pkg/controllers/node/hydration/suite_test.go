@@ -117,6 +117,17 @@ var _ = Describe("Hydration", func() {
 		Entry("should hydrate missing metadata onto the Node", true),
 		Entry("should ignore Nodes which aren't managed by this Karpenter instance", false),
 	)
+	It("should patch a copy of the store's Node, leaving the store's own as it was", func() {
+		nodeClaim, node := test.NodeClaimAndNode()
+		delete(node.Labels, v1.NodeClassLabelKey(nodeClaim.Spec.NodeClassRef.GroupKind()))
+		ExpectApplied(ctx, env.Client, nodeClaim)
+		node = nodeclaimutils.UpdateNodeOwnerReferences(nodeClaim, node)
+		ExpectApplied(ctx, env.Client, node)
+		ExpectStoreObjectUnchangedBy(nodeStore, node.Name, func() {
+			ExpectReconcileSucceeded(ctx, hydrationController, client.ObjectKeyFromObject(nodeClaim))
+		})
+		Expect(ExpectExists(ctx, env.Client, node).Labels).To(HaveKeyWithValue(v1.NodeClassLabelKey(nodeClaim.Spec.NodeClassRef.GroupKind()), nodeClaim.Spec.NodeClassRef.Name))
+	})
 })
 
 var _ = Describe("Hydration Wakes", func() {

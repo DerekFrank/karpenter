@@ -29,7 +29,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -260,7 +259,7 @@ func BenchmarkInFlightNodeClaimsRetained(b *testing.B) {
 			f.srcs.Put(nc)
 		}
 		retained += heapInUse() - before
-		if _, ok := f.cs.NodeClaims.Get(inFlight[0].Name, client.UnsafeDisableDeepCopy); !ok {
+		if _, ok := f.cs.NodeClaims.Get(inFlight[0].Name); !ok {
 			b.Fatalf("NodeClaim %s not in the store", inFlight[0].Name)
 		}
 		runtime.KeepAlive(f)

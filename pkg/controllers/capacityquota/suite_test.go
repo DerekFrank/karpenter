@@ -104,6 +104,14 @@ var _ = Describe("CapacityQuota status", func() {
 		Expect(cond.Reason).To(Equal(capacityquota.ReasonSelectorValid))
 		Expect(cond.ObservedGeneration).To(Equal(q.Generation))
 	})
+	It("should patch a copy of the store's CapacityQuota, leaving the store's own as it was", func() {
+		q := capacityQuota(&metav1.LabelSelector{MatchLabels: map[string]string{"team": "a"}})
+		ExpectApplied(ctx, env.Client, q)
+		ExpectStoreObjectUnchangedBy(quotas.Reader, q.Name, func() {
+			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(q))
+		})
+		Expect(selectorValid(q).Status).To(Equal(metav1.ConditionTrue))
+	})
 	It("should report an invalid selector, which cluster state doesn't enforce, until it's fixed", func() {
 		q := capacityQuota(invalid)
 		ExpectApplied(ctx, env.Client, q)

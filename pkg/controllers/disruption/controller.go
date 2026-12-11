@@ -50,7 +50,6 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
@@ -70,14 +69,14 @@ import (
 
 // nominated returns whether the NodeClaim's node is nominated for a pending pod now, read from the store as it is now.
 func nominated(nodeClaims *nodeclaim.Store, nodeClaimName string) bool {
-	e, ok := nodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
+	e, ok := nodeClaims.Get(nodeClaimName)
 	return ok && nodeclaim.Nominated(e)
 }
 
 // hasBufferPods returns whether the provisioner's last pass placed a virtual buffer pod on the NodeClaim's node, read
 // from the store as it is now.
 func hasBufferPods(nodeClaims *nodeclaim.Store, nodeClaimName string) bool {
-	e, _ := nodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
+	e, _ := nodeClaims.Get(nodeClaimName)
 	return nodeclaim.HasBufferPods(e)
 }
 

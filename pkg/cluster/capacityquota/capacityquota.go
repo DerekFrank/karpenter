@@ -32,7 +32,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/overlay"
@@ -307,7 +306,7 @@ func (q quotaFilter) Equal(x quotaFilter) bool {
 // Quotas returns the quotas Karpenter enforces, sorted by name. They're shared; never modify one.
 func Quotas(capacityQuotas Reader) []*Quota {
 	var quotas []*Quota
-	for _, e := range capacityQuotas.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range capacityQuotas.List() {
 		if q := e.Derived.Enforced; q != nil {
 			quotas = append(quotas, q)
 		}

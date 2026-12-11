@@ -52,7 +52,7 @@ var _ = Describe("DaemonSet overhead", func() {
 		})
 	}
 	overheadOf := func(n *corev1.Node) *node.DaemonOverhead {
-		e, _ := cs.Nodes.Get(n.Name, client.UnsafeDisableDeepCopy)
+		e, _ := cs.Nodes.Get(n.Name)
 		return e.Derived.DaemonOverhead
 	}
 	// expectOverhead waits for each Node's overhead to count cpu and pods, as resources.RequestsForPods counts them.
@@ -68,7 +68,7 @@ var _ = Describe("DaemonSet overhead", func() {
 		}
 	}
 	latestOf := func(ds *appsv1.DaemonSet) daemonset.Latest {
-		e, _ := cs.DaemonSets.Get(client.ObjectKeyFromObject(ds), client.UnsafeDisableDeepCopy)
+		e, _ := cs.DaemonSets.Get(client.ObjectKeyFromObject(ds))
 		return e.Derived.Latest
 	}
 

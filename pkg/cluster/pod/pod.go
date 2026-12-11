@@ -162,10 +162,10 @@ func IsProvisionable(pod *corev1.Pod) bool {
 }
 
 // Provisionable returns the pods that wait for the provisioner (IsProvisionable), read from pods' byProvisionable, in
-// O(pending). It takes the options Reader.List does. The index's keys may be older than an entry, so it re-checks each.
-func Provisionable(pods Reader, opts ...client.ListOption) iter.Seq2[types.NamespacedName, Entry] {
+// O(pending). The index's keys may be older than an entry, so it re-checks each.
+func Provisionable(pods Reader) iter.Seq2[types.NamespacedName, Entry] {
 	return func(yield func(types.NamespacedName, Entry) bool) {
-		for k, e := range byProvisionable.List(pods, provisionable{}, opts...) {
+		for k, e := range byProvisionable.List(pods, provisionable{}) {
 			if IsProvisionable(e.Object) && !yield(k, e) {
 				return
 			}
@@ -230,7 +230,7 @@ func UsageInputsOf(_ types.NamespacedName, e Entry) UsageInputs {
 // pods.
 func DaemonSetPod(pods Reader, daemonSet *appsv1.DaemonSet) *corev1.Pod {
 	var newest *corev1.Pod
-	for _, e := range ByDaemonSet.List(pods, client.ObjectKeyFromObject(daemonSet), client.UnsafeDisableDeepCopy) {
+	for _, e := range ByDaemonSet.List(pods, client.ObjectKeyFromObject(daemonSet)) {
 		if newest == nil || e.Object.CreationTimestamp.After(newest.CreationTimestamp.Time) ||
 			(e.Object.CreationTimestamp.Equal(&newest.CreationTimestamp) && e.Object.Name > newest.Name) {
 			newest = e.Object
@@ -242,7 +242,7 @@ func DaemonSetPod(pods Reader, daemonSet *appsv1.DaemonSet) *corev1.Pod {
 	return newest.DeepCopy()
 }
 
-// BoundTo returns copies of the pods bound to the Node named nodeName, read from pods' ByNode, or none for "", a node
+// BoundTo returns the store's pods bound to the Node named nodeName, read from pods' ByNode, or none for "", a node
 // in flight.
 func BoundTo(pods Reader, nodeName string) []*corev1.Pod {
 	if nodeName == "" {
@@ -278,7 +278,7 @@ const writeAttempts = 16
 func (p *Scheduling) write(pod types.NamespacedName, change func(*SchedulingFields)) (written SchedulingFields, ok bool) {
 	held := p.held
 	for range writeAttempts {
-		e, exists := p.pods.Get(pod, client.UnsafeDisableDeepCopy)
+		e, exists := p.pods.Get(pod)
 		if !exists {
 			return written, false
 		}

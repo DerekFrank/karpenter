@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/podevents"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -42,6 +43,7 @@ var ctx context.Context
 var podEventsController *podevents.Controller
 var env *test.Environment
 var cp *fake.CloudProvider
+var cs karpentercluster.State
 
 func TestAPIs(t *testing.T) {
 	ctx = TestContextWithLogger(t)
@@ -65,7 +67,7 @@ var _ = AfterSuite(func() {
 var _ = BeforeEach(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	env.Clock.SetTime(time.Now())
-	cs := NewClusterState(ctx, env, cp)
+	cs = NewClusterState(ctx, env, cp)
 	podEventsController = podevents.NewController(env.Clock, env.Overlay, cp, cs.Pods, cs.Nodes.Reader, cs.NodeClaims)
 })
 
@@ -103,6 +105,14 @@ var _ = Describe("PodEvents", func() {
 
 		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
 		Expect(nodeClaim.Status.LastPodEventTime.Time).To(BeEquivalentTo(timeToCheck))
+	})
+	It("should patch a copy of the store's NodeClaim, leaving the store's own as it was", func() {
+		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node, pod)
+		timeToCheck := env.Clock.Now().Truncate(time.Second)
+		ExpectStoreObjectUnchangedBy(cs.NodeClaims.Reader, nodeClaim.Name, func() {
+			ExpectReconcileSucceeded(ctx, podEventsController, client.ObjectKeyFromObject(pod))
+		})
+		Expect(ExpectExists(ctx, env.Client, nodeClaim).Status.LastPodEventTime.Time).To(BeEquivalentTo(timeToCheck))
 	})
 	It("should not set the nodeclaim lastPodEvent when the node does not exist", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, pod)

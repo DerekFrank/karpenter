@@ -143,14 +143,13 @@ func (n *Stores) Kind(ref v1.NodeClassReference) (Kind, int, bool) {
 }
 
 // Get returns the NodeClass ref names, and whether the stores hold it, as a Reader's Get does. The object is the
-// store's own with or without client.UnsafeDisableDeepCopy, since a provider's NodeClass has no DeepCopy of the
-// interface's type: never change it.
-func Get(n *Stores, ref v1.NodeClassReference, opts ...client.GetOption) (Entry, bool) {
+// store's own: never change it.
+func Get(n *Stores, ref v1.NodeClassReference) (Entry, bool) {
 	k, _, ok := n.Kind(ref)
 	if !ok {
 		return Entry{}, false
 	}
-	return k.Store.Get(ref.Name, opts...)
+	return k.Store.Get(ref.Name)
 }
 
 // Refs returns a reference to the NodeClass of each kind the provider supports named name, as a request by name
@@ -167,7 +166,7 @@ func Refs(n *Stores, name string) []v1.NodeClassReference {
 func List(n *Stores) iter.Seq2[v1.NodeClassReference, Entry] {
 	return func(yield func(v1.NodeClassReference, Entry) bool) {
 		for _, k := range n.kinds {
-			for name, e := range k.Store.List(client.UnsafeDisableDeepCopy) {
+			for name, e := range k.Store.List() {
 				if !yield(k.Ref(name), e) {
 					return
 				}

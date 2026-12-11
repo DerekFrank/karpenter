@@ -222,7 +222,7 @@ var _ = Describe("Static Provisioning Controller", func() {
 					if r.Name != nodePool.Name {
 						return
 					}
-					e, _ := cs.NodePools.Get(r.Name, client.UnsafeDisableDeepCopy)
+					e, _ := cs.NodePools.Get(r.Name)
 					if held := int64(e.Derived.NodeClaims.Active); held > replicas+1 {
 						mu.Lock()
 						overshoots = append(overshoots, fmt.Sprintf("held %d of %d replicas", held, replicas))

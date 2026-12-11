@@ -34,7 +34,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clock "k8s.io/utils/clock/testing"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/awslabs/operatorpkg/state/statetest"
@@ -211,7 +210,7 @@ func BenchmarkRepairDecision(b *testing.B) {
 				unhealthy := n * unhealthyPercent / 100
 				clusterState, _ := benchmarkCluster(ctx, b, provider, matcher, n, unhealthy, now)
 				var nodes []nodeclaim.Entry
-				for _, node := range clusterState.NodeClaims.List(client.UnsafeDisableDeepCopy) {
+				for _, node := range clusterState.NodeClaims.List() {
 					nodes = append(nodes, node)
 				}
 				if repairable := lo.CountBy(nodes, func(node nodeclaim.Entry) bool {

@@ -128,7 +128,7 @@ func (p *Provisioner) updateBufferProvisioningStatus(ctx context.Context, result
 // we also want to observe buffers that are NotReady so we can set their
 // Provisioning condition to False with the appropriate reason.
 //
-// Each is a copy from the CapacityBuffer store, which the provisioner changes and patches.
+// Each is the CapacityBuffer store's own: the provisioner patches a copy of one it changes.
 func (p *Provisioner) listAllBuffers() []*autoscalingv1beta1.CapacityBuffer {
 	return state.Objects(p.capacityBuffers.List())
 }

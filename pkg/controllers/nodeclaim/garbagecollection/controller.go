@@ -83,7 +83,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 
 	// The NodeClaims are read before the cloud provider's instances, so that a NodeClaim launched after the cloud
 	// provider listed its instances isn't a suspect. They're the store's own: a suspect is copied before it's deleted.
-	nodeClaims := state.Objects(c.nodeClaims.List(client.UnsafeDisableDeepCopy))
+	nodeClaims := state.Objects(c.nodeClaims.List())
 	cloudProviderNodeClaims, err := c.cloudProvider.List(ctx)
 	if err != nil {
 		return reconciler.Result{}, err

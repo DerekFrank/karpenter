@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -47,6 +48,7 @@ var (
 	env                          *test.Environment
 	nodePool                     *v1.NodePool
 	cp                           *fake.CloudProvider
+	cs                           karpentercluster.State
 )
 
 func TestAPIs(t *testing.T) {
@@ -60,7 +62,7 @@ var _ = BeforeSuite(func() {
 	cp = fake.NewCloudProvider()
 })
 var _ = BeforeEach(func() {
-	cs := NewClusterState(options.ToContext(ctx, test.Options()), env, cp)
+	cs = NewClusterState(options.ToContext(ctx, test.Options()), env, cp)
 	nodePoolValidationController = NewController(env.Clock, env.Overlay, cp, cs.NodePools)
 })
 var _ = AfterEach(func() {
@@ -142,6 +144,14 @@ var _ = Describe("Counter", func() {
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		Expect(nodePool.StatusConditions().Get(status.ConditionReady).IsFalse()).To(BeTrue())
 		Expect(nodePool.StatusConditions().Get(v1.ConditionTypeValidationSucceeded).IsFalse()).To(BeTrue())
+	})
+	It("should patch a copy of the store's NodePool, leaving the store's own as it was", func() {
+		nodePool.Spec.Template.Spec.Taints = []corev1.Taint{{Key: fmt.Sprintf("test.com.test.%s/test", strings.ToLower(randomdata.Alphanumeric(250))), Effect: corev1.TaintEffectNoSchedule}}
+		ExpectApplied(ctx, env.Client, nodePool)
+		ExpectStoreObjectUnchangedBy(cs.NodePools.Reader, nodePool.Name, func() {
+			ExpectReconcileSucceeded(ctx, nodePoolValidationController, client.ObjectKeyFromObject(nodePool))
+		})
+		Expect(ExpectExists(ctx, env.Client, nodePool).StatusConditions().Get(v1.ConditionTypeValidationSucceeded).IsFalse()).To(BeTrue())
 	})
 	It("should set the NodePoolValidationSucceeded status condition to false if the nodePool name is not a valid label value", func() {
 		nodePool.Name = strings.Repeat("a", 64)

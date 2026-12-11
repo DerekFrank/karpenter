@@ -22,7 +22,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/awslabs/operatorpkg/state"
 
@@ -180,7 +179,7 @@ func disrupting(Disruption, bool) Disruption { return Disruption{Nodes: 1, Disru
 // counts as disrupting, its own contribution replaces the hold in the commit that counts it. The caller Releases the
 // hold if its write definitely failed, and otherwise leaves it to ttl.
 func (d *Deletion) ReserveDisruption(nodeClaimName string, ttl time.Duration, allows func(Entry) bool) *state.Hold {
-	e, ok := d.nodeClaims.Get(nodeClaimName, client.UnsafeDisableDeepCopy)
+	e, ok := d.nodeClaims.Get(nodeClaimName)
 	if !ok {
 		return nil
 	}

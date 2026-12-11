@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodepool/hash"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -43,6 +44,7 @@ var nodePoolController *hash.Controller
 var ctx context.Context
 var env *test.Environment
 var cp *fake.CloudProvider
+var cs karpentercluster.State
 
 func TestAPIs(t *testing.T) {
 	ctx = TestContextWithLogger(t)
@@ -56,7 +58,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	cs := NewClusterState(options.ToContext(ctx, test.Options()), env, cp)
+	cs = NewClusterState(options.ToContext(ctx, test.Options()), env, cp)
 	nodePoolController = hash.NewController(env.Overlay, cp, cs.NodePools, cs.NodeClaims.Reader)
 })
 
@@ -110,6 +112,13 @@ var _ = Describe("Static Drift Hash", func() {
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		_, ok := nodePool.Annotations[v1.NodePoolHashAnnotationKey]
 		Expect(ok).To(BeFalse())
+	})
+	It("should patch a copy of the store's NodePool, leaving the store's own as it was", func() {
+		ExpectApplied(ctx, env.Client, nodePool)
+		ExpectStoreObjectUnchangedBy(cs.NodePools.Reader, nodePool.Name, func() {
+			ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
+		})
+		Expect(ExpectExists(ctx, env.Client, nodePool).Annotations).To(HaveKeyWithValue(v1.NodePoolHashAnnotationKey, nodePool.Hash()))
 	})
 	// TODO we should split this out into a DescribeTable
 	It("should update the drift hash when NodePool static field is updated", func() {

@@ -268,7 +268,7 @@ func ValidateNodeDisruptable(e nodeclaim.Entry, clk clock.Clock) error {
 	return nil
 }
 
-// ValidatePodsDisruptable returns copies of the pods bound to the managed node's Node, read from podsByNode, and an
+// ValidatePodsDisruptable returns the store's pods bound to the managed node's Node, read from podsByNode, and an
 // error if one of them cannot be disrupted.
 // This checks associated PDBs and do-not-disrupt annotations for each pod on the node.
 // ValidatePodsDisruptable takes in a recorder to emit events on the nodeclaims when the node is not a candidate

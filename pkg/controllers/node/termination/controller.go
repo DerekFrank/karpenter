@@ -379,7 +379,7 @@ func (c *Controller) hasTerminationGracePeriodElapsed(nodeTerminationTime *time.
 // pendingVolumeAttachments returns the VolumeAttachments to the Node, read-only, that its termination waits to detach.
 func (c *Controller) pendingVolumeAttachments(ctx context.Context, node *corev1.Node) ([]*storagev1.VolumeAttachment, error) {
 	// Filter out VolumeAttachments associated with not drain-able Pods
-	return filterVolumeAttachments(ctx, c.lookup, c.podsByNode, node, karpenterstate.Objects(volumeattachment.ByNode.List(c.volumeAttachments, node.Name, client.UnsafeDisableDeepCopy)), c.clock)
+	return filterVolumeAttachments(ctx, c.lookup, c.podsByNode, node, karpenterstate.Objects(volumeattachment.ByNode.List(c.volumeAttachments, node.Name)), c.clock)
 }
 
 // filterVolumeAttachments filters out storagev1.VolumeAttachments that should not block the termination
@@ -401,7 +401,7 @@ func filterVolumeAttachments(ctx context.Context, lookups *lookup.Lookup, podsBy
 	// Match on Pod -> PersistentVolumeClaim -> PersistentVolume Name <- VolumeAttachment
 	shouldFilterOutVolume := sets.New[string]()
 	for _, p := range unDrainablePods {
-		e, held := podsByNode.Get(client.ObjectKeyFromObject(p), client.UnsafeDisableDeepCopy)
+		e, held := podsByNode.Get(client.ObjectKeyFromObject(p))
 		for _, v := range p.Spec.Volumes {
 			name := volumeutil.PersistentVolumeClaimName(p, v)
 			if name == "" {

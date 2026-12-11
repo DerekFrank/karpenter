@@ -70,7 +70,7 @@ var _ = ginkgo.Describe("NodeClaim instance types", func() {
 	}
 	entry := func(name string) Entry {
 		ginkgo.GinkgoHelper()
-		e, ok := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
+		e, ok := s.NodeClaims.Get(name)
 		Expect(ok).To(BeTrue())
 		return e
 	}
@@ -84,11 +84,11 @@ var _ = ginkgo.Describe("NodeClaim instance types", func() {
 		put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
 		Eventually(func() bool { _, ok := nodeclass.Get(s.NodeClasses, ref); return ok }).Should(BeTrue())
 		seen := map[string]bool{}
-		for name := range s.NodeClaims.List(client.UnsafeDisableDeepCopy) {
+		for name := range s.NodeClaims.List() {
 			seen[name] = true
 		}
 		ginkgo.DeferCleanup(statetest.Notified(s.NodeClaims.Source(nil), func(r reconcile.Request) {
-			_, exists := s.NodeClaims.Get(r.Name, client.UnsafeDisableDeepCopy)
+			_, exists := s.NodeClaims.Get(r.Name)
 			if seen[r.Name] && exists {
 				writes++
 			}

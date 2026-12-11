@@ -27,7 +27,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	clusterdaemonset "sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 )
@@ -167,7 +166,7 @@ func BenchmarkDaemonSetPods(b *testing.B) {
 						b.StartTimer()
 					}
 					read := 0
-					for _, e := range f.cs.DaemonSets.List(client.UnsafeDisableDeepCopy) {
+					for _, e := range f.cs.DaemonSets.List() {
 						if clusterdaemonset.Pod(f.cs.Pods.Reader, e) == nil {
 							b.Fatal("no pod")
 						}

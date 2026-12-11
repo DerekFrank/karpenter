@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/hydration"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -40,6 +41,7 @@ var ctx context.Context
 var hydrationController *hydration.Controller
 var env *test.Environment
 var cloudProvider *fake.CloudProvider
+var cs karpentercluster.State
 
 func TestAPIs(t *testing.T) {
 	ctx = TestContextWithLogger(t)
@@ -55,7 +57,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = BeforeEach(func() {
-	cs := NewClusterState(ctx, env, cloudProvider)
+	cs = NewClusterState(ctx, env, cloudProvider)
 	hydrationController = hydration.NewController(env.Overlay, cloudProvider, cs.NodeClaims)
 })
 
@@ -100,4 +102,13 @@ var _ = Describe("Hydration", func() {
 		Entry("should hydrate missing metadata onto the NodeClaim", true),
 		Entry("should ignore NodeClaims which aren't managed by this Karpenter instance", false),
 	)
+	It("should patch a copy of the store's NodeClaim, leaving the store's own as it was", func() {
+		nodeClaim, _ := test.NodeClaimAndNode()
+		delete(nodeClaim.Labels, v1.NodeClassLabelKey(nodeClaim.Spec.NodeClassRef.GroupKind()))
+		ExpectApplied(ctx, env.Client, nodeClaim)
+		ExpectStoreObjectUnchangedBy(cs.NodeClaims.Reader, nodeClaim.Name, func() {
+			ExpectReconcileSucceeded(ctx, hydrationController, client.ObjectKeyFromObject(nodeClaim))
+		})
+		Expect(ExpectExists(ctx, env.Client, nodeClaim).Labels).To(HaveKeyWithValue(v1.NodeClassLabelKey(nodeClaim.Spec.NodeClassRef.GroupKind()), nodeClaim.Spec.NodeClassRef.Name))
+	})
 })

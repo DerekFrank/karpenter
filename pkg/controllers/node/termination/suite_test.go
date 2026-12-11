@@ -136,6 +136,24 @@ var _ = Describe("Termination", func() {
 			ExpectNotRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // InstanceTerminationValidation
 			ExpectNotFound(ctx, env.Client, node)
 		})
+		It("should patch a copy of the store's Node, leaving the store's own as it was", func() {
+			ExpectApplied(ctx, env.Client, node, nodeClaim)
+			Expect(env.Client.Delete(ctx, node)).To(Succeed())
+			node = ExpectNodeExists(ctx, env.Client, node.Name)
+			ExpectStoreObjectUnchangedBy(clusterState.Nodes.Reader, node.Name, func() {
+				ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Taint and Start Drain
+			})
+			Expect(ExpectNodeExists(ctx, env.Client, node.Name).Spec.Taints).To(ContainElement(v1.DisruptedNoScheduleTaint))
+		})
+		It("should patch a copy of the store's NodeClaim, leaving the store's own as it was", func() {
+			ExpectApplied(ctx, env.Client, node, nodeClaim)
+			Expect(env.Client.Delete(ctx, node)).To(Succeed())
+			node = ExpectNodeExists(ctx, env.Client, node.Name)
+			ExpectStoreObjectUnchangedBy(clusterState.NodeClaims.Reader, nodeClaim.Name, func() {
+				ExpectRequeued(ExpectReconcileSucceeded(ctx, terminationController, client.ObjectKeyFromObject(node))) // Taint and Start Drain
+			})
+			Expect(ExpectExists(ctx, env.Client, nodeClaim).DeletionTimestamp.IsZero()).To(BeFalse())
+		})
 		It("should delete nodes without nodeclaims", func() {
 			ExpectApplied(ctx, env.Client, node)
 			Expect(env.Client.Delete(ctx, node)).To(Succeed())
@@ -720,7 +738,7 @@ var _ = Describe("Termination", func() {
 			// The eviction returns no object, so the overlay can't apply it: the drain reads the pod's deletion from the
 			// pod store, which sees it after the client's cache does.
 			Eventually(func() bool {
-				e, ok := clusterState.Pods.Get(client.ObjectKeyFromObject(pod), client.UnsafeDisableDeepCopy)
+				e, ok := clusterState.Pods.Get(client.ObjectKeyFromObject(pod))
 				return ok && !e.Object.DeletionTimestamp.IsZero()
 			}).Should(BeTrue())
 

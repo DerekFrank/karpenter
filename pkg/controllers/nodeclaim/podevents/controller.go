@@ -80,7 +80,7 @@ func NewController(clk clock.Clock, kubeClient writer, cloudProvider cloudprovid
 
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	// The pod and its Node are the stores' own, which the controller only reads.
-	pe, ok := c.pods.Get(req.NamespacedName, client.UnsafeDisableDeepCopy)
+	pe, ok := c.pods.Get(req.NamespacedName)
 	if !ok {
 		return reconcile.Result{}, nil
 	}
@@ -91,7 +91,7 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
-	ne, ok := c.nodes.Get(pod.Spec.NodeName, client.UnsafeDisableDeepCopy)
+	ne, ok := c.nodes.Get(pod.Spec.NodeName)
 	if !ok {
 		return reconcile.Result{}, nil
 	}

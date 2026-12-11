@@ -411,7 +411,7 @@ func (p *Provisioner) GetPendingPods(ctx context.Context) []*corev1.Pod {
 
 // podsPending returns whether a pod waits for the provisioner, as provisionablePods reads them, without copying any.
 func (p *Provisioner) podsPending() bool {
-	for range clusterpod.Provisionable(p.pods.Reader, client.UnsafeDisableDeepCopy) {
+	for range clusterpod.Provisionable(p.pods.Reader) {
 		return true
 	}
 	return false
@@ -420,7 +420,7 @@ func (p *Provisioner) podsPending() bool {
 // pendingPodUIDs returns the UID of each pod that waits for the provisioner, as provisionablePods reads them.
 func (p *Provisioner) pendingPodUIDs() []types.UID {
 	var uids []types.UID
-	for _, e := range clusterpod.Provisionable(p.pods.Reader, client.UnsafeDisableDeepCopy) {
+	for _, e := range clusterpod.Provisionable(p.pods.Reader) {
 		uids = append(uids, e.Object.UID)
 	}
 	return uids
@@ -431,7 +431,7 @@ func (p *Provisioner) pendingPodUIDs() []types.UID {
 // scheduler relaxes a pod's preferences in place, so it gets a copy, never the store's object.
 func (p *Provisioner) provisionablePods() []*corev1.Pod {
 	var pods []*corev1.Pod
-	for _, e := range clusterpod.Provisionable(p.pods.Reader, client.UnsafeDisableDeepCopy) {
+	for _, e := range clusterpod.Provisionable(p.pods.Reader) {
 		pods = append(pods, e.Object.DeepCopy())
 	}
 	return pods
@@ -569,7 +569,7 @@ func (p *Provisioner) NewScheduler(
 // neither, for the pass: its usage isn't known, so its capacity would read free. The views share cluster state's objects and usage; the
 // scheduler copies what it adds simulated pods to.
 func (p *Provisioner) ExistingNodes() (active, deleting []nodeclaim.NodeView) {
-	for _, nc := range p.nodeClaims.List(client.UnsafeDisableDeepCopy) {
+	for _, nc := range p.nodeClaims.List() {
 		if !nodeclaim.Launched(nc) {
 			continue
 		}
@@ -584,7 +584,7 @@ func (p *Provisioner) ExistingNodes() (active, deleting []nodeclaim.NodeView) {
 			active = append(active, v)
 		}
 	}
-	for _, n := range node.UnmanagedNodes(p.nodes, client.UnsafeDisableDeepCopy) {
+	for _, n := range node.UnmanagedNodes(p.nodes) {
 		if v := nodeclaim.ViewOfNode(n); v.Deleting() {
 			deleting = append(deleting, v)
 		} else {
@@ -735,7 +735,7 @@ func (p *Provisioner) RecordResults(ctx context.Context, recorder events.Recorde
 // nodePool returns the store's NodePool by name, which the caller only reads, or a NotFound error when the store
 // doesn't hold it.
 func (p *Provisioner) nodePool(name string) (*v1.NodePool, error) {
-	e, ok := p.nodePools.Get(name, client.UnsafeDisableDeepCopy)
+	e, ok := p.nodePools.Get(name)
 	if !ok {
 		return nil, apierrors.NewNotFound(schema.GroupResource{Group: apis.Group, Resource: "nodepools"}, name)
 	}
@@ -825,7 +825,7 @@ func instanceTypeList(names []string) string {
 // copy of its template, which PodForDaemonSet changes. The DaemonSets are the store's own, read-only.
 func (p *Provisioner) getDaemonSetPods() []*corev1.Pod {
 	var pods []*corev1.Pod
-	for _, e := range p.daemonSets.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range p.daemonSets.List() {
 		d := e.Object
 		pod := daemonset.Pod(p.pods.Reader, e)
 		if pod == nil {

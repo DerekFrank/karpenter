@@ -20,7 +20,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/awslabs/operatorpkg/state"
@@ -121,7 +120,7 @@ func RegistrationHealthOf(nodePools Reader, nodePool *v1.NodePool, nodeClassGene
 // they're of: RegistrationHealth reads only those of a NodePool's current spec. Its Outcomes are the store's own, never
 // modified.
 func RegistrationOf(nodePools Reader, name string) Registration {
-	e, _ := nodePools.Get(name, client.UnsafeDisableDeepCopy)
+	e, _ := nodePools.Get(name)
 	return e.Derived.Registration
 }
 
@@ -179,7 +178,7 @@ func (h *Registrations) Record(nodePool *v1.NodePool, nodeClassGeneration int64,
 	key := RegistrationKeyOf(nodePool, nodeClassGeneration)
 	var err error
 	for range recordAttempts {
-		e, ok := h.nodePools.Get(nodePool.Name, client.UnsafeDisableDeepCopy)
+		e, ok := h.nodePools.Get(nodePool.Name)
 		if !ok {
 			return apierrors.NewNotFound(nodePoolResource, nodePool.Name)
 		}

@@ -97,7 +97,7 @@ var _ = ginkgo.Describe("DaemonOverhead", func() {
 		ginkgo.DeferCleanup(statetest.Notified(nodes.Source(nil), func(r reconcile.Request) {
 			mu.Lock()
 			defer mu.Unlock()
-			e, ok := nodes.Get(r.Name, client.UnsafeDisableDeepCopy)
+			e, ok := nodes.Get(r.Name)
 			version, existed := seen[r.Name]
 			if !ok {
 				delete(seen, r.Name)

@@ -94,7 +94,7 @@ type SourceEvent struct {
 
 // Event returns the event recorded for source, and whether there is one.
 func (s *Store) Event(source types.NamespacedName) (SourceEvent, bool) {
-	e, ok := s.records.Get(source, client.UnsafeDisableDeepCopy)
+	e, ok := s.records.Get(source)
 	if !ok || e.Object.Event == nil {
 		return SourceEvent{}, false
 	}
@@ -217,7 +217,7 @@ func (s *Store) Hydrated() bool {
 
 // predicts returns whether any workload has an active prediction.
 func (s *Store) predicts() bool {
-	for _, e := range s.records.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range s.records.List() {
 		if e.Object.Prediction != nil {
 			return true
 		}
@@ -227,7 +227,7 @@ func (s *Store) predicts() bool {
 
 // record returns source's record, the zero one if it has none.
 func (s *Store) record(source types.NamespacedName) records.Record {
-	e, _ := s.records.Get(source, client.UnsafeDisableDeepCopy)
+	e, _ := s.records.Get(source)
 	return e.Object
 }
 
@@ -237,7 +237,7 @@ func (s *Store) reset() bool {
 	defer s.write.Unlock()
 	changed := s.predicts()
 	var sources []types.NamespacedName
-	for source := range s.records.List(client.UnsafeDisableDeepCopy) {
+	for source := range s.records.List() {
 		sources = append(sources, source)
 	}
 	for _, source := range sources {
@@ -298,7 +298,7 @@ func (s *Store) active(workload WorkloadReference) (*Prediction, bool) {
 	var strongest records.Record
 	var strongestSource types.NamespacedName
 	found := false
-	for source, e := range records.ByWorkload.List(s.records.Reader, workload, client.UnsafeDisableDeepCopy) {
+	for source, e := range records.ByWorkload.List(s.records.Reader, workload) {
 		// A record that changed since the index's keys were read may no longer apply to the workload.
 		if r := e.Object; r.Prediction != nil && r.Workload == workload && (!found || stronger(source, r, strongestSource, strongest)) {
 			strongest, strongestSource, found = r, source, true

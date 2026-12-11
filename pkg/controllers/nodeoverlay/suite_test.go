@@ -35,7 +35,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
@@ -91,7 +90,7 @@ func reconcileOverlays() reconcile.Result {
 // reconcileStatuses reconciles the status controller for each NodeOverlay.
 func reconcileStatuses() {
 	GinkgoHelper()
-	for name := range cs.NodeOverlays.List(client.UnsafeDisableDeepCopy) {
+	for name := range cs.NodeOverlays.List() {
 		ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 	}
 }
@@ -190,6 +189,26 @@ var _ = Describe("Validation", func() {
 		// Check that the condition was set correctly
 		updatedOverlay := ExpectExists(ctx, env.APIServer, overlay)
 		Expect(updatedOverlay.StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
+	})
+	It("should patch a copy of the store's NodeOverlay, leaving the store's own as it was", func() {
+		overlay := test.NodeOverlay(v1alpha1.NodeOverlay{
+			Spec: v1alpha1.NodeOverlaySpec{
+				Requirements: []v1alpha1.NodeSelectorRequirement{
+					{
+						Key:      corev1.LabelInstanceTypeStable,
+						Operator: corev1.NodeSelectorOpIn,
+						Values:   []string{"default-instance-type"},
+					},
+				},
+				Weight: new(int32(10)),
+			},
+		})
+		ExpectApplied(ctx, env.Client, overlay)
+		ExpectReconciled(ctx, evaluation, reconcile.Request{})
+		ExpectStoreObjectUnchangedBy(cs.NodeOverlays.Reader, overlay.Name, func() {
+			ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{NamespacedName: types.NamespacedName{Name: overlay.Name}})
+		})
+		Expect(ExpectExists(ctx, env.APIServer, overlay).StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
 	})
 	Context("Runtime Validation", func() {
 		It("should fail validation for invalid requirements values", func() {

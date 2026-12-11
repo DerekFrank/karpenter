@@ -94,7 +94,7 @@ var _ = Describe("Node model", func() {
 	}
 	entry := func(name string) nodeclaim.Entry {
 		GinkgoHelper()
-		e, ok := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
+		e, ok := s.NodeClaims.Get(name)
 		Expect(ok).To(BeTrue())
 		return e
 	}
@@ -105,7 +105,7 @@ var _ = Describe("Node model", func() {
 	}
 	// entryOf is entry through g, for a check inside Eventually.
 	entryOf := func(g Gomega, name string) nodeclaim.Entry {
-		e, ok := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
+		e, ok := s.NodeClaims.Get(name)
 		g.Expect(ok).To(BeTrue())
 		return e
 	}
@@ -329,7 +329,7 @@ var _ = Describe("Node model", func() {
 		a := nodeClaim("a", "fake://p1")
 		byProviderID := func(providerID string) func() []string {
 			return func() []string {
-				return statetest.Keys(nodeclaim.ByProviderID.List(s.NodeClaims.Reader, providerID, client.UnsafeDisableDeepCopy))
+				return statetest.Keys(nodeclaim.ByProviderID.List(s.NodeClaims.Reader, providerID))
 			}
 		}
 		apply(a, unlaunched("b"))
@@ -352,10 +352,8 @@ var _ = Describe("Node model", func() {
 		}
 		Eventually(on("n1")).Should(ConsistOf("x", "y"))
 		Expect(clusterpod.BoundTo(s.Pods.Reader, "")).To(BeEmpty(), "a node in flight has no pods")
-		held, _ := s.Pods.Get(types.NamespacedName{Namespace: "default", Name: "x"}, client.UnsafeDisableDeepCopy)
-		for _, p := range clusterpod.BoundTo(s.Pods.Reader, "n1") {
-			Expect(p).ToNot(BeIdenticalTo(held.Object), "BoundTo copies")
-		}
+		held, _ := s.Pods.Get(types.NamespacedName{Namespace: "default", Name: "x"})
+		Expect(clusterpod.BoundTo(s.Pods.Reader, "n1")).To(ContainElement(BeIdenticalTo(held.Object)), "BoundTo returns the store's own pods")
 		// A pod's spec.nodeName is set once, so a pod moves to another Node as a new pod under its name.
 		y := pod("y", "n1", "1")
 		remove(y)
@@ -392,7 +390,7 @@ var _ = Describe("Node model", func() {
 	// viewCount counts the nodes as the scheduler reads them: each launched NodeClaim's node, and each unmanaged Node.
 	viewCount := func() int {
 		n := 0
-		for _, e := range s.NodeClaims.List(client.UnsafeDisableDeepCopy) {
+		for _, e := range s.NodeClaims.List() {
 			if nodeclaim.Launched(e) {
 				n++
 			}

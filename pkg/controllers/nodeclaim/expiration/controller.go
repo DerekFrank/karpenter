@@ -70,7 +70,7 @@ func NewController(clk clock.Clock, kubeClient client.Writer, cloudProvider clou
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
 	// The NodeClaim is the store's own, which the controller only reads: it deletes a copy.
-	e, ok := c.nodeClaims.Get(req.Name, client.UnsafeDisableDeepCopy)
+	e, ok := c.nodeClaims.Get(req.Name)
 	if !ok {
 		return reconcile.Result{}, nil
 	}

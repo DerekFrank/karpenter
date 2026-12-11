@@ -24,7 +24,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -71,7 +70,7 @@ func (c *PodController) Name() string {
 func (c *PodController) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name()) //nolint:ineffassign,staticcheck
 
-	e, ok := c.provisioner.pods.Get(req.NamespacedName, client.UnsafeDisableDeepCopy)
+	e, ok := c.provisioner.pods.Get(req.NamespacedName)
 	if !ok || !pod.IsProvisionable(e.Object) {
 		return reconcile.Result{}, nil
 	}
@@ -136,7 +135,7 @@ func (c *NodeController) Reconcile(ctx context.Context, req reconcile.Request) (
 	//nolint:ineffassign
 	ctx = injection.WithControllerName(ctx, c.Name()) //nolint:ineffassign,staticcheck
 
-	e, ok := c.nodes.Get(req.Name, client.UnsafeDisableDeepCopy)
+	e, ok := c.nodes.Get(req.Name)
 	if !ok {
 		return reconcile.Result{}, nil
 	}

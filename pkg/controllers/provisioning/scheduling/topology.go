@@ -387,7 +387,7 @@ func (t *Topology) boundPodsIn(ns string) []*corev1.Pod {
 		return pods
 	}
 	// the index's keys may be older than the pod: re-check that it's still bound
-	pods := state.Objects(state.Where(clusterpod.ByBoundNamespace.List(t.pods, ns, client.UnsafeDisableDeepCopy),
+	pods := state.Objects(state.Where(clusterpod.ByBoundNamespace.List(t.pods, ns),
 		func(e clusterpod.Entry) bool { return e.Object.Spec.NodeName != "" }))
 	t.boundPods[ns] = pods
 	return pods
@@ -441,7 +441,7 @@ func (t *Topology) countDomains(tg *TopologyGroup) error {
 		// the API Server after a Node is removed. Since pod bindings are immutable, these pods cannot be recovered, and
 		// will be deleted by the pod lifecycle garbage collector. These pods are not running, and should not impact
 		// future topology calculations.
-		e, ok := t.nodes.Get(name, client.UnsafeDisableDeepCopy)
+		e, ok := t.nodes.Get(name)
 		if !ok {
 			continue
 		}

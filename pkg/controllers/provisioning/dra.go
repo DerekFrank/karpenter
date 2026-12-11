@@ -23,7 +23,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
@@ -50,7 +49,7 @@ func (p *Provisioner) gatherResourceSlices(nodeViews []nodeclaim.NodeView) []dyn
 	}
 
 	var slices []dynamicresources.ResourceSlice
-	for _, e := range p.resourceSlices.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range p.resourceSlices.List() {
 		if ownerNode, ok := nodeOwnerName(e.Object); ok && !includedNodeNames.Has(ownerNode) {
 			continue
 		}

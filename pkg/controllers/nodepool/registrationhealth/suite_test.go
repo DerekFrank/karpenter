@@ -144,6 +144,13 @@ var _ = Describe("RegistrationHealth", func() {
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		Expect(nodePool.StatusConditions().Get(v1.ConditionTypeNodeRegistrationHealthy)).To(BeNil())
 	})
+	It("should patch a copy of the store's NodePool, leaving the store's own as it was", func() {
+		apply()
+		ExpectStoreObjectUnchangedBy(nodePools.Reader, nodePool.Name, func() {
+			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
+		})
+		expectCondition(metav1.ConditionUnknown)
+	})
 	It("should set NodeRegistrationHealthy status condition on a new nodePool as Unknown", func() {
 		apply()
 		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))

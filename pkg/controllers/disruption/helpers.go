@@ -303,7 +303,7 @@ func GetCandidatesOf(ctx context.Context, names []string, nodeClaims *nodeclaim.
 	var candidates []*Candidate
 	for _, name := range names {
 		// The candidates only read their entries; one that's written is copied first.
-		e, ok := nodeClaims.Get(name, client.UnsafeDisableDeepCopy)
+		e, ok := nodeClaims.Get(name)
 		if !ok || !nodeclaim.Launched(e) {
 			continue
 		}
@@ -366,7 +366,7 @@ func BuildNodePoolMap(ctx context.Context, nodePools *clusternodepool.Store, clo
 // (kubernetes-sigs/karpenter#981). Cluster state derives the counts as nodes change; clusternodepool.Fields.Disruption
 // says which nodes count.
 func NodePoolStats(nodePools *clusternodepool.Store, nodePool string, reason v1.DisruptionReason) (numNodes, disrupting int) {
-	e, _ := nodePools.Get(nodePool, client.UnsafeDisableDeepCopy)
+	e, _ := nodePools.Get(nodePool)
 	return budgetStats(e.Derived.Disruption, reason)
 }
 

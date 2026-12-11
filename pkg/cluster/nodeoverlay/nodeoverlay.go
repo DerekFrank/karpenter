@@ -22,7 +22,6 @@ package nodeoverlay
 
 import (
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/overlay"
@@ -93,7 +92,7 @@ func NewValidations(overlays Reader, held *state.Holds[string, string, *v1alpha1
 // Validate holds v on the NodeOverlay named name, if it's still the one of uid at v's generation and its validation
 // differs. It returns whether the NodeOverlay holds v.
 func (s *Validations) Validate(name string, uid types.UID, v Validation) bool {
-	if e, ok := s.overlays.Get(name, client.UnsafeDisableDeepCopy); ok && e.Object.UID == uid && ValidationOf(e) == v {
+	if e, ok := s.overlays.Get(name); ok && e.Object.UID == uid && ValidationOf(e) == v {
 		return true
 	}
 	_, ok := s.held.Set(name, []string{name}, v, 0, func(_ string, e Entry) bool {
@@ -138,21 +137,21 @@ func (a *Adjustments) Price() instancetype.PriceAdjustmentReader {
 // adjustment that changed, then drops each it no longer has.
 func (a *Adjustments) Publish(capacity map[instancetype.Key]instancetype.CapacityOverlays, price map[instancetype.OfferingKey]instancetype.PriceOverlays) {
 	for k, v := range capacity {
-		if cur, _ := a.capacity.Get(k, client.UnsafeDisableDeepCopy); !cur.Object.Equal(v) {
+		if cur, _ := a.capacity.Get(k); !cur.Object.Equal(v) {
 			a.capacity.Feed(k, v)
 		}
 	}
 	for k, v := range price {
-		if cur, _ := a.price.Get(k, client.UnsafeDisableDeepCopy); !cur.Object.Equal(v) {
+		if cur, _ := a.price.Get(k); !cur.Object.Equal(v) {
 			a.price.Feed(k, v)
 		}
 	}
-	for k := range a.capacity.List(client.UnsafeDisableDeepCopy) {
+	for k := range a.capacity.List() {
 		if _, ok := capacity[k]; !ok {
 			a.capacity.Feed(k, nil)
 		}
 	}
-	for k := range a.price.List(client.UnsafeDisableDeepCopy) {
+	for k := range a.price.List() {
 		if _, ok := price[k]; !ok {
 			a.price.Feed(k, nil)
 		}

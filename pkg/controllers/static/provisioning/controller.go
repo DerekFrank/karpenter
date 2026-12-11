@@ -29,7 +29,6 @@ import (
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/api/resource"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -123,7 +122,7 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
-	nodePool, _ := c.nodePools.Get(np.Name, client.UnsafeDisableDeepCopy)
+	nodePool, _ := c.nodePools.Get(np.Name)
 	runningNodeClaims := nodePool.Derived.NodeClaims.Active
 	desiredReplicas := lo.FromPtr(np.Spec.Replicas)
 	// Size down of replicas will be handled in deprovisioning controller to drain nodes and delete NodeClaims.
@@ -144,7 +143,7 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	countNodeClaimsToProvision := len(reservations)
 
 	if countNodeClaimsToProvision <= 0 {
-		if e, _ := c.nodePools.Get(np.Name, client.UnsafeDisableDeepCopy); int64(e.Derived.NodeClaims.Active) < desiredReplicas {
+		if e, _ := c.nodePools.Get(np.Name); int64(e.Derived.NodeClaims.Active) < desiredReplicas {
 			log.FromContext(ctx).Info("nodepool node limit reached")
 		}
 		return reconcile.Result{}, nil

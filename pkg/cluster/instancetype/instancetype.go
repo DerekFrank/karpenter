@@ -24,7 +24,6 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/equality"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/awslabs/operatorpkg/state"
 
@@ -197,7 +196,7 @@ func New(ctx context.Context, g *state.Gate, nodeClasses *nodeclass.Stores, capa
 // them reflects its spec. It's checked on every read: a NodeClass falls out of sync each time its spec changes, until
 // the feed publishes its new generation.
 func Synced(i *Stores, ref v1.NodeClassReference) bool {
-	e, ok := nodeclass.Get(i.NodeClasses, ref, client.UnsafeDisableDeepCopy)
+	e, ok := nodeclass.Get(i.NodeClasses, ref)
 	return ok && nodeclass.Published(e)
 }
 
@@ -220,7 +219,7 @@ func NodePool(i *Stores, nodePool *v1.NodePool) (cloudprovider.InstanceTypes, bo
 	if ref == nil {
 		return nil, false
 	}
-	if e, ok := nodeclass.Get(i.NodeClasses, *ref, client.UnsafeDisableDeepCopy); !evaluated(i, e, ok) {
+	if e, ok := nodeclass.Get(i.NodeClasses, *ref); !evaluated(i, e, ok) {
 		return nil, false
 	}
 	return read(i, *ref, nodePoolRequirements(nodePool)), true
@@ -248,7 +247,7 @@ func FeedStatus(i *Stores, nodePool *v1.NodePool) nodeclass.FeedStatus {
 	if ref == nil {
 		return nodeclass.FeedMissing
 	}
-	e, ok := nodeclass.Get(i.NodeClasses, *ref, client.UnsafeDisableDeepCopy)
+	e, ok := nodeclass.Get(i.NodeClasses, *ref)
 	if status := nodeclass.FeedStatusOf(e, ok); status != nodeclass.FeedPublished || evaluated(i, e, ok) {
 		return status
 	}
@@ -269,7 +268,7 @@ func Pending(i *Stores, nodePools []*v1.NodePool) (*v1.NodePool, bool) {
 // InstanceType returns the NodeClass's instance type named name, as the provider reported it, and whether the
 // NodeClass's instance types have it. It reads the one entry, for a reader that looks up a node's instance type.
 func InstanceType(i *Stores, ref v1.NodeClassReference, name string) (*cloudprovider.InstanceType, bool) {
-	e, ok := i.InstanceTypes.Get(Key{NodeClass: ref, Name: name}, client.UnsafeDisableDeepCopy)
+	e, ok := i.InstanceTypes.Get(Key{NodeClass: ref, Name: name})
 	if !ok || e.Object.InstanceType == nil {
 		return nil, false
 	}
@@ -280,7 +279,7 @@ func InstanceType(i *Stores, ref v1.NodeClassReference, name string) (*cloudprov
 // nil nodePool.
 func read(i *Stores, ref v1.NodeClassReference, nodePool scheduling.Requirements) cloudprovider.InstanceTypes {
 	var its cloudprovider.InstanceTypes
-	for key, e := range byNodeClass.List(i.InstanceTypes.Reader, ref, client.UnsafeDisableDeepCopy) {
+	for key, e := range byNodeClass.List(i.InstanceTypes.Reader, ref) {
 		its = append(its, overlaid(i, key, e, nodePool))
 	}
 	// Each is of ref, so its name orders it.
@@ -301,7 +300,7 @@ func overlaid(i *Stores, key Key, e Entry, nodePool scheduling.Requirements) *cl
 	if e.Derived.OverlaidOfferings > 0 {
 		offerings = make(cloudprovider.Offerings, len(it.Offerings))
 		for n, o := range it.Offerings {
-			oe, _ := i.Offerings.Get(OfferingKeyOf(key, o), client.UnsafeDisableDeepCopy)
+			oe, _ := i.Offerings.Get(OfferingKeyOf(key, o))
 			if price, ok := oe.Derived.PriceOverlays.For(nodePool); ok {
 				copied := *o
 				copied.ApplyPriceOverlay(price)

@@ -139,12 +139,12 @@ func (c *Controller) nodeClaimChanges() source.SyncingSource {
 // NodeClaim through nodeClaimChanges, and an unlinked one is no NodeClaim's to register.
 func (c *Controller) nodeChanges() source.SyncingSource {
 	return c.nodes.Source(state.ObjectSubset(c.nodes), func(r reconcile.Request) []reconcile.Request {
-		e, ok := c.nodes.Get(r.Name, client.UnsafeDisableDeepCopy)
+		e, ok := c.nodes.Get(r.Name)
 		if !ok || e.Object == nil {
 			return nil
 		}
 		var reqs []reconcile.Request
-		for _, nodeClaim := range nodeclaimutils.WithProviderID(c.nodeClaims, e.Object.Spec.ProviderID, client.UnsafeDisableDeepCopy) {
+		for _, nodeClaim := range nodeclaimutils.WithProviderID(c.nodeClaims, e.Object.Spec.ProviderID) {
 			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 		}
 		return reqs
@@ -157,17 +157,17 @@ func (c *Controller) nodeChanges() source.SyncingSource {
 // a NodeClaim's initialization.
 func (c *Controller) resourceSliceChanges() source.SyncingSource {
 	return c.resourceSlices.Source(state.ObjectSubset(c.resourceSlices), func(r reconcile.Request) []reconcile.Request {
-		e, ok := c.resourceSlices.Get(r.Name, client.UnsafeDisableDeepCopy)
+		e, ok := c.resourceSlices.Get(r.Name)
 		if !ok || e.Object == nil {
 			return nil
 		}
 		var reqs []reconcile.Request
 		for _, name := range resourceslice.Nodes(e.Object) {
-			n, ok := c.nodes.Get(name, client.UnsafeDisableDeepCopy)
+			n, ok := c.nodes.Get(name)
 			if !ok || n.Object == nil {
 				continue
 			}
-			for _, nodeClaim := range nodeclaimutils.WithProviderID(c.nodeClaims, n.Object.Spec.ProviderID, client.UnsafeDisableDeepCopy) {
+			for _, nodeClaim := range nodeclaimutils.WithProviderID(c.nodeClaims, n.Object.Spec.ProviderID) {
 				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nodeClaim)})
 			}
 		}

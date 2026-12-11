@@ -21,7 +21,6 @@ import (
 	"fmt"
 
 	"github.com/awslabs/operatorpkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -73,7 +72,7 @@ func (s State) unfed() string {
 // evaluation hasn't matched the overlays against, or "" once it has every one.
 func (s State) unevaluated() string {
 	referenced := map[v1.NodeClassReference]bool{}
-	for _, e := range s.NodePools.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range s.NodePools.List() {
 		if ref := e.Object.Spec.Template.Spec.NodeClassRef; ref != nil {
 			referenced[*ref] = true
 		}
@@ -81,7 +80,7 @@ func (s State) unevaluated() string {
 	for ref := range referenced {
 		// A NodePool's NodeClass that doesn't exist, or whose instance types the feed failed to publish, has nothing to
 		// evaluate.
-		if e, ok := nodeclass.Get(s.NodeClasses, ref, client.UnsafeDisableDeepCopy); ok && nodeclass.Published(e) && !instancetype.Evaluated(s.InstanceTypes, e) {
+		if e, ok := nodeclass.Get(s.NodeClasses, ref); ok && nodeclass.Published(e) && !instancetype.Evaluated(s.InstanceTypes, e) {
 			return fmt.Sprintf("NodeOverlays of %s %s", ref.Kind, ref.Name)
 		}
 	}

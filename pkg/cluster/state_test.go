@@ -872,7 +872,7 @@ var _ = Describe("NodeClaimsLaunched", func() {
 var _ = Describe("Provisionable Pods", func() {
 	provisionable := func() []string {
 		var names []string
-		for _, e := range clusterpod.Provisionable(cs.Pods.Reader, client.UnsafeDisableDeepCopy) {
+		for _, e := range clusterpod.Provisionable(cs.Pods.Reader) {
 			names = append(names, e.Object.Name)
 		}
 		return names
@@ -1240,7 +1240,7 @@ func expectDaemonSetPod(daemonset *appsv1.DaemonSet, pod *corev1.Pod) {
 
 // daemonSetPod is cluster state's newest pod of the DaemonSet, as a scheduling pass reads it, or nil for none.
 func daemonSetPod(daemonset *appsv1.DaemonSet) *corev1.Pod {
-	e, ok := cs.DaemonSets.Get(client.ObjectKeyFromObject(daemonset), client.UnsafeDisableDeepCopy)
+	e, ok := cs.DaemonSets.Get(client.ObjectKeyFromObject(daemonset))
 	if !ok {
 		return nil
 	}

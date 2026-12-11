@@ -111,14 +111,14 @@ func ListManaged(ctx context.Context, c client.Client, cloudProvider cloudprovid
 	}), nil
 }
 
-// WithProviderID returns the NodeClaims managed holds under providerID (ByProviderID), copied unless opts hold
-// client.UnsafeDisableDeepCopy, or none for an empty providerID, which a NodeClaim being created also has. It re-checks
-// each NodeClaim's providerID, since an entry read after the index may have changed.
-func WithProviderID(managed clusternodeclaim.Reader, providerID string, opts ...client.ListOption) []*v1.NodeClaim {
+// WithProviderID returns the NodeClaims managed holds under providerID (ByProviderID), the store's own, or none for an
+// empty providerID, which a NodeClaim being created also has. It re-checks each NodeClaim's providerID, since an entry
+// read after the index may have changed.
+func WithProviderID(managed clusternodeclaim.Reader, providerID string) []*v1.NodeClaim {
 	if providerID == "" {
 		return nil
 	}
-	return state.Objects(state.Where(clusternodeclaim.ByProviderID.List(managed, providerID, opts...), func(e clusternodeclaim.Entry) bool {
+	return state.Objects(state.Where(clusternodeclaim.ByProviderID.List(managed, providerID), func(e clusternodeclaim.Entry) bool {
 		return e.Object.Status.ProviderID == providerID
 	}))
 }
@@ -128,7 +128,7 @@ func WithProviderID(managed clusternodeclaim.Reader, providerID string, opts ...
 // registration links them maps its events here.
 func NodeEventHandler(managed clusternodeclaim.Reader) handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
-		return requestsFor(WithProviderID(managed, o.(*corev1.Node).Spec.ProviderID, client.UnsafeDisableDeepCopy))
+		return requestsFor(WithProviderID(managed, o.(*corev1.Node).Spec.ProviderID))
 	})
 }
 
@@ -222,7 +222,7 @@ func AllNodesForNodeClaim(ctx context.Context, c client.Client, nodeClaim *v1.No
 	return lo.ToSlicePtr(nodeList.Items), nil
 }
 
-// NodeForNodeClaimFrom returns a copy of the Node with the NodeClaim's providerID, read from from's ByProviderID. It returns the errors NodeForNodeClaim does: a NodeNotFoundError when no Node has
+// NodeForNodeClaimFrom returns the store's Node with the NodeClaim's providerID, read from from's ByProviderID. It returns the errors NodeForNodeClaim does: a NodeNotFoundError when no Node has
 // the providerID, or the NodeClaim has none, and a DuplicateNodeError when more than one does.
 func NodeForNodeClaimFrom(from clusternode.Reader, nodeClaim *v1.NodeClaim) (*corev1.Node, error) {
 	nodes := AllNodesForNodeClaimFrom(from, nodeClaim)
@@ -235,7 +235,7 @@ func NodeForNodeClaimFrom(from clusternode.Reader, nodeClaim *v1.NodeClaim) (*co
 	return nodes[0], nil
 }
 
-// AllNodesForNodeClaimFrom returns copies of every Node with the NodeClaim's providerID, read from from's ByProviderID, or
+// AllNodesForNodeClaimFrom returns every Node, the store's own, with the NodeClaim's providerID, read from from's ByProviderID, or
 // none for a NodeClaim with no providerID, as AllNodesForNodeClaim does. It re-checks each Node's providerID, since an
 // entry read after the index may have changed.
 func AllNodesForNodeClaimFrom(from clusternode.Reader, nodeClaim *v1.NodeClaim) []*corev1.Node {

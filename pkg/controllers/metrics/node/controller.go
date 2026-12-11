@@ -31,7 +31,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
@@ -286,7 +285,7 @@ func (c *Controller) collect(emit metrics.Emit) {
 		resources.MergeInto(utilized, n.PodRequests())
 	}
 	// Each launched NodeClaim's node once its Node links to it, and each unmanaged Node.
-	for _, e := range c.nodeClaims.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range c.nodeClaims.List() {
 		if !nodeclaim.Launched(e) || nodeclaim.InFlight(e) {
 			continue
 		}
@@ -294,7 +293,7 @@ func (c *Controller) collect(emit metrics.Emit) {
 			collect(v)
 		}
 	}
-	for _, e := range clusternode.UnmanagedNodes(c.nodes.Reader, client.UnsafeDisableDeepCopy) {
+	for _, e := range clusternode.UnmanagedNodes(c.nodes.Reader) {
 		collect(nodeclaim.ViewOfNode(e))
 	}
 	collectClusterUtilization(emit, allocatable, utilized)

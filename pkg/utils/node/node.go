@@ -159,7 +159,7 @@ func NodeClaimForNode(ctx context.Context, c client.Client, node *corev1.Node) (
 	return nodeClaims[0], nil
 }
 
-// NodeClaimForNodeFrom returns a copy of the NodeClaim with the Node's providerID, read from nodeClaims' ByProviderID,
+// NodeClaimForNodeFrom returns the store's NodeClaim with the Node's providerID, read from nodeClaims' ByProviderID,
 // the managed NodeClaims. It returns the errors NodeClaimForNode does: a NodeClaimNotFoundError when no NodeClaim has the providerID, or the Node has none, and a
 // DuplicateNodeClaimError when more than one does.
 func NodeClaimForNodeFrom(nodeClaims clusternodeclaim.Reader, node *corev1.Node) (*v1.NodeClaim, error) {
@@ -196,7 +196,7 @@ func IsManagedPredicateFuncs(cp cloudprovider.CloudProvider) predicate.Funcs {
 	})
 }
 
-// ReschedulablePodsFrom returns copies of the pods bound to the named nodes, read from the pod store's ByNode index,
+// ReschedulablePodsFrom returns the store's pods bound to the named nodes, read from the pod store's ByNode index,
 // that satisfy the pod.IsReschedulable criteria, as ReschedulablePods does. Empty node names are skipped.
 func ReschedulablePodsFrom(pods clusterpod.Reader, nodeNames ...string) []*corev1.Pod {
 	var reschedulable []*corev1.Pod

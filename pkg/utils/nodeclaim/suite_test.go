@@ -27,7 +27,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
@@ -196,10 +195,9 @@ var _ = Describe("NodeClaimUtils", func() {
 			found, err := nodeclaimutils.NodeForNodeClaimFrom(cs.Nodes.Reader, nodeClaim)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(found.Name).To(Equal(node.Name))
-			// The Node is a copy, not the store's own.
-			found.Labels["changed"] = "true"
-			e, _ := cs.Nodes.Get(node.Name, client.UnsafeDisableDeepCopy)
-			Expect(e.Object.Labels).ToNot(HaveKey("changed"))
+			// The Node is the store's own.
+			e, _ := cs.Nodes.Get(node.Name)
+			Expect(found).To(BeIdenticalTo(e.Object))
 
 			duplicate := test.Node(test.NodeOptions{ProviderID: node.Spec.ProviderID})
 			ExpectApplied(ctx, env.Client, duplicate)

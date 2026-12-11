@@ -27,7 +27,6 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
@@ -117,7 +116,7 @@ func (c *Controller) collector() *metrics.Collector {
 // the window holds. It reads the store's NodePools, copying none.
 func (c *Controller) collect(emit metrics.Emit) {
 	now := c.clock.Now()
-	for _, e := range c.nodePools.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range c.nodePools.List() {
 		nodePool := e.Object
 		if !nodepoolutils.IsManaged(nodePool, c.cloudProvider) {
 			continue

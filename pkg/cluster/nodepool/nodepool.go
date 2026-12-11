@@ -123,7 +123,7 @@ var ByNodeClass = state.IndexOn(func(_ string, e Entry) []v1.NodeClassReference 
 //
 // The store holds each NodePool's entry, by name: the NodePool and its Derived fields, and what's held against each
 // NodePool's node and resource limits for NodeClaims about to be created. Read it through its Reader: Get and List
-// return the NodePool, a deep copy unless client.UnsafeDisableDeepCopy, with its fields. Its fields count what counts
+// return the NodePool, the store's own, which a caller changes only through a DeepCopy, with its fields. Its fields count what counts
 // toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
 //
 //storelint:builder

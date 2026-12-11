@@ -203,6 +203,22 @@ var _ = Describe("Reboot Lifecycle", func() {
 			Expect(cloudProvider.RebootCalls).To(HaveLen(1))
 		})
 
+		It("should patch a copy of the store's NodeClaim, leaving the store's own as it was", func() {
+			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
+			stepPastDrainFloor()
+			ExpectStoreObjectUnchangedBy(cs.NodeClaims.Reader, nodeClaim.Name, func() {
+				ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
+			})
+			Expect(ExpectExists(ctx, env.Client, nodeClaim).StatusConditions().Get(v1.ConditionTypeRebooting).Reason).To(Equal(v1.RebootReasonIssued))
+		})
+		It("should patch a copy of the store's Node, leaving the store's own as it was", func() {
+			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
+			ExpectStoreObjectUnchangedBy(cs.Nodes.Reader, node.Name, func() {
+				ExpectReconcileSucceeded(ctx, rebootController, client.ObjectKeyFromObject(nodeClaim))
+			})
+			Expect(hasRebootTaint(ExpectExists(ctx, env.Client, node))).To(BeTrue())
+		})
+
 		It("issues the reboot and transitions to RebootIssued", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 			stepPastDrainFloor()

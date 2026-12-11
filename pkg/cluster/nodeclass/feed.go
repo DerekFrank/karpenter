@@ -117,7 +117,7 @@ func NewEvaluations(n *Stores, overlays []*GenerationHolds) *Evaluations {
 // evaluated while that's its published generation, so a republish reads as unevaluated until it's evaluated again.
 func (v *Evaluations) Record(evaluated map[v1.NodeClassReference]int64) {
 	for i, k := range v.nodeClasses.kinds {
-		for name := range k.Store.List(client.UnsafeDisableDeepCopy) {
+		for name := range k.Store.List() {
 			evaluate(v.overlays[i], name, evaluated[k.Ref(name)])
 		}
 	}

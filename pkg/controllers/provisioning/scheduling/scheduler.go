@@ -223,7 +223,7 @@ func NewScheduler(
 		// What's held against a NodePool's limits is for NodeClaims whose launched capacity no node counts yet, so it
 		// starts out spent. The reservation is the admission; planning around it only avoids refusals.
 		remainingResources: lo.SliceToMap(pools, func(np *v1.NodePool) (string, corev1.ResourceList) {
-			e, _ := nodePools.Get(np.Name, client.UnsafeDisableDeepCopy)
+			e, _ := nodePools.Get(np.Name)
 			return np.Name, resources.Subtract(corev1.ResourceList(np.Spec.Limits), nodepool.Held(e.Derived))
 
 		}),

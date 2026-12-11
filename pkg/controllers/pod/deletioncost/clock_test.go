@@ -26,7 +26,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -52,7 +51,7 @@ var _ = Describe("Suite Clock Wiring", func() {
 		// nominated reads the nomination as the entry holds it, without a clock of the spec's own: it holds until the
 		// cluster's clock lapses it.
 		nominated := func() bool {
-			e, _ := cs.NodeClaims.Get(nodeClaim.Name, client.UnsafeDisableDeepCopy)
+			e, _ := cs.NodeClaims.Get(nodeClaim.Name)
 			return nodeclaim.Nominated(e)
 		}
 

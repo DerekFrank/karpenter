@@ -131,6 +131,36 @@ var _ = Describe("CapacityBuffer Controller", func() {
 			Expect(*cb.Status.ProvisioningStrategy).To(Equal("buffer.x-k8s.io/active-capacity"))
 		})
 
+		It("should patch a copy of the store's CapacityBuffer, leaving the store's own as it was", func() {
+			pt := &v1.PodTemplate{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-template", Namespace: "default"},
+				Template: v1.PodTemplateSpec{
+					Spec: v1.PodSpec{
+						Containers: []v1.Container{{
+							Name:      "app",
+							Image:     "pause:latest",
+							Resources: v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("1")}},
+						}},
+					},
+				},
+			}
+			cb := &autoscalingv1beta1.CapacityBuffer{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-buffer", Namespace: "default"},
+				Spec: autoscalingv1beta1.CapacityBufferSpec{
+					ProvisioningStrategy: new("buffer.x-k8s.io/active-capacity"),
+					PodTemplateRef:       &autoscalingv1beta1.LocalObjectRef{Name: "test-template"},
+					Replicas:             new(int32(5)),
+				},
+			}
+			ExpectApplied(ctx, env.Client, pt, cb)
+			ExpectStoreObjectUnchangedBy(cs.CapacityBuffers.Reader, client.ObjectKeyFromObject(cb), func() {
+				ExpectReconcileSucceeded(ctx, cbController, client.ObjectKeyFromObject(cb))
+			})
+			cond := findCondition(ExpectExists(ctx, env.APIServer, cb).Status.Conditions, autoscalingv1beta1.ReadyForProvisioningCondition)
+			Expect(cond).ToNot(BeNil())
+			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		})
+
 		It("should set ReadyForProvisioning=False when PodTemplate is not found", func() {
 			cb := &autoscalingv1beta1.CapacityBuffer{
 				ObjectMeta: metav1.ObjectMeta{

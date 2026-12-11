@@ -95,7 +95,7 @@ func (c *Controller) Name() string {
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
 	// The NodePool is the store's own, which the controller only reads: it patches a copy.
-	nodePool, ok := c.nodePools.Get(req.Name, client.UnsafeDisableDeepCopy)
+	nodePool, ok := c.nodePools.Get(req.Name)
 	if !ok {
 		c.patched.Delete(req.Name)
 		return reconcile.Result{}, nil

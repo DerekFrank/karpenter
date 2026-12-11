@@ -73,7 +73,7 @@ var _ = Describe("Cost", func() {
 	})
 	nodeClaimCost := func(s karpentercluster.State, nc *v1.NodeClaim) func() float64 {
 		return func() float64 {
-			e, _ := s.NodeClaims.Get(nc.Name, client.UnsafeDisableDeepCopy)
+			e, _ := s.NodeClaims.Get(nc.Name)
 			return e.Derived.Cost
 		}
 	}
@@ -181,7 +181,7 @@ var _ = Describe("Cost", func() {
 			// The feed drops a NodeClass's instance types once it's gone, which can reach the NodeClaim before the
 			// NodeClass's removal does: its NodeClassEvaluated still holds.
 			karpentercluster.Publisher(published).Drop(ref)
-			e, _ := published.NodeClaims.Get(nc.Name, client.UnsafeDisableDeepCopy)
+			e, _ := published.NodeClaims.Get(nc.Name)
 			Expect(e.Derived.NodeClassEvaluated).To(BeTrue())
 			Expect(e.Derived.Cost).To(BeZero())
 			Expect(errorLogs()).To(BeEmpty())

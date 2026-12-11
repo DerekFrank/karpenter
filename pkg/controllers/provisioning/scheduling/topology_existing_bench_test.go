@@ -74,7 +74,7 @@ func BenchmarkNewTopologyExistingNodes(b *testing.B) {
 			}
 			kubeClient := fakecr.NewClientBuilder().WithObjects(objs...).Build()
 			var views []nodeclaim.NodeView
-			for _, e := range clusternode.UnmanagedNodes(state.Nodes.Reader, client.UnsafeDisableDeepCopy) {
+			for _, e := range clusternode.UnmanagedNodes(state.Nodes.Reader) {
 				views = append(views, nodeclaim.ViewOfNode(e))
 			}
 			nodePools := benchNodePools(1)
@@ -146,7 +146,7 @@ func BenchmarkNewTopologyNamespaces(b *testing.B) {
 				}
 			}
 			var views []nodeclaim.NodeView
-			for _, e := range clusternode.UnmanagedNodes(state.Nodes.Reader, client.UnsafeDisableDeepCopy) {
+			for _, e := range clusternode.UnmanagedNodes(state.Nodes.Reader) {
 				views = append(views, nodeclaim.ViewOfNode(e))
 			}
 			nodePools := benchNodePools(1)

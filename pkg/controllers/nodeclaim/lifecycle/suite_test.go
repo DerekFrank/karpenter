@@ -179,6 +179,20 @@ var _ = Describe("Finalizer", func() {
 			})
 			Expect(ok).To(BeTrue())
 		})
+		It("should patch a copy of the store's NodeClaim, leaving the store's own as it was", func() {
+			nodeClaim := test.NodeClaim(v1.NodeClaim{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels: map[string]string{
+						v1.NodePoolLabelKey: nodePool.Name,
+					},
+				},
+			})
+			ExpectApplied(ctx, env.Client, nodePool, nodeClaim)
+			ExpectStoreObjectUnchangedBy(cs.NodeClaims.Reader, nodeClaim.Name, func() {
+				ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
+			})
+			Expect(ExpectExists(ctx, env.Client, nodeClaim).Finalizers).To(ContainElement(v1.TerminationFinalizer))
+		})
 		It("shouldn't add the finalizer to NodeClaims not managed by this instance of Karpenter", func() {
 			nodeClaim := test.NodeClaim(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{

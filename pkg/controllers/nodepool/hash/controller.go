@@ -135,7 +135,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 // For more information on the Drift Hash Versioning: https://github.com/kubernetes-sigs/karpenter/blob/main/designs/drift-hash-versioning.md
 func (c *Controller) updateNodeClaimHash(ctx context.Context, np *v1.NodePool) error {
 	// The NodeClaims are the store's, so the controller patches a copy of each.
-	nodeClaims := clusternodeclaim.OfNodePool(c.nodeClaims, np.Name, client.UnsafeDisableDeepCopy)
+	nodeClaims := clusternodeclaim.OfNodePool(c.nodeClaims, np.Name)
 
 	errs := make([]error, len(nodeClaims))
 	for i, shared := range nodeClaims {

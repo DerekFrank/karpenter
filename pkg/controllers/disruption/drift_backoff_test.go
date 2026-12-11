@@ -270,7 +270,7 @@ var _ = Describe("DriftBackoff", func() {
 	})
 	entry := func(nodePool *v1.NodePool) nodepool.Entry {
 		GinkgoHelper()
-		e, ok := cs.NodePools.Get(nodePool.Name, client.UnsafeDisableDeepCopy)
+		e, ok := cs.NodePools.Get(nodePool.Name)
 		Expect(ok).To(BeTrue())
 		return e
 	}

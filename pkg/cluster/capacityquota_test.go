@@ -197,7 +197,7 @@ var _ = Describe("CapacityQuota", func() {
 		// enforced without them.
 		var seen []string
 		stop := statetest.Notified(quotas().Source(nil), func(r reconcile.Request) {
-			if e, ok := quotas().Get(r.Name, client.UnsafeDisableDeepCopy); ok && e.Derived.Enforced != nil {
+			if e, ok := quotas().Get(r.Name); ok && e.Derived.Enforced != nil {
 				seen = append(seen, cpuOf(e.Derived.Used.Resources).String())
 			}
 		})
@@ -380,7 +380,7 @@ var _ = Describe("CapacityQuota", func() {
 		// one did.
 		var seen []string
 		stop := statetest.Notified(quotas().Source(nil), func(r reconcile.Request) {
-			if e, ok := quotas().Get(r.Name, client.UnsafeDisableDeepCopy); ok && e.Derived.Enforced != nil && e.Derived.Enforced.Generation() > first {
+			if e, ok := quotas().Get(r.Name); ok && e.Derived.Enforced != nil && e.Derived.Enforced.Generation() > first {
 				seen = append(seen, cpuOf(e.Derived.Used.Resources).String())
 			}
 		})
@@ -542,7 +542,7 @@ var _ = Describe("CapacityQuota", func() {
 			var mu sync.Mutex
 			var violations []string
 			stop := statetest.Notified(quotas().Source(nil), func(r reconcile.Request) {
-				e, _ := quotas().Get(r.Name, client.UnsafeDisableDeepCopy)
+				e, _ := quotas().Get(r.Name)
 				if limit := limits[r.Name]; cpuOf(e.Derived.Used.Resources).Cmp(limit) > 0 {
 					mu.Lock()
 					defer mu.Unlock()

@@ -24,7 +24,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/samber/lo"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -94,7 +93,7 @@ func computeNodePoolTotals(_ context.Context, allCandidates []*Candidate, allNod
 	for name, a := range accum {
 		totalCost := a.totalCostFallback
 		if nodePools != nil {
-			e, _ := nodePools.Get(name, client.UnsafeDisableDeepCopy)
+			e, _ := nodePools.Get(name)
 			if cc := e.Derived.Cost.PerHour(); cc > 0 {
 
 				totalCost = cc

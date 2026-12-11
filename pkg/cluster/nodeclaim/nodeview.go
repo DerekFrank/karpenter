@@ -20,7 +20,6 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
@@ -99,7 +98,7 @@ func LinkedNodeEntry(e Entry, nodes node.Reader) (node.Entry, bool) {
 	if linked == nil {
 		return node.Entry{}, false
 	}
-	n, ok := nodes.Get(linked.Name, client.UnsafeDisableDeepCopy)
+	n, ok := nodes.Get(linked.Name)
 	if !ok || n.Object.UID != linked.UID {
 		return node.Entry{}, false
 	}

@@ -149,6 +149,15 @@ var _ = Describe("Disruption", func() {
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).IsTrue()).To(BeTrue())
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeConsolidatable).IsTrue()).To(BeTrue())
 	})
+	It("should patch a copy of the store's NodeClaim, leaving the store's own as it was", func() {
+		cp.Drifted = "drifted"
+		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
+		ExpectMakeNodeClaimsInitialized(ctx, env.Client, env.Clock, nodeClaim)
+		ExpectStoreObjectUnchangedBy(cs.NodeClaims.Reader, nodeClaim.Name, func() {
+			ExpectReconcileSucceeded(ctx, nodeClaimDisruptionController, client.ObjectKeyFromObject(nodeClaim))
+		})
+		Expect(ExpectExists(ctx, env.Client, nodeClaim).StatusConditions().Get(v1.ConditionTypeDrifted).IsTrue()).To(BeTrue())
+	})
 	It("should not set consolidatable condition for Static Nodepool", func() {
 		nodePool = test.StaticNodePool()
 		nodePool.Spec.Replicas = new(int64(1))

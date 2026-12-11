@@ -31,7 +31,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
@@ -303,7 +302,7 @@ func (c *Controller) collector() *metrics.Collector {
 // it holds on the pod's entry, so it goes with the pod. It reads what the provisioner decided about the pod from the
 // pod's entry as it is now.
 func (c *Controller) Reconcile(_ context.Context, req reconcile.Request) (reconcile.Result, error) {
-	e, ok := c.pods.Get(req.NamespacedName, client.UnsafeDisableDeepCopy)
+	e, ok := c.pods.Get(req.NamespacedName)
 	if !ok {
 		return reconcile.Result{}, nil
 	}
@@ -359,7 +358,7 @@ func observeBound(pod *corev1.Pod, schedulableTime time.Time) bool {
 func (c *Controller) collect(emit metrics.Emit) {
 	now := time.Now()
 	values := make([]string, 0, len(labelNames()))
-	for _, e := range c.pods.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range c.pods.List() {
 		c.collectPod(emit, now, e, values[:0])
 	}
 }
@@ -403,7 +402,7 @@ func (c *Controller) podLabelValues(values []string, pod *corev1.Pod) []string {
 	}
 	var nodeLabels map[string]string
 	if pod.Spec.NodeName != "" {
-		if e, ok := c.nodes.Get(pod.Spec.NodeName, client.UnsafeDisableDeepCopy); ok {
+		if e, ok := c.nodes.Get(pod.Spec.NodeName); ok {
 			nodeLabels = nodeclaim.ViewOfNode(e).Labels()
 		}
 	}

@@ -18,7 +18,6 @@ package instancetype
 
 import (
 	"github.com/samber/lo"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -87,7 +86,7 @@ func publish(i *Stores, ref v1.NodeClassReference, set cloudprovider.InstanceTyp
 		}
 		key := Key{NodeClass: ref, Name: it.Name}
 		names[it.Name] = struct{}{}
-		cur, _ := i.InstanceTypes.Get(key, client.UnsafeDisableDeepCopy)
+		cur, _ := i.InstanceTypes.Get(key)
 		next := Object{InstanceType: it, Generation: gen}
 		if equalInstanceTypes(cur.Object.InstanceType, it) {
 			if cur.Object.Generation == gen {
@@ -104,7 +103,7 @@ func publish(i *Stores, ref v1.NodeClassReference, set cloudprovider.InstanceTyp
 		for _, o := range it.Offerings {
 			okey := OfferingKeyOf(key, o)
 			keys[okey] = struct{}{}
-			cur, _ := i.Offerings.Get(okey, client.UnsafeDisableDeepCopy)
+			cur, _ := i.Offerings.Get(okey)
 			next := Offering{Offering: o, Generation: gen}
 			if equalOfferings(cur.Object.Offering, o) {
 				next.Offering = cur.Object.Offering
@@ -114,7 +113,7 @@ func publish(i *Stores, ref v1.NodeClassReference, set cloudprovider.InstanceTyp
 			}
 		}
 	}
-	for key, e := range byNodeClass.List(i.InstanceTypes.Reader, ref, client.UnsafeDisableDeepCopy) {
+	for key, e := range byNodeClass.List(i.InstanceTypes.Reader, ref) {
 		if _, kept := names[key.Name]; !kept {
 			changed[key] = offerings{was: e.Object.Offerings}
 		}

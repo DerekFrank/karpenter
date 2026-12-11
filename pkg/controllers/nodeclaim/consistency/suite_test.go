@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/consistency"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -44,6 +45,7 @@ var nodeClaimConsistencyController *consistency.Controller
 var env *test.Environment
 var cp *fake.CloudProvider
 var recorder *test.EventRecorder
+var cs karpentercluster.State
 
 func TestAPIs(t *testing.T) {
 	ctx = TestContextWithLogger(t)
@@ -67,7 +69,7 @@ var _ = AfterSuite(func() {
 
 var _ = BeforeEach(func() {
 	recorder.Reset()
-	cs := NewClusterState(ctx, env, cp)
+	cs = NewClusterState(ctx, env, cp)
 	nodeClaimConsistencyController = consistency.NewController(env.Clock, env.Overlay, cp, recorder, cs.NodeClaims, cs.Nodes)
 })
 
@@ -138,6 +140,24 @@ var _ = Describe("NodeClaimController", func() {
 			Entry("should set consistent state found condition to true if there are no consistency issues", true),
 			Entry("should ignore NodeClaims which aren't managed by this instance of Karpenter", false),
 		)
+		It("should patch a copy of the store's NodeClaim, leaving the store's own as it was", func() {
+			nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels: map[string]string{
+						v1.NodePoolLabelKey:        nodePool.Name,
+						v1.NodeInitializedLabelKey: "true",
+					},
+				},
+				Status: v1.NodeClaimStatus{ProviderID: test.RandomProviderID()},
+			})
+			nodeClaim.StatusConditions().SetUnknown(v1.ConditionTypeConsistentStateFound)
+			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
+			ExpectMakeNodeClaimsInitialized(ctx, env.Client, env.Clock, nodeClaim)
+			ExpectStoreObjectUnchangedBy(cs.NodeClaims.Reader, nodeClaim.Name, func() {
+				ExpectReconcileSucceeded(ctx, nodeClaimConsistencyController, client.ObjectKeyFromObject(nodeClaim))
+			})
+			Expect(ExpectExists(ctx, env.Client, nodeClaim).StatusConditions().IsTrue(v1.ConditionTypeConsistentStateFound)).To(BeTrue())
+		})
 		It("should detect issues that launch with much fewer resources than expected", func() {
 			nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{

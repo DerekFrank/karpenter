@@ -20,7 +20,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
@@ -44,10 +43,10 @@ var _ = Describe("Close", func() {
 		Expect(clk.HasWaiters()).To(BeFalse(), "a closed State still waits on the clock")
 		s.Close()
 		// A store that still followed the overlay would apply each write the overlay notifies.
-		held, _ := s.NodeClaims.Get(nodeClaim.Name, client.UnsafeDisableDeepCopy)
+		held, _ := s.NodeClaims.Get(nodeClaim.Name)
 		nodeClaim.Labels["changed"] = "true"
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		after, _ := s.NodeClaims.Get(nodeClaim.Name, client.UnsafeDisableDeepCopy)
+		after, _ := s.NodeClaims.Get(nodeClaim.Name)
 		Expect(after.Object).To(BeIdenticalTo(held.Object), "a closed State still follows the overlay")
 	})
 })

@@ -102,12 +102,12 @@ func WorkloadSources(m manager.Manager, buffers Reader) []source.Source {
 
 // OfPodTemplate returns the requests of the buffers whose spec.podTemplateRef names the PodTemplate.
 func OfPodTemplate(buffers Reader, template client.Object) []reconcile.Request {
-	return requests(ByPodTemplate.List(buffers, types.NamespacedName{Namespace: template.GetNamespace(), Name: template.GetName()}, client.UnsafeDisableDeepCopy))
+	return requests(ByPodTemplate.List(buffers, types.NamespacedName{Namespace: template.GetNamespace(), Name: template.GetName()}))
 }
 
 // OfWorkload returns the requests of the buffers whose spec.scalableRef names the workload, an apps workload of kind.
 func OfWorkload(buffers Reader, kind string, workload client.Object) []reconcile.Request {
-	return requests(ByWorkload.List(buffers, Workload{Namespace: workload.GetNamespace(), Group: appsv1.GroupName, Kind: kind, Name: workload.GetName()}, client.UnsafeDisableDeepCopy))
+	return requests(ByWorkload.List(buffers, Workload{Namespace: workload.GetNamespace(), Group: appsv1.GroupName, Kind: kind, Name: workload.GetName()}))
 }
 
 // requests are the requests of the buffers' entries.

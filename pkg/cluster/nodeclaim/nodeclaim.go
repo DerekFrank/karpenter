@@ -29,7 +29,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
@@ -176,9 +175,9 @@ var (
 
 // OfNodePool returns the NodeClaims of the NodePool, read from the NodeClaims' index by NodePool label (ByNodePool)
 // rather than a scan of every node. An entry that changed since the index read its keys may have left the NodePool, so
-// each is checked for its label again. They're copies unless opts hold client.UnsafeDisableDeepCopy.
-func OfNodePool(nodeClaims Reader, nodePoolName string, opts ...client.ListOption) []*v1.NodeClaim {
-	return state.Objects(state.Where(ByNodePool.List(nodeClaims, nodePoolName, opts...), func(e Entry) bool {
+// each is checked for its label again. They're the store's own.
+func OfNodePool(nodeClaims Reader, nodePoolName string) []*v1.NodeClaim {
+	return state.Objects(state.Where(ByNodePool.List(nodeClaims, nodePoolName), func(e Entry) bool {
 		return e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName
 	}))
 }
@@ -245,7 +244,7 @@ func Launched(e Entry) bool { return e.Object != nil && e.Object.Status.Provider
 // store's own objects: never change one.
 func LaunchedEntries(nodeClaims Reader) []Entry {
 	var entries []Entry
-	for _, e := range state.Where(nodeClaims.List(client.UnsafeDisableDeepCopy), Launched) {
+	for _, e := range state.Where(nodeClaims.List(), Launched) {
 		entries = append(entries, e)
 	}
 	return entries
@@ -428,7 +427,7 @@ func NewBufferPods(nodeClaims Reader, held *state.Holds[string, string, *v1.Node
 // and its count drops, as does that of a NodeClaim gone since the last pass. A NodeClaim cluster state doesn't hold is
 // skipped. Each count is set for the NodeClaim the store holds, and goes with it.
 func (b *BufferPods) Replace(counts map[string]int) {
-	for name, e := range b.nodeClaims.List(client.UnsafeDisableDeepCopy) {
+	for name, e := range b.nodeClaims.List() {
 		if e.Derived.BufferPods != 0 && counts[name] == 0 {
 			b.held.Release(name)
 		}

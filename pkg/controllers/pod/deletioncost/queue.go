@@ -133,7 +133,7 @@ func (q *Queue) complete(qk terminator.QueueKey) {
 // the store's own: the patch writes a copy, locked to the version the store read.
 func (q *Queue) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, q.Name())
-	e, exists := q.pods.Get(req.NamespacedName, client.UnsafeDisableDeepCopy)
+	e, exists := q.pods.Get(req.NamespacedName)
 	if !exists {
 		return reconcile.Result{}, nil
 	}

@@ -24,8 +24,6 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 )
 
@@ -34,7 +32,7 @@ import (
 // modified.
 func LaunchedNodes(nodeClaims nodeclaim.Reader, nodePoolName string) []nodeclaim.Entry {
 	var nodes []nodeclaim.Entry
-	for _, e := range nodeclaim.ByNodePool.List(nodeClaims, nodePoolName, client.UnsafeDisableDeepCopy) {
+	for _, e := range nodeclaim.ByNodePool.List(nodeClaims, nodePoolName) {
 		// An entry that changed since the index read its keys may have left the NodePool.
 		if nodeclaim.Launched(e) && e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName {
 			nodes = append(nodes, e)
@@ -50,7 +48,7 @@ func LaunchedNodes(nodeClaims nodeclaim.Reader, nodePoolName string) []nodeclaim
 // by name, read from the NodeClaims' index by NodePool. They are shared with cluster state, so they must not be
 // modified.
 func UnlaunchedNodeClaims(nodeClaims nodeclaim.Reader, nodePoolName string) []*v1.NodeClaim {
-	unlaunchedNodeClaims := state.Objects(state.Where(nodeclaim.ByNodePool.List(nodeClaims, nodePoolName, client.UnsafeDisableDeepCopy), func(e nodeclaim.Entry) bool {
+	unlaunchedNodeClaims := state.Objects(state.Where(nodeclaim.ByNodePool.List(nodeClaims, nodePoolName), func(e nodeclaim.Entry) bool {
 		return unlaunched(e) && e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName
 	}))
 	slices.SortFunc(unlaunchedNodeClaims, func(a, b *v1.NodeClaim) int { return cmp.Compare(a.Name, b.Name) })

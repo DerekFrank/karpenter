@@ -121,7 +121,7 @@ func (c *Controller) Name() string {
 // store's NodePool.
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
-	e, ok := c.nodePools.Get(req.Name, client.UnsafeDisableDeepCopy)
+	e, ok := c.nodePools.Get(req.Name)
 	if !ok {
 		return reconcile.Result{}, nil
 	}
@@ -131,7 +131,7 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
-	nodePool, _ := c.nodePools.Get(np.Name, client.UnsafeDisableDeepCopy)
+	nodePool, _ := c.nodePools.Get(np.Name)
 	runningNodeClaims := nodePool.Derived.CreatedNodeClaims.Active
 	desiredReplicas := lo.FromPtr(np.Spec.Replicas)
 	// To avoid race conditions between deprovisioning and the disruption controller,

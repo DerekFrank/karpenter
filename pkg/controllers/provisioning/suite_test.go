@@ -1211,7 +1211,7 @@ var _ = Describe("Provisioning", func() {
 			recreated.UID, recreated.ResourceVersion = "", ""
 			ExpectApplied(ctx, env.Client, recreated)
 			Eventually(func(g Gomega) {
-				e, ok := cs.Nodes.Get(node.Name, client.UnsafeDisableDeepCopy)
+				e, ok := cs.Nodes.Get(node.Name)
 				g.Expect(ok).To(BeTrue())
 				g.Expect(e.Object.UID).ToNot(Equal(node.UID))
 			}).Should(Succeed())
@@ -1219,7 +1219,7 @@ var _ = Describe("Provisioning", func() {
 			active, deleting := prov.ExistingNodes()
 			Expect(active).To(BeEmpty(), "the recreated Node's capacity would read free")
 			Expect(deleting).To(BeEmpty())
-			e, _ := cs.NodeClaims.Get(nodeClaim.Name, client.UnsafeDisableDeepCopy)
+			e, _ := cs.NodeClaims.Get(nodeClaim.Name)
 			view := nodeclaim.ViewOfNodeClaim(e, cs.Nodes.Reader)
 			Expect(view.Relinking()).To(BeTrue())
 			Expect(view.Node()).To(BeNil(), "it reads as in flight")

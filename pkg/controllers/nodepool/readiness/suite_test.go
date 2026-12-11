@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodepool/readiness"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -48,6 +49,7 @@ var (
 	cloudProvider *fake.CloudProvider
 	nodePool      *v1.NodePool
 	nodeClass     *v1alpha1.TestNodeClass
+	cs            karpentercluster.State
 )
 
 func TestAPIs(t *testing.T) {
@@ -62,7 +64,7 @@ var _ = BeforeSuite(func() {
 	ctx = options.ToContext(ctx, test.Options())
 })
 var _ = BeforeEach(func() {
-	cs := NewClusterState(ctx, env, cloudProvider)
+	cs = NewClusterState(ctx, env, cloudProvider)
 	controller = readiness.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodePools, cs.NodeClasses)
 })
 var _ = AfterEach(func() {
@@ -92,6 +94,13 @@ var _ = Describe("Readiness", func() {
 		_ = ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		nodePool = ExpectExists(ctx, env.Client, nodePool)
 		Expect(nodePool.StatusConditions().Get(status.ConditionReady).IsUnknown()).To(BeFalse())
+	})
+	It("should patch a copy of the store's NodePool, leaving the store's own as it was", func() {
+		ExpectApplied(ctx, env.Client, nodePool)
+		ExpectStoreObjectUnchangedBy(cs.NodePools.Reader, nodePool.Name, func() {
+			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
+		})
+		Expect(ExpectExists(ctx, env.Client, nodePool).StatusConditions().Get(v1.ConditionTypeNodeClassReady).IsFalse()).To(BeTrue())
 	})
 	It("should have status condition on nodePool as not ready when nodeClass does not exist", func() {
 		ExpectApplied(ctx, env.Client, nodePool)

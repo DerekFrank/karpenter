@@ -28,7 +28,6 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -47,7 +46,7 @@ type quotaLimit struct {
 // template, the quotas each of its instance types may match.
 func newQuotaLimits(capacityQuotas capacityquota.Reader, templates []*NodeClaimTemplate) ([]*quotaLimit, []map[string][]int) {
 	limits := lo.Map(capacityquota.Quotas(capacityQuotas), func(q *capacityquota.Quota, _ int) *quotaLimit {
-		e, _ := capacityQuotas.Get(q.Name, client.UnsafeDisableDeepCopy)
+		e, _ := capacityQuotas.Get(q.Name)
 		return &quotaLimit{quota: q, remaining: resources.Subtract(q.Limits, capacityquota.Held(e.Derived))}
 
 	})

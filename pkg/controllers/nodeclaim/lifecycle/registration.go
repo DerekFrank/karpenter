@@ -194,7 +194,7 @@ func (o *launchOutcomes) record(nodeClaim *v1.NodeClaim, outcome clusternodepool
 		return nil
 	}
 	// The NodePool and its NodeClass are the stores' own, which it only reads.
-	np, ok := o.nodePools.Get(nodePoolName, client.UnsafeDisableDeepCopy)
+	np, ok := o.nodePools.Get(nodePoolName)
 	if !ok || np.Object == nil {
 		return nil
 	}
@@ -208,7 +208,7 @@ func (o *launchOutcomes) record(nodeClaim *v1.NodeClaim, outcome clusternodepool
 	if _, _, known := o.nodeClasses.Kind(ref); !known {
 		return nil
 	}
-	nc, ok := nodeclass.Get(o.nodeClasses, ref, client.UnsafeDisableDeepCopy)
+	nc, ok := nodeclass.Get(o.nodeClasses, ref)
 	if !ok || nc.Object == nil {
 		return nil
 	}

@@ -24,6 +24,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
+	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -49,20 +50,20 @@ import (
 func recountNodePoolStats(nodeClaims *nodeclaim.Store, nodeObjects map[string]*corev1.Node, reason v1.DisruptionReason) (numNodes, disrupting map[string]int) {
 	numNodes = map[string]int{}
 	disrupting = map[string]int{}
-	// The NodeClaims are copies, since StatusConditions sets the missing conditions.
+	// The NodeClaims are the store's, so their conditions are read as observed.
 	for _, e := range nodeClaims.List() {
 		if !nodeclaim.Launched(e) {
 			continue
 		}
 		node := nodeclaim.ViewOfNodeClaim(e, cs.Nodes.Reader)
 		nodeClaim := e.Object
-		initialized := nodeClaim.StatusConditions().Get(v1.ConditionTypeInitialized).IsTrue()
-		reboot := nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting)
+		initialized := nodeClaim.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeInitialized).IsTrue()
+		reboot := nodeClaim.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeRebooting)
 		rebootDisrupting := node.RebootInProgress() || (!initialized && reboot != nil && reboot.IsFalse() && reboot.Reason == v1.RebootReasonSucceeded)
 		if !initialized && !rebootDisrupting {
 			continue
 		}
-		if nodeClaim.StatusConditions().Get(v1.ConditionTypeInstanceTerminating).IsTrue() {
+		if nodeClaim.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeInstanceTerminating).IsTrue() {
 			continue
 		}
 		nodePool := nodeClaim.Labels[v1.NodePoolLabelKey]

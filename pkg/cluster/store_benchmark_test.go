@@ -144,12 +144,12 @@ func (f *storeFixture) ingest() {
 // Node, read without a copy.
 func (f *storeFixture) snapshot() []clusternodeclaim.NodeView {
 	var nodes []clusternodeclaim.NodeView
-	for _, e := range f.cs.NodeClaims.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range f.cs.NodeClaims.List() {
 		if clusternodeclaim.Launched(e) && !clusternodeclaim.LinkedViewOfNodeClaim(e).Deleting() {
 			nodes = append(nodes, clusternodeclaim.ViewOfNodeClaim(e, f.cs.Nodes.Reader))
 		}
 	}
-	for _, e := range clusternode.UnmanagedNodes(f.cs.Nodes.Reader, client.UnsafeDisableDeepCopy) {
+	for _, e := range clusternode.UnmanagedNodes(f.cs.Nodes.Reader) {
 		nodes = append(nodes, clusternodeclaim.ViewOfNode(e))
 	}
 	return nodes
@@ -196,7 +196,7 @@ func BenchmarkClusterPodChurnPriced(b *testing.B) {
 			f := newStoreFixtureWith(opts, 1000, 30)
 			f.price(b, overlay)
 			f.ingest()
-			e, _ := f.cs.NodeClaims.Get(f.nodeClaims[0].Name, client.UnsafeDisableDeepCopy)
+			e, _ := f.cs.NodeClaims.Get(f.nodeClaims[0].Name)
 			if want := lo.Ternary(overlay, 2.0, 1.0); e.Derived.Cost != want {
 				b.Fatalf("NodeClaim cost = %v, want %v", e.Derived.Cost, want)
 			}
@@ -386,32 +386,24 @@ func BenchmarkClusterNodeClaimChurn(b *testing.B) {
 	}
 }
 
-// BenchmarkNodeClaimsList lists 5000 NodeClaims, copying each object, as a reader that writes them does, and without a
-// copy, as a hot read that only reads does.
+// BenchmarkNodeClaimsList lists 5000 NodeClaims, the store's own objects.
 func BenchmarkNodeClaimsList(b *testing.B) {
 	f := newStoreFixture(5000, 0)
 	f.ingest()
-	for _, c := range []struct {
-		name string
-		opts []client.ListOption
-	}{{"copy", nil}, {"UnsafeDisableDeepCopy", []client.ListOption{client.UnsafeDisableDeepCopy}}} {
-		b.Run(c.name, func(b *testing.B) {
-			b.ReportAllocs()
-			for range b.N {
-				n := 0
-				for range f.cs.NodeClaims.List(c.opts...) {
-					n++
-				}
-				if n != 5000 {
-					b.Fatalf("got %d NodeClaims", n)
-				}
-			}
-		})
+	b.ReportAllocs()
+	for range b.N {
+		n := 0
+		for range f.cs.NodeClaims.List() {
+			n++
+		}
+		if n != 5000 {
+			b.Fatalf("got %d NodeClaims", n)
+		}
 	}
 }
 
-// BenchmarkPodsBoundTo reads the pods bound to a Node through PodsByNode, copying each, as a disruption candidate's
-// validation does: 30 pods, whose keys an index holds in a slice, and 100, which it holds in a persistent set.
+// BenchmarkPodsBoundTo reads the pods bound to a Node through PodsByNode, as a disruption candidate's validation
+// does: 30 pods, whose keys an index holds in a slice, and 100, which it holds in a persistent set.
 func BenchmarkPodsBoundTo(b *testing.B) {
 	for _, pods := range []int{30, 100} {
 		b.Run(fmt.Sprintf("pods=%d", pods), func(b *testing.B) {
@@ -488,7 +480,7 @@ func BenchmarkProvisionablePods(b *testing.B) {
 			b.ResetTimer()
 			for range b.N {
 				var pods []*corev1.Pod
-				for _, e := range clusterpod.Provisionable(f.cs.Pods.Reader, client.UnsafeDisableDeepCopy) {
+				for _, e := range clusterpod.Provisionable(f.cs.Pods.Reader) {
 					pods = append(pods, e.Object.DeepCopy())
 				}
 				if len(pods) != 100 {

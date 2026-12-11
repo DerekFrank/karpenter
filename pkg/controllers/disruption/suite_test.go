@@ -2482,9 +2482,9 @@ func expectPriced() {
 	Eventually(func(g Gomega) {
 		costs := map[string]float64{}
 		counts := map[string]int{}
-		for _, e := range cs.NodeClaims.List(client.UnsafeDisableDeepCopy) {
+		for _, e := range cs.NodeClaims.List() {
 			name := e.Object.Labels[v1.NodePoolLabelKey]
-			np, ok := cs.NodePools.Get(name, client.UnsafeDisableDeepCopy)
+			np, ok := cs.NodePools.Get(name)
 			if !ok {
 				continue
 			}
@@ -2564,7 +2564,7 @@ func settledEntry(nodeClaim *v1.NodeClaim, node *corev1.Node) nodeclaim.Entry {
 	}
 	var entry nodeclaim.Entry
 	Eventually(func(g Gomega) {
-		e, ok := cs.NodeClaims.Get(nodeClaim.Name, client.UnsafeDisableDeepCopy)
+		e, ok := cs.NodeClaims.Get(nodeClaim.Name)
 		g.Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaim.Name)
 		g.Expect(nodeclaim.Launched(e)).To(BeTrue(), "launched")
 		g.Expect(e.Object.GetUID()).To(Equal(current.UID))
@@ -2593,7 +2593,7 @@ func settledEntry(nodeClaim *v1.NodeClaim, node *corev1.Node) nodeclaim.Entry {
 // nodeClaimEntryOf returns the entry of the NodeClaim named nodeClaim's name, with cluster state's own object.
 func nodeClaimEntryOf(nodeClaim *v1.NodeClaim) nodeclaim.Entry {
 	GinkgoHelper()
-	e, ok := cs.NodeClaims.Get(nodeClaim.Name, client.UnsafeDisableDeepCopy)
+	e, ok := cs.NodeClaims.Get(nodeClaim.Name)
 	Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaim.Name)
 	return e
 }

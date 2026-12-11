@@ -32,7 +32,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
@@ -144,11 +143,11 @@ func New(ctx context.Context, g *state.Gate, from *overlay.Source, pods pod.Read
 }
 
 // UnmanagedNodes returns the entries of the unmanaged Nodes (Unmanaged), those with neither a NodeClaim owner reference nor the
-// karpenter.sh/nodepool label, that opts select, as List does. A registering Node, labeled and without its owner
-// reference yet, isn't one: its NodeClaim's entry, in flight, already counts it, so the node counts once.
-func UnmanagedNodes(nodes Reader, opts ...client.ListOption) iter.Seq2[string, Entry] {
+// karpenter.sh/nodepool label, as List does. A registering Node, labeled and without its owner reference yet, isn't
+// one: its NodeClaim's entry, in flight, already counts it, so the node counts once.
+func UnmanagedNodes(nodes Reader) iter.Seq2[string, Entry] {
 	return func(yield func(string, Entry) bool) {
-		for name, e := range byUnmanaged.List(nodes, true, opts...) {
+		for name, e := range byUnmanaged.List(nodes, true) {
 			// An entry that changed since the index read its keys may have become managed.
 			if Unmanaged(e.Object) && !yield(name, e) {
 				return
@@ -278,7 +277,7 @@ func repairMatchesOf(_ string, e Entry) repairMatches {
 // Node, until fn returns false. A pod may not be up to date with respect to its status, but its anti-affinity terms
 // can't change. The pods and Nodes are the stores': fn reads them.
 func ForPodsWithAntiAffinity(nodes Reader, fn func(p *corev1.Pod, n *corev1.Node) bool) {
-	for _, e := range nodes.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range nodes.List() {
 		if e.Derived.Usage.AntiAffinityPods.Len() == 0 || !Tracked(e.Object) {
 			continue
 		}

@@ -29,7 +29,6 @@ import (
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/awslabs/operatorpkg/state/statetest"
@@ -44,7 +43,7 @@ var _ = Describe("Deletion", func() {
 	withinOne := func(e nodepool.Entry) bool { return e.Derived.Disruption.Disrupting <= 1 }
 	disruption := func() nodepool.Disruption { return statetest.DerivedOf(s.NodePools.Reader, "np").Disruption }
 	deleting := func(name string) bool {
-		e, _ := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
+		e, _ := s.NodeClaims.Get(name)
 		return nodeclaim.LinkedViewOfNodeClaim(e).Deleting()
 	}
 	// reserveAndMark takes both of a candidate's holds, as the disruption queue does, and returns them, or nil if
@@ -71,7 +70,7 @@ var _ = Describe("Deletion", func() {
 		var mu sync.Mutex
 		var violations []string
 		stop := statetest.Notified(s.NodePools.Source(nil), func(r reconcile.Request) {
-			if e, _ := s.NodePools.Get(r.Name, client.UnsafeDisableDeepCopy); e.Derived.Disruption.Disrupting > 1 {
+			if e, _ := s.NodePools.Get(r.Name); e.Derived.Disruption.Disrupting > 1 {
 				d := e.Derived.Disruption.Disrupting
 				mu.Lock()
 				defer mu.Unlock()
@@ -118,7 +117,7 @@ var _ = Describe("Deletion", func() {
 		Expect(hold).ToNot(BeNil())
 		Expect(Nomination(s).Nominate(testContext(), "nc-0", types.NamespacedName{Namespace: "default", Name: "pending"})).To(BeFalse(),
 			"nominated a node marked for deletion")
-		e, _ := s.NodeClaims.Get("nc-0", client.UnsafeDisableDeepCopy)
+		e, _ := s.NodeClaims.Get("nc-0")
 		Expect(nodeclaim.Nominated(e)).To(BeFalse())
 		// Once the mark ends, the node is nominatable again.
 		hold.Release()
@@ -136,13 +135,13 @@ var _ = Describe("Deletion", func() {
 			wg.Go(func() { mark = reserveAndMark("nc-0", time.Hour) })
 			wg.Wait()
 			Expect(!nominated || mark == nil).To(BeTrue(), "the node was both nominated and marked")
-			e, _ := s.NodeClaims.Get("nc-0", client.UnsafeDisableDeepCopy)
+			e, _ := s.NodeClaims.Get("nc-0")
 			Expect(nodeclaim.Nominated(e) && nodeclaim.LinkedViewOfNodeClaim(e).Deleting()).To(BeFalse())
 			mark.Release()
 			// The nomination lapses once its window passes, so that the next round races on a node nothing holds.
 			env.Clock.Step(nodeclaim.NominationWindow(testContext()) + time.Second)
 			Eventually(func() bool {
-				e, _ := s.NodeClaims.Get("nc-0", client.UnsafeDisableDeepCopy)
+				e, _ := s.NodeClaims.Get("nc-0")
 				return nodeclaim.Nominated(e)
 			}).Should(BeFalse())
 		}
@@ -169,7 +168,7 @@ var _ = Describe("Deletion", func() {
 	})
 	It("should hold no budget for a candidate that counts toward none", func() {
 		apply(disruptableNodeClaim("uninitialized", false))
-		Eventually(func() bool { _, ok := s.NodeClaims.Get("uninitialized", client.UnsafeDisableDeepCopy); return ok }).Should(BeTrue())
+		Eventually(func() bool { _, ok := s.NodeClaims.Get("uninitialized"); return ok }).Should(BeTrue())
 		hold, ok := Deletion(s).Reserve("uninitialized", time.Hour, func(nodepool.Entry) bool { return false })
 		Expect(ok).To(BeTrue(), "admitted a candidate that counts toward no budget")
 		Expect(disruption()).To(Equal(nodepool.Disruption{Nodes: nodes, NotReady: nodes}), "held budget for a candidate that counts toward none")
@@ -196,7 +195,7 @@ var _ = Describe("Deletion", func() {
 		apply(nc)
 		markDeleting(nc)
 		Eventually(func() bool {
-			e, _ := s.NodeClaims.Get("nc-1", client.UnsafeDisableDeepCopy)
+			e, _ := s.NodeClaims.Get("nc-1")
 			return bool(e.Derived.Deleting) && !e.Object.DeletionTimestamp.IsZero()
 		}).Should(BeTrue())
 		hold.Release()

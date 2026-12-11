@@ -81,7 +81,7 @@ func ListManaged(ctx context.Context, c client.Client, cloudProvider cloudprovid
 // NodePools. They're the store's own objects, not copies: a caller only reads them, reads their conditions with
 // status.WithObservedOnly, and copies one before changing it or writing it.
 func ManagedFrom[D any](nodePools state.Reader[string, *v1.NodePool, D], cloudProvider cloudprovider.CloudProvider) []*v1.NodePool {
-	return state.Objects(state.Where(nodePools.List(client.UnsafeDisableDeepCopy), func(e state.Entry[*v1.NodePool, D]) bool {
+	return state.Objects(state.Where(nodePools.List(), func(e state.Entry[*v1.NodePool, D]) bool {
 		return IsManaged(e.Object, cloudProvider)
 	}))
 }
@@ -111,7 +111,7 @@ func GetNodeClassFrom(nodeClasses *nodeclass.Stores, nodePool *v1.NodePool) (sta
 	if !ok {
 		return nil, nil
 	}
-	e, ok := kind.Store.Get(ref.Name, client.UnsafeDisableDeepCopy)
+	e, ok := kind.Store.Get(ref.Name)
 	if !ok {
 		return nil, apierrors.NewNotFound(schema.GroupResource{Group: kind.GroupKind.Group, Resource: strings.ToLower(kind.GroupKind.Kind)}, ref.Name)
 	}

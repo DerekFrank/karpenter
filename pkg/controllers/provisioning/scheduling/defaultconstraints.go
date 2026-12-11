@@ -106,8 +106,9 @@ func NewDefaultTopologySpreadInjector(lookups *lookup.Lookup) *DefaultTopologySp
 // today's behavior.
 //
 // The injected constraints exist only on these scheduling-time copies and are never written back to the API server.
-// NOTE: mutating the pods in place is safe because every pod reaching the scheduler is obtained from a cache-backed
-// List, which deep-copies. Callers passing pods from another source must copy them first.
+// NOTE: mutating the pods in place is safe because every pod reaching the scheduler is a copy of the pod store's: the
+// provisioner's pending pods, and the pods it and disruption reschedule. Callers passing pods from another source must
+// copy them first.
 func (d *DefaultTopologySpreadInjector) Inject(ctx context.Context, pods []*corev1.Pod) {
 	cfg := karpopts.FromContext(ctx).SchedulerConfig
 	if cfg == nil || cfg.PodTopologySpread == nil || len(cfg.PodTopologySpread.DefaultConstraints) == 0 {

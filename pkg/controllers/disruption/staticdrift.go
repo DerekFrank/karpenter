@@ -24,7 +24,6 @@ import (
 
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -84,7 +83,7 @@ func (d *StaticDrift) ComputeCommands(ctx context.Context, disruptionBudgetMappi
 		limit, ok := np.Spec.Limits[resources.Node]
 		nodeLimit := lo.Ternary(ok, limit.Value(), int64(math.MaxInt64))
 		// Current nodes, including in-flight ones
-		nodePool, _ := d.nodePools.Get(npName, client.UnsafeDisableDeepCopy)
+		nodePool, _ := d.nodePools.Get(npName)
 		runningNodes := nodePool.Derived.CreatedNodeClaims.Active
 
 		// We dont want to disrupt nodes until scale down is complete

@@ -44,7 +44,7 @@ type Limits struct {
 // by the store. It fails if a PDB's selector doesn't parse.
 func NewLimits(pdbs clusterpdb.Reader) (Limits, error) {
 	l := Limits{byNamespace: map[string][]*clusterpdb.Budget{}}
-	for key, e := range pdbs.List(client.UnsafeDisableDeepCopy) {
+	for key, e := range pdbs.List() {
 		budget := e.Derived.Budget
 		// A PDB whose budget the store hasn't derived yet parses its own.
 		if budget == nil {

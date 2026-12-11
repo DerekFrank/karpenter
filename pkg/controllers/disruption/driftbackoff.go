@@ -29,7 +29,6 @@ import (
 	"github.com/awslabs/operatorpkg/serrors"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
@@ -93,7 +92,7 @@ func NewDriftBackoff(clk clock.Clock, nodePools nodepool.Reader) *DriftBackoff {
 // holding. It returns true only once it held the level, and false with an error once its attempts run out.
 func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (bool, error) {
 	for range driftBackoffFailAttempts {
-		e, ok := b.nodePools.Get(nodePool.Name, client.UnsafeDisableDeepCopy)
+		e, ok := b.nodePools.Get(nodePool.Name)
 		if !ok || e.Object.UID != nodePool.UID {
 			return false, nil
 		}
@@ -138,7 +137,7 @@ func (b *DriftBackoff) Reset(nodePoolName string) {
 // NodeClaim for it to back off. A NodeClaim that drifts between them doesn't stop it, since Drifted is derived, so the
 // reset holds and the NodePool's next failure starts over from the first level.
 func (b *DriftBackoff) ResetUndrifted() {
-	for name, e := range b.nodePools.List(client.UnsafeDisableDeepCopy) {
+	for name, e := range b.nodePools.List() {
 		if nodepool.DriftBackoffOf(e).Level == 0 || e.Derived.Drifted != 0 {
 			continue
 		}
@@ -149,7 +148,7 @@ func (b *DriftBackoff) ResetUndrifted() {
 // Get returns the NodePool's back-off level, the end of its window, and whether its window holds now. A level of 0 is
 // a healthy NodePool.
 func (b *DriftBackoff) Get(nodePool *v1.NodePool) (level int, until time.Time, backedOff bool) {
-	e, ok := b.nodePools.Get(nodePool.Name, client.UnsafeDisableDeepCopy)
+	e, ok := b.nodePools.Get(nodePool.Name)
 	if !ok || e.Object.UID != nodePool.UID {
 		return 0, time.Time{}, false
 	}

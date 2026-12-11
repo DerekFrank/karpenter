@@ -370,7 +370,7 @@ var _ = Describe("Feed", func() {
 				}
 				held = n
 				drops.Add(1)
-				if e, _ := nodeclass.Get(s.NodeClasses, refOf(nodeClass.Name), client.UnsafeDisableDeepCopy); nodeclass.ProgressOf(e).Published != 0 {
+				if e, _ := nodeclass.Get(s.NodeClasses, refOf(nodeClass.Name)); nodeclass.ProgressOf(e).Published != 0 {
 					publishedAtDrop.Add(1)
 				}
 			})

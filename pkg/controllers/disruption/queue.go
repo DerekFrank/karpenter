@@ -170,7 +170,7 @@ func (q *Queue) Register(ctx context.Context, m manager.Manager) error {
 // Reconcile runs the command of the candidate NodeClaim the request names, while the NodeClaim store holds it.
 func (q *Queue) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, q.Name())
-	if _, ok := q.nodeClaims.Get(req.Name, client.UnsafeDisableDeepCopy); !ok {
+	if _, ok := q.nodeClaims.Get(req.Name); !ok {
 		return reconcile.Result{}, nil
 	}
 	q.RLock()

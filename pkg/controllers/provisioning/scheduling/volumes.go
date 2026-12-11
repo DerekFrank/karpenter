@@ -50,7 +50,7 @@ func (s *Scheduler) volumesOf(ctx context.Context, pod *corev1.Pod) (scheduling.
 		}
 		if !read {
 			read = true
-			entry, held = s.topology.pods.Get(client.ObjectKeyFromObject(pod), client.UnsafeDisableDeepCopy)
+			entry, held = s.topology.pods.Get(client.ObjectKeyFromObject(pod))
 			held = held && entry.Object.UID == pod.UID
 		}
 		claim := types.NamespacedName{Namespace: pod.Namespace, Name: name}

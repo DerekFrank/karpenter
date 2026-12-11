@@ -37,17 +37,17 @@ import (
 var _ = Describe("Nomination", func() {
 	var s State
 	nominated := func(name string) bool {
-		e, _ := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
+		e, _ := s.NodeClaims.Get(name)
 		return nodeclaim.Nominated(e)
 	}
 	nominations := func(name string) int {
-		e, _ := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
+		e, _ := s.NodeClaims.Get(name)
 		return e.Derived.Nominations.N
 	}
 	BeforeEach(func() {
 		s = newSuiteState(testContext())
 		apply(disruptableNodeClaim("a", true), disruptableNodeClaim("b", true))
-		Eventually(func() bool { _, ok := s.NodeClaims.Get("b", client.UnsafeDisableDeepCopy); return ok }).Should(BeTrue())
+		Eventually(func() bool { _, ok := s.NodeClaims.Get("b"); return ok }).Should(BeTrue())
 	})
 
 	It("should count each pod a pass nominates a node for, until the nomination window lapses", func() {
@@ -87,8 +87,8 @@ var _ = Describe("Nomination", func() {
 		nc := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "in-flight", Labels: map[string]string{v1.NodePoolLabelKey: "np"}}})
 		nc.Status.ProviderID = ""
 		apply(nc)
-		Eventually(func() bool { _, ok := s.NodeClaims.Get("in-flight", client.UnsafeDisableDeepCopy); return ok }).Should(BeTrue())
-		e, _ := s.NodeClaims.Get("in-flight", client.UnsafeDisableDeepCopy)
+		Eventually(func() bool { _, ok := s.NodeClaims.Get("in-flight"); return ok }).Should(BeTrue())
+		e, _ := s.NodeClaims.Get("in-flight")
 		Expect(nodeclaim.InFlight(e)).To(BeTrue())
 		Expect(Nomination(s).Nominate(testContext(), "in-flight", types.NamespacedName{Namespace: "default", Name: "p1"})).To(BeTrue())
 		Expect(nominated("in-flight")).To(BeTrue())
@@ -97,7 +97,7 @@ var _ = Describe("Nomination", func() {
 		pod := test.Pod()
 		apply(pod)
 		Eventually(func() bool {
-			_, ok := s.Pods.Get(client.ObjectKeyFromObject(pod), client.UnsafeDisableDeepCopy)
+			_, ok := s.Pods.Get(client.ObjectKeyFromObject(pod))
 			return ok
 		}).Should(BeTrue())
 		Expect(Nomination(s).Nominate(testContext(), "a", client.ObjectKeyFromObject(pod))).To(BeTrue())

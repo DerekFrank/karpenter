@@ -20,13 +20,12 @@ import (
 	"sort"
 
 	"k8s.io/apimachinery/pkg/util/sets"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // events returns the event recorded for each source (Writer.RecordEvent), ordered by source.
 func (s *Store) events() []SourceEvent {
 	var out []SourceEvent
-	for source, e := range s.records.List(client.UnsafeDisableDeepCopy) {
+	for source, e := range s.records.List() {
 		if e.Object.Event != nil {
 			out = append(out, sourceEventOf(source, e.Object.Event))
 		}
@@ -38,7 +37,7 @@ func (s *Store) events() []SourceEvent {
 // activeWorkloads returns the number of workloads with an active prediction.
 func (s *Store) activeWorkloads() int {
 	workloads := sets.New[WorkloadReference]()
-	for _, e := range s.records.List(client.UnsafeDisableDeepCopy) {
+	for _, e := range s.records.List() {
 		if e.Object.Prediction != nil {
 			workloads.Insert(e.Object.Workload)
 		}

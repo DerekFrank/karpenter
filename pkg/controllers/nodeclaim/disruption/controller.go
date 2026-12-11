@@ -169,7 +169,7 @@ func (c *Controller) nodePoolChanges() source.SyncingSource {
 		}
 	}), func(r reconcile.Request) []reconcile.Request {
 		var reqs []reconcile.Request
-		for name := range clusternodeclaim.ByNodePool.List(c.nodeClaims.Reader, r.Name, client.UnsafeDisableDeepCopy) {
+		for name := range clusternodeclaim.ByNodePool.List(c.nodeClaims.Reader, r.Name) {
 			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 		}
 		return reqs
@@ -186,7 +186,7 @@ func (c *Controller) nodeClassChanges() []source.SyncingSource {
 	}, func(r reconcile.Request) []reconcile.Request {
 		var reqs []reconcile.Request
 		for _, k := range c.nodeClasses.Kinds() {
-			for name := range clusternodeclaim.ByNodeClass.List(c.nodeClaims.Reader, k.Ref(r.Name), client.UnsafeDisableDeepCopy) {
+			for name := range clusternodeclaim.ByNodeClass.List(c.nodeClaims.Reader, k.Ref(r.Name)) {
 				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 			}
 		}

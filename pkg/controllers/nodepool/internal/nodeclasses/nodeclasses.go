@@ -23,7 +23,6 @@ import (
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -39,7 +38,7 @@ func Of(nodeClasses *nodeclass.Stores, nodePool *v1.NodePool) (nc status.Object,
 	if _, _, ok := nodeClasses.Kind(ref); !ok {
 		return nil, false, false
 	}
-	e, ok := nodeclass.Get(nodeClasses, ref, client.UnsafeDisableDeepCopy)
+	e, ok := nodeclass.Get(nodeClasses, ref)
 	if !ok || e.Object == nil {
 		return nil, true, false
 	}
@@ -54,7 +53,7 @@ func Sources[T state.Equaler[T]](nodeClasses *nodeclass.Stores, nodePools cluste
 	return nodeclass.NamedSources(nodeClasses, on, func(r reconcile.Request) []reconcile.Request {
 		var reqs []reconcile.Request
 		for _, k := range nodeClasses.Kinds() {
-			for name := range clusternodepool.ByNodeClass.List(nodePools, k.Ref(r.Name), client.UnsafeDisableDeepCopy) {
+			for name := range clusternodepool.ByNodeClass.List(nodePools, k.Ref(r.Name)) {
 				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 			}
 		}

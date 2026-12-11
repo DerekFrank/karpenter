@@ -178,7 +178,7 @@ func (i *Initialization) draDriverPoolsPublished(ctx context.Context, node *core
 // carries a Node owner reference naming the node, the two forms node-local DRA drivers use. Cluster-wide (AllNodes)
 // slices are not node-owned and are intentionally excluded.
 func (i *Initialization) resourceSlicesForNode(node *corev1.Node) []resourcev1.ResourceSlice {
-	slices := state.Objects(resourceslice.ByNode.List(i.resourceSlices, node.Name, client.UnsafeDisableDeepCopy))
+	slices := state.Objects(resourceslice.ByNode.List(i.resourceSlices, node.Name))
 	out := make([]resourcev1.ResourceSlice, 0, len(slices))
 	for _, slice := range slices {
 		out = append(out, *slice)
