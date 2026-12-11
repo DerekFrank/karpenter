@@ -35,16 +35,26 @@ import (
 // instance type feed's first attempt at every NodeClass, and, with the NodeOverlay feature gate, the NodeOverlay
 // evaluation of every published NodeClass a NodePool references.
 func (s State) await() {
-	s.gate.Await("PVCs", func() bool { return s.pvcsListed.Load() && s.PVCs.Synced() })
+	s.gate.Await("PVCs", pendingUntil("PVCs", func() bool { return s.pvcsListed.Load() && s.PVCs.Synced() }))
 	if s.allocatesDevices {
-		s.gate.Await("DeviceAllocations", s.Devices.Hydrated)
+		s.gate.Await("DeviceAllocations", pendingUntil("DeviceAllocations", s.Devices.Hydrated))
 	}
 	if s.predictions != nil {
-		s.gate.Await("Predictions", s.predictions.Hydrated)
+		s.gate.Await("Predictions", pendingUntil("Predictions", s.predictions.Hydrated))
 	}
-	s.gate.AwaitPending("InstanceTypes", s.unfed)
+	s.gate.Await("InstanceTypes", s.unfed)
 	if s.followsOverlays {
-		s.gate.AwaitPending("NodeOverlays", s.unevaluated)
+		s.gate.Await("NodeOverlays", s.unevaluated)
+	}
+}
+
+// pendingUntil returns a gate hook that waits on name until hydrated returns true.
+func pendingUntil(name string, hydrated func() bool) func() string {
+	return func() string {
+		if hydrated() {
+			return ""
+		}
+		return name
 	}
 }
 
