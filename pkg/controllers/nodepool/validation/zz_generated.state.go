@@ -7,5 +7,7 @@ func (a validated) Equal(b validated) bool {
 	return a.Managed == b.Managed &&
 		a.Generation == b.Generation &&
 		a.Status == b.Status &&
-		a.Message == b.Message
+		a.Reason == b.Reason &&
+		a.Message == b.Message &&
+		a.ObservedGeneration == b.ObservedGeneration
 }

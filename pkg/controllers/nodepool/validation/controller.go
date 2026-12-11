@@ -101,14 +101,17 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 }
 
 // validated is what the controller reads of a NodePool's entry: whether it's managed, its spec, through its generation,
-// and the condition it sets, so that a condition something else changed is set again.
+// and the condition it sets, including the generation it's observed at, so that a condition something else changed is
+// set again.
 //
 // +state:equal
 type validated struct {
-	Managed    bool
-	Generation int64
-	Status     metav1.ConditionStatus
-	Message    string
+	Managed            bool
+	Generation         int64
+	Status             metav1.ConditionStatus
+	Reason             string
+	Message            string
+	ObservedGeneration int64
 }
 
 // validations is the NodePool store narrowed to validated, so that the NodePool's status updates, such as its usage,
@@ -118,7 +121,7 @@ func (c *Controller) validations() source.SyncingSource {
 		v := validated{Managed: nodepoolutils.IsManaged(e.Object, c.cloudProvider), Generation: e.Object.Generation}
 		// WithObservedOnly keeps StatusConditions() from initializing conditions on the store's object.
 		if cond := e.Object.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeValidationSucceeded); cond != nil {
-			v.Status, v.Message = cond.Status, cond.Message
+			v.Status, v.Reason, v.Message, v.ObservedGeneration = cond.Status, cond.Reason, cond.Message, cond.ObservedGeneration
 		}
 		return v
 	}))

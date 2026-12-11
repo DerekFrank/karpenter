@@ -27,7 +27,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -149,5 +151,52 @@ var _ = Describe("Counter", func() {
 		Expect(nodePool.StatusConditions().Get(status.ConditionReady).IsFalse()).To(BeTrue())
 		Expect(nodePool.StatusConditions().Get(v1.ConditionTypeValidationSucceeded).IsFalse()).To(BeTrue())
 		Expect(nodePool.StatusConditions().Get(v1.ConditionTypeValidationSucceeded).Message).To(ContainSubstring("invalid nodepool name"))
+	})
+})
+
+var _ = Describe("Validation Wakes", func() {
+	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
+	BeforeEach(func() {
+		nodePool = test.NodePool()
+		queue = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(queue.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(nodePoolValidationController.validations().Start(started, queue)).To(Succeed())
+		ExpectApplied(ctx, env.Client, nodePool)
+		ExpectReconcileSucceeded(ctx, nodePoolValidationController, client.ObjectKeyFromObject(nodePool))
+		ExpectQuiet(queue)
+	})
+	// tamper edits the NodePool's ValidationSucceeded condition as something other than the controller would, then
+	// expects the edit alone to wake the NodePool, and the reconcile on the wake to set the condition again.
+	tamper := func(edit func(*status.Condition)) {
+		GinkgoHelper()
+		nodePool = ExpectExists(ctx, env.Client, nodePool)
+		want := *nodePool.StatusConditions().Get(v1.ConditionTypeValidationSucceeded)
+		for i := range nodePool.Status.Conditions {
+			if nodePool.Status.Conditions[i].Type == v1.ConditionTypeValidationSucceeded {
+				edit(&nodePool.Status.Conditions[i])
+			}
+		}
+		Expect(env.Client.Status().Update(ctx, nodePool)).To(Succeed())
+		Eventually(func() []string {
+			var names []string
+			for queue.Len() > 0 {
+				req, _ := queue.Get()
+				names = append(names, req.Name)
+				queue.Done(req)
+			}
+			return names
+		}).Should(Equal([]string{nodePool.Name}))
+		ExpectReconcileSucceeded(ctx, nodePoolValidationController, client.ObjectKeyFromObject(nodePool))
+		got := ExpectExists(ctx, env.Client, nodePool).StatusConditions().Get(v1.ConditionTypeValidationSucceeded)
+		Expect(got.Reason).To(Equal(want.Reason))
+		Expect(got.ObservedGeneration).To(Equal(want.ObservedGeneration))
+	}
+	It("should set ValidationSucceeded again when something else changes only its reason", func() {
+		tamper(func(c *status.Condition) { c.Reason = "Tampered" })
+	})
+	It("should set ValidationSucceeded again when something else changes only its observedGeneration", func() {
+		tamper(func(c *status.Condition) { c.ObservedGeneration-- })
 	})
 })
