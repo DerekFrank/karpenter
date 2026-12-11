@@ -126,7 +126,7 @@ func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.Usage
 			antiAffinity: podutils.HasRequiredPodAntiAffinity(obj),
 		}
 		for _, claim := range pod.ClaimsOf(obj) {
-			driver, _ := in.Volumes.Value.Get(claim)
+			driver, _ := in.Volumes.Get(claim)
 			p.volumes = append(p.volumes, Volume{PVC: claim, Driver: driver.Driver})
 		}
 		if !p.daemonSet {

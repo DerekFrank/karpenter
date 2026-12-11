@@ -68,5 +68,5 @@ func (x Progress) Covers(Progress) bool {
 // Equal reports whether a and b are equal, field by field.
 func (a UsageInputs) Equal(b UsageInputs) bool {
 	return a.Pod == b.Pod &&
-		a.Volumes.Version == b.Volumes.Version
+		a.Volumes == b.Volumes
 }

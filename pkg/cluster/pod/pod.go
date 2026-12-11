@@ -208,19 +208,19 @@ func ClaimsOf(pod *corev1.Pod) []types.NamespacedName {
 }
 
 // UsageInputs are what a pod's contribution to its Node's usage reads of its entry: the pod, by identity, and the
-// drivers of the PVCs it mounts, by their field's version, so that a write of the pod's other fields, such as what the
-// pod metrics have seen of it or what the provisioner decided about it, compares two pointers and two versions, and
+// drivers of the PVCs it mounts, a persistent Map, also by identity, so that a write of the pod's other fields, such as
+// what the pod metrics have seen of it or what the provisioner decided about it, compares a pointer and a Map's root, and
 // recomputes nothing.
 //
 // +state:equal
 type UsageInputs struct {
 	Pod     *corev1.Pod
-	Volumes state.Versioned[state.Map[types.NamespacedName, pvc.Driver]]
+	Volumes state.Map[types.NamespacedName, pvc.Driver]
 }
 
 // UsageInputsOf is the UsageInputs of a pod's entry.
 func UsageInputsOf(_ types.NamespacedName, e Entry) UsageInputs {
-	return UsageInputs{Pod: e.Object, Volumes: state.VersionedOf(Fields.Volumes, e)}
+	return UsageInputs{Pod: e.Object, Volumes: e.Derived.Volumes}
 }
 
 // DaemonSetPod returns a copy of the DaemonSet's newest pod, a sample of its current template, or nil if cluster
