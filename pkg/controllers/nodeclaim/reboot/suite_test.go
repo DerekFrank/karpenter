@@ -69,7 +69,6 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(
 		test.WithCRDs(apis.CRDs...),
 		test.WithCRDs(v1alpha1.CRDs...),
-		test.WithFieldIndexers(test.NodeProviderIDFieldIndexer(ctx)),
 	)
 	cloudProvider = fake.NewCloudProvider()
 	recorder = test.NewEventRecorder()

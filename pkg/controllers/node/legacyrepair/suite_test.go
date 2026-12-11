@@ -95,7 +95,6 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(
 		test.WithCRDs(apis.CRDs...),
 		test.WithCRDs(v1alpha1.CRDs...),
-		test.WithFieldIndexers(test.NodeProviderIDFieldIndexer(ctx)),
 	)
 	// The legacy controller runs only with the NodeRepair feature gate and --legacy-node-repair, under which cluster state
 	// counts the node health it guards repair with.
