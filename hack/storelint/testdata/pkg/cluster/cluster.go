@@ -109,7 +109,7 @@ func (v NodeView) NodeClaim() *corev1.Node { return v.nodeClaim }
 func (s *State) own(v *NodeView) {
 	v.nodeClaim.Labels["a"] = "b"
 	for _, e := range s.LaunchedNodes() {
-		e.Object.Labels["a"] = "b" // want `e.Object.Labels\["a"\] writes through an object a pkg/cluster value shares with a store`
+		e.Object.Labels["a"] = "b" // want `e.Object.Labels\["a"\] writes through an object a store holds`
 	}
 }
 

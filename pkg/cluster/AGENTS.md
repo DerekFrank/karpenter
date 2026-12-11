@@ -265,14 +265,17 @@ operatorpkg's `statelint`, which it runs too: `buildsite` (a store,
 `DerivedField` or index descriptor is built only in `pkg/cluster` or a test),
 `buildercall` (a `pkg/cluster` builder, marked `//storelint:builder`, is
 called only from a controller's `Register`), `storeadd` (a shared store is
-added to a manager only by `cluster.State.RegisterHydrators`), `clusterwrite`,
-`nodefacts`, `hydratorwrite`, `hydratornew` (a hydrator's constructor, such as
+added to a manager only by `cluster.State.RegisterHydrators`), `nodefacts`,
+`hydratorwrite`, `hydratornew` (a hydrator's constructor, such as
 `prediction.NewWriter`, is called only in `pkg/cluster`, `pkg/test` and
 tests), `clusterio` (`pkg/cluster` makes no API writes), `spelledout` (the
 kind's generated alias), `subsetvalue` (a `SubsetOf` value is a
-`+state:equal` type) and `readclient`. Its package doc describes each. What
-no lint needs to check is checked at runtime: a second `Holds` of a field
-panics, as does a store's `List` with `MatchingFields`, `NewObjectStore`
+`+state:equal` type) and `readclient`. Its package doc describes each. It runs
+statelint with `storelint.Shared`, which names the objects `pkg/cluster`'s
+values share with a store (a field of one, a `NodeView`'s `NodeClaim()` or
+`Node()`, what a `pkg/cluster` function returns) to statelint's
+`clientwrite`, `statusconditions` and `heldwrite`. What no lint needs to
+check is checked at runtime: a second `Holds` of a field panics, as does a store's `List` with `MatchingFields`, `NewObjectStore`
 takes its gate, and `controllers.NewControllers` registers each controller
 with a manager whose `GetClient`, `GetAPIReader`, `GetCache` and
 `GetFieldIndexer` panic.

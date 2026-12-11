@@ -25,9 +25,6 @@ limitations under the License.
 //     pkg/cluster, an exported function or method that calls a state builder or a marked one is marked (cluster.New
 //     aside).
 //   - storeadd: a shared store is added to a manager only by cluster.State's RegisterHydrators.
-//   - clusterwrite: an object a pkg/cluster value shares with a store, such as a NodeClaim entry's Derived.Linked.Node,
-//     a NodeView's NodeClaim() or Node(), or an entry a pkg/cluster function returns, is neither passed to a client
-//     write nor written through.
 //   - nodefacts: outside pkg/cluster, a node fact NodeView owns is read through the NodeView, not from a node entry.
 //   - hydratorwrite: pkg/controllers never calls a hydrator's write API: a store's Feed, or a method of a pkg/cluster
 //     type marked //storelint:hydrator.
@@ -40,6 +37,11 @@ limitations under the License.
 //     test/ and hack/, no non-test declaration holds what reads the API server: a client.Client, a client.Reader, a
 //     cache, anything with a client.Reader's List, or a field indexer. A Deprecated helper kept for the providers is
 //     exempt.
+//
+// An object a pkg/cluster value shares with a store, such as a NodeClaim entry's Derived.Linked.Node, a NodeView's
+// NodeClaim() or Node(), or an entry a pkg/cluster function returns, is neither passed to a client write nor written
+// through: Shared names them to statelint's clientwrite, statusconditions and heldwrite, which Statelint, the statelint
+// rules cmd runs, follow.
 //
 // A controller of pkg/controllers registers with a manager whose GetClient, GetAPIReader, GetCache and GetFieldIndexer
 // panic, and with GetCache a builder's For, Owns and Watches: controllers.NewControllers wraps each.
@@ -96,7 +98,6 @@ var rules = []rule{
 	{name: "buildsite", doc: "reports a store, DerivedField or index built outside pkg/cluster and tests", check: checkBuildSites},
 	{name: "buildercall", doc: "reports a pkg/cluster builder called outside a controller's Register and tests", facts: []analysis.Fact{new(builds)}, check: checkBuilderCalls},
 	{name: "storeadd", doc: "reports a shared store added to a manager outside cluster.State's RegisterHydrators", check: checkStoreAdds},
-	{name: "clusterwrite", doc: "reports a client write of, or a write through, an object a pkg/cluster value shares with a store", check: checkClusterWrites},
 	{name: "nodefacts", doc: "reports a node fact NodeView owns read straight from a node entry outside pkg/cluster", check: checkNodeEntryFields},
 	{name: "hydratorwrite", doc: "reports a hydrator's write API called from pkg/controllers", facts: []analysis.Fact{new(hydrator)}, check: checkHydratorWrites},
 	{name: "hydratornew", doc: "reports a hydrator's constructor called outside pkg/cluster, pkg/test and tests", facts: []analysis.Fact{new(constructsHydrator)}, check: checkHydratorConstructors},

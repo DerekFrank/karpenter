@@ -50,11 +50,11 @@ func (c *Controller) Reconcile(ctx context.Context) {
 // write writes objects pkg/cluster shares with a store, and copies of them.
 func (c *Controller) write(ctx context.Context) {
 	for _, e := range c.state.LaunchedNodes() {
-		_ = c.kube.Update(ctx, e.Object) // want `e.Object is an object a pkg/cluster value shares with the informer cache`
+		_ = c.kube.Update(ctx, e.Object) // want `e.Object is the informer cache's object, which a client write overwrites`
 		_ = c.kube.Update(ctx, e.Object.DeepCopy())
-		e.Object.Spec.ProviderID = "a" // want `e.Object.Spec.ProviderID writes through an object a pkg/cluster value shares with a store`
+		e.Object.Spec.ProviderID = "a" // want `e.Object.Spec.ProviderID writes through an object a store holds`
 		v := cluster.ViewOfNodeClaim(e)
-		v.NodeClaim().Spec.Unschedulable = true // want `v.NodeClaim\(\).Spec.Unschedulable writes through an object a pkg/cluster value shares with a store`
+		v.NodeClaim().Spec.Unschedulable = true // want `v.NodeClaim\(\).Spec.Unschedulable writes through an object a store holds`
 		own := v.NodeClaim().DeepCopy()
 		own.Spec.Unschedulable = true
 	}

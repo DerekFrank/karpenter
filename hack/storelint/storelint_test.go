@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"sigs.k8s.io/karpenter/hack/storelint"
@@ -33,7 +34,26 @@ import (
 // hydrators written from pkg/controllers, hydrators built outside pkg/cluster and pkg/test, API writes from pkg/cluster,
 // spelled-out state types, and SubsetOf values without a generated Equal.
 func TestRules(t *testing.T) {
-	analysistest.Run(t, module(t), storelint.Analyzer, "./...")
+	analysistest.Run(t, module(t), withHeld, "./...")
+}
+
+// withHeld runs storelint's rules and the statelint rules of Statelint that follow the objects a store holds, which
+// storelint.Shared names pkg/cluster's shared objects to, on one pass, for one run to check the testdata's wants.
+var withHeld = &analysis.Analyzer{
+	Name:      "withheld",
+	Doc:       "runs storelint and statelint's clientwrite, statusconditions and heldwrite, configured with storelint.Shared",
+	Requires:  storelint.Analyzer.Requires,
+	FactTypes: storelint.Analyzer.FactTypes,
+	Run: func(pass *analysis.Pass) (any, error) {
+		for _, a := range storelint.Statelint {
+			if a.Name == "clientwrite" || a.Name == "statusconditions" || a.Name == "heldwrite" {
+				if _, err := a.Run(pass); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return storelint.Analyzer.Run(pass)
+	},
 }
 
 // module returns a copy of testdata as the module sigs.k8s.io/karpenter, with Karpenter's own go.mod and go.sum, so it

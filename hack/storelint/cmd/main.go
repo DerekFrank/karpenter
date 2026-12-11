@@ -21,10 +21,9 @@ package main
 import (
 	"slices"
 
-	"github.com/awslabs/operatorpkg/state/lint"
 	"golang.org/x/tools/go/analysis/multichecker"
 
 	"sigs.k8s.io/karpenter/hack/storelint"
 )
 
-func main() { multichecker.Main(slices.Concat(lint.Analyzers, storelint.Analyzers)...) }
+func main() { multichecker.Main(slices.Concat(storelint.Statelint, storelint.Analyzers)...) }
