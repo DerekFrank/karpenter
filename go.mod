@@ -119,4 +119,4 @@ retract (
 
 replace sigs.k8s.io/controller-runtime => github.com/DerekFrank/controller-runtime v0.0.0-20261208203103-b0d8c5b3f822
 
-replace github.com/awslabs/operatorpkg => github.com/DerekFrank/operatorpkg v0.0.0-20261211000905-0b2006d0d821
+replace github.com/awslabs/operatorpkg => github.com/DerekFrank/operatorpkg v0.0.0-20261211074621-3334878d5d00
