@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
 	"github.com/awslabs/operatorpkg/reconciler"
+	"github.com/awslabs/operatorpkg/state"
 
 	"github.com/awslabs/operatorpkg/singleton"
 	"github.com/awslabs/operatorpkg/status"
@@ -82,10 +83,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 
 	// The NodeClaims are read before the cloud provider's instances, so that a NodeClaim launched after the cloud
 	// provider listed its instances isn't a suspect. They're the store's own: a suspect is copied before it's deleted.
-	var nodeClaims []*v1.NodeClaim
-	for _, e := range c.nodeClaims.List(client.UnsafeDisableDeepCopy) {
-		nodeClaims = append(nodeClaims, e.Object)
-	}
+	nodeClaims := state.Objects(c.nodeClaims.List(client.UnsafeDisableDeepCopy))
 	cloudProviderNodeClaims, err := c.cloudProvider.List(ctx)
 	if err != nil {
 		return reconciler.Result{}, err

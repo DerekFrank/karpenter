@@ -243,11 +243,7 @@ func BoundTo(pods Reader, nodeName string) []*corev1.Pod {
 	if nodeName == "" {
 		return nil
 	}
-	var bound []*corev1.Pod
-	for _, e := range ByNode.List(pods, nodeName) {
-		bound = append(bound, e.Object)
-	}
-	return bound
+	return state.Objects(ByNode.List(pods, nodeName))
 }
 
 // Scheduling is the handle of what the provisioner decides about each pod as it schedules it, a held-only field of the

@@ -174,13 +174,9 @@ var (
 // rather than a scan of every node. An entry that changed since the index read its keys may have left the NodePool, so
 // each is checked for its label again. They're copies unless opts hold client.UnsafeDisableDeepCopy.
 func OfNodePool(nodeClaims Reader, nodePoolName string, opts ...client.ListOption) []*v1.NodeClaim {
-	var out []*v1.NodeClaim
-	for _, e := range ByNodePool.List(nodeClaims, nodePoolName, opts...) {
-		if e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName {
-			out = append(out, e.Object)
-		}
-	}
-	return out
+	return state.ObjectsWhere(ByNodePool.List(nodeClaims, nodePoolName, opts...), func(e Entry) bool {
+		return e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName
+	})
 }
 
 // deleting is the self-DerivedField of Derived.Deleting, which holds the deletion marks.

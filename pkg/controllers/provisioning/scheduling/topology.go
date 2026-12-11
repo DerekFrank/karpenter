@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/awslabs/operatorpkg/option"
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/samber/lo"
 	"go.uber.org/multierr"
 	corev1 "k8s.io/api/core/v1"
@@ -369,13 +370,9 @@ func (t *Topology) boundPodsIn(ns string) []*corev1.Pod {
 	if pods, ok := t.boundPods[ns]; ok {
 		return pods
 	}
-	var pods []*corev1.Pod
-	for _, e := range clusterpod.ByBoundNamespace.List(t.pods, ns, client.UnsafeDisableDeepCopy) {
-		// the index's keys may be older than the pod: re-check that it's still bound
-		if e.Object.Spec.NodeName != "" {
-			pods = append(pods, e.Object)
-		}
-	}
+	// the index's keys may be older than the pod: re-check that it's still bound
+	pods := state.ObjectsWhere(clusterpod.ByBoundNamespace.List(t.pods, ns, client.UnsafeDisableDeepCopy),
+		func(e clusterpod.Entry) bool { return e.Object.Spec.NodeName != "" })
 	t.boundPods[ns] = pods
 	return pods
 }

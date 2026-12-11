@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -176,7 +177,7 @@ func (i *Initialization) draDriverPoolsPublished(ctx context.Context, node *core
 // carries a Node owner reference naming the node, the two forms node-local DRA drivers use. Cluster-wide (AllNodes)
 // slices are not node-owned and are intentionally excluded.
 func (i *Initialization) resourceSlicesForNode(node *corev1.Node) []resourcev1.ResourceSlice {
-	slices := resourceslice.OfNode(i.resourceSlices, node.Name)
+	slices := state.ObjectsOf(resourceslice.ByNode, i.resourceSlices, node.Name)
 	out := make([]resourcev1.ResourceSlice, 0, len(slices))
 	for _, slice := range slices {
 		out = append(out, *slice)

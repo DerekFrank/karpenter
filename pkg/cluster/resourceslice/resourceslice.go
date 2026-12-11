@@ -23,7 +23,6 @@ package resourceslice
 import (
 	"github.com/samber/lo"
 	resourcev1 "k8s.io/api/resource/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/overlay"
@@ -58,13 +57,4 @@ func Nodes(slice *resourcev1.ResourceSlice) []string {
 // The store is the ResourceSlices, by name: an object store, indexed by the Node each is local to (ByNode).
 func New(g *state.Gate, from *overlay.Source) *Store {
 	return state.NewObjectStore[string, *resourcev1.ResourceSlice, Derived](from, g, state.WithIndex(ByNode))
-}
-
-// OfNode returns the ResourceSlices local to the Node, read-only.
-func OfNode(slices Reader, node string) []*resourcev1.ResourceSlice {
-	var out []*resourcev1.ResourceSlice
-	for _, e := range ByNode.List(slices, node, client.UnsafeDisableDeepCopy) {
-		out = append(out, e.Object)
-	}
-	return out
 }

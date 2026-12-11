@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/awslabs/operatorpkg/object"
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -117,13 +118,9 @@ func WithProviderID(managed clusternodeclaim.Reader, providerID string, opts ...
 	if providerID == "" {
 		return nil
 	}
-	var nodeClaims []*v1.NodeClaim
-	for _, e := range clusternodeclaim.ByProviderID.List(managed, providerID, opts...) {
-		if e.Object.Status.ProviderID == providerID {
-			nodeClaims = append(nodeClaims, e.Object)
-		}
-	}
-	return nodeClaims
+	return state.ObjectsWhere(clusternodeclaim.ByProviderID.List(managed, providerID, opts...), func(e clusternodeclaim.Entry) bool {
+		return e.Object.Status.ProviderID == providerID
+	})
 }
 
 // NodeEventHandler is a watcher on corev1.Node that maps a Node to the NodeClaims with its providerID, through
@@ -246,13 +243,9 @@ func AllNodesForNodeClaimFrom(from clusternode.Reader, nodeClaim *v1.NodeClaim) 
 	if providerID == "" {
 		return nil
 	}
-	var nodes []*corev1.Node
-	for _, e := range clusternode.ByProviderID.List(from, providerID) {
-		if e.Object.Spec.ProviderID == providerID {
-			nodes = append(nodes, e.Object)
-		}
-	}
-	return nodes
+	return state.ObjectsWhere(clusternode.ByProviderID.List(from, providerID), func(e clusternode.Entry) bool {
+		return e.Object.Spec.ProviderID == providerID
+	})
 }
 
 func UpdateNodeOwnerReferences(nodeClaim *v1.NodeClaim, node *corev1.Node) *corev1.Node {

@@ -20,6 +20,8 @@ import (
 	"cmp"
 	"slices"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -48,12 +50,9 @@ func LaunchedNodes(nodeClaims nodeclaim.Reader, nodePoolName string) []nodeclaim
 // by name, read from the NodeClaims' index by NodePool. They are shared with cluster state, so they must not be
 // modified.
 func UnlaunchedNodeClaims(nodeClaims nodeclaim.Reader, nodePoolName string) []*v1.NodeClaim {
-	var unlaunchedNodeClaims []*v1.NodeClaim
-	for _, e := range nodeclaim.ByNodePool.List(nodeClaims, nodePoolName, client.UnsafeDisableDeepCopy) {
-		if unlaunched(e) && e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName {
-			unlaunchedNodeClaims = append(unlaunchedNodeClaims, e.Object)
-		}
-	}
+	unlaunchedNodeClaims := state.ObjectsWhere(nodeclaim.ByNodePool.List(nodeClaims, nodePoolName, client.UnsafeDisableDeepCopy), func(e nodeclaim.Entry) bool {
+		return unlaunched(e) && e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName
+	})
 	slices.SortFunc(unlaunchedNodeClaims, func(a, b *v1.NodeClaim) int { return cmp.Compare(a.Name, b.Name) })
 	return unlaunchedNodeClaims
 }

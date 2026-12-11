@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/awslabs/operatorpkg/state"
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -127,11 +128,7 @@ func (p *Provisioner) updateBufferProvisioningStatus(ctx context.Context, result
 //
 // Each is a copy from the CapacityBuffer store, which the provisioner changes and patches.
 func (p *Provisioner) listAllBuffers() []*autoscalingv1beta1.CapacityBuffer {
-	var out []*autoscalingv1beta1.CapacityBuffer
-	for _, e := range p.capacityBuffers.List() {
-		out = append(out, e.Object)
-	}
-	return out
+	return state.Objects(p.capacityBuffers.List())
 }
 
 // computeProvisioningCondition returns the Provisioning condition the

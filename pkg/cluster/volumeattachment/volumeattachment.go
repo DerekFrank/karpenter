@@ -22,7 +22,6 @@ package volumeattachment
 
 import (
 	storagev1 "k8s.io/api/storage/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/overlay"
@@ -46,13 +45,4 @@ var ByNode = state.IndexOn(func(_ string, e Entry) []string {
 // The store is the VolumeAttachments, by name: an object store, indexed by the Node each attaches to (ByNode).
 func New(g *state.Gate, from *overlay.Source) *Store {
 	return state.NewObjectStore[string, *storagev1.VolumeAttachment, Derived](from, g, state.WithIndex(ByNode))
-}
-
-// OfNode returns the VolumeAttachments to the Node, read-only.
-func OfNode(attachments Reader, node string) []*storagev1.VolumeAttachment {
-	var out []*storagev1.VolumeAttachment
-	for _, e := range ByNode.List(attachments, node, client.UnsafeDisableDeepCopy) {
-		out = append(out, e.Object)
-	}
-	return out
 }
