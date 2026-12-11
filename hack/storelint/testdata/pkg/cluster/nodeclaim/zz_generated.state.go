@@ -14,9 +14,6 @@ type Entry = state.Entry[*corev1.Node, Derived]
 // Reader reads the NodeClaim store.
 type Reader = state.Reader[string, *corev1.Node, Derived]
 
-// Change is a change of an entry of the NodeClaim store.
-type Change = state.Change[string, *corev1.Node, Derived]
-
 // Fields are Derived's fields, by slot.
 var Fields = struct {
 	Linked      state.Field[Derived, LinkedNode]

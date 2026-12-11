@@ -168,7 +168,6 @@ func spelled(
 	_ nodeclaim.Reader,
 	_ nodeclaim.Entry,
 	_ state.Reader[string, *corev1.Node, nodeclaim.Derived], // want `spells out state.Reader`
-	_ []state.Change[string, *corev1.Node, nodeclaim.Derived], // want `spells out state.Change`
 	_ *state.Store[string, *corev1.Node, nodeclaim.Derived],
 ) {
 }

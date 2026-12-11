@@ -20,9 +20,6 @@ type ClusterEntry = state.Entry[struct{}, ClusterDerived]
 // ClusterReader reads the Cluster store.
 type ClusterReader = state.Reader[Cluster, struct{}, ClusterDerived]
 
-// ClusterChange is a change of an entry of the Cluster store.
-type ClusterChange = state.Change[Cluster, struct{}, ClusterDerived]
-
 // ClusterStore is the Cluster store and its writes.
 type ClusterStore = state.Store[Cluster, struct{}, ClusterDerived]
 
@@ -91,9 +88,6 @@ type NodePoolEntry = state.Entry[*v1.NodePool, Derived]
 
 // NodePoolReader reads the NodePool store.
 type NodePoolReader = state.Reader[string, *v1.NodePool, Derived]
-
-// NodePoolChange is a change of an entry of the NodePool store.
-type NodePoolChange = state.Change[string, *v1.NodePool, Derived]
 
 // NodePoolStore is the NodePool store and its writes.
 type NodePoolStore = state.Store[string, *v1.NodePool, Derived]

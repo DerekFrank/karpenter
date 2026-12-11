@@ -31,7 +31,7 @@ limitations under the License.
 //   - hydratornew: outside pkg/cluster, tests and pkg/test's helpers, nothing calls a hydrator's constructor, a
 //     pkg/cluster function or method that returns a type marked //storelint:hydrator, such as prediction.NewWriter.
 //   - clusterio: pkg/cluster makes no API writes, publishes no events, and takes no client or recorder that could.
-//   - spelledout: a state.Reader, state.Entry or state.Change is named by the kind's generated alias.
+//   - spelledout: a state.Reader or state.Entry is named by the kind's generated alias.
 //   - subsetvalue: a SubsetOf's value is a +state:equal type, whose Equal is generated.
 //   - readclient: outside pkg/cluster, pkg/operator, the wiring (pkg/controllers' controllers.go, kwok/), pkg/test,
 //     test/ and hack/, no non-test declaration holds what reads the API server: a client.Client, a client.Reader, a
@@ -102,7 +102,7 @@ var rules = []rule{
 	{name: "hydratorwrite", doc: "reports a hydrator's write API called from pkg/controllers", facts: []analysis.Fact{new(hydrator)}, check: checkHydratorWrites},
 	{name: "hydratornew", doc: "reports a hydrator's constructor called outside pkg/cluster, pkg/test and tests", facts: []analysis.Fact{new(constructsHydrator)}, check: checkHydratorConstructors},
 	{name: "clusterio", doc: "reports an API write, or a client that can write, in pkg/cluster", check: checkClusterIO},
-	{name: "spelledout", doc: "reports a spelled-out state.Reader, state.Entry or state.Change rather than the kind's generated alias", check: checkSpelledOut},
+	{name: "spelledout", doc: "reports a spelled-out state.Reader or state.Entry rather than the kind's generated alias", check: checkSpelledOut},
 	{name: "readclient", doc: "reports a client.Reader, client.Client, cache or field indexer held outside pkg/cluster, pkg/operator and the wiring", check: checkReadClients},
 	{name: "subsetvalue", doc: "reports a SubsetOf value that isn't a +state:equal type, and a hand-written Equal of one", facts: []analysis.Fact{new(equalMarked)}, check: checkSubsetValues},
 }

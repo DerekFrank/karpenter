@@ -25,7 +25,7 @@ import (
 
 // aliased are the state types a kind's generated file aliases, which code names by the alias, such as
 // nodeclaim.Reader or pod.Entry.
-var aliased = map[string]bool{"Reader": true, "Entry": true, "Change": true}
+var aliased = map[string]bool{"Reader": true, "Entry": true}
 
 // equalMarkers are the markers of a type the state generator writes the Equal of.
 var equalMarkers = []string{"+state:equal", "+state:contribution"}
@@ -36,7 +36,7 @@ type equalMarked struct{}
 func (*equalMarked) AFact()         {}
 func (*equalMarked) String() string { return "equal" }
 
-// checkSpelledOut reports a spelled-out state.Reader[...], state.Entry[...] or state.Change[...] outside the state
+// checkSpelledOut reports a spelled-out state.Reader[...] or state.Entry[...] outside the state
 // package, the state generator's files, and a generic function or type that spells one out of its own type parameters:
 // code names the kind's generated alias, such as nodeclaim.Reader. A *state.Store[...] is spelled out.
 func checkSpelledOut(c *checker) {

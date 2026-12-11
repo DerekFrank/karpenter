@@ -13,9 +13,6 @@ type Entry = state.Entry[*resourcev1.ResourceSlice, Derived]
 // Reader reads the ResourceSlice store.
 type Reader = state.Reader[string, *resourcev1.ResourceSlice, Derived]
 
-// Change is a change of an entry of the ResourceSlice store.
-type Change = state.Change[string, *resourcev1.ResourceSlice, Derived]
-
 // Store is the ResourceSlice store and its writes.
 type Store = state.Store[string, *resourcev1.ResourceSlice, Derived]
 

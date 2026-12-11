@@ -14,9 +14,6 @@ type Entry = state.Entry[*policyv1.PodDisruptionBudget, Derived]
 // Reader reads the PodDisruptionBudget store.
 type Reader = state.Reader[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived]
 
-// Change is a change of an entry of the PodDisruptionBudget store.
-type Change = state.Change[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived]
-
 // Store is the PodDisruptionBudget store and its writes.
 type Store = state.Store[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived]
 

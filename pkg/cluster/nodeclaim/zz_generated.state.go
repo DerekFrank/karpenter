@@ -40,9 +40,6 @@ type Entry = state.Entry[*v1.NodeClaim, Derived]
 // Reader reads the NodeClaim store.
 type Reader = state.Reader[string, *v1.NodeClaim, Derived]
 
-// Change is a change of an entry of the NodeClaim store.
-type Change = state.Change[string, *v1.NodeClaim, Derived]
-
 // Store is the NodeClaim store and its writes.
 type Store = state.Store[string, *v1.NodeClaim, Derived]
 

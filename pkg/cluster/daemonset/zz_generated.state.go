@@ -17,9 +17,6 @@ type Entry = state.Entry[*appsv1.DaemonSet, Derived]
 // Reader reads the DaemonSet store.
 type Reader = state.Reader[types.NamespacedName, *appsv1.DaemonSet, Derived]
 
-// Change is a change of an entry of the DaemonSet store.
-type Change = state.Change[types.NamespacedName, *appsv1.DaemonSet, Derived]
-
 // Store is the DaemonSet store and its writes.
 type Store = state.Store[types.NamespacedName, *appsv1.DaemonSet, Derived]
 

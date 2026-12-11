@@ -38,9 +38,6 @@ type Entry = karpenterstate.Entry[*v1alpha1.NodeOverlay, Derived]
 // Reader reads the NodeOverlay store.
 type Reader = karpenterstate.Reader[string, *v1alpha1.NodeOverlay, Derived]
 
-// Change is a change of an entry of the NodeOverlay store.
-type Change = karpenterstate.Change[string, *v1alpha1.NodeOverlay, Derived]
-
 // Store is the NodeOverlay store and its writes.
 type Store = karpenterstate.Store[string, *v1alpha1.NodeOverlay, Derived]
 

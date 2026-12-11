@@ -17,9 +17,6 @@ type InstanceTypeEntry = state.Entry[Object, Derived]
 // InstanceTypeReader reads the InstanceType store.
 type InstanceTypeReader = state.Reader[Key, Object, Derived]
 
-// InstanceTypeChange is a change of an entry of the InstanceType store.
-type InstanceTypeChange = state.Change[Key, Object, Derived]
-
 // InstanceTypeStore is the InstanceType store and its writes.
 type InstanceTypeStore = state.Store[Key, Object, Derived]
 
@@ -39,9 +36,6 @@ type OfferingEntry = state.Entry[Offering, OfferingDerived]
 // OfferingReader reads the Offering store.
 type OfferingReader = state.Reader[OfferingKey, Offering, OfferingDerived]
 
-// OfferingChange is a change of an entry of the Offering store.
-type OfferingChange = state.Change[OfferingKey, Offering, OfferingDerived]
-
 // OfferingStore is the Offering store and its writes.
 type OfferingStore = state.Store[OfferingKey, Offering, OfferingDerived]
 
@@ -59,9 +53,6 @@ type CapacityAdjustmentEntry = state.Entry[CapacityOverlays, CapacityAdjustmentD
 // CapacityAdjustmentReader reads the CapacityAdjustment store.
 type CapacityAdjustmentReader = state.Reader[Key, CapacityOverlays, CapacityAdjustmentDerived]
 
-// CapacityAdjustmentChange is a change of an entry of the CapacityAdjustment store.
-type CapacityAdjustmentChange = state.Change[Key, CapacityOverlays, CapacityAdjustmentDerived]
-
 // CapacityAdjustmentStore is the CapacityAdjustment store and its writes.
 type CapacityAdjustmentStore = state.Store[Key, CapacityOverlays, CapacityAdjustmentDerived]
 
@@ -75,9 +66,6 @@ type PriceAdjustmentEntry = state.Entry[PriceOverlays, PriceAdjustmentDerived]
 
 // PriceAdjustmentReader reads the PriceAdjustment store.
 type PriceAdjustmentReader = state.Reader[OfferingKey, PriceOverlays, PriceAdjustmentDerived]
-
-// PriceAdjustmentChange is a change of an entry of the PriceAdjustment store.
-type PriceAdjustmentChange = state.Change[OfferingKey, PriceOverlays, PriceAdjustmentDerived]
 
 // PriceAdjustmentStore is the PriceAdjustment store and its writes.
 type PriceAdjustmentStore = state.Store[OfferingKey, PriceOverlays, PriceAdjustmentDerived]

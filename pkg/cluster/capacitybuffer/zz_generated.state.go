@@ -14,9 +14,6 @@ type Entry = state.Entry[*autoscalingv1beta1.CapacityBuffer, Derived]
 // Reader reads the CapacityBuffer store.
 type Reader = state.Reader[types.NamespacedName, *autoscalingv1beta1.CapacityBuffer, Derived]
 
-// Change is a change of an entry of the CapacityBuffer store.
-type Change = state.Change[types.NamespacedName, *autoscalingv1beta1.CapacityBuffer, Derived]
-
 // Store is the CapacityBuffer store and its writes.
 type Store = state.Store[types.NamespacedName, *autoscalingv1beta1.CapacityBuffer, Derived]
 

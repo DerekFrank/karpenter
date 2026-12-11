@@ -13,9 +13,6 @@ type Entry = state.Entry[status.Object, Derived]
 // Reader reads the NodeClass store.
 type Reader = state.Reader[string, status.Object, Derived]
 
-// Change is a change of an entry of the NodeClass store.
-type Change = state.Change[string, status.Object, Derived]
-
 // Store is the NodeClass store and its writes.
 type Store = state.Store[string, status.Object, Derived]
 

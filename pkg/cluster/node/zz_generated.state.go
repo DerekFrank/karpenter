@@ -18,9 +18,6 @@ type CSINodeEntry = state.Entry[*storagev1.CSINode, CSINodeDerived]
 // CSINodeReader reads the CSINode store.
 type CSINodeReader = state.Reader[string, *storagev1.CSINode, CSINodeDerived]
 
-// CSINodeChange is a change of an entry of the CSINode store.
-type CSINodeChange = state.Change[string, *storagev1.CSINode, CSINodeDerived]
-
 // CSINodeStore is the CSINode store and its writes.
 type CSINodeStore = state.Store[string, *storagev1.CSINode, CSINodeDerived]
 
@@ -59,9 +56,6 @@ type NodeEntry = state.Entry[*corev1.Node, Derived]
 
 // NodeReader reads the Node store.
 type NodeReader = state.Reader[string, *corev1.Node, Derived]
-
-// NodeChange is a change of an entry of the Node store.
-type NodeChange = state.Change[string, *corev1.Node, Derived]
 
 // NodeStore is the Node store and its writes.
 type NodeStore = state.Store[string, *corev1.Node, Derived]
