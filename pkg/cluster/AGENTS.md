@@ -125,7 +125,7 @@ may write it, and how controllers start on it.
 - **Controllers in `pkg/controllers` start behind the state's gate.**
   `cluster.New` builds one `state.Gate` (operatorpkg's, see its
   `state/AGENTS.md`, Startup), and every kind's constructor takes it and
-  builds its object store `WithGate`, so the gate waits on the stores in the
+  passes it to `NewObjectStore`, so the gate waits on the stores in the
   order `New` builds them; a `NewStore` with a `DerivedField` from one joins
   it too, and the instance type and offering stores join it `WithGate`.
   There's no list of stores to keep. After the stores, `New` adds the
@@ -264,17 +264,18 @@ may write it, and how controllers start on it.
 operatorpkg's `statelint`, which it runs too: `buildsite` (a store,
 `DerivedField` or index descriptor is built only in `pkg/cluster` or a test),
 `buildercall` (a `pkg/cluster` builder, marked `//storelint:builder`, is
-called only from a controller's `Register`), `storeadd` (a shared store is added to a manager only by
-`cluster.State.RegisterHydrators`), `clusterwrite`, `nodefacts`, `register` (no
-operator's `WithControllers` is called; statelint's `gateregister` reports a
-controller's `Register` called outside a gate, and its `gatedstore` an object
-store built without `WithGate`),
-`hydratorwrite`, `hydratornew` (a hydrator's constructor, such as
+called only from a controller's `Register`), `storeadd` (a shared store is
+added to a manager only by `cluster.State.RegisterHydrators`), `clusterwrite`,
+`nodefacts`, `hydratorwrite`, `hydratornew` (a hydrator's constructor, such as
 `prediction.NewWriter`, is called only in `pkg/cluster`, `pkg/test` and
-tests), `clusterio` (`pkg/cluster` makes no API writes),
-`holdsclaim` (one package claims each field's `Holds`), `spelledout` (the
-kind's generated alias) and `subsetvalue` (a `SubsetOf` value is a comparable
-scalar or a `+state:equal` type). Its package doc describes each.
+tests), `clusterio` (`pkg/cluster` makes no API writes), `spelledout` (the
+kind's generated alias), `subsetvalue` (a `SubsetOf` value is a
+`+state:equal` type) and `readclient`. Its package doc describes each. What
+no lint needs to check is checked at runtime: a second `Holds` of a field
+panics, as does a store's `List` with `MatchingFields`, `NewObjectStore`
+takes its gate, and `controllers.NewControllers` registers each controller
+with a manager whose `GetClient`, `GetAPIReader`, `GetCache` and
+`GetFieldIndexer` panic.
 
 ## Testing
 
