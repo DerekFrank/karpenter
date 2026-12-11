@@ -73,6 +73,8 @@ func ValidationOf(e Entry) Validation { return e.Derived.Validation }
 // New returns the NodeOverlay store, following from.
 //
 // The store is the NodeOverlays, an object store by name, which follows them with the NodeOverlay feature gate.
+//
+//storelint:builder
 func New(g *state.Gate, from *overlay.Source) *Store {
 	return state.NewObjectStore[string, *v1alpha1.NodeOverlay, Derived](from, g)
 }
@@ -114,6 +116,8 @@ type Adjustments struct {
 
 // NewAdjustments returns the handle of the NodeOverlays' adjustments, which the instance type store is built from
 // (Capacity and Price).
+//
+//storelint:builder
 func NewAdjustments() *Adjustments {
 	return &Adjustments{
 		capacity: state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived](),

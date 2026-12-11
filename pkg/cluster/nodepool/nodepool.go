@@ -142,6 +142,8 @@ var ByNodeClass = state.IndexOnSubset(func(_ string, e Entry) state.Object[*v1.N
 // NodePool's node and resource limits for NodeClaims about to be created. Read it through its Reader: Get and List
 // return the NodePool, a deep copy unless client.UnsafeDisableDeepCopy, with its fields. Its fields count what counts
 // toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
+//
+//storelint:builder
 func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader, matcher *repair.PolicyMatcher) *Store {
 	expired := state.OnExpire(holds.CountExpiry(metrics.NodePoolHoldStore))
 	// Usage, Disruption and Cost each read a subset of the NodeClaim's entry, so that a write of it that moves none of

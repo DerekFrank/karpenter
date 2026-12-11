@@ -20,9 +20,10 @@ limitations under the License.
 // in Analyzers, and Analyzer runs them all:
 //
 //   - buildsite: a store, DerivedField or index descriptor is built in pkg/cluster, a subpackage of it, or a test.
-//   - buildercall: outside pkg/cluster, a pkg/cluster builder, a function or method that builds one, itself or through
-//     what it calls (cluster.New aside), is called only from a controller's Register(context.Context, manager.Manager)
-//     error method, or a test.
+//   - buildercall: outside pkg/cluster, a pkg/cluster builder, a function or method marked //storelint:builder, is
+//     called only from a controller's Register(context.Context, manager.Manager) error method, or a test. In
+//     pkg/cluster, an exported function or method that calls a state builder or a marked one is marked (cluster.New
+//     aside).
 //   - storeadd: a shared store is added to a manager only by cluster.State's RegisterHydrators.
 //   - clusterwrite: an object a pkg/cluster value shares with a store, such as a NodeClaim entry's Derived.Linked.Node,
 //     a NodeView's NodeClaim() or Node(), or an entry a pkg/cluster function returns, is neither passed to a client

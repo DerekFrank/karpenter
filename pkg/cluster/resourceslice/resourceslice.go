@@ -55,6 +55,8 @@ func Nodes(slice *resourcev1.ResourceSlice) []string {
 // starts it only without --ignore-dra-requests, and from is nil otherwise.
 //
 // The store is the ResourceSlices, by name: an object store, indexed by the Node each is local to (ByNode).
+//
+//storelint:builder
 func New(g *state.Gate, from *overlay.Source) *Store {
 	return state.NewObjectStore[string, *resourcev1.ResourceSlice, Derived](from, g, state.WithIndex(ByNode))
 }

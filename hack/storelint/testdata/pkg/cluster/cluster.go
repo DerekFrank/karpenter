@@ -34,11 +34,18 @@ func New(source *overlay.Source) *State {
 	return &State{NodeClaims: state.NewObjectStore[string, *corev1.Node, nodeclaim.Derived](source, state.NewGate()), source: source}
 }
 
-// DeriveHealth is a builder: it builds an index by a controller's policy, through a function of the package, so it
-// carries the builds fact.
+// DeriveHealth is a builder: it builds an index by a controller's policy, through a function of the package, and is
+// marked, so it carries the builds fact.
+//
+//storelint:builder
 func (s *State) DeriveHealth(unhealthy func(string) bool) { s.deriveHealth(unhealthy) } // want DeriveHealth:"builds"
 
-func (s *State) deriveHealth(func(string) bool) { // want deriveHealth:"builds"
+func (s *State) deriveHealth(func(string) bool) {
+	_ = state.IndexOn(func(string, nodeclaim.Entry) []string { return nil })
+}
+
+// DeriveUnmarked builds an index, and isn't marked.
+func (s *State) DeriveUnmarked() { // want `DeriveUnmarked builds a store, a DerivedField or an index: mark it //storelint:builder`
 	_ = state.IndexOn(func(string, nodeclaim.Entry) []string { return nil })
 }
 

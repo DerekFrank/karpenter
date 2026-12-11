@@ -43,6 +43,8 @@ var ByNode = state.IndexOn(func(_ string, e Entry) []string {
 // New returns the VolumeAttachment store, which follows from, the newest version of each VolumeAttachment.
 //
 // The store is the VolumeAttachments, by name: an object store, indexed by the Node each attaches to (ByNode).
+//
+//storelint:builder
 func New(g *state.Gate, from *overlay.Source) *Store {
 	return state.NewObjectStore[string, *storagev1.VolumeAttachment, Derived](from, g, state.WithIndex(ByNode))
 }

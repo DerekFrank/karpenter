@@ -33,10 +33,11 @@ var builders = map[string]bool{
 // stateRegisters are the methods of cluster.State that start the shared state: they alone add a store to a manager.
 var stateRegisters = map[string]bool{"RegisterHydrators": true}
 
-// builds is the fact of a pkg/cluster function or method that builds a store, a DerivedField or an index, itself or
-// through a function of its package, or of another pkg/cluster package, that does, such as nodepool.NodeIndexes: a
-// builder, which a controller calls from its Register with its policy. cluster.New, which builds the state every
-// controller is given, carries none.
+// builderDirective marks a pkg/cluster function or method as a builder: one that builds a store, a DerivedField or an
+// index, itself or through what it calls, which a controller calls from its Register with its policy.
+const builderDirective = "//storelint:builder"
+
+// builds is the fact of a pkg/cluster function or method marked //storelint:builder.
 type builds struct{ Builder bool }
 
 func (*builds) AFact()         {}
@@ -59,7 +60,7 @@ func checkBuildSites(c *checker) {
 // anywhere but a controller's Register or a test.
 func checkBuilderCalls(c *checker) {
 	if inCluster(c.pass.Pkg.Path()) {
-		exportBuilders(c.pass)
+		exportBuilders(c)
 		return
 	}
 	c.in.WithStack([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node, push bool, stack []ast.Node) bool {
@@ -112,13 +113,11 @@ func clusterBuilder(pass *analysis.Pass, call *ast.CallExpr) (string, bool) {
 	return types.ExprString(call.Fun), true
 }
 
-// exportBuilders exports the builds fact of each function and method of the package that builds a store, a
-// DerivedField or an index, itself or through a function or method of the package, or of another pkg/cluster package,
-// that does. cluster.New builds the state a controller is given, once, where the operator is wired, and carries no
-// fact.
-func exportBuilders(pass *analysis.Pass) {
-	direct := map[*types.Func]bool{}
-	calls := map[*types.Func][]*types.Func{}
+// exportBuilders exports the builds fact of each function and method of the package marked //storelint:builder, and
+// reports an exported one that isn't, but calls a state builder or a marked builder. cluster.New builds the state a
+// controller is given, once, where the operator is wired, and is never one.
+func exportBuilders(c *checker) {
+	pass := c.pass
 	for _, file := range pass.Files {
 		if isTest(pass, file.Pos()) {
 			continue
@@ -129,7 +128,14 @@ func exportBuilders(pass *analysis.Pass) {
 				continue
 			}
 			obj, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func)
-			if !ok {
+			if !ok || stateConstructor(obj) {
+				continue
+			}
+			if docHas(fd.Doc, builderDirective) {
+				pass.ExportObjectFact(obj, &builds{Builder: true})
+				continue
+			}
+			if !obj.Exported() {
 				continue
 			}
 			ast.Inspect(fd.Body, func(n ast.Node) bool {
@@ -137,34 +143,14 @@ func exportBuilders(pass *analysis.Pass) {
 				if !ok {
 					return true
 				}
-				if _, ok := builder(pass, call); ok {
-					direct[obj] = true
-				} else if _, ok := clusterBuilder(pass, call); ok {
-					direct[obj] = true
-				} else if callee, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func); ok && callee.Pkg() == pass.Pkg {
-					calls[obj] = append(calls[obj], callee.Origin())
+				_, direct := builder(pass, call)
+				_, marked := clusterBuilder(pass, call)
+				if direct || marked {
+					c.reportf(fd.Name.Pos(), "%s builds a store, a DerivedField or an index: mark it %s", obj.Name(), builderDirective)
+					return false
 				}
 				return true
 			})
-		}
-	}
-	for changed := true; changed; {
-		changed = false
-		for caller, callees := range calls {
-			if direct[caller] {
-				continue
-			}
-			for _, callee := range callees {
-				if direct[callee] {
-					direct[caller], changed = true, true
-					break
-				}
-			}
-		}
-	}
-	for fn := range direct {
-		if !stateConstructor(fn) {
-			pass.ExportObjectFact(fn, &builds{Builder: true})
 		}
 	}
 }

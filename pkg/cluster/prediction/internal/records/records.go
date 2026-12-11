@@ -100,6 +100,8 @@ var ByWorkload = state.IndexOn(func(_ types.NamespacedName, e Entry) []WorkloadR
 })
 
 // New returns the store of the prediction sources' records, by source, indexed ByWorkload.
+//
+//storelint:builder
 func New() *Store {
 	return state.NewStore[types.NamespacedName, Record, Derived](state.WithEqual(Record.Equal), state.WithIndex(ByWorkload))
 }

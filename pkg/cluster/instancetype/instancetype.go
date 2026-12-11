@@ -160,6 +160,8 @@ var byNodeClass = state.OrderedIndexOn(func(k Key, e Entry) []v1.NodeClassRefere
 // fields from capacity and price, the synthetic stores of the adjustments (nodeoverlay.Adjustments), keyed as the
 // entries are: capacity, by instance type, onto Derived.CapacityOverlays, and price, by offering, onto
 // OfferingDerived.PriceOverlays, each with a one-key DerivedField.
+//
+//storelint:builder
 func New(ctx context.Context, g *state.Gate, nodeClasses *nodeclass.Stores, capacity CapacityAdjustmentReader,
 	price PriceAdjustmentReader) *Stores {
 	// publish feeds the object it holds again for an equal instance type or offering, so identity is equality; a

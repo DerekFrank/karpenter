@@ -45,6 +45,8 @@ type ClusterDerived struct {
 
 // NewCluster returns the store of the cluster's one entry, with its counts of the NodeClaims from nodeClaims, each
 // counting one toward UnlaunchedNodeClaims until it launches.
+//
+//storelint:builder
 func NewCluster(nodeClaims nodeclaim.Reader) *ClusterStore {
 	launched := func(o nodeclaim.Object) bool { return nodeclaim.Launched(nodeclaim.Entry{Object: o.Object}) }
 	opts := []state.StoreOption{

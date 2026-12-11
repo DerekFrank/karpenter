@@ -263,8 +263,8 @@ may write it, and how controllers start on it.
 `hack/storelint` (`make verify`) checks Karpenter's layout, beside
 operatorpkg's `statelint`, which it runs too: `buildsite` (a store,
 `DerivedField` or index descriptor is built only in `pkg/cluster` or a test),
-`buildercall` (a `pkg/cluster` builder is called only from a controller's
-`Register`), `storeadd` (a shared store is added to a manager only by
+`buildercall` (a `pkg/cluster` builder, marked `//storelint:builder`, is
+called only from a controller's `Register`), `storeadd` (a shared store is added to a manager only by
 `cluster.State.RegisterHydrators`), `clusterwrite`, `nodefacts`, `register` (no
 operator's `WithControllers` is called; statelint's `gateregister` reports a
 controller's `Register` called outside a gate, and its `gatedstore` an object
