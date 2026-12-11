@@ -17,6 +17,7 @@ limitations under the License.
 package disruption_test
 
 import (
+	"context"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -187,6 +188,22 @@ var _ = Describe("SingleNodeConsolidation", func() {
 
 			// Verify nodePool2 is no longer marked as timed out
 			Expect(consolidation.PreviouslyUnseenNodePools.Has(nodePool2.Name)).To(BeFalse())
+		})
+
+		It("should stop on a canceled context without marking the cluster consolidated", func() {
+			candidates, err := createCandidates(1.0, 1)
+			Expect(err).To(BeNil())
+			budgetMapping := map[string]int{
+				nodePool1.Name: 1,
+				nodePool2.Name: 1,
+				nodePool3.Name: 1,
+			}
+			canceled, cancel := context.WithCancel(ctx)
+			cancel()
+
+			_, err = consolidation.ComputeCommands(canceled, budgetMapping, candidates...)
+			Expect(err).To(MatchError(context.Canceled))
+			Expect(consolidation.IsConsolidated()).To(BeFalse(), "want a canceled pass, which evaluated no candidate, not to mark the cluster consolidated")
 		})
 
 		It("should mark nodepools as timed out when timeout occurs", func() {

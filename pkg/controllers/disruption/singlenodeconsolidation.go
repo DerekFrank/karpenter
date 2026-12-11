@@ -62,6 +62,10 @@ func (s *SingleNodeConsolidation) ComputeCommands(ctx context.Context, disruptio
 	unseenNodePools := sets.New(lo.Map(candidates, func(c *Candidate, _ int) string { return c.NodePool.Name })...)
 
 	for i, candidate := range candidates {
+		// A canceled pass stops, rather than log each remaining candidate's simulation failing.
+		if err := ctx.Err(); err != nil {
+			return []Command{}, err
+		}
 		if s.clock.Now().After(timeout) {
 			ConsolidationTimeoutsTotal.Inc(map[string]string{ConsolidationTypeLabel: s.ConsolidationType()})
 			log.FromContext(ctx).V(1).Info("abandoning single-node consolidation due to timeout", "candidates_evaluated", i)
