@@ -94,7 +94,7 @@ func (c Disruption) Covers(Disruption) bool {
 // without a linked Node reads as not Ready: an initialized NodeClaim's Node has registered, so it has the owner
 // reference that links it, and a missing one is gone.
 func nodeClaimDisruption(e nodeclaim.Entry) Disruption {
-	if nodeclaim.ViewOfNodeClaim(e).Deleting() || rebootDisrupting(e.Object) {
+	if nodeclaim.LinkedViewOfNodeClaim(e).Deleting() || rebootDisrupting(e.Object) {
 		return Disruption{Nodes: 1, Disrupting: 1}
 	}
 	if n := e.Derived.Linked.Node; n == nil || nodeutils.GetCondition(n, corev1.NodeReady).Status != corev1.ConditionTrue {

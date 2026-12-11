@@ -144,7 +144,7 @@ func benchNodeViews(count int, nodePools []*v1.NodePool, srcs *statetest.Objects
 			panic(fmt.Sprintf("Node %s's derived daemon overhead counts %d pods, not its %d DaemonSets", node.Name, pods.Value(), len(daemonSetPods)))
 		}
 		sn = append(sn, nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{
-			Linked: nodeclaim.LinkedNode{Node: node, DaemonOverhead: e.Derived.DaemonOverhead}}}))
+			Linked: nodeclaim.LinkedNode{Node: node}}}, cs.Nodes.Reader))
 	}
 	return sn
 }

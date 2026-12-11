@@ -47,6 +47,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
@@ -68,9 +69,11 @@ type Controller struct {
 	// nodeClaims and pods are the stores the NodePool's members and the pods bound to a candidate's Node are read from,
 	// which the controller requires.
 	nodeClaims *nodeclaim.Store
-	pods       *clusterpod.Store
-	clock      clock.Clock
-	recorder   events.Recorder
+	// nodes are the Nodes whose entries hold the usage of the pods bound to each candidate.
+	nodes    clusternode.Reader
+	pods     *clusterpod.Store
+	clock    clock.Clock
+	recorder events.Recorder
 	// active wakes the controller on each static NodePool's activeNodeClaims, built in Register.
 	active source.SyncingSource
 }
@@ -96,13 +99,14 @@ func (c *Controller) activeNodeClaimsOf(_ string, e clusternodepool.Entry) activ
 	return activeNodeClaims{Static: true, Active: e.Derived.CreatedNodeClaims.Active, Replicas: lo.FromPtr(np.Spec.Replicas)}
 }
 
-func NewController(kubeClient writer.Client, nodePools *clusternodepool.Store, nodeClaims *nodeclaim.Store, pods *clusterpod.Store,
+func NewController(kubeClient writer.Client, nodePools *clusternodepool.Store, nodeClaims *nodeclaim.Store, nodes clusternode.Reader, pods *clusterpod.Store,
 	cloudProvider cloudprovider.CloudProvider, clock clock.Clock, recorder events.Recorder) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
 		nodePools:     nodePools,
 		nodeClaims:    nodeClaims,
+		nodes:         nodes,
 		pods:          pods,
 		clock:         clock,
 		recorder:      recorder,
@@ -200,7 +204,7 @@ func (c *Controller) getDeprovisioningCandidates(ctx context.Context, np *v1.Nod
 
 	// The NodePool's launched NodeClaims, from the NodeClaims' index by NodePool
 	nodes := lo.Filter(clusternodepool.LaunchedNodes(c.nodeClaims.Reader, np.Name), func(n nodeclaim.Entry, _ int) bool {
-		return !nodeclaim.ViewOfNodeClaim(n).Deleting()
+		return !nodeclaim.LinkedViewOfNodeClaim(n).Deleting()
 	})
 
 	// Resolved nodes (empty first, then by disruption cost)
@@ -215,22 +219,24 @@ func (c *Controller) getDeprovisioningCandidates(ctx context.Context, np *v1.Nod
 // counts decide a node without pods, or with a pod no DaemonSet owns. A node with only DaemonSet pods needs the pods
 // themselves, to check their do-not-disrupt annotations against the clock.
 func (c *Controller) isEmpty(node nodeclaim.Entry) bool {
-	bound, daemonSet := podCounts(node)
-	if bound == 0 {
-		return true
+	// A view whose Node is being relinked has no usage to count, so its pods decide.
+	if view := nodeclaim.ViewOfNodeClaim(node, c.nodes); !view.Relinking() {
+		bound, daemonSet := podCounts(view)
+		if bound == 0 {
+			return true
+		}
+		if daemonSet < bound {
+			return false
+		}
 	}
-	if daemonSet < bound {
-		return false
-	}
-	pods := clusterpod.BoundTo(c.pods.Reader, nodeclaim.ViewOfNodeClaim(node).NodeName())
+	pods := clusterpod.BoundTo(c.pods.Reader, nodeclaim.LinkedViewOfNodeClaim(node).NodeName())
 	return len(pods) == 0 || lo.EveryBy(pods, pod.IsOwnedByDaemonSet) && lo.NoneBy(pods, func(p *corev1.Pod) bool { return pod.IsDoNotDisruptActive(p, c.clock, c.recorder) })
 }
 
 // podCounts returns the number of pods bound to the node and how many of them DaemonSets own, from the requests cluster
 // state derives about the node. They count pods because cluster state adds a request of exactly one of the pods
 // resource for each pod bound to a node, whatever the pod itself requests (the pod's contribution to its Node).
-func podCounts(node nodeclaim.Entry) (pods, daemonSetPods int64) {
-	view := nodeclaim.ViewOfNodeClaim(node)
+func podCounts(view nodeclaim.NodeView) (pods, daemonSetPods int64) {
 	requests, daemonSetRequests := view.PodRequests(), view.DaemonSetRequests()
 	return requests.Pods().Value(), daemonSetRequests.Pods().Value()
 }
@@ -272,7 +278,7 @@ func (c *Controller) resolvedDeprovisioningCandidates(ctx context.Context, nodes
 
 		// Ranking needs the pods themselves: their do-not-disrupt annotations against the clock, and their eviction costs,
 		// which DaemonSet pods count toward here, unlike the node's derived DisruptionCost.
-		pods := clusterpod.BoundTo(c.pods.Reader, nodeclaim.ViewOfNodeClaim(node).NodeName())
+		pods := clusterpod.BoundTo(c.pods.Reader, nodeclaim.LinkedViewOfNodeClaim(node).NodeName())
 
 		return NonEmptyNode{
 			node:            node,

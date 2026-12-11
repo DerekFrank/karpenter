@@ -145,8 +145,8 @@ func (f *storeFixture) ingest() {
 func (f *storeFixture) snapshot() []clusternodeclaim.NodeView {
 	var nodes []clusternodeclaim.NodeView
 	for _, e := range f.cs.NodeClaims.List(client.UnsafeDisableDeepCopy) {
-		if clusternodeclaim.Launched(e) && !clusternodeclaim.ViewOfNodeClaim(e).Deleting() {
-			nodes = append(nodes, clusternodeclaim.ViewOfNodeClaim(e))
+		if clusternodeclaim.Launched(e) && !clusternodeclaim.LinkedViewOfNodeClaim(e).Deleting() {
+			nodes = append(nodes, clusternodeclaim.ViewOfNodeClaim(e, f.cs.Nodes.Reader))
 		}
 	}
 	for _, e := range clusternode.UnmanagedNodes(f.cs.Nodes.Reader, client.UnsafeDisableDeepCopy) {

@@ -178,11 +178,11 @@ func (c *Controller) Name() string {
 //   - the NodeClaim store, narrowed to disruption's inputs (nodeclaim.DisruptionSource): a NodeClaim coming,
 //     launching, linking its Node, starting to delete or going; being marked for deletion; its Drifted,
 //     Consolidatable or Rebooting condition or its do-not-disrupt annotation changing; or its buffer pods coming or going. Its
-//     nomination, status heartbeats and other conditions don't wake it. The same source carries its Node's inputs, on
-//     the NodeClaim's entry: the Node initializing or its do-not-disrupt annotation changing; and its pods' usage, as
-//     a pod binds to it or leaves it, starts to terminate, or gains or loses the do-not-disrupt annotation. A pod's
-//     status, its other metadata, pods waiting to schedule, which have no Node, and the Node's heartbeat don't wake
-//     it.
+//     nomination, status heartbeats and other conditions don't wake it. The same source carries its Node's inputs: on
+//     the NodeClaim's entry, the Node initializing or its do-not-disrupt annotation changing; and on the Node's entry,
+//     its pods' usage, as a pod binds to it or leaves it, starts to terminate, or gains or loses the do-not-disrupt
+//     annotation. A pod's status, its other metadata, pods waiting to schedule, which have no Node, and the Node's
+//     heartbeat don't wake it.
 //   - the Node store, narrowed to each managed Node's repair policy matches (node.RepairSource): their number
 //     changing, on the Node's entry, which repair reads by following its NodeClaim's link.
 //   - a managed NodePool's spec changing, through its generation (NodePoolSpecSource).
@@ -240,12 +240,12 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	// Idempotently remove this taint from candidates that are not in the orchestration queue before continuing.
 	// Reboot bypasses the queue, so preserve its DisruptionReason during drain.
 	outdatedNodes := lo.Reject(nodeclaim.LaunchedEntries(c.nodeClaims.Reader), func(e nodeclaim.Entry, _ int) bool {
-		return c.queue.HasNode(e) || nodeclaim.ViewOfNodeClaim(e).Deleting() || nodeclaim.ViewOfNodeClaim(e).RebootInProgress()
+		return c.queue.HasNode(e) || nodeclaim.LinkedViewOfNodeClaim(e).Deleting() || nodeclaim.LinkedViewOfNodeClaim(e).RebootInProgress()
 	})
 	// Only the nodes whose entries still carry the taint or the condition are read from and patched through the client:
 	// a node whose entry lags its write is cleaned up on a later pass.
 	tainted := lo.Filter(outdatedNodes, func(e nodeclaim.Entry, _ int) bool {
-		node := nodeclaim.ViewOfNodeClaim(e).Node()
+		node := nodeclaim.LinkedViewOfNodeClaim(e).Node()
 		return node != nil && lo.ContainsBy(node.Spec.Taints, func(t corev1.Taint) bool { return t.MatchTaint(&v1.DisruptedNoScheduleTaint) })
 	})
 	conditioned := lo.Filter(outdatedNodes, func(e nodeclaim.Entry, _ int) bool {
@@ -291,7 +291,7 @@ func (c *Controller) disrupt(ctx context.Context, disruption Method) (bool, erro
 		metrics.ReasonLabel:    strings.ToLower(string(disruption.Reason())),
 		ConsolidationTypeLabel: disruption.ConsolidationType(),
 	})()
-	candidates, nodePoolTotals, err := GetCandidatesWithTotals(ctx, c.nodeClaims, c.podsByNode, c.instanceTypes, c.provisioner.PDBs(),
+	candidates, nodePoolTotals, err := GetCandidatesWithTotals(ctx, c.nodeClaims, c.podsByNode, c.nodes.Reader, c.instanceTypes, c.provisioner.PDBs(),
 		c.recorder, c.clock, c.cloudProvider, disruption.ShouldDisrupt, disruption.Class(), c.queue, c.nodePools)
 	if err != nil {
 		return false, fmt.Errorf("determining candidates, %w", err)

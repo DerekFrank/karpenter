@@ -231,7 +231,7 @@ func (t *TestConsolidationValidator) Validate(ctx context.Context, cmd disruptio
 	nodes := make([]*corev1.Node, len(entries))
 	nodeClaims := make([]*v1.NodeClaim, len(entries))
 	for i, nodeEntry := range entries {
-		nodes[i] = nodeclaim.ViewOfNodeClaim(nodeEntry).Node().DeepCopy()
+		nodes[i] = nodeclaim.ViewOfNodeClaim(nodeEntry, cs.Nodes.Reader).Node().DeepCopy()
 		nodeClaims[i] = nodeEntry.Object.DeepCopy()
 	}
 	if t.blocked {

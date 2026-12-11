@@ -17,6 +17,7 @@ limitations under the License.
 package disruption
 
 import (
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
@@ -29,8 +30,8 @@ import (
 
 // NewTestCandidate returns a Candidate of the NodeClaim entry, with only its node and its NodePool, for a spec that
 // builds a command by hand.
-func NewTestCandidate(entry nodeclaim.Entry, nodePool *v1.NodePool) *Candidate {
-	c := newCandidateNode(entry)
+func NewTestCandidate(entry nodeclaim.Entry, nodes clusternode.Reader, nodePool *v1.NodePool) *Candidate {
+	c := newCandidateNode(entry, nodes)
 	c.NodePool = nodePool
 	return c
 }
@@ -38,7 +39,8 @@ func NewTestCandidate(entry nodeclaim.Entry, nodePool *v1.NodePool) *Candidate {
 // testCandidate returns a Candidate with only its node: the NodeClaim entry of nodeClaim, linked to node, which may be
 // nil for a node in flight.
 func testCandidate(nodeClaim *v1.NodeClaim, node *corev1.Node) *Candidate {
-	return newCandidateNode(nodeclaim.Entry{Object: nodeClaim, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: node}}})
+	entry := nodeclaim.Entry{Object: nodeClaim, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: node}}}
+	return &Candidate{NodeView: nodeclaim.LinkedViewOfNodeClaim(entry), Entry: entry, NodeClaim: nodeClaim, Node: node}
 }
 
 // Wakes is the sources Register wakes the controller on, for tests to start on a queue.

@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
@@ -1187,6 +1188,42 @@ var _ = Describe("Provisioning", func() {
 		}, node.Status.Capacity)
 	})
 
+	Context("Existing nodes", func() {
+		It("should skip a node whose Node was recreated until its NodeClaim's link catches up", func() {
+			nodePool := test.NodePool()
+			nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{
+				Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name},
+			}})
+			ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
+			Eventually(func(g Gomega) {
+				active, _ := prov.ExistingNodes()
+				g.Expect(lo.Map(active, func(v nodeclaim.NodeView, _ int) string { return v.NodeName() })).To(ConsistOf(node.Name))
+			}).Should(Succeed())
+
+			// The NodeClaim store stops following the Nodes, so its entry keeps linking the Node as it was, while the
+			// Node store moves on: a view reads the two from two commits, as it does between a Node's commit and its
+			// NodeClaim's link's.
+			cs.NodeClaims.Close()
+			ExpectDeleted(ctx, env.Client, node)
+			recreated := node.DeepCopy()
+			recreated.UID, recreated.ResourceVersion = "", ""
+			ExpectApplied(ctx, env.Client, recreated)
+			Eventually(func(g Gomega) {
+				e, ok := cs.Nodes.Get(node.Name, client.UnsafeDisableDeepCopy)
+				g.Expect(ok).To(BeTrue())
+				g.Expect(e.Object.UID).ToNot(Equal(node.UID))
+			}).Should(Succeed())
+
+			active, deleting := prov.ExistingNodes()
+			Expect(active).To(BeEmpty(), "the recreated Node's capacity would read free")
+			Expect(deleting).To(BeEmpty())
+			e, _ := cs.NodeClaims.Get(nodeClaim.Name, client.UnsafeDisableDeepCopy)
+			view := nodeclaim.ViewOfNodeClaim(e, cs.Nodes.Reader)
+			Expect(view.Relinking()).To(BeTrue())
+			Expect(view.Node()).To(BeNil(), "it reads as in flight")
+		})
+	})
 	Context("Resource Limits", func() {
 		It("should not schedule when limits are exceeded", func() {
 			nodePool := test.NodePool(v1.NodePool{

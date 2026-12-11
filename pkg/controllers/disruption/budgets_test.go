@@ -54,7 +54,7 @@ func recountNodePoolStats(nodeClaims *nodeclaim.Store, nodeObjects map[string]*c
 		if !nodeclaim.Launched(e) {
 			continue
 		}
-		node := nodeclaim.ViewOfNodeClaim(e)
+		node := nodeclaim.ViewOfNodeClaim(e, cs.Nodes.Reader)
 		nodeClaim := e.Object
 		initialized := nodeClaim.StatusConditions().Get(v1.ConditionTypeInitialized).IsTrue()
 		reboot := nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting)
@@ -67,7 +67,7 @@ func recountNodePoolStats(nodeClaims *nodeclaim.Store, nodeObjects map[string]*c
 		}
 		nodePool := nodeClaim.Labels[v1.NodePoolLabelKey]
 		numNodes[nodePool]++
-		if nodeclaim.ViewOfNodeClaim(e).Deleting() || rebootDisrupting {
+		if nodeclaim.ViewOfNodeClaim(e, cs.Nodes.Reader).Deleting() || rebootDisrupting {
 			disrupting[nodePool]++
 			continue
 		}

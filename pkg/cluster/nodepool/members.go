@@ -41,7 +41,7 @@ func LaunchedNodes(nodeClaims nodeclaim.Reader, nodePoolName string) []nodeclaim
 		}
 	}
 	slices.SortFunc(nodes, func(a, b nodeclaim.Entry) int {
-		return cmp.Compare(nodeclaim.ViewOfNodeClaim(a).ProviderID(), nodeclaim.ViewOfNodeClaim(b).ProviderID())
+		return cmp.Compare(nodeclaim.LinkedViewOfNodeClaim(a).ProviderID(), nodeclaim.LinkedViewOfNodeClaim(b).ProviderID())
 	})
 	return nodes
 }

@@ -39,6 +39,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
@@ -165,13 +166,17 @@ func (c *Candidate) IsEmpty() bool {
 	return c.RescheduleDisruptionCost <= disruptionutils.PerNodeBaseDisruptionCost
 }
 
-func NewCandidate(ctx context.Context, podsByNode clusterpod.Reader, recorder events.Recorder, clk clock.Clock, entry nodeclaim.Entry, pdbs pdb.Limits,
+func NewCandidate(ctx context.Context, podsByNode clusterpod.Reader, nodes clusternode.Reader, recorder events.Recorder, clk clock.Clock, entry nodeclaim.Entry, pdbs pdb.Limits,
 	nodePoolMap map[string]*v1.NodePool, nodePoolToInstanceTypesMap map[string]map[string]*cloudprovider.InstanceType, queue *Queue, disruptionClass string,
 ) (*Candidate, error) {
-	node := newCandidateNode(entry)
+	node := newCandidateNode(entry, nodes)
 	// If the orchestration queue is already considering a candidate we want to disrupt, don't consider it a candidate.
 	if queue.HasNode(entry) {
 		return nil, fmt.Errorf("candidate is already being disrupted")
+	}
+	// A node whose Node is being relinked reads as in flight, with no usage, until its NodeClaim's entry catches up.
+	if node.Relinking() {
+		return nil, serrors.Wrap(fmt.Errorf("node is being relinked"), "NodeClaim", klog.KObj(node.NodeClaim))
 	}
 	if disruptionClass == RepairDisruptionClass && node.NodeClaim != nil && node.Labels()[v1.NodePoolLabelKey] == "" {
 		recorder.Publish(disruptionevents.Blocked(node.Node, node.NodeClaim,
@@ -252,9 +257,10 @@ func NewCandidate(ctx context.Context, podsByNode clusterpod.Reader, recorder ev
 	}, nil
 }
 
-// newCandidateNode returns the candidate of a NodeClaim entry, with only its node: its view, entry and objects.
-func newCandidateNode(entry nodeclaim.Entry) *Candidate {
-	view := nodeclaim.ViewOfNodeClaim(entry)
+// newCandidateNode returns the candidate of a NodeClaim entry, with only its node: its view, with its Node's usage read
+// from nodes, entry and objects.
+func newCandidateNode(entry nodeclaim.Entry, nodes clusternode.Reader) *Candidate {
+	view := nodeclaim.ViewOfNodeClaim(entry, nodes)
 	return &Candidate{NodeView: view, Entry: entry, NodeClaim: view.NodeClaim(), Node: view.Node()}
 }
 

@@ -122,10 +122,10 @@ var Fields = NodeFields
 // VolumeAttachments, from volumeAttachments; its Usage, from pods, reading the options ctx carries, which decide a pod's disruption cost; and, with a matcher, its
 // RepairPolicyMatches. A Node is cluster-scoped, so its name is its key.
 //
-// The store is the Nodes, by name: an object store of every Node. It's the source of each NodeClaim entry's Derived, and
-// only the scheduler, the metrics and the controllers keyed by Node read it. A managed Node is read through its
-// NodeClaim's entry, which carries it; an unmanaged Node has no owning NodeClaim and no karpenter.sh/nodepool label, and
-// is read from this store, through UnmanagedNodes. A controller that matches a NodeClaim to its Nodes by providerID,
+// The store is the Nodes, by name: an object store of every Node, the one home of what's derived about each. A managed
+// Node is read through its NodeClaim's entry, which links it and its requirements, and whose NodeView reads the rest
+// from the Node's entry here; an unmanaged Node has no owning NodeClaim and no karpenter.sh/nodepool label, and is read
+// from this store, through UnmanagedNodes. A controller that matches a NodeClaim to its Nodes by providerID,
 // and so needs every Node with it, linked or not, reads them through ByProviderID.
 //
 //storelint:builder

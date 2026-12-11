@@ -25,29 +25,28 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/awslabs/operatorpkg/state"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
-	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
+	"sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
 var _ = Describe("Contributions", func() {
-	It("should compare a linked Node by its Node entry's fields", func() {
+	It("should compare a linked Node by its Node and requirements", func() {
 		a, b := badNode("a", "Kernel"), badNode("b", "Other")
-		usage := node.Usage{Pods: 1, Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}
-		linked := func(n *corev1.Node, u node.Usage) state.Value[nodeclaim.LinkedNode] {
-			return state.Value[nodeclaim.LinkedNode]{V: nodeclaim.LinkedNode{Node: n, Usage: u}}
+		reqs := scheduling.Share(scheduling.NewLabelRequirements(map[string]string{"k": "v"}))
+		linked := func(n *corev1.Node, r scheduling.SharedRequirements) state.Value[nodeclaim.LinkedNode] {
+			return state.Value[nodeclaim.LinkedNode]{V: nodeclaim.LinkedNode{Node: n, Requirements: r}}
 		}
-		Expect(linked(a, usage).Equal(linked(a, usage))).To(BeTrue(), "the same Node entry's fields")
-		Expect(linked(a, usage).Equal(linked(a, node.Usage{Pods: 1}))).To(BeFalse(), "another usage")
-		Expect(linked(a, usage).Equal(linked(b, usage))).To(BeFalse(), "another Node")
+		Expect(linked(a, reqs).Equal(linked(a, reqs))).To(BeTrue(), "the same Node entry's fields")
+		Expect(linked(a, reqs).Equal(linked(a, scheduling.Share(scheduling.NewLabelRequirements(map[string]string{"k": "v"}))))).To(BeFalse(), "other requirements")
+		Expect(linked(a, reqs).Equal(linked(b, reqs))).To(BeFalse(), "another Node")
 	})
 })
 

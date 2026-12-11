@@ -182,7 +182,7 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 	} else {
 		method = disruption.NewSingleNodeConsolidation(c)
 	}
-	candidates, err := disruption.GetCandidates(ctx, fixtureState.NodeClaims, fixtureState.Pods.Reader, fixtureState.InstanceTypes, fixtureState.NodePools, fixtureState.PDBs.Reader, recorder, clk, cp, method.ShouldDisrupt, method.Class(), fixtureQueue)
+	candidates, err := disruption.GetCandidates(ctx, fixtureState.NodeClaims, fixtureState.Pods.Reader, fixtureState.Nodes.Reader, fixtureState.InstanceTypes, fixtureState.NodePools, fixtureState.PDBs.Reader, recorder, clk, cp, method.ShouldDisrupt, method.Class(), fixtureQueue)
 	if err != nil {
 		b.Fatal(err)
 	}

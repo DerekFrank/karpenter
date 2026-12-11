@@ -47,6 +47,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
@@ -72,6 +73,7 @@ type Controller struct {
 	nodeClaims    *nodeclaim.Store
 	podsByNode    clusterpod.Reader
 	pdbs          clusterpdb.Reader
+	nodes         clusternode.Reader
 	nodePools     *nodepool.Store
 	instanceTypes *instancetype.Stores
 	queue         *Queue
@@ -91,6 +93,7 @@ func NewController(
 	nodeClaims *nodeclaim.Store,
 	podsByNode clusterpod.Reader,
 	pdbs clusterpdb.Reader,
+	nodes clusternode.Reader,
 	nodePools *nodepool.Store,
 	instanceTypes *instancetype.Stores,
 	queue *Queue,
@@ -103,6 +106,7 @@ func NewController(
 		nodeClaims:    nodeClaims,
 		podsByNode:    podsByNode,
 		pdbs:          pdbs,
+		nodes:         nodes,
 		nodePools:     nodePools,
 		queue:         queue,
 	}
@@ -123,7 +127,7 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 // generation, and the instance types' shapes and offerings' terms the ranking prices nodes by, with their NodeOverlays,
 // each change of which counts.
 func (c *Controller) wakes() source.SyncingSource {
-	return karpenterstate.Wake(c.countChange, nodeclaim.DisruptionSource(c.nodeClaims.Reader), disruption.NodePoolSpecSource(c.nodePools, c.cloudProvider),
+	return karpenterstate.Wake(c.countChange, nodeclaim.DisruptionSource(c.nodeClaims.Reader, c.nodes), disruption.NodePoolSpecSource(c.nodePools, c.cloudProvider),
 		c.instanceTypes.InstanceTypes.Source(instancetype.Shapes(c.instanceTypes.InstanceTypes.Reader)),
 		c.instanceTypes.Offerings.Source(instancetype.Terms(c.instanceTypes.Offerings.Reader)))
 }
@@ -196,7 +200,7 @@ func (c *Controller) enqueueAnnotationWrites(ctx context.Context, groupA, groupB
 }
 
 func (c *Controller) tryEnqueueNode(_ context.Context, node nodeclaim.Entry, rank int, cleanup bool, perNodePool map[string]int) bool {
-	pods := clusterpod.BoundTo(c.podsByNode, nodeclaim.ViewOfNodeClaim(node).NodeName())
+	pods := clusterpod.BoundTo(c.podsByNode, nodeclaim.LinkedViewOfNodeClaim(node).NodeName())
 	// kube-controller-manager's ReplicaSet controller is the only in-tree consumer
 	// of corev1.PodDeletionCost, so writing it on a pod controlled by any other
 	// kind has no effect. Filter before the no-op guard so the guard, the enqueue

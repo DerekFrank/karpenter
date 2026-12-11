@@ -564,14 +564,20 @@ func (p *Provisioner) NewScheduler(
 // ExistingNodes returns the nodes the scheduler schedules onto, active, and the nodes going away, whose pods
 // reschedule, deleting: each launched NodeClaim's node, and each unmanaged Node, by whether it's deleting. A NodeClaim
 // still launching has no capacity yet, so it's neither: a decision waits for it (NodeClaimsLaunched). A registering
-// Node is represented by its NodeClaim, so it counts once. The views share cluster state's objects and usage; the
+// Node is represented by its NodeClaim, so it counts once. A node whose Node is being relinked (NodeView.Relinking) is
+// neither, for the pass: its usage isn't known, so its capacity would read free. The views share cluster state's objects and usage; the
 // scheduler copies what it adds simulated pods to.
 func (p *Provisioner) ExistingNodes() (active, deleting []nodeclaim.NodeView) {
 	for _, nc := range p.nodeClaims.List(client.UnsafeDisableDeepCopy) {
 		if !nodeclaim.Launched(nc) {
 			continue
 		}
-		if v := nodeclaim.ViewOfNodeClaim(nc); v.Deleting() {
+		v := nodeclaim.ViewOfNodeClaim(nc, p.nodes)
+		// A node whose Node is being relinked reads no usage, so its capacity would read free.
+		if v.Relinking() {
+			continue
+		}
+		if v.Deleting() {
 			deleting = append(deleting, v)
 		} else {
 			active = append(active, v)

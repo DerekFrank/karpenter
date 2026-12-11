@@ -39,6 +39,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
@@ -89,7 +90,7 @@ func (r *Repair) ShouldDisrupt(ctx context.Context, c *Candidate) bool {
 		panic(fmt.Sprintf("repair candidate has no Node: %#v", c))
 	}
 	// Cluster state matches the Node against the repair policies as it changes; only the toleration is resolved here.
-	c.RepairPolicyResult = repairResult(&c.Entry, r.clock.Now())
+	c.RepairPolicyResult = repairResult(r.nodes.Reader, &c.Entry, r.clock.Now())
 	// Resolve rejects an empty Action, so this also skips healthy Nodes and those still within toleration.
 	if !r.rebootHistory.Resolve(c) {
 		return false
@@ -369,12 +370,16 @@ func (r *Repair) Class() string { return RepairDisruptionClass }
 func (r *Repair) ConsolidationType() string { return "" }
 
 // repairResult returns the repair decision for the managed node's Node at now, from the policy matches cluster state
-// keeps current on the Node's entry, which its NodeClaim's entry carries as it links the Node. A node in flight has
-// none. An empty Action means no policy applies or none has waited out its toleration yet. Tolerations are measured
-// from no earlier than the end of the last reboot, since a node rejoins uninitialized after a successful reboot and its
-// conditions may not have caught up yet.
-func repairResult(e *nodeclaim.Entry, now time.Time) repair.Result {
-	matches := e.Derived.Linked.RepairPolicyMatches
+// keeps current on the entry of the Node its NodeClaim's entry links (nodeclaim.LinkedNodeEntry). A node in flight, or
+// whose Node the Node store no longer holds, has none. An empty Action means no policy applies or none has waited out
+// its toleration yet. Tolerations are measured from no earlier than the end of the last reboot, since a node rejoins
+// uninitialized after a successful reboot and its conditions may not have caught up yet.
+func repairResult(nodes node.Reader, e *nodeclaim.Entry, now time.Time) repair.Result {
+	n, ok := nodeclaim.LinkedNodeEntry(*e, nodes)
+	if !ok {
+		return repair.Result{}
+	}
+	matches := n.Derived.RepairPolicyMatches
 	if len(matches) == 0 {
 		return repair.Result{}
 	}

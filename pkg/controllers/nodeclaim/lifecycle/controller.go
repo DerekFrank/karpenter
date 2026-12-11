@@ -129,7 +129,7 @@ type nodeClaimAndNode struct {
 // nodeClaimChanges wakes a NodeClaim on each change of its object or of its linked Node.
 func (c *Controller) nodeClaimChanges() source.SyncingSource {
 	return c.nodeClaims.Source(state.SubsetOf(c.nodeClaims, func(_ string, e clusternodeclaim.Entry) nodeClaimAndNode {
-		return nodeClaimAndNode{NodeClaim: e.Object, Node: clusternodeclaim.ViewOfNodeClaim(e).Node()}
+		return nodeClaimAndNode{NodeClaim: e.Object, Node: clusternodeclaim.LinkedViewOfNodeClaim(e).Node()}
 	}))
 }
 

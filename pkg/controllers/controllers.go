@@ -160,7 +160,7 @@ func NewControllers(
 	}
 	if options.FromContext(ctx).FeatureGates.StaticCapacity {
 		controllers = append(controllers, staticprovisioning.NewController(cloudProvider, s.NodeClaims, s.NodePools, s.Replicas, p))
-		controllers = append(controllers, staticdeprovisioning.NewController(kubeClient, s.NodePools, s.NodeClaims, s.Pods, cloudProvider, clock, recorder))
+		controllers = append(controllers, staticdeprovisioning.NewController(kubeClient, s.NodePools, s.NodeClaims, s.Nodes.Reader, s.Pods, cloudProvider, clock, recorder))
 	}
 
 	if options.FromContext(ctx).FeatureGates.NodeOverlay {
@@ -192,7 +192,7 @@ func NewControllers(
 		deletionCostQueue := deletioncost.NewQueue(kubeClient, s.Pods.Reader)
 		controllers = append(controllers,
 			deletionCostQueue,
-			deletioncost.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Pods.Reader, s.PDBs.Reader, s.NodePools, s.InstanceTypes, deletionCostQueue),
+			deletioncost.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Pods.Reader, s.PDBs.Reader, s.Nodes.Reader, s.NodePools, s.InstanceTypes, deletionCostQueue),
 		)
 	}
 	return lo.Map(controllers, func(c controller.Controller, _ int) controller.Controller {

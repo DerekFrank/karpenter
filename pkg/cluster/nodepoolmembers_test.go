@@ -91,11 +91,11 @@ func checkNodePoolMembers(g Gomega, s State, np string) {
 	var want, got []string
 	for _, e := range s.NodeClaims.List() {
 		if nodeclaim.Launched(e) && e.Object.Labels[v1.NodePoolLabelKey] == np {
-			want = append(want, nodeclaim.ViewOfNodeClaim(e).ProviderID())
+			want = append(want, nodeclaim.LinkedViewOfNodeClaim(e).ProviderID())
 		}
 	}
 	for _, n := range nodepool.LaunchedNodes(s.NodeClaims.Reader, np) {
-		got = append(got, nodeclaim.ViewOfNodeClaim(n).ProviderID())
+		got = append(got, nodeclaim.LinkedViewOfNodeClaim(n).ProviderID())
 	}
 	// Both reads return their members sorted.
 	slices.Sort(want)

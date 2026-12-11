@@ -565,8 +565,8 @@ var _ = Describe("Node Resource Level", func() {
 		Expect(env.Client.Delete(ctx, nodeClaim)).To(Succeed())
 		ExpectExists(ctx, env.Client, nodeClaim)
 
-		Expect(nodeclaim.ViewOfNodeClaim(ExpectNodeClaimEntryExists(cs, nodeClaim)).Deleting()).To(BeTrue())
-		Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(node)).Deleting()).To(BeTrue())
+		Expect(nodeclaim.LinkedViewOfNodeClaim(ExpectNodeClaimEntryExists(cs, nodeClaim)).Deleting()).To(BeTrue())
+		Expect(nodeclaim.LinkedViewOfNodeClaim(nodeClaimEntryOf(node)).Deleting()).To(BeTrue())
 	})
 	It("should handle a node changing from no providerID to registering a providerID", func() {
 		node := test.Node()
@@ -1161,7 +1161,7 @@ var _ = Describe("NodeView Capacity", func() {
 		nodeClaim := test.NodeClaim(capacityNodeClaim())
 		ExpectApplied(ctx, env.Client, nodeClaim)
 
-		view := nodeclaim.ViewOfNodeClaim(ExpectNodeClaimEntryExists(cs, nodeClaim))
+		view := nodeclaim.ViewOfNodeClaim(ExpectNodeClaimEntryExists(cs, nodeClaim), cs.Nodes.Reader)
 		capacity := view.Capacity()
 
 		Expect(capacity[resources.Node]).To(Equal(resource.MustParse("1")))
@@ -1269,7 +1269,7 @@ func antiAffinityPods() []string {
 func nodeViews() iter.Seq[nodeclaim.NodeView] {
 	return func(yield func(nodeclaim.NodeView) bool) {
 		for _, e := range cs.NodeClaims.List() {
-			if nodeclaim.Launched(e) && !yield(nodeclaim.ViewOfNodeClaim(e)) {
+			if nodeclaim.Launched(e) && !yield(nodeclaim.ViewOfNodeClaim(e, cs.Nodes.Reader)) {
 				return
 			}
 		}

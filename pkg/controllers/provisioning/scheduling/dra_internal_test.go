@@ -222,7 +222,7 @@ var _ = Describe("DRA Scheduling Internals", func() {
 		It("should give two in-flight nodes, which have no providerID, distinct IDs", func() {
 			inFlight := func(name string) *draExistingNode {
 				nodeClaim := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: name}}
-				return &draExistingNode{en: &ExistingNode{NodeView: nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nodeClaim})}, instanceType: it}
+				return &draExistingNode{en: &ExistingNode{NodeView: nodeclaim.LinkedViewOfNodeClaim(nodeclaim.Entry{Object: nodeClaim})}, instanceType: it}
 			}
 			a, b := inFlight("nodeclaim-a"), inFlight("nodeclaim-b")
 			Expect(a.en.ProviderID()).To(BeEmpty())
@@ -232,7 +232,7 @@ var _ = Describe("DRA Scheduling Internals", func() {
 		It("should give a NodeClaim and an unmanaged Node of the same name distinct IDs", func() {
 			nodeClaim := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "same"}}
 			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "same"}}
-			managed := &draExistingNode{en: &ExistingNode{NodeView: nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nodeClaim})}}
+			managed := &draExistingNode{en: &ExistingNode{NodeView: nodeclaim.LinkedViewOfNodeClaim(nodeclaim.Entry{Object: nodeClaim})}}
 			unmanaged := &draExistingNode{en: &ExistingNode{NodeView: nodeclaim.ViewOfNode(clusternode.Entry{Object: node})}}
 			Expect(managed.ID()).ToNot(Equal(unmanaged.ID()))
 		})
@@ -251,7 +251,7 @@ func draExistingNodeForTest(initialized bool, it *cloudprovider.InstanceType) *d
 	}
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: labels}}
 	nodeClaim := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: labels}}
-	en := &ExistingNode{NodeView: nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nodeClaim, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: node}}}), instanceType: it}
+	en := &ExistingNode{NodeView: nodeclaim.LinkedViewOfNodeClaim(nodeclaim.Entry{Object: nodeClaim, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: node}}}), instanceType: it}
 	en.requirements = scheduling.NewLabelRequirements(labels)
 	return &draExistingNode{en: en, instanceType: it}
 }

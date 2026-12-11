@@ -111,7 +111,7 @@ var _ = Describe("Queue", func() {
 					Method:            disruption.NewDrift(env.Overlay, prov, recorder, env.Clock, driftBackoff),
 					CreationTimestamp: env.Clock.Now(),
 					ID:                uuid.New(),
-					Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
+					Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, cs.Nodes.Reader, nodePool)},
 					Replacements:      []*disruption.Replacement{{NodeClaim: &scheduling.NodeClaim{NodeClaimTemplate: *nct}}},
 				}
 			}
@@ -160,7 +160,7 @@ var _ = Describe("Queue", func() {
 					Method:            disruption.NewDrift(env.Overlay, prov, recorder, env.Clock, driftBackoff),
 					CreationTimestamp: env.Clock.Now(),
 					ID:                uuid.New(),
-					Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeClaimEntryOf(nodeClaim), nodePool)},
+					Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeClaimEntryOf(nodeClaim), cs.Nodes.Reader, nodePool)},
 					Replacements:      []*disruption.Replacement{{NodeClaim: &scheduling.NodeClaim{NodeClaimTemplate: *nct}}},
 				}
 			}
@@ -181,7 +181,7 @@ var _ = Describe("Queue", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("launching replacement nodeclaim"))
 			Expect(disrupting()).To(BeZero(), "the failed command kept its candidate's budget")
-			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeFalse())
+			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1), cs.Nodes.Reader).Deleting()).To(BeFalse())
 			// The next command launches its replacement.
 			suiteClient.Use(env.Overlay)
 			Expect(queue.StartCommand(ctx, command(nodeClaim2))).To(Succeed())
@@ -195,19 +195,19 @@ var _ = Describe("Queue", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("nominated"))
 			Expect(disrupting()).To(BeZero(), "the refused candidate kept its budget")
-			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeFalse())
+			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1), cs.Nodes.Reader).Deleting()).To(BeFalse())
 			Expect(queue.HasAny(nodeClaim1.Name)).To(BeFalse())
 		})
 		It("should free its candidates' budget when it fails", func() {
 			cmd := command(nodeClaim1)
 			Expect(queue.StartCommand(ctx, cmd)).To(Succeed())
 			Expect(disrupting()).To(Equal(1))
-			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeTrue())
+			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1), cs.Nodes.Reader).Deleting()).To(BeTrue())
 			// The replacement never initializes, so the command times out.
 			env.Clock.Step(11 * time.Minute)
 			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(cmd.Candidates[0].NodeClaim))
 			Expect(disrupting()).To(BeZero(), "the failed command kept its candidate's budget")
-			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1)).Deleting()).To(BeFalse())
+			Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim1), cs.Nodes.Reader).Deleting()).To(BeFalse())
 		})
 	})
 	Context("Reconcile", func() {
@@ -226,7 +226,7 @@ var _ = Describe("Queue", func() {
 				CreationTimestamp: env.Clock.Now(),
 				ID:                uuid.New(),
 				Results:           scheduling.Results{},
-				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
+				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, cs.Nodes.Reader, nodePool)},
 			}
 			Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
 			ExpectReconcileSucceeded(ctx, queue, client.ObjectKeyFromObject(want))
@@ -249,7 +249,7 @@ var _ = Describe("Queue", func() {
 				CreationTimestamp: env.Clock.Now(),
 				ID:                uuid.New(),
 				Results:           scheduling.Results{},
-				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeClaimEntryOf(nodeClaim1), nodePool)},
+				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeClaimEntryOf(nodeClaim1), cs.Nodes.Reader, nodePool)},
 			}
 			Expect(q.StartCommand(ctx, cmd)).To(Succeed())
 			conditions := ExpectExists(ctx, env.Client, nodeClaim1).StatusConditions()
@@ -274,7 +274,7 @@ var _ = Describe("Queue", func() {
 				CreationTimestamp: env.Clock.Now(),
 				ID:                uuid.New(),
 				Results:           scheduling.Results{},
-				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
+				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, cs.Nodes.Reader, nodePool)},
 				Replacements:      replacements,
 			}
 			Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
@@ -307,7 +307,7 @@ var _ = Describe("Queue", func() {
 				CreationTimestamp: env.Clock.Now(),
 				ID:                uuid.New(),
 				Results:           scheduling.Results{},
-				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
+				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, cs.Nodes.Reader, nodePool)},
 				Replacements:      replacements,
 			}
 			Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
@@ -332,7 +332,7 @@ var _ = Describe("Queue", func() {
 				CreationTimestamp: env.Clock.Now(),
 				ID:                uuid.New(),
 				Results:           scheduling.Results{},
-				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
+				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, cs.Nodes.Reader, nodePool)},
 				Replacements:      replacements,
 			}
 			Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
@@ -361,7 +361,7 @@ var _ = Describe("Queue", func() {
 				CreationTimestamp: env.Clock.Now(),
 				ID:                uuid.New(),
 				Results:           scheduling.Results{},
-				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
+				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, cs.Nodes.Reader, nodePool)},
 				Replacements:      replacements,
 			}
 			Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
@@ -395,7 +395,7 @@ var _ = Describe("Queue", func() {
 				CreationTimestamp: env.Clock.Now(),
 				ID:                uuid.New(),
 				Results:           scheduling.Results{},
-				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
+				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, cs.Nodes.Reader, nodePool)},
 				Replacements:      replacements,
 			}
 			Expect(cmd.Decision()).To(Equal(disruption.ReplaceDecision))
@@ -431,7 +431,7 @@ var _ = Describe("Queue", func() {
 				CreationTimestamp: env.Clock.Now(),
 				ID:                uuid.New(),
 				Results:           scheduling.Results{},
-				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
+				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, cs.Nodes.Reader, nodePool)},
 				Replacements:      replacements,
 			}
 			Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
@@ -484,7 +484,7 @@ var _ = Describe("Queue", func() {
 				CreationTimestamp: env.Clock.Now(),
 				ID:                uuid.New(),
 				Results:           scheduling.Results{},
-				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
+				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, cs.Nodes.Reader, nodePool)},
 				Replacements:      replacements,
 			}
 			Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
@@ -528,7 +528,7 @@ var _ = Describe("Queue", func() {
 				CreationTimestamp: env.Clock.Now(),
 				ID:                uuid.New(),
 				Results:           scheduling.Results{},
-				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
+				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, cs.Nodes.Reader, nodePool)},
 				Replacements:      nil,
 			}
 			Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
@@ -554,7 +554,7 @@ var _ = Describe("Queue", func() {
 					CreationTimestamp:    env.Clock.Now(),
 					ID:                   uuid.New(),
 					Results:              scheduling.Results{},
-					Candidates:           []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
+					Candidates:           []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, cs.Nodes.Reader, nodePool)},
 					TerminateFirstReason: reason,
 				}
 				Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
@@ -593,7 +593,7 @@ var _ = Describe("Queue", func() {
 				CreationTimestamp: env.Clock.Now(),
 				ID:                uuid.New(),
 				Results:           scheduling.Results{},
-				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
+				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, cs.Nodes.Reader, nodePool)},
 				Replacements:      replacements,
 			}
 			Expect(queue.StartCommand(ctx, cmd)).To(BeNil())
@@ -602,7 +602,7 @@ var _ = Describe("Queue", func() {
 				CreationTimestamp: env.Clock.Now(),
 				ID:                uuid.New(),
 				Results:           scheduling.Results{},
-				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry2, nodePool)},
+				Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry2, cs.Nodes.Reader, nodePool)},
 				Replacements:      replacements2,
 			}
 			Expect(queue.StartCommand(ctx, cmd2)).To(BeNil())
@@ -728,7 +728,7 @@ var _ = Describe("Queue", func() {
 						CreationTimestamp: env.Clock.Now(),
 						ID:                uuid.New(),
 						Results:           scheduling.Results{},
-						Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
+						Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, cs.Nodes.Reader, nodePool)},
 						Replacements:      repl,
 					}
 					complete(cmd)
@@ -756,7 +756,7 @@ var _ = Describe("Queue", func() {
 					CreationTimestamp: env.Clock.Now(),
 					ID:                uuid.New(),
 					Results:           scheduling.Results{},
-					Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeClaimEntryOf(nodeClaim1), nodePool)},
+					Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeClaimEntryOf(nodeClaim1), cs.Nodes.Reader, nodePool)},
 					Replacements:      withReplacement(nodePool),
 				})
 				Expect(err).To(HaveOccurred())
@@ -793,7 +793,7 @@ var _ = Describe("Queue", func() {
 					CreationTimestamp: env.Clock.Now(),
 					ID:                uuid.New(),
 					Results:           scheduling.Results{},
-					Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, nodePool)},
+					Candidates:        []*disruption.Candidate{disruption.NewTestCandidate(nodeEntry, cs.Nodes.Reader, nodePool)},
 					Replacements:      withReplacement(nodePool),
 				}
 				ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodePoolDriftBackoff: new(false)}}))

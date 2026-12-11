@@ -34,6 +34,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
@@ -105,6 +106,7 @@ type Validator interface {
 type validation struct {
 	clock         clock.Clock
 	nodeClaims    *nodeclaim.Store
+	nodes         *node.Store
 	podsByNode    pod.Reader
 	instanceTypes *instancetype.Stores
 	nodePools     *nodepool.Store
@@ -128,6 +130,7 @@ func NewEmptinessValidator(c consolidation) *EmptinessValidator {
 		validation: validation{
 			clock:         c.clock,
 			nodeClaims:    c.nodeClaims,
+			nodes:         c.nodes,
 			podsByNode:    c.podsByNode,
 			instanceTypes: c.instanceTypes,
 			nodePools:     c.nodePools,
@@ -171,6 +174,7 @@ func NewSingleConsolidationValidator(c consolidation) *ConsolidationValidator {
 		validation: validation{
 			clock:         c.clock,
 			nodeClaims:    c.nodeClaims,
+			nodes:         c.nodes,
 			podsByNode:    c.podsByNode,
 			instanceTypes: c.instanceTypes,
 			nodePools:     c.nodePools,
@@ -192,6 +196,7 @@ func NewMultiConsolidationValidator(c consolidation) *ConsolidationValidator {
 		validation: validation{
 			clock:         c.clock,
 			nodeClaims:    c.nodeClaims,
+			nodes:         c.nodes,
 			podsByNode:    c.podsByNode,
 			instanceTypes: c.instanceTypes,
 			nodePools:     c.nodePools,
@@ -239,7 +244,7 @@ func (c *ConsolidationValidator) isValid(ctx context.Context, cmd Command, valid
 
 func (e *EmptinessValidator) validateCandidates(ctx context.Context, candidates ...*Candidate) ([]*Candidate, error) {
 	// This GetCandidates call filters out nodes that were nominated
-	validatedCandidates, err := GetCandidatesOf(ctx, candidateNames(candidates), e.nodeClaims, e.podsByNode, e.instanceTypes, e.nodePools, e.provisioner.PDBs(), e.recorder, e.clock, e.cloudProvider, e.filter, GracefulDisruptionClass, e.queue)
+	validatedCandidates, err := GetCandidatesOf(ctx, candidateNames(candidates), e.nodeClaims, e.podsByNode, e.nodes.Reader, e.instanceTypes, e.nodePools, e.provisioner.PDBs(), e.recorder, e.clock, e.cloudProvider, e.filter, GracefulDisruptionClass, e.queue)
 	if err != nil {
 		return nil, fmt.Errorf("constructing validation candidates, %w", err)
 	}
@@ -282,7 +287,7 @@ func candidateNames(candidates []*Candidate) []string {
 // If these conditions are met for all candidates, ValidateCandidates returns a slice with the updated representations.
 func (c *ConsolidationValidator) validateCandidates(ctx context.Context, candidates ...*Candidate) ([]*Candidate, error) {
 	// GracefulDisruptionClass is hardcoded here because ValidateCandidates is only used for consolidation disruption. All consolidation disruption is graceful disruption.
-	validatedCandidates, err := GetCandidatesOf(ctx, candidateNames(candidates), c.nodeClaims, c.podsByNode, c.instanceTypes, c.nodePools, c.provisioner.PDBs(), c.recorder, c.clock, c.cloudProvider, c.filter, GracefulDisruptionClass, c.queue)
+	validatedCandidates, err := GetCandidatesOf(ctx, candidateNames(candidates), c.nodeClaims, c.podsByNode, c.nodes.Reader, c.instanceTypes, c.nodePools, c.provisioner.PDBs(), c.recorder, c.clock, c.cloudProvider, c.filter, GracefulDisruptionClass, c.queue)
 	if err != nil {
 		return nil, fmt.Errorf("constructing validation candidates, %w", err)
 	}

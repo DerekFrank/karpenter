@@ -287,8 +287,8 @@ func (c *Controller) collect(emit metrics.Emit) {
 			continue
 		}
 		count++
-		if !nodeclaim.InFlight(e) {
-			collect(nodeclaim.ViewOfNodeClaim(e))
+		if v := nodeclaim.ViewOfNodeClaim(e, c.nodes.Reader); !nodeclaim.InFlight(e) && !v.Relinking() {
+			collect(v)
 		}
 	}
 	for _, e := range clusternode.UnmanagedNodes(c.nodes.Reader, client.UnsafeDisableDeepCopy) {

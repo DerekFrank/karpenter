@@ -74,7 +74,7 @@ func rankInfoFor(name string, groupA, groupBC, groupD []nodeclaim.Entry) nodeRan
 
 // nodeNameOf is the name of the managed node's Node, "" while it has none.
 func nodeNameOf(n nodeclaim.Entry) string {
-	return nodeclaim.ViewOfNodeClaim(n).NodeName()
+	return nodeclaim.ViewOfNodeClaim(n, cs.Nodes.Reader).NodeName()
 }
 
 func totalRanked(groupA, groupBC, groupD []nodeclaim.Entry) int {

@@ -374,7 +374,7 @@ var _ = Describe("filterVirtualPodMapping", func() {
 
 // makeExistingNode returns an existing node whose NodeClaim is named nodeClaimName, which keys its buffer pod counts.
 func makeExistingNode(nodeClaimName string) *scheduler.ExistingNode {
-	return &scheduler.ExistingNode{NodeView: nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{
+	return &scheduler.ExistingNode{NodeView: nodeclaim.LinkedViewOfNodeClaim(nodeclaim.Entry{
 		Object: &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: nodeClaimName}},
 		Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: &corev1.Node{
 			Spec: corev1.NodeSpec{ProviderID: "fake://" + nodeClaimName},

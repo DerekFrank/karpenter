@@ -72,7 +72,7 @@ var _ = Describe("Controller", func() {
 		ExpectApplied(ctx, env.Client, pod0, pod1)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.NodePools, cs.InstanceTypes, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.Nodes.Reader, cs.NodePools, cs.InstanceTypes, queue)
 		result, err := controller.Reconcile(ctx)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(result.RequeueAfter).To(Equal(5 * time.Minute))
@@ -116,7 +116,7 @@ var _ = Describe("Controller", func() {
 		ExpectApplied(ctx, env.Client, rsPod, jobPod)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.NodePools, cs.InstanceTypes, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.Nodes.Reader, cs.NodePools, cs.InstanceTypes, queue)
 		_, err := controller.Reconcile(ctx)
 		Expect(err).ToNot(HaveOccurred())
 
@@ -170,7 +170,7 @@ var _ = Describe("Controller", func() {
 		ExpectApplied(ctx, env.Client, pinnedNodeRSPod, nonControllerRSPod, controlPod)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.NodePools, cs.InstanceTypes, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.Nodes.Reader, cs.NodePools, cs.InstanceTypes, queue)
 		_, err := controller.Reconcile(ctx)
 		Expect(err).ToNot(HaveOccurred())
 
@@ -199,7 +199,7 @@ var _ = Describe("Controller", func() {
 		ExpectApplied(ctx, env.Client, jobPod)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.NodePools, cs.InstanceTypes, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.Nodes.Reader, cs.NodePools, cs.InstanceTypes, queue)
 		_, err := controller.Reconcile(ctx)
 		Expect(err).ToNot(HaveOccurred())
 
@@ -217,7 +217,7 @@ var _ = Describe("Controller", func() {
 		// Regression: the len(nodes)==0 short-circuit must not advance
 		// the ranked cursor, or the first cycle after nodes appear takes the
 		// "unchanged" short-circuit and never ranks.
-		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.NodePools, cs.InstanceTypes, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.Nodes.Reader, cs.NodePools, cs.InstanceTypes, queue)
 		result, err := controller.Reconcile(ctx)
 		Expect(err).To(Succeed())
 		Expect(result.RequeueAfter).To(BeZero(), "a node appearing wakes the controller")
@@ -270,7 +270,7 @@ var _ = Describe("Controller", func() {
 			}}},
 		}
 		srcs.Put(invalid)
-		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, pdbs.Reader, cs.NodePools, cs.InstanceTypes, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, pdbs.Reader, cs.Nodes.Reader, cs.NodePools, cs.InstanceTypes, queue)
 
 		_, err := controller.Reconcile(ctx)
 		Expect(err).To(HaveOccurred())
@@ -300,7 +300,7 @@ var _ = Describe("Controller", func() {
 		ExpectApplied(ctx, env.Client, pod)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
 
-		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.NodePools, cs.InstanceTypes, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.Nodes.Reader, cs.NodePools, cs.InstanceTypes, queue)
 
 		result, err := controller.Reconcile(ctx)
 		Expect(err).To(Succeed())
@@ -331,7 +331,7 @@ var _ = Describe("Controller", func() {
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaims[0], nodes[0])
 		ExpectApplied(ctx, env.Client, rsOwnedPod(test.PodOptions{NodeName: nodes[0].Name}))
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, nodes, nodeClaims)
-		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.NodePools, cs.InstanceTypes, queue)
+		controller := deletioncost.NewController(env.Clock, env.Overlay, cloudProvider, cs.NodeClaims, cs.Pods.Reader, cs.PDBs.Reader, cs.Nodes.Reader, cs.NodePools, cs.InstanceTypes, queue)
 		reconcile := func() time.Duration {
 			GinkgoHelper()
 			result, err := controller.Reconcile(ctx)

@@ -18,7 +18,6 @@ package nodeclaim
 
 import (
 	"context"
-	"reflect"
 	"slices"
 	"time"
 
@@ -37,19 +36,22 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/internal/holds"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
-	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 )
 
-// Derived are the fields derived about a NodeClaim from other stores. A managed node reads only its NodeClaim's entry.
+// Derived are the fields derived about a NodeClaim from other stores. A managed node reads its NodeClaim's entry, and
+// what's derived about its Node from the Node's entry (ViewOfNodeClaim).
 //
 // +state:derived:store=NodeClaim,key=string,object=*v1.NodeClaim
 type Derived struct {
-	// Linked is the NodeClaim's node's Node and what that Node's entry carries, contributed by the Node store keyed by
-	// each tracked Node's owner reference. A pod event writes the Node's entry, then this one. It's the zero LinkedNode
-	// while the NodeClaim is in flight, before registration sets the owner reference, and once the Node is gone.
+	// Linked is the NodeClaim's node's Node and its requirements, contributed by the Node store keyed by each tracked
+	// Node's owner reference, from the Node's object and Requirements alone (linkInputs): a pod event writes the Node's
+	// entry and not this one. What the Node's entry derives from other stores, its usage, CSI drivers, daemon overhead
+	// and repair policy matches, stays on the Node's entry, which ViewOfNodeClaim and LinkedNodeEntry Get at read time.
+	// It's the zero LinkedNode while the NodeClaim is in flight, before registration sets the owner reference, and once
+	// the Node is gone.
 	Linked LinkedNode
 	// Cost is what the NodeClaim costs per hour: the price the NodeClaimPriceProvider gives for the NodeClaim alone, or
 	// its offering's price, from its own PricedInstanceType and PriceOverlays, with the NodeOverlays its own labels meet
@@ -72,7 +74,7 @@ type Derived struct {
 	NodeClassEvaluated bool
 	// Deleting is whether the NodeClaim is being deleted or its instance is terminating (deleted), derived from its own
 	// object, or the disruption queue holds its node marked for deletion, a hold on this field (Marks) that the first
-	// covers. It's held, so read it only through ViewOfNodeClaim(e).Deleting, which combines it with deleted, so a reader
+	// covers. It's held, so read it only through a NodeView's Deleting, which combines it with deleted, so a reader
 	// never sees the one commit before the self-DerivedField catches up with the object.
 	//
 	// +state:holds
@@ -122,28 +124,39 @@ func (b BufferPodCount) Equal(o BufferPodCount) bool { return b == o }
 // Covers returns whether b counts any pod.
 func (b BufferPodCount) Covers(BufferPodCount) bool { return b != 0 }
 
-// LinkedNode is the tracked Node whose owner reference names a NodeClaim, and what that Node's entry carries: its
-// usage, CSI drivers, requirements, daemon overhead and the repair policies its conditions match, so that a reader of
-// a managed node reads its NodeClaim's entry alone.
+// LinkedNode is the tracked Node whose owner reference names a NodeClaim, and a reference to its requirements, which
+// the Node's entry derives from its labels alone. What the Node's entry derives from other stores, its usage, CSI
+// drivers, daemon overhead and repair policy matches, stays on the Node's entry: a reader of them Gets the Node this
+// names from the Node store (LinkedNodeEntry), so each is computed and stored once.
 type LinkedNode struct {
 	// Node is the Node, or nil for none. It's the Node store's object, read-only.
 	Node *corev1.Node
-	// Usage is the usage on Node's entry: the pods bound to it (requests, limits, host ports, volumes, DaemonSet usage,
-	// pod counts). It's empty while Node is nil.
-	Usage node.Usage
-	// CSIDrivers are the drivers of the Node's CSINode, from its entry. They're empty while Node is nil.
-	CSIDrivers node.CSIDrivers
-	// Requirements are the Node's labels as requirements, from its entry. They're empty while Node is nil.
+	// Requirements are the Node's entry's Requirements, shared with it. They're empty while Node is nil.
 	Requirements scheduling.SharedRequirements
-	// DaemonOverhead is the Node's daemon overhead, from its entry. It's nil while Node is nil.
-	DaemonOverhead *node.DaemonOverhead
-	// RepairPolicyMatches are the repair policies the Node's conditions match, from its entry
-	// (node.Derived.RepairPolicyMatches). They're empty while Node is nil.
-	RepairPolicyMatches []repair.Match
 }
 
+// linkInputs is the subset of a Node's entry its NodeClaim's Linked reads: the Node, and its Requirements by
+// reference, which the Node's entry replaces only when its labels' requirements change. A pod binding to the Node,
+// which moves only its Usage, leaves both as they were, so it writes nothing to the NodeClaim's entry.
+//
+// +state:equal
+type linkInputs struct {
+	Node         *corev1.Node
+	Requirements sameRequirements
+}
+
+func linkInputsOf(_ string, e node.Entry) linkInputs {
+	return linkInputs{Node: e.Object, Requirements: sameRequirements{e.Derived.Requirements}}
+}
+
+// sameRequirements are a Node's Requirements, compared by reference (Same) rather than by walking them.
+type sameRequirements struct{ r scheduling.SharedRequirements }
+
+// Equal returns whether both are the same requirements, by reference.
+func (s sameRequirements) Equal(o sameRequirements) bool { return s.r.Same(o.r) }
+
 // objectOf is the object subset of a NodeClaim's entry, for a DerivedField that reads the NodeClaim alone, so that a
-// write of the NodeClaim's Derived, such as its Linked Node's usage, recomputes nothing.
+// write of the NodeClaim's Derived, such as its Linked Node, recomputes nothing.
 func objectOf(_ string, e Entry) Object { return Object{Object: e.Object} }
 
 var (
@@ -216,12 +229,12 @@ func nominations(pods pod.Reader) *state.DerivedField[types.NamespacedName, stri
 		Fields.Nominations)
 }
 
-// linked carries each tracked Node and its usage to the Linked field of the entry of the NodeClaim its owner reference
-// names, by its UID (linkedNodeKey). It reads the Node's whole entry, so a pod bound to the Node changes the
-// NodeClaim's entry too, and its selector resolves through the NodeClaims' UIDs, so a NodeClaim that appears, or is
-// recreated under the name, is joined in its own write.
+// linked carries each tracked Node and its requirements to the Linked field of the entry of the NodeClaim its owner
+// reference names, by its UID (linkedNodeKey). It reads only the Node's object and Requirements (linkInputs), so a pod
+// bound to the Node leaves the NodeClaim's entry as it was, and its selector resolves through the NodeClaims' UIDs, so
+// a NodeClaim that appears, or is recreated under the name, is joined in its own write.
 func linked(nodes node.Reader) *state.DerivedField[string, string, *v1.NodeClaim, Derived, linkedNode] {
-	return state.DerivedFieldOf[string, *v1.NodeClaim](nodes, linkedNodeKey, linkedNodeOf,
+	return state.DerivedFieldOf[string, *v1.NodeClaim](state.SubsetOf(nodes, linkInputsOf), linkedNodeKey, linkedNodeOf,
 		Fields.Linked)
 }
 
@@ -259,33 +272,27 @@ func BufferPodsOf(e Entry) int { return int(e.Derived.BufferPods) }
 // linkedNodeKey is the NodeClaim a tracked Node links to: the one whose UID its owner reference names. A Node
 // whose owner reference names another UID, such as one left from an earlier NodeClaim of the same name, links to
 // nothing.
-func linkedNodeKey(_ string, e node.Entry) state.GenericSelector[string] {
-	if !node.Tracked(e.Object) {
+func linkedNodeKey(_ string, e linkInputs) state.GenericSelector[string] {
+	if !node.Tracked(e.Node) {
 		return nil
 	}
-	owner, ok := node.OwnerReference(e.Object)
+	owner, ok := node.OwnerReference(e.Node)
 	if !ok {
 		return nil
 	}
 	return state.Containing(byUID, owner.UID)
 }
 
-// linkedNodeOf is a tracked Node's contribution to the NodeClaim its owner reference names: the Node and what its entry
-// carries. A
-// NodeClaim has one such Node, as a Value needs; were two to name it, the last to change would be its Node, and the
-// first to leave would zero it.
-func linkedNodeOf(_ string, e node.Entry) linkedNode {
-	return linkedNode{v: LinkedNode{Node: e.Object, Usage: e.Derived.Usage, CSIDrivers: e.Derived.CSIDrivers,
-		Requirements: e.Derived.Requirements, DaemonOverhead: e.Derived.DaemonOverhead, RepairPolicyMatches: e.Derived.RepairPolicyMatches}}
+// linkedNodeOf is a tracked Node's contribution to the NodeClaim its owner reference names: the Node and its
+// requirements. A NodeClaim has one such Node, as a Value needs; were two to name it, the last to change would be its
+// Node, and the first to leave would zero it.
+func linkedNodeOf(_ string, e linkInputs) linkedNode {
+	return linkedNode{v: LinkedNode{Node: e.Node, Requirements: e.Requirements.r}}
 }
 
-// Equal reports whether both are the same Node entry's: a Node entry's fields never change once stored, so the same
-// Node and the same usage maps are the same fields; equal fields in new maps compare unequal, which costs a write. It's
-// the Value's comparison on every change of a Node's entry, so it compares by reference rather than reflection.
+// Equal reports whether both are the same Node's, by reference: a Node entry's fields never change once stored.
 func (n LinkedNode) Equal(o LinkedNode) bool {
-	return n.Node == o.Node && n.Usage.Equal(o.Usage) && len(n.CSIDrivers) == len(o.CSIDrivers) && same(n.CSIDrivers, o.CSIDrivers) &&
-		n.Requirements.Same(o.Requirements) && n.DaemonOverhead == o.DaemonOverhead &&
-		len(n.RepairPolicyMatches) == len(o.RepairPolicyMatches) && same(n.RepairPolicyMatches, o.RepairPolicyMatches)
+	return n.Node == o.Node && n.Requirements.Same(o.Requirements)
 }
 
 // linkedNode is a tracked Node's contribution to its NodeClaim's Linked, as a state.Value of it would be, compared
@@ -299,9 +306,6 @@ func (l linkedNode) Equal(o linkedNode) bool { return l.v.Equal(o.v) }
 
 // Covers returns whether the contribution links a Node.
 func (l linkedNode) Covers(linkedNode) bool { return !l.Equal(linkedNode{}) }
-
-// same returns whether two maps or two slices are the same one, by reference.
-func same(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }
 
 // Deleted returns whether the NodeClaim is being deleted or its instance is terminating: the NodeClaim's own part of
 // NodeView.Deleting, which a DerivedField of the object subset, reading neither the deletion mark nor the linked Node,
@@ -398,7 +402,7 @@ func (n *Nomination) Nominate(ctx context.Context, nodeClaimName string, pods ..
 	ttl := NominationWindow(ctx)
 	for _, pod := range pods {
 		if _, ok := n.held.Set(pod, []string{nodeClaimName}, Nominations{N: 1}, ttl,
-			func(_ string, e Entry) bool { return e.Object != nil && !ViewOfNodeClaim(e).Deleting() }); !ok {
+			func(_ string, e Entry) bool { return e.Object != nil && !LinkedViewOfNodeClaim(e).Deleting() }); !ok {
 			return false
 		}
 	}

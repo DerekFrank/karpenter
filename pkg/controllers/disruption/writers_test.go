@@ -127,7 +127,7 @@ func recordNomination(nodeClaimName, podName string) {
 	GinkgoHelper()
 	pending := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "nominations", Name: podName}}
 	prov.RecordResults(ctx, recorder, pscheduling.Results{ExistingNodes: []*pscheduling.ExistingNode{
-		{NodeView: nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(&v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: nodeClaimName}})), Pods: []*corev1.Pod{pending}},
+		{NodeView: nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(&v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: nodeClaimName}}), cs.Nodes.Reader), Pods: []*corev1.Pod{pending}},
 	}})
 }
 
@@ -154,7 +154,7 @@ func expectBufferPods(counts map[*v1.NodeClaim]int) {
 	for nodeClaim, n := range counts {
 		cb := test.ReadyBuffer("buffer-for-"+nodeClaim.Name, int32(n)) //nolint:gosec // a spec counts a handful of pods
 		virtualPodCache.UpdateEntry(cb, corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-			NodeSelector: map[string]string{corev1.LabelHostname: nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim)).HostName()},
+			NodeSelector: map[string]string{corev1.LabelHostname: nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(nodeClaim), cs.Nodes.Reader).HostName()},
 			Containers: []corev1.Container{{Name: "buffer", Image: "buffer", Resources: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m")},
 			}}},

@@ -77,7 +77,7 @@ func RequireNoScheduleTaint(ctx context.Context, kubeClient writer.Client, nodeS
 	errs := make([]error, len(nodes))
 	workqueue.ParallelizeUntil(ctx, len(nodes), len(nodes), func(i int) {
 		// A managed node whose Node isn't linked yet has no Node to touch.
-		nodeName := nodeclaim.ViewOfNodeClaim(nodes[i]).NodeName()
+		nodeName := nodeclaim.LinkedViewOfNodeClaim(nodes[i]).NodeName()
 		if nodeName == "" {
 			return
 		}
@@ -131,7 +131,7 @@ func RequireNoScheduleTaint(ctx context.Context, kubeClient writer.Client, nodeS
 func ClearNodeClaimsCondition(ctx context.Context, kubeClient writer.Client, nodeClaims nodeclaim.Reader, clk clock.Clock, conditionType string, nodes ...nodeclaim.Entry) error {
 	errs := make([]error, len(nodes))
 	workqueue.ParallelizeUntil(ctx, len(nodes), len(nodes), func(i int) {
-		if !nodeclaim.ViewOfNodeClaim(nodes[i]).Initialized() {
+		if !nodeclaim.LinkedViewOfNodeClaim(nodes[i]).Initialized() {
 			return
 		}
 		if err := retry.OnError(retry.DefaultBackoff, func(err error) bool { return client.IgnoreNotFound(err) != nil }, func() error {
@@ -233,7 +233,7 @@ func IgnoreNodeUninitializedError(err error) error {
 // ValidateNodeDisruptable returns an error if the managed node cannot be disrupted
 // This checks the node's NodeClaim entry, node labels, and do-not-disrupt annotations on the node.
 func ValidateNodeDisruptable(e nodeclaim.Entry, clk clock.Clock) error {
-	in := nodeclaim.ViewOfNodeClaim(e)
+	in := nodeclaim.LinkedViewOfNodeClaim(e)
 	if nodeclaim.InFlight(e) {
 		return fmt.Errorf("nodeclaim does not have an associated node")
 	}
@@ -242,7 +242,7 @@ func ValidateNodeDisruptable(e nodeclaim.Entry, clk clock.Clock) error {
 	if in.RebootInProgress() {
 		return fmt.Errorf("node is rebooting")
 	}
-	if nodeclaim.ViewOfNodeClaim(e).Deleting() {
+	if nodeclaim.LinkedViewOfNodeClaim(e).Deleting() {
 		return fmt.Errorf("node is deleting or marked for deletion")
 	}
 	// Checked ahead of nomination, which provisioning keeps renewing on an uninitialized node while pods wait for it.
@@ -272,7 +272,7 @@ func ValidateNodeDisruptable(e nodeclaim.Entry, clk clock.Clock) error {
 // This checks associated PDBs and do-not-disrupt annotations for each pod on the node.
 // ValidatePodsDisruptable takes in a recorder to emit events on the nodeclaims when the node is not a candidate
 func ValidatePodsDisruptable(podsByNode clusterpod.Reader, e nodeclaim.Entry, pdbs pdb.Limits, clk clock.Clock, recorder events.Recorder) ([]*corev1.Pod, error) {
-	pods := clusterpod.BoundTo(podsByNode, nodeclaim.ViewOfNodeClaim(e).NodeName())
+	pods := clusterpod.BoundTo(podsByNode, nodeclaim.LinkedViewOfNodeClaim(e).NodeName())
 	for _, po := range pods {
 		// We only consider pods that are actively running for "karpenter.sh/do-not-disrupt"
 		// This means that we will allow Mirror Pods and DaemonSets to block disruption using this annotation

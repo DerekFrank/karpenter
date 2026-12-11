@@ -45,7 +45,7 @@ var _ = Describe("Deletion", func() {
 	disruption := func() nodepool.Disruption { return statetest.DerivedOf(s.NodePools.Reader, "np").Disruption }
 	deleting := func(name string) bool {
 		e, _ := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
-		return nodeclaim.ViewOfNodeClaim(e).Deleting()
+		return nodeclaim.LinkedViewOfNodeClaim(e).Deleting()
 	}
 	// reserveAndMark takes both of a candidate's holds, as the disruption queue does, and returns them, or nil if
 	// either was refused.
@@ -137,7 +137,7 @@ var _ = Describe("Deletion", func() {
 			wg.Wait()
 			Expect(!nominated || mark == nil).To(BeTrue(), "the node was both nominated and marked")
 			e, _ := s.NodeClaims.Get("nc-0", client.UnsafeDisableDeepCopy)
-			Expect(nodeclaim.Nominated(e) && nodeclaim.ViewOfNodeClaim(e).Deleting()).To(BeFalse())
+			Expect(nodeclaim.Nominated(e) && nodeclaim.LinkedViewOfNodeClaim(e).Deleting()).To(BeFalse())
 			mark.Release()
 			// The nomination lapses once its window passes, so that the next round races on a node nothing holds.
 			env.Clock.Step(nodeclaim.NominationWindow(testContext()) + time.Second)

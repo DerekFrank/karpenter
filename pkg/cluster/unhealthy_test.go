@@ -70,14 +70,14 @@ var _ = Describe("Unhealthy Nodes", func() {
 			g.Expect(ok).To(BeTrue(), "cluster state holds no Node %s", node.Name)
 			e, ok := cs.NodeClaims.Get(clusternode.OwnerNodeClaim(n.Object))
 			g.Expect(ok).To(BeTrue(), "cluster state holds no NodeClaim for Node %s", node.Name)
-			check(g, repairResult(&e, now))
+			check(g, repairResult(cs.Nodes.Reader, &e, now))
 		}).Should(Succeed())
 	}
 	unhealthyNames := func() []string {
 		var names []string
 		for _, e := range cs.NodeClaims.List() {
 			// Past every policy's toleration, so this lists Nodes that match any policy.
-			if repairResult(&e, env.Clock.Now().Add(24*time.Hour)).Action != "" {
+			if repairResult(cs.Nodes.Reader, &e, env.Clock.Now().Add(24*time.Hour)).Action != "" {
 				names = append(names, e.Derived.Linked.Node.Name)
 			}
 		}
@@ -189,7 +189,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 
 		Eventually(unhealthyNames).Should(BeEmpty())
 		for _, e := range cs.NodeClaims.List() {
-			Expect(repairResult(&e, env.Clock.Now().Add(time.Hour)).Action).To(BeEmpty())
+			Expect(repairResult(cs.Nodes.Reader, &e, env.Clock.Now().Add(time.Hour)).Action).To(BeEmpty())
 		}
 	})
 	It("should match nodes in a newly constructed cluster", func() {
@@ -197,7 +197,7 @@ var _ = Describe("Unhealthy Nodes", func() {
 		cs := NewClusterState(ctx, env, cloudProvider, WithClusterOptions(karpentercluster.WithRepairPolicyMatcher(matcher)))
 		var matched bool
 		for _, e := range cs.NodeClaims.List() {
-			matched = matched || repairResult(&e, env.Clock.Now().Add(24*time.Hour)).Action != ""
+			matched = matched || repairResult(cs.Nodes.Reader, &e, env.Clock.Now().Add(24*time.Hour)).Action != ""
 		}
 		Expect(matched).To(BeTrue())
 	})
@@ -213,8 +213,12 @@ var _ = Describe("Unhealthy Nodes", func() {
 // repairResult is the repair decision for a managed node at now, as disruption's repair resolves it: from the policy
 // matches on the entry of the Node its NodeClaim's entry links, with tolerations measured from no earlier than the end
 // of the last reboot.
-func repairResult(e *nodeclaim.Entry, now time.Time) repair.Result {
-	matches := e.Derived.Linked.RepairPolicyMatches
+func repairResult(nodes clusternode.Reader, e *nodeclaim.Entry, now time.Time) repair.Result {
+	n, ok := nodeclaim.LinkedNodeEntry(*e, nodes)
+	if !ok {
+		return repair.Result{}
+	}
+	matches := n.Derived.RepairPolicyMatches
 	if len(matches) == 0 {
 		return repair.Result{}
 	}

@@ -277,6 +277,7 @@ func createCandidates(disruptionCost float64, nodesPerNodePool ...int) ([]*disru
 		candidate, err := disruption.NewCandidate(
 			ctx,
 			cs.Pods.Reader,
+			cs.Nodes.Reader,
 			recorder,
 			env.Clock,
 			nodeEntry,

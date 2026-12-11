@@ -97,6 +97,11 @@ var _ = Describe("Node model", func() {
 		Expect(ok).To(BeTrue())
 		return e
 	}
+	// linkedUsage is the usage on the entry of the Node the NodeClaim's entry links, and none without one.
+	linkedUsage := func(e nodeclaim.Entry) clusternode.Usage {
+		n, _ := nodeclaim.LinkedNodeEntry(e, s.Nodes.Reader)
+		return n.Derived.Usage
+	}
 	// entryOf is entry through g, for a check inside Eventually.
 	entryOf := func(g Gomega, name string) nodeclaim.Entry {
 		e, ok := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
@@ -120,16 +125,17 @@ var _ = Describe("Node model", func() {
 			g.Expect(e.Derived.Linked.Node).ToNot(BeNil())
 			g.Expect(e.Derived.Linked.Node.Name).To(Equal("n1"))
 			g.Expect(nodeclaim.Registered(e)).To(BeTrue())
-			g.Expect(e.Derived.Linked.Usage.Pods).To(BeZero())
+			g.Expect(linkedUsage(e).Pods).To(BeZero())
 		}).Should(Succeed())
 
 		b := pod("b", "n1", "500m")
 		apply(pod("a", "n1", "1"), b)
 		Eventually(func(g Gomega) {
 			e := entryOf(g, "nc")
-			g.Expect(e.Derived.Linked.Usage.Pods).To(Equal(2), "the pods bound to the Node, on its NodeClaim's entry")
-			g.Expect(e.Derived.Linked.Usage.Requests.Cpu().String()).To(Equal("1500m"))
-			requests := nodeclaim.ViewOfNodeClaim(e).PodRequests()
+			g.Expect(linkedUsage(e).Pods).To(Equal(2), "the pods bound to the Node, on its NodeClaim's entry")
+			u := linkedUsage(e)
+			g.Expect(u.Requests.Cpu().String()).To(Equal("1500m"))
+			requests := nodeclaim.ViewOfNodeClaim(e, s.Nodes.Reader).PodRequests()
 			g.Expect(requests.Cpu().String()).To(Equal("1500m"))
 			nodeEntry, _ := s.Nodes.Get("n1")
 			g.Expect(nodeEntry.Derived.Usage.Pods).To(Equal(2), "the Node's own entry")
@@ -137,7 +143,7 @@ var _ = Describe("Node model", func() {
 
 		remove(b)
 		Eventually(func(g Gomega) {
-			g.Expect(entryOf(g, "nc").Derived.Linked.Usage.Pods).To(Equal(1), "once a pod leaves")
+			g.Expect(linkedUsage(entryOf(g, "nc")).Pods).To(Equal(1), "once a pod leaves")
 		}).Should(Succeed())
 
 		// Without the owner reference, the Node is registering again and the NodeClaim is in flight.
@@ -145,20 +151,20 @@ var _ = Describe("Node model", func() {
 		Eventually(func(g Gomega) {
 			e := entryOf(g, "nc")
 			g.Expect(e.Derived.Linked.Node).To(BeNil(), "the owner reference is gone")
-			g.Expect(e.Derived.Linked.Usage.Pods).To(BeZero())
+			g.Expect(linkedUsage(e).Pods).To(BeZero())
 			g.Expect(nodeclaim.InFlight(e)).To(BeTrue())
 		}).Should(Succeed())
 
 		n := node("n1", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"})
 		apply(n)
 		Eventually(func(g Gomega) {
-			g.Expect(entryOf(g, "nc").Derived.Linked.Usage.Pods).To(Equal(1), "once the owner reference lands again")
+			g.Expect(linkedUsage(entryOf(g, "nc")).Pods).To(Equal(1), "once the owner reference lands again")
 		}).Should(Succeed())
 		remove(n)
 		Eventually(func(g Gomega) {
 			e := entryOf(g, "nc")
 			g.Expect(e.Derived.Linked.Node).To(BeNil(), "the Node is gone")
-			g.Expect(e.Derived.Linked.Usage).To(Equal(clusternode.Usage{}))
+			g.Expect(linkedUsage(e)).To(Equal(clusternode.Usage{}))
 		}).Should(Succeed())
 	})
 	It("should wake LaunchedSource once the cluster's counts hold a change of NodeClaimsLaunched, and not otherwise", func() {
@@ -248,16 +254,16 @@ var _ = Describe("Node model", func() {
 			{"unregistered Node", node("n", "fake://p1", "nc", nil), false},
 			{"registered Node", node("n", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"}), true},
 		} {
-			view := nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: c.node}}})
+			view := nodeclaim.LinkedViewOfNodeClaim(nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: c.node}}})
 			want := nc.Labels
 			if c.registered {
 				want = c.node.Labels
 			}
 			Expect(view.Labels()).To(Equal(want), c.name)
 		}
-		Expect(nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nc}).Labels()).To(HaveKey("claim"), "in flight, the NodeClaim's labels")
+		Expect(nodeclaim.LinkedViewOfNodeClaim(nodeclaim.Entry{Object: nc}).Labels()).To(HaveKey("claim"), "in flight, the NodeClaim's labels")
 		registered := node("n", "fake://p1", "nc", map[string]string{v1.NodeRegisteredLabelKey: "true"})
-		Expect(nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: registered}}}).Labels()).To(HaveKey("node"), "registered, the Node's labels")
+		Expect(nodeclaim.LinkedViewOfNodeClaim(nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: registered}}}).Labels()).To(HaveKey("node"), "registered, the Node's labels")
 		plain := plainNode()
 		plain.Labels = map[string]string{"unmanaged": "label"}
 		Expect(nodeclaim.ViewOfNode(clusternode.Entry{Object: plain}).Labels()).To(Equal(plain.Labels), "an unmanaged Node")
@@ -274,7 +280,7 @@ var _ = Describe("Node model", func() {
 			g.Expect(entryOf(g, "nc").Derived.Linked.Requirements.Same(before)).To(BeTrue(), "the NodeClaim's entry carries the Node's requirements")
 		}).Should(Succeed())
 		apply(pod("a", "n1", "1"))
-		Eventually(func(g Gomega) { g.Expect(entryOf(g, "nc").Derived.Linked.Usage.Pods).To(Equal(1)) }).Should(Succeed())
+		Eventually(func(g Gomega) { g.Expect(linkedUsage(entryOf(g, "nc")).Pods).To(Equal(1)) }).Should(Succeed())
 		e, _ := s.Nodes.Get("n1")
 		Expect(e.Derived.Requirements.Same(before)).To(BeTrue(), "recomputed as a pod bound to the Node")
 
@@ -282,7 +288,7 @@ var _ = Describe("Node model", func() {
 		Eventually(func(g Gomega) {
 			e, _ := s.Nodes.Get("n1")
 			g.Expect(e.Derived.Requirements.Has("team")).To(BeTrue())
-			g.Expect(nodeclaim.ViewOfNodeClaim(entryOf(g, "nc")).Requirements().Has("team")).To(BeTrue(), "the view reads the relabeled Node's requirements")
+			g.Expect(nodeclaim.LinkedViewOfNodeClaim(entryOf(g, "nc")).Requirements().Has("team")).To(BeTrue(), "the view reads the relabeled Node's requirements")
 		}).Should(Succeed())
 	})
 	It("should read a node's requirements from its NodeClaim's until its Node registers, and complete from then", func() {
@@ -300,7 +306,7 @@ var _ = Describe("Node model", func() {
 			{"unregistered Node", unregistered, false},
 			{"registered Node", registered, true},
 		} {
-			view := nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: c.node, Requirements: shared}}})
+			view := nodeclaim.LinkedViewOfNodeClaim(nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: c.node, Requirements: shared}}})
 			Expect(view.Complete()).To(Equal(c.complete), c.name)
 			if c.complete {
 				Expect(view.Requirements().Same(shared)).To(BeTrue(), "%s: the Node's derived requirements", c.name)
@@ -364,7 +370,7 @@ var _ = Describe("Node model", func() {
 		apply(p)
 		pvc := types.NamespacedName{Namespace: "default", Name: "claim"}
 		Eventually(func(g Gomega) {
-			g.Expect(entryOf(g, "nc").Derived.Linked.Usage.Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc}: 1}), "the PVC before its driver resolves")
+			g.Expect(linkedUsage(entryOf(g, "nc")).Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc}: 1}), "the PVC before its driver resolves")
 		}).Should(Succeed())
 		// The PVC driver controller resolves the PVC's driver from its StorageClass, as here.
 		sc := test.StorageClass(test.StorageClassOptions{Provisioner: new("csi")})
@@ -376,11 +382,11 @@ var _ = Describe("Node model", func() {
 		driver, err := lookup.ResolveDriver(testContext(), env.Client, nil, "", claim, sc.Name)
 		Expect(err).ToNot(HaveOccurred())
 		s.PVCs.Feed(pvc, clusterpvc.Driver{Driver: driver, Resolved: true})
-		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the NodeClaim once the driver resolves")
+		Expect(linkedUsage(entry("nc")).Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the NodeClaim once the driver resolves")
 		n, _ := s.Nodes.Get("n1")
 		Expect(n.Derived.Usage.Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc, Driver: "csi"}: 1}), "on the Node")
 		s.PVCs.Feed(pvc, clusterpvc.Driver{})
-		Expect(entry("nc").Derived.Linked.Usage.Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc}: 1}), "once the driver is dropped")
+		Expect(linkedUsage(entry("nc")).Volumes).To(Equal(map[clusternode.Volume]int{{PVC: pvc}: 1}), "once the driver is dropped")
 	})
 	// viewCount counts the nodes as the scheduler reads them: each launched NodeClaim's node, and each unmanaged Node.
 	viewCount := func() int {
@@ -456,7 +462,7 @@ var _ = Describe("Node model", func() {
 		e := entry("nc")
 		Expect(nodeclaim.Nominated(e)).To(BeTrue())
 		Expect(nodeclaim.BufferPodsOf(e)).To(Equal(2))
-		Expect(nodeclaim.ViewOfNodeClaim(entry("marked")).Deleting()).To(BeTrue())
+		Expect(nodeclaim.LinkedViewOfNodeClaim(entry("marked")).Deleting()).To(BeTrue())
 	})
 	It("should count an initialized NodeClaim whose Node is missing as NotReady for disruption budgets", func() {
 		nc := nodeClaim("nc", "fake://p1")
@@ -489,7 +495,7 @@ var _ = Describe("Node model", func() {
 		apply(nodeClaim("nc", "fake://p2"))
 		Eventually(viewCount).Should(Equal(1))
 		Eventually(func(g Gomega) {
-			g.Expect(nodeclaim.ViewOfNodeClaim(entryOf(g, "nc")).Deleting()).To(BeFalse())
+			g.Expect(nodeclaim.LinkedViewOfNodeClaim(entryOf(g, "nc")).Deleting()).To(BeFalse())
 		}).Should(Succeed())
 	})
 })

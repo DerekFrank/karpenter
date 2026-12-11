@@ -67,7 +67,7 @@ func (c *Controller) wakes() source.SyncingSource {
 		c.nodePools.Source(karpenterstate.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) clusternodepool.DriftWindow {
 			return clusternodepool.DriftWindowOf(e)
 		})),
-		karpenterstate.Wake(c.changes.add, nodeclaim.DisruptionSource(c.nodeClaims.Reader), node.RepairSource(c.nodes.Reader), NodePoolSpecSource(c.nodePools, c.cloudProvider),
+		karpenterstate.Wake(c.changes.add, nodeclaim.DisruptionSource(c.nodeClaims.Reader, c.nodes.Reader), node.RepairSource(c.nodes.Reader), NodePoolSpecSource(c.nodePools, c.cloudProvider),
 			c.instanceTypes.Offerings.Source(instancetype.Terms(c.instanceTypes.Offerings.Reader)),
 			c.instanceTypes.InstanceTypes.Source(instancetype.Shapes(c.instanceTypes.InstanceTypes.Reader)), nodeclass.Source(c.nodeClasses, nodeclass.FeedInputs)),
 	)

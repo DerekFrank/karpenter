@@ -18,6 +18,13 @@ func (a priceInputs) Equal(b priceInputs) bool {
 }
 
 // Equal reports whether a and b are equal, field by field.
+func (a nodeDisruptionInputs) Equal(b nodeDisruptionInputs) bool {
+	return a.Pods == b.Pods &&
+		a.Terminating == b.Terminating &&
+		a.DoNotDisruptPods == b.DoNotDisruptPods
+}
+
+// Equal reports whether a and b are equal, field by field.
 func (a disruptionInputs) Equal(b disruptionInputs) bool {
 	return a.Launched == b.Launched &&
 		a.Linked == b.Linked &&
@@ -28,10 +35,7 @@ func (a disruptionInputs) Equal(b disruptionInputs) bool {
 		a.DoNotDisrupt == b.DoNotDisrupt &&
 		a.BufferPods == b.BufferPods &&
 		a.Initialized == b.Initialized &&
-		a.NodeDoNotDisrupt == b.NodeDoNotDisrupt &&
-		a.Pods == b.Pods &&
-		a.Terminating == b.Terminating &&
-		a.DoNotDisruptPods == b.DoNotDisruptPods
+		a.NodeDoNotDisrupt == b.NodeDoNotDisrupt
 }
 
 // Entry is an entry of the NodeClaim store: a *v1.NodeClaim and its Derived.
@@ -81,4 +85,10 @@ func (x Nominations) Update(f Nominations, prev Nominations) Nominations {
 // Covers returns whether x adds anything.
 func (x Nominations) Covers(Nominations) bool {
 	return x.N != 0
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a linkInputs) Equal(b linkInputs) bool {
+	return a.Node == b.Node &&
+		a.Requirements.Equal(b.Requirements)
 }

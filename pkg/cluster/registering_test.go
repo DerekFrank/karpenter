@@ -79,7 +79,7 @@ var _ = Describe("Registering window", func() {
 		Eventually(func(g Gomega) {
 			e, ok := cs.NodeClaims.Get(nodeClaim.Name)
 			g.Expect(ok).To(BeTrue())
-			n := clusternodeclaim.ViewOfNodeClaim(e)
+			n := clusternodeclaim.LinkedViewOfNodeClaim(e)
 			g.Expect(n.Node()).ToNot(BeNil())
 			g.Expect(n.Node().Name).To(Equal(node.Name))
 		}).Should(Succeed())
@@ -102,7 +102,7 @@ var _ = Describe("Registering window", func() {
 		apply(nodeClaim, node)
 		window := counts{Scheduler: 1, SchedulerNodeClaims: 1, Active: 1, Launches: 1}
 		Eventually(countsNow).Should(Equal(window), "counts in the window")
-		n := clusternodeclaim.ViewOfNodeClaim(ExpectNodeClaimEntryExists(cs, nodeClaim))
+		n := clusternodeclaim.LinkedViewOfNodeClaim(ExpectNodeClaimEntryExists(cs, nodeClaim))
 		Expect(n.Node()).To(BeNil(), "the NodeClaim's node links its Node before the owner reference lands")
 		Expect(n.Managed()).To(BeTrue())
 
@@ -152,7 +152,7 @@ var _ = Describe("Registering window", func() {
 		}
 		see := func() seen {
 			GinkgoHelper()
-			n := clusternodeclaim.ViewOfNodeClaim(ExpectNodeClaimEntryExists(cs, nodeClaim))
+			n := clusternodeclaim.ViewOfNodeClaim(ExpectNodeClaimEntryExists(cs, nodeClaim), cs.Nodes.Reader)
 			e, _ := cs.Nodes.Get(node.Name)
 			requests, daemonSets, available := n.PodRequests(), n.DaemonSetRequests(), n.Available()
 			return seen{

@@ -45,6 +45,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	disruptionevents "sigs.k8s.io/karpenter/pkg/controllers/disruption/events"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
@@ -244,11 +245,11 @@ func instanceTypesAreSubset(lhs []*cloudprovider.InstanceType, rhs []*cloudprovi
 
 // GetCandidates returns nodes that appear to be currently deprovisionable based off of their nodePool.
 // The candidates are the launched NodeClaims, with the pods bound to their Nodes, and their NodePools' instance types.
-func GetCandidates(ctx context.Context, nodeClaims *nodeclaim.Store, podsByNode pod.Reader,
+func GetCandidates(ctx context.Context, nodeClaims *nodeclaim.Store, podsByNode pod.Reader, nodes clusternode.Reader,
 	instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store, pdbs clusterpdb.Reader, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
-	candidates, _, err := GetCandidatesWithTotals(ctx, nodeClaims, podsByNode, instanceTypes, pdbs, recorder, clk, cloudProvider, shouldDisrupt, disruptionClass, queue, nodePools)
+	candidates, _, err := GetCandidatesWithTotals(ctx, nodeClaims, podsByNode, nodes, instanceTypes, pdbs, recorder, clk, cloudProvider, shouldDisrupt, disruptionClass, queue, nodePools)
 	return candidates, err
 }
 
@@ -256,7 +257,7 @@ func GetCandidates(ctx context.Context, nodeClaims *nodeclaim.Store, podsByNode 
 // candidates before filtering, so balanced scoring normalizes against the full pool.
 // The candidates' NodePools are read from nodePools, and TotalCost is each NodePool's
 // derived Cost rather than re-summed from candidates.
-func GetCandidatesWithTotals(ctx context.Context, nodeClaims *nodeclaim.Store, podsByNode pod.Reader,
+func GetCandidatesWithTotals(ctx context.Context, nodeClaims *nodeclaim.Store, podsByNode pod.Reader, nodes clusternode.Reader,
 	instanceTypes *instancetype.Stores, pdbReader clusterpdb.Reader, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue, nodePools *clusternodepool.Store,
 ) ([]*Candidate, map[string]NodePoolTotals, error) {
@@ -273,14 +274,14 @@ func GetCandidatesWithTotals(ctx context.Context, nodeClaims *nodeclaim.Store, p
 	// The candidates only read their entries; one that's written is copied first.
 	allNodes := nodeclaim.LaunchedEntries(nodeClaims.Reader)
 	allCandidates := lo.FilterMap(allNodes, func(n nodeclaim.Entry, _ int) (*Candidate, bool) {
-		cn, e := NewCandidate(ctx, podsByNode, recorder,
+		cn, e := NewCandidate(ctx, podsByNode, nodes, recorder,
 			fixedNowClk, n, pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruptionClass)
 		return cn, e == nil
 	})
 	// Compute totals using ALL nodes for disruption cost denominator (RFC requirement:
 	// "Non-candidate nodes still contribute to the denominators").
 	nodePoolTotals := computeNodePoolTotals(ctx, allCandidates, lo.Map(allNodes, func(n nodeclaim.Entry, _ int) nodeclaim.NodeView {
-		return nodeclaim.ViewOfNodeClaim(n)
+		return nodeclaim.ViewOfNodeClaim(n, nodes)
 	}), nodePools)
 	filtered := lo.Filter(allCandidates, func(c *Candidate, _ int) bool { return shouldDisrupt(ctx, c) })
 	return filtered, nodePoolTotals, nil
@@ -289,7 +290,7 @@ func GetCandidatesWithTotals(ctx context.Context, nodeClaims *nodeclaim.Store, p
 // GetCandidatesOf returns the candidates GetCandidates would return among the launched NodeClaims named, each read
 // from the store as it is now, such as a command's candidates as it's validated, without building a candidate of every
 // other node.
-func GetCandidatesOf(ctx context.Context, names []string, nodeClaims *nodeclaim.Store, podsByNode pod.Reader,
+func GetCandidatesOf(ctx context.Context, names []string, nodeClaims *nodeclaim.Store, podsByNode pod.Reader, nodes clusternode.Reader,
 	instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store, pdbReader clusterpdb.Reader, recorder events.Recorder, clk clock.Clock,
 	cloudProvider cloudprovider.CloudProvider, shouldDisrupt CandidateFilter, disruptionClass string, queue *Queue,
 ) ([]*Candidate, error) {
@@ -306,7 +307,7 @@ func GetCandidatesOf(ctx context.Context, names []string, nodeClaims *nodeclaim.
 		if !ok || !nodeclaim.Launched(e) {
 			continue
 		}
-		cn, err := NewCandidate(ctx, podsByNode, recorder, fixedNowClk, e, pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruptionClass)
+		cn, err := NewCandidate(ctx, podsByNode, nodes, recorder, fixedNowClk, e, pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruptionClass)
 		if err != nil || !shouldDisrupt(ctx, cn) {
 			continue
 		}

@@ -191,7 +191,7 @@ type checked struct {
 // don't wake it.
 func (c *Controller) launches() source.SyncingSource {
 	return c.nodeClaims.Source(state.SubsetOf(c.nodeClaims.Reader, func(_ string, e clusternodeclaim.Entry) checked {
-		return checked{ProviderID: e.Object.Status.ProviderID, Node: clusternodeclaim.ViewOfNodeClaim(e).NodeName()}
+		return checked{ProviderID: e.Object.Status.ProviderID, Node: clusternodeclaim.LinkedViewOfNodeClaim(e).NodeName()}
 	}))
 }
 

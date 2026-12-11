@@ -20,6 +20,7 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
@@ -61,15 +62,57 @@ type NodeView struct {
 	// deleting is the NodeClaim entry's Derived.Deleting: whether the disruption queue holds the managed node marked
 	// for deletion, or the self-DerivedField saw its NodeClaim deleted.
 	deleting bool
+	// relinking is whether the NodeClaim's entry links a Node the Node store no longer holds (ViewOfNodeClaim).
+	relinking bool
 }
 
-// ViewOfNodeClaim returns the view of a managed node: its NodeClaim, its deletion mark, and the Node and usage its
-// entry carries, nil and empty while it's in flight or registering. (A method on NodeClaimEntry would be the natural
-// spelling, but Go defines no methods on an alias of another package's instantiated generic type.)
-func ViewOfNodeClaim(e Entry) NodeView {
-	return NodeView{nodeClaim: e.Object, node: e.Derived.Linked.Node, usage: &e.Derived.Linked.Usage, csiDrivers: e.Derived.Linked.CSIDrivers, requirements: e.Derived.Linked.Requirements,
-		daemonOverhead: e.Derived.Linked.DaemonOverhead,
-		deleting:       bool(e.Derived.Deleting)}
+// emptyUsage is the usage of a node without a Node: no pods.
+var emptyUsage node.Usage
+
+// ViewOfNodeClaim returns the view of a managed node: its NodeClaim, its deletion mark, the Node its entry links, and
+// that Node's usage, CSI drivers and daemon overhead, read from the Node's entry in nodes now (LinkedNodeEntry), nil
+// and empty while it's in flight or registering. The NodeClaim's entry and the Node's are two reads, from two commits:
+// a Node the link names that the Node store no longer holds, gone or recreated under its name with another UID, is
+// one the link hasn't caught up with, and the view reads as in flight and Relinking until it does. (A method on
+// NodeClaimEntry would be the natural spelling, but Go defines no methods on an alias of another package's
+// instantiated generic type.)
+func ViewOfNodeClaim(e Entry, nodes node.Reader) NodeView {
+	v := LinkedViewOfNodeClaim(e)
+	v.usage = &emptyUsage
+	if v.node == nil {
+		return v
+	}
+	n, ok := LinkedNodeEntry(e, nodes)
+	if !ok {
+		v.node, v.requirements, v.relinking = nil, scheduling.SharedRequirements{}, true
+		return v
+	}
+	v.usage, v.csiDrivers, v.daemonOverhead = &n.Derived.Usage, n.Derived.CSIDrivers, n.Derived.DaemonOverhead
+	return v
+}
+
+// LinkedNodeEntry returns the entry of the Node the NodeClaim's entry links, read from nodes now, and whether it's
+// still that Node: false while the NodeClaim is in flight, and while the link hasn't caught up with the Node store,
+// whose Node of the name is gone or another UID's.
+func LinkedNodeEntry(e Entry, nodes node.Reader) (node.Entry, bool) {
+	linked := e.Derived.Linked.Node
+	if linked == nil {
+		return node.Entry{}, false
+	}
+	n, ok := nodes.Get(linked.Name, client.UnsafeDisableDeepCopy)
+	if !ok || n.Object.UID != linked.UID {
+		return node.Entry{}, false
+	}
+	return n, true
+}
+
+// LinkedViewOfNodeClaim returns the view of a managed node from its NodeClaim's entry alone: its NodeClaim, its
+// deletion mark, and the Node its entry links and that Node's requirements, without the usage, CSI drivers and daemon
+// overhead on the Node's entry, for a reader of the node's identity, labels, conditions and deletion, such as a
+// DerivedField of the NodeClaim's entry. Reading its usage panics: read that through ViewOfNodeClaim.
+func LinkedViewOfNodeClaim(e Entry) NodeView {
+	return NodeView{nodeClaim: e.Object, node: e.Derived.Linked.Node, requirements: e.Derived.Linked.Requirements,
+		deleting: bool(e.Derived.Deleting)}
 }
 
 // ViewOfNode returns the view of a Node from its own entry, with the usage of its pods: an unmanaged Node, or a managed
@@ -79,6 +122,12 @@ func ViewOfNodeClaim(e Entry) NodeView {
 func ViewOfNode(e node.Entry) NodeView {
 	return NodeView{node: e.Object, usage: &e.Derived.Usage, csiDrivers: e.Derived.CSIDrivers, requirements: e.Derived.Requirements, daemonOverhead: e.Derived.DaemonOverhead}
 }
+
+// Relinking returns whether the managed node's NodeClaim links a Node the Node store no longer holds, gone or recreated
+// under its name, which the link hasn't caught up with: the view reads as in flight, with no usage, so a reader that
+// counts the node's capacity, such as the scheduler's existing nodes, skips it rather than see the Node's capacity
+// free.
+func (v NodeView) Relinking() bool { return v.relinking }
 
 // Key is the node's identity: its NodeClaim's name for a view of a managed node's NodeClaim, and the Node's name for a
 // view of a Node's own entry.

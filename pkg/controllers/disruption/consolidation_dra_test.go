@@ -66,7 +66,7 @@ var _ = Describe("Consolidation/DRA", func() {
 		nodePoolMap, nodePoolToInstanceTypesMap := disruption.BuildNodePoolMap(ctx, cs.NodePools, cloudProvider, cs.InstanceTypes)
 		candidates := lo.Map(nodes, func(node *corev1.Node, _ int) *disruption.Candidate {
 			nodeEntry := entryOfNode(node)
-			candidate, err := disruption.NewCandidate(ctx, cs.Pods.Reader, recorder, env.Clock, nodeEntry, pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruption.GracefulDisruptionClass)
+			candidate, err := disruption.NewCandidate(ctx, cs.Pods.Reader, cs.Nodes.Reader, recorder, env.Clock, nodeEntry, pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruption.GracefulDisruptionClass)
 			Expect(err).To(Succeed())
 			return candidate
 		})
@@ -352,7 +352,7 @@ var _ = Describe("Consolidation/DRA", func() {
 				pdbs, err := pdb.NewLimits(cs.PDBs.Reader)
 				Expect(err).To(Succeed())
 				nodePoolMap, nodePoolToInstanceTypesMap := disruption.BuildNodePoolMap(ctx, cs.NodePools, cloudProvider, cs.InstanceTypes)
-				candidate, err := disruption.NewCandidate(ctx, cs.Pods.Reader, recorder, env.Clock, entryOfNode(node), pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruption.GracefulDisruptionClass)
+				candidate, err := disruption.NewCandidate(ctx, cs.Pods.Reader, cs.Nodes.Reader, recorder, env.Clock, entryOfNode(node), pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruption.GracefulDisruptionClass)
 				Expect(err).To(Succeed())
 				Expect(candidate.Price).To(Equal(price))
 			}

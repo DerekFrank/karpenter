@@ -202,10 +202,10 @@ func isConsolidationDisabled(node nodeclaim.Entry, nodePoolMap map[string]*v1.No
 }
 
 func isGoingAway(node nodeclaim.Entry) bool {
-	if nodeclaim.ViewOfNodeClaim(node).Deleting() {
+	if nodeclaim.LinkedViewOfNodeClaim(node).Deleting() {
 		return true
 	}
-	n := nodeclaim.ViewOfNodeClaim(node).Node()
+	n := nodeclaim.LinkedViewOfNodeClaim(node).Node()
 	if n == nil {
 		return false
 	}
@@ -264,7 +264,7 @@ func sortBySavingsRatio(ctx context.Context, podsByNode clusterpod.Reader, nodes
 	if len(nodes) <= 1 {
 		return
 	}
-	name := func(n nodeclaim.Entry) string { return nodeclaim.ViewOfNodeClaim(n).Name() }
+	name := func(n nodeclaim.Entry) string { return nodeclaim.LinkedViewOfNodeClaim(n).Name() }
 	ratio := make(map[string]float64, len(nodes))
 	for _, n := range nodes {
 		labels := labelsOf(n)
@@ -273,7 +273,7 @@ func sortBySavingsRatio(ctx context.Context, podsByNode clusterpod.Reader, nodes
 			it = m[labels[corev1.LabelInstanceTypeStable]]
 		}
 		offeringPrice, _ := cloudprovider.PriceNodeClaim(ctx, n.Object, it)
-		pods := clusterpod.BoundTo(podsByNode, nodeclaim.ViewOfNodeClaim(n).NodeName())
+		pods := clusterpod.BoundTo(podsByNode, nodeclaim.LinkedViewOfNodeClaim(n).NodeName())
 		reschedulable := lo.Filter(pods, func(p *corev1.Pod, _ int) bool { return podutils.IsReschedulable(p) })
 		disruptionCost := disruptionutils.ComputeRescheduleDisruptionCost(ctx, reschedulable)
 		ratio[name(n)] = disruptionutils.SavingsRatio(offeringPrice, disruptionCost)
@@ -289,5 +289,5 @@ func sortBySavingsRatio(ctx context.Context, podsByNode clusterpod.Reader, nodes
 
 // labelsOf returns the labels of the managed node: its NodeClaim's until its Node registers, then the Node's.
 func labelsOf(n nodeclaim.Entry) map[string]string {
-	return nodeclaim.ViewOfNodeClaim(n).Labels()
+	return nodeclaim.LinkedViewOfNodeClaim(n).Labels()
 }

@@ -232,7 +232,7 @@ func recountNodePools(s State) map[string]nodepool.Derived {
 		update(pool, func(n nodepool.Derived) nodepool.Derived {
 			n.Disruption.Nodes++
 			switch {
-			case nodeclaim.ViewOfNodeClaim(f).Deleting() || nodeclaim.Rebooting(nc):
+			case nodeclaim.LinkedViewOfNodeClaim(f).Deleting() || nodeclaim.Rebooting(nc):
 				n.Disruption.Disrupting++
 			case node == nil || nodeutils.GetCondition(node, corev1.NodeReady).Status != corev1.ConditionTrue:
 				n.Disruption.NotReady++

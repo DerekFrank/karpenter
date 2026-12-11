@@ -1106,7 +1106,7 @@ func PodSchedulingOf(pods *clusterpod.Store, pod types.NamespacedName) clusterpo
 func NodeViews(cluster karpentercluster.State) iter.Seq[clusternodeclaim.NodeView] {
 	return func(yield func(clusternodeclaim.NodeView) bool) {
 		for _, e := range cluster.NodeClaims.List(client.UnsafeDisableDeepCopy) {
-			if clusternodeclaim.Launched(e) && !yield(clusternodeclaim.ViewOfNodeClaim(e)) {
+			if clusternodeclaim.Launched(e) && !yield(clusternodeclaim.ViewOfNodeClaim(e, cluster.Nodes.Reader)) {
 				return
 			}
 		}
@@ -1126,8 +1126,8 @@ func ExpectNodeViewExists(cluster karpentercluster.State, node *corev1.Node) clu
 	var view clusternodeclaim.NodeView
 	Eventually(func(g Gomega) {
 		for _, e := range cluster.NodeClaims.List() {
-			if clusternodeclaim.Launched(e) && clusternodeclaim.ViewOfNodeClaim(e).NodeName() == node.Name {
-				view = clusternodeclaim.ViewOfNodeClaim(e)
+			if clusternodeclaim.Launched(e) && clusternodeclaim.LinkedViewOfNodeClaim(e).NodeName() == node.Name {
+				view = clusternodeclaim.ViewOfNodeClaim(e, cluster.Nodes.Reader)
 				return
 			}
 		}

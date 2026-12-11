@@ -48,7 +48,7 @@ var _ = Describe("NodeView Reboot", func() {
 		case metav1.ConditionFalse:
 			nc.StatusConditions().SetFalse(v1.ConditionTypeRebooting, v1.RebootReasonSucceeded, "done")
 		}
-		return nodeclaim.ViewOfNodeClaim(nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: n}}})
+		return nodeclaim.LinkedViewOfNodeClaim(nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: n}}})
 	}
 
 	Context("RebootInProgress", func() {

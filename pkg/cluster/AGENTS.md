@@ -172,12 +172,24 @@ may write it, and how controllers start on it.
   entries by the kind's `Entry`, never a spelled-out `state.Reader[...]` or
   `state.Entry[...]`.
 - **A node's facts are read through its `NodeView`**
-  (`nodeclaim.ViewOfNodeClaim(e)`, `nodeclaim.ViewOfNode(e)`): outside
+  (`nodeclaim.ViewOfNodeClaim(e, nodes)`, `nodeclaim.LinkedViewOfNodeClaim(e)`,
+  `nodeclaim.ViewOfNode(e)`): outside
   `pkg/cluster`, never from a NodeClaim entry's `Derived.Linked.Node`, nor the
   `Labels`, `Spec.Taints`, `Status.Capacity` or `Status.Allocatable` of a
   `nodeclaim.Entry`'s or `node.Entry`'s `Object`. A NodeClaim's own spec and
   status, such as its `NodeClassRef` or conditions, are read from the
   entry's `Object`.
+- **A managed node's view is two reads.** `ViewOfNodeClaim(e, nodes)` reads
+  the NodeClaim's entry and Gets its linked Node's entry from the Node store
+  for the usage, CSI drivers and daemon overhead, by UID
+  (`nodeclaim.LinkedNodeEntry`, which repair reads the policy matches
+  through). A reader of identity, labels, conditions or deletion takes
+  `LinkedViewOfNodeClaim(e)`, which reads the NodeClaim's entry alone and has
+  no usage. The two reads are from two commits: a linked Node the Node store
+  no longer holds, gone or recreated under its name, makes the view
+  `Relinking()`, read as in flight with no usage, until the link catches up:
+  the scheduler's existing nodes, disruption's candidates and the node metrics
+  skip it, and static deprovisioning counts its pods from the pod store.
 - **An object a `pkg/cluster` value shares with a store is read-only**, such
   as `Derived.Linked.Node` or a `NodeView`'s `NodeClaim()` and `Node()`:
   write a `DeepCopy`.
@@ -190,7 +202,10 @@ may write it, and how controllers start on it.
   providerID is never a key: `nodeclaim.ByProviderID` indexes it.
 - **NodeClaims are the managed nodes, launched or in flight.** A NodeClaim
   entry's `Derived.Linked` is the Node whose owner reference names it, by name
-  and UID, and that Node's usage, requirements and daemon overhead;
+  and UID, and a reference to that Node's requirements, derived from the
+  Node's object and requirements alone, so a pod binding to the Node writes
+  nothing to the NodeClaim's entry. Everything else derived about the Node is
+  on the Node's entry alone;
   `Deleting` is derived from its deletion timestamp or terminating instance
   and holds the disruption queue's deletion marks; `Nominations` is
   held-only. `Launched`, `Registered`, `InFlight` and `Nominated` are

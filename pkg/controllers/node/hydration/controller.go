@@ -71,7 +71,7 @@ func NewController(kubeClient client.Writer, cloudProvider cloudprovider.CloudPr
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
 	e, ok := c.nodeClaims.Get(req.Name, client.UnsafeDisableDeepCopy)
-	nodeName := nodeclaim.ViewOfNodeClaim(e).NodeName()
+	nodeName := nodeclaim.LinkedViewOfNodeClaim(e).NodeName()
 	if !ok || nodeName == "" || e.Object.Spec.NodeClassRef == nil {
 		return reconcile.Result{}, nil
 	}
@@ -105,7 +105,7 @@ func (c *Controller) Name() string {
 // and not on the NodeClaim's every status update.
 func (c *Controller) nodeClasses() source.SyncingSource {
 	return c.nodeClaims.Source(karpenterstate.SubsetOf(c.nodeClaims.Reader, func(_ string, e nodeclaim.Entry) nodeClassOf {
-		return nodeClassOf{Node: nodeclaim.ViewOfNodeClaim(e).NodeName(), NodeClass: lo.FromPtr(e.Object.Spec.NodeClassRef)}
+		return nodeClassOf{Node: nodeclaim.LinkedViewOfNodeClaim(e).NodeName(), NodeClass: lo.FromPtr(e.Object.Spec.NodeClassRef)}
 	}))
 }
 
