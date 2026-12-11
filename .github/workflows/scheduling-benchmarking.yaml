@@ -29,6 +29,6 @@ jobs:
       - name: Compare base and head
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          BENCH: "BenchmarkScheduling(100|1000)$|BenchmarkNewScheduler|BenchmarkNewTopology|BenchmarkForEachDomain|BenchmarkStoreApply|BenchmarkRepair|BenchmarkClusterUpdateNode"
+          BENCH: "BenchmarkScheduling(100|1000)$|BenchmarkNewScheduler|BenchmarkNewTopology|BenchmarkForEachDomain|BenchmarkInstanceTypePublish|BenchmarkRepair|BenchmarkClusterUpdateNode"
         run: |
           hack/bench/compare.sh "$BASE_SHA" HEAD | tee "$GITHUB_STEP_SUMMARY"
