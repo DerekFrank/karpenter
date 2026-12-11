@@ -75,7 +75,7 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 	nodeClasses := nodeclass.New(g, clk, srcs.Source, kinds)
 	instanceTypes := instancetype.New(ctx, g, nodeClasses, state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived]().Reader,
 		state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived]().Reader)
-	pods := pod.New(g, clk, srcs.Source(&corev1.Pod{}), pvc.New().Reader)
+	pods := pod.New(g, clk, srcs.Source(&corev1.Pod{}), pvc.New(g).Reader)
 	csiNodes := node.NewCSINodes(g, srcs.Source(&storagev1.CSINode{}))
 	daemonSets := daemonset.New(g, srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
 	vas := volumeattachment.New(g, srcs.Source(&storagev1.VolumeAttachment{}))

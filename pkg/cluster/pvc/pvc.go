@@ -51,10 +51,12 @@ type Derived struct{}
 //
 // The store is the resolved CSI drivers of the PersistentVolumeClaims, by namespaced name, which the PVC driver controller
 // feeds. Each PVC's driver carries to the Volumes of the pods that mount it (pod.New's volumes), which a pod's
-// contribution to its Node's usage reads.
+// contribution to its Node's usage reads. It joins g, which closes it.
 //
 //storelint:builder
-func New() *Store { return state.NewStore[types.NamespacedName, Driver, Derived]() }
+func New(g *state.Gate) *Store {
+	return state.NewStore[types.NamespacedName, Driver, Derived](state.WithGate(g))
+}
 
 // Resolved returns whether cluster state holds the PVC's driver.
 func Resolved(r Reader, pvc types.NamespacedName) bool {

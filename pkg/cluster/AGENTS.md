@@ -63,7 +63,12 @@ may write it, and how controllers start on it.
   and overlays the cloud provider's `GetSupportedNodeClasses` on it. A field
   whose value needs a controller's policy takes it as an option of `New`
   (`WithRepairPolicyMatcher`); without the option the
-  field reads zero. `State.Close` stops every store `New` built.
+  field reads zero. `New` builds each store straight into its `State` field,
+  each joining the one gate, which records it: `State.Close` is `Gate.Close`,
+  which stops every store that joined, and the prediction store, which isn't
+  a `state.Store`. A store whose kind isn't overlaid, behind a feature gate
+  or `--ignore-dra-requests`, follows no source: it holds nothing, is synced,
+  and does nothing as a runnable, so nothing about it is conditional.
 - **No store exists outside `pkg/cluster` and its subpackages.** A controller
   builds no store, `DerivedField`, index descriptor, handle or hold of its
   own, and adds no store to a manager. It may call a `pkg/cluster` function
@@ -142,8 +147,9 @@ may write it, and how controllers start on it.
   NodeOverlay feature gate, `"NodeOverlays"` for the evaluation of every
   published NodeClass a NodePool references.
 - **`cluster.State.RegisterHydrators` adds the shared stores to the manager
-  and registers the hydrators** through `Gate.RegisterHydrators`, which
-  start at once. The controllers are registered only through
+  and registers the hydrators** through `Gate.RegisterHydrators`, which adds
+  each object store that joined the gate, once, and starts the hydrators at
+  once. The controllers are registered only through
   `cluster.State.RegisterControllers`, which is `Gate.Register`: each starts
   once the state has hydrated. Nothing else calls a controller's `Register`
   or an operator's `WithControllers`, and nothing else adds a shared store

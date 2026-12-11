@@ -113,13 +113,13 @@ type Adjustments struct {
 }
 
 // NewAdjustments returns the handle of the NodeOverlays' adjustments, which the instance type store is built from
-// (Capacity and Price).
+// (Capacity and Price). Its stores join g, which closes them.
 //
 //storelint:builder
-func NewAdjustments() *Adjustments {
+func NewAdjustments(g *state.Gate) *Adjustments {
 	return &Adjustments{
-		capacity: state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived](),
-		price:    state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived](),
+		capacity: state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived](state.WithGate(g)),
+		price:    state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived](state.WithGate(g)),
 	}
 }
 
@@ -132,12 +132,6 @@ func (a *Adjustments) Capacity() instancetype.CapacityAdjustmentReader {
 // Price is the price adjustments' Reader, which the offering store derives each entry's PriceOverlays from.
 func (a *Adjustments) Price() instancetype.PriceAdjustmentReader {
 	return a.price.Reader
-}
-
-// Close closes the adjustments' stores.
-func (a *Adjustments) Close() {
-	a.capacity.Close()
-	a.price.Close()
 }
 
 // Publish makes capacity and price the adjustments of every instance type and offering, entry by entry: it feeds each

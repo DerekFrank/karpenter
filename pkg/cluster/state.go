@@ -142,12 +142,9 @@ type State struct {
 	// and disruption read them with the PredictionEnabled feature gate.
 	Predictions *prediction.Store
 
-	// stores are every store New built, which Close closes.
-	stores []interface{ Close() }
-	// followsQuotas and followsOverlays are the CapacityQuota and NodeOverlay feature gates, with which RegisterHydrators starts
-	// the CapacityQuota and NodeOverlay stores, and the NodeOverlay evaluation, and followsBuffers the CapacityBuffer
-	// feature gate, with which it starts the CapacityBuffer store.
-	followsQuotas, followsOverlays, followsBuffers bool
+	// followsOverlays is the NodeOverlay feature gate, with which RegisterHydrators registers the NodeOverlay
+	// evaluation, and the gate waits for it.
+	followsOverlays bool
 	// cloudProvider is the provider the instance type feed, which RegisterHydrators registers, asks for instance types.
 	cloudProvider cloudprovider.CloudProvider
 	// predictions is Predictions with the PredictionEnabled feature gate, which the gate waits for, or nil.
@@ -161,7 +158,8 @@ type State struct {
 	// (pvc.Controller.Hydrate): the PVC store has no source of its own, so the gate waits on it as on a store's sync.
 	pvcsListed *atomic.Bool
 	// gate is the startup gate every store New built joined, which RegisterControllers holds the controllers behind
-	// until the state is hydrated.
+	// until the state is hydrated, RegisterHydrators adds the object stores to the manager by, and Close closes them
+	// by.
 	gate *state.Gate
 }
 
@@ -240,7 +238,8 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 		panic(fmt.Sprintf("overlaying the cloud provider's NodeClasses, %s", err))
 	}
 	// CapacityQuotas, NodeOverlays and CapacityBuffers are overlaid only with their feature gates, and ResourceSlices only
-	// without --ignore-dra-requests: without one, its store holds nothing.
+	// without --ignore-dra-requests: without one, its store follows no source, so it holds nothing, is synced, and
+	// does nothing as a runnable.
 	optional := func(obj client.Object) *overlay.Source {
 		src, err := overlaid.Source(obj)
 		if err != nil {
@@ -248,8 +247,6 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 		}
 		return src
 	}
-	quotas := optional(&autoscalingv1beta1.CapacityQuota{})
-	overlays := optional(&v1alpha1.NodeOverlay{})
 	sources := func(obj client.Object) *overlay.Source {
 		src, err := overlaid.Source(obj)
 		if err != nil {
@@ -266,69 +263,38 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	// then each tracked Node's entry, the pods' nominations and the instance types onto each NodeClaim's entry; then
 	// the cluster's, the NodePools' and the CapacityQuotas' counts.
 	g := state.NewGate()
-	pvcs := pvc.New()
-	pods := pod.New(g, clk, sources(&corev1.Pod{}), pvcs.Reader)
-	csiNodes := node.NewCSINodes(g, sources(&storagev1.CSINode{}))
-	daemonSets := daemonset.New(g, sources(&appsv1.DaemonSet{}), pods.Reader)
-	volumeAttachments := volumeattachment.New(g, sources(&storagev1.VolumeAttachment{}))
-	nodes := node.New(ctx, g, sources(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, volumeAttachments.Reader, o.repairPolicyMatcher)
-	nodeClasses := nodeclass.New(g, clk, sources, cloudProvider.GetSupportedNodeClasses())
-	adjustments := nodeoverlay.NewAdjustments()
-	instanceTypes := instancetype.New(ctx, g, nodeClasses, adjustments.Capacity(), adjustments.Price())
-	nodeClaims := nodeclaim.New(ctx, g, clk, sources(&v1.NodeClaim{}), managed, nodes.Reader, pods.Reader, instanceTypes)
-	clusters := cluster.New(nodeClaims.Reader, nodes.Reader)
-	nodePools := nodepool.New(g, clk, sources(&v1.NodePool{}), nodeClaims.Reader, nodes.Reader, o.repairPolicyMatcher)
-	quotaState := capacityquota.New(g, clk, quotas, nodeClaims.Reader, nodes.Reader)
-	nodeOverlays := nodeoverlay.New(g, overlays)
-	pdbs := pdb.New(g, sources(&policyv1.PodDisruptionBudget{}))
-	resourceSlices := resourceslice.New(g, optional(&resourcev1.ResourceSlice{}))
-	capacityBuffers := capacitybuffer.New(g, optional(&autoscalingv1beta1.CapacityBuffer{}))
-	stores := []interface{ Close() }{nodeClaims, nodes, pods, csiNodes, daemonSets, pvcs, clusters,
-		nodePools, quotaState, instanceTypes.InstanceTypes, instanceTypes.Offerings, nodeOverlays, adjustments,
-		pdbs, volumeAttachments, resourceSlices, capacityBuffers}
-	for _, k := range nodeClasses.Kinds() {
-		stores = append(stores, k.Store)
-	}
-	var predictions *prediction.Store
+	s := State{gate: g}
+	s.PVCs = pvc.New(g)
+	s.Pods = pod.New(g, clk, sources(&corev1.Pod{}), s.PVCs.Reader)
+	s.csiNodes = node.NewCSINodes(g, sources(&storagev1.CSINode{}))
+	s.DaemonSets = daemonset.New(g, sources(&appsv1.DaemonSet{}), s.Pods.Reader)
+	s.VolumeAttachments = volumeattachment.New(g, sources(&storagev1.VolumeAttachment{}))
+	s.Nodes = node.New(ctx, g, sources(&corev1.Node{}), s.Pods.Reader, s.csiNodes.Reader, s.DaemonSets.Reader, s.VolumeAttachments.Reader, o.repairPolicyMatcher)
+	s.NodeClasses = nodeclass.New(g, clk, sources, cloudProvider.GetSupportedNodeClasses())
+	s.Adjustments = nodeoverlay.NewAdjustments(g)
+	s.InstanceTypes = instancetype.New(ctx, g, s.NodeClasses, s.Adjustments.Capacity(), s.Adjustments.Price())
+	s.NodeClaims = nodeclaim.New(ctx, g, clk, sources(&v1.NodeClaim{}), managed, s.Nodes.Reader, s.Pods.Reader, s.InstanceTypes)
+	s.Cluster = cluster.New(s.NodeClaims.Reader, s.Nodes.Reader)
+	s.NodePools = nodepool.New(g, clk, sources(&v1.NodePool{}), s.NodeClaims.Reader, s.Nodes.Reader, o.repairPolicyMatcher)
+	s.CapacityQuotas = capacityquota.New(g, clk, optional(&autoscalingv1beta1.CapacityQuota{}), s.NodeClaims.Reader, s.Nodes.Reader)
+	s.NodeOverlays = nodeoverlay.New(g, optional(&v1alpha1.NodeOverlay{}))
+	s.PDBs = pdb.New(g, sources(&policyv1.PodDisruptionBudget{}))
+	s.ResourceSlices = resourceslice.New(g, optional(&resourcev1.ResourceSlice{}))
+	s.CapacityBuffers = capacitybuffer.New(g, optional(&autoscalingv1beta1.CapacityBuffer{}))
+	s.Replicas = nodepool.NewReplicas(nodepool.Fields.NodeClaims.Holds(s.NodePools))
 	if o.predictionReader != nil {
-		predictions = prediction.NewStore(o.predictionReader)
-		stores = append(stores, predictions)
+		s.Predictions = prediction.NewStore(o.predictionReader)
 	}
-	s := State{
-		NodePools:           nodePools,
-		CapacityQuotas:      quotaState,
-		NodeClaims:          nodeClaims,
-		Nodes:               nodes,
-		Pods:                pods,
-		DaemonSets:          daemonSets,
-		csiNodes:            csiNodes,
-		PVCs:                pvcs,
-		Cluster:             clusters,
-		NodeClasses:         nodeClasses,
-		InstanceTypes:       instanceTypes,
-		NodeOverlays:        nodeOverlays,
-		PDBs:                pdbs,
-		VolumeAttachments:   volumeAttachments,
-		ResourceSlices:      resourceSlices,
-		CapacityBuffers:     capacityBuffers,
-		Lookup:              lookup.New(overlaid),
-		VirtualPods:         virtualpods.NewVirtualPodCache(overlaid),
-		Devices:             deviceallocation.NewDevices(),
-		RepairPolicyMatcher: o.repairPolicyMatcher,
-		Replicas:            nodepool.NewReplicas(nodepool.Fields.NodeClaims.Holds(nodePools)),
-		Adjustments:         adjustments,
-		Predictions:         predictions,
-		stores:              stores,
-		followsQuotas:       options.FromContext(ctx).FeatureGates.CapacityQuota,
-		followsOverlays:     options.FromContext(ctx).FeatureGates.NodeOverlay,
-		followsBuffers:      options.FromContext(ctx).FeatureGates.CapacityBuffer,
-		cloudProvider:       cloudProvider,
-		predictions:         lo.Ternary(options.FromContext(ctx).FeatureGates.PredictionEnabled, predictions, nil),
-		vpa:                 o.vpa,
-		allocatesDevices:    !options.FromContext(ctx).IgnoreDRARequests,
-		pvcsListed:          &atomic.Bool{},
-		gate:                g,
-	}
+	s.Lookup = lookup.New(overlaid)
+	s.VirtualPods = virtualpods.NewVirtualPodCache(overlaid)
+	s.Devices = deviceallocation.NewDevices()
+	s.RepairPolicyMatcher = o.repairPolicyMatcher
+	s.followsOverlays = options.FromContext(ctx).FeatureGates.NodeOverlay
+	s.cloudProvider = cloudProvider
+	s.predictions = lo.Ternary(options.FromContext(ctx).FeatureGates.PredictionEnabled, s.Predictions, nil)
+	s.vpa = o.vpa
+	s.allocatesDevices = !options.FromContext(ctx).IgnoreDRARequests
+	s.pvcsListed = &atomic.Bool{}
 	s.await()
 	return s
 }
@@ -339,48 +305,24 @@ func (s State) PVCDriverFeed(kubeClient client.Reader) *pvc.Controller {
 	return pvc.NewController(kubeClient, s.PVCs, s.pvcsListed)
 }
 
-// Close stops every store New built: each stops following the overlay, each DerivedField into it stops, and every hold
-// expiry timer stops. The stores keep the entries they hold. The operator closes State once the
-// manager stops; a suite closes the State it builds for each spec. It's idempotent.
+// Close stops every store New built, each of which joined the gate, and the prediction store: each stops following the
+// overlay, each DerivedField into it stops, and every hold expiry timer stops. The stores keep the entries they hold.
+// The operator closes State once the manager stops; a suite closes the State it builds for each spec. It's idempotent.
 func (s *State) Close() {
-	for _, store := range s.stores {
-		store.Close()
+	s.gate.Close()
+	if s.Predictions != nil {
+		s.Predictions.Close()
 	}
 }
 
-// RegisterHydrators adds every shared object store as a manager runnable, once, so that each applies what its source
-// holds once the manager's caches sync, and registers the hydrators through the gate, which doesn't hold them, since it
+// RegisterHydrators adds every object store New built as a manager runnable, once, through the gate they joined, so
+// that each applies what its source holds once the manager's caches sync, and registers the hydrators through the gate, which doesn't hold them, since it
 // waits on what they fill: the instance type feed, the PVC driver feed, without --ignore-dra-requests the device
 // allocation feed, with the NodeOverlay feature gate the NodeOverlay evaluation, and, with the PredictionEnabled
 // feature gate and WithVPAPrediction, the VPA prediction feed. A hydrator starts at once, and waits only on the stores
 // it reads, through its sources. The controllers, which controllers.NewControllers builds, are registered through
 // RegisterControllers, which holds them until the state is hydrated.
 func (s State) RegisterHydrators(ctx context.Context, m manager.Manager) error {
-	stores := []manager.Runnable{s.NodeClaims, s.Nodes, s.Pods, s.csiNodes, s.DaemonSets, s.NodePools, s.PDBs, s.VolumeAttachments}
-	for _, k := range s.NodeClasses.Kinds() {
-		stores = append(stores, k.Store)
-	}
-	// The CapacityQuota store follows its source only with the CapacityQuota feature gate, and the NodeOverlay store only
-	// with the NodeOverlay feature gate.
-	if s.followsQuotas {
-		stores = append(stores, s.CapacityQuotas)
-	}
-	if s.followsOverlays {
-		stores = append(stores, s.NodeOverlays)
-	}
-	// The CapacityBuffer store follows its source only with the CapacityBuffer feature gate, and the ResourceSlice store
-	// only without --ignore-dra-requests.
-	if s.followsBuffers {
-		stores = append(stores, s.CapacityBuffers)
-	}
-	if s.allocatesDevices {
-		stores = append(stores, s.ResourceSlices)
-	}
-	for _, store := range stores {
-		if err := m.Add(store); err != nil {
-			return fmt.Errorf("adding cluster state store, %w", err)
-		}
-	}
 	hydrators := []controller.Controller{
 		instancetype.NewController(s.cloudProvider, s.NodeClasses, s.InstanceTypes),
 		s.PVCDriverFeed(m.GetClient()),
