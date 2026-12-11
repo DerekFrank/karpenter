@@ -240,11 +240,6 @@ func recountNodePools(s State) map[string]nodepool.Derived {
 			return n
 		})
 	}
-	// StatusUsage and CreatedNodeClaims: Usage and NodeClaims without holds, and nothing here holds.
-	for name, n := range want {
-		n.StatusUsage, n.CreatedNodeClaims = n.Usage.Resources, n.NodeClaims
-		want[name] = n
-	}
 	// The NodePool's node health, from the Node store.
 	for _, e := range s.Nodes.List() {
 		obj := e.Object
@@ -271,7 +266,6 @@ var nodePoolFieldsEquality = func() conversion.Equalities {
 // nonzeroFields drops the zero quantities a sum leaves, so that fields compare by what they count.
 func nonzeroFields(f nodepool.Derived) nodepool.Derived {
 	f.Usage.Resources = lo.OmitBy(f.Usage.Resources, func(_ corev1.ResourceName, q resource.Quantity) bool { return q.IsZero() })
-	f.StatusUsage = lo.OmitBy(f.StatusUsage, func(_ corev1.ResourceName, q resource.Quantity) bool { return q.IsZero() })
 	return f
 }
 

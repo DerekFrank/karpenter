@@ -244,8 +244,12 @@ may write it, and how controllers start on it.
   NodePool metrics read through `PerHour`.
 - **A NodePool's entry sums its NodeClaims**, keyed by their NodePool label:
   `Usage`, `NodeClaims` and `Disruption` count holds, since decisions admit
-  against them; `StatusUsage` and `CreatedNodeClaims` don't, since they're
-  published. `DriftBackoff`, `DriftWindow` and `Registration` are held-only.
+  against them. What's published, and a decision on the NodeClaims that exist,
+  such as a static NodePool's scale-down, reads `Usage` and `NodeClaims`
+  `WithoutHolds()`, and wakes on a `Source` narrowed to them, which fires on
+  their held or unheld value: no field duplicates them without holds.
+  `nodepool.Held` reads both, a moment apart. `DriftBackoff`, `DriftWindow`
+  and `Registration` are held-only.
 - **A resource list sums through `state.Resources`**, a pod's requests and
   limits into its Node's, a NodeClaim's capacity into its NodePool's and its
   quotas'. A NodePool's `Usage` and a quota's `Used` are one held
@@ -255,7 +259,8 @@ may write it, and how controllers start on it.
   differ: a quota selects by `Quota.Selects` and counts unmanaged Nodes too.
 - **A CapacityQuota's enforced quota is derived** (`capacityquota.Derived.Enforced`)
   from its spec, and its `Used` (which counts holds) and `Counted` (which
-  doesn't) from the NodeClaims and Nodes its selector selects
+  doesn't, `Used` without holds, the one such duplicate left, which only
+  `capacityquota.Held` reads) from the NodeClaims and Nodes its selector selects
   (`Quota.Selects`), keyed by a `GenericSelector` so a quota's selector change
   counts in its own commit. `capacityquota.Reservations.Reserve` holds against
   only the quotas enforced as it chooses them, skipping one not yet enforced,

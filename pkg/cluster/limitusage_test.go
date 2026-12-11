@@ -17,6 +17,7 @@ limitations under the License.
 package cluster_test
 
 import (
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -84,7 +85,8 @@ var _ = Describe("Limit Usage", func() {
 		Eventually(func() bool { _, ok := s.NodeClaims.Get(nc.Name); return ok }).Should(BeTrue())
 		Consistently(func() []string { return cpuMemory(usage()) }).Should(Equal([]string{"100", "0", "1"}), "what's held, until it launches")
 		Expect(cpuMemory(used())).To(Equal([]string{"100", "0", "1"}), "what's held, until it launches")
-		statusUsage := statetest.DerivedOf(s.NodePools.Reader, nodePool.Name).StatusUsage
+		unheld, _ := s.NodePools.Get(nodePool.Name, state.WithoutHolds())
+		statusUsage := unheld.Derived.Usage.Resources
 		Expect(cpuMemory(statusUsage)).To(Equal([]string{"0", "0", "1"}))
 
 		nc.Status.ProviderID = test.RandomProviderID()

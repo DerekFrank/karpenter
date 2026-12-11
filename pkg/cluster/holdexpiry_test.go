@@ -17,6 +17,7 @@ limitations under the License.
 package cluster_test
 
 import (
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -44,7 +45,8 @@ var _ = Describe("Hold expiry", func() {
 
 	heldNodes := func() int {
 		f := statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name)
-		return f.NodeClaims.Active - f.CreatedNodeClaims.Active
+		unheld, _ := cs.NodePools.Get(nodePool.Name, state.WithoutHolds())
+		return f.NodeClaims.Active - unheld.Derived.NodeClaims.Active
 	}
 	It("should expire a node hold whose NodeClaim is never created at its TTL, and count it", func() {
 		Expect(cs.Replicas.ReserveReplicas(nodePool.Name, 1, 2)).To(HaveLen(1))
@@ -55,7 +57,7 @@ var _ = Describe("Hold expiry", func() {
 		ExpectMetricCounterValue(holds.HoldsExpiredTotal, 1, map[string]string{metrics.HoldStore.Name: metrics.NodePoolHoldStore.Name})
 	})
 	heldResources := func() corev1.ResourceList {
-		return nodepool.Held(statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name))
+		return nodepool.Held(cs.NodePools.Reader, nodePool.Name)
 	}
 	It("should expire a resource hold whose NodeClaim is never created at its TTL", func() {
 		Expect(karpentercluster.UsageReservations(cs).ReserveResources("never-created", nodePool.Name, limits, held, nil)).ToNot(BeNil())

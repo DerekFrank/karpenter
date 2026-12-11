@@ -30,7 +30,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/metrics"
-	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 // Derived are the fields derived about each NodePool, on its entry, so that a reservation against the NodePool's
@@ -48,25 +47,21 @@ type Derived struct {
 	// while it's in flight, and one resources.Node each; and, in place of a NodeClaim's own until it covers it, what's
 	// held for a NodeClaim a controller is about to create, by name: the most it could launch with, and one
 	// resources.Node (ReserveResources). A NodeClaim stops counting once it has a deletionTimestamp or its
-	// DisruptionReason condition is true. Admission reads only this.
+	// DisruptionReason condition is true. Admission reads only this. Read WithoutHolds, it's the NodePool's
+	// status.resources, what its NodeClaims count alone.
 	//
 	// +state:holds
 	Usage nodeclaim.LimitUsage
-	// StatusUsage is the NodePool's status.resources: the status.capacity of each of its NodeClaims, launched or not,
-	// and one resources.Node each, without what's held, so that a NodePool's published usage counts only what its
-	// NodeClaims launched, and drops as soon as one is on its way out.
-	StatusUsage corev1.ResourceList
 	// NodeClaims counts the NodePool's NodeClaims, for its node limit and replicas, and the NodeClaims held for by name
 	// that a controller is about to create (ReserveReplicas, ReserveReplacements), each active until its NodeClaim
 	// counts in its place. A NodeClaim is deleting once it has a deletionTimestamp or its DisruptionReason condition is
 	// true, and active otherwise. It counts until it's gone, launched or not, since each holds or will hold an instance
 	// against the limit. It isn't Disruption, which counts only the nodes a budget protects. Admission reads only this.
+	// Read WithoutHolds, it's the NodePool's NodeClaims alone, for a decision that acts on the NodeClaims that exist,
+	// such as a scale-down.
 	//
 	// +state:holds
 	NodeClaims NodeClaimCounts
-	// CreatedNodeClaims is NodeClaims without what's held: the NodePool's NodeClaims alone, for a decision that acts on
-	// the NodeClaims that exist, such as a scale-down.
-	CreatedNodeClaims NodeClaimCounts
 	// Disruption counts the NodePool's nodes for its disruption budgets: only launched NodeClaims that are initialized,
 	// rebooting or re-initializing after a reboot, until their instance terminates, disrupting by the deletion mark
 	// rather than DisruptionReason. It isn't NodeClaims, which counts every NodeClaim against the node limit.
@@ -135,12 +130,8 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 	opts := []state.StoreOption{state.WithClock(clk), state.WithIndex(ByNodeClass),
 		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimUsageOf,
 			Fields.Usage, expired)),
-		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,
-			Fields.StatusUsage)),
 		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimCountOf,
 			Fields.NodeClaims, expired)),
-		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimCountOf,
-			Fields.CreatedNodeClaims)),
 		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimDrifted,
 			Fields.Drifted)),
 		// A NodeClaim's disruption counts read its linked Node and its deletion mark, and its cost its own Derived.Cost.
@@ -185,15 +176,6 @@ func nodePoolOfNode(_ string, n *corev1.Node) string {
 // nodeClaimUsageOf is a NodeClaim's contribution to its NodePool's Usage, its nodeclaim.NodeClaimLimitUsage.
 func nodeClaimUsageOf(_ string, o nodeclaim.Object) nodeclaim.LimitUsage {
 	return nodeclaim.NodeClaimLimitUsage(o.Object)
-}
-
-// nodeClaimStatusUsageOf is a NodeClaim's contribution to its NodePool's StatusUsage: its status.capacity and one
-// resources.Node, while it isn't deleting.
-func nodeClaimStatusUsageOf(_ string, o nodeclaim.Object) state.Resources {
-	if nodeclaim.DeletingForLimits(o.Object) {
-		return nil
-	}
-	return state.Resources(resources.WithNode(o.Object.Status.Capacity))
 }
 
 func nodeClaimCountOf(_ string, o nodeclaim.Object) NodeClaimCounts {

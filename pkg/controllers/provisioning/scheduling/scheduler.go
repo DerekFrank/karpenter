@@ -221,11 +221,10 @@ func NewScheduler(
 		recorder:             recorder,
 		preferences:          &Preferences{ToleratePreferNoSchedule: toleratePreferNoSchedule},
 		// What's held against a NodePool's limits is for NodeClaims whose launched capacity no node counts yet, so it
-		// starts out spent. The reservation is the admission; planning around it only avoids refusals.
+		// starts out spent. The reservation is the admission; planning around it only avoids refusals, so a change between
+		// Held's two reads, which it counts in one alone, costs at most a refusal or a NodeClaim left to the next pass.
 		remainingResources: lo.SliceToMap(pools, func(np *v1.NodePool) (string, corev1.ResourceList) {
-			e, _ := nodePools.Get(np.Name)
-			return np.Name, resources.Subtract(corev1.ResourceList(np.Spec.Limits), nodepool.Held(e.Derived))
-
+			return np.Name, resources.Subtract(corev1.ResourceList(np.Spec.Limits), nodepool.Held(nodePools, np.Name))
 		}),
 		clock:                     clock,
 		reservationManager:        reservationManager,

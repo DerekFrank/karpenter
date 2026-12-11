@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/metrics"
 
 	"github.com/awslabs/operatorpkg/object"
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -1416,9 +1417,10 @@ var _ = Describe("Provisioning", func() {
 				// The refused NodeClaim's reservation is released, and the created one's still holds in its place until it
 				// launches: Usage counts its most capacity and one node, once.
 				fields := statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name)
-				Expect(nodepool.Held(fields)).To(HaveKey(corev1.ResourceCPU))
+				Expect(nodepool.Held(cs.NodePools.Reader, nodePool.Name)).To(HaveKey(corev1.ResourceCPU))
 				Expect(fields.Usage.Resources[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
-				Expect(fields.StatusUsage[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
+				unheld, _ := cs.NodePools.Get(nodePool.Name, state.WithoutHolds())
+				Expect(unheld.Derived.Usage.Resources[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
 			})
 			It("should count a NodeClaim's launched capacity in place of its reservation once it launches", func() {
 				results := ExpectProvisionedResults(ctx, env.Client, prov, pod())
@@ -1432,7 +1434,7 @@ var _ = Describe("Provisioning", func() {
 				Eventually(func(g Gomega) {
 					fields := statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name)
 					g.Expect(fields.Usage.Resources[corev1.ResourceCPU]).To(BeComparableTo(resource.MustParse("2")))
-					g.Expect(nodepool.Held(fields)).To(BeEmpty())
+					g.Expect(nodepool.Held(cs.NodePools.Reader, nodePool.Name)).To(BeEmpty())
 				}).Should(Succeed())
 			})
 		})
@@ -2264,7 +2266,7 @@ var _ = Describe("Provisioning", func() {
 			_, err := prov.CreateNodeClaims(ctx, results.NewNodeClaims)
 			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "created a NodeClaim under a name another has: %v", err)
 			Eventually(func(g Gomega) {
-				g.Expect(nodepool.Held(statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name))).To(BeEmpty())
+				g.Expect(nodepool.Held(cs.NodePools.Reader, nodePool.Name)).To(BeEmpty())
 			}).Should(Succeed())
 		})
 		It("should create a nodeclaim request with expected requirements", func() {

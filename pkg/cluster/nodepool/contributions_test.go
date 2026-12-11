@@ -49,7 +49,7 @@ func contributionBase() Derived {
 	return Derived{
 		Usage: nodeclaim.LimitUsage{Resources: nodeResources("8")}, NodeClaims: NodeClaimCounts{Active: 3, Deleting: 1},
 		Disruption: Disruption{Nodes: 4, Disrupting: 1, NotReady: 2}, Drifted: 1, Cost: nodeclaim.CostOf(1.5),
-		NodeHealth: node.Counts{Nodes: 3, Unhealthy: 1}, StatusUsage: nodeResources("6"), CreatedNodeClaims: NodeClaimCounts{Active: 2, Deleting: 1},
+		NodeHealth: node.Counts{Nodes: 3, Unhealthy: 1},
 	}
 }
 

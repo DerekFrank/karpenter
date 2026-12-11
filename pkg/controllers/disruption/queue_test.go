@@ -142,7 +142,7 @@ var _ = Describe("Queue", func() {
 			Expect(ExpectNodeExists(ctx, env.Client, node1.Name).Spec.Taints).ToNot(ContainElement(v1.DisruptedNoScheduleTaint))
 			Expect(ExpectExists(ctx, env.Client, nodeClaim1).StatusConditions().Get(v1.ConditionTypeDisruptionReason)).To(BeNil())
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
-			Expect(nodepool.Held(statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name))).To(BeEmpty())
+			Expect(nodepool.Held(cs.NodePools.Reader, nodePool.Name)).To(BeEmpty())
 		})
 	})
 	Context("Budgets", func() {

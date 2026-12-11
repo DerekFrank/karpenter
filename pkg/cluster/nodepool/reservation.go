@@ -193,9 +193,16 @@ func (d *Deletion) ReserveDisruption(nodeClaimName string, ttl time.Duration, al
 	return hold
 }
 
-// Held returns what counts against the NodePool's resource limits beyond what its NodeClaims count by their
-// status.capacity: its Usage less its StatusUsage, which is the most each NodeClaim held for, or in flight, could
-// launch with, less the resources.Node one that exists counts already. It drops the resources it holds none of.
-func Held(f Derived) corev1.ResourceList {
-	return holds.Beyond(f.Usage.Resources, f.StatusUsage)
+// Held returns what counts against the NodePool name's resource limits beyond what its NodeClaims count by their
+// status.capacity: its Usage less its Usage without holds, which is the most each NodeClaim held for, or in flight,
+// could launch with, less the resources.Node one that exists counts already. It drops the resources it holds none of.
+//
+// It reads the Usage twice, without holds and then with them, a moment apart, so a change between the reads, such as a
+// hold reserved or a NodeClaim launching, can count in one and not the other, off by that change and never below
+// nothing. Its reader plans around it, such as the scheduler's remaining resources, and admits against the Usage
+// itself, under the store's lock (ReserveResources).
+func Held(nodePools Reader, name string) corev1.ResourceList {
+	unheld, _ := nodePools.Get(name, state.WithoutHolds())
+	held, _ := nodePools.Get(name)
+	return holds.Beyond(held.Derived.Usage.Resources, unheld.Derived.Usage.Resources)
 }
