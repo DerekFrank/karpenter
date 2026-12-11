@@ -133,26 +133,28 @@ func (c *Controller) setReadyCondition(nodePool *v1.NodePool, nodeClass status.O
 //
 // +state:equal
 type condition struct {
-	Status  metav1.ConditionStatus
-	Reason  string
-	Message string
+	Status             metav1.ConditionStatus
+	Reason             string
+	Message            string
+	ObservedGeneration int64
 }
 
 func conditionOf(cond *status.Condition) condition {
 	if cond == nil {
 		return condition{}
 	}
-	return condition{Status: cond.Status, Reason: cond.Reason, Message: cond.Message}
+	return condition{Status: cond.Status, Reason: cond.Reason, Message: cond.Message, ObservedGeneration: cond.ObservedGeneration}
 }
 
 // nodePoolReadiness is what the controller reads of a NodePool's entry: whether it's managed, the NodeClass it names,
-// and the condition it sets.
+// its generation, which the controller stamps NodeClassReady at, and the condition it sets.
 //
 // +state:equal
 type nodePoolReadiness struct {
-	Managed   bool
-	NodeClass v1.NodeClassReference
-	Ready     condition
+	Managed    bool
+	NodeClass  v1.NodeClassReference
+	Generation int64
+	Ready      condition
 }
 
 // nodeClassReadiness is what the controller reads of a NodeClass's entry: whether it exists and is deleting, and its
@@ -170,8 +172,9 @@ type nodeClassReadiness struct {
 func (c *Controller) nodePoolChanges() source.SyncingSource {
 	return c.nodePools.Source(state.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) nodePoolReadiness {
 		return nodePoolReadiness{
-			Managed:   nodepoolutils.IsManaged(e.Object, c.cloudProvider),
-			NodeClass: lo.FromPtr(e.Object.Spec.Template.Spec.NodeClassRef),
+			Managed:    nodepoolutils.IsManaged(e.Object, c.cloudProvider),
+			NodeClass:  lo.FromPtr(e.Object.Spec.Template.Spec.NodeClassRef),
+			Generation: e.Object.GetGeneration(),
 			// WithObservedOnly keeps StatusConditions() from initializing conditions on the store's object.
 			Ready: conditionOf(e.Object.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeNodeClassReady)),
 		}

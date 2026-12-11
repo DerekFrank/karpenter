@@ -6,12 +6,14 @@ package readiness
 func (a condition) Equal(b condition) bool {
 	return a.Status == b.Status &&
 		a.Reason == b.Reason &&
-		a.Message == b.Message
+		a.Message == b.Message &&
+		a.ObservedGeneration == b.ObservedGeneration
 }
 
 // Equal reports whether a and b are equal, field by field.
 func (a nodePoolReadiness) Equal(b nodePoolReadiness) bool {
 	return a.Managed == b.Managed &&
+		a.Generation == b.Generation &&
 		a.NodeClass == b.NodeClass &&
 		a.Ready.Equal(b.Ready)
 }

@@ -179,6 +179,40 @@ var _ = Describe("Readiness Wakes", func() {
 		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 		Expect(ExpectExists(ctx, env.Client, nodePool).StatusConditions().Get(v1.ConditionTypeNodeClassReady).IsFalse()).To(BeTrue())
 	})
+	It("should wake a NodePool whose spec is edited, and stamp NodeClassReady at its new generation", func() {
+		nodePoolChanges := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(nodePoolChanges.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(controller.NodePoolChanges().Start(started, nodePoolChanges)).To(Succeed())
+		drainNodePools := func() []string {
+			var names []string
+			for nodePoolChanges.Len() > 0 {
+				req, _ := nodePoolChanges.Get()
+				names = append(names, req.Name)
+				nodePoolChanges.Done(req)
+			}
+			return names
+		}
+		ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
+		// Settle the wakes of the create and of the controller's own patch before editing the spec.
+		ExpectQuiet(nodePoolChanges)
+		nodePool = ExpectExists(ctx, env.Client, nodePool)
+		generation := nodePool.Generation
+		Expect(nodePool.StatusConditions().Get(v1.ConditionTypeNodeClassReady).ObservedGeneration).To(Equal(generation))
+
+		// Editing the spec bumps the generation and changes nothing else the controller reads.
+		nodePool.Spec.Template.Labels = map[string]string{"edited": "true"}
+		ExpectApplied(ctx, env.Client, nodePool)
+		Expect(ExpectExists(ctx, env.Client, nodePool).Generation).To(BeNumerically(">", generation))
+		Eventually(drainNodePools).Should(Equal([]string{nodePool.Name}))
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
+		nodePool = ExpectExists(ctx, env.Client, nodePool)
+		Expect(nodePool.StatusConditions().Get(v1.ConditionTypeNodeClassReady).ObservedGeneration).To(Equal(nodePool.Generation))
+		nodePool.StatusConditions().SetTrue(v1.ConditionTypeValidationSucceeded)
+		Expect(nodePool.StatusConditions().IsTrue(status.ConditionReady)).To(BeTrue())
+	})
 	It("should not wake a NodePool for a NodeClass it doesn't name", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
 		ExpectQuiet(queue)
