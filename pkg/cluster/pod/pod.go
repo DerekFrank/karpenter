@@ -218,16 +218,6 @@ type UsageInputs struct {
 	Volumes state.Versioned[state.Map[types.NamespacedName, pvc.Driver]]
 }
 
-// SchedulingOf returns what the provisioner decided about pod: its entry's Derived.Scheduling, if pods holds a pod of
-// its UID, and none otherwise.
-func SchedulingOf(pods Reader, pod *corev1.Pod) SchedulingFields {
-	e, ok := pods.Get(client.ObjectKeyFromObject(pod), client.UnsafeDisableDeepCopy)
-	if !ok || e.Object.UID != pod.UID {
-		return SchedulingFields{}
-	}
-	return e.Derived.Scheduling
-}
-
 // DaemonSetPod returns a copy of the DaemonSet's newest pod, a sample of its current template, or nil if cluster
 // state holds none, read from pods' ByDaemonSet, which it ranges whole: a scheduling pass reads it through
 // daemonset.Pod, which reads the DaemonSet's Latest pod by key, and comes here only once that pod is gone. A pod

@@ -115,5 +115,7 @@ func (h harness) start(ctx context.Context, srcs *statetest.Objects) {
 		go func() { _ = store.Start(ctx) }()
 	}
 	srcs.SetSynced()
-	Eventually(func() bool { return h.NodeClaims.Synced() && nodeclass.Synced(h.NodeClasses) }, 10*time.Second).Should(BeTrue())
+	Eventually(func() bool {
+		return h.NodeClaims.Synced() && lo.EveryBy(h.NodeClasses.Kinds(), func(k nodeclass.Kind) bool { return k.Store.Synced() })
+	}, 10*time.Second).Should(BeTrue())
 }

@@ -175,16 +175,6 @@ func List(n *Stores) iter.Seq2[v1.NodeClassReference, Entry] {
 	}
 }
 
-// Synced returns whether every kind's store has applied its first List.
-func Synced(n *Stores) bool {
-	for _, k := range n.kinds {
-		if !k.Store.Synced() {
-			return false
-		}
-	}
-	return true
-}
-
 // Source wakes on each NodeClass, of every kind, that appears, goes, or whose on changes, folded into one empty
 // request as state.Wake folds its sources, for a controller that decides across NodeClasses. It's a state.Wake, so it
 // folds into another Wake too.
