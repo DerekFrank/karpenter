@@ -41,7 +41,7 @@ type NodePoolTotals struct {
 }
 
 // computeNodePoolTotals builds NodePoolTotals for each pool represented in
-// allCandidates. TotalCost is the NodePool's derived Cost (NodePoolFields.Cost)
+// allCandidates. TotalCost is the NodePool's derived Cost (nodepool.Fields.Cost)
 // when nodePools is given and the cost is positive, falling back to summing candidate prices. TotalDisruptionCost
 // is computed from ALL nodes in the pool (not just candidates), per the RFC:
 // "Non-candidate nodes still contribute to the denominators."

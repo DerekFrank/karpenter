@@ -130,7 +130,7 @@ func NewControllers(
 		controllers = append(controllers,
 			metricspod.NewController(s.Pods, s.Nodes),
 			metricsnodepool.NewController(clock, s.NodePools, cloudProvider),
-			metricsnode.NewController(s.NodeClaims, s.Nodes, s.Hydrated),
+			metricsnode.NewController(s.NodeClaims, s.Nodes, s.Cluster.Reader, s.Hydrated),
 			status.NewController[*v1.NodeClaim](
 				kubeClient,
 				mgr.GetEventRecorderFor("karpenter"), //nolint:staticcheck // SA1019: will be replaced by mgr.GetEventRecorder once operatorpkg is updated

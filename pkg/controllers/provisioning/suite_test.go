@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
@@ -237,7 +238,7 @@ var _ = Describe("Provisioning", func() {
 		// The launching NodeClaim has no zone label, so the pod can't schedule to it and needs a NodeClaim of its own.
 		pod := test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{corev1.LabelTopologyZone: "test-zone-1"}})
 		ExpectApplied(ctx, env.Client, nodePool, launching, pod)
-		Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
+		Eventually(func() bool { return cluster.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 
 		done := make(chan reconcile.Result, 2)
 		DeferCleanup(func() {
@@ -270,7 +271,7 @@ var _ = Describe("Provisioning", func() {
 
 		launching.Status.ProviderID = test.RandomProviderID()
 		ExpectApplied(ctx, env.Client, launching)
-		Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
+		Eventually(func() bool { return cluster.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
 		Eventually(wakes.Len).Should(Equal(1), "want a wake for the launch")
 
 		// The reconcile the launch wakes schedules the pods the wait held, with no trigger of its own.
@@ -297,7 +298,7 @@ var _ = Describe("Provisioning", func() {
 			GinkgoHelper()
 			launching.Status.ProviderID = test.RandomProviderID()
 			ExpectApplied(ctx, env.Client, launching)
-			Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
+			Eventually(func() bool { return cluster.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
 		}
 		BeforeEach(func() {
 			launching = test.NodeClaim()
@@ -305,7 +306,7 @@ var _ = Describe("Provisioning", func() {
 			// The launching NodeClaim has no zone label, so the pod can't schedule to it and needs a NodeClaim of its own.
 			pod := test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{corev1.LabelTopologyZone: "test-zone-1"}})
 			ExpectApplied(ctx, env.Client, test.NodePool(), launching, pod)
-			Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
+			Eventually(func() bool { return cluster.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 			DeferCleanup(func() {
 				// Free a reconcile left waiting on the batcher.
 				for provClock.HasWaiters() {
@@ -478,7 +479,7 @@ var _ = Describe("Provisioning", func() {
 					ExpectApplied(ctx, env.Client, nc)
 				}
 			}
-			Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
+			Eventually(func() bool { return cluster.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
 			run(true)
 		}
 		zonal := func(zone string) *corev1.Pod {
@@ -491,7 +492,7 @@ var _ = Describe("Provisioning", func() {
 			trigger(pods...)
 			Expect(passes).To(Equal([]time.Duration{time.Second}), "want the first pass to end one idle duration after the trigger")
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
-			Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
+			Eventually(func() bool { return cluster.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 			at(10 * time.Second)
 			trigger(pods...)
 			Expect(passes).To(HaveLen(1), "want the pass the requeue triggers to await the launch")
@@ -510,7 +511,7 @@ var _ = Describe("Provisioning", func() {
 			at(19500 * time.Millisecond)
 			launch()
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
-			Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
+			Eventually(func() bool { return cluster.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 			at(20 * time.Second)
 			trigger(a2)
 			at(24 * time.Second)

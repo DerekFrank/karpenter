@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
@@ -211,6 +212,8 @@ func nodeLabelNames() []opmetrics.Label {
 type Controller struct {
 	nodeClaims *nodeclaim.Store
 	nodes      *clusternode.Store
+	// clusters holds the node count ClusterStateNodesCount publishes (cluster.Nodes).
+	clusters cluster.Reader
 	// created is when the controller was built, from which ClusterStateUnsyncedTimeSeconds counts until cluster state
 	// hydrates.
 	created time.Time
@@ -220,12 +223,12 @@ type Controller struct {
 	hydrated func() bool
 }
 
-// NewController returns the node metrics, which read the managed nodes from the NodeClaim store and the unmanaged Nodes
-// from the Node store at scrape time, and report whether cluster state has
+// NewController returns the node metrics, which read the managed nodes from the NodeClaim store, the unmanaged Nodes
+// from the Node store and the node count from the cluster's entry at scrape time, and report whether cluster state has
 // hydrated by hydrated, the cluster.State's Hydrated.
-func NewController(nodeClaims *nodeclaim.Store, nodes *clusternode.Store, hydrated func() bool) *Controller {
+func NewController(nodeClaims *nodeclaim.Store, nodes *clusternode.Store, clusters cluster.Reader, hydrated func() bool) *Controller {
 	initializeMetrics()
-	return &Controller{nodeClaims: nodeClaims, nodes: nodes, created: time.Now(), hydrated: hydrated}
+	return &Controller{nodeClaims: nodeClaims, nodes: nodes, clusters: clusters, created: time.Now(), hydrated: hydrated}
 }
 
 func (c *Controller) Name() string {
@@ -240,7 +243,9 @@ func (c *Controller) Register(_ context.Context, _ manager.Manager) error {
 	return crmetrics.Registry.Register(c.collector())
 }
 
-// synced returns whether the stores the node metrics read hold what the API server held when they started.
+// synced returns whether the stores the node metrics read hold what the API server held when they started. The
+// NodeClaim and Node stores' sync covers the node count's DerivedFields from them, LaunchedNodeClaims and
+// UnmanagedNodes, which swept them when cluster.New built them.
 func (c *Controller) synced() bool { return c.nodeClaims.Synced() && c.nodes.Synced() }
 
 // syncedCollector builds whether cluster state is synced, and for how long it hasn't been. It isn't gated on the
@@ -271,10 +276,9 @@ func (c *Controller) collector() *metrics.Collector {
 }
 
 // collect emits every node gauge for the nodes cluster state reads now. It reads each node's entries once, and sums
-// allocatable and requests for the cluster's utilization, and counts the nodes, as it goes: the launched NodeClaims,
-// in flight ones included, and the unmanaged Nodes.
+// allocatable and requests for the cluster's utilization as it goes.
 func (c *Controller) collect(emit metrics.Emit) {
-	count := 0
+	emit.Gauge(ClusterStateNodesCount, float64(cluster.Nodes(c.clusters)))
 	allocatable, utilized := corev1.ResourceList{}, corev1.ResourceList{}
 	collect := func(n nodeclaim.NodeView) {
 		collectNode(emit, n)
@@ -283,19 +287,16 @@ func (c *Controller) collect(emit metrics.Emit) {
 	}
 	// Each launched NodeClaim's node once its Node links to it, and each unmanaged Node.
 	for _, e := range c.nodeClaims.List(client.UnsafeDisableDeepCopy) {
-		if !nodeclaim.Launched(e) {
+		if !nodeclaim.Launched(e) || nodeclaim.InFlight(e) {
 			continue
 		}
-		count++
-		if v := nodeclaim.ViewOfNodeClaim(e, c.nodes.Reader); !nodeclaim.InFlight(e) && !v.Relinking() {
+		if v := nodeclaim.ViewOfNodeClaim(e, c.nodes.Reader); !v.Relinking() {
 			collect(v)
 		}
 	}
 	for _, e := range clusternode.UnmanagedNodes(c.nodes.Reader, client.UnsafeDisableDeepCopy) {
-		count++
 		collect(nodeclaim.ViewOfNode(e))
 	}
-	emit.Gauge(ClusterStateNodesCount, float64(count))
 	collectClusterUtilization(emit, allocatable, utilized)
 }
 

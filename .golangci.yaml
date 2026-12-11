@@ -165,6 +165,22 @@ linters:
               desc: nodepool comes before nodeoverlay, whose evaluation reads the NodePools
             - pkg: sigs.k8s.io/karpenter/pkg/cluster/capacityquota
               desc: nodepool comes before capacityquota
+        # cluster, the cluster's entry, comes after nodeclaim, whose NodeClaims and Nodes it counts, and nodepool doesn't
+        # import it.
+        cluster-before-cluster:
+          files:
+            - "**/pkg/cluster/pvc/*.go"
+            - "**/pkg/cluster/pod/*.go"
+            - "**/pkg/cluster/daemonset/*.go"
+            - "**/pkg/cluster/node/*.go"
+            - "**/pkg/cluster/nodeclass/*.go"
+            - "**/pkg/cluster/instancetype/*.go"
+            - "**/pkg/cluster/nodeclaim/*.go"
+            - "**/pkg/cluster/nodepool/*.go"
+            - "!$test"
+          deny:
+            - pkg: sigs.k8s.io/karpenter/pkg/cluster/cluster$
+              desc: cluster, the cluster's entry, comes after the kinds it counts
         # nodeoverlay and capacityquota come after nodepool and import none of each other.
         cluster-after-nodepool:
           files:

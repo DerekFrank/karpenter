@@ -20,6 +20,7 @@ import (
 	"context"
 	"maps"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
@@ -176,12 +177,12 @@ var _ = Describe("Node model", func() {
 		woken := func() {
 			for queue.Len() > 0 {
 				req, _ := queue.Get()
-				launched = append(launched, nodepool.NodeClaimsLaunched(s.Cluster.Reader))
+				launched = append(launched, cluster.NodeClaimsLaunched(s.Cluster.Reader))
 				queue.Done(req)
 				queue.Forget(req)
 			}
 		}
-		Expect(state.Wake(nil, nodepool.LaunchedSource(s.Cluster.Reader)).Start(ctx, queue)).To(Succeed())
+		Expect(state.Wake(nil, cluster.LaunchedSource(s.Cluster.Reader)).Start(ctx, queue)).To(Succeed())
 		woken()
 		launched = nil
 

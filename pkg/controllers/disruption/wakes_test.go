@@ -21,9 +21,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sigs.k8s.io/karpenter/pkg/cluster/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
@@ -171,12 +171,12 @@ var _ = Describe("Wakes", func() {
 		launching := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}}})
 		launching.Status.ProviderID = ""
 		ExpectApplied(ctx, env.Client, launching)
-		Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
+		Eventually(func() bool { return cluster.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 
 		// Each wake records what NodeClaimsLaunched reads as it's enqueued: the pass it wakes reads no older counts.
 		var wokeLaunched atomic.Bool
 		observed := &observingQueue{TypedRateLimitingInterface: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]()),
-			observe: func() { wokeLaunched.Store(wokeLaunched.Load() || nodepool.NodeClaimsLaunched(cs.Cluster.Reader)) }}
+			observe: func() { wokeLaunched.Store(wokeLaunched.Load() || cluster.NodeClaimsLaunched(cs.Cluster.Reader)) }}
 		DeferCleanup(observed.ShutDown)
 		started, stop := context.WithCancel(ctx)
 		DeferCleanup(stop)

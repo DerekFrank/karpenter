@@ -57,7 +57,7 @@ type Derived struct {
 	// without a NodePool label the selector selects, its capacity and one resources.Node, fed by the Node store. A
 	// NodeClaim counts against each quota it may be selected by (Quota.Selects): by its spec.requirements until its Node
 	// registers, and by its Node's labels from then on. A NodeClaim stops counting once it has a deletionTimestamp or
-	// its DisruptionReason condition is true, as it does in NodePoolFields.Usage. A NodeClaim a controller holds for
+	// its DisruptionReason condition is true, as it does in nodepool.Fields.Usage. A NodeClaim a controller holds for
 	// (Reserve) counts what's held in its place until it counts a capacity: the most it could launch with, and one
 	// resources.Node, against every quota it may match. Admission reads only this.
 	//

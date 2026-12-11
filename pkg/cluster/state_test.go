@@ -25,8 +25,8 @@ import (
 	"sync"
 	"time"
 
+	clusterwide "sigs.k8s.io/karpenter/pkg/cluster/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -753,7 +753,7 @@ var _ = Describe("NodeClaimsLaunched", func() {
 			}()
 		}
 		wg.Wait()
-		Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
 	})
 	It("should be true once every NodeClaim has launched, alongside registered and unmanaged Nodes", func() {
 		// Deploy 250 nodes to the cluster that also have nodeclaims
@@ -803,7 +803,7 @@ var _ = Describe("NodeClaimsLaunched", func() {
 			}()
 		}
 		wg.Wait()
-		Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
 	})
 	It("should be true once every registered NodeClaim has launched", func() {
 		// Deploy 500 nodeClaims to the cluster, apply the linked nodes, but don't sync them
@@ -825,7 +825,7 @@ var _ = Describe("NodeClaimsLaunched", func() {
 			}()
 		}
 		wg.Wait()
-		Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
 	})
 	It("should be false while a NodeClaim has no providerID", func() {
 		// Deploy 1000 nodeClaims and sync them all with the cluster
@@ -848,24 +848,24 @@ var _ = Describe("NodeClaimsLaunched", func() {
 			}(i)
 		}
 		wg.Wait()
-		Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 	})
 	It("should be false while a NodeClaim hasn't launched", func() {
 		nodeClaim := test.NodeClaim()
 		nodeClaim.Status.ProviderID = ""
 
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 	})
 	It("should be true once an unlaunched NodeClaim is deleted", func() {
 		nodeClaim := test.NodeClaim(v1.NodeClaim{})
 		nodeClaim.Status.ProviderID = ""
 
 		ExpectApplied(ctx, env.Client, nodeClaim)
-		Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
 
 		ExpectDeleted(ctx, env.Client, nodeClaim)
-		Eventually(func() bool { return nodepool.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
+		Eventually(func() bool { return clusterwide.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
 	})
 })
 
@@ -1030,7 +1030,7 @@ var _ = Describe("Data Races", func() {
 			defer GinkgoRecover()
 			defer wg.Done()
 			for {
-				_ = nodepool.NodeClaimsLaunched(cs.Cluster.Reader)
+				_ = clusterwide.NodeClaimsLaunched(cs.Cluster.Reader)
 				if cancelCtx.Err() != nil {
 					return
 				}

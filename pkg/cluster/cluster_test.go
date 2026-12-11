@@ -25,7 +25,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+	"sigs.k8s.io/karpenter/pkg/cluster/cluster"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -43,16 +43,16 @@ var _ = Describe("Cluster", func() {
 		}
 		apply(unlaunched, launched, deleting, unmanaged, managed)
 		markDeleting(deleting)
-		Eventually(func() nodepool.ClusterDerived { return statetest.DerivedOf(s.Cluster.Reader, nodepool.TheCluster) }).Should(Equal(nodepool.ClusterDerived{UnlaunchedNodeClaims: 1}))
+		Eventually(func() cluster.Derived { return statetest.DerivedOf(s.Cluster.Reader, cluster.TheCluster) }).Should(Equal(cluster.Derived{UnlaunchedNodeClaims: 1, LaunchedNodeClaims: 2, UnmanagedNodes: 1}))
 
 		// A NodeClaim that launches moves its count, and a Node that gains the NodePool label is no longer unmanaged.
 		unlaunched.Status.ProviderID = "fake://unlaunched"
 		unmanaged.Labels[v1.NodePoolLabelKey] = "a"
 		apply(unlaunched, unmanaged)
-		Eventually(func() nodepool.ClusterDerived { return statetest.DerivedOf(s.Cluster.Reader, nodepool.TheCluster) }).Should(BeZero())
+		Eventually(func() cluster.Derived { return statetest.DerivedOf(s.Cluster.Reader, cluster.TheCluster) }).Should(Equal(cluster.Derived{LaunchedNodeClaims: 3}))
 
 		remove(unlaunched, launched, deleting)
-		Eventually(func() nodepool.ClusterDerived { return statetest.DerivedOf(s.Cluster.Reader, nodepool.TheCluster) }).Should(BeZero())
+		Eventually(func() cluster.Derived { return statetest.DerivedOf(s.Cluster.Reader, cluster.TheCluster) }).Should(BeZero())
 	})
 	It("should enforce CapacityQuotas with the CapacityQuota feature gate, and be synced without it", func() {
 		gated := newSuiteState(testContext(test.OptionsFields{FeatureGates: test.FeatureGates{CapacityQuota: new(true)}}))

@@ -33,7 +33,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
-// NodePoolFields are the fields derived about each NodePool, on its entry, so that a reservation against the NodePool's
+// Derived are the fields derived about each NodePool, on its entry, so that a reservation against the NodePool's
 // node limit is admitted atomically with the counts it checks.
 //
 // The NodeClaim side comes from the NodeClaim store, one DerivedField per field, each keyed by the NodeClaim's NodePool
@@ -42,7 +42,7 @@ import (
 // the Node store contributes, so it sees a Node change one hop after NodeHealth does: for a moment they can disagree,
 // and each converges.
 //
-// +state:derived:store=NodePool,key=string,object=*v1.NodePool
+// +state:derived:key=string,object=*v1.NodePool
 type Derived struct {
 	// Usage is what counts against the NodePool's resource limits: the status.capacity of each of its NodeClaims, empty
 	// while it's in flight, and one resources.Node each; and, in place of a NodeClaim's own until it covers it, what's
@@ -99,18 +99,6 @@ type Derived struct {
 	// +state:holds
 	Registration Registration
 }
-
-// Entry is a NodePool's entry.
-type Entry = NodePoolEntry
-
-// Reader reads the NodePools.
-type Reader = NodePoolReader
-
-// Store is the NodePool store.
-type Store = NodePoolStore
-
-// Fields are the NodePool's Derived fields.
-var Fields = NodePoolFields
 
 // NodeClaimCounts are a NodePool's NodeClaims by state, and a NodeClaim's contribution to them: one active, or one
 // deleting. It's its own contribution, so that a NodeClaim about to be created is held on it.

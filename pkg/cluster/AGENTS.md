@@ -25,8 +25,9 @@ may write it, and how controllers start on it.
   `node`, which holds the CSINodes too and counts each Node's
   VolumeAttachments; `nodeclass`; `instancetype`, whose
   entries are a NodeClass's; `nodeclaim`, which reads both; `nodepool`, which
-  counts the NodeClaims, and holds the cluster's entry too; `nodeoverlay` and
-  `capacityquota`, which import neither each other. `pdb`, `volumeattachment`,
+  counts the NodeClaims, and `cluster`, the cluster's entry, which imports no
+  `nodepool`; `nodeoverlay` and `capacityquota`, which import neither each
+  other. `pdb`, `volumeattachment`,
   `resourceslice` and `capacitybuffer` are leaves, which import no other kind,
   as is `lookup`. None imports `pkg/cluster`,
   and nothing in `pkg/cluster` imports `pkg/controllers`. depguard
@@ -162,7 +163,7 @@ may write it, and how controllers start on it.
   so the store is synced only once every quota is enforced and counting.
 - **An unbounded condition is waited on in `Reconcile`, and woken on.** The
   provisioner and disruption check `NodeClaimsLaunched` and wake on
-  `nodepool.LaunchedSource`; while a NodePool's NodeClass is
+  `cluster.LaunchedSource`; while a NodePool's NodeClass is
   pending they wake on `nodeclass.Source(nodeClasses, nodeclass.FeedInputs)`.
 
 ## Reading
@@ -225,11 +226,11 @@ may write it, and how controllers start on it.
   NodeClaim. `Complete()` is whether its labels are known, and
   `Requirements()` the Node's derived requirements once complete, its
   NodeClaim's `spec.requirements` before.
-- **Cluster-wide values are the `nodepool.TheCluster` entry's
-  `nodepool.ClusterDerived`**, each a field with its own `DerivedField`:
-  `UnlaunchedNodeClaims`. There's no other single-number
-  store. A count a reader can take as it ranges the store anyway, such as the
-  node metrics' node count, isn't a field.
+- **Cluster-wide values are the `cluster.TheCluster` entry's
+  `cluster.Derived`**, in `pkg/cluster/cluster`, each a field with its own
+  `DerivedField`: `UnlaunchedNodeClaims`, and `LaunchedNodeClaims` and
+  `UnmanagedNodes`, whose sum is the node metrics' node count
+  (`cluster.Nodes`). There's no other single-number store.
 - **A NodeClaim's cost is on its own entry** (`nodeclaim.Derived.Cost`),
   priced from its own labels, instance type, offering and NodeOverlays, so a
   NodePool's labels changed after launch don't reprice it. A NodePool's

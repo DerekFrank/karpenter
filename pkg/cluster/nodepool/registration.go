@@ -66,7 +66,7 @@ type RegistrationOutcome struct {
 }
 
 // Registration is the launch outcomes Karpenter records about a NodePool, a held-only field of its entry
-// (NodePoolFields.Registration). The NodeClaim lifecycle controller is its one writer; the registration health
+// (Fields.Registration). The NodeClaim lifecycle controller is its one writer; the registration health
 // controller derives the NodePool's NodeRegistrationHealthy condition from it. It goes with the NodePool, or once a
 // NodePool of another UID takes its name.
 //
@@ -153,7 +153,7 @@ func RegistrationSource(nodePools Reader) source.SyncingSource {
 // controller, their one writer, holds.
 type Registrations struct {
 	nodePools Reader
-	// held is the held-only field of NodePoolFields.Registration.
+	// held is the held-only field of Fields.Registration.
 	held *state.Holds[string, string, *v1.NodePool, Derived, Registration]
 }
 

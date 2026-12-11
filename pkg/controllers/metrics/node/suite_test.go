@@ -67,7 +67,7 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	cs := NewClusterState(ctx, env, cloudProvider)
 	ExpectPVCDriversListed(ctx, env, cs)
-	c := node.NewController(cs.NodeClaims, cs.Nodes, cs.Hydrated)
+	c := node.NewController(cs.NodeClaims, cs.Nodes, cs.Cluster.Reader, cs.Hydrated)
 	// Register registers the collectors, as the operator does.
 	Expect(c.Register(ctx, nil)).To(Succeed())
 	DeferCleanup(func() {
@@ -181,7 +181,7 @@ var _ = Describe("Cluster State Synced", func() {
 		overlaid, _ := env.UnsyncedOverlay(ctx, karpentercluster.Kinds(ctx), &v1.NodeClaim{}, &corev1.Node{})
 		unsynced := karpentercluster.New(ctx, env.Clock, overlaid, cloudProvider)
 		DeferCleanup(unsynced.Close)
-		c := node.NewController(unsynced.NodeClaims, unsynced.Nodes, unsynced.Hydrated)
+		c := node.NewController(unsynced.NodeClaims, unsynced.Nodes, unsynced.Cluster.Reader, unsynced.Hydrated)
 		registry := prometheus.NewRegistry()
 		Expect(registry.Register(c.SyncedCollector())).To(Succeed())
 		Consistently(func() map[string]float64 {
@@ -196,7 +196,7 @@ var _ = Describe("Cluster State Synced", func() {
 		// The PVC driver feed hasn't resolved its initial list, which the gate the controllers start behind waits for.
 		unhydrated := NewClusterState(ctx, env, cloudProvider)
 		Expect(unhydrated.NodeClaims.Synced() && unhydrated.Nodes.Synced()).To(BeTrue())
-		c := node.NewController(unhydrated.NodeClaims, unhydrated.Nodes, unhydrated.Hydrated)
+		c := node.NewController(unhydrated.NodeClaims, unhydrated.Nodes, unhydrated.Cluster.Reader, unhydrated.Hydrated)
 		registry := prometheus.NewRegistry()
 		Expect(registry.Register(c.SyncedCollector())).To(Succeed())
 		gauges := func() map[string]float64 {
