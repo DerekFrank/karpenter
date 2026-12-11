@@ -34,7 +34,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/util/workqueue"
-	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
@@ -189,13 +188,15 @@ var _ = Describe("Wakes", func() {
 		ExpectApplied(ctx, env.Client, launching)
 		Eventually(wokeLaunched.Load).Should(BeTrue(), "want a wake that reads the NodeClaims as launched, which ends the wait on NodeClaimsLaunched")
 	})
+	// The controller's own coalesced wakes, the source Register watches, so a controller that stops coalescing them
+	// runs a pass per change and fails the bound.
 	It("should run a bounded number of passes for a burst of 100 NodeClaim changes, and one after the last", func() {
-		const period = 100 * time.Millisecond
+		const period = disruption.WakePeriod
 		coalesced := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 		DeferCleanup(coalesced.ShutDown)
 		started, stop := context.WithCancel(ctx)
 		DeferCleanup(stop)
-		Expect(controller.CoalescedWakes(period, clock.RealClock{}).Start(started, coalesced)).To(Succeed())
+		Expect(controller.CoalescedWakes().Start(started, coalesced)).To(Succeed())
 		// Each pass takes the request and is done with it at once, as a pass that finds nothing to do is.
 		var passes, last atomic.Int64
 		go func() {

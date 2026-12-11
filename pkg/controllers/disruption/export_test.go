@@ -17,18 +17,14 @@ limitations under the License.
 package disruption
 
 import (
-	"time"
-
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 )
 
 // NewTestCandidate returns a Candidate of the NodeClaim entry, with only its node and its NodePool, for a spec that
@@ -48,10 +44,11 @@ func testCandidate(nodeClaim *v1.NodeClaim, node *corev1.Node) *Candidate {
 // Wakes is the sources Register wakes the controller on, for tests to start on a queue.
 func (c *Controller) Wakes() source.SyncingSource { return c.wakes() }
 
-// CoalescedWakes are the wakes Register starts, coalesced to one a period, timed by clk.
-func (c *Controller) CoalescedWakes(period time.Duration, clk clock.WithDelayedExecution) source.SyncingSource {
-	return utilscontroller.Coalesce(c.wakes(), period, clk)
-}
+// CoalescedWakes are the wakes Register starts, coalesced to one a WakePeriod.
+func (c *Controller) CoalescedWakes() source.SyncingSource { return c.coalescedWakes() }
+
+// WakePeriod is wakePeriod, for tests.
+const WakePeriod = wakePeriod
 
 // RevalidationPeriod is revalidationPeriod, for tests.
 const RevalidationPeriod = revalidationPeriod
