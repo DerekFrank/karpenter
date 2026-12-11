@@ -43,8 +43,9 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -64,11 +65,12 @@ type Scenario struct {
 type ScenarioFixture struct {
 	ctx           context.Context
 	client        client.Client
-	cluster       *state.Cluster
+	cluster       *clusternode.Store
+	clusterState  karpentercluster.State
 	nodePools     []*v1.NodePool
 	itsByNP       map[string][]*cloudprovider.InstanceType
 	topology      *scheduling.Topology
-	stateNodes    []*state.StateNode
+	nodeViews     []karpentercluster.NodeView
 	daemonSetPods []*corev1.Pod
 	recorder      events.Recorder
 	clk           clock.Clock
@@ -99,15 +101,15 @@ func benchNodePools(count int) []*v1.NodePool {
 	return nps
 }
 
-// benchStateNodes builds initialized+registered StateNodes directly, distributed
+// benchNodeViews builds initialized+registered node views directly, distributed
 // round-robin across the given NodePools.
-func benchStateNodes(count int, nodePools []*v1.NodePool) []*state.StateNode {
+func benchNodeViews(count int, nodePools []*v1.NodePool) []karpentercluster.NodeView {
 	rl := corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse("16"),
 		corev1.ResourceMemory: resource.MustParse("32Gi"),
 		corev1.ResourcePods:   resource.MustParse("110"),
 	}
-	sn := make([]*state.StateNode, 0, count)
+	sn := make([]karpentercluster.NodeView, 0, count)
 	for i := range count {
 		nc := test.NodeClaim(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{
@@ -125,7 +127,7 @@ func benchStateNodes(count int, nodePools []*v1.NodePool) []*state.StateNode {
 		node.Labels[corev1.LabelInstanceTypeStable] = "fake-it-0"
 		node.Labels[v1.NodeRegisteredLabelKey] = "true"
 		node.Labels[v1.NodeInitializedLabelKey] = "true"
-		sn = append(sn, &state.StateNode{Node: node, NodeClaim: nc})
+		sn = append(sn, karpentercluster.ViewOfNodeClaim(karpentercluster.NodeClaimEntry{Object: nc, Derived: karpentercluster.NodeClaimDerived{Linked: karpentercluster.LinkedNode{Node: node}}}))
 	}
 	return sn
 }
@@ -174,10 +176,11 @@ func buildScenario(tb testing.TB, s Scenario) *ScenarioFixture {
 
 	cp := fake.NewCloudProvider()
 	instanceTypes := fake.InstanceTypes(400)
-	cp.InstanceTypes = instanceTypes
+	cp.SetInstanceTypes(instanceTypes)
 	c := fakecr.NewFakeClient()
 	clk := &clock.RealClock{}
-	cl := state.NewCluster(clk, c, cp)
+	cs := emptyState(ctx, clk, cp)
+	cl := cs.Nodes
 
 	nodePools := benchNodePools(s.NodePools)
 	itsByNP := map[string][]*cloudprovider.InstanceType{}
@@ -188,12 +191,12 @@ func buildScenario(tb testing.TB, s Scenario) *ScenarioFixture {
 	if err != nil {
 		tb.Fatalf("creating topology: %s", err)
 	}
-	stateNodes := benchStateNodes(s.Nodes, nodePools)
+	nodeViews := benchNodeViews(s.Nodes, nodePools)
 	daemonSetPods := benchDaemonSetPods(s.DaemonSets)
 
 	f := &ScenarioFixture{
-		ctx: ctx, client: c, cluster: cl, nodePools: nodePools, itsByNP: itsByNP,
-		topology: topology, stateNodes: stateNodes, daemonSetPods: daemonSetPods,
+		ctx: ctx, client: c, cluster: cl, clusterState: cs, nodePools: nodePools, itsByNP: itsByNP,
+		topology: topology, nodeViews: nodeViews, daemonSetPods: daemonSetPods,
 		recorder: events.NewRecorder(&record.FakeRecorder{}), clk: clk,
 	}
 	scenarioCache[s] = f
@@ -206,8 +209,10 @@ func newSchedulerFromScenario(f *ScenarioFixture) *scheduling.Scheduler {
 		f.ctx,
 		f.client,
 		f.nodePools,
-		f.cluster,
-		f.stateNodes,
+		nil, // deletingNodeNames
+		f.clusterState.NodePools,
+		f.clusterState.CapacityQuotas,
+		f.nodeViews,
 		f.topology,
 		f.itsByNP,
 		f.daemonSetPods,

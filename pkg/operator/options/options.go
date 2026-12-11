@@ -67,6 +67,7 @@ type FeatureGates struct {
 	NodeOverlay               bool
 	StaticCapacity            bool
 	CapacityBuffer            bool
+	CapacityQuota             bool
 	TerminateFirstDrift       bool
 	TerminateFirstRepair      bool
 	PodDeletionCostManagement bool
@@ -129,6 +130,13 @@ var (
 		Help: "Enables the CapacityBuffer API (autoscaling.x-k8s.io). Karpenter provisions and keeps the spare " +
 			"capacity CapacityBuffers describe.",
 	}
+	CapacityQuotaFeatureGate = FeatureGate{
+		Name:    "CapacityQuota",
+		Default: false,
+		Stage:   docs.Alpha,
+		Help: "Enables the CapacityQuota API (autoscaling.x-k8s.io). Karpenter launches a node only if it fits " +
+			"every CapacityQuota whose selector may match it, as well as its NodePool's limits.",
+	}
 	TerminateFirstDriftFeatureGate = FeatureGate{
 		Name:    "TerminateFirstDrift",
 		Default: false,
@@ -175,6 +183,7 @@ var KarpenterFeatureGates = []FeatureGate{
 	NodeOverlayFeatureGate,
 	StaticCapacityFeatureGate,
 	CapacityBufferFeatureGate,
+	CapacityQuotaFeatureGate,
 	TerminateFirstDriftFeatureGate,
 	TerminateFirstRepairFeatureGate,
 	PodDeletionCostManagementFeatureGate,
@@ -303,6 +312,7 @@ func DefaultFeatureGates() FeatureGates {
 		NodeOverlay:               NodeOverlayFeatureGate.Default,
 		StaticCapacity:            StaticCapacityFeatureGate.Default,
 		CapacityBuffer:            CapacityBufferFeatureGate.Default,
+		CapacityQuota:             CapacityQuotaFeatureGate.Default,
 		TerminateFirstDrift:       TerminateFirstDriftFeatureGate.Default,
 		TerminateFirstRepair:      TerminateFirstRepairFeatureGate.Default,
 		PodDeletionCostManagement: PodDeletionCostManagementFeatureGate.Default,
@@ -327,6 +337,7 @@ func ParseFeatureGates(gateStr string) (FeatureGates, error) {
 		NodeOverlayFeatureGate.Name:               &gates.NodeOverlay,
 		StaticCapacityFeatureGate.Name:            &gates.StaticCapacity,
 		CapacityBufferFeatureGate.Name:            &gates.CapacityBuffer,
+		CapacityQuotaFeatureGate.Name:             &gates.CapacityQuota,
 		TerminateFirstDriftFeatureGate.Name:       &gates.TerminateFirstDrift,
 		TerminateFirstRepairFeatureGate.Name:      &gates.TerminateFirstRepair,
 		PodDeletionCostManagementFeatureGate.Name: &gates.PodDeletionCostManagement,

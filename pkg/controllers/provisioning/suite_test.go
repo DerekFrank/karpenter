@@ -23,10 +23,13 @@ import (
 	"testing"
 	"time"
 
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
+	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/metrics"
-	"sigs.k8s.io/karpenter/pkg/state/virtualpods"
 
+	"github.com/awslabs/operatorpkg/object"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -37,20 +40,20 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
-	"sigs.k8s.io/karpenter/pkg/controllers/state/informer"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/state/prediction"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -60,15 +63,16 @@ import (
 )
 
 var (
-	ctx                 context.Context
-	cluster             *state.Cluster
-	nodeController      *informer.NodeController
-	daemonsetController *informer.DaemonSetController
-	cloudProvider       *fake.CloudProvider
-	prov                *provisioning.Provisioner
-	predictionStore     *prediction.Store
-	env                 *test.Environment
-	instanceTypeMap     map[string]*cloudprovider.InstanceType
+	cs            karpentercluster.State
+	ctx           context.Context
+	cloudProvider *fake.CloudProvider
+	prov          *provisioning.Provisioner
+	// provClock is the provisioner's view of env.Clock, which counts only what the provisioner waits on, not cluster
+	// state's lapse and expiry timers.
+	provClock       *test.ClockView
+	predictionStore *prediction.Store
+	env             *test.Environment
+	instanceTypeMap map[string]*cloudprovider.InstanceType
 )
 
 func TestAPIs(t *testing.T) {
@@ -81,12 +85,9 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(test.WithCRDs(apis.CRDs...), test.WithCRDs(v1alpha1.CRDs...))
 	ctx = options.ToContext(ctx, test.Options())
 	cloudProvider = fake.NewCloudProvider()
-	cluster = state.NewCluster(env.Clock, env.Client, cloudProvider)
-	nodeController = informer.NewNodeController(env.Client, cluster)
-	predictionStore = prediction.NewStore(env.Client)
-	prov = provisioning.NewProvisioner(env.Client, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cluster, env.Clock, deviceallocation.NewController(env.Client), virtualpods.NewVirtualPodCache(env.Client), predictionStore)
-	daemonsetController = informer.NewDaemonSetController(env.Client, cluster)
-	instanceTypes, _ := cloudProvider.GetInstanceTypes(ctx, nil)
+	predictionStore = prediction.NewStore(env.Overlay)
+	provClock = test.NewClockView(env.Clock)
+	instanceTypes := cloudProvider.InstanceTypeList()
 	instanceTypeMap = map[string]*cloudprovider.InstanceType{}
 	for _, it := range instanceTypes {
 		instanceTypeMap[it.Name] = it
@@ -96,15 +97,19 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	ctx = options.ToContext(ctx, test.Options())
 	cloudProvider.Reset()
-	*predictionStore = *prediction.NewStore(env.Client)
+	*predictionStore = *prediction.NewStore(env.Overlay)
 
 	// ensure any waiters on our clock are allowed to proceed before resetting our clock time
 	for env.Clock.HasWaiters() {
 		env.Clock.Step(1 * time.Minute)
 	}
 	env.Clock.SetTime(time.Now())
-	state.PodSchedulingDecisionSeconds.Reset()
+	clusterpod.SchedulingDecisionSeconds.Reset()
 	pscheduling.DefaultTerminationGracePeriod = nil
+	cs = NewClusterState(ctx, env, cloudProvider)
+	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
+	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
+	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes, cs.Pods, cs.Cluster, cs.PodsByNode, cs.PodsByDaemonSet, cs.InstanceTypes, cs.NodeClasses, cs.NodePools, cs.CapacityQuotas, provClock, deviceallocation.NewController(env.Overlay), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Nomination, cs.BufferPods, cs.PodScheduling)
 })
 
 var _ = AfterSuite(func() {
@@ -114,7 +119,6 @@ var _ = AfterSuite(func() {
 var _ = AfterEach(func() {
 	ExpectCleanedUp(ctx, env.Client)
 	cloudProvider.Reset()
-	cluster.Reset()
 	pscheduling.IgnoredPodCount.Set(0, nil)
 })
 
@@ -133,7 +137,7 @@ var _ = Describe("Provisioning", func() {
 			env.Clock.Step(11 * time.Second)
 
 			// Use the standard provisioning expectation which handles the reconciliation
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 
 			// Verify the pod was scheduled
 			ExpectScheduled(ctx, env.Client, pod)
@@ -148,24 +152,19 @@ var _ = Describe("Provisioning", func() {
 
 			wg := sync.WaitGroup{}
 			wg.Add(1)
-			Expect(env.Clock.HasWaiters()).To(BeFalse())
+			Expect(provClock.HasWaiters()).To(BeFalse())
+			// The trigger that wakes the provisioner starts the batching window.
+			prov.Trigger(pod.UID)
 			go func() {
 				defer GinkgoRecover()
 				defer wg.Done()
 
-				// Have a waiter on the first trigger and trigger the batcher
-				Eventually(func() bool { return env.Clock.HasWaiters() }, time.Second).Should(BeTrue())
-				prov.Trigger(pod.UID)
-
-				time.Sleep(time.Second) // give the process time to make it to the next batching section
-
-				// Fall-through to the second batching section
-				Eventually(func() bool { return env.Clock.HasWaiters() }, time.Second).Should(BeTrue())
+				Eventually(func() bool { return provClock.HasWaiters() }, time.Second).Should(BeTrue())
 
 				// Step the clock by 3 seconds which is within the batch idle duration of 5s and then add the same pod again.
 				env.Clock.Step(3 * time.Second)
 				// We expect to have waiters on the env.Clock since this is still within the batch idle duration of 5s.
-				Eventually(func() bool { return env.Clock.HasWaiters() }, time.Second).Should(BeTrue())
+				Eventually(func() bool { return provClock.HasWaiters() }, time.Second).Should(BeTrue())
 				prov.Trigger(pod.UID)
 
 				time.Sleep(time.Second) // give the process time to iterate on the batching section
@@ -173,7 +172,7 @@ var _ = Describe("Provisioning", func() {
 				// Step the clock again by 3s to just cross the batch idle duration. We should be able to get out of the
 				// provisioning loop because the same pod will not cause the idle duration to reset.
 				env.Clock.Step(3 * time.Second)
-				Eventually(func() bool { return env.Clock.HasWaiters() }, time.Second).Should(BeFalse())
+				Eventually(func() bool { return provClock.HasWaiters() }, time.Second).Should(BeFalse())
 			}()
 			ExpectSingletonReconciled(ctx, prov)
 			wg.Wait()
@@ -191,24 +190,19 @@ var _ = Describe("Provisioning", func() {
 
 			wg := sync.WaitGroup{}
 			wg.Add(1)
-			Expect(env.Clock.HasWaiters()).To(BeFalse())
+			Expect(provClock.HasWaiters()).To(BeFalse())
+			// The trigger that wakes the provisioner starts the batching window.
+			prov.Trigger(pod.UID)
 			go func() {
 				defer GinkgoRecover()
 				defer wg.Done()
 
-				// Have a waiter on the first trigger and trigger the batcher
-				Eventually(func() bool { return env.Clock.HasWaiters() }, time.Second).Should(BeTrue())
-				prov.Trigger(pod.UID)
-
-				time.Sleep(time.Second) // give the process time to make it to the next batching section
-
-				// Fall-through to the second batching section
-				Eventually(func() bool { return env.Clock.HasWaiters() }, time.Second).Should(BeTrue())
+				Eventually(func() bool { return provClock.HasWaiters() }, time.Second).Should(BeTrue())
 
 				// Step the clock by 3 seconds which is within the batch idle duration of 5s and then add a new pod
 				env.Clock.Step(3 * time.Second)
 				// We expect to have waiters on the env.Clock since this is still within the batch idle duration of 5s.
-				Eventually(func() bool { return env.Clock.HasWaiters() }, time.Second).Should(BeTrue())
+				Eventually(func() bool { return provClock.HasWaiters() }, time.Second).Should(BeTrue())
 				prov.Trigger(pod2.UID)
 
 				time.Sleep(time.Second) // give the process time to iterate on the batching section
@@ -216,11 +210,11 @@ var _ = Describe("Provisioning", func() {
 				// Step the clock by 3s as we expect provisioning to not happen until another 5s because the
 				// batch idle duration was reset due to a new pod being added.
 				env.Clock.Step(3 * time.Second)
-				Consistently(func() bool { return env.Clock.HasWaiters() }, time.Second).Should(BeTrue())
+				Consistently(func() bool { return provClock.HasWaiters() }, time.Second).Should(BeTrue())
 				// Stepping the clock again by 3s. We should be able to get out of the
 				// provisioning loop at this point (since we have exceeded the idle duration)
 				env.Clock.Step(3 * time.Second)
-				Eventually(func() bool { return env.Clock.HasWaiters() }, time.Second).Should(BeFalse())
+				Eventually(func() bool { return provClock.HasWaiters() }, time.Second).Should(BeFalse())
 			}()
 			ExpectSingletonReconciled(ctx, prov)
 			wg.Wait()
@@ -239,7 +233,7 @@ var _ = Describe("Provisioning", func() {
 			defer wg.Done()
 			ExpectSingletonReconciled(ctx, prov)
 		}()
-		Eventually(func() bool { return env.Clock.HasWaiters() }, time.Second).Should(BeTrue())
+		Eventually(func() bool { return provClock.HasWaiters() }, time.Second).Should(BeTrue())
 		env.Clock.Step(11 * time.Second)
 
 		nodeClaims := &v1.NodeClaimList{}
@@ -254,11 +248,149 @@ var _ = Describe("Provisioning", func() {
 		Expect(env.Client.List(ctx, nodeClaims)).To(Succeed())
 		Expect(nodeClaims.Items).To(HaveLen(1))
 	})
+	It("should wait for a launching NodeClaim without requeueing, and provision once it launches without another trigger", func() {
+		nodePool := test.NodePool()
+		launching := test.NodeClaim()
+		launching.Status.ProviderID = ""
+		// The launching NodeClaim has no zone label, so the pod can't schedule to it and needs a NodeClaim of its own.
+		pod := test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{corev1.LabelTopologyZone: "test-zone-1"}})
+		ExpectApplied(ctx, env.Client, nodePool, launching, pod)
+		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeFalse())
+
+		done := make(chan reconcile.Result, 2)
+		DeferCleanup(func() {
+			// Free a reconcile left waiting on the batcher.
+			for provClock.HasWaiters() {
+				env.Clock.Step(time.Minute)
+			}
+		})
+		prov.Trigger(pod.UID)
+		go func() {
+			defer GinkgoRecover()
+			done <- ExpectSingletonReconciled(ctx, prov)
+		}()
+		Eventually(provClock.HasWaiters, time.Second).Should(BeTrue())
+		env.Clock.Step(11 * time.Second)
+		var result reconcile.Result
+		Eventually(done, 5*time.Second).Should(Receive(&result))
+		Expect(result).To(Equal(reconcile.Result{}), "want the wait for the launch to end on a wake, not a requeue")
+		Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
+
+		wakes := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(wakes.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(prov.Wakes().Start(started, wakes)).To(Succeed())
+		Eventually(wakes.Len).Should(Equal(1), "want the NodeClaims the source starts with, as the singleton's one request")
+		req, _ := wakes.Get()
+		Expect(req).To(Equal(reconcile.Request{}))
+		wakes.Done(req)
+
+		launching.Status.ProviderID = test.RandomProviderID()
+		ExpectApplied(ctx, env.Client, launching)
+		Eventually(cs.Cluster.NodeClaimsLaunched).Should(BeTrue())
+		Eventually(wakes.Len).Should(Equal(1), "want a wake for the launch")
+
+		// The reconcile the launch wakes schedules the pods the wait held, with no trigger of its own.
+		go func() {
+			defer GinkgoRecover()
+			done <- ExpectSingletonReconciled(ctx, prov)
+		}()
+		Eventually(done, 5*time.Second).Should(Receive())
+		Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
+	})
+	Context("NodeClass instance types", func() {
+		// reconcile runs a pass of the provisioner, stepping the clock past the batch window a trigger opens.
+		reconcileProvisioner := func() reconcile.Result {
+			GinkgoHelper()
+			done := make(chan reconcile.Result, 1)
+			go func() {
+				defer GinkgoRecover()
+				done <- ExpectSingletonReconciled(ctx, prov)
+			}()
+			var result reconcile.Result
+			Eventually(func(g Gomega) {
+				if provClock.HasWaiters() {
+					env.Clock.Step(11 * time.Second)
+				}
+				g.Expect(done).To(Receive(&result))
+			}, 5*time.Second).Should(Succeed())
+			return result
+		}
+		AfterEach(func() {
+			for provClock.HasWaiters() {
+				env.Clock.Step(time.Minute)
+			}
+		})
+		It("should wait for a NodePool whose NodeClass's instance types are pending, and provision once the feed publishes them", func() {
+			nodePool := test.NodePool()
+			pod := test.UnschedulablePod()
+			ExpectApplied(ctx, env.Client, nodePool, pod)
+			Expect(cs.InstanceTypes.FeedStatus(nodePool)).To(Equal(karpentercluster.FeedPublished))
+
+			// The NodeClass's spec changes, and the provider hasn't answered the feed's ask about its new generation, so
+			// the patch doesn't wait for a publish.
+			release := cloudProvider.HoldInstanceTypes(nodePool.Spec.Template.Spec.NodeClassRef.Name)
+			DeferCleanup(release)
+			nodeClass := &v1alpha1.TestNodeClass{}
+			Expect(env.Client.Get(ctx, client.ObjectKey{Name: nodePool.Spec.Template.Spec.NodeClassRef.Name}, nodeClass)).To(Succeed())
+			stored := nodeClass.DeepCopy()
+			nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
+			Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
+			Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPending))
+
+			prov.Trigger(pod.UID)
+			Expect(reconcileProvisioner()).To(Equal(reconcile.Result{}), "want the wait for the instance types to end on a wake, not a requeue")
+			Expect(ExpectNodeClaims(ctx, env.Client)).To(BeEmpty(), "want no decision while a NodePool's instance types are pending")
+
+			wakes := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+			DeferCleanup(wakes.ShutDown)
+			started, stop := context.WithCancel(ctx)
+			DeferCleanup(stop)
+			Expect(prov.Wakes().Start(started, wakes)).To(Succeed())
+			Eventually(wakes.Len).Should(Equal(1), "want the entries the sources start with, as the singleton's one request")
+			req, _ := wakes.Get()
+			wakes.Done(req)
+
+			release()
+			Eventually(func() karpentercluster.FeedStatus { return cs.InstanceTypes.FeedStatus(nodePool) }).Should(Equal(karpentercluster.FeedPublished))
+			Eventually(wakes.Len).Should(Equal(1), "want a wake for the publish")
+
+			// The pass the publish wakes schedules the pod the wait held, with no trigger of its own.
+			reconcileProvisioner()
+			nodeClaims := ExpectNodeClaims(ctx, env.Client)
+			Expect(nodeClaims).To(HaveLen(1))
+			Expect(nodeClaims[0].Labels).To(HaveKeyWithValue(v1.NodePoolLabelKey, nodePool.Name))
+		})
+		DescribeTable("should skip a NodePool whose NodeClass's instance types failed, and provision on the others",
+			func(fail func(name string)) {
+				broken := test.NodeClass()
+				fail(broken.Name)
+				preferred := test.NodePool(v1.NodePool{Spec: v1.NodePoolSpec{Weight: lo.ToPtr[int32](100), Template: v1.NodeClaimTemplate{Spec: v1.NodeClaimTemplateSpec{
+					NodeClassRef: &v1.NodeClassReference{Group: object.GVK(broken).Group, Kind: object.GVK(broken).Kind, Name: broken.Name},
+				}}}})
+				healthy := test.NodePool()
+				pod := test.UnschedulablePod()
+				ExpectApplied(ctx, env.Client, broken, preferred, healthy, pod)
+				Expect(cs.InstanceTypes.FeedStatus(preferred)).To(Equal(karpentercluster.FeedFailed))
+				Expect(cs.InstanceTypes.FeedStatus(healthy)).To(Equal(karpentercluster.FeedPublished))
+
+				prov.Trigger(pod.UID)
+				Expect(reconcileProvisioner()).To(Equal(reconcile.Result{}))
+				nodeClaims := ExpectNodeClaims(ctx, env.Client)
+				Expect(nodeClaims).To(HaveLen(1))
+				Expect(nodeClaims[0].Labels).To(HaveKeyWithValue(v1.NodePoolLabelKey, healthy.Name))
+			},
+			Entry("when the provider fails", func(name string) { cloudProvider.SetErrorForNodeClass(name, fmt.Errorf("unavailable")) }),
+			Entry("when the provider is behind the NodeClass's generation", func(name string) { cloudProvider.SetObservedGeneration(name, 0) }),
+		)
+	})
 	It("should provision nodes", func() {
 		ExpectApplied(ctx, env.Client, test.NodePool())
 		pod := test.UnschedulablePod()
-		cluster.AckPods(pod)
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectApplied(ctx, env.Client, pod)
+		cs.PodScheduling.Ack(pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		nodes := &corev1.NodeList{}
 		Expect(env.Client.List(ctx, nodes)).To(Succeed())
 		Expect(len(nodes.Items)).To(Equal(1))
@@ -268,8 +400,11 @@ var _ = Describe("Provisioning", func() {
 	It("Should provision nodes for multiple pods", func() {
 		ExpectApplied(ctx, env.Client, test.NodePool())
 		pods := test.UnschedulablePods(test.PodOptions{}, 100)
-		cluster.AckPods(pods...)
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+		for _, pod := range pods {
+			ExpectApplied(ctx, env.Client, pod)
+		}
+		cs.PodScheduling.Ack(pods...)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pods...)
 		nodes := &corev1.NodeList{}
 		Expect(env.Client.List(ctx, nodes)).To(Succeed())
 		Expect(len(nodes.Items)).ToNot(Equal(0))
@@ -281,7 +416,7 @@ var _ = Describe("Provisioning", func() {
 		pscheduling.DefaultTerminationGracePeriod = &metav1.Duration{Duration: 98 * time.Hour}
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		ExpectScheduled(ctx, env.Client, pod)
 		nodeClaims := &v1.NodeClaimList{}
 		Expect(env.Client.List(ctx, nodeClaims)).To(Succeed())
@@ -292,7 +427,7 @@ var _ = Describe("Provisioning", func() {
 		nodePool := test.NodePool()
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		ExpectScheduled(ctx, env.Client, pod)
 		nodeClaims := &v1.NodeClaimList{}
 		Expect(env.Client.List(ctx, nodeClaims)).To(Succeed())
@@ -305,7 +440,7 @@ var _ = Describe("Provisioning", func() {
 		pscheduling.DefaultTerminationGracePeriod = &metav1.Duration{Duration: 47 * time.Hour}
 		ExpectApplied(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		ExpectScheduled(ctx, env.Client, pod)
 		nodeClaims := &v1.NodeClaimList{}
 		Expect(env.Client.List(ctx, nodeClaims)).To(Succeed())
@@ -317,7 +452,7 @@ var _ = Describe("Provisioning", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
 		ExpectDeletionTimestampSet(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		nodes := &corev1.NodeList{}
 		Expect(env.Client.List(ctx, nodes)).To(Succeed())
 		Expect(len(nodes.Items)).To(Equal(0))
@@ -328,42 +463,15 @@ var _ = Describe("Provisioning", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
 		ExpectDeletionTimestampSet(ctx, env.Client, nodePool)
 		pod := test.UnschedulablePod()
-		cluster.AckPods(pod)
+		ExpectApplied(ctx, env.Client, pod)
+		cs.PodScheduling.Ack(pod)
 		nn := client.ObjectKeyFromObject(pod)
 		// Provisioning should fail here since there are no valid nodePools to schedule the pod
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		ExpectNotScheduled(ctx, env.Client, pod)
-		Expect(cluster.PodSchedulingSuccessTime(nn).IsZero()).To(BeTrue())
-		Expect(cluster.PodSchedulingDecisionTime(nn).IsZero()).To(BeFalse())
+		Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
+		Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt.IsZero()).To(BeFalse())
 		ExpectMetricHistogramSampleCountValue("karpenter_pods_scheduling_decision_duration_seconds", 1, nil)
-	})
-	It("should mark podHealthyNodePoolScheduledTime if it is scheduled against a nodePool with NodeRegistrationHealthy=true", func() {
-		nodePool := test.NodePool()
-		nodePool.StatusConditions().SetTrue(v1.ConditionTypeNodeRegistrationHealthy)
-		nodePool.StatusConditions().SetTrue(v1.ConditionTypeValidationSucceeded)
-		nodePool.StatusConditions().SetTrue(v1.ConditionTypeNodeClassReady)
-		ExpectApplied(ctx, env.Client, nodePool)
-		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
-		nodes := &corev1.NodeList{}
-		Expect(env.Client.List(ctx, nodes)).To(Succeed())
-		Expect(len(nodes.Items)).To(Equal(1))
-		ExpectScheduled(ctx, env.Client, pod)
-		Expect(cluster.PodSchedulingSuccessTimeRegistrationHealthyCheck(client.ObjectKeyFromObject(pod)).IsZero()).To(BeFalse())
-	})
-	It("should not mark podHealthyNodePoolScheduledTime if it is scheduled against a nodePool with NodeRegistrationHealthy=False", func() {
-		nodePool := test.NodePool()
-		nodePool.StatusConditions().SetFalse(v1.ConditionTypeNodeRegistrationHealthy, "unhealthy", "unhealthy")
-		nodePool.StatusConditions().SetTrue(v1.ConditionTypeValidationSucceeded)
-		nodePool.StatusConditions().SetTrue(v1.ConditionTypeNodeClassReady)
-		ExpectApplied(ctx, env.Client, nodePool)
-		pod := test.UnschedulablePod()
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
-		nodes := &corev1.NodeList{}
-		Expect(env.Client.List(ctx, nodes)).To(Succeed())
-		Expect(len(nodes.Items)).To(Equal(1))
-		ExpectScheduled(ctx, env.Client, pod)
-		Expect(cluster.PodSchedulingSuccessTimeRegistrationHealthyCheck(client.ObjectKeyFromObject(pod)).IsZero()).To(BeTrue())
 	})
 	It("should provision nodes for pods with supported node selectors", func() {
 		nodePool := test.NodePool()
@@ -396,11 +504,11 @@ var _ = Describe("Provisioning", func() {
 			test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{"foo": "bar"}}),
 		}
 		ExpectApplied(ctx, env.Client, nodePool)
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, schedulable...)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, schedulable...)
 		for _, pod := range schedulable {
 			ExpectScheduled(ctx, env.Client, pod)
 		}
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, unschedulable...)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, unschedulable...)
 		for _, pod := range unschedulable {
 			ExpectNotScheduled(ctx, env.Client, pod)
 		}
@@ -436,11 +544,11 @@ var _ = Describe("Provisioning", func() {
 			test.UnschedulablePod(test.PodOptions{NodeRequirements: []corev1.NodeSelectorRequirement{{Key: "foo", Operator: corev1.NodeSelectorOpIn, Values: []string{"bar"}}}}),
 		}
 		ExpectApplied(ctx, env.Client, nodePool)
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, schedulable...)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, schedulable...)
 		for _, pod := range schedulable {
 			ExpectScheduled(ctx, env.Client, pod)
 		}
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, unschedulable...)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, unschedulable...)
 		for _, pod := range unschedulable {
 			ExpectNotScheduled(ctx, env.Client, pod)
 		}
@@ -455,7 +563,7 @@ var _ = Describe("Provisioning", func() {
 				ResourceRequirements: corev1.ResourceRequirements{Limits: corev1.ResourceList{fake.ResourceGPUVendorB: resource.MustParse("1")}},
 			}),
 		}
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pods...)
 		for _, pod := range pods {
 			ExpectScheduled(ctx, env.Client, pod)
 		}
@@ -481,7 +589,7 @@ var _ = Describe("Provisioning", func() {
 		pods := []*corev1.Pod{
 			test.UnschedulablePod(), test.UnschedulablePod(), test.UnschedulablePod(),
 		}
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pods...)
 		nodes := &corev1.NodeList{}
 		Expect(env.Client.List(ctx, nodes)).To(Succeed())
 		Expect(len(nodes.Items)).To(Equal(3))
@@ -517,14 +625,13 @@ var _ = Describe("Provisioning", func() {
 
 		nodeClaim := &v1.NodeClaim{}
 		Expect(env.Client.Get(ctx, types.NamespacedName{Name: nodeClaims[0]}, nodeClaim)).To(Succeed())
-		Expect(cluster.PodNodeClaimMapping(client.ObjectKeyFromObject(pod))).To(BeEquivalentTo(nodeClaim.Name))
+		Expect(PodSchedulingOf(cs.Pods, client.ObjectKeyFromObject(pod)).NodeClaim).To(BeEquivalentTo(nodeClaim.Name))
 
 		Expect(nodeClaim.Annotations).To(HaveKeyWithValue(v1.NodePoolHashAnnotationKey, hash))
 	})
 	It("should schedule all pods on one inflight node when node is in deleting state", func() {
 		nodePool := test.NodePool()
-		its, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
-		Expect(err).To(BeNil())
+		its := cloudProvider.InstanceTypesForNodePool(nodePool)
 		node := test.Node(test.NodeOptions{
 			ObjectMeta: metav1.ObjectMeta{
 				Labels: map[string]string{
@@ -536,7 +643,6 @@ var _ = Describe("Provisioning", func() {
 		},
 		)
 		ExpectApplied(ctx, env.Client, node, nodePool)
-		ExpectReconcileSucceeded(ctx, nodeController, client.ObjectKeyFromObject(node))
 
 		// Schedule 3 pods to the node that currently exists
 		for range 3 {
@@ -547,11 +653,10 @@ var _ = Describe("Provisioning", func() {
 
 		// Node shouldn't fully delete since it has a finalizer
 		Expect(env.Client.Delete(ctx, node)).To(Succeed())
-		ExpectReconcileSucceeded(ctx, nodeController, client.ObjectKeyFromObject(node))
 
 		// Provision without a binding since some pods will already be bound
 		// Should all schedule to the new node, ignoring the old node
-		bindings := ExpectProvisionedNoBinding(ctx, env.Client, cluster, cloudProvider, prov, test.UnschedulablePod(), test.UnschedulablePod())
+		bindings := ExpectProvisionedNoBinding(ctx, env.Client, cloudProvider, prov, test.UnschedulablePod(), test.UnschedulablePod())
 		nodes := &corev1.NodeList{}
 		Expect(env.Client.List(ctx, nodes)).To(Succeed())
 		Expect(len(nodes.Items)).To(Equal(2))
@@ -570,18 +675,18 @@ var _ = Describe("Provisioning", func() {
 
 		// Add three instance types, one that's what we want, one that's slightly smaller, one that's slightly bigger.
 		// If we miscalculate resources, we'll schedule to the smaller instance type rather than the larger one
-		cloudProvider.InstanceTypes = AddInstanceResources(cloudProvider.InstanceTypes, corev1.ResourceList{
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 10)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 4)),
-		})
-		cloudProvider.InstanceTypes = AddInstanceResources(cloudProvider.InstanceTypes, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 11)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 5)),
-		})
-		cloudProvider.InstanceTypes = AddInstanceResources(cloudProvider.InstanceTypes, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 12)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 6)),
-		})
+		}))
 
 		pod := test.UnschedulablePod(test.PodOptions{
 			ResourceRequirements: corev1.ResourceRequirements{
@@ -605,7 +710,7 @@ var _ = Describe("Provisioning", func() {
 			},
 		})
 
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		ExpectResources(corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("11"),
@@ -621,18 +726,18 @@ var _ = Describe("Provisioning", func() {
 
 		// Add three instance types, one that's what we want, one that's slightly smaller, one that's slightly bigger.
 		// If we miscalculate resources, we'll schedule to the smaller instance type rather than the larger one
-		cloudProvider.InstanceTypes = AddInstanceResources(cloudProvider.InstanceTypes, corev1.ResourceList{
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 10)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 4)),
-		})
-		cloudProvider.InstanceTypes = AddInstanceResources(cloudProvider.InstanceTypes, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 11)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 5)),
-		})
-		cloudProvider.InstanceTypes = AddInstanceResources(cloudProvider.InstanceTypes, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 12)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 6)),
-		})
+		}))
 
 		pod := test.UnschedulablePod(test.PodOptions{
 			ResourceRequirements: corev1.ResourceRequirements{
@@ -656,7 +761,7 @@ var _ = Describe("Provisioning", func() {
 			},
 		})
 
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		ExpectResources(corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("11"),
@@ -672,18 +777,18 @@ var _ = Describe("Provisioning", func() {
 
 		// Add three instance types, one that's what we want, one that's slightly smaller, one that's slightly bigger.
 		// If we miscalculate resources, we'll schedule to the smaller instance type rather than the larger one
-		cloudProvider.InstanceTypes = AddInstanceResources(cloudProvider.InstanceTypes, corev1.ResourceList{
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 10)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 4)),
-		})
-		cloudProvider.InstanceTypes = AddInstanceResources(cloudProvider.InstanceTypes, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 11)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 5)),
-		})
-		cloudProvider.InstanceTypes = AddInstanceResources(cloudProvider.InstanceTypes, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 12)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 6)),
-		})
+		}))
 
 		pod := test.UnschedulablePod(test.PodOptions{
 			ResourceRequirements: corev1.ResourceRequirements{
@@ -707,7 +812,7 @@ var _ = Describe("Provisioning", func() {
 			},
 		})
 
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		ExpectResources(corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("11"),
@@ -723,18 +828,18 @@ var _ = Describe("Provisioning", func() {
 
 		// Add three instance types, one that's what we want, one that's slightly smaller, one that's slightly bigger.
 		// If we miscalculate resources, we'll schedule to the smaller instance type rather than the larger one
-		cloudProvider.InstanceTypes = AddInstanceResources(cloudProvider.InstanceTypes, corev1.ResourceList{
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 10)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 4)),
-		})
-		cloudProvider.InstanceTypes = AddInstanceResources(cloudProvider.InstanceTypes, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 11)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 5)),
-		})
-		cloudProvider.InstanceTypes = AddInstanceResources(cloudProvider.InstanceTypes, corev1.ResourceList{
+		}))
+		cloudProvider.SetInstanceTypes(AddInstanceResources(cloudProvider.InstanceTypeList(), corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(fmt.Sprintf("%d", 12)),
 			corev1.ResourceMemory: resource.MustParse(fmt.Sprintf("%dGi", 6)),
-		})
+		}))
 
 		pod := test.UnschedulablePod(test.PodOptions{
 			PodResourceRequirements: corev1.ResourceRequirements{
@@ -762,7 +867,7 @@ var _ = Describe("Provisioning", func() {
 			},
 		})
 
-		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		ExpectResources(corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("10"),
@@ -778,7 +883,7 @@ var _ = Describe("Provisioning", func() {
 				},
 			})
 			ExpectApplied(ctx, env.Client, nodePool)
-			cluster.UpdateNodeClaim(test.NodeClaim(v1.NodeClaim{
+			ExpectApplied(ctx, env.Client, test.NodeClaim(v1.NodeClaim{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: map[string]string{
 						v1.NodePoolLabelKey: nodePool.Name,
@@ -791,7 +896,7 @@ var _ = Describe("Provisioning", func() {
 				},
 			}))
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 		It("should schedule if limits would be met", func() {
@@ -807,7 +912,7 @@ var _ = Describe("Provisioning", func() {
 						corev1.ResourceCPU: resource.MustParse("1.75"),
 					},
 				}})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			// A 2 CPU node can be launched
 			ExpectScheduled(ctx, env.Client, pod)
 		})
@@ -843,7 +948,7 @@ var _ = Describe("Provisioning", func() {
 				test.UnschedulablePod(opts),
 				test.UnschedulablePod(opts),
 			}
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pods...)
 			scheduledPodCount := 0
 			unscheduledPodCount := 0
 			pod0 := ExpectPodExists(ctx, env.Client, pods[0].Name, pods[0].Namespace)
@@ -873,7 +978,7 @@ var _ = Describe("Provisioning", func() {
 						corev1.ResourceCPU: resource.MustParse("2.1"),
 					},
 				}})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 		It("should not schedule if limits would be exceeded (GPU)", func() {
@@ -888,7 +993,7 @@ var _ = Describe("Provisioning", func() {
 						fake.ResourceGPUVendorA: resource.MustParse("1"),
 					},
 				}})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			// only available instance type has 2 GPUs which would exceed the limit
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
@@ -905,7 +1010,7 @@ var _ = Describe("Provisioning", func() {
 						corev1.ResourceCPU: resource.MustParse("1.75"),
 					},
 				}})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			// A 2 CPU node can be launched
 			ExpectScheduled(ctx, env.Client, pod)
 
@@ -917,8 +1022,66 @@ var _ = Describe("Provisioning", func() {
 						corev1.ResourceCPU: resource.MustParse("1.75"),
 					},
 				}})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
+		})
+		Context("NodeClaims that haven't launched", func() {
+			var nodePool *v1.NodePool
+			var pod func() *corev1.Pod
+			BeforeEach(func() {
+				nodePool = test.NodePool(v1.NodePool{
+					Spec: v1.NodePoolSpec{
+						Limits: v1.Limits(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}),
+					},
+				})
+				ExpectApplied(ctx, env.Client, nodePool)
+				pod = func() *corev1.Pod {
+					// requires a 2 CPU node, so a second one would exceed the limit
+					return test.UnschedulablePod(test.PodOptions{ResourceRequirements: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1.75")},
+					}})
+				}
+			})
+			It("should plan around what is held for them", func() {
+				results := ExpectProvisionedResults(ctx, env.Client, prov, pod())
+				Expect(results.NewNodeClaims).To(HaveLen(1))
+				_, err := prov.CreateNodeClaims(ctx, results.NewNodeClaims)
+				Expect(err).ToNot(HaveOccurred())
+
+				// The NodeClaim hasn't launched, so no node counts its capacity, but its reservation does.
+				results = ExpectProvisionedResults(ctx, env.Client, prov, pod())
+				Expect(results.NewNodeClaims).To(BeEmpty())
+			})
+			It("should refuse to create a NodeClaim that two solves both planned within the limit", func() {
+				first := ExpectProvisionedResults(ctx, env.Client, prov, pod())
+				second := ExpectProvisionedResults(ctx, env.Client, prov, pod())
+				Expect(first.NewNodeClaims).To(HaveLen(1))
+				Expect(second.NewNodeClaims).To(HaveLen(1))
+
+				_, err := prov.CreateNodeClaims(ctx, first.NewNodeClaims)
+				Expect(err).ToNot(HaveOccurred())
+				_, err = prov.CreateNodeClaims(ctx, second.NewNodeClaims)
+				Expect(err).To(HaveOccurred())
+				Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
+				// The refused NodeClaim's reservation is released, and the created one's still holds.
+				Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).ReservedResources).To(HaveKey(corev1.ResourceCPU))
+				Expect(DerivedOf(cs.NodePools.Reader, nodePool.Name).ReservedResources[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
+			})
+			It("should count a NodeClaim's launched capacity in place of its reservation once it launches", func() {
+				results := ExpectProvisionedResults(ctx, env.Client, prov, pod())
+				names, err := prov.CreateNodeClaims(ctx, results.NewNodeClaims)
+				Expect(err).ToNot(HaveOccurred())
+				nodeClaim := ExpectExists(ctx, env.Client, &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: names[0]}})
+				nodeClaim.Status.ProviderID = test.RandomProviderID()
+				nodeClaim.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
+				ExpectApplied(ctx, env.Client, nodeClaim)
+
+				Eventually(func(g Gomega) {
+					fields := DerivedOf(cs.NodePools.Reader, nodePool.Name)
+					g.Expect(fields.Usage[corev1.ResourceCPU]).To(BeComparableTo(resource.MustParse("2")))
+					g.Expect(fields.ReservedResources).To(BeEmpty())
+				}).Should(Succeed())
+			})
 		})
 		It("should not schedule if limits would be exceeded (node)", func() {
 			ExpectApplied(ctx, env.Client, test.NodePool(v1.NodePool{
@@ -948,18 +1111,18 @@ var _ = Describe("Provisioning", func() {
 				},
 			}
 			pod := test.UnschedulablePod(opts)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			// A node can be launched
 			ExpectScheduled(ctx, env.Client, pod)
 
 			pod = test.UnschedulablePod(opts)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			// A second node can be launched
 			ExpectScheduled(ctx, env.Client, pod)
 
 			// This pod should not be scheduled since it would require a third provisioned node, but the limit would be exceeded
 			pod = test.UnschedulablePod(opts)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 	})
@@ -975,7 +1138,7 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			// We have multiple instance types that we can launch, one with 2Gi and one with 4Gi
@@ -998,7 +1161,7 @@ var _ = Describe("Provisioning", func() {
 					HostPorts:            []int32{8080},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			// Expect that the host port will be blocked by a compatible daemonset
 			ExpectNotScheduled(ctx, env.Client, pod)
 			Expect(ExpectNodes(ctx, env.Client)).To(HaveLen(0))
@@ -1023,7 +1186,7 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			// We have multiple instance types that we can launch, one with 2Gi and one with 4Gi
@@ -1040,7 +1203,7 @@ var _ = Describe("Provisioning", func() {
 				}},
 			))
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 		It("should account for overhead using daemonset pod spec instead of daemonset spec", func() {
@@ -1070,12 +1233,11 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi")}},
 				})
 			ExpectApplied(ctx, env.Client, nodePool, daemonsetPod)
-			ExpectReconcileSucceeded(ctx, daemonsetController, client.ObjectKeyFromObject(daemonset))
 			pod := test.UnschedulablePod(test.PodOptions{
 				ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				NodeSelector:         map[string]string{v1.NodePoolLabelKey: nodePool.Name},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			// We expect a smaller instance since the daemonset pod is smaller then daemonset spec
@@ -1096,7 +1258,7 @@ var _ = Describe("Provisioning", func() {
 				}},
 			))
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 		It("should schedule based on the max resource requests of containers and initContainers", func() {
@@ -1117,7 +1279,7 @@ var _ = Describe("Provisioning", func() {
 				}},
 			))
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			// We have multiple instance types that we can launch, one with 2Gi and one with 4Gi
@@ -1145,7 +1307,7 @@ var _ = Describe("Provisioning", func() {
 				}},
 			))
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 		It("should not schedule if initContainer resources are too large", func() {
@@ -1161,7 +1323,7 @@ var _ = Describe("Provisioning", func() {
 				}},
 			))
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 		It("should be able to schedule pods if resource requests and limits are not defined", func() {
@@ -1169,7 +1331,7 @@ var _ = Describe("Provisioning", func() {
 				test.DaemonSetOptions{PodOptions: test.PodOptions{}},
 			))
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectScheduled(ctx, env.Client, pod)
 		})
 		It("should ignore daemonsets without matching tolerations", func() {
@@ -1194,7 +1356,7 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			// We have multiple instance types that we can launch, one with 2Gi and one with 4Gi
@@ -1216,7 +1378,7 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			// We have multiple instance types that we can launch, one with 2Gi and one with 4Gi
@@ -1238,7 +1400,7 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			// We have multiple instance types that we can launch, one with 2Gi and one with 4Gi
@@ -1268,7 +1430,7 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			allocatable := instanceTypeMap[node.Labels[corev1.LabelInstanceTypeStable]].Capacity
@@ -1295,7 +1457,7 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			// We have multiple instance types that we can launch, one with 2Gi and one with 4Gi
@@ -1318,7 +1480,7 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			// We have multiple instance types that we can launch, one with 2Gi and one with 4Gi
@@ -1380,7 +1542,6 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi")}},
 				})
 			ExpectApplied(ctx, env.Client, daemonsetPod)
-			ExpectReconcileSucceeded(ctx, daemonsetController, client.ObjectKeyFromObject(daemonset))
 
 			// Deploy pod
 			pod := test.UnschedulablePod(test.PodOptions{
@@ -1390,7 +1551,7 @@ var _ = Describe("Provisioning", func() {
 				},
 			})
 			ExpectApplied(ctx, env.Client, nodePool, pod)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			// We have multiple instance types that we can launch, one with 2Gi and one with 4Gi
@@ -1450,7 +1611,7 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			// We have multiple instance types that we can launch, one with 2Gi and one with 4Gi
@@ -1478,7 +1639,7 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			// We have multiple instance types that we can launch, one with 2Gi and one with 4Gi
@@ -1515,7 +1676,7 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			// We have multiple instance types that we can launch, one with 2Gi and one with 4Gi
@@ -1547,7 +1708,7 @@ var _ = Describe("Provisioning", func() {
 					HostPorts:            []int32{8080},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 
 			allocatable := instanceTypeMap[node.Labels[corev1.LabelInstanceTypeStable]].Capacity
@@ -1569,7 +1730,7 @@ var _ = Describe("Provisioning", func() {
 			})
 			ExpectApplied(ctx, env.Client, nodePool)
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 			Expect(node.Annotations).To(HaveKeyWithValue(v1.DoNotDisruptAnnotationKey, "true"))
 		})
@@ -1597,7 +1758,7 @@ var _ = Describe("Provisioning", func() {
 			})
 			ExpectApplied(ctx, env.Client, nodePool)
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 			Expect(node.Labels).To(HaveKeyWithValue(v1.NodePoolLabelKey, nodePool.Name))
 			Expect(node.Labels).To(HaveKeyWithValue("test-key-1", "test-value-1"))
@@ -1625,7 +1786,7 @@ var _ = Describe("Provisioning", func() {
 						NodeRequirements: []corev1.NodeSelectorRequirement{{Key: domain + "/test", Operator: corev1.NodeSelectorOpIn, Values: []string{"test-value"}}},
 					},
 				)
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 				node := ExpectScheduled(ctx, env.Client, pod)
 				Expect(node.Labels).To(HaveKeyWithValue(domain+"/test", "test-value"))
 			}
@@ -1647,7 +1808,7 @@ var _ = Describe("Provisioning", func() {
 						NodeRequirements: []corev1.NodeSelectorRequirement{{Key: "subdomain." + domain + "/test", Operator: corev1.NodeSelectorOpIn, Values: []string{"test-value"}}},
 					},
 				)
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 				node := ExpectScheduled(ctx, env.Client, pod)
 				Expect(node.Labels).To(HaveKeyWithValue("subdomain."+domain+"/test", "test-value"))
 			}
@@ -1667,7 +1828,7 @@ var _ = Describe("Provisioning", func() {
 			})
 			ExpectApplied(ctx, env.Client, nodePool)
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 			Expect(node.Labels).ToNot(HaveKeyWithValue(corev1.LabelWindowsBuild, "test-value"))
 			Expect(node.Labels).To(HaveKeyWithValue("foo", "bar"))
@@ -1717,7 +1878,7 @@ var _ = Describe("Provisioning", func() {
 						},
 					}}),
 			}
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pods...)
 			for _, pod := range pods {
 				ExpectScheduled(ctx, env.Client, pod)
 			}
@@ -1728,7 +1889,7 @@ var _ = Describe("Provisioning", func() {
 			nodePool := test.NodePool()
 			ExpectApplied(ctx, env.Client, nodePool)
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 
 			Expect(cloudProvider.CreateCalls).To(HaveLen(1))
 			ExpectNodeClaimRequirements(cloudProvider.CreateCalls[0],
@@ -1768,7 +1929,7 @@ var _ = Describe("Provisioning", func() {
 			})
 			ExpectApplied(ctx, env.Client, nodePool)
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 
 			Expect(cloudProvider.CreateCalls).To(HaveLen(1))
 			ExpectNodeClaimRequirements(cloudProvider.CreateCalls[0],
@@ -1813,7 +1974,7 @@ var _ = Describe("Provisioning", func() {
 			})
 			ExpectApplied(ctx, env.Client, nodePool)
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 
 			Expect(cloudProvider.CreateCalls).To(HaveLen(1))
 
@@ -1850,7 +2011,7 @@ var _ = Describe("Provisioning", func() {
 			})
 			ExpectApplied(ctx, env.Client, nodePool)
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 
 			Expect(cloudProvider.CreateCalls).To(HaveLen(1))
 
@@ -1882,7 +2043,7 @@ var _ = Describe("Provisioning", func() {
 					},
 				},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 
 			Expect(cloudProvider.CreateCalls).To(HaveLen(1))
 
@@ -1900,7 +2061,7 @@ var _ = Describe("Provisioning", func() {
 			nodePool := test.NodePool()
 			ExpectApplied(ctx, env.Client, nodePool)
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 
 			Expect(cloudProvider.CreateCalls).To(HaveLen(1))
 			Expect(cloudProvider.CreateCalls[0].OwnerReferences).To(ContainElement(
@@ -1928,9 +2089,9 @@ var _ = Describe("Provisioning", func() {
 					},
 				},
 			})
-			ExpectApplied(ctx, env.Client, nodePool)
+			ExpectApplied(ctx, env.Client, test.NodeClass(v1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: "test"}}), nodePool)
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 
 			Expect(cloudProvider.CreateCalls).To(HaveLen(1))
 			Expect(cloudProvider.CreateCalls[0].Spec.NodeClassRef).To(Equal(
@@ -1957,7 +2118,7 @@ var _ = Describe("Provisioning", func() {
 						},
 					},
 				})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			Expect(cloudProvider.CreateCalls).To(HaveLen(1))
 			Expect(cloudProvider.CreateCalls[0].Spec.Resources.Requests).To(HaveLen(4))
 			ExpectNodeClaimRequests(cloudProvider.CreateCalls[0], corev1.ResourceList{
@@ -1979,7 +2140,7 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Mi")}},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			Expect(cloudProvider.CreateCalls).To(HaveLen(1))
 			ExpectNodeClaimRequests(cloudProvider.CreateCalls[0], corev1.ResourceList{
 				corev1.ResourceCPU:    resource.MustParse("2"),
@@ -2004,7 +2165,7 @@ var _ = Describe("Provisioning", func() {
 					ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Mi")}},
 				},
 			)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod1, pod2)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod1, pod2)
 			Expect(cloudProvider.CreateCalls).To(HaveLen(1))
 			// Total should be: 2 pods (1 cpu each) + 1 daemon (1 cpu) = 3 cpu, not 4 cpu
 			ExpectNodeClaimRequests(cloudProvider.CreateCalls[0], corev1.ResourceList{
@@ -2029,7 +2190,7 @@ var _ = Describe("Provisioning", func() {
 			pod := test.UnschedulablePod(test.PodOptions{
 				PersistentVolumeClaims: []string{"invalid"},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectMetricGaugeValue(pscheduling.IgnoredPodCount, 1, nil)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
@@ -2050,7 +2211,7 @@ var _ = Describe("Provisioning", func() {
 			pod := test.UnschedulablePod(test.PodOptions{
 				PersistentVolumeClaims: []string{persistentVolumeClaim.Name},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectScheduled(ctx, env.Client, pod)
 		})
 		It("should not schedule with an empty storage class if the pvc is not bound", func() {
@@ -2060,7 +2221,7 @@ var _ = Describe("Provisioning", func() {
 			pod := test.UnschedulablePod(test.PodOptions{
 				PersistentVolumeClaims: []string{persistentVolumeClaim.Name},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 		It("should schedule with a missing storage class if the pvc is bound", func() {
@@ -2080,7 +2241,7 @@ var _ = Describe("Provisioning", func() {
 			pod := test.UnschedulablePod(test.PodOptions{
 				PersistentVolumeClaims: []string{persistentVolumeClaim.Name},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectScheduled(ctx, env.Client, pod)
 		})
 		It("should not schedule with a missing storage class if the pvc is not bound", func() {
@@ -2092,7 +2253,7 @@ var _ = Describe("Provisioning", func() {
 			pod := test.UnschedulablePod(test.PodOptions{
 				PersistentVolumeClaims: []string{persistentVolumeClaim.Name},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 		It("should schedule valid pods when a pod with an invalid pvc is encountered (pvc)", func() {
@@ -2100,9 +2261,9 @@ var _ = Describe("Provisioning", func() {
 			invalidPod := test.UnschedulablePod(test.PodOptions{
 				PersistentVolumeClaims: []string{"invalid"},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, invalidPod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, invalidPod)
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, invalidPod)
 			ExpectScheduled(ctx, env.Client, pod)
 		})
@@ -2113,9 +2274,9 @@ var _ = Describe("Provisioning", func() {
 			invalidPod := test.UnschedulablePod(test.PodOptions{
 				PersistentVolumeClaims: []string{persistentVolumeClaim.Name},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, invalidPod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, invalidPod)
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, invalidPod)
 			ExpectScheduled(ctx, env.Client, pod)
 		})
@@ -2126,9 +2287,9 @@ var _ = Describe("Provisioning", func() {
 			invalidPod := test.UnschedulablePod(test.PodOptions{
 				PersistentVolumeClaims: []string{persistentVolumeClaim.Name},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, invalidPod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, invalidPod)
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, invalidPod)
 			ExpectScheduled(ctx, env.Client, pod)
 		})
@@ -2141,7 +2302,7 @@ var _ = Describe("Provisioning", func() {
 					Key: corev1.LabelTopologyZone, Operator: corev1.NodeSelectorOpIn, Values: []string{"test-zone-1", "test-zone-3"},
 				}},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 			Expect(node.Labels).To(HaveKeyWithValue(corev1.LabelTopologyZone, "test-zone-3"))
 		})
@@ -2163,7 +2324,7 @@ var _ = Describe("Provisioning", func() {
 				StorageClassName: &storageClass.Name,
 			})
 			ExpectApplied(ctx, env.Client, test.NodePool(), storageClass, persistentVolumeClaim)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 			Expect(node.Labels).To(HaveKeyWithValue(corev1.LabelTopologyZone, "test-zone-3"))
 		})
@@ -2176,7 +2337,7 @@ var _ = Describe("Provisioning", func() {
 					Key: corev1.LabelTopologyZone, Operator: corev1.NodeSelectorOpIn, Values: []string{"test-zone-1"},
 				}},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 		It("should not schedule if storage class zones are incompatible (ephemeral volume)", func() {
@@ -2197,7 +2358,7 @@ var _ = Describe("Provisioning", func() {
 				StorageClassName: &storageClass.Name,
 			})
 			ExpectApplied(ctx, env.Client, test.NodePool(), storageClass, persistentVolumeClaim)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 		It("should schedule to volume zones if volume already bound", func() {
@@ -2207,7 +2368,7 @@ var _ = Describe("Provisioning", func() {
 			pod := test.UnschedulablePod(test.PodOptions{
 				PersistentVolumeClaims: []string{persistentVolumeClaim.Name},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 			Expect(node.Labels).To(HaveKeyWithValue(corev1.LabelTopologyZone, "test-zone-3"))
 		})
@@ -2228,7 +2389,7 @@ var _ = Describe("Provisioning", func() {
 				StorageClassName: &storageClass.Name,
 			})
 			ExpectApplied(ctx, env.Client, test.NodePool(), storageClass, pod, persistentVolumeClaim, persistentVolume)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 			Expect(node.Labels).To(HaveKeyWithValue(corev1.LabelTopologyZone, "test-zone-3"))
 		})
@@ -2266,7 +2427,7 @@ var _ = Describe("Provisioning", func() {
 				pod := test.UnschedulablePod(test.PodOptions{
 					PersistentVolumeClaims: []string{persistentVolumeClaim.Name},
 				})
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 				// Expect that we are still able to schedule this pod to a node, even though we had a hostname affinity on it
 				ExpectScheduled(ctx, env.Client, pod)
 			},
@@ -2313,7 +2474,7 @@ var _ = Describe("Provisioning", func() {
 					StorageClassName: &storageClass.Name,
 				})
 				ExpectApplied(ctx, env.Client, test.NodePool(), storageClass, pod, persistentVolumeClaim, persistentVolume)
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 				ExpectScheduled(ctx, env.Client, pod)
 			},
 			Entry("when using local volumes", test.PersistentVolumeOptions{UseLocal: true}),
@@ -2342,7 +2503,7 @@ var _ = Describe("Provisioning", func() {
 			pod := test.UnschedulablePod(test.PodOptions{
 				PersistentVolumeClaims: []string{persistentVolumeClaim.Name},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			// Expect that this pod can't schedule because we have a hostname affinity, and we don't currently have a pod that we can schedule to
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
@@ -2356,7 +2517,7 @@ var _ = Describe("Provisioning", func() {
 					Key: corev1.LabelTopologyZone, Operator: corev1.NodeSelectorOpIn, Values: []string{"test-zone-1"},
 				}},
 			})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 		It("should not schedule if volume zones are incompatible (ephemeral volume)", func() {
@@ -2379,7 +2540,7 @@ var _ = Describe("Provisioning", func() {
 				StorageClassName: &storageClass.Name,
 			})
 			ExpectApplied(ctx, env.Client, test.NodePool(), storageClass, pod, persistentVolumeClaim, persistentVolume)
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 		It("should not relax an added volume topology zone node-selector away", func() {
@@ -2411,7 +2572,7 @@ var _ = Describe("Provisioning", func() {
 						},
 					},
 				})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 			Expect(node.Labels).To(HaveKeyWithValue(corev1.LabelTopologyZone, "test-zone-3"))
 		})
@@ -2436,7 +2597,7 @@ var _ = Describe("Provisioning", func() {
 					},
 				})
 				ExpectApplied(ctx, env.Client, nodePool)
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 				ExpectNotScheduled(ctx, env.Client, pod)
 			})
 			It("should relax multiple terms", func() {
@@ -2457,7 +2618,7 @@ var _ = Describe("Provisioning", func() {
 				}}}}
 				// Success
 				ExpectApplied(ctx, env.Client, test.NodePool())
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 				node := ExpectScheduled(ctx, env.Client, pod)
 				Expect(node.Labels).To(HaveKeyWithValue(corev1.LabelTopologyZone, "test-zone-1"))
 			})
@@ -2479,7 +2640,7 @@ var _ = Describe("Provisioning", func() {
 				}}}
 				// Success
 				ExpectApplied(ctx, env.Client, test.NodePool())
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 				ExpectScheduled(ctx, env.Client, pod)
 			})
 			It("should relax to use lighter weights", func() {
@@ -2512,7 +2673,7 @@ var _ = Describe("Provisioning", func() {
 					},
 				})
 				ExpectApplied(ctx, env.Client, nodePool)
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 				node := ExpectScheduled(ctx, env.Client, pod)
 				Expect(node.Labels).To(HaveKeyWithValue(corev1.LabelTopologyZone, "test-zone-2"))
 			})
@@ -2541,7 +2702,7 @@ var _ = Describe("Provisioning", func() {
 					},
 				})
 				ExpectApplied(ctx, env.Client, nodePool)
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 				node := ExpectScheduled(ctx, env.Client, pod)
 				Expect(node.Spec.Taints).To(ContainElement(corev1.Taint{Key: "foo", Value: "bar", Effect: corev1.TaintEffectPreferNoSchedule}))
 			})
@@ -2580,7 +2741,7 @@ var _ = Describe("Provisioning", func() {
 					},
 				})
 				ExpectApplied(ctx, env.Client, test.NodePool())
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod1, nodePreferencePod)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod1, nodePreferencePod)
 
 				pod1Node := ExpectScheduled(ctx, env.Client, pod1)
 				podNodePreferenceNode := ExpectScheduled(ctx, env.Client, nodePreferencePod)
@@ -2649,7 +2810,7 @@ var _ = Describe("Provisioning", func() {
 					},
 				})
 				ExpectApplied(ctx, env.Client, test.NodePool())
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, zone1Pod, zone2Pods[0], zone2Pods[1], nodeAffinityPod)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, zone1Pod, zone2Pods[0], zone2Pods[1], nodeAffinityPod)
 
 				zone1Node := ExpectScheduled(ctx, env.Client, zone1Pod)
 				zone2Node := ExpectScheduled(ctx, env.Client, zone2Pods[0])
@@ -2679,7 +2840,7 @@ var _ = Describe("Provisioning", func() {
 				}
 				pods := test.UnschedulablePods(opts, 5)
 				ExpectApplied(ctx, env.Client, test.NodePool())
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pods...)
 
 				// If we were respecting preferences, we would add these pods on separate nodes
 				// Because we are ignoring them, we will schedule them all on the same node
@@ -2713,7 +2874,7 @@ var _ = Describe("Provisioning", func() {
 				}
 				pods := test.UnschedulablePods(opts, 5)
 				ExpectApplied(ctx, env.Client, test.NodePool())
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pods...)
 
 				// If we were respecting preferences, we would add these pods on separate nodes
 				// Because we are ignoring them, we will schedule them all on the same node
@@ -2786,7 +2947,7 @@ var _ = Describe("Provisioning", func() {
 					},
 				})
 				ExpectApplied(ctx, env.Client, test.NodePool())
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, zone1Pod, zone2Pods[0], zone2Pods[1], affinityPod)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, zone1Pod, zone2Pods[0], zone2Pods[1], affinityPod)
 
 				zone1Node := ExpectScheduled(ctx, env.Client, zone1Pod)
 				zone2Node := ExpectScheduled(ctx, env.Client, zone2Pods[0])
@@ -2806,7 +2967,7 @@ var _ = Describe("Provisioning", func() {
 			nodePool := test.NodePool()
 			ExpectApplied(ctx, env.Client, nodePool, test.NodePool())
 			pod := test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{v1.NodePoolLabelKey: nodePool.Name}})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 			Expect(node.Labels[v1.NodePoolLabelKey]).To(Equal(nodePool.Name))
 		})
@@ -2822,7 +2983,7 @@ var _ = Describe("Provisioning", func() {
 			})
 			ExpectApplied(ctx, env.Client, nodePool, test.NodePool())
 			pod := test.UnschedulablePod(test.PodOptions{NodeSelector: nodePool.Spec.Template.Labels})
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 			Expect(node.Labels[v1.NodePoolLabelKey]).To(Equal(nodePool.Name))
 		})
@@ -2838,7 +2999,7 @@ var _ = Describe("Provisioning", func() {
 			})
 			ExpectApplied(ctx, env.Client, nodePool, test.NodePool())
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 			Expect(node.Labels[v1.NodePoolLabelKey]).ToNot(Equal(nodePool.Name))
 		})
@@ -2854,7 +3015,7 @@ var _ = Describe("Provisioning", func() {
 				pods := []*corev1.Pod{
 					test.UnschedulablePod(), test.UnschedulablePod(), test.UnschedulablePod(),
 				}
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pods...)
 				for _, pod := range pods {
 					node := ExpectScheduled(ctx, env.Client, pod)
 					Expect(node.Labels[v1.NodePoolLabelKey]).To(Equal(nodePools[2].GetName()))
@@ -2869,7 +3030,7 @@ var _ = Describe("Provisioning", func() {
 				}
 				ExpectApplied(ctx, env.Client, nodePools...)
 				pod := test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{v1.NodePoolLabelKey: targetedNodePool.Name}})
-				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 				node := ExpectScheduled(ctx, env.Client, pod)
 				Expect(node.Labels[v1.NodePoolLabelKey]).To(Equal(targetedNodePool.Name))
 			})
@@ -2884,7 +3045,7 @@ var _ = Describe("Provisioning", func() {
 				}},
 			))
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			ExpectNotScheduled(ctx, env.Client, pod)
 		})
 
@@ -2898,7 +3059,7 @@ var _ = Describe("Provisioning", func() {
 			ExpectApplied(ctx, env.Client, targetedNodePool, staticNodePool)
 
 			pod := test.UnschedulablePod()
-			ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+			ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 			node := ExpectScheduled(ctx, env.Client, pod)
 			Expect(node.Labels[v1.NodePoolLabelKey]).ToNot(Equal(staticNodePool.Name))
 			Expect(node.Labels[v1.NodePoolLabelKey]).To(Equal(targetedNodePool.Name))
@@ -2973,7 +3134,7 @@ var _ = Describe("Provisioning", func() {
 							}),
 						),
 					)
-					cloudProvider.InstanceTypes = instanceTypes
+					cloudProvider.SetInstanceTypes(instanceTypes)
 
 					ExpectApplied(ctx, env.Client, defaultNodePool)
 					pod := test.UnschedulablePod(test.PodOptions{
@@ -2983,7 +3144,7 @@ var _ = Describe("Provisioning", func() {
 						},
 					})
 
-					ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+					ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 					ExpectNotScheduled(ctx, env.Client, pod)
 				})
 			})
@@ -3026,7 +3187,7 @@ var _ = Describe("Provisioning", func() {
 							}),
 						),
 					)
-					cloudProvider.InstanceTypes = instanceTypes
+					cloudProvider.SetInstanceTypes(instanceTypes)
 
 					ExpectApplied(ctx, env.Client, defaultNodePool)
 					pod := test.UnschedulablePod(test.PodOptions{
@@ -3036,7 +3197,7 @@ var _ = Describe("Provisioning", func() {
 						},
 					})
 
-					ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+					ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 					node := ExpectScheduled(ctx, env.Client, pod)
 					nodeClaim := cloudProvider.CreateCalls[0]
 					Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("instance-type-1"))
@@ -3089,7 +3250,7 @@ var _ = Describe("Provisioning", func() {
 							}),
 						),
 					)
-					cloudProvider.InstanceTypes = instanceTypes
+					cloudProvider.SetInstanceTypes(instanceTypes)
 
 					ExpectApplied(ctx, env.Client, defaultNodePool)
 
@@ -3119,7 +3280,7 @@ var _ = Describe("Provisioning", func() {
 						},
 					})
 
-					ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+					ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 					node := ExpectScheduled(ctx, env.Client, pod)
 					nodeClaim := cloudProvider.CreateCalls[0]
 					Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("instance-type-1"))
@@ -3167,7 +3328,7 @@ var _ = Describe("Provisioning", func() {
 							}),
 						),
 					)
-					cloudProvider.InstanceTypes = instanceTypes
+					cloudProvider.SetInstanceTypes(instanceTypes)
 
 					ExpectApplied(ctx, env.Client, defaultNodePool)
 
@@ -3199,7 +3360,7 @@ var _ = Describe("Provisioning", func() {
 						},
 					})
 
-					ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+					ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 					node := ExpectScheduled(ctx, env.Client, pod)
 					nodeClaim := cloudProvider.CreateCalls[0]
 					Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("instance-type-1"))
@@ -3278,7 +3439,7 @@ var _ = Describe("Provisioning", func() {
 							},
 						),
 					))
-					cloudProvider.InstanceTypes = instanceTypes
+					cloudProvider.SetInstanceTypes(instanceTypes)
 
 					ExpectApplied(ctx, env.Client, nodePool)
 					pod := test.UnschedulablePod(test.PodOptions{
@@ -3288,14 +3449,14 @@ var _ = Describe("Provisioning", func() {
 						},
 					})
 
-					ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+					ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 					ExpectNotScheduled(ctx, env.Client, pod)
 				})
 
 				It("should not schedule when pod volume topology narrows zones below minValues", func() {
 					// The instance type offers all three zones, but the pod's volume topology narrows the
 					// NodeClaim requirements to a single zone, which can't satisfy minValues=3
-					cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{multiZoneInstanceType("instance-type-1", "test-zone-1", "test-zone-2", "test-zone-3")}
+					cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{multiZoneInstanceType("instance-type-1", "test-zone-1", "test-zone-2", "test-zone-3")})
 
 					storageClass := test.StorageClass(test.StorageClassOptions{
 						Zones:             []string{"test-zone-1"},
@@ -3311,7 +3472,7 @@ var _ = Describe("Provisioning", func() {
 						},
 					})
 
-					ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+					ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 					ExpectNotScheduled(ctx, env.Client, pod)
 				})
 			})
@@ -3346,7 +3507,7 @@ var _ = Describe("Provisioning", func() {
 							},
 						),
 					))
-					cloudProvider.InstanceTypes = instanceTypes
+					cloudProvider.SetInstanceTypes(instanceTypes)
 
 					ExpectApplied(ctx, env.Client, nodePool)
 					pod := test.UnschedulablePod(test.PodOptions{
@@ -3356,7 +3517,7 @@ var _ = Describe("Provisioning", func() {
 						},
 					})
 
-					ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+					ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 					node := ExpectScheduled(ctx, env.Client, pod)
 					nodeClaim := cloudProvider.CreateCalls[0]
 					Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("instance-type-1"))
@@ -3383,7 +3544,7 @@ var _ = Describe("Provisioning", func() {
 					// NodeClaim requirements to a single zone. minValues must be relaxed against the narrowed
 					// requirements, otherwise the NodeClaim is created with one zone value and minValues=3,
 					// which fails CRD validation
-					cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{multiZoneInstanceType("instance-type-1", "test-zone-1", "test-zone-2", "test-zone-3")}
+					cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{multiZoneInstanceType("instance-type-1", "test-zone-1", "test-zone-2", "test-zone-3")})
 
 					storageClass := test.StorageClass(test.StorageClassOptions{
 						Zones:             []string{"test-zone-1"},
@@ -3399,7 +3560,7 @@ var _ = Describe("Provisioning", func() {
 						},
 					})
 
-					ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+					ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 					node := ExpectScheduled(ctx, env.Client, pod)
 					nodeClaim := cloudProvider.CreateCalls[0]
 					Expect(node.Labels[corev1.LabelTopologyZone]).To(Equal("test-zone-1"))
@@ -3477,7 +3638,7 @@ var _ = Describe("Provisioning", func() {
 							},
 						),
 					))
-					cloudProvider.InstanceTypes = instanceTypes
+					cloudProvider.SetInstanceTypes(instanceTypes)
 
 					ExpectApplied(ctx, env.Client, defaultNodePool)
 					pod := test.UnschedulablePod(test.PodOptions{
@@ -3487,7 +3648,7 @@ var _ = Describe("Provisioning", func() {
 						},
 					})
 
-					ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+					ExpectProvisioned(ctx, env.Client, cloudProvider, prov, pod)
 					node := ExpectScheduled(ctx, env.Client, pod)
 					nodeClaim := cloudProvider.CreateCalls[0]
 					Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("instance-type-1"))

@@ -43,7 +43,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/operator/logging"
@@ -161,7 +160,7 @@ func TestSchedulingProfile(t *testing.T) { //nolint:karpenterlint // profiling h
 
 func benchmarkScheduler(b *testing.B, pods []*corev1.Pod, opts ...scheduling.Options) {
 	ctx = options.ToContext(injection.WithControllerName(context.Background(), "provisioner"), test.Options())
-	scheduler, err := setupScheduler(ctx, pods, append(opts, scheduling.NumConcurrentReconciles(5))...)
+	scheduler, err := setupScheduler(ctx, b, pods, append(opts, scheduling.NumConcurrentReconciles(5))...)
 	if err != nil {
 		b.Fatalf("creating scheduler, %s", err)
 	}
@@ -214,7 +213,7 @@ func benchmarkScheduler(b *testing.B, pods []*corev1.Pod, opts ...scheduling.Opt
 	b.ReportMetric(float64(nodesInRound1), "nodes")
 }
 
-func setupScheduler(ctx context.Context, pods []*corev1.Pod, opts ...scheduling.Options) (*scheduling.Scheduler, error) {
+func setupScheduler(ctx context.Context, b *testing.B, pods []*corev1.Pod, opts ...scheduling.Options) (*scheduling.Scheduler, error) {
 	nodePool := test.NodePool(v1.NodePool{
 		Spec: v1.NodePoolSpec{
 			Limits: v1.Limits{
@@ -227,12 +226,13 @@ func setupScheduler(ctx context.Context, pods []*corev1.Pod, opts ...scheduling.
 	// Apply limits to both of the NodePools
 	cloudProvider = fake.NewCloudProvider()
 	instanceTypes := fake.InstanceTypes(400)
-	cloudProvider.InstanceTypes = instanceTypes
+	cloudProvider.SetInstanceTypes(instanceTypes)
 
 	client := fakecr.NewFakeClient()
 	clock := &clock.RealClock{}
-	cluster = state.NewCluster(clock, client, cloudProvider)
-	topology, err := scheduling.NewTopology(ctx, client, cluster, nil, []*v1.NodePool{nodePool}, map[string][]*cloudprovider.InstanceType{
+	cs := emptyState(ctx, clock, cloudProvider)
+	b.Cleanup(cs.Close)
+	topology, err := scheduling.NewTopology(ctx, client, cs.Nodes, nil, []*v1.NodePool{nodePool}, map[string][]*cloudprovider.InstanceType{
 		nodePool.Name: instanceTypes,
 	}, pods, opts...)
 	if err != nil {
@@ -243,7 +243,9 @@ func setupScheduler(ctx context.Context, pods []*corev1.Pod, opts ...scheduling.
 		ctx,
 		client,
 		[]*v1.NodePool{nodePool},
-		cluster,
+		nil, // deletingNodeNames
+		cs.NodePools,
+		cs.CapacityQuotas,
 		nil,
 		topology,
 		map[string][]*cloudprovider.InstanceType{nodePool.Name: instanceTypes},
