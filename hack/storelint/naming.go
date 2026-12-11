@@ -126,10 +126,10 @@ func hasTypeParam(t types.Type) bool {
 }
 
 // checkSubsetValues exports the equalMarked fact of the package's types marked +state:equal, or another marker the
-// state generator writes the Equal of, and reports a state.SubsetOf whose value is neither a comparable scalar, a basic
-// type or a named one, nor such a type, and a hand-written Equal, one declared outside the state generator's file, of
-// a type a SubsetOf's value is: at the Equal if the package declares it, else at the SubsetOf. ObjectSubset,
-// EntrySubset and a generated SubsetSpec's In are exempt, as is a value type of the state package.
+// state generator writes the Equal of, and reports a state.SubsetOf whose value isn't such a type, and a hand-written
+// Equal, one declared outside the state generator's file, of a type a SubsetOf's value is: at the Equal if the package
+// declares it, else at the SubsetOf. ObjectSubset, EntrySubset and a generated SubsetSpec's In are exempt, as is a
+// value type of the state package.
 func checkSubsetValues(c *checker) {
 	pass := c.pass
 	typeSpecs(pass, func(ts *ast.TypeSpec, doc *ast.CommentGroup) {
@@ -173,15 +173,12 @@ func checkSubsetValues(c *checker) {
 		if _, param := types.Unalias(t).(*types.TypeParam); param {
 			return
 		}
-		if _, basic := types.Unalias(t).Underlying().(*types.Basic); basic {
-			return
-		}
 		nt, ok := types.Unalias(t).(*types.Named)
 		if ok && nt.Obj().Pkg() != nil && nt.Obj().Pkg().Path() == statePkg {
 			return
 		}
 		if !ok || !pass.ImportObjectFact(nt.Origin().Obj(), new(equalMarked)) {
-			c.reportf(call.Pos(), "state.SubsetOf's value %s is neither a comparable scalar nor a +state:equal type: mark it +state:equal, whose Equal state-gen writes", types.TypeString(t, types.RelativeTo(pass.Pkg)))
+			c.reportf(call.Pos(), "state.SubsetOf's value %s isn't a +state:equal type: mark it +state:equal, whose Equal state-gen writes", types.TypeString(t, types.RelativeTo(pass.Pkg)))
 			return
 		}
 		equal, _, _ := types.LookupFieldOrMethod(nt, true, nt.Obj().Pkg(), "Equal")

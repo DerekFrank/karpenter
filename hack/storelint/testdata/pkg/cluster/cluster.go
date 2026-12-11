@@ -147,16 +147,10 @@ type Marked struct{ Names []string } // want Marked:"equal"
 
 func (m Marked) Equal(o Marked) bool { return len(m.Names) == len(o.Names) } // want `Marked.Equal is hand-written`
 
-// Name is a named basic type, compared by its own Equal.
-type Name string
-
-func (n Name) Equal(o Name) bool { return n == o }
-
 // subsets picks parts of the NodeClaim store's entries.
 func (s *State) subsets() {
 	_ = state.SubsetOf(s.NodeClaims.Reader, func(string, nodeclaim.Entry) Inputs { return Inputs{} })
-	_ = state.SubsetOf(s.NodeClaims.Reader, func(string, nodeclaim.Entry) Name { return "" })
-	_ = state.SubsetOf(s.NodeClaims.Reader, func(string, nodeclaim.Entry) Raw { return Raw{} }) // want `state.SubsetOf's value Raw is neither a comparable scalar nor a \+state:equal type`
+	_ = state.SubsetOf(s.NodeClaims.Reader, func(string, nodeclaim.Entry) Raw { return Raw{} }) // want `state.SubsetOf's value Raw isn't a \+state:equal type`
 	_ = state.SubsetOf(s.NodeClaims.Reader, func(string, nodeclaim.Entry) Marked { return Marked{} })
 	_ = state.ObjectSubset(s.NodeClaims.Reader)
 	_ = state.EntrySubset(s.NodeClaims.Reader)
