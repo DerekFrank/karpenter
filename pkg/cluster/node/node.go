@@ -54,10 +54,10 @@ type Derived struct {
 	Usage Usage
 	// CSIDrivers are the drivers of the Node's CSINode, contributed by the CSINode store, which limit the volumes the
 	// Node attaches.
-	CSIDrivers CSIDrivers // bounded: CSI drivers per node
+	CSIDrivers CSIDrivers
 	// RepairPolicyMatches are the repair policies the Node's conditions match, regardless of toleration, while cluster
 	// state tracks it, contributed by the Node store itself when node repair is enabled.
-	RepairPolicyMatches []repair.Match // bounded: repair policies
+	RepairPolicyMatches []repair.Match
 	// Requirements are the Node's labels as requirements, each In its one value, contributed by the Node store itself
 	// from the Node's object, so they're recomputed only when the Node changes, never as pods bind to it. A reader
 	// reads them through NodeView.Requirements, and clones them to change them.

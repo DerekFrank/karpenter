@@ -51,19 +51,19 @@ type Usage struct {
 
 	// Requests and Limits are what the pods request and limit, and DaemonSetRequests and DaemonSetLimits what the
 	// DaemonSets' pods do, each but the pods resource, which Pods and DaemonSetPods count.
-	Requests          corev1.ResourceList // bounded: resource names
-	Limits            corev1.ResourceList // bounded: resource names
-	DaemonSetRequests corev1.ResourceList // bounded: resource names
-	DaemonSetLimits   corev1.ResourceList // bounded: resource names
+	Requests          corev1.ResourceList
+	Limits            corev1.ResourceList
+	DaemonSetRequests corev1.ResourceList
+	DaemonSetLimits   corev1.ResourceList
 	// DisruptionCost sums the eviction costs of the non-DaemonSet pods with a positive cost.
 	DisruptionCost float64
 	HostPorts      *scheduling.HostPortUsage
 	// Volumes counts the pods that mount each PersistentVolumeClaim, by the PVC and its CSI driver, which limits the
 	// volumes a node attaches. A PVC whose driver isn't resolved yet has no driver until the PVC store resolves it.
-	Volumes map[Volume]int // bounded: PVCs the pods per node mount
+	Volumes map[Volume]int
 	// AntiAffinityPods are the pods with required anti-affinity, by key: a persistent map, which a pod's change writes
 	// in O(log n) of them.
-	AntiAffinityPods state.Map[types.NamespacedName, *corev1.Pod] // bounded: pods per node
+	AntiAffinityPods state.Map[types.NamespacedName, *corev1.Pod]
 }
 
 // Equal returns whether u and o are the same usage: equal counts, and the same maps by reference. A Usage is never

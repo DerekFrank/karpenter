@@ -65,7 +65,7 @@ type Derived struct {
 	// PriceOverlays are the price adjustments of the NodeOverlays pricing each offering of PricedInstanceType in the
 	// NodeClaim's zone and capacity type, by offering, contributed by the offering store for an offering an overlay
 	// prices (instanceTypesOf). Its Cost reads its offering's.
-	PriceOverlays state.Map[instancetype.OfferingKey, instancetype.PriceOverlays] // bounded: an instance type's reservations in a zone
+	PriceOverlays state.Map[instancetype.OfferingKey, instancetype.PriceOverlays]
 	// NodeClassEvaluated is whether the NodeClaim's NodeClass has its instance types published for its current
 	// generation and, with the NodeOverlay feature gate, its NodeOverlays evaluated at it (InstanceTypes.evaluated),
 	// contributed by the NodeClass stores (instanceTypesOf). Its Cost waits on it.
@@ -132,14 +132,14 @@ type LinkedNode struct {
 	// pod counts). It's empty while Node is nil.
 	Usage node.Usage
 	// CSIDrivers are the drivers of the Node's CSINode, from its entry. They're empty while Node is nil.
-	CSIDrivers node.CSIDrivers // bounded: CSI drivers per node
+	CSIDrivers node.CSIDrivers
 	// Requirements are the Node's labels as requirements, from its entry. They're empty while Node is nil.
 	Requirements scheduling.SharedRequirements
 	// DaemonOverhead is the Node's daemon overhead, from its entry. It's nil while Node is nil.
 	DaemonOverhead *node.DaemonOverhead
 	// RepairPolicyMatches are the repair policies the Node's conditions match, from its entry
 	// (node.Derived.RepairPolicyMatches). They're empty while Node is nil.
-	RepairPolicyMatches []repair.Match // bounded: repair policies
+	RepairPolicyMatches []repair.Match
 }
 
 // objectOf is the object subset of a NodeClaim's entry, for a DerivedField that reads the NodeClaim alone, so that a

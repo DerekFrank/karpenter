@@ -29,7 +29,7 @@ import (
 // contribution to it: a capacity and one resources.Node. It's its own contribution, so that what's held for a NodeClaim
 // about to be created is held on it.
 type LimitUsage struct {
-	Resources corev1.ResourceList // bounded: resource names
+	Resources corev1.ResourceList
 }
 
 // LimitUsageOf is a node's LimitUsage: its capacity, empty while a NodeClaim is in flight, and one resources.Node.

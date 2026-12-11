@@ -42,7 +42,7 @@ type Latest struct {
 	// CreatedAt is the sampled pod's creation time.
 	CreatedAt time.Time
 	// Requests are the sampled pod's requests, as resources.RequestsForPods counts them. They're shared: read-only.
-	Requests corev1.ResourceList // bounded: resource names
+	Requests corev1.ResourceList
 	// N is how many pods the DaemonSet controls.
 	N int
 }

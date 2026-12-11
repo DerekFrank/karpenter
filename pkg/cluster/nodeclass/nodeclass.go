@@ -98,7 +98,7 @@ type GenerationHolds = state.Holds[string, string, status.Object, Derived, Gener
 // within its kind, and read by the NodeClassReference a NodePool's nodeClassRef holds. The NodeClass objects are the
 // stores' own, read-only: they aren't API objects of a kind core knows to copy.
 type Stores struct {
-	kinds []Kind // bounded: the kinds the provider supports
+	kinds []Kind
 }
 
 // Kind is one kind of NodeClass the provider supports, and its store, keyed by name within the kind, for a

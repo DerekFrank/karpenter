@@ -70,8 +70,8 @@ func (s templateSpec) Equal(o templateSpec) bool {
 // facts are a Template's tolerations, requirements and requests, computed once.
 type facts struct {
 	once         sync.Once
-	tolerations  []corev1.Toleration       // bounded: a pod's tolerations
-	requirements []scheduling.Requirements // bounded: a pod's required node affinity terms
+	tolerations  []corev1.Toleration
+	requirements []scheduling.Requirements
 	requests     corev1.ResourceList
 	dra          bool
 }

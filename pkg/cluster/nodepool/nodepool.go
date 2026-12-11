@@ -55,7 +55,7 @@ type Derived struct {
 	// StatusUsage is the NodePool's status.resources: the status.capacity of each of its NodeClaims, launched or not,
 	// and one resources.Node each, without what's held, so that a NodePool's published usage counts only what its
 	// NodeClaims launched, and drops as soon as one is on its way out.
-	StatusUsage corev1.ResourceList // bounded: resource names
+	StatusUsage corev1.ResourceList
 	// NodeClaims counts the NodePool's NodeClaims, for its node limit and replicas, and the NodeClaims held for by name
 	// that a controller is about to create (ReserveReplicas, ReserveReplacements), each active until its NodeClaim
 	// counts in its place. A NodeClaim is deleting once it has a deletionTimestamp or its DisruptionReason condition is

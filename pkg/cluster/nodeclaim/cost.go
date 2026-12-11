@@ -79,7 +79,7 @@ type priceInputs struct {
 	nodeClaim          *v1.NodeClaim
 	nodeClassEvaluated bool
 	pricedInstanceType SharedInstanceType
-	priceOverlays      state.Map[instancetype.OfferingKey, instancetype.PriceOverlays] // bounded: an instance type's reservations in a zone
+	priceOverlays      state.Map[instancetype.OfferingKey, instancetype.PriceOverlays]
 }
 
 func priceInputsOf(_ string, e Entry) priceInputs {

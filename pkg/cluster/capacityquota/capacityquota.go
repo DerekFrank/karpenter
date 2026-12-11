@@ -65,7 +65,7 @@ type Derived struct {
 	Used nodeclaim.LimitUsage
 	// Counted is what the NodeClaims and Nodes count by their status.capacity: Used without what's held. Used less
 	// Counted is what's held for NodeClaims that don't count their launched capacity yet (Held).
-	Counted corev1.ResourceList // bounded: resource names
+	Counted corev1.ResourceList
 }
 
 // Quota is a CapacityQuota as Karpenter enforces it: its limits and selector, built once per generation of the

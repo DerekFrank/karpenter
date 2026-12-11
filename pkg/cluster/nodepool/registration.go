@@ -77,7 +77,7 @@ type Registration struct {
 	RegistrationKey
 	// Outcomes are the newest RegistrationBufferSize launch outcomes, oldest first: true for a NodeClaim that
 	// registered, false for one that failed to launch or register. A stored slice is never modified.
-	Outcomes []bool // bounded: RegistrationBufferSize
+	Outcomes []bool
 	// Reason and Message are the newest failed outcome's.
 	Reason, Message string
 }
