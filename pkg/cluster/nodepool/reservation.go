@@ -28,6 +28,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/internal/holds"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 )
 
 // ReservationTTL bounds how long what's held against a NodePool or a CapacityQuota for a NodeClaim holds when the
@@ -137,12 +138,12 @@ func (n *Replicas) ReserveReplacements(nodePoolName string, replicas, limit, wan
 // UsageReservations is the handle of what's held against the NodePools' Usage, their resource limits, for NodeClaims
 // about to be created, for the provisioner, its one writer.
 type UsageReservations struct {
-	held *state.Holds[string, string, *v1.NodePool, Derived, Usage]
+	held *state.Holds[string, string, *v1.NodePool, Derived, nodeclaim.LimitUsage]
 }
 
 // NewUsageReservations returns the handle of the NodePools' Usage holds, written through held, the holds of
 // Fields.Usage its writer claimed.
-func NewUsageReservations(held *state.Holds[string, string, *v1.NodePool, Derived, Usage]) *UsageReservations {
+func NewUsageReservations(held *state.Holds[string, string, *v1.NodePool, Derived, nodeclaim.LimitUsage]) *UsageReservations {
 	return &UsageReservations{held: held}
 }
 
@@ -156,7 +157,7 @@ func NewUsageReservations(held *state.Holds[string, string, *v1.NodePool, Derive
 func (n *UsageReservations) ReserveResources(nodeClaimName, nodePoolName string, limits, value corev1.ResourceList, replacing []string) *state.Hold {
 	// A refused Reserve returns a nil hold.
 	hold, _, _ := n.held.Reserve(nodeClaimName, []string{nodePoolName},
-		func(Usage, bool) Usage { return Usage{Resources: value} },
+		func(nodeclaim.LimitUsage, bool) nodeclaim.LimitUsage { return nodeclaim.LimitUsage{Resources: value} },
 		ReservationTTL, replacing, func(_ string, e Entry) bool {
 			return e.Object != nil && holds.WithinLimits(limits, e.Derived.Usage.Resources)
 		})

@@ -101,7 +101,7 @@ type NodePoolStore = state.Store[string, *v1.NodePool, Derived]
 // NodePoolFields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
 // marked +state:holds, which holds are made on, and a state.Field for any other.
 var NodePoolFields = struct {
-	Usage             state.HoldableField[string, string, *v1.NodePool, Derived, Usage]
+	Usage             state.HoldableField[string, string, *v1.NodePool, Derived, nodeclaim.LimitUsage]
 	StatusUsage       state.Field[Derived, corev1.ResourceList]
 	NodeClaims        state.HoldableField[string, string, *v1.NodePool, Derived, NodeClaimCounts]
 	CreatedNodeClaims state.Field[Derived, NodeClaimCounts]
@@ -113,7 +113,7 @@ var NodePoolFields = struct {
 	DriftWindow       state.HoldableField[string, string, *v1.NodePool, Derived, DriftWindow]
 	Registration      state.HoldableField[string, string, *v1.NodePool, Derived, Registration]
 }{
-	Usage: state.HoldableFieldAt[string, string, *v1.NodePool, Derived](0, "nodepool.Derived.Usage", func(d *Derived) *Usage { return &d.Usage }),
+	Usage: state.HoldableFieldAt[string, string, *v1.NodePool, Derived](0, "nodepool.Derived.Usage", func(d *Derived) *nodeclaim.LimitUsage { return &d.Usage }),
 	StatusUsage: state.FieldAt(1, "nodepool.Derived.StatusUsage", func(d *Derived) *corev1.ResourceList { return &d.StatusUsage }, func(a, b corev1.ResourceList) bool {
 		return maps.EqualFunc(a, b, func(x, y resource.Quantity) bool { return x.Cmp(y) == 0 })
 	}),

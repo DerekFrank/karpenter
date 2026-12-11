@@ -9,6 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	autoscalingv1beta1 "sigs.k8s.io/karpenter/pkg/apis/autoscaling/v1beta1"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 )
 
 // Entry is an entry of the CapacityQuota store: a *autoscalingv1beta1.CapacityQuota and its Derived.
@@ -27,11 +28,11 @@ type Store = state.Store[string, *autoscalingv1beta1.CapacityQuota, Derived]
 // marked +state:holds, which holds are made on, and a state.Field for any other.
 var Fields = struct {
 	Enforced state.Field[Derived, *Quota]
-	Used     state.HoldableField[string, string, *autoscalingv1beta1.CapacityQuota, Derived, Usage]
+	Used     state.HoldableField[string, string, *autoscalingv1beta1.CapacityQuota, Derived, nodeclaim.LimitUsage]
 	Counted  state.Field[Derived, corev1.ResourceList]
 }{
 	Enforced: state.FieldAt(0, "capacityquota.Derived.Enforced", func(d *Derived) **Quota { return &d.Enforced }, func(a, b *Quota) bool { return a == b }),
-	Used:     state.HoldableFieldAt[string, string, *autoscalingv1beta1.CapacityQuota, Derived](1, "capacityquota.Derived.Used", func(d *Derived) *Usage { return &d.Used }),
+	Used:     state.HoldableFieldAt[string, string, *autoscalingv1beta1.CapacityQuota, Derived](1, "capacityquota.Derived.Used", func(d *Derived) *nodeclaim.LimitUsage { return &d.Used }),
 	Counted: state.FieldAt(2, "capacityquota.Derived.Counted", func(d *Derived) *corev1.ResourceList { return &d.Counted }, func(a, b corev1.ResourceList) bool {
 		return maps.EqualFunc(a, b, func(x, y resource.Quantity) bool { return x.Cmp(y) == 0 })
 	}),

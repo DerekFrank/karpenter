@@ -51,7 +51,7 @@ type Derived struct {
 	// DisruptionReason condition is true. Admission reads only this.
 	//
 	// +state:holds
-	Usage Usage
+	Usage nodeclaim.LimitUsage
 	// StatusUsage is the NodePool's status.resources: the status.capacity of each of its NodeClaims, launched or not,
 	// and one resources.Node each, without what's held, so that a NodePool's published usage counts only what its
 	// NodeClaims launched, and drops as soon as one is on its way out.
@@ -197,44 +197,10 @@ func nodePoolOfNode(_ string, n *corev1.Node) string {
 	return n.Labels[v1.NodePoolLabelKey]
 }
 
-// Usage is what counts against a NodePool's resource limits, and a NodeClaim's contribution to it: a capacity and one
-// resources.Node while it isn't deleting, and nothing once it is. It's its own contribution, so that what's held for a
-// NodeClaim about to be created is held on it. A contribution also carries what covers what's held for the NodeClaim:
-// whether it counts a capacity, and whether it's deleting; the field's are false.
-type Usage struct {
-	Resources corev1.ResourceList // bounded: resource names
-	// CapacityCounted is whether Resources counts a capacity of the NodeClaim's, besides its resources.Node.
-	CapacityCounted bool
-	Deleting        bool
+// nodeClaimUsageOf is a NodeClaim's contribution to its NodePool's Usage, its nodeclaim.NodeClaimLimitUsage.
+func nodeClaimUsageOf(_ string, o nodeclaim.Object) nodeclaim.LimitUsage {
+	return nodeclaim.NodeClaimLimitUsage(o.Object)
 }
-
-// newUsage returns the contribution of a NodeClaim that counts capacity and one resources.Node.
-func newUsage(capacity corev1.ResourceList) Usage {
-	return Usage{Resources: resources.WithNode(capacity), CapacityCounted: len(capacity) > 0}
-}
-
-// nodeClaimUsageOf is a NodeClaim's contribution to its NodePool's Usage: its status.capacity and one resources.Node,
-// while it isn't deleting.
-func nodeClaimUsageOf(_ string, o nodeclaim.Object) Usage {
-	if nodeclaim.DeletingForLimits(o.Object) {
-		return Usage{Deleting: true}
-	}
-	return newUsage(o.Object.Status.Capacity)
-}
-
-// Update returns f with c's resources in place of prev's.
-func (c Usage) Update(f Usage, prev Usage) Usage {
-	return Usage{Resources: state.Resources(c.Resources).Update(f.Resources, state.Resources(prev.Resources))}
-}
-
-func (c Usage) Equal(o Usage) bool {
-	return c.CapacityCounted == o.CapacityCounted && c.Deleting == o.Deleting && state.Resources(c.Resources).Equal(state.Resources(o.Resources))
-}
-
-// Covers returns whether the NodeClaim's own contribution counts what was held for it: once it counts its launched
-// capacity, or never will, since it's deleting. Until then what's held, the most it could launch with, counts in its
-// place.
-func (c Usage) Covers(Usage) bool { return c.CapacityCounted || c.Deleting }
 
 // nodeClaimStatusUsageOf is a NodeClaim's contribution to its NodePool's StatusUsage: its status.capacity and one
 // resources.Node, while it isn't deleting.

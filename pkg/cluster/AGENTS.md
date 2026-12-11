@@ -226,10 +226,11 @@ may write it, and how controllers start on it.
   published. `DriftBackoff`, `DriftWindow` and `Registration` are held-only.
 - **A resource list sums through `state.Resources`**, a pod's requests and
   limits into its Node's, a NodeClaim's capacity into its NodePool's and its
-  quotas'. `nodepool.Usage` and `capacityquota.Usage` are their own
-  contributions, held, only for their `Covers`, which counts the
-  `resources.Node` a NodeClaim adds besides its capacity
-  (`resources.WithNode`).
+  quotas'. A NodePool's `Usage` and a quota's `Used` are one held
+  contribution, `nodeclaim.LimitUsage`: a node's capacity and one
+  `resources.Node`, nothing once it's deleting, whose `Covers` ends a hold once
+  the NodeClaim counts a capacity besides its `resources.Node`. Only their keys
+  differ: a quota selects by `Quota.Selects` and counts unmanaged Nodes too.
 - **A CapacityQuota's enforced quota is derived** (`capacityquota.Derived.Enforced`)
   from its spec, and its `Used` (which counts holds) and `Counted` (which
   doesn't) from the NodeClaims and Nodes its selector selects

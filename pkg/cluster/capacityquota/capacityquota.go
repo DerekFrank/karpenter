@@ -43,7 +43,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 // Derived are the fields derived about each CapacityQuota, on its entry, by name.
@@ -63,7 +62,7 @@ type Derived struct {
 	// resources.Node, against every quota it may match. Admission reads only this.
 	//
 	// +state:holds
-	Used Usage
+	Used nodeclaim.LimitUsage
 	// Counted is what the NodeClaims and Nodes count by their status.capacity: Used without what's held. Used less
 	// Counted is what's held for NodeClaims that don't count their launched capacity yet (Held).
 	Counted corev1.ResourceList // bounded: resource names
@@ -175,45 +174,10 @@ func ownQuota(name string, _ state.Object[*autoscalingv1beta1.CapacityQuota]) st
 // selects returns whether q, nil for a quota that isn't enforced, selects the node.
 func selects(q *Quota, view nodeclaim.NodeView) bool { return q != nil && q.Selects(view) }
 
-// nodeClaimQuotaUsage is a NodeClaim's contribution to a quota's Used: its status.capacity and one
-// resources.Node. In Used it covers what's held for the NodeClaim once it counts its launched capacity
-// (Usage.Covers); until then what's held, the most it could launch with, counts in its place. A
-// NodeClaim that's deleting (nodeclaim.DeletingForLimits) contributes nothing, which covers the hold too, since it
-// never will count one, as does a NodeClaim that goes before it launches.
-func nodeClaimQuotaUsage(_ string, q quotaInputs) Usage {
-	if nodeclaim.DeletingForLimits(q.nodeClaim) {
-		return Usage{}
-	}
-	return quotaUsage(q.nodeClaim.Status.Capacity)
-}
-
-// Usage is what counts against a quota, and a NodeClaim's, a Node's or a hold's contribution to it: a capacity and one
-// resources.Node. It's its own contribution, so that what's held for a NodeClaim about to be created is held on it.
-type Usage struct {
-	Resources corev1.ResourceList // bounded: resource names
-}
-
-func quotaUsage(capacity corev1.ResourceList) Usage {
-	return Usage{Resources: resources.WithNode(capacity)}
-}
-
-// Update returns f with u's resources in place of prev's.
-func (u Usage) Update(f Usage, prev Usage) Usage {
-	return Usage{Resources: state.Resources(u.Resources).Update(f.Resources, state.Resources(prev.Resources))}
-}
-
-// Equal returns whether u and o hold equal quantities of the same resources.
-func (u Usage) Equal(o Usage) bool {
-	return state.Resources(u.Resources).Equal(state.Resources(o.Resources))
-}
-
-// Covers returns whether the real usage counts launched capacity, a resource besides the one resources.Node every
-// node's contribution carries, such as a NodeClaim's status.capacity once it has launched, which counts in place of the
-// most it could launch with; or nothing at all, as a NodeClaim that's deleting does, which never will. A capacity of
-// resources.Node alone, which no provider reports, reads as uncounted.
-func (u Usage) Covers(Usage) bool {
-	_, node := u.Resources[resources.Node]
-	return len(u.Resources) == 0 || len(u.Resources) > lo.Ternary(node, 1, 0)
+// nodeClaimQuotaUsage is a NodeClaim's contribution to a quota's Used, its nodeclaim.NodeClaimLimitUsage, which covers
+// what's held for it as a NodePool's Usage does.
+func nodeClaimQuotaUsage(_ string, q quotaInputs) nodeclaim.LimitUsage {
+	return nodeclaim.NodeClaimLimitUsage(q.nodeClaim)
 }
 
 // quotaInputs is the subset of a NodeClaim's entry its quota DerivedFields read: the NodeClaim, and its Node and that
@@ -238,13 +202,15 @@ func (q quotaInputs) view() nodeclaim.NodeView {
 }
 
 // nodeClaimCountedUsage is a NodeClaim's contribution to a quota's Counted, which holds nothing: its Used.
-func nodeClaimCountedUsage(key string, q quotaInputs) state.Resources {
-	return state.Resources(nodeClaimQuotaUsage(key, q).Resources)
+func nodeClaimCountedUsage(_ string, q quotaInputs) state.Resources {
+	return state.Resources(nodeclaim.NodeClaimLimitUsage(q.nodeClaim).Resources)
 }
 
 // nodeUsage is a Node's contribution to a quota's Used, and nodeCountedUsage to its Counted: its capacity and one
 // resources.Node.
-func nodeUsage(_ string, e node.Entry) Usage { return quotaUsage(e.Object.Status.Capacity) }
+func nodeUsage(_ string, e node.Entry) nodeclaim.LimitUsage {
+	return nodeclaim.LimitUsageOf(e.Object.Status.Capacity)
+}
 
 func nodeCountedUsage(key string, e node.Entry) state.Resources {
 	return state.Resources(nodeUsage(key, e).Resources)
@@ -371,12 +337,12 @@ func (r *Refusal) Error() string {
 // the provisioner, its one writer.
 type Reservations struct {
 	quotas Reader
-	used   *state.Holds[string, string, *autoscalingv1beta1.CapacityQuota, Derived, Usage]
+	used   *state.Holds[string, string, *autoscalingv1beta1.CapacityQuota, Derived, nodeclaim.LimitUsage]
 }
 
 // NewReservations returns the handle of the CapacityQuotas' Used holds, read from quotas and written through used, the
 // holds of Fields.Used its writer claimed.
-func NewReservations(quotas Reader, used *state.Holds[string, string, *autoscalingv1beta1.CapacityQuota, Derived, Usage]) *Reservations {
+func NewReservations(quotas Reader, used *state.Holds[string, string, *autoscalingv1beta1.CapacityQuota, Derived, nodeclaim.LimitUsage]) *Reservations {
 	return &Reservations{quotas: quotas, used: used}
 }
 
@@ -402,7 +368,7 @@ func (s *Reservations) Reserve(nodeClaimName string, requirements []scheduling.R
 	}
 	synced := true
 	hold, refusedBy, ok := s.used.Reserve(nodeClaimName, names,
-		func(Usage, bool) Usage { return Usage{Resources: value} },
+		func(nodeclaim.LimitUsage, bool) nodeclaim.LimitUsage { return nodeclaim.LimitUsage{Resources: value} },
 		nodepool.ReservationTTL, replacing, func(_ string, e Entry) bool {
 			// The store's lock is held, so Enforced is the quota the entry enforces now, counting what it selects.
 			if e.Derived.Enforced == nil {
