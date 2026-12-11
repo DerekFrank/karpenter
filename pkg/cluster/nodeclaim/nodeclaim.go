@@ -142,22 +142,22 @@ type LinkedNode struct {
 	RepairPolicyMatches []repair.Match // bounded: repair policies
 }
 
-// objectOf is the object subset of a NodeClaim's entry, for an index or a DerivedField that reads the NodeClaim alone,
-// so that a write of the NodeClaim's Derived, such as its Linked Node's usage, indexes nothing.
+// objectOf is the object subset of a NodeClaim's entry, for a DerivedField that reads the NodeClaim alone, so that a
+// write of the NodeClaim's Derived, such as its Linked Node's usage, recomputes nothing.
 func objectOf(_ string, e Entry) Object { return Object{Object: e.Object} }
 
 var (
 	// ByProviderID indexes the NodeClaims by providerID.
-	ByProviderID = state.IndexOnSubset(objectOf, func(_ string, o Object) []string {
-		return lo.Ternary(o.Object.Status.ProviderID != "", []string{o.Object.Status.ProviderID}, nil)
+	ByProviderID = state.IndexOn(func(_ string, e Entry) []string {
+		return lo.Ternary(e.Object.Status.ProviderID != "", []string{e.Object.Status.ProviderID}, nil)
 	})
 	// byUID indexes the NodeClaims by UID, which a tracked Node's owner reference resolves to (linked).
-	byUID = state.IndexOnSubset(objectOf, func(_ string, o Object) []types.UID {
-		return lo.Ternary(o.Object.UID != "", []types.UID{o.Object.UID}, nil)
+	byUID = state.IndexOn(func(_ string, e Entry) []types.UID {
+		return lo.Ternary(e.Object.UID != "", []types.UID{e.Object.UID}, nil)
 	})
 	// ByNodePool indexes the NodeClaims by their NodePool label.
-	ByNodePool = state.IndexOnSubset(objectOf, func(_ string, o Object) []string {
-		return lo.Ternary(o.Object.Labels[v1.NodePoolLabelKey] != "", []string{o.Object.Labels[v1.NodePoolLabelKey]}, nil)
+	ByNodePool = state.IndexOn(func(_ string, e Entry) []string {
+		return lo.Ternary(e.Object.Labels[v1.NodePoolLabelKey] != "", []string{e.Object.Labels[v1.NodePoolLabelKey]}, nil)
 	})
 )
 

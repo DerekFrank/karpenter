@@ -94,23 +94,23 @@ func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 
 var (
 	// byPricedInstanceType indexes the NodeClaims by the instance type they're priced as.
-	byPricedInstanceType = state.IndexOnSubset(objectOf, func(_ string, nc Object) []instancetype.Key {
-		if o, ok := pricedOfferingOf(nc.Object); ok {
+	byPricedInstanceType = state.IndexOn(func(_ string, e Entry) []instancetype.Key {
+		if o, ok := pricedOfferingOf(e.Object); ok {
 			return []instancetype.Key{o.instanceType}
 		}
 		return nil
 	})
 	// byOffering indexes the NodeClaims by what the offerings that may price them share with them.
-	byOffering = state.IndexOnSubset(objectOf, func(_ string, nc Object) []offeringSlot {
-		if o, ok := pricedOfferingOf(nc.Object); ok {
+	byOffering = state.IndexOn(func(_ string, e Entry) []offeringSlot {
+		if o, ok := pricedOfferingOf(e.Object); ok {
 			return []offeringSlot{o.slot()}
 		}
 		return nil
 	})
 	// ByNodeClass indexes the NodeClaims by their NodeClassRef, which a NodeClass's controllers map its changes to its
 	// NodeClaims through, with each kind's Ref of its name.
-	ByNodeClass = state.IndexOnSubset(objectOf, func(_ string, nc Object) []v1.NodeClassReference {
-		if ref := nc.Object.Spec.NodeClassRef; ref != nil {
+	ByNodeClass = state.IndexOn(func(_ string, e Entry) []v1.NodeClassReference {
+		if ref := e.Object.Spec.NodeClassRef; ref != nil {
 			return []v1.NodeClassReference{*ref}
 		}
 		return nil

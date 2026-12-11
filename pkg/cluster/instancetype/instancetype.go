@@ -17,7 +17,6 @@ limitations under the License.
 package instancetype
 
 import (
-	"cmp"
 	"context"
 	"maps"
 	"reflect"
@@ -142,17 +141,16 @@ func Terms(offerings OfferingReader) *state.Subset[OfferingKey, Offering, Offeri
 	return state.SubsetOf(offerings, termsOf)
 }
 
-// byNodeClass indexes the instance types by their NodeClass, ordered by name, so that a read of a NodeClass's or a
-// NodePool's instance types, on every disruption and provisioning pass, doesn't sort them. A publish finds an instance
+// byNodeClass indexes the instance types by their NodeClass. A publish finds an instance
 // type's offering entries through its stored object's offerings, which are the ones the feed fed with it. An entry the
 // adjustments' DerivedFields keep without an object, for an instance type the provider no longer reports, isn't
 // indexed.
-var byNodeClass = state.OrderedIndexOn(func(k Key, e Entry) []v1.NodeClassReference {
+var byNodeClass = state.IndexOn(func(k Key, e Entry) []v1.NodeClassReference {
 	if e.Object.InstanceType == nil {
 		return nil
 	}
 	return []v1.NodeClassReference{k.NodeClass}
-}, compareInstanceTypeKeys)
+})
 
 // New returns the instance type and offering stores, with the NodeOverlays' adjustments carried onto their entries'
 // fields from capacity and price, the synthetic stores of the adjustments (nodeoverlay.Adjustments), keyed as the
@@ -282,17 +280,12 @@ func InstanceType(i *Stores, ref v1.NodeClassReference, name string) (*cloudprov
 // nil nodePool.
 func read(i *Stores, ref v1.NodeClassReference, nodePool scheduling.Requirements) cloudprovider.InstanceTypes {
 	var its cloudprovider.InstanceTypes
-	// The index orders the keys by name.
 	for key, e := range byNodeClass.List(i.InstanceTypes.Reader, ref, client.UnsafeDisableDeepCopy) {
 		its = append(its, overlaid(i, key, e, nodePool))
 	}
+	// Each is of ref, so its name orders it.
+	slices.SortFunc(its, func(a, b *cloudprovider.InstanceType) int { return strings.Compare(a.Name, b.Name) })
 	return its
-}
-
-// compareInstanceTypeKeys orders instance type keys by name, then by NodeClass.
-func compareInstanceTypeKeys(a, b Key) int {
-	return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.NodeClass.Group, b.NodeClass.Group),
-		strings.Compare(a.NodeClass.Kind, b.NodeClass.Kind), strings.Compare(a.NodeClass.Name, b.NodeClass.Name))
 }
 
 // overlaid returns the instance type of e with the overlays nodePool meets applied: the provider's own when none

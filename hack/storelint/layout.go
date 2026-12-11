@@ -27,7 +27,7 @@ import (
 // builders are the state package's functions that build a store, a DerivedField or an index descriptor.
 var builders = map[string]bool{
 	"NewObjectStore": true, "NewStore": true, "DerivedFieldOf": true, "DeriveFromSelf": true,
-	"IndexOn": true, "IndexOnSubset": true, "OrderedIndexOn": true, "LabelIndexOn": true,
+	"IndexOn": true, "LabelIndexOn": true,
 }
 
 // stateRegisters are the methods of cluster.State that start the shared state: they alone add a store to a manager.

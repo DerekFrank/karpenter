@@ -83,17 +83,13 @@ func (d CSIDrivers) Equal(o CSIDrivers) bool { return equality.Semantic.DeepEqua
 // ObjectSubset is the Subset of each Node's entry that is the Node.
 type ObjectSubset = state.Subset[string, *corev1.Node, Derived, state.Object[*corev1.Node]]
 
-// objectOf is the object subset of a Node's entry, for an index that reads the Node alone, so that a write of the
-// Node's Derived, such as a pod's change of its Usage, indexes nothing.
-func objectOf(_ string, e Entry) Object { return Object{Object: e.Object} }
-
 // unmanaged is an unmanaged Node's values in byUnmanaged, shared, never changed.
 var unmanaged = []bool{true}
 
 var (
 	// byUnmanaged indexes the unmanaged Nodes under true.
-	byUnmanaged = state.IndexOnSubset(objectOf, func(_ string, o Object) []bool {
-		if !Unmanaged(o.Object) {
+	byUnmanaged = state.IndexOn(func(_ string, e Entry) []bool {
+		if !Unmanaged(e.Object) {
 			return nil
 		}
 		return unmanaged
@@ -101,11 +97,11 @@ var (
 	// ByProviderID indexes every Node by its providerID, for code that matches a NodeClaim to its Nodes by providerID,
 	// as nodeclaimutils.NodeForNodeClaim does, rather than through the owner reference its entry's Linked follows, so
 	// that it sees a Node before registration links it, and every Node with the providerID, not one.
-	ByProviderID = state.IndexOnSubset(objectOf, func(_ string, o Object) []string {
-		if o.Object.Spec.ProviderID == "" {
+	ByProviderID = state.IndexOn(func(_ string, e Entry) []string {
+		if e.Object.Spec.ProviderID == "" {
 			return nil
 		}
-		return []string{o.Object.Spec.ProviderID}
+		return []string{e.Object.Spec.ProviderID}
 	})
 )
 
