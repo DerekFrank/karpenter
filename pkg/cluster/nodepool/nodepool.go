@@ -117,9 +117,12 @@ type NodeClaimCounts struct {
 }
 
 // ByNodeClass indexes the NodePools by the NodeClassRef of their template, which a NodeClass's controllers map its
-// changes to its NodePools through, with each kind's Ref of its name.
-var ByNodeClass = state.IndexOn(func(_ string, e Entry) []v1.NodeClassReference {
-	if ref := e.Object.Spec.Template.Spec.NodeClassRef; ref != nil {
+// changes to its NodePools through, with each kind's Ref of its name. It reads the NodePool alone, so that a write of
+// its Derived, such as a NodeClaim's change of its Usage, indexes nothing.
+var ByNodeClass = state.IndexOnSubset(func(_ string, e Entry) state.Object[*v1.NodePool] {
+	return state.Object[*v1.NodePool]{Object: e.Object}
+}, func(_ string, o state.Object[*v1.NodePool]) []v1.NodeClassReference {
+	if ref := o.Object.Spec.Template.Spec.NodeClassRef; ref != nil {
 		return []v1.NodeClassReference{*ref}
 	}
 	return nil
