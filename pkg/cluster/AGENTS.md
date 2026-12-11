@@ -224,6 +224,12 @@ may write it, and how controllers start on it.
   `Usage`, `NodeClaims` and `Disruption` count holds, since decisions admit
   against them; `StatusUsage` and `CreatedNodeClaims` don't, since they're
   published. `DriftBackoff`, `DriftWindow` and `Registration` are held-only.
+- **A resource list sums through `state.Resources`**, a pod's requests and
+  limits into its Node's, a NodeClaim's capacity into its NodePool's and its
+  quotas'. `nodepool.Usage` and `capacityquota.Usage` are their own
+  contributions, held, only for their `Covers`, which counts the
+  `resources.Node` a NodeClaim adds besides its capacity
+  (`resources.WithNode`).
 - **A CapacityQuota's enforced quota is derived** (`capacityquota.Derived.Enforced`)
   from its spec, and its `Used` (which counts holds) and `Counted` (which
   doesn't) from the NodeClaims and Nodes its selector selects
