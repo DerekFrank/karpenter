@@ -261,9 +261,13 @@ func recountNodePools(s State) map[string]nodepool.Derived {
 }
 
 // nodePoolFieldsEquality is equality.Semantic with the drift back-off fields compared by their Equal, since
-// equality.Semantic can't compare a time.Time.
+// equality.Semantic can't compare a time.Time, and the usage by what it counts, since it can't compare the unexported
+// capacity a contribution holds.
 var nodePoolFieldsEquality = func() conversion.Equalities {
-	eq := conversion.EqualitiesOrDie(func(a, b nodepool.DriftBackoff) bool { return a.Equal(b) }, func(a, b nodepool.DriftWindow) bool { return a.Equal(b) })
+	eq := conversion.EqualitiesOrDie(func(a, b nodepool.DriftBackoff) bool { return a.Equal(b) }, func(a, b nodepool.DriftWindow) bool { return a.Equal(b) },
+		func(a, b nodepool.Usage) bool {
+			return a.CapacityCounted == b.CapacityCounted && a.Deleting == b.Deleting && equality.Semantic.DeepEqual(a.Resources, b.Resources)
+		})
 	maps.Copy(eq.Equalities, equality.Semantic.Equalities)
 	return eq
 }()

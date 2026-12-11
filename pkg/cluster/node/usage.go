@@ -26,7 +26,6 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -44,33 +43,37 @@ import (
 // terminal or gone.
 type Usage struct {
 	Pods int
-	// Terminating counts the pods being deleted, which no longer reschedule, and DoNotDisrupt the pods with the
-	// do-not-disrupt annotation, which block the node's disruption.
-	Terminating  int
-	DoNotDisrupt int
+	// DaemonSetPods counts the pods a DaemonSet owns, Terminating the pods being deleted, which no longer reschedule,
+	// and DoNotDisrupt the pods with the do-not-disrupt annotation, which block the node's disruption.
+	DaemonSetPods int
+	Terminating   int
+	DoNotDisrupt  int
 
-	Requests          corev1.ResourceList // bounded: resource names
-	Limits            corev1.ResourceList // bounded: resource names
-	DaemonSetRequests corev1.ResourceList // bounded: resource names
-	DaemonSetLimits   corev1.ResourceList // bounded: resource names
+	// Requests and Limits are what the pods request and limit, and DaemonSetRequests and DaemonSetLimits what the
+	// DaemonSets' pods do, each but the pods resource, which Pods and DaemonSetPods count.
+	Requests          resources.List // bounded: resource names
+	Limits            resources.List // bounded: resource names
+	DaemonSetRequests resources.List // bounded: resource names
+	DaemonSetLimits   resources.List // bounded: resource names
 	// DisruptionCost sums the eviction costs of the non-DaemonSet pods with a positive cost.
 	DisruptionCost float64
 	HostPorts      *scheduling.HostPortUsage
 	// Volumes counts the pods that mount each PersistentVolumeClaim, by the PVC and its CSI driver, which limits the
 	// volumes a node attaches. A PVC whose driver isn't resolved yet has no driver until the PVC store resolves it.
 	Volumes map[Volume]int // bounded: PVCs the pods per node mount
-	// AntiAffinityPods are the pods with required anti-affinity.
-	AntiAffinityPods map[types.NamespacedName]*corev1.Pod // bounded: pods per node
+	// AntiAffinityPods are the pods with required anti-affinity, by key: a persistent map, which a pod's change writes
+	// in O(log n) of them.
+	AntiAffinityPods state.Map[types.NamespacedName, *corev1.Pod] // bounded: pods per node
 }
 
 // Equal returns whether u and o are the same usage: equal counts, and the same maps by reference. A Usage is never
 // changed once stored, and a contribution that changes a map writes a new one, so the same maps are the same usage;
 // equal ones in new maps compare unequal, which costs only a version.
 func (u Usage) Equal(o Usage) bool {
-	return u.Pods == o.Pods && u.Terminating == o.Terminating && u.DoNotDisrupt == o.DoNotDisrupt &&
+	return u.Pods == o.Pods && u.DaemonSetPods == o.DaemonSetPods && u.Terminating == o.Terminating && u.DoNotDisrupt == o.DoNotDisrupt &&
 		u.DisruptionCost == o.DisruptionCost && u.HostPorts == o.HostPorts &&
 		same(u.Requests, o.Requests) && same(u.Limits, o.Limits) && same(u.DaemonSetRequests, o.DaemonSetRequests) &&
-		same(u.DaemonSetLimits, o.DaemonSetLimits) && same(u.Volumes, o.Volumes) && same(u.AntiAffinityPods, o.AntiAffinityPods)
+		same(u.DaemonSetLimits, o.DaemonSetLimits) && same(u.Volumes, o.Volumes) && u.AntiAffinityPods == o.AntiAffinityPods
 }
 
 // same returns whether two maps are the same one, by reference.
@@ -90,8 +93,8 @@ type Volume struct {
 // bytes apart.
 type podContribution struct {
 	pod            *corev1.Pod
-	requests       resources.Resources
-	limits         resources.Resources
+	requests       resources.List
+	limits         resources.List
 	disruptionCost state.Sum
 	hostPorts      []scheduling.HostPort
 	volumes        []Volume
@@ -107,16 +110,13 @@ type podContribution struct {
 func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.UsageInputs) podContribution {
 	return func(_ types.NamespacedName, in pod.UsageInputs) podContribution {
 		obj := in.Pod
-		// The same as RequestsForPods and LimitsForPods, from one Ceiling.
-		ceiling := resources.Ceiling(obj)
-		requests, limits := resources.Merge(ceiling.Requests), resources.Merge(ceiling.Limits)
-		requests[corev1.ResourcePods] = *resource.NewQuantity(1, resource.DecimalExponent)
-		limits[corev1.ResourcePods] = *resource.NewQuantity(1, resource.DecimalExponent)
+		// The same as RequestsForPods and LimitsForPods, but for the pod count, which Pods counts.
+		requests, limits := resources.CeilingLists(obj, corev1.ResourcePods)
 		_, doNotDisrupt := obj.Annotations[v1.DoNotDisruptAnnotationKey]
 		p := podContribution{
 			pod:          obj,
-			requests:     resources.Resources(requests),
-			limits:       resources.Resources(limits),
+			requests:     requests,
+			limits:       limits,
 			daemonSet:    podutils.IsOwnedByDaemonSet(obj),
 			terminating:  podutils.IsTerminating(obj),
 			doNotDisrupt: doNotDisrupt,
@@ -136,11 +136,11 @@ func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.Usage
 
 // daemonSetRequests and daemonSetLimits are what a DaemonSet's pod contributes to DaemonSetRequests and
 // DaemonSetLimits.
-func (p podContribution) daemonSetRequests() resources.Resources {
+func (p podContribution) daemonSetRequests() resources.List {
 	return lo.Ternary(p.daemonSet, p.requests, nil)
 }
 
-func (p podContribution) daemonSetLimits() resources.Resources {
+func (p podContribution) daemonSetLimits() resources.List {
 	return lo.Ternary(p.daemonSet, p.limits, nil)
 }
 
@@ -148,15 +148,19 @@ func (p podContribution) daemonSetLimits() resources.Resources {
 // anti-affinity out by prev's pod, and puts p's in by p's, so the zero p removes prev.
 func (p podContribution) Update(f Usage, prev podContribution) Usage {
 	f.Pods = state.CountIf(p.pod != nil).Update(f.Pods, state.CountIf(prev.pod != nil))
-	f.Requests = p.requests.UpdateList(f.Requests, prev.requests)
-	f.Limits = p.limits.UpdateList(f.Limits, prev.limits)
-	f.DaemonSetRequests = p.daemonSetRequests().UpdateList(f.DaemonSetRequests, prev.daemonSetRequests())
-	f.DaemonSetLimits = p.daemonSetLimits().UpdateList(f.DaemonSetLimits, prev.daemonSetLimits())
+	f.DaemonSetPods = state.CountIf(p.pod != nil && p.daemonSet).Update(f.DaemonSetPods, state.CountIf(prev.pod != nil && prev.daemonSet))
+	f.Requests = p.requests.Update(f.Requests, prev.requests)
+	f.Limits = p.limits.Update(f.Limits, prev.limits)
+	f.DaemonSetRequests = p.daemonSetRequests().Update(f.DaemonSetRequests, prev.daemonSetRequests())
+	f.DaemonSetLimits = p.daemonSetLimits().Update(f.DaemonSetLimits, prev.daemonSetLimits())
 	f.Terminating = state.CountIf(p.terminating).Update(f.Terminating, state.CountIf(prev.terminating))
 	f.DoNotDisrupt = state.CountIf(p.doNotDisrupt).Update(f.DoNotDisrupt, state.CountIf(prev.doNotDisrupt))
 	f.DisruptionCost = p.disruptionCost.Update(f.DisruptionCost, prev.disruptionCost)
-	if len(prev.hostPorts) > 0 || len(p.hostPorts) > 0 {
-		f.HostPorts = lo.TernaryF(f.HostPorts == nil, scheduling.NewHostPortUsage, f.HostPorts.DeepCopy)
+	// The host ports and volumes are copied only when they move, so that a change of a pod that keeps them, such as a
+	// resize, copies neither. The anti-affinity pods are a persistent map, which a pod's change writes in O(log n).
+	samePod := p.pod != nil && prev.pod != nil && client.ObjectKeyFromObject(p.pod) == client.ObjectKeyFromObject(prev.pod)
+	if (len(prev.hostPorts) > 0 || len(p.hostPorts) > 0) && (!samePod || !sameHostPorts(p.hostPorts, prev.hostPorts)) {
+		f.HostPorts = lo.TernaryF(f.HostPorts == nil, scheduling.NewHostPortUsage, f.HostPorts.Clone)
 		if len(prev.hostPorts) > 0 {
 			f.HostPorts.DeletePod(client.ObjectKeyFromObject(prev.pod))
 		}
@@ -164,20 +168,23 @@ func (p podContribution) Update(f Usage, prev podContribution) Usage {
 			f.HostPorts.Add(p.pod, p.hostPorts)
 		}
 	}
-	if len(prev.volumes) > 0 || len(p.volumes) > 0 {
+	if (len(prev.volumes) > 0 || len(p.volumes) > 0) && !slices.Equal(p.volumes, prev.volumes) {
 		f.Volumes = countVolumes(countVolumes(maps.Clone(f.Volumes), prev.volumes, -1), p.volumes, 1)
 	}
-	if prev.antiAffinity || p.antiAffinity {
-		f.AntiAffinityPods = maps.Clone(f.AntiAffinityPods)
-		if prev.antiAffinity {
-			delete(f.AntiAffinityPods, client.ObjectKeyFromObject(prev.pod))
-		}
-		if p.antiAffinity {
-			f.AntiAffinityPods = lo.Assign(f.AntiAffinityPods, map[types.NamespacedName]*corev1.Pod{client.ObjectKeyFromObject(p.pod): p.pod})
-		}
-		f.AntiAffinityPods = lo.Ternary(len(f.AntiAffinityPods) == 0, nil, f.AntiAffinityPods)
+	if prev.antiAffinity && (!p.antiAffinity || !samePod) {
+		f.AntiAffinityPods = f.AntiAffinityPods.Delete(client.ObjectKeyFromObject(prev.pod))
+	}
+	if p.antiAffinity {
+		f.AntiAffinityPods = f.AntiAffinityPods.Set(client.ObjectKeyFromObject(p.pod), p.pod)
 	}
 	return f
+}
+
+// sameHostPorts returns whether two pods' host ports are the same.
+func sameHostPorts(a, b []scheduling.HostPort) bool {
+	return slices.EqualFunc(a, b, func(a, b scheduling.HostPort) bool {
+		return a.Port == b.Port && a.Protocol == b.Protocol && a.IP.Equal(b.IP)
+	})
 }
 
 // countVolumes adds by to the count of each of volumes in counts, which it modifies, and drops the volumes it counts to
@@ -209,10 +216,7 @@ func (p podContribution) Equal(o podContribution) bool {
 	return p.daemonSet == o.daemonSet && p.antiAffinity == o.antiAffinity && p.disruptionCost == o.disruptionCost &&
 		p.terminating == o.terminating && p.doNotDisrupt == o.doNotDisrupt &&
 		p.requests.Equal(o.requests) && p.limits.Equal(o.limits) &&
-		slices.EqualFunc(p.hostPorts, o.hostPorts, func(a, b scheduling.HostPort) bool {
-			return a.Port == b.Port && a.Protocol == b.Protocol && a.IP.Equal(b.IP)
-		}) &&
-		slices.Equal(p.volumes, o.volumes)
+		sameHostPorts(p.hostPorts, o.hostPorts) && slices.Equal(p.volumes, o.volumes)
 }
 
 // podNodeKey is the Node a pod's usage counts on: the Node it's bound to, until it's terminal.

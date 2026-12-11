@@ -20,6 +20,7 @@ package scheduling_test
 
 import (
 	"fmt"
+	"runtime"
 	"testing"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
@@ -89,6 +90,94 @@ func BenchmarkNewTopologyExistingNodes(b *testing.B) {
 			b.ResetTimer()
 			for range b.N {
 				if _, err := scheduling.NewTopology(ctx, lookup.New(kubeClient), state.Nodes.Reader, state.Pods.Reader, views, nodePools, itsByNP, pods); err != nil {
+					b.Fatalf("creating topology: %s", err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkNewTopologyNamespaces builds a topology over existing Nodes of 10 pods each, spread round-robin over the
+// namespaces, each pod one of apps app labels of its namespace: the pending pods are 5 of each of groups apps in ns-0,
+// which spread over zones by their app label, or, with allNamespaces, keep away by zone from their app's pods in every
+// namespace (namespaceSelector: {}). Each group counts the pods it selects in O(the pods of its namespaces), whatever
+// the Nodes.
+func BenchmarkNewTopologyNamespaces(b *testing.B) {
+	for _, c := range []struct {
+		name                    string
+		nodes, namespaces, apps int
+		groups                  int
+		allNamespaces           bool
+	}{
+		{name: "spread/ns=1/groups=20", nodes: 1000, namespaces: 1, apps: 500, groups: 20},
+		{name: "spread/ns=1/groups=20", nodes: 5000, namespaces: 1, apps: 500, groups: 20},
+		{name: "spread/ns=50/groups=20", nodes: 1000, namespaces: 50, apps: 20, groups: 20},
+		{name: "spread/ns=50/groups=20", nodes: 5000, namespaces: 50, apps: 20, groups: 20},
+		{name: "spread/ns=1000/groups=5", nodes: 5000, namespaces: 1000, apps: 5, groups: 5},
+		{name: "allns-anti/ns=50/groups=1", nodes: 1000, namespaces: 50, apps: 20, groups: 1, allNamespaces: true},
+		{name: "allns-anti/ns=50/groups=1", nodes: 5000, namespaces: 50, apps: 20, groups: 1, allNamespaces: true},
+		{name: "allns-anti/ns=200/groups=1", nodes: 5000, namespaces: 200, apps: 5, groups: 1, allNamespaces: true},
+	} {
+		b.Run(fmt.Sprintf("%s/nodes=%d", c.name, c.nodes), func(b *testing.B) {
+			ctx := benchCtx()
+			cp := fake.NewCloudProvider()
+			instanceTypes := fake.InstanceTypes(50)
+			cp.SetInstanceTypes(instanceTypes)
+			srcs := statetest.NewObjects()
+			state := karpentercluster.New(ctx, &clock.RealClock{}, srcs.Client(karpentercluster.Kinds(ctx)...), cp)
+			b.Cleanup(state.Close)
+			var namespaces []client.Object
+			for i := range c.namespaces {
+				namespaces = append(namespaces, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("ns-%d", i), Labels: map[string]string{"team": "a"}}})
+			}
+			kubeClient := fakecr.NewClientBuilder().WithObjects(namespaces...).Build()
+			pod := 0
+			for i := range c.nodes {
+				node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("node-%d", i), UID: types.UID(fmt.Sprintf("node-%d", i)), ResourceVersion: "1",
+					Labels: map[string]string{corev1.LabelTopologyZone: fmt.Sprintf("test-zone-%d", i%3+1), corev1.LabelHostname: fmt.Sprintf("node-%d", i),
+						corev1.LabelInstanceTypeStable: "m5.large", corev1.LabelArchStable: "amd64", corev1.LabelOSStable: "linux", "team": "a"}}}
+				srcs.Put(node)
+				for j := range 10 {
+					ns, app := pod%c.namespaces, (pod/c.namespaces)%c.apps
+					pod++
+					srcs.Put(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pod-%d-%d", i, j), Namespace: fmt.Sprintf("ns-%d", ns),
+						Labels: map[string]string{"app": fmt.Sprintf("app-%d", app)}, UID: types.UID(fmt.Sprintf("pod-%d-%d", i, j)), ResourceVersion: "1"},
+						Spec: corev1.PodSpec{NodeName: node.Name}, Status: corev1.PodStatus{Phase: corev1.PodRunning}})
+				}
+			}
+			var views []nodeclaim.NodeView
+			for _, e := range clusternode.UnmanagedNodes(state.Nodes.Reader, client.UnsafeDisableDeepCopy) {
+				views = append(views, nodeclaim.ViewOfNode(e))
+			}
+			nodePools := benchNodePools(1)
+			nodePools[0].Spec.Template.Spec.Taints = nil
+			itsByNP := map[string][]*cloudprovider.InstanceType{nodePools[0].Name: instanceTypes}
+			var pending []*corev1.Pod
+			for g := range c.groups {
+				labels := map[string]string{"app": fmt.Sprintf("app-%d", g)}
+				opts := test.PodOptions{ObjectMeta: metav1.ObjectMeta{Namespace: "ns-0", Labels: labels}}
+				if !c.allNamespaces {
+					opts.TopologySpreadConstraints = []corev1.TopologySpreadConstraint{{
+						TopologyKey: corev1.LabelTopologyZone, MaxSkew: 1, WhenUnsatisfiable: corev1.DoNotSchedule,
+						LabelSelector: &metav1.LabelSelector{MatchLabels: labels},
+					}}
+				}
+				for _, p := range test.UnschedulablePods(opts, 5) {
+					if c.allNamespaces {
+						p.Spec.Affinity = &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
+							RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+								TopologyKey: corev1.LabelTopologyZone, LabelSelector: &metav1.LabelSelector{MatchLabels: labels},
+								NamespaceSelector: &metav1.LabelSelector{},
+							}}}}
+					}
+					pending = append(pending, p)
+				}
+			}
+			runtime.GC()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if _, err := scheduling.NewTopology(ctx, lookup.New(kubeClient), state.Nodes.Reader, state.Pods.Reader, views, nodePools, itsByNP, pending); err != nil {
 					b.Fatalf("creating topology: %s", err)
 				}
 			}

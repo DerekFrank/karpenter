@@ -41,7 +41,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 //go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
@@ -61,16 +60,6 @@ type Derived struct {
 	// whose NodeClass's instance types aren't published, with its NodeOverlays evaluated, for its current generation,
 	// or one nothing prices. Derived from the NodeClaim's own entry (costOf).
 	Cost float64
-	// InstanceTypes are the instance types the NodeClaim could launch as while it's in flight
-	// (launchOptionsInputs.options) that the instance type store holds, each its LaunchOption, contributed by the
-	// instance type store to the NodeClaims whose launch options contain it (instanceTypesOf). Its contributions to its
-	// NodePool's and quotas' limits read them (launchCapacity). It's empty once the NodeClaim has launched capacity.
-	InstanceTypes state.Map[instancetype.Key, LaunchOption] // bounded: launch options
-	// LaunchCapacity is the largest capacity the NodeClaim could launch with while it's in flight, from its own
-	// InstanceTypes, labels and requirements (launchInputs.capacity), nil until its InstanceTypes hold every one of its
-	// launch options, derived once per change of those (launchCapacity). Its contributions to its NodePool's and
-	// quotas' usage read it until it has launched capacity (LaunchCapacity).
-	LaunchCapacity resources.Resources // bounded: resource names
 	// PricedInstanceType is the instance type the NodeClaim is priced as (pricedOfferingOf), as the provider reported
 	// it, contributed by the instance type store (instanceTypesOf), and nil while it isn't published. Its Cost reads
 	// its offering from it.
@@ -163,7 +152,7 @@ type LinkedNode struct {
 }
 
 // objectOf is the object subset of a NodeClaim's entry, for an index or a DerivedField that reads the NodeClaim alone,
-// so that a write of the NodeClaim's Derived, such as each of its launch options' LaunchOption, indexes nothing.
+// so that a write of the NodeClaim's Derived, such as its Linked Node's usage, indexes nothing.
 func objectOf(_ string, e Entry) Object { return Object{Object: e.Object} }
 
 var (
@@ -202,8 +191,8 @@ var deleting = state.DeriveFromSelf(objectOf, func(name string, _ Object) string
 
 // New returns the NodeClaim store, which follows from, the newest version of each NodeClaim of a NodeClass kind in
 // managed, with the fields derived about each: its Deleting, from its own object; its Linked Node, from nodes; its
-// Nominations, from pods; its InstanceTypes, PricedInstanceType, PriceOverlays and NodeClassEvaluated, from
-// instanceTypes and its NodeClasses; its LaunchCapacity, from those; and its Cost, priced with ctx.
+// Nominations, from pods; its PricedInstanceType, PriceOverlays and NodeClassEvaluated, from instanceTypes and its
+// NodeClasses; and its Cost, from those, priced with ctx.
 //
 // The store is the NodeClaims of the cloud provider's node classes, by name: an object store over the newest version of
 // each NodeClaim, and the store of managed nodes, launched or in flight. The NodeClaim is the source of truth for
@@ -223,7 +212,7 @@ func New(ctx context.Context, g *state.Gate, clk clock.Clock, from *overlay.Sour
 		state.WithDerived(deleting), state.WithDerived(linked(nodes)), state.WithDerived(nominations(pods)),
 	}
 	opts = append(opts, instanceTypesOf(instanceTypes)...)
-	opts = append(opts, state.WithDerived(launchCapacity), state.WithDerived(costOf(ctx)))
+	opts = append(opts, state.WithDerived(costOf(ctx)))
 	return state.NewObjectStore[string, *v1.NodeClaim, Derived](from, opts...)
 }
 
@@ -242,7 +231,7 @@ func nominations(pods pod.Reader) *state.DerivedField[types.NamespacedName, stri
 // names, by its UID (linkedNodeKey). It reads the Node's whole entry, so a pod bound to the Node changes the
 // NodeClaim's entry too, and its selector resolves through the NodeClaims' UIDs, so a NodeClaim that appears, or is
 // recreated under the name, is joined in its own write.
-func linked(nodes node.Reader) *state.DerivedField[string, string, *v1.NodeClaim, Derived, state.Value[LinkedNode]] {
+func linked(nodes node.Reader) *state.DerivedField[string, string, *v1.NodeClaim, Derived, linkedNode] {
 	return state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(nodes), linkedNodeKey, linkedNodeOf,
 		Fields.Linked)
 }
@@ -286,8 +275,8 @@ func linkedNodeKey(_ string, e node.Entry) state.GenericSelector[string] {
 // carries. A
 // NodeClaim has one such Node, as a Value needs; were two to name it, the last to change would be its Node, and the
 // first to leave would zero it.
-func linkedNodeOf(_ string, e node.Entry) state.Value[LinkedNode] {
-	return state.Value[LinkedNode]{V: LinkedNode{Node: e.Object, Usage: e.Derived.Usage, CSIDrivers: e.Derived.CSIDrivers,
+func linkedNodeOf(_ string, e node.Entry) linkedNode {
+	return linkedNode{v: LinkedNode{Node: e.Object, Usage: e.Derived.Usage, CSIDrivers: e.Derived.CSIDrivers,
 		Requirements: e.Derived.Requirements, DaemonOverhead: e.Derived.DaemonOverhead, RepairPolicyMatches: e.Derived.RepairPolicyMatches}}
 }
 
@@ -299,6 +288,18 @@ func (n LinkedNode) Equal(o LinkedNode) bool {
 		n.Requirements.Same(o.Requirements) && n.DaemonOverhead == o.DaemonOverhead &&
 		len(n.RepairPolicyMatches) == len(o.RepairPolicyMatches) && same(n.RepairPolicyMatches, o.RepairPolicyMatches)
 }
+
+// linkedNode is a tracked Node's contribution to its NodeClaim's Linked, as a state.Value of it would be, compared
+// with LinkedNode's Equal directly, so that a compare on every change of a Node's entry boxes no LinkedNode.
+type linkedNode struct{ v LinkedNode }
+
+// Update returns the Node's LinkedNode.
+func (l linkedNode) Update(LinkedNode, linkedNode) LinkedNode { return l.v }
+
+func (l linkedNode) Equal(o linkedNode) bool { return l.v.Equal(o.v) }
+
+// Covers returns whether the contribution links a Node.
+func (l linkedNode) Covers(linkedNode) bool { return !l.Equal(linkedNode{}) }
 
 // same returns whether two maps or two slices are the same one, by reference.
 func same(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }

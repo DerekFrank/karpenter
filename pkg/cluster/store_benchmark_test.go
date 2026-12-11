@@ -22,6 +22,7 @@ package cluster_test
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -409,11 +410,10 @@ func BenchmarkNodeClaimsList(b *testing.B) {
 	}
 }
 
-// BenchmarkClusterNodeClaimLaunchOptions creates an in-flight NodeClaim whose requirements name 600 instance types,
+// BenchmarkClusterNodeClaimInFlightLaunch creates an in-flight NodeClaim whose requirements name 600 instance types,
 // patches its status, and removes it, among 450 other in-flight NodeClaims naming the same instance types, as a
-// scale-out's parallel creates do: the instance types' DerivedField onto the NodeClaims indexes each one by every instance
-// type it names.
-func BenchmarkClusterNodeClaimLaunchOptions(b *testing.B) {
+// scale-out's parallel creates do.
+func BenchmarkClusterNodeClaimInFlightLaunch(b *testing.B) {
 	names := make([]string, 600)
 	for i := range names {
 		names[i] = fmt.Sprintf("instance-type-%d", i)
@@ -463,6 +463,76 @@ func BenchmarkPodsBoundTo(b *testing.B) {
 					b.Fatalf("got %d pods, want %d", got, pods)
 				}
 				i++
+			}
+		})
+	}
+}
+
+// BenchmarkClusterPodResize changes a bound pod's cpu request, an update that moves its Node's usage, where every pod
+// of the Node has required anti-affinity or a host port, or neither: a pod's update writes the Node's anti-affinity
+// pods in O(log n) of them, and copies its host ports or volumes only when they move.
+func BenchmarkClusterPodResize(b *testing.B) {
+	for _, kind := range []string{"plain", "anti", "hostport"} {
+		for _, ppn := range []int{10, 50} {
+			b.Run(fmt.Sprintf("%s/nodes=1000/ppn=%d", kind, ppn), func(b *testing.B) {
+				f := newStoreFixture(1000, ppn)
+				defer f.cs.Close()
+				for i := range f.pods {
+					for j, pod := range f.pods[i] {
+						switch kind {
+						case "anti":
+							pod.Spec.Affinity = &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+								TopologyKey: corev1.LabelHostname, LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": pod.Name}},
+							}}}}
+						case "hostport":
+							pod.Spec.Containers[0].Ports = []corev1.ContainerPort{{HostPort: int32(10000 + j), ContainerPort: 80, Protocol: corev1.ProtocolTCP}}
+						}
+					}
+				}
+				f.ingest()
+				runtime.GC()
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := range b.N {
+					n, j := i%len(f.pods), (i/len(f.pods))%ppn
+					pod := f.pods[n][j].DeepCopy()
+					pod.Spec.Containers[0].Resources.Requests = corev1.ResourceList{
+						corev1.ResourceCPU: *resource.NewMilliQuantity(int64(100+100*(i%2)), resource.DecimalSI), corev1.ResourceMemory: resource.MustParse("128Mi")}
+					f.version(pod)
+					f.pods[n][j] = pod
+					f.srcs.Put(pod)
+				}
+			})
+		}
+	}
+}
+
+// BenchmarkProvisionablePods copies the 100 pods that wait for the provisioner among the bound ones, as each
+// provisioning pass does (provisionablePods): O(pending), whatever the pods bound.
+func BenchmarkProvisionablePods(b *testing.B) {
+	for _, sz := range []struct{ nodes, pods int }{{1000, 10}, {1000, 50}, {5000, 10}} {
+		b.Run(fmt.Sprintf("nodes=%d/ppn=%d", sz.nodes, sz.pods), func(b *testing.B) {
+			f := newStoreFixture(sz.nodes, sz.pods)
+			defer f.cs.Close()
+			f.ingest()
+			for i := range 100 {
+				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pending-%d", i), Namespace: "default"},
+					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c"}}}, Status: corev1.PodStatus{Phase: corev1.PodPending,
+						Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable}}}}
+				f.version(pod)
+				f.srcs.Put(pod)
+			}
+			runtime.GC()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				var pods []*corev1.Pod
+				for _, e := range clusterpod.Provisionable(f.cs.Pods.Reader, client.UnsafeDisableDeepCopy) {
+					pods = append(pods, e.Object.DeepCopy())
+				}
+				if len(pods) != 100 {
+					b.Fatalf("got %d pods, want 100", len(pods))
+				}
 			}
 		})
 	}

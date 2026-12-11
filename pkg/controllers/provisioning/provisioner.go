@@ -86,7 +86,6 @@ import (
 	daemonsetutils "sigs.k8s.io/karpenter/pkg/utils/daemonset"
 	nodepoolutils "sigs.k8s.io/karpenter/pkg/utils/nodepool"
 	"sigs.k8s.io/karpenter/pkg/utils/pdb"
-	podutils "sigs.k8s.io/karpenter/pkg/utils/pod"
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 )
 
@@ -410,31 +409,32 @@ func (p *Provisioner) GetPendingPods(ctx context.Context) []*corev1.Pod {
 	return pods
 }
 
-// pending returns whether a pod waits for the provisioner.
-func pending(e clusterpod.Entry) bool {
-	return e.Object.Spec.NodeName == "" && podutils.IsProvisionable(e.Object)
-}
-
 // podsPending returns whether a pod waits for the provisioner, as provisionablePods reads them, without copying any.
 func (p *Provisioner) podsPending() bool {
-	for _, e := range p.pods.List(client.UnsafeDisableDeepCopy) {
-		if pending(e) {
-			return true
-		}
+	for range clusterpod.Provisionable(p.pods.Reader, client.UnsafeDisableDeepCopy) {
+		return true
 	}
 	return false
 }
 
 // pendingPodUIDs returns the UID of each pod that waits for the provisioner, as provisionablePods reads them.
 func (p *Provisioner) pendingPodUIDs() []types.UID {
-	return lo.Map(karpenterstate.ObjectsWhere(p.pods.List(client.UnsafeDisableDeepCopy), pending), func(pod *corev1.Pod, _ int) types.UID { return pod.UID })
+	var uids []types.UID
+	for _, e := range clusterpod.Provisionable(p.pods.Reader, client.UnsafeDisableDeepCopy) {
+		uids = append(uids, e.Object.UID)
+	}
+	return uids
 }
 
-// provisionablePods returns a copy of each provisionable pod the pod store holds, so that every pod the provisioner
-// decides about has an entry to hold the decision. The scheduler relaxes a pod's preferences in place, so it gets a
-// copy, never the store's object.
+// provisionablePods returns a copy of each provisionable pod the pod store holds, read in O(pending)
+// (clusterpod.Provisionable), so that every pod the provisioner decides about has an entry to hold the decision. The
+// scheduler relaxes a pod's preferences in place, so it gets a copy, never the store's object.
 func (p *Provisioner) provisionablePods() []*corev1.Pod {
-	return lo.Map(karpenterstate.ObjectsWhere(p.pods.List(client.UnsafeDisableDeepCopy), pending), func(pod *corev1.Pod, _ int) *corev1.Pod { return pod.DeepCopy() })
+	var pods []*corev1.Pod
+	for _, e := range clusterpod.Provisionable(p.pods.Reader, client.UnsafeDisableDeepCopy) {
+		pods = append(pods, e.Object.DeepCopy())
+	}
+	return pods
 }
 
 // consolidationWarnings potentially writes logs warning about possible unexpected interactions
@@ -810,7 +810,7 @@ func (p *Provisioner) getDaemonSetPods() []*corev1.Pod {
 	var pods []*corev1.Pod
 	for _, e := range p.daemonSets.List(client.UnsafeDisableDeepCopy) {
 		d := e.Object
-		pod := clusterpod.DaemonSetPod(p.pods.Reader, d)
+		pod := daemonset.Pod(p.pods.Reader, e)
 		if pod == nil {
 			pod = daemonsetutils.PodForDaemonSet(d.DeepCopy())
 		}

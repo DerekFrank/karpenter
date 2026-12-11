@@ -18,6 +18,7 @@ package cluster_test
 
 import (
 	"fmt"
+	"runtime"
 	"testing"
 	"time"
 
@@ -26,6 +27,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	clusterdaemonset "sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 )
 
 // daemonSetFixture is a store fixture with daemonSets DaemonSets, each with a pod bound to every Node.
@@ -125,4 +129,55 @@ func BenchmarkClusterDaemonSetChurn(b *testing.B) {
 			f.daemonSets[d] = ds
 		}
 	})
+}
+
+// BenchmarkDaemonSetPods reads each of 10 DaemonSets' newest pod, one bound to every Node, as each scheduling pass,
+// provisioning's or a consolidation simulation's, does (the provisioner's getDaemonSetPods); with churn, after one of
+// each DaemonSet's pods was replaced by a newer one, as a node's replacement does. A read is O(DaemonSets), whatever the
+// Nodes.
+func BenchmarkDaemonSetPods(b *testing.B) {
+	for _, churn := range []bool{false, true} {
+		for _, n := range []int{1000, 5000} {
+			b.Run(fmt.Sprintf("churn=%t/nodes=%d/ds=10", churn, n), func(b *testing.B) {
+				f := &daemonSetFixture{storeFixture: newStoreFixture(n, 0)}
+				defer f.cs.Close()
+				f.ingest()
+				created := time.Unix(1_700_000_000, 0)
+				for d := range 10 {
+					ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("ds-%d", d), Namespace: "kube-system",
+						UID: types.UID(fmt.Sprintf("ds-uid-%d", d)), Generation: 1}}
+					f.version(ds)
+					f.srcs.Put(ds)
+					f.daemonSets = append(f.daemonSets, ds)
+					for i, node := range f.nodes {
+						f.srcs.Put(f.daemonPod(ds, i, node.Name, 0, created))
+					}
+				}
+				runtime.GC()
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := range b.N {
+					if churn {
+						b.StopTimer()
+						node := i % n
+						for _, ds := range f.daemonSets {
+							f.srcs.Remove(f.daemonPod(ds, node, f.nodes[node].Name, i/n, created))
+							f.srcs.Put(f.daemonPod(ds, node, f.nodes[node].Name, i/n+1, created.Add(time.Duration(i+1)*time.Second)))
+						}
+						b.StartTimer()
+					}
+					read := 0
+					for _, e := range f.cs.DaemonSets.List(client.UnsafeDisableDeepCopy) {
+						if clusterdaemonset.Pod(f.cs.Pods.Reader, e) == nil {
+							b.Fatal("no pod")
+						}
+						read++
+					}
+					if read != len(f.daemonSets) {
+						b.Fatalf("read %d DaemonSets", read)
+					}
+				}
+			})
+		}
+	}
 }

@@ -149,10 +149,10 @@ func NewUsageReservations(held *state.Holds[string, string, *v1.NodePool, Derive
 // ReserveResources holds value, the most a NodeClaim could launch with and one resources.Node, as the contribution of
 // the NodeClaim nodeClaimName, which a caller is about to create, to its NodePool's Usage, without Usage exceeding a
 // limit, and returns the hold, or nil if it doesn't fit or the store doesn't hold the NodePool. Once the NodeClaim
-// counts a capacity, the largest it could launch with or its launched capacity (launchCapacity), or is deleting, its
-// own contribution replaces the hold in the commit that counts it. replacing names NodeClaims that count now and stop
-// counting before the new one launches, such as the candidates a disruption command replaces, so what they count is
-// credited. The caller Releases the hold if the create definitely failed, and otherwise leaves it to ReservationTTL.
+// counts its launched capacity, or is deleting, its own contribution replaces the hold in the commit that counts it.
+// replacing names NodeClaims that count now and stop counting before the new one launches, such as the candidates a
+// disruption command replaces, so what they count is credited. The caller Releases the hold if the create definitely
+// failed, and otherwise leaves it to ReservationTTL.
 func (n *UsageReservations) ReserveResources(nodeClaimName, nodePoolName string, limits, value corev1.ResourceList, replacing []string) *state.Hold {
 	// A refused Reserve returns a nil hold.
 	hold, _, _ := n.held.Reserve(nodeClaimName, []string{nodePoolName},

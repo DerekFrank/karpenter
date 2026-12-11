@@ -24,6 +24,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/overlay"
 
@@ -55,7 +57,7 @@ func New(g *state.Gate, from *overlay.Source, pods Pods) *Store {
 
 // ownerOf is the DaemonSet that controls a pod, or none.
 func ownerOf(_ types.NamespacedName, o state.Object[*corev1.Pod]) types.NamespacedName {
-	if owner := metav1.GetControllerOf(o.Object); owner != nil && owner.Kind == "DaemonSet" {
+	if owner := metav1.GetControllerOfNoCopy(o.Object); owner != nil && owner.Kind == "DaemonSet" {
 		return types.NamespacedName{Namespace: o.Object.Namespace, Name: owner.Name}
 	}
 	return types.NamespacedName{}
@@ -64,3 +66,17 @@ func ownerOf(_ types.NamespacedName, o state.Object[*corev1.Pod]) types.Namespac
 // Templates is each DaemonSet's Template, which a Node's daemon overhead reads from the DaemonSet's side: each
 // DaemonSet's selector resolves the Nodes it schedules to. Its In is its Subset of a DaemonSet store.
 var Templates = state.SubsetSpec[types.NamespacedName, *appsv1.DaemonSet, Derived, Template]{Of: templateOf}
+
+// Pod returns a copy of the DaemonSet's newest pod, a sample of its current template, or nil if pods holds none: its
+// Latest pod, read by key, while pods still holds it controlled by the DaemonSet, which is the newest it holds, so that
+// a scheduling pass reads each DaemonSet in O(1) whatever its pods; and only once that pod is gone or orphaned, until a
+// newer pod replaces it, the newest of the DaemonSet's pods left (pod.DaemonSetPod).
+func Pod(pods Pods, e Entry) *corev1.Pod {
+	key := types.NamespacedName{Namespace: e.Object.Namespace, Name: e.Object.Name}
+	if latest := e.Derived.Latest.Pod; latest != (types.NamespacedName{}) {
+		if p, ok := pods.Get(latest, client.UnsafeDisableDeepCopy); ok && ownerOf(latest, state.Object[*corev1.Pod]{Object: p.Object}) == key {
+			return p.Object.DeepCopy()
+		}
+	}
+	return pod.DaemonSetPod(pods, e.Object)
+}

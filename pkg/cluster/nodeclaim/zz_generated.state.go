@@ -7,8 +7,15 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
-	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
+
+// Equal reports whether a and b are equal, field by field.
+func (a priceInputs) Equal(b priceInputs) bool {
+	return a.nodeClaim == b.nodeClaim &&
+		a.nodeClassEvaluated == b.nodeClassEvaluated &&
+		a.priceOverlays == b.priceOverlays &&
+		a.pricedInstanceType.Equal(b.pricedInstanceType)
+}
 
 // Equal reports whether a and b are equal, field by field.
 func (a disruptionInputs) Equal(b disruptionInputs) bool {
@@ -44,8 +51,6 @@ type Store = state.Store[string, *v1.NodeClaim, Derived]
 var Fields = struct {
 	Linked             state.Field[Derived, LinkedNode]
 	Cost               state.Field[Derived, float64]
-	InstanceTypes      state.Field[Derived, state.Map[instancetype.Key, LaunchOption]]
-	LaunchCapacity     state.Field[Derived, resources.Resources]
 	PricedInstanceType state.Field[Derived, SharedInstanceType]
 	PriceOverlays      state.Field[Derived, state.Map[instancetype.OfferingKey, instancetype.PriceOverlays]]
 	NodeClassEvaluated state.Field[Derived, bool]
@@ -55,14 +60,12 @@ var Fields = struct {
 }{
 	Linked:             state.FieldAt(0, "nodeclaim.Derived.Linked", func(d *Derived) *LinkedNode { return &d.Linked }, func(a, b LinkedNode) bool { return a.Equal(b) }),
 	Cost:               state.FieldAt(1, "nodeclaim.Derived.Cost", func(d *Derived) *float64 { return &d.Cost }, func(a, b float64) bool { return a == b }),
-	InstanceTypes:      state.FieldAt(2, "nodeclaim.Derived.InstanceTypes", func(d *Derived) *state.Map[instancetype.Key, LaunchOption] { return &d.InstanceTypes }, func(a, b state.Map[instancetype.Key, LaunchOption]) bool { return a == b }),
-	LaunchCapacity:     state.FieldAt(3, "nodeclaim.Derived.LaunchCapacity", func(d *Derived) *resources.Resources { return &d.LaunchCapacity }, func(a, b resources.Resources) bool { return a.Equal(b) }),
-	PricedInstanceType: state.FieldAt(4, "nodeclaim.Derived.PricedInstanceType", func(d *Derived) *SharedInstanceType { return &d.PricedInstanceType }, func(a, b SharedInstanceType) bool { return a.Equal(b) }),
-	PriceOverlays: state.FieldAt(5, "nodeclaim.Derived.PriceOverlays", func(d *Derived) *state.Map[instancetype.OfferingKey, instancetype.PriceOverlays] {
+	PricedInstanceType: state.FieldAt(2, "nodeclaim.Derived.PricedInstanceType", func(d *Derived) *SharedInstanceType { return &d.PricedInstanceType }, func(a, b SharedInstanceType) bool { return a.Equal(b) }),
+	PriceOverlays: state.FieldAt(3, "nodeclaim.Derived.PriceOverlays", func(d *Derived) *state.Map[instancetype.OfferingKey, instancetype.PriceOverlays] {
 		return &d.PriceOverlays
 	}, func(a, b state.Map[instancetype.OfferingKey, instancetype.PriceOverlays]) bool { return a == b }),
-	NodeClassEvaluated: state.FieldAt(6, "nodeclaim.Derived.NodeClassEvaluated", func(d *Derived) *bool { return &d.NodeClassEvaluated }, func(a, b bool) bool { return a == b }),
-	Deleting:           state.HoldableFieldAt[string, string, *v1.NodeClaim, Derived](7, "nodeclaim.Derived.Deleting", func(d *Derived) *Deleting { return &d.Deleting }),
-	Nominations:        state.HoldableFieldAt[types.NamespacedName, string, *v1.NodeClaim, Derived](8, "nodeclaim.Derived.Nominations", func(d *Derived) *Nominations { return &d.Nominations }),
-	BufferPods:         state.HoldableFieldAt[string, string, *v1.NodeClaim, Derived](9, "nodeclaim.Derived.BufferPods", func(d *Derived) *BufferPodCount { return &d.BufferPods }),
+	NodeClassEvaluated: state.FieldAt(4, "nodeclaim.Derived.NodeClassEvaluated", func(d *Derived) *bool { return &d.NodeClassEvaluated }, func(a, b bool) bool { return a == b }),
+	Deleting:           state.HoldableFieldAt[string, string, *v1.NodeClaim, Derived](5, "nodeclaim.Derived.Deleting", func(d *Derived) *Deleting { return &d.Deleting }),
+	Nominations:        state.HoldableFieldAt[types.NamespacedName, string, *v1.NodeClaim, Derived](6, "nodeclaim.Derived.Nominations", func(d *Derived) *Nominations { return &d.Nominations }),
+	BufferPods:         state.HoldableFieldAt[string, string, *v1.NodeClaim, Derived](7, "nodeclaim.Derived.BufferPods", func(d *Derived) *BufferPodCount { return &d.BufferPods }),
 }

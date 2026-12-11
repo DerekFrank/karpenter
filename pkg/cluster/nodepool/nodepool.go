@@ -17,9 +17,7 @@ limitations under the License.
 package nodepool
 
 import (
-	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -49,18 +47,17 @@ import (
 //
 // +state:derived:store=NodePool,key=string,object=*v1.NodePool
 type Derived struct {
-	// Usage is what counts against the NodePool's resource limits: the launch capacity of each of its NodeClaims
-	// (launchCapacity), its status.capacity once it has launched and before then the largest capacity among the
-	// instance types it could launch as, and one resources.Node each; and, in place of a NodeClaim's own until it
-	// covers it, what's held for a NodeClaim a controller is about to create, by name: the most it could launch with,
-	// and one resources.Node (ReserveResources). A NodeClaim stops counting once it has a deletionTimestamp or its
+	// Usage is what counts against the NodePool's resource limits: the status.capacity of each of its NodeClaims, empty
+	// while it's in flight, and one resources.Node each; and, in place of a NodeClaim's own until it covers it, what's
+	// held for a NodeClaim a controller is about to create, by name: the most it could launch with, and one
+	// resources.Node (ReserveResources). A NodeClaim stops counting once it has a deletionTimestamp or its
 	// DisruptionReason condition is true. Admission reads only this.
 	//
 	// +state:holds
 	Usage Usage
 	// StatusUsage is the NodePool's status.resources: the status.capacity of each of its NodeClaims, launched or not,
-	// and one resources.Node each, without what's held or what an in-flight NodeClaim could launch with, so that a
-	// NodePool's published usage counts only what its NodeClaims launched, and drops as soon as one is on its way out.
+	// and one resources.Node each, without what's held, so that a NodePool's published usage counts only what its
+	// NodeClaims launched, and drops as soon as one is on its way out.
 	StatusUsage corev1.ResourceList // bounded: resource names
 	// NodeClaims counts the NodePool's NodeClaims, for its node limit and replicas, and the NodeClaims held for by name
 	// that a controller is about to create (ReserveReplicas, ReserveReplacements), each active until its NodeClaim
@@ -163,13 +160,12 @@ func NodeIndexes(legacyUnhealthy func(*corev1.Node) bool) (*state.Index[string, 
 func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader, matcher *repair.PolicyMatcher,
 	legacyUnhealthy func(*corev1.Node) bool, legacyByNodePool *state.Index[string, *corev1.Node, node.Derived, string]) (*Store, *node.Unhealthy[string]) {
 	expired := state.OnExpire(holds.CountExpiry(metrics.NodePoolHoldStore))
-	// Usage reads the largest capacity an in-flight NodeClaim could launch with from its own entry, so that a publish of
-	// an instance type that moves it recounts it one hop later. Usage, Disruption and Cost each read a subset of the
-	// NodeClaim's entry, so that a write of it that moves none of what they read, such as a pod binding to its Node,
-	// which moves its linked Node's usage alone, recomputes none of them.
+	// Usage, Disruption and Cost each read a subset of the NodeClaim's entry, so that a write of it that moves none of
+	// what they read, such as a pod binding to its Node, which moves its linked Node's usage alone, recomputes none of
+	// them.
 	opts := []state.StoreOption{state.WithGate(g), state.WithClock(clk), state.WithIndex(ByNodeClass),
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.SubsetOf(nodeClaims, usageInputsOf), nodePoolOfInputs[usageInputs],
-			nodeClaimUsageOf, Fields.Usage, expired)),
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimUsageOf,
+			Fields.Usage, expired)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,
 			Fields.StatusUsage)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimCountOf,
@@ -218,29 +214,6 @@ func nodePoolOfInputs[T claimInputs](_ string, in T) string {
 	return in.claim().Labels[v1.NodePoolLabelKey]
 }
 
-// usageInputs is the subset of a NodeClaim's entry its contribution to its NodePool's Usage reads: the NodeClaim and its
-// Derived.LaunchCapacity, which it counts until it launches (launchCapacity).
-//
-// +state:equal
-type usageInputs struct {
-	nodeClaim *v1.NodeClaim
-	largest   resources.Resources // bounded: resource names
-}
-
-func usageInputsOf(_ string, e nodeclaim.Entry) usageInputs {
-	return usageInputs{nodeClaim: e.Object, largest: e.Derived.LaunchCapacity}
-}
-
-func (in usageInputs) claim() *v1.NodeClaim { return in.nodeClaim }
-
-// launchCapacity is nodeclaim.LaunchCapacity of the entry in is the subset of.
-func (in usageInputs) launchCapacity() corev1.ResourceList {
-	if capacity := in.nodeClaim.Status.Capacity; len(capacity) > 0 {
-		return capacity
-	}
-	return corev1.ResourceList(in.largest)
-}
-
 // costInputs is the subset of a NodeClaim's entry its contribution to its NodePool's Cost reads: the NodeClaim, for its
 // NodePool, and its Derived.Cost.
 //
@@ -281,56 +254,66 @@ type Usage struct {
 	// CapacityCounted is whether Resources counts a capacity of the NodeClaim's, besides its resources.Node.
 	CapacityCounted bool
 	Deleting        bool
+	// capacity is a NodeClaim's own contribution, its status.capacity and one resources.Node, held by reference rather
+	// than copied into Resources, which a hold's contribution and the field hold.
+	capacity resources.Ref
 }
-
-// oneNode is the resources.Node of one node, parsed once rather than on each of the contributions that compute it.
-var oneNode = resource.MustParse("1")
 
 // newUsage returns the contribution of a NodeClaim that counts capacity and one resources.Node.
 func newUsage(capacity corev1.ResourceList) Usage {
-	return Usage{
-		Resources:       lo.Assign(capacity, corev1.ResourceList{resources.Node: oneNode}),
-		CapacityCounted: len(capacity) > 0,
-	}
+	return Usage{capacity: resources.Ref{List: capacity, Node: true}, CapacityCounted: len(capacity) > 0}
 }
 
-// nodeClaimUsageOf is a NodeClaim's contribution to its NodePool's Usage: its launch capacity (launchCapacity) and one
-// resources.Node, while it isn't deleting.
-func nodeClaimUsageOf(_ string, in usageInputs) Usage {
-	if nodeclaim.DeletingForLimits(in.nodeClaim) {
+// nodeClaimUsageOf is a NodeClaim's contribution to its NodePool's Usage: its status.capacity and one resources.Node,
+// while it isn't deleting.
+func nodeClaimUsageOf(_ string, o nodeclaim.Object) Usage {
+	if nodeclaim.DeletingForLimits(o.Object) {
 		return Usage{Deleting: true}
 	}
-	return newUsage(in.launchCapacity())
+	return newUsage(o.Object.Status.Capacity)
 }
 
 // Update returns f with c's resources in place of prev's.
 func (c Usage) Update(f Usage, prev Usage) Usage {
-	return Usage{Resources: resources.Resources(c.Resources).UpdateList(f.Resources, resources.Resources(prev.Resources))}
+	if c.sameResources(prev) {
+		return Usage{Resources: f.Resources}
+	}
+	return Usage{Resources: resources.Sum(f.Resources, [2]resources.Ref{{List: c.Resources}, c.capacity},
+		[2]resources.Ref{{List: prev.Resources}, prev.capacity})}
+}
+
+// sameResources returns whether c and o count the same resources, as both a NodeClaim's own contributions, by
+// reference, or both copied, as holds are.
+func (c Usage) sameResources(o Usage) bool {
+	if len(c.Resources) == 0 && len(o.Resources) == 0 {
+		return c.capacity.Equal(o.capacity)
+	}
+	return c.capacity.Zero() && o.capacity.Zero() && resources.Resources(c.Resources).Equal(resources.Resources(o.Resources))
 }
 
 func (c Usage) Equal(o Usage) bool {
-	return c.CapacityCounted == o.CapacityCounted && c.Deleting == o.Deleting && resources.Resources(c.Resources).Equal(resources.Resources(o.Resources))
+	return c.CapacityCounted == o.CapacityCounted && c.Deleting == o.Deleting && c.sameResources(o)
 }
 
-// Covers returns whether the NodeClaim's own contribution counts what was held for it: once it counts a capacity, the
-// largest it could launch with or its launched capacity, or never will, since it's deleting. Until then what's held,
-// the most it could launch with, counts in its place.
+// Covers returns whether the NodeClaim's own contribution counts what was held for it: once it counts its launched
+// capacity, or never will, since it's deleting. Until then what's held, the most it could launch with, counts in its
+// place.
 func (c Usage) Covers(Usage) bool { return c.CapacityCounted || c.Deleting }
 
 // statusUsage is a NodeClaim's contribution to its NodePool's StatusUsage: its status.capacity and one resources.Node,
 // while it isn't deleting. Nothing holds StatusUsage.
-type statusUsage struct{ usage resources.Resources }
+type statusUsage struct{ usage resources.Ref }
 
 // nodeClaimStatusUsageOf is a NodeClaim's contribution to its NodePool's StatusUsage.
 func nodeClaimStatusUsageOf(_ string, o nodeclaim.Object) statusUsage {
 	if nodeclaim.DeletingForLimits(o.Object) {
 		return statusUsage{}
 	}
-	return statusUsage{usage: resources.Resources(newUsage(o.Object.Status.Capacity).Resources)}
+	return statusUsage{usage: resources.Ref{List: o.Object.Status.Capacity, Node: true}}
 }
 
 func (c statusUsage) Update(f corev1.ResourceList, prev statusUsage) corev1.ResourceList {
-	return c.usage.UpdateList(f, prev.usage)
+	return c.usage.Update(f, prev.usage)
 }
 
 func (c statusUsage) Equal(o statusUsage) bool { return c.usage.Equal(o.usage) }

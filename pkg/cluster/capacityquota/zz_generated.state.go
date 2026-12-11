@@ -36,6 +36,5 @@ var Fields = struct {
 func (a quotaInputs) Equal(b quotaInputs) bool {
 	return a.nodeClaim == b.nodeClaim &&
 		a.node == b.node &&
-		a.requirements.Equal(b.requirements) &&
-		a.largest.Equal(b.largest)
+		a.requirements.Equal(b.requirements)
 }

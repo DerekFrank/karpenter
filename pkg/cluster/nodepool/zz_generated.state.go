@@ -117,12 +117,6 @@ func (x NodeClaimCounts) Covers(NodeClaimCounts) bool {
 }
 
 // Equal reports whether a and b are equal, field by field.
-func (a usageInputs) Equal(b usageInputs) bool {
-	return a.nodeClaim == b.nodeClaim &&
-		a.largest.Equal(b.largest)
-}
-
-// Equal reports whether a and b are equal, field by field.
 func (a costInputs) Equal(b costInputs) bool {
 	return a.nodeClaim == b.nodeClaim &&
 		a.cost == b.cost

@@ -44,6 +44,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	clusterdaemonset "sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
@@ -1107,6 +1108,39 @@ var _ = Describe("NodeClaimsLaunched", func() {
 	})
 })
 
+var _ = Describe("Provisionable Pods", func() {
+	provisionable := func() []string {
+		var names []string
+		for _, e := range clusterpod.Provisionable(cs.Pods.Reader, client.UnsafeDisableDeepCopy) {
+			names = append(names, e.Object.Name)
+		}
+		return names
+	}
+	It("should list the pods that wait for the provisioner, until they bind", func() {
+		waiting, other := test.UnschedulablePod(), test.UnschedulablePod()
+		unmarked := test.Pod() // pending, which the kube-scheduler hasn't marked unschedulable
+		ExpectApplied(ctx, env.Client, waiting, other, unmarked)
+		Eventually(provisionable).Should(ConsistOf(waiting.Name, other.Name))
+
+		node := test.Node()
+		ExpectApplied(ctx, env.Client, node)
+		ExpectManualBinding(ctx, env.Client, waiting, node)
+		Eventually(provisionable).Should(ConsistOf(other.Name))
+
+		ExpectDeleted(ctx, env.Client, other)
+		Eventually(provisionable).Should(BeEmpty())
+	})
+	It("should list a pod once the kube-scheduler marks it unschedulable", func() {
+		pod := test.Pod()
+		ExpectApplied(ctx, env.Client, pod)
+		Consistently(provisionable).Should(BeEmpty())
+
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable}}
+		ExpectApplied(ctx, env.Client, pod)
+		Eventually(provisionable).Should(ConsistOf(pod.Name))
+	})
+})
+
 var _ = Describe("DaemonSet Pods", func() {
 	It("should have no pod for a DaemonSet with none", func() {
 		daemonset := test.DaemonSet(
@@ -1115,7 +1149,7 @@ var _ = Describe("DaemonSet Pods", func() {
 			}},
 		)
 		ExpectApplied(ctx, env.Client, daemonset)
-		Consistently(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset) }).Should(BeNil())
+		Consistently(func() *corev1.Pod { return daemonSetPod(daemonset) }).Should(BeNil())
 	})
 	It("should return a DaemonSet's pod once it's created", func() {
 		daemonset := test.DaemonSet(
@@ -1213,7 +1247,7 @@ var _ = Describe("DaemonSet Pods", func() {
 
 		// The DaemonSet goes with its last pod, though the DaemonSet itself remains.
 		ExpectDeleted(ctx, env.Client, older)
-		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset) }).Should(BeNil())
+		Eventually(func() *corev1.Pod { return daemonSetPod(daemonset) }).Should(BeNil())
 	})
 	It("should drop the DaemonSet's pod once the pod is orphaned", func() {
 		daemonset := test.DaemonSet()
@@ -1222,13 +1256,32 @@ var _ = Describe("DaemonSet Pods", func() {
 			APIVersion: "apps/v1", Kind: "DaemonSet", Name: daemonset.Name, UID: daemonset.UID, Controller: new(true),
 		}}}})
 		ExpectApplied(ctx, env.Client, pod)
-		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset) }).ShouldNot(BeNil())
+		Eventually(func() *corev1.Pod { return daemonSetPod(daemonset) }).ShouldNot(BeNil())
 
 		// The garbage collector orphans a deleted DaemonSet's pods by dropping their owner reference.
 		ExpectDeleted(ctx, env.Client, daemonset)
 		pod.OwnerReferences = nil
 		ExpectApplied(ctx, env.Client, pod)
-		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset) }).Should(BeNil())
+		Eventually(func() *corev1.Pod { return daemonSetPod(daemonset) }).Should(BeNil())
+	})
+	It("should sample the newest pod left once the newest is orphaned from a DaemonSet that remains", func() {
+		daemonset := test.DaemonSet()
+		ExpectApplied(ctx, env.Client, daemonset)
+		owned := func() *corev1.Pod {
+			return test.UnschedulablePod(test.PodOptions{ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "DaemonSet", Name: daemonset.Name, UID: daemonset.UID, Controller: new(true),
+			}}}})
+		}
+		older, newer := owned(), owned()
+		ExpectApplied(ctx, env.Client, older)
+		time.Sleep(time.Second) // Making sure the two pods have different creationTime
+		ExpectApplied(ctx, env.Client, newer)
+		Eventually(func() string { return daemonSetPodName(daemonset) }).Should(Equal(newer.Name))
+
+		// The DaemonSet's Latest still names the orphaned pod, which no longer samples it.
+		newer.OwnerReferences = nil
+		ExpectApplied(ctx, env.Client, newer)
+		Eventually(func() string { return daemonSetPodName(daemonset) }).Should(Equal(older.Name))
 	})
 	It("should have no pod for a DaemonSet once it and its pod are deleted", func() {
 		daemonset := test.DaemonSet(
@@ -1259,7 +1312,7 @@ var _ = Describe("DaemonSet Pods", func() {
 
 		ExpectDeleted(ctx, env.Client, daemonset, daemonsetPod)
 
-		Eventually(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset) }).Should(BeNil())
+		Eventually(func() *corev1.Pod { return daemonSetPod(daemonset) }).Should(BeNil())
 	})
 	It("should return only pods the DaemonSet owns", func() {
 		daemonset := test.DaemonSet(
@@ -1274,7 +1327,7 @@ var _ = Describe("DaemonSet Pods", func() {
 			},
 		})
 		ExpectApplied(ctx, env.Client, lo.Map(otherPods, func(p *corev1.Pod, _ int) client.Object { return p })...)
-		Consistently(func() *corev1.Pod { return clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset) }).Should(BeNil())
+		Consistently(func() *corev1.Pod { return daemonSetPod(daemonset) }).Should(BeNil())
 	})
 })
 
@@ -1582,16 +1635,25 @@ func expectViewResources(node *corev1.Node, want corev1.ResourceList, read func(
 func expectDaemonSetPod(daemonset *appsv1.DaemonSet, pod *corev1.Pod) {
 	GinkgoHelper()
 	Eventually(func(g Gomega) {
-		got := clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset)
+		got := daemonSetPod(daemonset)
 		g.Expect(got).ToNot(BeNil())
 		g.Expect(got.ObjectMeta).To(Equal(pod.ObjectMeta))
 		g.Expect(got.Spec).To(Equal(pod.Spec))
 	}).Should(Succeed())
 }
 
+// daemonSetPod is cluster state's newest pod of the DaemonSet, as a scheduling pass reads it, or nil for none.
+func daemonSetPod(daemonset *appsv1.DaemonSet) *corev1.Pod {
+	e, ok := cs.DaemonSets.Get(client.ObjectKeyFromObject(daemonset), client.UnsafeDisableDeepCopy)
+	if !ok {
+		return nil
+	}
+	return clusterdaemonset.Pod(cs.Pods.Reader, e)
+}
+
 // daemonSetPodName is the name of cluster state's newest pod of the DaemonSet, or "" for none.
 func daemonSetPodName(daemonset *appsv1.DaemonSet) string {
-	if pod := clusterpod.DaemonSetPod(cs.Pods.Reader, daemonset); pod != nil {
+	if pod := daemonSetPod(daemonset); pod != nil {
 		return pod.Name
 	}
 	return ""

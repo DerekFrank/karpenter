@@ -53,7 +53,7 @@ may write it, and how controllers start on it.
   The indexes other packages read are
   package-level descriptors in their kind's subpackage, read against its
   `Reader` (`nodeclaim.ByProviderID`, `node.ByProviderID`, `pod.ByNode`,
-  `pod.ByNamespacedNode`, `pod.ByDaemonSet`, `pod.BySimulatedNodeClaim`).
+  `pod.ByBoundNamespace`, `pod.ByDaemonSet`, `pod.BySimulatedNodeClaim`).
   `cluster.New` builds it once, where the operator is wired
   (`kwok/main.go`), over an `overlay.Client` that overlays `cluster.Kinds`,
   and overlays the cloud provider's `GetSupportedNodeClasses` on it. A field

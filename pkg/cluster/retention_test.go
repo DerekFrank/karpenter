@@ -30,7 +30,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -64,9 +63,10 @@ func claimHeldOnlyFields(f *storeFixture) {
 // Each spec measures the heap a store retains per object, after a collection, against the same objects written in
 // their final version alone, each in a fixture of its own.
 var _ = Describe("Retention", func() {
-	It("should retain no launch options of a NodeClaim created in flight once it launches", func() {
-		// NodeClaims whose requirements name 600 published instance types, as a scale-out's do: each in-flight entry
-		// holds a map of 600 launch options, which it drops as it launches.
+	It("should retain nothing of a NodeClaim's in-flight version once it launches", func() {
+		// NodeClaims whose requirements name 600 published instance types, as a scale-out's do: no entry, index or
+		// DerivedField input may keep the in-flight version, or anything derived from its instance types, once it
+		// launches.
 		const instanceTypes, nodeClaims = 600, 500
 		names := make([]string, instanceTypes)
 		its := make(cloudprovider.InstanceTypes, instanceTypes)
@@ -95,8 +95,6 @@ var _ = Describe("Retention", func() {
 				if inFlight {
 					f.version(nc)
 					f.srcs.Put(nc)
-					got, _ := f.cs.NodeClaims.Get(nc.Name, client.UnsafeDisableDeepCopy)
-					Expect(got.Derived.InstanceTypes.Len()).To(Equal(instanceTypes))
 					nc = nc.DeepCopy()
 					nc.Spec.Requirements[0].Values = names
 				}
@@ -105,8 +103,6 @@ var _ = Describe("Retention", func() {
 				nc.StatusConditions().SetTrue(v1.ConditionTypeLaunched)
 				f.version(nc)
 				f.srcs.Put(nc)
-				got, _ := f.cs.NodeClaims.Get(nc.Name, client.UnsafeDisableDeepCopy)
-				Expect(got.Derived.InstanceTypes.Len()).To(BeZero())
 			}
 			n := (heapInuse() - before) / nodeClaims
 			runtime.KeepAlive(f)
@@ -114,7 +110,7 @@ var _ = Describe("Retention", func() {
 		}
 		launched, inFlight := retained(false), retained(true)
 		GinkgoWriter.Printf("HeapInuse retained per launched NodeClaim: %d B created launched, %d B created in flight\n", launched, inFlight)
-		// A map of a NodeClaim's 600 launch options takes over 50KB.
+		// Anything kept per instance type the NodeClaim names, 600 of them, takes over 32KB.
 		Expect(inFlight-launched).To(BeNumerically("<=", 32<<10), "the heap a NodeClaim created in flight retains once launched, beyond one created launched")
 	})
 	It("should retain no superseded version of a pod created pending and then bound and updated", func() {

@@ -19,6 +19,7 @@ limitations under the License.
 package pod
 
 import (
+	"iter"
 	"time"
 
 	"github.com/samber/lo"
@@ -108,20 +109,24 @@ func (p *Progresses) Record(key types.NamespacedName, progress Progress) {
 var (
 	// ByNode indexes the pods by spec.nodeName.
 	ByNode = state.IndexOn(func(_ types.NamespacedName, e Entry) []string {
-		return lo.Ternary(e.Object.Spec.NodeName != "", []string{e.Object.Spec.NodeName}, nil)
-	})
-	// ByNamespacedNode indexes the pods bound to a Node by their namespace and spec.nodeName. A namespace's bound pods
-	// are those under it on each Node, so a reader of a namespace's pods reads it Node by Node, rather than the index
-	// holding every pod of a namespace under one value, whose keys each pod created or deleted in it would copy.
-	ByNamespacedNode = state.IndexOn(func(_ types.NamespacedName, e Entry) []NamespacedNode {
 		if e.Object.Spec.NodeName == "" {
 			return nil
 		}
-		return []NamespacedNode{{Namespace: e.Object.Namespace, Node: e.Object.Spec.NodeName}}
+		return []string{e.Object.Spec.NodeName}
+	})
+	// ByBoundNamespace indexes the pods bound to a Node by their namespace, so that a reader of a namespace's bound
+	// pods, such as a topology group counting the pods it selects, reads them in O(its pods), whatever the Nodes. A
+	// namespace of many pods holds their keys in a persistent set, so a pod created or deleted in it copies O(log n) of
+	// them.
+	ByBoundNamespace = state.IndexOn(func(_ types.NamespacedName, e Entry) []string {
+		if e.Object.Spec.NodeName == "" {
+			return nil
+		}
+		return []string{e.Object.Namespace}
 	})
 	// ByDaemonSet indexes the pods by the DaemonSet that controls them, whose newest pod DaemonSetPod samples.
 	ByDaemonSet = state.IndexOn(func(_ types.NamespacedName, e Entry) []types.NamespacedName {
-		if owner := metav1.GetControllerOf(e.Object); owner != nil && owner.Kind == "DaemonSet" {
+		if owner := metav1.GetControllerOfNoCopy(e.Object); owner != nil && owner.Kind == "DaemonSet" {
 			return []types.NamespacedName{{Namespace: e.Object.Namespace, Name: owner.Name}}
 		}
 		return nil
@@ -131,9 +136,44 @@ var (
 	// BySimulatedNodeClaim indexes the pods by Derived.Scheduling.NodeClaim: the NodeClaim the provisioner's most recent
 	// scheduling simulation of each placed it on.
 	BySimulatedNodeClaim = state.IndexOn(func(_ types.NamespacedName, e Entry) []string {
-		return lo.Ternary(e.Derived.Scheduling.NodeClaim != "", []string{e.Derived.Scheduling.NodeClaim}, nil)
+		if e.Derived.Scheduling.NodeClaim == "" {
+			return nil
+		}
+		return []string{e.Derived.Scheduling.NodeClaim}
+	})
+	// byProvisionable indexes the pods that wait for the provisioner (IsProvisionable) under one value, so that a pass
+	// reads them (Provisionable) in O(pending), whatever the pods bound.
+	byProvisionable = state.IndexOn(func(_ types.NamespacedName, e Entry) []provisionable {
+		if !IsProvisionable(e.Object) {
+			return nil
+		}
+		return waiting
 	})
 )
+
+// provisionable is the one value byProvisionable indexes a pod under.
+type provisionable struct{}
+
+// waiting is a waiting pod's values in byProvisionable, shared, never changed.
+var waiting = []provisionable{{}}
+
+// IsProvisionable returns whether the pod waits for the provisioner: it's unbound, and provisionable
+// (podutils.IsProvisionable).
+func IsProvisionable(pod *corev1.Pod) bool {
+	return pod.Spec.NodeName == "" && podutils.IsProvisionable(pod)
+}
+
+// Provisionable returns the pods that wait for the provisioner (IsProvisionable), read from pods' byProvisionable, in
+// O(pending). It takes the options Reader.List does. The index's keys may be older than an entry, so it re-checks each.
+func Provisionable(pods Reader, opts ...client.ListOption) iter.Seq2[types.NamespacedName, Entry] {
+	return func(yield func(types.NamespacedName, Entry) bool) {
+		for k, e := range byProvisionable.List(pods, provisionable{}, opts...) {
+			if IsProvisionable(e.Object) && !yield(k, e) {
+				return
+			}
+		}
+	}
+}
 
 // New returns the pod store, which follows from, the newest version of each pod. It carries each PVC's driver to the
 // Volumes of the pods that mount it: the pods whose mounted claims contain the PVC, a selector the PVC store's
@@ -149,8 +189,8 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) 
 		},
 		Fields.Volumes)
 	return state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived](from, state.WithGate(g), state.WithClock(clk),
-		state.WithIndex(ByNode), state.WithIndex(ByNamespacedNode), state.WithIndex(ByDaemonSet), state.WithIndex(byClaim),
-		state.WithIndex(BySimulatedNodeClaim), state.WithDerived(volumes))
+		state.WithIndex(ByNode), state.WithIndex(ByBoundNamespace), state.WithIndex(ByDaemonSet), state.WithIndex(byClaim),
+		state.WithIndex(BySimulatedNodeClaim), state.WithIndex(byProvisionable), state.WithDerived(volumes))
 }
 
 // MountedClaims returns the PVCs a pod mounts, by namespaced name.
@@ -178,15 +218,21 @@ type UsageInputs struct {
 	Volumes state.Versioned[state.Map[types.NamespacedName, pvc.Driver]]
 }
 
-// NamespacedNode is a namespace on a Node: the pods of the namespace bound to the Node.
-type NamespacedNode struct {
-	Namespace string
-	Node      string
+// SchedulingOf returns what the provisioner decided about pod: its entry's Derived.Scheduling, if pods holds a pod of
+// its UID, and none otherwise.
+func SchedulingOf(pods Reader, pod *corev1.Pod) SchedulingFields {
+	e, ok := pods.Get(client.ObjectKeyFromObject(pod), client.UnsafeDisableDeepCopy)
+	if !ok || e.Object.UID != pod.UID {
+		return SchedulingFields{}
+	}
+	return e.Derived.Scheduling
 }
 
 // DaemonSetPod returns a copy of the DaemonSet's newest pod, a sample of its current template, or nil if cluster
-// state holds none, read from pods' ByDaemonSet. A pod samples its DaemonSet until it's gone, or until the garbage
-// collector orphans it from a DaemonSet deleted without its pods.
+// state holds none, read from pods' ByDaemonSet, which it ranges whole: a scheduling pass reads it through
+// daemonset.Pod, which reads the DaemonSet's Latest pod by key, and comes here only once that pod is gone. A pod
+// samples its DaemonSet until it's gone, or until the garbage collector orphans it from a DaemonSet deleted without its
+// pods.
 func DaemonSetPod(pods Reader, daemonSet *appsv1.DaemonSet) *corev1.Pod {
 	var newest *corev1.Pod
 	for _, e := range ByDaemonSet.List(pods, client.ObjectKeyFromObject(daemonSet), client.UnsafeDisableDeepCopy) {

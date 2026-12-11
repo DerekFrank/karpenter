@@ -61,11 +61,13 @@ type Topology struct {
 	// excludedPods are the pod UIDs of pods that are excluded from counting.  This is used so we can simulate
 	// moving pods to prevent them from being double counted.
 	excludedPods sets.Set[string]
-	// nodes and pods are the Node and pod stores, the pods read by namespace and Node (ByNamespacedNode), from which
+	// nodes and pods are the Node and pod stores, the pods read by namespace (ByBoundNamespace), from which
 	// each group counts the pods it selects on each Node, so that it reads the pods and their Nodes from stores alike.
 	nodes     clusternode.Reader
 	pods      clusterpod.Reader
 	nodeViews []nodeclaim.NodeView
+	// boundPods are the pods bound to a Node in each namespace a group has counted, read once (boundPodsIn).
+	boundPods map[string][]*corev1.Pod
 }
 
 func NewTopology(
@@ -89,6 +91,7 @@ func NewTopology(
 		topologyGroups:        map[uint64]*TopologyGroup{},
 		inverseTopologyGroups: map[uint64]*TopologyGroup{},
 		excludedPods:          sets.New[string](),
+		boundPods:             map[string][]*corev1.Pod{},
 	}
 
 	// these are the pods that we intend to schedule, so if they are currently in the cluster we shouldn't count them for
@@ -359,6 +362,24 @@ func (t *Topology) updateInverseAntiAffinity(ctx context.Context, pod *corev1.Po
 	return nil
 }
 
+// boundPodsIn returns the pods bound to a Node in namespace ns, the pod store's own, read-only: read from the store's
+// ByBoundNamespace once per Topology, so that each of the namespace's groups ranges them rather than reading every
+// entry from the store again.
+func (t *Topology) boundPodsIn(ns string) []*corev1.Pod {
+	if pods, ok := t.boundPods[ns]; ok {
+		return pods
+	}
+	var pods []*corev1.Pod
+	for _, e := range clusterpod.ByBoundNamespace.List(t.pods, ns, client.UnsafeDisableDeepCopy) {
+		// the index's keys may be older than the pod: re-check that it's still bound
+		if e.Object.Spec.NodeName != "" {
+			pods = append(pods, e.Object)
+		}
+	}
+	t.boundPods[ns] = pods
+	return pods
+}
+
 // countDomains initializes the topology group by registereding any well known domains and performing pod counts
 // against the cluster for any existing pods.
 func (t *Topology) countDomains(tg *TopologyGroup) error {
@@ -387,28 +408,28 @@ func (t *Topology) countDomains(tg *TopologyGroup) error {
 		}
 	}
 
-	// count the pods the group selects on each Node, from each of its namespaces: the pod store's own, read-only. A pod
-	// bound to a Node the Node store doesn't hold isn't counted: pods that cannot be evicted can be leaked in the API
-	// Server after a Node is removed. Since pod bindings are immutable, these pods cannot be recovered, and will be
-	// deleted by the pod lifecycle garbage collector. These pods are not running, and should not impact future topology
-	// calculations.
-	selector := client.MatchingLabelsSelector{Selector: TopologySelector(tg.rawSelector)}
-	for name, e := range t.nodes.List(client.UnsafeDisableDeepCopy) {
-		counted := 0
-		for ns := range tg.namespaces {
-			for _, p := range clusterpod.ByNamespacedNode.List(t.pods, clusterpod.NamespacedNode{Namespace: ns, Node: name}, selector, client.UnsafeDisableDeepCopy) {
-				// the index's keys may be older than the pod: re-check that it's still bound here
-				if p.Object.Spec.NodeName != name || IgnoredForTopology(p.Object) {
-					continue
-				}
-				// pod is excluded for counting purposes
-				if t.excludedPods.Has(string(p.Object.UID)) {
-					continue
-				}
-				counted++
+	// count the pods the group selects on each Node, from each of its namespaces' bound pods, in O(their pods).
+	selector := TopologySelector(tg.rawSelector)
+	counts := map[string]int{} // by Node name
+	for ns := range tg.namespaces {
+		for _, p := range t.boundPodsIn(ns) {
+			if !selector.Matches(labels.Set(p.Labels)) || IgnoredForTopology(p) {
+				continue
 			}
+			// pod is excluded for counting purposes
+			if t.excludedPods.Has(string(p.UID)) {
+				continue
+			}
+			counts[p.Spec.NodeName]++
 		}
-		if counted == 0 {
+	}
+	for name, counted := range counts {
+		// A pod bound to a Node the Node store doesn't hold isn't counted: pods that cannot be evicted can be leaked in
+		// the API Server after a Node is removed. Since pod bindings are immutable, these pods cannot be recovered, and
+		// will be deleted by the pod lifecycle garbage collector. These pods are not running, and should not impact
+		// future topology calculations.
+		e, ok := t.nodes.Get(name, client.UnsafeDisableDeepCopy)
+		if !ok {
 			continue
 		}
 		// The Node store's own Node, read-only, and its requirements, derived once from its labels.
