@@ -24,6 +24,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/awslabs/operatorpkg/state"
+
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
@@ -177,8 +179,8 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 		// Static NodePools aren't reactively scheduled, so repair can't simulate a replacement — it mirrors StaticDrift.
 		if candidate.OwnedByStaticNodePool() {
 			np := candidate.NodePool
-			e, _ := r.nodePools.Get(np.Name)
-			active := e.Derived.CreatedNodeClaims.Active
+			e, _ := r.nodePools.Get(np.Name, state.WithoutHolds())
+			active := e.Derived.NodeClaims.Active
 
 			// Skip until scale-down completes: a replacement would just be surplus the deprovisioner deletes.
 			if int64(active) > lo.FromPtr(np.Spec.Replicas) {

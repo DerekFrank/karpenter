@@ -22,6 +22,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -82,9 +83,9 @@ func (d *StaticDrift) ComputeCommands(ctx context.Context, disruptionBudgetMappi
 
 		limit, ok := np.Spec.Limits[resources.Node]
 		nodeLimit := lo.Ternary(ok, limit.Value(), int64(math.MaxInt64))
-		// Current nodes, including in-flight ones
-		nodePool, _ := d.nodePools.Get(npName)
-		runningNodes := nodePool.Derived.CreatedNodeClaims.Active
+		// Current nodes, including in-flight ones, without what's held for NodeClaims about to be created
+		nodePool, _ := d.nodePools.Get(npName, state.WithoutHolds())
+		runningNodes := nodePool.Derived.NodeClaims.Active
 
 		// We dont want to disrupt nodes until scale down is complete
 		if int64(runningNodes) > lo.FromPtr(np.Spec.Replicas) {

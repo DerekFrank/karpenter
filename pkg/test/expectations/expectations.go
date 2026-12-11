@@ -39,6 +39,7 @@ import (
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/singleton"
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2" //nolint:revive
 	. "github.com/onsi/gomega"    //nolint:revive
@@ -1254,9 +1255,11 @@ func ConsistentlyExpectNodePoolCounts(nodePools *nodepool.Store, npName string, 
 
 func nodePoolCounts(nodePools *nodepool.Store, npName string, r, d, reservedNodes int) func(Gomega) {
 	return func(g Gomega) {
+		// What's held for NodeClaims about to be created counts as active in NodeClaims, and not in NodeClaims read
+		// without holds. The two reads are a moment apart, which the Eventually that runs this retries past.
 		e, _ := nodePools.Get(npName)
-		// What's held for NodeClaims about to be created counts as active in NodeClaims, and not in CreatedNodeClaims.
-		running, deleting := e.Derived.CreatedNodeClaims.Active, e.Derived.CreatedNodeClaims.Deleting
+		unheld, _ := nodePools.Get(npName, state.WithoutHolds())
+		running, deleting := unheld.Derived.NodeClaims.Active, unheld.Derived.NodeClaims.Deleting
 		reserved := e.Derived.NodeClaims.Active - running
 		g.Expect(e.Derived.NodeClaims.Deleting).To(Equal(deleting), "deleting, held")
 		g.Expect(running).To(Equal(r), "running")

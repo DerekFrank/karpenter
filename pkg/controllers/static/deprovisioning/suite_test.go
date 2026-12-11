@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -234,6 +235,39 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			Expect(env.Client.List(ctx, existingNodeClaims)).To(Succeed())
 			Expect(existingNodeClaims.Items).To(HaveLen(2))
 			ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 0)
+		})
+		It("should count the NodePool's NodeClaims alone, not the replacements held for", func() {
+			nodePool := test.StaticNodePool()
+			nodePool.Spec.Replicas = new(int64(2))
+			nodeClaims, nodes := test.NodeClaimsAndNodes(2, v1.NodeClaim{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels: map[string]string{
+						v1.NodePoolLabelKey:            nodePool.Name,
+						v1.NodeInitializedLabelKey:     "true",
+						corev1.LabelInstanceTypeStable: "stable.instance",
+					},
+				},
+				Status: v1.NodeClaimStatus{
+					Capacity: corev1.ResourceList{
+						corev1.ResourceCPU:    resource.MustParse("10"),
+						corev1.ResourceMemory: resource.MustParse("1000Mi"),
+					},
+				},
+			})
+			ExpectApplied(ctx, env.Client, nodePool, nodeClaims[0], nodeClaims[1], nodes[0], nodes[1])
+			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{nodes[0], nodes[1]}, []*v1.NodeClaim{nodeClaims[0], nodeClaims[1]})
+			replacements, overReplicas := cs.Replicas.ReserveReplacements(nodePool.Name, 2, 10, 1)
+			Expect(overReplicas).To(BeFalse())
+			Expect(replacements).To(HaveLen(1))
+			DeferCleanup(replacements.Release)
+			// Held, the NodePool has 3 active NodeClaims, over its 2 replicas; it has 2.
+			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 1)
+
+			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
+			existingNodeClaims := &v1.NodeClaimList{}
+			Expect(env.Client.List(ctx, existingNodeClaims)).To(Succeed())
+			Expect(existingNodeClaims.Items).To(HaveLen(2), "deprovisioned for a replacement held for")
+			ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 1)
 		})
 		It("should only consider running nodeclaims and not deleting nodeclaims", func() {
 			nodePool := test.StaticNodePool()
@@ -921,7 +955,7 @@ var _ = Describe("Static Deprovisioning Wakes", func() {
 		ExpectApplied(ctx, env.Client, nodePool)
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its replicas")
 	})
-	It("should not wake for a NodePool whose deleting NodeClaims or reservations change", func() {
+	It("should not wake for a NodePool whose deleting NodeClaims change", func() {
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 1, 0)
@@ -932,12 +966,43 @@ var _ = Describe("Static Deprovisioning Wakes", func() {
 		ExpectDeleted(ctx, env.Client, nodeClaim)
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 0)
 		Consistently(func() []string { return drain(queue) }).Should(BeEmpty(), "want nothing for the NodePool's deleting NodeClaim going away")
-
+	})
+	It("should wake for a NodePool whose active NodeClaims are held for, as the count it wakes on moves held", func() {
 		reservations := cs.Replicas.ReserveReplicas(nodePool.Name, 1, 10)
 		Expect(reservations).To(HaveLen(1))
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 1)
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its held count")
+		ExpectQuiet(queue)
 		reservations.Release()
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 0)
-		Consistently(func() []string { return drain(queue) }).Should(BeEmpty(), "want nothing for the NodePool's reservation")
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its held count released")
+	})
+	It("should wake for a NodePool whose held replacements become NodeClaims after its replicas were lowered, though its held count stays", func() {
+		ExpectApplied(ctx, env.Client, nodeClaim)
+		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its new NodeClaim")
+		ExpectQuiet(queue)
+		replacements, overReplicas := cs.Replicas.ReserveReplacements(nodePool.Name, 1, 10, 1)
+		Expect(overReplicas).To(BeFalse())
+		Expect(replacements).To(HaveLen(1))
+		DeferCleanup(replacements.Release)
+		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 1)
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its held replacement")
+		ExpectQuiet(queue)
+		nodePool.Spec.Replicas = new(int64(0))
+		ExpectApplied(ctx, env.Client, nodePool)
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its lowered replicas")
+		ExpectQuiet(queue)
+
+		// The replacement's NodeClaim counts in place of its hold: the held count stays at 2, and the count without
+		// holds, which Reconcile deprovisions from, rises from 1 to 2.
+		replacement := test.NodeClaim(v1.NodeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: replacements[0].NodeClaimName, Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}},
+			Status:     v1.NodeClaimStatus{ProviderID: test.RandomProviderID()},
+		})
+		ExpectApplied(ctx, env.Client, replacement)
+		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 0)
+		Expect(statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name).NodeClaims.Active).To(Equal(2), "held, as it was")
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for the NodeClaims its count without holds gained")
 	})
 })

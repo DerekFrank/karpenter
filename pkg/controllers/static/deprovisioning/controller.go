@@ -79,8 +79,10 @@ type Controller struct {
 }
 
 // activeNodeClaims are a static NodePool's active NodeClaims, which are what it deprovisions down to, and its replicas.
-// The count comes from NodePools, where a NodeClaim stops being active once it's deleting or disrupted.
-// Static is whether the NodePool is a static NodePool of the cloud provider, the only kind it has a count for.
+// The count comes from NodePools, where a NodeClaim stops being active once it's deleting or disrupted. The Source
+// compares it held and without holds, and Reconcile reads it without, so a replacement held for that becomes a real
+// NodeClaim, which moves only the count without holds, wakes it. Static is whether the NodePool is a static NodePool
+// of the cloud provider, the only kind it has a count for.
 //
 // +state:equal
 type activeNodeClaims struct {
@@ -96,7 +98,7 @@ func (c *Controller) activeNodeClaimsOf(_ string, e clusternodepool.Entry) activ
 	if np == nil || !nodepoolutils.IsManaged(np, c.cloudProvider) || !nodepoolutils.IsStatic(np) {
 		return activeNodeClaims{}
 	}
-	return activeNodeClaims{Static: true, Active: e.Derived.CreatedNodeClaims.Active, Replicas: lo.FromPtr(np.Spec.Replicas)}
+	return activeNodeClaims{Static: true, Active: e.Derived.NodeClaims.Active, Replicas: lo.FromPtr(np.Spec.Replicas)}
 }
 
 func NewController(kubeClient writer.Client, nodePools *clusternodepool.Store, nodeClaims *nodeclaim.Store, nodes clusternode.Reader, pods *clusterpod.Store,
@@ -131,8 +133,9 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
-	nodePool, _ := c.nodePools.Get(np.Name)
-	runningNodeClaims := nodePool.Derived.CreatedNodeClaims.Active
+	// The NodePool's NodeClaims alone, without what's held for those about to be created.
+	nodePool, _ := c.nodePools.Get(np.Name, karpenterstate.WithoutHolds())
+	runningNodeClaims := nodePool.Derived.NodeClaims.Active
 	desiredReplicas := lo.FromPtr(np.Spec.Replicas)
 	// To avoid race conditions between deprovisioning and the disruption controller,
 	// we only include running NodeClaims when counting for deprovisioning purposes.
