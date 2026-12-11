@@ -18,7 +18,6 @@ package test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -31,7 +30,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -498,39 +496,6 @@ func (c *SyncingClient) DeleteAllOf(ctx context.Context, obj client.Object, opts
 	return nil
 }
 
-// Apply waits for the object the apply configuration names, as the API server has it.
-func (c *SyncingClient) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-	target, err := c.applyTarget(obj)
-	if err != nil {
-		return err
-	}
-	if err := c.writer.Apply(ctx, obj, opts...); err != nil {
-		return err
-	}
-	return c.refreshed(ctx, target)
-}
-
-// applyTarget is the object an apply configuration names, which a write of it waits for as the API server has it.
-func (c *SyncingClient) applyTarget(obj runtime.ApplyConfiguration) (client.Object, error) {
-	raw, err := json.Marshal(obj)
-	if err != nil {
-		return nil, err
-	}
-	u := &unstructured.Unstructured{}
-	if err := u.UnmarshalJSON(raw); err != nil {
-		return nil, err
-	}
-	var target client.Object = u
-	if typed, err := c.Scheme().New(u.GroupVersionKind()); err == nil {
-		if o, ok := typed.(client.Object); ok {
-			o.SetNamespace(u.GetNamespace())
-			o.SetName(u.GetName())
-			target = o
-		}
-	}
-	return target, nil
-}
-
 func (c *SyncingClient) Status() client.SubResourceWriter { return c.SubResource("status") }
 
 func (c *SyncingClient) SubResource(subResource string) client.SubResourceClient {
@@ -568,18 +533,6 @@ func (s *syncingSubResourceClient) Patch(ctx context.Context, obj client.Object,
 		return s.parent.refreshed(ctx, obj)
 	}
 	return s.parent.written(ctx, obj)
-}
-
-// Apply waits for the object the apply configuration names, as the API server has it.
-func (s *syncingSubResourceClient) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-	target, err := s.parent.applyTarget(obj)
-	if err != nil {
-		return err
-	}
-	if err := s.SubResourceClient.Apply(ctx, obj, opts...); err != nil {
-		return err
-	}
-	return s.parent.refreshed(ctx, target)
 }
 
 func resourceVersion(obj client.Object) uint64 {
