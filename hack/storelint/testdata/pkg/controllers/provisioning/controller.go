@@ -22,7 +22,7 @@ type Controller struct {
 }
 
 func NewController(s *cluster.State) *Controller {
-	s.DeriveHealth(func(string) bool { return true })                 // want `s.DeriveHealth is a pkg/cluster builder of a store, a DerivedField or an index: call it from a controller's Register`
+	s.DeriveHealth(func(string) bool { return true })                 // want `s.DeriveHealth is a builder of a store, a DerivedField or an index: call it from a controller's Register`
 	_ = state.NewStore[string, *corev1.Node, nodeclaim.Derived]()     // want `state.NewStore builds a store`
 	_ = state.LabelIndexOn[string, *corev1.Node, nodeclaim.Derived]() // want `state.LabelIndexOn builds a store`
 	_ = s.Healthy()
@@ -35,7 +35,7 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	c.state.DeriveHealth(func(string) bool { return true })
 	_ = state.IndexOn(func(string, nodeclaim.Entry) []string { return nil }) // want `state.IndexOn builds a store`
 	c.nominations = nodeclaim.Fields.Nominations.Holds(c.state.NodeClaims)
-	return m.Add(c.state.NodeClaims) // want `c.state.NodeClaims is a shared store: only cluster.State.RegisterHydrators adds it to the manager`
+	return m.Add(c.state.NodeClaims) // want `c.state.NodeClaims is a store: a Gate's RegisterHydrators adds it to the manager`
 }
 
 // Reconcile writes cluster state other than through the holds it claims.
@@ -79,6 +79,3 @@ func (c *Controller) subsets() {
 	_ = state.SubsetOf(c.state.NodeClaims.Reader, func(string, nodeclaim.Entry) cluster.Marked { return cluster.Marked{} }) // want `Marked.Equal is hand-written`
 	_ = state.SubsetOf(c.state.NodeClaims.Reader, func(string, nodeclaim.Entry) cluster.Inputs { return cluster.Inputs{} })
 }
-
-// spelled spells out a state type.
-var spelled state.Entry[*corev1.Node, nodeclaim.Derived] // want `spells out state.Entry`

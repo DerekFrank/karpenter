@@ -231,6 +231,8 @@ type Sources interface {
 // provider is the one source of the NodeClass kinds; the client must not have written them yet. ctx carries the options
 // derived fields read, such as the feature gates that decide a pod's disruption cost, and cloudProvider's node classes
 // decide which NodeClaims the NodeClaim store holds.
+//
+//statelint:wiring
 func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[Options]) State {
 	o := option.Resolve(opts...)
 	nodeClassKinds := lo.Map(cloudProvider.GetSupportedNodeClasses(), func(nodeClass status.Object, _ int) client.Object { return nodeClass })

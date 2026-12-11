@@ -229,7 +229,7 @@ var (
 // quota, a quota appearing, or going, re-checks every source against that quota in the commit that writes it, so no
 // reader sees a quota enforced without what it selects counted.
 //
-//storelint:builder
+//statelint:builder
 func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader) *Store {
 	// The NodeClaims' DerivedField of Used is the first, so it's the one Used's holds are for.
 	inputs := state.SubsetOf(nodeClaims, quotaInputsOf)

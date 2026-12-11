@@ -46,7 +46,7 @@ type Pods = pod.Reader
 //
 // The store is the DaemonSets, by namespaced name: an object store, with each one's Latest pod.
 //
-//storelint:builder
+//statelint:builder
 func New(g *state.Gate, from *overlay.Source, pods Pods) *Store {
 	latest := state.DerivedFieldOf(state.ObjectSubset(pods), ownerOf, latestOf,
 		Fields.Latest)

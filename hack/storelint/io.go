@@ -20,7 +20,6 @@ import (
 	"go/ast"
 	"go/types"
 
-	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/typeutil"
 )
 
@@ -34,25 +33,29 @@ type hydrator struct{}
 func (*hydrator) AFact()         {}
 func (*hydrator) String() string { return "hydrator" }
 
-// constructsHydrator is the fact hydratornew exports of a pkg/cluster type marked //storelint:hydrator, as hydratorwrite
-// exports hydrator: an analyzer's fact types are its own.
-type constructsHydrator struct{}
-
-func (*constructsHydrator) AFact()         {}
-func (*constructsHydrator) String() string { return "hydrator" }
-
 // apiWrites are the methods of a client, or of its Status() or SubResource() writer, that write the API server.
 var apiWrites = map[string]bool{"Create": true, "Update": true, "Patch": true, "Delete": true, "DeleteAllOf": true}
 
 // evictions are the methods of client-go's eviction clients, which evict a pod.
 var evictions = map[string]bool{"Evict": true, "EvictV1": true, "EvictV1beta1": true}
 
-// checkHydratorWrites exports the hydrator fact of pkg/cluster's types marked //storelint:hydrator, and reports, in
-// pkg/controllers, tests included, a call of a store's Feed or of a hydrator's method: controllers write cluster state
-// only through the holds they claim.
+// checkHydrators exports the hydrator fact of pkg/cluster's types marked //storelint:hydrator, and reports a hydrator a
+// controller constructs or calls: a controller writes cluster state only through the holds it claims.
+func checkHydrators(c *checker) {
+	if inCluster(c.pass.Pkg.Path()) {
+		typeSpecs(c.pass, func(ts *ast.TypeSpec, doc *ast.CommentGroup) {
+			if tn, ok := c.pass.TypesInfo.Defs[ts.Name].(*types.TypeName); ok && docHas(doc, hydratorDirective) {
+				c.pass.ExportObjectFact(tn, new(hydrator))
+			}
+		})
+	}
+	checkHydratorWrites(c)
+	checkHydratorConstructors(c)
+}
+
+// checkHydratorWrites reports, in pkg/controllers, tests included, a call of a store's Feed or of a hydrator's method.
 func checkHydratorWrites(c *checker) {
 	pass := c.pass
-	exportHydrators(pass, func() analysis.Fact { return new(hydrator) })
 	if !inControllers(pkgPath(pass.Pkg)) {
 		return
 	}
@@ -79,26 +82,12 @@ func checkHydratorWrites(c *checker) {
 	})
 }
 
-// exportHydrators exports fact, a new hydrator fact, of the package's types marked //storelint:hydrator, if it's
-// pkg/cluster or a subpackage of it.
-func exportHydrators(pass *analysis.Pass, fact func() analysis.Fact) {
-	if !inCluster(pass.Pkg.Path()) {
-		return
-	}
-	typeSpecs(pass, func(ts *ast.TypeSpec, doc *ast.CommentGroup) {
-		if tn, ok := pass.TypesInfo.Defs[ts.Name].(*types.TypeName); ok && docHas(doc, hydratorDirective) {
-			pass.ExportObjectFact(tn, fact())
-		}
-	})
-}
-
 // checkHydratorConstructors reports, outside pkg/cluster, tests and pkg/test, a call of a hydrator's constructor: a
 // pkg/cluster function or method that returns a type marked //storelint:hydrator, such as prediction.NewWriter. A
 // hydrator's constructor is exported for cluster.State.RegisterHydrators, which builds the operator's hydrators, and for
 // pkg/test's helpers, which build those a spec drives; a controller never holds one.
 func checkHydratorConstructors(c *checker) {
 	pass := c.pass
-	exportHydrators(pass, func() analysis.Fact { return new(constructsHydrator) })
 	if path := pkgPath(pass.Pkg); inCluster(path) || inTestHelpers(path) {
 		return
 	}
@@ -114,7 +103,7 @@ func checkHydratorConstructors(c *checker) {
 		results := fn.Type().(*types.Signature).Results()
 		for i := range results.Len() {
 			if rn, ok := namedOf(results.At(i).Type()); ok && inCluster(rn.Obj().Pkg().Path()) &&
-				pass.ImportObjectFact(rn.Origin().Obj(), new(constructsHydrator)) {
+				pass.ImportObjectFact(rn.Origin().Obj(), new(hydrator)) {
 				c.reportf(call.Pos(), "%s builds %s, a hydrator: only cluster.State.RegisterHydrators builds one, and pkg/test's helpers for a spec", types.ExprString(call.Fun), rn.Obj().Name())
 				return
 			}

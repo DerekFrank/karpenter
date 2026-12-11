@@ -56,7 +56,7 @@ type Derived struct {
 // one toward UnlaunchedNodeClaims until it launches and toward LaunchedNodeClaims from then on; and of the unmanaged
 // Nodes from nodes.
 //
-//storelint:builder
+//statelint:builder
 func New(nodeClaims nodeclaim.Reader, nodes node.Reader) *Store {
 	launched := func(o nodeclaim.Object) bool { return nodeclaim.Launched(nodeclaim.Entry{Object: o.Object}) }
 	return state.NewStore[Cluster, struct{}, Derived](

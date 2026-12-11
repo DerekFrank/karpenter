@@ -18,16 +18,12 @@ type Derived struct {
 // LinkedNode is the Node a NodeClaim links.
 type LinkedNode struct{ Node *corev1.Node }
 
-// Nominations is a contribution into itself.
-type Nominations int
+// Nominations is a contribution into itself, whose Update state-gen writes.
+//
+// +state:contribution
+type Nominations int // want Nominations:"equal"
 
-func (n Nominations) Update(f Nominations, prev Nominations) Nominations { return f + n - prev }
-func (n Nominations) Equal(o Nominations) bool                           { return n == o }
-func (n Nominations) Covers(Nominations) bool                            { return n != 0 }
-
-// Usage is a contribution into itself.
-type Usage int
-
-func (u Usage) Update(f Usage, prev Usage) Usage { return f + u - prev }
-func (u Usage) Equal(o Usage) bool               { return u == o }
-func (u Usage) Covers(Usage) bool                { return u != 0 }
+// Usage is a contribution into itself, whose Update state-gen writes.
+//
+// +state:contribution
+type Usage int // want Usage:"equal"

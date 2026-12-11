@@ -90,7 +90,7 @@ func BudgetOf(key types.NamespacedName, pdb *policyv1.PodDisruptionBudget) *Budg
 // The store is the PDBs, by namespaced name: an object store, which derives each one's Budget from its own spec and
 // status.
 //
-//storelint:builder
+//statelint:builder
 func New(g *state.Gate, from *overlay.Source) *Store {
 	return state.NewObjectStore[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived](from, g, state.WithDerived(budgets))
 }

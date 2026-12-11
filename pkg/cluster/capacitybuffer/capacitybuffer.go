@@ -73,7 +73,7 @@ var (
 // The store is the CapacityBuffers, by namespaced name: an object store, indexed by the PodTemplate (ByPodTemplate) or
 // the workload (ByWorkload) each resolves its pod shape from.
 //
-//storelint:builder
+//statelint:builder
 func New(g *state.Gate, from *overlay.Source) *Store {
 	return state.NewObjectStore[types.NamespacedName, *autoscalingv1beta1.CapacityBuffer, Derived](from, g,
 		state.WithIndex(ByPodTemplate), state.WithIndex(ByWorkload))

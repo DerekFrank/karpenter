@@ -178,7 +178,7 @@ func Provisionable(pods Reader) iter.Seq2[types.NamespacedName, Entry] {
 // DerivedField resolves through byClaim, so that a pod that starts mounting a PVC gets its driver in its own write, and
 // a PVC's driver changes only the pods that mount it.
 //
-//storelint:builder
+//statelint:builder
 func New(g *state.Gate, clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) *Store {
 	volumes := state.DerivedFieldOf(state.ObjectSubset(pvcs),
 		func(key types.NamespacedName, _ state.Object[pvc.Driver]) state.GenericSelector[types.NamespacedName] {

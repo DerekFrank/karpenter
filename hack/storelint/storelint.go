@@ -19,29 +19,19 @@ limitations under the License.
 // statelint (github.com/awslabs/operatorpkg/state/lint), which cmd runs alongside. Each rule is an analyzer of its own,
 // in Analyzers, and Analyzer runs them all:
 //
-//   - buildsite: a store, DerivedField or index descriptor is built in pkg/cluster, a subpackage of it, or a test.
-//   - buildercall: outside pkg/cluster, a pkg/cluster builder, a function or method marked //storelint:builder, is
-//     called only from a controller's Register(context.Context, manager.Manager) error method, or a test. In
-//     pkg/cluster, an exported function or method that calls a state builder or a marked one is marked (cluster.New
-//     aside).
-//   - storeadd: a shared store is added to a manager only by cluster.State's RegisterHydrators.
-//   - nodefacts: outside pkg/cluster, a node fact NodeView owns is read through the NodeView, not from a node entry.
-//   - hydratorwrite: pkg/controllers never calls a hydrator's write API: a store's Feed, or a method of a pkg/cluster
-//     type marked //storelint:hydrator.
-//   - hydratornew: outside pkg/cluster, tests and pkg/test's helpers, nothing calls a hydrator's constructor, a
-//     pkg/cluster function or method that returns a type marked //storelint:hydrator, such as prediction.NewWriter.
-//   - clusterio: pkg/cluster makes no API writes, publishes no events, and takes no client or recorder that could.
-//   - spelledout: a state.Reader or state.Entry is named by the kind's generated alias.
-//   - subsetvalue: a SubsetOf's value is a +state:equal type, whose Equal is generated.
-//   - readclient: outside pkg/cluster, pkg/operator, the wiring (pkg/controllers' controllers.go, kwok/), pkg/test,
-//     test/ and hack/, no non-test declaration holds what reads the API server: a client.Client, a client.Reader, a
-//     cache, anything with a client.Reader's List, or a field indexer. A Deprecated helper kept for the providers is
-//     exempt.
+//   - boundary: pkg/cluster owns the state and the API server's reads, and controllers own its writes. Outside
+//     pkg/cluster and tests, nothing builds a store, a DerivedField or an index. Outside pkg/cluster, pkg/operator,
+//     the wiring (pkg/controllers' controllers.go, kwok/), pkg/test, test/ and hack/, no non-test declaration holds
+//     what reads the API server: a client.Client, a client.Reader, a cache, anything with a client.Reader's List, or
+//     a field indexer, but a Deprecated helper kept for the providers. Outside pkg/cluster, pkg/test and tests,
+//     nothing constructs a hydrator, a type marked //storelint:hydrator, and pkg/controllers, tests included, never
+//     calls one, nor a store's Feed: a controller writes cluster state only through the holds it claims. And
+//     pkg/cluster makes no API writes, publishes no events, and takes no client or recorder that could.
+//   - nodeview: outside pkg/cluster, a node fact NodeView owns is read through the NodeView, not from a node entry.
 //
 // An object a pkg/cluster value shares with a store, such as a NodeClaim entry's Derived.Linked.Node, a NodeView's
 // NodeClaim() or Node(), or an entry a pkg/cluster function returns, is neither passed to a client write nor written
-// through: Shared names them to statelint's clientwrite, statusconditions and heldwrite, which Statelint, the statelint
-// rules cmd runs, follow.
+// through: Shared names them to statelint's readonly, which Statelint, the statelint rules cmd runs, follows.
 //
 // A controller of pkg/controllers registers with a manager whose GetClient, GetAPIReader, GetCache and GetFieldIndexer
 // panic, and with GetCache a builder's For, Owns and Watches: controllers.NewControllers wraps each.
@@ -68,7 +58,6 @@ const (
 	testPkg        = karpenterPkg + "/pkg/test"
 	nodePkg        = clusterPkg + "/node"
 	nodeClaimPkg   = clusterPkg + "/nodeclaim"
-	managerPkg     = "sigs.k8s.io/controller-runtime/pkg/manager"
 	clientPkg      = "sigs.k8s.io/controller-runtime/pkg/client"
 	eventsPkg      = karpenterPkg + "/pkg/events"
 	// generatedFile is the file the state generator writes a package's aliases, Fields and Equals to.
@@ -87,24 +76,16 @@ func (c *checker) reportf(pos token.Pos, format string, args ...any) {
 	c.pass.Report(analysis.Diagnostic{Pos: pos, Category: c.rule, Message: fmt.Sprintf(format, args...)})
 }
 
-// rule is one of the package's rules: its analyzer's name, what it checks, the facts it exports, and the check.
+// rule is one of the package's rules: its analyzer's name, what it checks, the facts it exports, and its checks.
 type rule struct {
 	name, doc string
 	facts     []analysis.Fact
-	check     func(*checker)
+	checks    []func(*checker)
 }
 
 var rules = []rule{
-	{name: "buildsite", doc: "reports a store, DerivedField or index built outside pkg/cluster and tests", check: checkBuildSites},
-	{name: "buildercall", doc: "reports a pkg/cluster builder called outside a controller's Register and tests", facts: []analysis.Fact{new(builds)}, check: checkBuilderCalls},
-	{name: "storeadd", doc: "reports a shared store added to a manager outside cluster.State's RegisterHydrators", check: checkStoreAdds},
-	{name: "nodefacts", doc: "reports a node fact NodeView owns read straight from a node entry outside pkg/cluster", check: checkNodeEntryFields},
-	{name: "hydratorwrite", doc: "reports a hydrator's write API called from pkg/controllers", facts: []analysis.Fact{new(hydrator)}, check: checkHydratorWrites},
-	{name: "hydratornew", doc: "reports a hydrator's constructor called outside pkg/cluster, pkg/test and tests", facts: []analysis.Fact{new(constructsHydrator)}, check: checkHydratorConstructors},
-	{name: "clusterio", doc: "reports an API write, or a client that can write, in pkg/cluster", check: checkClusterIO},
-	{name: "spelledout", doc: "reports a spelled-out state.Reader or state.Entry rather than the kind's generated alias", check: checkSpelledOut},
-	{name: "readclient", doc: "reports a client.Reader, client.Client, cache or field indexer held outside pkg/cluster, pkg/operator and the wiring", check: checkReadClients},
-	{name: "subsetvalue", doc: "reports a SubsetOf value that isn't a +state:equal type, and a hand-written Equal of one", facts: []analysis.Fact{new(equalMarked)}, check: checkSubsetValues},
+	{name: "boundary", doc: "reports state built, the API server read or a hydrator used outside pkg/cluster, or an API write in it", facts: []analysis.Fact{new(hydrator)}, checks: []func(*checker){checkBuildSites, checkReadClients, checkHydrators, checkClusterIO}},
+	{name: "nodeview", doc: "reports a node fact NodeView owns read straight from a node entry outside pkg/cluster", checks: []func(*checker){checkNodeEntryFields}},
 }
 
 // Analyzers are the package's rules, an analyzer each.
@@ -125,7 +106,7 @@ var Analyzers = func() []*analysis.Analyzer {
 // Analyzer runs every rule of the package.
 var Analyzer = &analysis.Analyzer{
 	Name:     "storelint",
-	Doc:      "checks Karpenter's layout of cluster state: where stores are built, registered and written, and how they're named",
+	Doc:      "checks Karpenter's layout of cluster state: that pkg/cluster alone builds it and reads the API server, controllers alone write the API server, and node facts are read through their NodeView",
 	Requires: []*analysis.Analyzer{inspect.Analyzer},
 	FactTypes: func() []analysis.Fact {
 		var out []analysis.Fact
@@ -140,7 +121,9 @@ var Analyzer = &analysis.Analyzer{
 func runRules(pass *analysis.Pass, rs ...rule) error {
 	in := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	for _, r := range rs {
-		r.check(&checker{pass: pass, in: in, rule: r.name})
+		for _, check := range r.checks {
+			check(&checker{pass: pass, in: in, rule: r.name})
+		}
 	}
 	return nil
 }
@@ -201,18 +184,8 @@ func namedOf(t types.Type) (*types.Named, bool) {
 	return n, ok && n.Obj().Pkg() != nil
 }
 
-// enclosingFunc returns the function declaration the innermost node of stack is in, or nil at package level.
-func enclosingFunc(stack []ast.Node) *ast.FuncDecl {
-	for i := len(stack) - 1; i >= 0; i-- {
-		if fn, ok := stack[i].(*ast.FuncDecl); ok {
-			return fn
-		}
-	}
-	return nil
-}
-
 // docHas returns whether a doc comment carries a line that starts with directive: a //-directive, such as
-// //storelint:hydrator, as the comment itself, or a marker, such as +state:equal, as its text.
+// //storelint:hydrator, as the comment itself.
 func docHas(doc *ast.CommentGroup, directive string) bool {
 	if doc == nil {
 		return false

@@ -20,6 +20,7 @@ import (
 type State struct {
 	NodeClaims *state.Store[string, *corev1.Node, nodeclaim.Derived]
 	Publisher  *Publisher
+	gate       *state.Gate
 	reader     client.Reader
 	source     *overlay.Source
 	kube       client.Client    // want `client.Client can write the API server`
@@ -30,6 +31,8 @@ type State struct {
 }
 
 // New builds the state every controller is given, where the operator is wired, so it carries no builds fact.
+//
+//statelint:wiring
 func New(source *overlay.Source) *State {
 	return &State{NodeClaims: state.NewObjectStore[string, *corev1.Node, nodeclaim.Derived](source, state.NewGate()), source: source}
 }
@@ -37,7 +40,7 @@ func New(source *overlay.Source) *State {
 // DeriveHealth is a builder: it builds an index by a controller's policy, through a function of the package, and is
 // marked, so it carries the builds fact.
 //
-//storelint:builder
+//statelint:builder
 func (s *State) DeriveHealth(unhealthy func(string) bool) { s.deriveHealth(unhealthy) } // want DeriveHealth:"builds"
 
 func (s *State) deriveHealth(func(string) bool) {
@@ -45,7 +48,7 @@ func (s *State) deriveHealth(func(string) bool) {
 }
 
 // DeriveUnmarked builds an index, and isn't marked.
-func (s *State) DeriveUnmarked() { // want `DeriveUnmarked builds a store, a DerivedField or an index: mark it //storelint:builder`
+func (s *State) DeriveUnmarked() { // want `DeriveUnmarked builds a store, a DerivedField or an index: mark it //statelint:builder`
 	_ = state.IndexOn(func(string, nodeclaim.Entry) []string { return nil })
 }
 
@@ -55,27 +58,14 @@ func (s *State) Healthy() bool {
 	return ok
 }
 
-// RegisterHydrators starts the shared stores.
-func (s *State) RegisterHydrators(_ context.Context, m manager.Manager) error {
-	return m.Add(s.NodeClaims)
-}
-
-// RegisterControllers is the one entry point a controller is registered through, which adds no store.
+// RegisterControllers is the one entry point a controller is registered through, the gate's.
 func (s *State) RegisterControllers(ctx context.Context, m manager.Manager, cs ...controller.Controller) error {
-	if err := m.Add(s.NodeClaims); err != nil { // want `s.NodeClaims is a shared store: only cluster.State.RegisterHydrators adds it to the manager`
-		return err
-	}
-	for _, c := range cs {
-		if err := c.Register(ctx, m); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.gate.Register(ctx, m, cs...)
 }
 
-// Start isn't State's RegisterHydrators.
+// Start adds a store to the manager itself, which the gate does.
 func (s *State) Start(m manager.Manager) error {
-	return m.Add(s.NodeClaims) // want `s.NodeClaims is a shared store: only cluster.State.RegisterHydrators adds it to the manager`
+	return m.Add(s.NodeClaims) // want `s.NodeClaims is a store: a Gate's RegisterHydrators adds it to the manager`
 }
 
 // Write writes the API server, which pkg/cluster never does.
@@ -116,7 +106,7 @@ func (s *State) own(v *NodeView) {
 // Publisher publishes instance types into cluster state from outside the informers.
 //
 //storelint:hydrator
-type Publisher struct { // want Publisher:"hydrator" Publisher:"hydrator"
+type Publisher struct { // want Publisher:"hydrator"
 	store *state.Store[string, *corev1.Node, nodeclaim.Derived]
 }
 
@@ -160,21 +150,4 @@ func (s *State) subsets() {
 	_ = state.SubsetOf(s.NodeClaims.Reader, func(string, nodeclaim.Entry) Raw { return Raw{} }) // want `state.SubsetOf's value Raw isn't a \+state:equal type`
 	_ = state.SubsetOf(s.NodeClaims.Reader, func(string, nodeclaim.Entry) Marked { return Marked{} })
 	_ = state.ObjectSubset(s.NodeClaims.Reader)
-}
-
-// spelled names the state types by the kind's aliases, and spells them out.
-func spelled(
-	_ nodeclaim.Reader,
-	_ nodeclaim.Entry,
-	_ state.Reader[string, *corev1.Node, nodeclaim.Derived], // want `spells out state.Reader`
-	_ *state.Store[string, *corev1.Node, nodeclaim.Derived],
-) {
-}
-
-// generic spells out the state types of its own type parameters.
-func generic[K comparable, O, D any](_ state.Reader[K, O, D], _ state.Entry[O, D]) {}
-
-// Pair is a generic type that spells out a state type of its own type parameters.
-type Pair[O any] struct {
-	Entry state.Entry[O, nodeclaim.Derived]
 }

@@ -29,24 +29,46 @@ import (
 )
 
 // TestRules checks each rule with a passing and a failing case, on testdata that builds on the real state package,
-// controller-runtime and k8s.io/api: where stores are built and pkg/cluster builders called, shared stores added to the
-// manager, objects pkg/cluster values share written, node facts read from node entries, controllers registered,
-// hydrators written from pkg/controllers, hydrators built outside pkg/cluster and pkg/test, API writes from pkg/cluster,
-// spelled-out state types, and SubsetOf values without a generated Equal.
+// controller-runtime and k8s.io/api: boundary's stores built outside pkg/cluster, API readers held outside the wiring,
+// hydrators built and called from pkg/controllers and API writes from pkg/cluster; nodeview's node facts read from node
+// entries; and, through Shared, statelint's readonly of objects pkg/cluster values share, and its derived and gate as
+// Karpenter's pkg/cluster marks them.
 func TestRules(t *testing.T) {
-	analysistest.Run(t, module(t), withHeld, "./...")
+	analysistest.Run(t, module(t), withStatelint, "./...")
 }
 
-// withHeld runs storelint's rules and the statelint rules of Statelint that follow the objects a store holds, which
-// storelint.Shared names pkg/cluster's shared objects to, on one pass, for one run to check the testdata's wants.
-var withHeld = &analysis.Analyzer{
-	Name:      "withheld",
-	Doc:       "runs storelint and statelint's clientwrite, statusconditions and heldwrite, configured with storelint.Shared",
-	Requires:  storelint.Analyzer.Requires,
-	FactTypes: storelint.Analyzer.FactTypes,
+// TestNames checks the rules' names, which -<rule>=false and a diagnostic's category name.
+func TestNames(t *testing.T) {
+	var got []string
+	for _, a := range storelint.Analyzers {
+		got = append(got, a.Name)
+	}
+	if want := []string{"boundary", "nodeview"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("rules are %v, want %v", got, want)
+	}
+}
+
+// statelintRules are the statelint rules withStatelint runs: those that need no SSA.
+var statelintRules = map[string]bool{"readonly": true, "derived": true, "gate": true}
+
+// withStatelint runs storelint's rules and statelintRules of Statelint, configured with storelint.Shared, on one pass,
+// for one run to check the testdata's wants.
+var withStatelint = &analysis.Analyzer{
+	Name:     "withstatelint",
+	Doc:      "runs storelint and statelint's readonly, derived and gate, configured with storelint.Shared",
+	Requires: storelint.Analyzer.Requires,
+	FactTypes: func() []analysis.Fact {
+		facts := storelint.Analyzer.FactTypes
+		for _, a := range storelint.Statelint {
+			if statelintRules[a.Name] {
+				facts = append(facts, a.FactTypes...)
+			}
+		}
+		return facts
+	}(),
 	Run: func(pass *analysis.Pass) (any, error) {
 		for _, a := range storelint.Statelint {
-			if a.Name == "clientwrite" || a.Name == "statusconditions" || a.Name == "heldwrite" {
+			if statelintRules[a.Name] {
 				if _, err := a.Run(pass); err != nil {
 					return nil, err
 				}

@@ -127,7 +127,7 @@ var Fields = NodeFields
 // from this store, through UnmanagedNodes. A controller that matches a NodeClaim to its Nodes by providerID,
 // and so needs every Node with it, linked or not, reads them through ByProviderID.
 //
-//storelint:builder
+//statelint:builder
 func New(ctx context.Context, g *state.Gate, from *overlay.Source, pods pod.Reader, csiNodes CSINodeReader, daemonSets daemonset.Reader,
 	volumeAttachments volumeattachment.Reader, matcher *repair.PolicyMatcher) *Store {
 	options := []state.StoreOption{

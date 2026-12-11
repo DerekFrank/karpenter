@@ -25,9 +25,8 @@ import (
 	"golang.org/x/tools/go/types/typeutil"
 )
 
-// Shared names the objects pkg/cluster's values share with a store, which statelint's clientwrite, statusconditions
-// and heldwrite follow besides those a read returns: outside pkg/cluster, whose own values they are,
-// a field of a value of a type pkg/cluster declares, such as a NodeClaim entry's Derived.Linked.Node; a NodeView's
+// Shared names the objects pkg/cluster's values share with a store, which statelint's readonly follows besides those a
+// read returns: outside pkg/cluster, whose own values they are, a field of a value of a type pkg/cluster declares, such as a NodeClaim entry's Derived.Linked.Node; a NodeView's
 // NodeClaim() or Node(); and what a pkg/cluster function or method returns, its entries, such as NodePools.LaunchedNodes',
 // or the objects a range over it yields, such as NodePools.UnlaunchedNodeClaims'. A Set* method of a pkg/cluster type
 // writes its own value, not a store's object.

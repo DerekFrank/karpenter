@@ -163,7 +163,7 @@ func (w *Writer) RecordEvent(source types.NamespacedName, version string, e even
 // NewStore returns an empty prediction store, which resolves pods' owners through kubeClient. cluster.New builds the
 // operator's, WithPredictions; a spec builds its own.
 //
-//storelint:builder
+//statelint:builder
 func NewStore(kubeClient client.Reader) *Store {
 	return &Store{
 		records:     records.New(),

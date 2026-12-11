@@ -53,7 +53,7 @@ type Derived struct{}
 // feeds. Each PVC's driver carries to the Volumes of the pods that mount it (pod.New's volumes), which a pod's
 // contribution to its Node's usage reads. It joins g, which closes it.
 //
-//storelint:builder
+//statelint:builder
 func New(g *state.Gate) *Store {
 	return state.NewStore[types.NamespacedName, Driver, Derived](state.WithGate(g))
 }

@@ -24,3 +24,11 @@ var Fields = struct {
 	Nominations: state.HoldableFieldAt[types.NamespacedName, string, *corev1.Node, Derived](1, "nodeclaim.Derived.Nominations", func(d *Derived) *Nominations { return &d.Nominations }),
 	Usage:       state.HoldableFieldAt[string, string, *corev1.Node, Derived](2, "nodeclaim.Derived.Usage", func(d *Derived) *Usage { return &d.Usage }),
 }
+
+func (n Nominations) Update(f Nominations, prev Nominations) Nominations { return f + n - prev }
+func (n Nominations) Equal(o Nominations) bool                           { return n == o }
+func (n Nominations) Covers(Nominations) bool                            { return n != 0 }
+
+func (u Usage) Update(f Usage, prev Usage) Usage { return f + u - prev }
+func (u Usage) Equal(o Usage) bool               { return u == o }
+func (u Usage) Covers(Usage) bool                { return u != 0 }

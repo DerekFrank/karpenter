@@ -297,23 +297,31 @@ may write it, and how controllers start on it.
 
 ## Lint
 
-`hack/storelint` (`make verify`) checks Karpenter's layout, beside
-operatorpkg's `statelint`, which it runs too: `buildsite` (a store,
-`DerivedField` or index descriptor is built only in `pkg/cluster` or a test),
-`buildercall` (a `pkg/cluster` builder, marked `//storelint:builder`, is
-called only from a controller's `Register`), `storeadd` (a shared store is
-added to a manager only by `cluster.State.RegisterHydrators`), `nodefacts`,
-`hydratorwrite`, `hydratornew` (a hydrator's constructor, such as
-`prediction.NewWriter`, is called only in `pkg/cluster`, `pkg/test` and
-tests), `clusterio` (`pkg/cluster` makes no API writes), `spelledout` (the
-kind's generated alias), `subsetvalue` (a `SubsetOf` value is a
-`+state:equal` type) and `readclient`. Its package doc describes each. It runs
-statelint with `storelint.Shared`, which names the objects `pkg/cluster`'s
-values share with a store (a field of one, a `NodeView`'s `NodeClaim()` or
-`Node()`, what a `pkg/cluster` function returns) to statelint's
-`clientwrite`, `statusconditions` and `heldwrite`. What no lint needs to
-check is checked at runtime: a second `Holds` of a field panics, as does a store's `List` with `MatchingFields`, `NewObjectStore`
-takes its gate, and `controllers.NewControllers` registers each controller
+`hack/storelint` (`make verify`) checks Karpenter's layout with two rules,
+beside operatorpkg's `statelint` (`readonly`, `derived`, `holds`, `wakes`
+and `gate`), which it runs too, through statelint's `lint.Main`, so that
+`derived`'s check of every `+state:derived` field's readers sees the whole
+program:
+
+- `boundary`: `pkg/cluster` owns the state and the API server's reads, and
+  controllers own its writes. Only `pkg/cluster` and tests build a store, a
+  `DerivedField` or an index; only `pkg/cluster`, `pkg/operator`, the wiring
+  and `pkg/test` hold an API reader; only `pkg/cluster` and `pkg/test`
+  construct a hydrator, a type marked `//storelint:hydrator`, which
+  `pkg/controllers` never calls, nor a store's `Feed`; and `pkg/cluster` makes
+  no API writes.
+- `nodeview`: outside `pkg/cluster`, a node fact `NodeView` owns is read
+  through the `NodeView`.
+
+Its package doc describes each. A `pkg/cluster` builder a controller calls
+from its `Register` with its policy is marked `//statelint:builder`, and
+`cluster.New`, which builds the state where the operator is wired,
+`//statelint:wiring`, for statelint's `gate`. It runs statelint with
+`storelint.Shared`, which names the objects `pkg/cluster`'s values share with
+a store (a field of one, a `NodeView`'s `NodeClaim()` or `Node()`, what a
+`pkg/cluster` function returns) to statelint's `readonly`. What no lint needs to
+check is checked at runtime: a second `Holds` of a field panics, as does a
+store's `List` with `MatchingFields`, `NewObjectStore` takes its gate, and `controllers.NewControllers` registers each controller
 with a manager whose `GetClient`, `GetAPIReader`, `GetCache` and
 `GetFieldIndexer` panic.
 

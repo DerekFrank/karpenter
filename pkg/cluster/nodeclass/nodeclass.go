@@ -118,7 +118,7 @@ func (k Kind) Ref(name string) v1.NodeClassReference {
 //
 // The store is one kind of NodeClass's object store, keyed by name within the kind.
 //
-//storelint:builder
+//statelint:builder
 func New(g *state.Gate, clk clock.Clock, sources func(client.Object) *overlay.Source, kinds []status.Object) *Stores {
 	n := &Stores{}
 	for _, example := range kinds {

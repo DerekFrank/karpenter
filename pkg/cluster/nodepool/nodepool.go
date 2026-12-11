@@ -121,7 +121,7 @@ var ByNodeClass = state.IndexOn(func(_ string, e Entry) []v1.NodeClassReference 
 // return the NodePool, the store's own, which a caller changes only through a DeepCopy, with its fields. Its fields count what counts
 // toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
 //
-//storelint:builder
+//statelint:builder
 func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader, matcher *repair.PolicyMatcher) *Store {
 	expired := state.OnExpire(holds.CountExpiry(metrics.NodePoolHoldStore))
 	// Usage, Disruption and Cost each read a subset of the NodeClaim's entry, so that a write of it that moves none of

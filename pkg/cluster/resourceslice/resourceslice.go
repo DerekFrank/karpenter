@@ -54,7 +54,7 @@ func Nodes(slice *resourcev1.ResourceSlice) []string {
 //
 // The store is the ResourceSlices, by name: an object store, indexed by the Node each is local to (ByNode).
 //
-//storelint:builder
+//statelint:builder
 func New(g *state.Gate, from *overlay.Source) *Store {
 	return state.NewObjectStore[string, *resourcev1.ResourceSlice, Derived](from, g, state.WithIndex(ByNode))
 }

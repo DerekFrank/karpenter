@@ -15,15 +15,16 @@ limitations under the License.
 */
 
 // Command storelint runs Karpenter's storelint rules together with operatorpkg's statelint rules, an analyzer each,
-// which -<rule>=false turns off: go run ./hack/storelint/cmd ./...
+// which -<rule>=false turns off, then statelint's derived check of every package's derived fields, which only the
+// whole program shows: go run ./hack/storelint/cmd ./...
 package main
 
 import (
 	"slices"
 
-	"golang.org/x/tools/go/analysis/multichecker"
+	"github.com/awslabs/operatorpkg/state/lint"
 
 	"sigs.k8s.io/karpenter/hack/storelint"
 )
 
-func main() { multichecker.Main(slices.Concat(storelint.Statelint, storelint.Analyzers)...) }
+func main() { lint.Main(slices.Concat(storelint.Statelint, storelint.Analyzers)...) }
