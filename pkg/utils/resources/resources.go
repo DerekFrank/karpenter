@@ -39,19 +39,6 @@ func RequestsForPods(pods ...*v1.Pod) v1.ResourceList {
 	return merged
 }
 
-// LimitsForPods returns the total resources of a variadic list of podspecs
-//
-// Deprecated: unused by Karpenter and will be removed in v1.18.
-func LimitsForPods(pods ...*v1.Pod) v1.ResourceList {
-	var resources []v1.ResourceList
-	for _, pod := range pods {
-		resources = append(resources, Ceiling(pod).Limits)
-	}
-	merged := Merge(resources...)
-	merged[v1.ResourcePods] = *resource.NewQuantity(int64(len(pods)), resource.DecimalExponent)
-	return merged
-}
-
 // Merge the resources from the variadic into a single v1.ResourceList
 func Merge(resources ...v1.ResourceList) v1.ResourceList {
 	if len(resources) == 0 {

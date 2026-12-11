@@ -85,13 +85,6 @@ func IsManagedPredicateFuncs(cp cloudprovider.CloudProvider) predicate.Funcs {
 	})
 }
 
-// ForNodePool selects the NodeClaims of the NodePool in a List through the client.
-//
-// Deprecated: read a NodePool's NodeClaims from the NodeClaim store with clusternodeclaim.OfNodePool.
-func ForNodePool(nodePoolName string) client.ListOption {
-	return client.MatchingLabels(map[string]string{v1.NodePoolLabelKey: nodePoolName})
-}
-
 // ForNodeClass selects the NodeClaims of the NodeClass in a List through the client.
 //
 // Deprecated: read the NodeClaims from the NodeClaim store. The AWS provider still calls this.

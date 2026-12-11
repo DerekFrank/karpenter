@@ -18,7 +18,6 @@ package nodeclaim_test
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -139,29 +138,6 @@ var _ = Describe("NodeClaimUtils", func() {
 		}))
 	})
 	Context("List", func() {
-		It("should filter by NodePool", func() {
-			ncs := lo.Times(2, func(i int) *v1.NodeClaim {
-				return test.NodeClaim(v1.NodeClaim{
-					ObjectMeta: metav1.ObjectMeta{
-						Labels: map[string]string{
-							v1.NodePoolLabelKey: fmt.Sprintf("nodepool-%d", i),
-						},
-					},
-					Spec: v1.NodeClaimSpec{
-						NodeClassRef: &v1.NodeClassReference{
-							Group: "karpenter.test.sh",
-							Kind:  "TestNodeClass",
-							Name:  "default",
-						},
-					},
-				})
-			})
-			ExpectApplied(ctx, env.Client, ncs[0], ncs[1])
-			res, err := nodeclaimutils.ListManaged(ctx, env.Overlay, cloudProvider, nodeclaimutils.ForNodePool(ncs[0].Labels[v1.NodePoolLabelKey]))
-			Expect(err).To(BeNil())
-			Expect(len(res)).To(Equal(1))
-			Expect(res[0].Name).To(Equal(ncs[0].Name))
-		})
 		It("should filter managed NodeClaims", func() {
 			managed := test.NodeClaim(v1.NodeClaim{
 				Spec: v1.NodeClaimSpec{

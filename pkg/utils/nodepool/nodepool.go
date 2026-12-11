@@ -22,16 +22,12 @@ import (
 	"strings"
 
 	"github.com/awslabs/operatorpkg/object"
-	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/awslabs/operatorpkg/state"
 
@@ -54,15 +50,6 @@ func IsStatic(np *v1.NodePool) bool {
 func IsManagedPredicateFuncs(cp cloudprovider.CloudProvider) predicate.Funcs {
 	return predicate.NewPredicateFuncs(func(o client.Object) bool {
 		return IsManaged(o.(*v1.NodePool), cp)
-	})
-}
-
-// IsStaticPredicateFuncs is used to filter controller-runtime NodePool watches to Static NodePools.
-//
-// Deprecated: unused by Karpenter and will be removed in v1.18.
-func IsStaticPredicateFuncs() predicate.Funcs {
-	return predicate.NewPredicateFuncs(func(o client.Object) bool {
-		return IsStatic(o.(*v1.NodePool))
 	})
 }
 
@@ -101,69 +88,6 @@ func ManagedFrom[D any](nodePools state.Reader[string, *v1.NodePool, D], cloudPr
 		}
 	}
 	return managed
-}
-
-// NodeClaimHandlerOption configures NodeClaimEventHandler.
-//
-// Deprecated: unused by Karpenter and will be removed in v1.18.
-type NodeClaimHandlerOption struct {
-	staticOnly bool
-	client     client.Client // used only if staticOnly && nameFilter == nil
-}
-
-// WithStaticOnly has NodeClaimEventHandler enqueue only static NodePools.
-//
-// Deprecated: unused by Karpenter and will be removed in v1.18.
-func WithStaticOnly(o *NodeClaimHandlerOption) {
-	o.staticOnly = true
-}
-
-// WithClient is the client NodeClaimEventHandler reads NodePools with.
-//
-// Deprecated: unused by Karpenter and will be removed in v1.18.
-func WithClient(c client.Client) func(*NodeClaimHandlerOption) {
-	return func(o *NodeClaimHandlerOption) { o.client = c }
-}
-
-// NodeClaimEventHandler is a watcher on NodeClaims that enqueues each NodeClaim's NodePool.
-//
-// Deprecated: unused by Karpenter and will be removed in v1.18.
-func NodeClaimEventHandler(opts ...option.Function[NodeClaimHandlerOption]) handler.EventHandler {
-	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		o := option.Resolve(opts...)
-
-		name, ok := obj.GetLabels()[v1.NodePoolLabelKey]
-		if !ok {
-			return nil
-		}
-
-		if !o.staticOnly {
-			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: name}}}
-		}
-
-		var np v1.NodePool
-		if err := o.client.Get(ctx, types.NamespacedName{Name: name}, &np); err != nil {
-			return nil
-		}
-
-		if !IsStatic(&np) {
-			return nil
-		}
-
-		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: name}}}
-	})
-}
-
-// Deprecated: unused by Karpenter and will be removed in v1.18.
-func NodeEventHandler() handler.EventHandler {
-	return handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
-		name, ok := o.GetLabels()[v1.NodePoolLabelKey]
-		if !ok {
-			return nil
-		}
-		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: name}}}
-	})
-
 }
 
 // OrderByWeight orders the NodePools in the provided slice by their priority weight in-place. This priority evaluates
