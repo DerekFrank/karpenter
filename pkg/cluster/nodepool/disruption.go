@@ -31,6 +31,8 @@ import (
 // Disruption counts a NodePool's nodes for its disruption budgets, and is a NodeClaim's contribution to them, so that a
 // NodeClaim about to be disrupted is held on it. Each NodeClaim's entry holds the Node its
 // owner reference links, so one source decides all three counts.
+//
+// +state:contribution=sum
 type Disruption struct {
 	// Nodes counts the NodePool's launched NodeClaims that are initialized (their Initialized condition is true),
 	// rebooting, or re-initializing after a reboot, until the instance is terminating. A NodeClaim still initializing
@@ -80,12 +82,6 @@ func nodeClaimDisruptionOf(_ string, e nodeclaim.Entry) Disruption {
 	return nodeClaimDisruption(e)
 }
 
-// Update returns f with c in place of prev, count by count, so the zero Disruption removes prev part by part.
-func (c Disruption) Update(f Disruption, prev Disruption) Disruption {
-	return Disruption{Nodes: f.Nodes + c.Nodes - prev.Nodes, Disrupting: f.Disrupting + c.Disrupting - prev.Disrupting,
-		NotReady: f.NotReady + c.NotReady - prev.NotReady}
-}
-
 // Covers returns whether the NodeClaim counts as disrupting itself, as it does once its deletion mark or its reboot's
 // Rebooting condition reaches cluster state, or counts toward no budget at all, such as once its instance is
 // terminating: what ReserveDisruption holds for it ends in the commit that counts it so, and a NodeClaim that stopped
@@ -93,9 +89,6 @@ func (c Disruption) Update(f Disruption, prev Disruption) Disruption {
 func (c Disruption) Covers(Disruption) bool {
 	return c.Disrupting != 0 || c.Nodes == 0
 }
-
-// Equal compares the counts directly, so an unchanged contribution costs a comparison and no reflection.
-func (c Disruption) Equal(o Disruption) bool { return c == o }
 
 // nodeClaimDisruption returns a counted NodeClaim's contribution to its NodePool's disruption counts. A NodeClaim
 // without a linked Node reads as not Ready: an initialized NodeClaim's Node has registered, so it has the owner

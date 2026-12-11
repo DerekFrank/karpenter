@@ -104,17 +104,10 @@ func (d Deleting) Equal(o Deleting) bool { return d == o }
 func (d Deleting) Covers(Deleting) bool { return bool(d) }
 
 // Nominations counts a node's nominations: each pod's contribution to its Derived.Nominations, and the field itself,
-// so that a nomination is held on it.
-type Nominations int
-
-// Update returns f with n in place of prev.
-func (n Nominations) Update(f Nominations, prev Nominations) Nominations { return f + n - prev }
-
-// Equal compares the counts.
-func (n Nominations) Equal(o Nominations) bool { return n == o }
-
-// Covers returns whether n nominates anything: a pod's own contribution is none, so it never covers a nomination.
-func (n Nominations) Covers(Nominations) bool { return n != 0 }
+// so that a nomination is held on it. A pod's own contribution is none, so it never covers a nomination.
+//
+// +state:contribution=sum
+type Nominations struct{ N int }
 
 // BufferPodCount is the count of the virtual CapacityBuffer pods the provisioner's last scheduling pass placed on a
 // NodeClaim's node: the field, and what the BufferPods handle sets on it.
@@ -219,7 +212,7 @@ func New(ctx context.Context, g *state.Gate, clk clock.Clock, from *overlay.Sour
 func nominations(pods pod.Reader) *state.DerivedField[types.NamespacedName, string, *v1.NodeClaim, Derived, Nominations] {
 	return state.DerivedFieldOf[string, *v1.NodeClaim](state.ObjectSubset(pods),
 		func(types.NamespacedName, state.Object[*corev1.Pod]) string { return "" },
-		func(types.NamespacedName, state.Object[*corev1.Pod]) Nominations { return 0 },
+		func(types.NamespacedName, state.Object[*corev1.Pod]) Nominations { return Nominations{} },
 		Fields.Nominations)
 }
 
@@ -243,7 +236,7 @@ func InFlight(e Entry) bool { return e.Derived.Linked.Node == nil }
 
 // Nominated returns whether the managed node was the target of a pending pod in a recent scheduling pass, within
 // NominationWindow.
-func Nominated(e Entry) bool { return e.Derived.Nominations > 0 }
+func Nominated(e Entry) bool { return e.Derived.Nominations.N > 0 }
 
 // HasBufferPods returns whether the provisioner's last scheduling pass placed a virtual buffer pod on the managed node
 // of e, the NodeClaim's entry.
@@ -394,7 +387,7 @@ func NewNomination(held *state.Holds[types.NamespacedName, string, *v1.NodeClaim
 func (n *Nomination) Nominate(ctx context.Context, nodeClaimName string, pods ...types.NamespacedName) bool {
 	ttl := NominationWindow(ctx)
 	for _, pod := range pods {
-		if _, ok := n.held.Set(pod, []string{nodeClaimName}, 1, ttl,
+		if _, ok := n.held.Set(pod, []string{nodeClaimName}, Nominations{N: 1}, ttl,
 			func(_ string, e Entry) bool { return e.Object != nil && !ViewOfNodeClaim(e).Deleting() }); !ok {
 			return false
 		}

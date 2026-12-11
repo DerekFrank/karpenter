@@ -40,6 +40,21 @@ func (a launched) Equal(b launched) bool {
 }
 
 // Equal reports whether a and b are equal, field by field.
+func (a Disruption) Equal(b Disruption) bool {
+	return a.Nodes == b.Nodes &&
+		a.Disrupting == b.Disrupting &&
+		a.NotReady == b.NotReady
+}
+
+// Update returns f with x in place of prev, field by field: the zero Disruption contributes nothing.
+func (x Disruption) Update(f Disruption, prev Disruption) Disruption {
+	f.Nodes = f.Nodes + (x.Nodes - prev.Nodes)
+	f.Disrupting = f.Disrupting + (x.Disrupting - prev.Disrupting)
+	f.NotReady = f.NotReady + (x.NotReady - prev.NotReady)
+	return f
+}
+
+// Equal reports whether a and b are equal, field by field.
 func (a DriftBackoff) Equal(b DriftBackoff) bool {
 	return a.Level == b.Level &&
 		a.LastFailure.Equal(b.LastFailure)

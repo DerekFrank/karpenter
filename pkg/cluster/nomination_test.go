@@ -42,7 +42,7 @@ var _ = Describe("Nomination", func() {
 	}
 	nominations := func(name string) int {
 		e, _ := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
-		return int(e.Derived.Nominations)
+		return e.Derived.Nominations.N
 	}
 	BeforeEach(func() {
 		s = newSuiteState(testContext())

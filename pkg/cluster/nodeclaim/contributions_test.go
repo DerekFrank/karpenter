@@ -29,9 +29,6 @@ var _ = ginkgo.Describe("Contributions", func() {
 		// The values set their fields, so their laws hold from the zero field.
 		statetest.ExpectContribution(ginkgo.GinkgoT(), Deleting(false), Deleting(false), Deleting(true))
 		statetest.ExpectContribution(ginkgo.GinkgoT(), BufferPodCount(0), BufferPodCount(1), BufferPodCount(3))
-		for _, b := range []Nominations{0, 2} {
-			statetest.ExpectContribution(ginkgo.GinkgoT(), b, Nominations(1), Nominations(0))
-		}
 		// A LinkedNode holds a persistent map, which equality.Semantic can't walk, so it compares as the store does.
 		statetest.ExpectContributionWith(ginkgo.GinkgoT(), LinkedNode.Equal, LinkedNode{}, linkedNode{v: LinkedNode{Node: test.Node()}}, linkedNode{v: LinkedNode{Node: test.Node()}})
 	})

@@ -69,3 +69,19 @@ var Fields = struct {
 	Nominations:        state.HoldableFieldAt[types.NamespacedName, string, *v1.NodeClaim, Derived](6, "nodeclaim.Derived.Nominations", func(d *Derived) *Nominations { return &d.Nominations }),
 	BufferPods:         state.HoldableFieldAt[string, string, *v1.NodeClaim, Derived](7, "nodeclaim.Derived.BufferPods", func(d *Derived) *BufferPodCount { return &d.BufferPods }),
 }
+
+// Equal reports whether a and b are equal, field by field.
+func (a Nominations) Equal(b Nominations) bool {
+	return a.N == b.N
+}
+
+// Update returns f with x in place of prev, field by field: the zero Nominations contributes nothing.
+func (x Nominations) Update(f Nominations, prev Nominations) Nominations {
+	f.N = f.N + (x.N - prev.N)
+	return f
+}
+
+// Covers returns whether x adds anything.
+func (x Nominations) Covers(Nominations) bool {
+	return x.N != 0
+}
