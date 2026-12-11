@@ -37,7 +37,6 @@ import (
 	"github.com/awslabs/operatorpkg/reconciler"
 	"github.com/awslabs/operatorpkg/serrors"
 	"github.com/awslabs/operatorpkg/singleton"
-	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/status"
 
 	"github.com/google/uuid"
@@ -240,7 +239,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	// If Karpenter restarts or fails with an error during a disruption action, some nodes can be left tainted.
 	// Idempotently remove this taint from candidates that are not in the orchestration queue before continuing.
 	// Reboot bypasses the queue, so preserve its DisruptionReason during drain.
-	outdatedNodes := lo.Reject(state.Where(c.nodeClaims.List(client.UnsafeDisableDeepCopy), nodeclaim.Launched), func(e nodeclaim.Entry, _ int) bool {
+	outdatedNodes := lo.Reject(nodeclaim.LaunchedEntries(c.nodeClaims.Reader), func(e nodeclaim.Entry, _ int) bool {
 		return c.queue.HasNode(e) || nodeclaim.ViewOfNodeClaim(e).Deleting() || nodeclaim.ViewOfNodeClaim(e).RebootInProgress()
 	})
 	// Only the nodes whose entries still carry the taint or the condition are read from and patched through the client:

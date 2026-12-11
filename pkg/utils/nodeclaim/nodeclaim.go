@@ -118,9 +118,9 @@ func WithProviderID(managed clusternodeclaim.Reader, providerID string, opts ...
 	if providerID == "" {
 		return nil
 	}
-	return state.ObjectsWhere(clusternodeclaim.ByProviderID.List(managed, providerID, opts...), func(e clusternodeclaim.Entry) bool {
+	return state.Objects(state.Where(clusternodeclaim.ByProviderID.List(managed, providerID, opts...), func(e clusternodeclaim.Entry) bool {
 		return e.Object.Status.ProviderID == providerID
-	})
+	}))
 }
 
 // NodeEventHandler is a watcher on corev1.Node that maps a Node to the NodeClaims with its providerID, through
@@ -243,9 +243,9 @@ func AllNodesForNodeClaimFrom(from clusternode.Reader, nodeClaim *v1.NodeClaim) 
 	if providerID == "" {
 		return nil
 	}
-	return state.ObjectsWhere(clusternode.ByProviderID.List(from, providerID), func(e clusternode.Entry) bool {
+	return state.Objects(state.Where(clusternode.ByProviderID.List(from, providerID), func(e clusternode.Entry) bool {
 		return e.Object.Spec.ProviderID == providerID
-	})
+	}))
 }
 
 func UpdateNodeOwnerReferences(nodeClaim *v1.NodeClaim, node *corev1.Node) *corev1.Node {

@@ -271,7 +271,7 @@ func GetCandidatesWithTotals(ctx context.Context, nodeClaims *nodeclaim.Store, p
 	// We don't want the order in which candidates are evaluated to affect their DisruptionCost.
 	var fixedNowClk clock.Clock = fixedNowClock{Clock: clk, now: clk.Now()}
 	// The candidates only read their entries; one that's written is copied first.
-	allNodes := state.Where(nodeClaims.List(client.UnsafeDisableDeepCopy), nodeclaim.Launched)
+	allNodes := nodeclaim.LaunchedEntries(nodeClaims.Reader)
 	allCandidates := lo.FilterMap(allNodes, func(n nodeclaim.Entry, _ int) (*Candidate, bool) {
 		cn, e := NewCandidate(ctx, podsByNode, recorder,
 			fixedNowClk, n, pdbs, nodePoolMap, nodePoolToInstanceTypesMap, queue, disruptionClass)

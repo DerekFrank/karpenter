@@ -32,7 +32,6 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
-	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/statetest"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -2521,7 +2520,7 @@ func driftBackedOff(nodePool *v1.NodePool) bool {
 // launchedNodeClaims returns the entries of the launched NodeClaims, the nodes disruption considers, with cluster
 // state's own objects.
 func launchedNodeClaims() []nodeclaim.Entry {
-	return state.Where(cs.NodeClaims.List(client.UnsafeDisableDeepCopy), nodeclaim.Launched)
+	return nodeclaim.LaunchedEntries(cs.NodeClaims.Reader)
 }
 
 // entryOfNode returns the entry of the launched NodeClaim whose Node is node, with cluster state's own objects, once

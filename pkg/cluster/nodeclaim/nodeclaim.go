@@ -165,9 +165,9 @@ var (
 // rather than a scan of every node. An entry that changed since the index read its keys may have left the NodePool, so
 // each is checked for its label again. They're copies unless opts hold client.UnsafeDisableDeepCopy.
 func OfNodePool(nodeClaims Reader, nodePoolName string, opts ...client.ListOption) []*v1.NodeClaim {
-	return state.ObjectsWhere(ByNodePool.List(nodeClaims, nodePoolName, opts...), func(e Entry) bool {
+	return state.Objects(state.Where(ByNodePool.List(nodeClaims, nodePoolName, opts...), func(e Entry) bool {
 		return e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName
-	})
+	}))
 }
 
 // deleting is the self-DerivedField of Derived.Deleting, which holds the deletion marks.
@@ -227,6 +227,16 @@ func linked(nodes node.Reader) *state.DerivedField[string, string, *v1.NodeClaim
 
 // Launched returns whether the NodeClaim has a providerID: its instance exists.
 func Launched(e Entry) bool { return e.Object != nil && e.Object.Status.ProviderID != "" }
+
+// LaunchedEntries returns the entries of the launched NodeClaims (Launched), the nodes disruption considers, with the
+// store's own objects: never change one.
+func LaunchedEntries(nodeClaims Reader) []Entry {
+	var entries []Entry
+	for _, e := range state.Where(nodeClaims.List(client.UnsafeDisableDeepCopy), Launched) {
+		entries = append(entries, e)
+	}
+	return entries
+}
 
 // Registered returns whether the managed node's Node is linked and carries the registered label.
 func Registered(e Entry) bool { return registered(e.Object, e.Derived.Linked.Node) }

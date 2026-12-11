@@ -25,13 +25,11 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
-	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -58,7 +56,7 @@ func RankNodes(ctx context.Context, pdbReader clusterpdb.Reader, clk clock.Clock
 	// pod, uncapped. The entries are the store's, not deep copies: torn reads
 	// are acceptable, since the writes are best-effort and the next reconcile
 	// picks up any drift.
-	nodes := state.Where(nodeClaims.List(client.UnsafeDisableDeepCopy), nodeclaim.Launched)
+	nodes := nodeclaim.LaunchedEntries(nodeClaims.Reader)
 	if len(nodes) == 0 {
 		return nil, nil, nil, nil
 	}

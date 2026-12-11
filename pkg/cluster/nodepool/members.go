@@ -50,9 +50,9 @@ func LaunchedNodes(nodeClaims nodeclaim.Reader, nodePoolName string) []nodeclaim
 // by name, read from the NodeClaims' index by NodePool. They are shared with cluster state, so they must not be
 // modified.
 func UnlaunchedNodeClaims(nodeClaims nodeclaim.Reader, nodePoolName string) []*v1.NodeClaim {
-	unlaunchedNodeClaims := state.ObjectsWhere(nodeclaim.ByNodePool.List(nodeClaims, nodePoolName, client.UnsafeDisableDeepCopy), func(e nodeclaim.Entry) bool {
+	unlaunchedNodeClaims := state.Objects(state.Where(nodeclaim.ByNodePool.List(nodeClaims, nodePoolName, client.UnsafeDisableDeepCopy), func(e nodeclaim.Entry) bool {
 		return unlaunched(e) && e.Object.Labels[v1.NodePoolLabelKey] == nodePoolName
-	})
+	}))
 	slices.SortFunc(unlaunchedNodeClaims, func(a, b *v1.NodeClaim) int { return cmp.Compare(a.Name, b.Name) })
 	return unlaunchedNodeClaims
 }

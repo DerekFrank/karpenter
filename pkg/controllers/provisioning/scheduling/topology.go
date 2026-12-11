@@ -387,8 +387,8 @@ func (t *Topology) boundPodsIn(ns string) []*corev1.Pod {
 		return pods
 	}
 	// the index's keys may be older than the pod: re-check that it's still bound
-	pods := state.ObjectsWhere(clusterpod.ByBoundNamespace.List(t.pods, ns, client.UnsafeDisableDeepCopy),
-		func(e clusterpod.Entry) bool { return e.Object.Spec.NodeName != "" })
+	pods := state.Objects(state.Where(clusterpod.ByBoundNamespace.List(t.pods, ns, client.UnsafeDisableDeepCopy),
+		func(e clusterpod.Entry) bool { return e.Object.Spec.NodeName != "" }))
 	t.boundPods[ns] = pods
 	return pods
 }
