@@ -209,8 +209,9 @@ may write it, and how controllers start on it.
   NodeClaim's `spec.requirements` before.
 - **Cluster-wide values are the `clusterwide.TheCluster` entry's
   `clusterwide.Derived`**, each a field with its own `DerivedField`:
-  `UnlaunchedNodeClaims`, `LaunchedNodeClaims`, `UnmanagedNodes` and
-  `NodeHealth`. There's no other single-number store.
+  `UnlaunchedNodeClaims` and `NodeHealth`. There's no other single-number
+  store. A count a reader can take as it ranges the store anyway, such as the
+  node metrics' node count, isn't a field.
 - **A NodeClaim's cost is on its own entry** (`nodeclaim.Derived.Cost`),
   priced from its own labels, instance type, offering and NodeOverlays, so a
   NodePool's labels changed after launch don't reprice it. A NodePool's

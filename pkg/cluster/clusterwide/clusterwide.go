@@ -46,12 +46,6 @@ type Derived struct {
 	// the cluster's nodes waits on (NodeClaimsLaunched). It isn't a NodePool's NodeClaims, which split by deletion
 	// rather than launch, nor NodePools.UnlaunchedNodeClaims, which leaves out the deleting ones.
 	UnlaunchedNodeClaims int
-	// LaunchedNodeClaims counts the NodeClaims with a providerID (Launched), in flight and deleting ones included, fed
-	// by the NodeClaim store.
-	LaunchedNodeClaims int
-	// UnmanagedNodes counts the Nodes with neither a NodeClaim owner reference nor the NodePool label (Unmanaged), fed
-	// by the Node store.
-	UnmanagedNodes int
 	// NodeHealth counts the tracked Nodes, and those the legacy unhealthy policy New was given accepts, fed by the Node
 	// store, and zero without one.
 	NodeHealth node.Counts
@@ -73,8 +67,7 @@ func NodeIndexes(legacyUnhealthy func(*corev1.Node) bool) (*state.Index[string, 
 }
 
 // New returns the store of the cluster's one entry, with its counts: of the NodeClaims from nodeClaims, each counting
-// one toward UnlaunchedNodeClaims until it launches and toward LaunchedNodeClaims from then on; of the unmanaged Nodes
-// from nodes; and, with a legacyUnhealthy policy and legacyUnhealthyNodes, the index of the Nodes it accepts that
+// one toward UnlaunchedNodeClaims until it launches; and, with a legacyUnhealthy policy and legacyUnhealthyNodes, the index of the Nodes it accepts that
 // NodeIndexes built the Node store with, NodeHealth: the tracked Nodes, and those it accepts. legacyUnhealthy must be
 // pure: it runs on every change of a Node. With a legacyUnhealthy policy, it also returns the unhealthy Nodes of
 // NodeHealth, and nil without one.
@@ -86,16 +79,6 @@ func New(nodeClaims nodeclaim.Reader, nodes node.Reader, legacyUnhealthy func(*c
 			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), Cluster{}, TheCluster) },
 			state.CountOne[string, nodeclaim.Object],
 			Fields.UnlaunchedNodeClaims)),
-		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodeClaims),
-			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), TheCluster, Cluster{}) },
-			state.CountOne[string, nodeclaim.Object],
-			Fields.LaunchedNodeClaims)),
-		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodes),
-			func(_ string, o node.Object) Cluster {
-				return lo.Ternary(node.Unmanaged(o.Object), TheCluster, Cluster{})
-			},
-			state.CountOne[string, node.Object],
-			Fields.UnmanagedNodes)),
 	}
 	if legacyUnhealthy != nil {
 		opts = append(opts, state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodes),

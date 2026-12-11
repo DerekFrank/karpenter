@@ -44,13 +44,13 @@ var _ = Describe("Cluster", func() {
 		}
 		apply(unlaunched, launched, deleting, unmanaged, managed)
 		markDeleting(deleting)
-		Eventually(func() clusterwide.Derived { return state.DerivedOf(s.Cluster.Reader, clusterwide.TheCluster) }).Should(Equal(clusterwide.Derived{UnlaunchedNodeClaims: 1, LaunchedNodeClaims: 2, UnmanagedNodes: 1}))
+		Eventually(func() clusterwide.Derived { return state.DerivedOf(s.Cluster.Reader, clusterwide.TheCluster) }).Should(Equal(clusterwide.Derived{UnlaunchedNodeClaims: 1}))
 
 		// A NodeClaim that launches moves its count, and a Node that gains the NodePool label is no longer unmanaged.
 		unlaunched.Status.ProviderID = "fake://unlaunched"
 		unmanaged.Labels[v1.NodePoolLabelKey] = "a"
 		apply(unlaunched, unmanaged)
-		Eventually(func() clusterwide.Derived { return state.DerivedOf(s.Cluster.Reader, clusterwide.TheCluster) }).Should(Equal(clusterwide.Derived{LaunchedNodeClaims: 3}))
+		Eventually(func() clusterwide.Derived { return state.DerivedOf(s.Cluster.Reader, clusterwide.TheCluster) }).Should(BeZero())
 
 		remove(unlaunched, launched, deleting)
 		Eventually(func() clusterwide.Derived { return state.DerivedOf(s.Cluster.Reader, clusterwide.TheCluster) }).Should(BeZero())
