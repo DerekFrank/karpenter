@@ -22,19 +22,14 @@ import (
 	"go/types"
 	"path/filepath"
 	"strings"
-
-	"golang.org/x/tools/go/types/typeutil"
 )
 
 const (
-	operatorPkg  = karpenterPkg + "/pkg/operator"
-	kwokPkg      = karpenterPkg + "/kwok"
-	e2ePkg       = karpenterPkg + "/test"
-	draKwokPkg   = karpenterPkg + "/dra-kwok-driver"
-	hackPkg      = karpenterPkg + "/hack"
-	crClusterPkg = "sigs.k8s.io/controller-runtime/pkg/cluster"
-	crBuilderPkg = "sigs.k8s.io/controller-runtime/pkg/builder"
-	crSourcePkg  = "sigs.k8s.io/controller-runtime/pkg/source"
+	operatorPkg = karpenterPkg + "/pkg/operator"
+	kwokPkg     = karpenterPkg + "/kwok"
+	e2ePkg      = karpenterPkg + "/test"
+	draKwokPkg  = karpenterPkg + "/dra-kwok-driver"
+	hackPkg     = karpenterPkg + "/hack"
 	// crCacheAPIPkg is where client.FieldIndexer, an alias, and the Object its IndexField takes are declared.
 	crCacheAPIPkg = "sigs.k8s.io/controller-runtime/pkg/cache/cacheapi"
 	deprecatedDoc = "Deprecated:"
@@ -136,64 +131,5 @@ func checkReadClients(c *checker) {
 			c.reportf(n.Pos(), "%s reads the API server: only pkg/cluster, pkg/operator and the wiring hold a client.Reader, a cache or a field indexer; read cluster state's Readers and write through writer.Client", types.ExprString(typ))
 		}
 		return true
-	})
-}
-
-// managerReads are the methods of a manager, or a controller-runtime cluster.Cluster, that hand out what reads the API
-// server or its cache.
-var managerReads = map[string]bool{"GetClient": true, "GetAPIReader": true, "GetCache": true, "GetFieldIndexer": true}
-
-// checkManagerReads reports, in a non-test file outside the wiring, a call of a manager's GetClient, GetAPIReader,
-// GetCache or GetFieldIndexer: those hand out what reads the API server, which only pkg/cluster, pkg/operator and the
-// wiring may hold.
-func checkManagerReads(c *checker) {
-	pass := c.pass
-	path := pkgPath(pass.Pkg)
-	c.in.Preorder([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node) {
-		call := n.(*ast.CallExpr)
-		if isTest(pass, call.Pos()) || wiring(c, path, call.Pos()) {
-			return
-		}
-		fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
-		if !ok || fn.Pkg() == nil || !managerReads[fn.Name()] || fn.Type().(*types.Signature).Recv() == nil {
-			return
-		}
-		if p := fn.Pkg().Path(); p == crClusterPkg || p == managerPkg {
-			c.reportf(call.Pos(), "%s hands out what reads the API server: only pkg/cluster, pkg/operator and the wiring call it", types.ExprString(call.Fun))
-		}
-	})
-}
-
-// informerWatches are the builder's methods that watch a kind through the manager's informers.
-var informerWatches = map[string]bool{"For": true, "Owns": true, "Watches": true, "WatchesMetadata": true}
-
-// checkInformerWatches reports, in a non-test file of pkg/controllers, a controller builder's For, Owns, Watches or
-// WatchesMetadata, and a source.Kind: they watch a kind through the manager's informers, and a controller wakes from a
-// store's Source, through WatchesRawSource, instead.
-func checkInformerWatches(c *checker) {
-	pass := c.pass
-	if !inControllers(pkgPath(pass.Pkg)) {
-		return
-	}
-	c.in.Preorder([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node) {
-		call := n.(*ast.CallExpr)
-		if isTest(pass, call.Pos()) {
-			return
-		}
-		fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
-		if !ok || fn.Pkg() == nil {
-			return
-		}
-		switch sig := fn.Type().(*types.Signature); {
-		case fn.Pkg().Path() == crBuilderPkg && sig.Recv() != nil && informerWatches[fn.Name()]:
-			// A builder's calls chain, so the report is at the method's name, not the chain's start.
-			pos := call.Pos()
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-				pos = sel.Sel.Pos()
-			}
-			c.reportf(pos, "%s watches a kind through the manager's informers: wake the controller from a store's Source with WatchesRawSource", fn.Name())
-		case fn.Pkg().Path() == crSourcePkg && sig.Recv() == nil && (fn.Name() == "Kind" || fn.Name() == "TypedKind"):
-			c.reportf(call.Pos(), "%s watches a kind through the manager's informers: wake the controller from a store's Source with WatchesRawSource", types.ExprString(call.Fun))
-		}
 	})
 }

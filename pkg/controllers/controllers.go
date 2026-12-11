@@ -18,6 +18,8 @@ package controllers
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 
 	"sigs.k8s.io/karpenter/pkg/controllers/capacityquota"
 
@@ -28,6 +30,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/samber/lo"
 	"k8s.io/utils/clock"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
@@ -198,5 +201,46 @@ func NewControllers(
 			deletioncost.NewController(clock, kubeClient, cloudProvider, s.NodeClaims, s.Pods.Reader, s.PDBs.Reader, s.NodePools, s.InstanceTypes, deletionCostQueue),
 		)
 	}
-	return controllers
+	return lo.Map(controllers, func(c controller.Controller, _ int) controller.Controller {
+		// operatorpkg's status controllers watch their kind through the manager's informers, and the capacity buffer
+		// controller its PodTemplates and workloads, which no store holds: they keep the manager.
+		if _, ok := c.(*capacitybuffer.Controller); ok || reflect.TypeOf(c).Elem().PkgPath() == "github.com/awslabs/operatorpkg/status" {
+			return c
+		}
+		return readless{c}
+	})
+}
+
+// readless is a controller that registers with a manager that hands out nothing that reads the API server: a
+// controller reads cluster state's Readers and wakes from a store's Source, and writes through writer.Client.
+type readless struct{ controller.Controller }
+
+func (r readless) Register(ctx context.Context, m manager.Manager) error {
+	defer func() {
+		if p := recover(); p != nil {
+			panic(fmt.Sprintf("%T: %v", r.Controller, p))
+		}
+	}()
+	return r.Controller.Register(ctx, readlessManager{m})
+}
+
+// readlessManager is a manager whose GetClient, GetAPIReader, GetCache and GetFieldIndexer panic, and with GetCache a
+// builder's For, Owns and Watches, which watch through the manager's informers. The suite registers every controller,
+// with every feature gate on, through it.
+type readlessManager struct{ manager.Manager }
+
+func (readlessManager) GetClient() client.Client {
+	panic("a controller asked the manager for a client: read cluster state's Readers, and write through writer.Client")
+}
+
+func (readlessManager) GetAPIReader() client.Reader {
+	panic("a controller asked the manager for an API reader: read cluster state's Readers")
+}
+
+func (readlessManager) GetCache() cache.Cache {
+	panic("a controller asked the manager for its cache, as a builder's For, Owns and Watches do: wake from a store's Source with WatchesRawSource")
+}
+
+func (readlessManager) GetFieldIndexer() client.FieldIndexer {
+	panic("a controller asked the manager for a field indexer: index a store with an Index")
 }

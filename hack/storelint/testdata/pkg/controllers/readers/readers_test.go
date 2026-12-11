@@ -9,8 +9,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 )
 
-// A test may hold a client that reads, ask a manager for one, and watch through the informers: the rules cover
-// non-test files only.
+// A test may hold a client that reads: the rule covers non-test files only.
 type fixture struct {
 	reads client.Client
 }
