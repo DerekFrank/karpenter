@@ -7,9 +7,27 @@ import (
 
 	"github.com/awslabs/operatorpkg/state"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 )
+
+// CSINodeEntry is an entry of the CSINode store: a *storagev1.CSINode and its CSINodeDerived.
+type CSINodeEntry = state.Entry[*storagev1.CSINode, CSINodeDerived]
+
+// CSINodeReader reads the CSINode store.
+type CSINodeReader = state.Reader[string, *storagev1.CSINode, CSINodeDerived]
+
+// CSINodeChange is a change of an entry of the CSINode store.
+type CSINodeChange = state.Change[string, *storagev1.CSINode, CSINodeDerived]
+
+// CSINodeStore is the CSINode store and its writes.
+type CSINodeStore = state.Store[string, *storagev1.CSINode, CSINodeDerived]
+
+// CSINodeFields are CSINodeDerived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
+var CSINodeFields = struct {
+}{}
 
 // Equal reports whether a and b are equal, field by field.
 func (a Counts) Equal(b Counts) bool {
@@ -36,21 +54,21 @@ func (x Count) Covers(Count) bool {
 		x.unhealthy != 0
 }
 
-// Entry is an entry of the Node store: a *corev1.Node and its Derived.
-type Entry = state.Entry[*corev1.Node, Derived]
+// NodeEntry is an entry of the Node store: a *corev1.Node and its Derived.
+type NodeEntry = state.Entry[*corev1.Node, Derived]
 
-// Reader reads the Node store.
-type Reader = state.Reader[string, *corev1.Node, Derived]
+// NodeReader reads the Node store.
+type NodeReader = state.Reader[string, *corev1.Node, Derived]
 
-// Change is a change of an entry of the Node store.
-type Change = state.Change[string, *corev1.Node, Derived]
+// NodeChange is a change of an entry of the Node store.
+type NodeChange = state.Change[string, *corev1.Node, Derived]
 
-// Store is the Node store and its writes.
-type Store = state.Store[string, *corev1.Node, Derived]
+// NodeStore is the Node store and its writes.
+type NodeStore = state.Store[string, *corev1.Node, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
+// NodeFields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
 // marked +state:holds, which holds are made on, and a state.Field for any other.
-var Fields = struct {
+var NodeFields = struct {
 	Usage               state.Field[Derived, Usage]
 	CSIDrivers          state.Field[Derived, CSIDrivers]
 	RepairPolicyMatches state.Field[Derived, []repair.Match]

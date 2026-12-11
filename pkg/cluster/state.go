@@ -57,7 +57,6 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
@@ -96,7 +95,7 @@ type State struct {
 	// schedule to.
 	DaemonSets *daemonset.Store
 	// csiNodes are the CSINodes, by name, whose drivers count on their Nodes' usage.
-	csiNodes *csinode.Store
+	csiNodes *node.CSINodeStore
 	// PVCs are the PVCs' resolved CSI drivers, which the PVC driver controller feeds.
 	PVCs *pvc.Store
 	// Cluster is the cluster-wide values, the fields of its one entry.
@@ -268,7 +267,7 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	g := state.NewGate()
 	pvcs := pvc.New()
 	pods := pod.New(g, clk, sources(&corev1.Pod{}), pvcs.Reader)
-	csiNodes := csinode.New(g, sources(&storagev1.CSINode{}))
+	csiNodes := node.NewCSINodes(g, sources(&storagev1.CSINode{}))
 	daemonSets := daemonset.New(g, sources(&appsv1.DaemonSet{}), pods.Reader)
 	volumeAttachments := volumeattachment.New(g, sources(&storagev1.VolumeAttachment{}))
 	nodes := node.New(ctx, g, sources(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, volumeAttachments.Reader, o.repairPolicyMatcher)

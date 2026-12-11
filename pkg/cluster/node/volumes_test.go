@@ -35,7 +35,6 @@ import (
 
 	"github.com/awslabs/operatorpkg/state/statetest"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
@@ -77,7 +76,7 @@ var _ = ginkgo.Describe("Volumes", func() {
 		g := state.NewGate()
 		pods := pod.New(g, clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvcs.Reader)
 		nodes = New(options.ToContext(context.Background(), test.Options()), g, srcs.Source(&corev1.Node{}), pods.Reader,
-			csinode.New(g, srcs.Source(&storagev1.CSINode{})).Reader, daemonset.New(g, srcs.Source(&appsv1.DaemonSet{}), pods.Reader).Reader,
+			NewCSINodes(g, srcs.Source(&storagev1.CSINode{})).Reader, daemonset.New(g, srcs.Source(&appsv1.DaemonSet{}), pods.Reader).Reader,
 			volumeattachment.New(g, srcs.Source(&storagev1.VolumeAttachment{})).Reader, nil)
 		ginkgo.DeferCleanup(statetest.Notified(pods.Source(nil), func(r reconcile.Request) {
 			mu.Lock()

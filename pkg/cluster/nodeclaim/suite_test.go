@@ -37,7 +37,6 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
@@ -61,7 +60,7 @@ type harness struct {
 	// nodes and pods are the stores the NodeClaims' DerivedFields read, which start starts with them.
 	nodes      *node.Store
 	pods       *pod.Store
-	csiNodes   *csinode.Store
+	csiNodes   *node.CSINodeStore
 	daemonSets *daemonset.Store
 	vas        *volumeattachment.Store
 }
@@ -77,7 +76,7 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 	instanceTypes := instancetype.New(ctx, g, nodeClasses, state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived]().Reader,
 		state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived]().Reader)
 	pods := pod.New(g, clk, srcs.Source(&corev1.Pod{}), pvc.New().Reader)
-	csiNodes := csinode.New(g, srcs.Source(&storagev1.CSINode{}))
+	csiNodes := node.NewCSINodes(g, srcs.Source(&storagev1.CSINode{}))
 	daemonSets := daemonset.New(g, srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
 	vas := volumeattachment.New(g, srcs.Source(&storagev1.VolumeAttachment{}))
 	nodes := node.New(ctx, g, srcs.Source(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, vas.Reader, nil)

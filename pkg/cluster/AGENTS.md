@@ -18,8 +18,8 @@ may write it, and how controllers start on it.
   `Index[V]`, `Fields` and `New`. `state-gen` writes the `Entry`, `Reader`,
   `Change` and `Fields` of a `+state:derived` kind in `zz_generated.state.go`.
 - **The subpackages import each other in one order:** `pvc`; `pod`, whose
-  `Volumes` read the PVCs' drivers; `csinode` and `daemonset`, which import
-  neither each other nor `pvc`; `node`, which counts each Node's
+  `Volumes` read the PVCs' drivers; `daemonset`, which imports no `pvc`;
+  `node`, which holds the CSINodes too and counts each Node's
   VolumeAttachments; `nodeclass`; `instancetype`, whose
   entries are a NodeClass's; `nodeclaim`, which reads both; `nodepool`, which
   counts the NodeClaims, and holds the cluster's entry too; `nodeoverlay` and

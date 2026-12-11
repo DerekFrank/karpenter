@@ -14,8 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package csinode holds the CSINode store, whose drivers count on their Nodes' usage. See pkg/cluster/AGENTS.md.
-package csinode
+package node
 
 import (
 	storagev1 "k8s.io/api/storage/v1"
@@ -24,17 +23,15 @@ import (
 	"github.com/awslabs/operatorpkg/state/overlay"
 )
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
-// Derived are the fields derived about a CSINode: none.
+// CSINodeDerived are the fields derived about a CSINode: none.
 //
 // +state:derived:store=CSINode,key=string,object=*storagev1.CSINode
-type Derived struct{}
+type CSINodeDerived struct{}
 
-// New returns the CSINode store, which follows from, the newest version of each CSINode.
+// NewCSINodes returns the CSINode store, which follows from, the newest version of each CSINode.
 //
-// The store is the CSINodes, by name, which is their Node's: an object store. Each one's drivers count the volumes its Node
-// can attach, on its Node's entry.
-func New(g *state.Gate, from *overlay.Source) *Store {
-	return state.NewObjectStore[string, *storagev1.CSINode, Derived](from, g)
+// The store is the CSINodes, by name, which is their Node's: an object store. Each one's drivers count the volumes its
+// Node can attach, on its Node's entry.
+func NewCSINodes(g *state.Gate, from *overlay.Source) *CSINodeStore {
+	return state.NewObjectStore[string, *storagev1.CSINode, CSINodeDerived](from, g)
 }

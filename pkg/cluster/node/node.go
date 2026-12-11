@@ -37,7 +37,6 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/cluster/csinode"
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/cluster/repair"
@@ -112,6 +111,18 @@ var (
 	})
 )
 
+// Entry is a Node's entry.
+type Entry = NodeEntry
+
+// Reader reads the Nodes.
+type Reader = NodeReader
+
+// Store is the Node store.
+type Store = NodeStore
+
+// Fields are the Node's Derived fields.
+var Fields = NodeFields
+
 // New returns the Node store, which follows from, the newest version of each Node, with the fields derived about each:
 // its Requirements, from its labels; its CSIDrivers, from csiNodes; its DaemonOverhead, from daemonSets; its
 // VolumeAttachments, from volumeAttachments; its Usage, from pods, reading the options ctx carries, which decide a pod's disruption cost; and, with a matcher, its
@@ -122,7 +133,7 @@ var (
 // NodeClaim's entry, which carries it; an unmanaged Node has no owning NodeClaim and no karpenter.sh/nodepool label, and
 // is read from this store, through UnmanagedNodes. A controller that matches a NodeClaim to its Nodes by providerID,
 // and so needs every Node with it, linked or not, reads them through ByProviderID.
-func New(ctx context.Context, g *state.Gate, from *overlay.Source, pods pod.Reader, csiNodes csinode.Reader, daemonSets daemonset.Reader,
+func New(ctx context.Context, g *state.Gate, from *overlay.Source, pods pod.Reader, csiNodes CSINodeReader, daemonSets daemonset.Reader,
 	volumeAttachments volumeattachment.Reader, matcher *repair.PolicyMatcher) *Store {
 	options := []state.StoreOption{
 		state.WithIndex(byUnmanaged), state.WithIndex(ByProviderID), state.WithIndex(byLabels), state.WithIndex(byTaints),
@@ -226,7 +237,7 @@ func repairMatchesOfPolicies(matcher *repair.PolicyMatcher) *state.DerivedField[
 
 // csiDrivers carries each CSINode's drivers to its Node's entry: one contributor per key, the CSINode of the Node's
 // name.
-func csiDrivers(csiNodes csinode.Reader) *state.DerivedField[string, string, *corev1.Node, Derived, state.Value[CSIDrivers]] {
+func csiDrivers(csiNodes CSINodeReader) *state.DerivedField[string, string, *corev1.Node, Derived, state.Value[CSIDrivers]] {
 	return state.DerivedFieldOf[string, *corev1.Node](state.ObjectSubset(csiNodes),
 		func(name string, _ state.Object[*storagev1.CSINode]) string { return name },
 		func(_ string, t state.Object[*storagev1.CSINode]) state.Value[CSIDrivers] {
