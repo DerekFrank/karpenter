@@ -89,13 +89,13 @@ type Volume struct {
 // through a shared contribution, but for the host ports, the volumes and the anti-affinity pods, which fold the pod in
 // by its key or its PVCs, a shape no shared contribution has. The pod it holds is the key it folds in by, so the zero
 // podContribution, which holds none, takes out what prev folded in by prev's pod. Its counts are flags it turns into a
-// state.Count as it writes them, which keeps it small: DerivedField keeps one per pod, and a map holds a record over 128
+// state.Sum as it writes them, which keeps it small: DerivedField keeps one per pod, and a map holds a record over 128
 // bytes apart.
 type podContribution struct {
 	pod            *corev1.Pod
 	requests       resources.List
 	limits         resources.List
-	disruptionCost state.Sum
+	disruptionCost state.Sum[float64]
 	hostPorts      []scheduling.HostPort
 	volumes        []Volume
 	daemonSet      bool
@@ -128,7 +128,7 @@ func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.Usage
 			p.volumes = append(p.volumes, Volume{PVC: claim, Driver: driver.Driver})
 		}
 		if !p.daemonSet {
-			p.disruptionCost = state.Sum(max(0, disruptionutils.EvictionCost(ctx, obj)))
+			p.disruptionCost = state.Sum[float64]{N: max(0, disruptionutils.EvictionCost(ctx, obj))}
 		}
 		return p
 	}

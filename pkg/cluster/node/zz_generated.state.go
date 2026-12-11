@@ -37,14 +37,14 @@ func (a Counts) Equal(b Counts) bool {
 
 // Equal reports whether a and b are equal, field by field.
 func (a Count) Equal(b Count) bool {
-	return a.nodes.Equal(b.nodes) &&
-		a.unhealthy.Equal(b.unhealthy)
+	return a.nodes == b.nodes &&
+		a.unhealthy == b.unhealthy
 }
 
 // Update returns f with x in place of prev, field by field: the zero Count contributes nothing.
 func (x Count) Update(f Counts, prev Count) Counts {
-	f.Nodes = f.Nodes + (int(x.nodes) - int(prev.nodes))
-	f.Unhealthy = f.Unhealthy + (int(x.unhealthy) - int(prev.unhealthy))
+	f.Nodes = f.Nodes + (x.nodes - prev.nodes)
+	f.Unhealthy = f.Unhealthy + (x.unhealthy - prev.unhealthy)
 	return f
 }
 

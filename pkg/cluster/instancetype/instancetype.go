@@ -189,7 +189,7 @@ func New(ctx context.Context, g *state.Gate, nodeClasses *nodeclass.Stores, capa
 				}
 				return k.InstanceTypeKey()
 			},
-			func(OfferingKey, OfferingEntry) state.Count { return 1 },
+			state.CountOne[OfferingKey, OfferingEntry],
 			InstanceTypeFields.OverlaidOfferings)))
 	return &Stores{InstanceTypes: store, Offerings: offerings, NodeClasses: nodeClasses,
 		overlays: options.FromContext(ctx).FeatureGates.NodeOverlay}

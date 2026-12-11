@@ -133,21 +133,6 @@ func (x NodeClaimCounts) Covers(NodeClaimCounts) bool {
 }
 
 // Equal reports whether a and b are equal, field by field.
-func (a costSum) Equal(b costSum) bool {
-	return a.cost == b.cost
-}
-
-// Update returns f with x in place of prev, field by field: the zero costSum contributes nothing.
-func (x costSum) Update(f nodeclaim.Cost, prev costSum) nodeclaim.Cost {
-	return f + (x.cost - prev.cost)
-}
-
-// Covers returns whether x adds anything.
-func (x costSum) Covers(costSum) bool {
-	return x.cost != 0
-}
-
-// Equal reports whether a and b are equal, field by field.
 func (a Registration) Equal(b Registration) bool {
 	return a.Reason == b.Reason &&
 		a.Message == b.Message &&

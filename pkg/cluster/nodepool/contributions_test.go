@@ -87,9 +87,6 @@ var _ = ginkgo.Describe("NodePool", func() {
 				statetest.ExpectContribution(ginkgo.GinkgoT(), b, pair[0], pair[1])
 			}
 		}
-		for _, b := range []nodeclaim.Cost{0, base.Cost} {
-			statetest.ExpectContribution(ginkgo.GinkgoT(), b, costSum{cost: nodeclaim.CostOf(0.1)}, costSum{cost: nodeclaim.CostOf(0.2)})
-		}
 		for _, b := range []corev1.ResourceList{nil, base.StatusUsage} {
 			statetest.ExpectContribution(ginkgo.GinkgoT(), b, statusUsage{usage: resources.Ref{List: nodeResources("2"), Node: true}}, statusUsage{usage: resources.Ref{List: nodeResources("4")}})
 			statetest.ExpectContribution(ginkgo.GinkgoT(), b, statusUsage{usage: resources.Ref{List: nodeResources("2"), Node: true}}, statusUsage{})

@@ -37,13 +37,13 @@ type Counts struct {
 //
 // +state:contribution=sum,into=Counts
 type Count struct {
-	nodes     state.Count
-	unhealthy state.Count
+	nodes     int
+	unhealthy int
 }
 
 // NewCount returns the contribution of a Node, unhealthy or not.
 func NewCount(unhealthy bool) Count {
-	return Count{nodes: 1, unhealthy: lo.Ternary[state.Count](unhealthy, 1, 0)}
+	return Count{nodes: 1, unhealthy: lo.Ternary(unhealthy, 1, 0)}
 }
 
 // Object is the object subset of a Node's entry, for a DerivedField whose key and contribution read the Node alone.

@@ -247,10 +247,10 @@ func csiDrivers(csiNodes CSINodeReader) *state.DerivedField[string, string, *cor
 }
 
 // attachments counts each VolumeAttachment onto the entry of the Node it attaches to, spec.nodeName.
-func attachments(volumeAttachments volumeattachment.Reader) *state.DerivedField[string, string, *corev1.Node, Derived, state.Count] {
+func attachments(volumeAttachments volumeattachment.Reader) *state.DerivedField[string, string, *corev1.Node, Derived, state.Sum[int]] {
 	return state.DerivedFieldOf[string, *corev1.Node](state.ObjectSubset(volumeAttachments),
 		func(_ string, t state.Object[*storagev1.VolumeAttachment]) string { return t.Object.Spec.NodeName },
-		func(string, state.Object[*storagev1.VolumeAttachment]) state.Count { return 1 },
+		state.CountOne[string, state.Object[*storagev1.VolumeAttachment]],
 		Fields.VolumeAttachments)
 }
 

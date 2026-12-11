@@ -162,7 +162,9 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim,
 			nodeClaimDisruptionOf, Fields.Disruption, expired)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim,
-			func(_ string, e nodeclaim.Entry) costSum { return costSum{cost: nodeclaim.CostOf(e.Derived.Cost)} },
+			func(_ string, e nodeclaim.Entry) state.Sum[nodeclaim.Cost] {
+				return state.Sum[nodeclaim.Cost]{N: nodeclaim.CostOf(e.Derived.Cost)}
+			},
 			Fields.Cost)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodes), nodePoolOfNodeObject,
 			func(_ string, t node.Object) node.Count {
@@ -284,17 +286,7 @@ func countOfNodeClaim(nodeClaim *v1.NodeClaim) NodeClaimCounts {
 
 // nodeClaimDrifted is a NodeClaim's contribution to its NodePool's Drifted count: one while its Drifted condition is
 // true and it isn't deleting.
-func nodeClaimDrifted(_ string, t nodeclaim.Object) state.Count {
-	if nc := t.Object; !nodeclaim.Deleted(nc) && nodeclaim.ConditionTrue(nc, v1.ConditionTypeDrifted) {
-		return 1
-	}
-	return 0
-}
-
-// costSum is a contribution of a nodeclaim.Cost to a field that sums every source's. The zero costSum contributes
-// nothing.
-//
-// +state:contribution=count,into=nodeclaim.Cost
-type costSum struct {
-	cost nodeclaim.Cost
+func nodeClaimDrifted(_ string, t nodeclaim.Object) state.Sum[int] {
+	nc := t.Object
+	return state.CountIf(!nodeclaim.Deleted(nc) && nodeclaim.ConditionTrue(nc, v1.ConditionTypeDrifted))
 }
