@@ -46,12 +46,12 @@ func Of(nodeClasses *nodeclass.Stores, nodePool *v1.NodePool) (nc status.Object,
 	return e.Object, true, true
 }
 
-// Source wakes each NodePool whose NodeClass, of any kind, appears, goes, or whose on changes: the NodeClass stores
-// narrowed to on, each NodeClass's request mapped to the NodePools in nodePools whose nodeClassRef names a NodeClass of
+// Sources wake each NodePool whose NodeClass, of any kind, appears, goes, or whose on changes: the NodeClass stores'
+// sources, one per kind, which a controller watches each of, narrowed to on, each NodeClass's request mapped to the NodePools in nodePools whose nodeClassRef names a NodeClass of
 // its name, of a kind the provider supports, through the NodePools' index of it (clusternodepool.ByNodeClass). The
 // stores hold the NodeClass by the time it wakes a NodePool, so a NodePool's reconcile reads it.
-func Source[T state.Equaler[T]](nodeClasses *nodeclass.Stores, nodePools clusternodepool.Reader, on func(v1.NodeClassReference, nodeclass.Entry) T) source.SyncingSource {
-	return state.Mapped(nodeclass.NamedSource(nodeClasses, on), func(r reconcile.Request) []reconcile.Request {
+func Sources[T state.Equaler[T]](nodeClasses *nodeclass.Stores, nodePools clusternodepool.Reader, on func(v1.NodeClassReference, nodeclass.Entry) T) []source.SyncingSource {
+	return nodeclass.NamedSources(nodeClasses, on, func(r reconcile.Request) []reconcile.Request {
 		var reqs []reconcile.Request
 		for _, k := range nodeClasses.Kinds() {
 			for name := range clusternodepool.ByNodeClass.List(nodePools, k.Ref(r.Name), client.UnsafeDisableDeepCopy) {

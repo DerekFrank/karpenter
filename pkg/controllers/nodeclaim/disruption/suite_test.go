@@ -266,7 +266,9 @@ var _ = Describe("NodeClaim Disruption Wakes", func() {
 				Group: "karpenter.test.sh", Kind: "TestNodeClass", Name: "other"}}})
 			ExpectApplied(ctx, env.Client, nodeClaim, other)
 			nodeClass := ExpectExists(ctx, env.Client, test.DefaultNodeClass())
-			start(nodeClaimDisruptionController.NodeClassChanges())
+			for _, src := range nodeClaimDisruptionController.NodeClassChanges() {
+				start(src)
+			}
 			Eventually(drain).Should(ConsistOf(nodeClaim.Name), "want the NodeClass's NodeClaim once the NodeClass is seen")
 			ExpectQuiet(queue)
 

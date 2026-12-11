@@ -180,8 +180,8 @@ func (c *Controller) nodePoolChanges() source.SyncingSource {
 }
 
 // nodeClassChanges wakes the NodePools of each NodeClass whose nodeClassReadiness changes.
-func (c *Controller) nodeClassChanges() source.SyncingSource {
-	return nodeclasses.Source(c.nodeClasses, c.nodePools.Reader, func(_ v1.NodeClassReference, e nodeclass.Entry) nodeClassReadiness {
+func (c *Controller) nodeClassChanges() []source.SyncingSource {
+	return nodeclasses.Sources(c.nodeClasses, c.nodePools.Reader, func(_ v1.NodeClassReference, e nodeclass.Entry) nodeClassReadiness {
 		if e.Object == nil {
 			return nodeClassReadiness{}
 		}
@@ -191,10 +191,13 @@ func (c *Controller) nodeClassChanges() source.SyncingSource {
 }
 
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
-	return controllerruntime.NewControllerManagedBy(m).
+	b := controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		WatchesRawSource(c.nodePoolChanges()).
-		WatchesRawSource(c.nodeClassChanges()).
+		WatchesRawSource(c.nodePoolChanges())
+	for _, src := range c.nodeClassChanges() {
+		b = b.WatchesRawSource(src)
+	}
+	return b.
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000)}).
 		Complete(c)
 }

@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/awslabs/operatorpkg/state"
@@ -182,10 +183,18 @@ func Source[T state.Equaler[T]](n *Stores, on func(v1.NodeClassReference, Entry)
 	return state.Wake(nil, sources(n, on)...)
 }
 
-// NamedSource enqueues each NodeClass, by name, that appears, goes, or whose on changes, of every kind: a request names
-// a NodeClass of each kind of that name, for a controller keyed by NodeClass name. Wake can't fold it.
-func NamedSource[T state.Equaler[T]](n *Stores, on func(v1.NodeClassReference, Entry) T) source.SyncingSource {
-	return state.Merge(sources(n, on)...)
+// NamedSources are each kind's store's Source, which enqueues each NodeClass, by name, that appears, goes, or whose on
+// changes: a request names a NodeClass of each kind of that name, for a controller keyed by NodeClass name, which
+// watches each source, and whose workqueue folds a name more than one enqueues. With mapTo, each request is enqueued as
+// the requests mapTo maps it to, as state.Mapped maps them. Wake can't fold them.
+func NamedSources[T state.Equaler[T]](n *Stores, on func(v1.NodeClassReference, Entry) T, mapTo ...func(reconcile.Request) []reconcile.Request) []source.SyncingSource {
+	srcs := sources(n, on)
+	for i, src := range srcs {
+		for _, to := range mapTo {
+			srcs[i] = state.Mapped(src, to)
+		}
+	}
+	return srcs
 }
 
 // sources are each kind's store's Source, narrowed to on.

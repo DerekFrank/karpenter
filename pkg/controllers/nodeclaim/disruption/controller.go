@@ -180,10 +180,10 @@ func (c *Controller) nodePoolChanges() source.SyncingSource {
 // status as well as its spec, such as the images, subnets and security groups it resolves, so every NodeClass update
 // wakes its NodeClaims, those whose nodeClassRef names a NodeClass of its name, of a kind the provider supports, through
 // the NodeClaims' index of it (clusternodeclaim.ByNodeClass).
-func (c *Controller) nodeClassChanges() source.SyncingSource {
-	return state.Mapped(nodeclass.NamedSource(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) state.Object[status.Object] {
+func (c *Controller) nodeClassChanges() []source.SyncingSource {
+	return nodeclass.NamedSources(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) state.Object[status.Object] {
 		return state.Object[status.Object]{Object: e.Object}
-	}), func(r reconcile.Request) []reconcile.Request {
+	}, func(r reconcile.Request) []reconcile.Request {
 		var reqs []reconcile.Request
 		for _, k := range c.nodeClasses.Kinds() {
 			for name := range clusternodeclaim.ByNodeClass.List(c.nodeClaims.Reader, k.Ref(r.Name), client.UnsafeDisableDeepCopy) {
@@ -195,11 +195,14 @@ func (c *Controller) nodeClassChanges() source.SyncingSource {
 }
 
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
-	return controllerruntime.NewControllerManagedBy(m).
+	b := controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(c.nodeClaimChanges()).
-		WatchesRawSource(c.nodePoolChanges()).
-		WatchesRawSource(c.nodeClassChanges()).
+		WatchesRawSource(c.nodePoolChanges())
+	for _, src := range c.nodeClassChanges() {
+		b = b.WatchesRawSource(src)
+	}
+	return b.
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000)}).
 		Complete(c)
 }

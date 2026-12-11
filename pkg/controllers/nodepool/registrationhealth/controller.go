@@ -171,8 +171,8 @@ type generation struct {
 
 // nodeClassSpecs wakes the NodePools of each NodeClass that appears, goes, or whose spec changes, which starts their
 // health over, and not on the NodeClass's status.
-func (c *Controller) nodeClassSpecs() source.SyncingSource {
-	return nodeclasses.Source(c.nodeClasses, c.nodePools.Reader, func(_ v1.NodeClassReference, e nodeclass.Entry) generation {
+func (c *Controller) nodeClassSpecs() []source.SyncingSource {
+	return nodeclasses.Sources(c.nodeClasses, c.nodePools.Reader, func(_ v1.NodeClassReference, e nodeclass.Entry) generation {
 		if e.Object == nil {
 			return generation{}
 		}
@@ -181,11 +181,14 @@ func (c *Controller) nodeClassSpecs() source.SyncingSource {
 }
 
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
-	return controllerruntime.NewControllerManagedBy(m).
+	b := controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(c.registrations()).
-		WatchesRawSource(c.writes()).
-		WatchesRawSource(c.nodeClassSpecs()).
+		WatchesRawSource(c.writes())
+	for _, src := range c.nodeClassSpecs() {
+		b = b.WatchesRawSource(src)
+	}
+	return b.
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000)}).
 		Complete(c)
 }

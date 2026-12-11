@@ -25,5 +25,6 @@ func (c *Controller) Registrations() source.SyncingSource { return c.registratio
 // to start on a queue.
 func (c *Controller) Writes() source.SyncingSource { return c.writes() }
 
-// NodeClassSpecs is the NodeClass source Register wakes the NodePools of a NodeClass on, for tests to start on a queue.
-func (c *Controller) NodeClassSpecs() source.SyncingSource { return c.nodeClassSpecs() }
+// NodeClassSpecs are the NodeClass sources, one per kind, Register wakes the NodePools of a NodeClass on, for tests to
+// start on a queue.
+func (c *Controller) NodeClassSpecs() []source.SyncingSource { return c.nodeClassSpecs() }

@@ -187,12 +187,13 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 // Sources are what the controller wakes on: each NodeClass's object's version, which changes with its spec and its
 // status, and the provider's out-of-band changes.
 func (c *Controller) Sources() []source.TypedSource[reconcile.Request] {
-	return []source.TypedSource[reconcile.Request]{
-		nodeclass.NamedSource(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) resourceVersion {
-			return resourceVersion{Version: e.Object.GetResourceVersion()}
-		}),
-		everyNodeClass{changes: c.provider.InstanceTypeChanges(), nodeClasses: c.nodeClasses},
+	var srcs []source.TypedSource[reconcile.Request]
+	for _, src := range nodeclass.NamedSources(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) resourceVersion {
+		return resourceVersion{Version: e.Object.GetResourceVersion()}
+	}) {
+		srcs = append(srcs, src)
 	}
+	return append(srcs, everyNodeClass{changes: c.provider.InstanceTypeChanges(), nodeClasses: c.nodeClasses})
 }
 
 // resourceVersion is what Sources reads of a NodeClass's entry: its object's resource version.

@@ -18,8 +18,9 @@ package readiness
 
 import "sigs.k8s.io/controller-runtime/pkg/source"
 
-// NodeClassChanges is the source Register wakes the NodePools of a changed NodeClass on, for tests to start on a queue.
-func (c *Controller) NodeClassChanges() source.SyncingSource { return c.nodeClassChanges() }
+// NodeClassChanges are the sources, one per NodeClass kind, Register wakes the NodePools of a changed NodeClass on, for
+// tests to start on a queue.
+func (c *Controller) NodeClassChanges() []source.SyncingSource { return c.nodeClassChanges() }
 
 // NodePoolChanges is the source Register wakes a changed NodePool on, for tests to start on a queue.
 func (c *Controller) NodePoolChanges() source.SyncingSource { return c.nodePoolChanges() }

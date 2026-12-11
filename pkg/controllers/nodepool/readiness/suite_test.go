@@ -154,7 +154,9 @@ var _ = Describe("Readiness Wakes", func() {
 		DeferCleanup(queue.ShutDown)
 		started, stop := context.WithCancel(ctx)
 		DeferCleanup(stop)
-		Expect(controller.NodeClassChanges().Start(started, queue)).To(Succeed())
+		for _, src := range controller.NodeClassChanges() {
+			Expect(src.Start(started, queue)).To(Succeed())
+		}
 	})
 	drain := func() []string {
 		var names []string

@@ -333,7 +333,9 @@ var _ = Describe("RegistrationHealth NodeClass Wakes", func() {
 		DeferCleanup(queue.ShutDown)
 		started, stop := context.WithCancel(ctx)
 		DeferCleanup(stop)
-		Expect(controller.NodeClassSpecs().Start(started, queue)).To(Succeed())
+		for _, src := range controller.NodeClassSpecs() {
+			Expect(src.Start(started, queue)).To(Succeed())
+		}
 	})
 	drain := func() []string {
 		var names []string

@@ -19,6 +19,6 @@ package disruption
 import "sigs.k8s.io/controller-runtime/pkg/source"
 
 // NodePoolChanges and NodeClassChanges are the sources Register wakes a NodeClaim on for its NodePool's and its
-// NodeClass's changes, for tests to start on a queue.
-func (c *Controller) NodePoolChanges() source.SyncingSource  { return c.nodePoolChanges() }
-func (c *Controller) NodeClassChanges() source.SyncingSource { return c.nodeClassChanges() }
+// NodeClass's changes, one per NodeClass kind, for tests to start on a queue.
+func (c *Controller) NodePoolChanges() source.SyncingSource    { return c.nodePoolChanges() }
+func (c *Controller) NodeClassChanges() []source.SyncingSource { return c.nodeClassChanges() }
