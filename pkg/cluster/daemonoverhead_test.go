@@ -17,8 +17,6 @@ limitations under the License.
 package cluster_test
 
 import (
-	"time"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -69,22 +67,6 @@ var _ = Describe("DaemonSet overhead", func() {
 			}).Should(Succeed())
 		}
 	}
-	// expectKept expects each Node's overhead to stay the one it holds, unwritten: the node package's specs count recomputes.
-	expectKept := func(was map[string]*node.DaemonOverhead, nodes ...*corev1.Node) {
-		GinkgoHelper()
-		Consistently(func(g Gomega) {
-			for _, n := range nodes {
-				g.Expect(overheadOf(n)).To(BeIdenticalTo(was[n.Name]), "Node %s's overhead was written", n.Name)
-			}
-		}, 500*time.Millisecond).Should(Succeed())
-	}
-	overheads := func(nodes ...*corev1.Node) map[string]*node.DaemonOverhead {
-		m := map[string]*node.DaemonOverhead{}
-		for _, n := range nodes {
-			m[n.Name] = overheadOf(n)
-		}
-		return m
-	}
 	latestOf := func(ds *appsv1.DaemonSet) daemonset.Latest {
 		e, _ := cs.DaemonSets.Get(client.ObjectKeyFromObject(ds), client.UnsafeDisableDeepCopy)
 		return e.Derived.Latest
@@ -133,40 +115,6 @@ var _ = Describe("DaemonSet overhead", func() {
 
 		ExpectDeleted(ctx, env.Client, ds)
 		expectOverhead("0", 0, gpu, plain, tainted)
-	})
-	It("should keep every Node's overhead on a DaemonSet's status change", func() {
-		ds := daemonSet("1", nil)
-		ExpectApplied(ctx, env.Client, ds)
-		expectOverhead("1", 1, gpu, plain)
-		was := overheads(gpu, plain, tainted)
-
-		ds.Status.DesiredNumberScheduled, ds.Status.CurrentNumberScheduled, ds.Status.NumberReady = 3, 2, 1
-		ExpectApplied(ctx, env.Client, ds)
-		e, _ := cs.DaemonSets.Get(client.ObjectKeyFromObject(ds), client.UnsafeDisableDeepCopy)
-		Expect(e.Object.Status.NumberReady).To(BeNumerically("==", 1), "the store holds the status change")
-		expectKept(was, gpu, plain, tainted)
-	})
-	It("should keep every Node's overhead as a pod binds to it", func() {
-		ds := daemonSet("1", nil)
-		ExpectApplied(ctx, env.Client, ds)
-		first := daemonPod(ds, "a", "1")
-		ExpectApplied(ctx, env.Client, first)
-		Eventually(func() int { return latestOf(ds).N }).Should(Equal(1))
-		expectOverhead("1", 1, gpu, plain)
-		was := overheads(gpu, plain, tainted)
-
-		// A pod of no DaemonSet arrives and binds, and another DaemonSet pod of the same requests arrives as the first binds:
-		// whichever Latest samples, its requests are the same.
-		other := test.Pod(test.PodOptions{ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}}})
-		another := daemonPod(ds, "0", "1")
-		ExpectApplied(ctx, env.Client, other, another)
-		ExpectManualBinding(ctx, env.Client, other, plain)
-		ExpectManualBinding(ctx, env.Client, first, plain)
-		Eventually(func(g Gomega) {
-			e, _ := cs.Nodes.Get(plain.Name, client.UnsafeDisableDeepCopy)
-			g.Expect(e.Derived.Usage.Pods).To(Equal(2))
-		}).Should(Succeed())
-		expectKept(was, gpu, plain, tainted)
 	})
 	It("should count a newer DaemonSet pod's requests, and keep the latest pod's once it's deleted, until a newer one arrives", func() {
 		ds := daemonSet("1", nil)

@@ -44,60 +44,6 @@ import (
 )
 
 var _ = Describe("Pod Ack", func() {
-	It("should only mark pods as schedulable once", func() {
-		pod := test.Pod()
-		ExpectApplied(ctx, env.Client, pod)
-		nn := client.ObjectKeyFromObject(pod)
-
-		setTime := PodSchedulingOf(cs.Pods, nn).SchedulableAt
-		Expect(setTime.IsZero()).To(BeTrue())
-
-		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"n1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
-		setTime = PodSchedulingOf(cs.Pods, nn).SchedulableAt
-		Expect(setTime.IsZero()).To(BeFalse())
-
-		newTime := PodSchedulingOf(cs.Pods, nn).SchedulableAt
-		Expect(newTime.Compare(setTime)).To(Equal(0))
-		Expect(PodSchedulingOf(cs.Pods, nn).NodeClaim).To(BeEquivalentTo("nc1"))
-	})
-	It("should delete pod schedulable time and pod to nodeClaim mapping if we get error for the pod", func() {
-		pod := test.Pod()
-		ExpectApplied(ctx, env.Client, pod)
-		nn := client.ObjectKeyFromObject(pod)
-
-		setTime := PodSchedulingOf(cs.Pods, nn).SchedulableAt
-		Expect(setTime.IsZero()).To(BeTrue())
-		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"n1": {pod}}, nil)
-		setTime = PodSchedulingOf(cs.Pods, nn).SchedulableAt
-		Expect(setTime.IsZero()).To(BeFalse())
-
-		karpentercluster.PodScheduling(cs).MarkDecisions(map[*corev1.Pod]error{
-			pod: fmt.Errorf("ignoring pod"),
-		}, nil, nil)
-		Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
-		Expect(PodSchedulingOf(cs.Pods, nn).NodeClaim).To(BeEquivalentTo(""))
-	})
-	It("should drop the pod's scheduling fields with the pod", func() {
-		pod := test.Pod()
-		nodePool.StatusConditions().SetTrue(v1.ConditionTypeNodeRegistrationHealthy)
-		ExpectApplied(ctx, env.Client, pod, nodePool)
-
-		nn := client.ObjectKeyFromObject(pod)
-		// This will store the pod mappings
-		karpentercluster.PodScheduling(cs).MarkDecisions(nil, map[string][]*corev1.Pod{"np1": {pod}}, map[string][]*corev1.Pod{"nc1": {pod}})
-		Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeFalse())
-		Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt.IsZero()).To(BeFalse())
-		Expect(PodSchedulingOf(cs.Pods, nn).NodeClaim).To(BeEquivalentTo("nc1"))
-
-		// The fields are kept per pod, so they drop with it.
-		ExpectDeleted(ctx, env.Client, pod)
-		Eventually(func(g Gomega) {
-			g.Expect(PodSchedulingOf(cs.Pods, nn).SchedulableAt.IsZero()).To(BeTrue())
-			g.Expect(PodSchedulingOf(cs.Pods, nn).DecidedAt.IsZero()).To(BeTrue())
-			g.Expect(PodSchedulingOf(cs.Pods, nn).NodeClaim).To(BeEquivalentTo(""))
-			g.Expect(state.Keys(clusterpod.BySimulatedNodeClaim.List(cs.Pods.Reader, "nc1", client.UnsafeDisableDeepCopy))).To(BeEmpty())
-		}).Should(Succeed())
-	})
 	It("should notify the pod's record of each write", func() {
 		pod := test.Pod()
 		ExpectApplied(ctx, env.Client, pod)

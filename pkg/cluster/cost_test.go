@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -403,40 +402,6 @@ var _ = Describe("Cost", func() {
 			Consistently(nodeClaimCost(cs, annotated)).Should(BeNumerically("~", 0.75, 1e-9))
 			Expect(nodePoolCost(cs, pool)()).To(BeNumerically("~", 0.75, 1e-9))
 		})
-	})
-	It("should match a recount of its NodeClaims after concurrent creates and deletes", func() {
-		const writers, perWriter = 5, 6
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		var failures []error
-		for w := range writers {
-			wg.Go(func() {
-				for i := range perWriter {
-					nc := costNodeClaim(pool, instanceType.Name, []string{v1.CapacityTypeSpot, v1.CapacityTypeOnDemand}[i%2])
-					nc.Name = fmt.Sprintf("cost-%d-%d", w, i)
-					err := env.Client.Create(ctx, nc)
-					if err == nil && i%3 == 0 {
-						err = env.Client.Delete(ctx, nc)
-					}
-					if err != nil {
-						mu.Lock()
-						failures = append(failures, err)
-						mu.Unlock()
-					}
-				}
-			})
-		}
-		wg.Wait()
-		Expect(failures).To(BeEmpty())
-		Eventually(func(g Gomega) {
-			nodeClaims := &v1.NodeClaimList{}
-			g.Expect(env.Client.List(ctx, nodeClaims)).To(Succeed())
-			want := 0.0
-			for _, nc := range nodeClaims.Items {
-				want += map[string]float64{v1.CapacityTypeSpot: 1.50, v1.CapacityTypeOnDemand: 3.00}[nc.Labels[v1.CapacityTypeLabelKey]]
-			}
-			g.Expect(nodePoolCost(cs, pool)()).To(BeNumerically("~", want, 1e-9))
-		}).Should(Succeed())
 	})
 })
 

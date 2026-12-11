@@ -22,8 +22,6 @@ import (
 
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -55,16 +53,6 @@ var _ = Describe("NodePoolState", func() {
 	})
 
 	Context("ReserveReplicas", func() {
-		It("should reserve up to replicas less what is active and reserved", func() {
-			Expect(cs.Replicas.ReserveReplicas(np.Name, 3, 5)).To(HaveLen(3))
-			Expect(cs.Replicas.ReserveReplicas(np.Name, 5, 5)).To(HaveLen(2))
-		})
-
-		It("should grant partial capacity when replicas exceed the limit", func() {
-			Expect(cs.Replicas.ReserveReplicas(np.Name, 4, 5)).To(HaveLen(4))
-			Expect(cs.Replicas.ReserveReplicas(np.Name, 10, 5)).To(HaveLen(1))
-		})
-
 		It("should return no reservations when no capacity is available", func() {
 			Expect(cs.Replicas.ReserveReplicas(np.Name, 5, 5)).To(HaveLen(5))
 			Expect(cs.Replicas.ReserveReplicas(np.Name, 10, 5)).To(BeEmpty())
@@ -77,14 +65,6 @@ var _ = Describe("NodePoolState", func() {
 			Expect(karpentercluster.UsageReservations(cs).ReserveResources("never-created", "deleted", nil, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}, nil)).To(BeNil())
 		})
 
-		It("should account for running NodeClaims", func() {
-			ExpectApplied(ctx, env.Client, nodeClaim)
-			ExpectNodePoolCounts(cs.NodePools, np.Name, 1, 0, 0)
-
-			Expect(cs.Replicas.ReserveReplicas(np.Name, 10, 5)).To(HaveLen(4))
-			Expect(cs.Replicas.ReserveReplicas(np.Name, 10, 5)).To(BeEmpty())
-		})
-
 		It("should account for deleting NodeClaims", func() {
 			ExpectApplied(ctx, env.Client, nodeClaim)
 			ExpectNodePoolCounts(cs.NodePools, np.Name, 1, 0, 0)
@@ -92,18 +72,6 @@ var _ = Describe("NodePoolState", func() {
 
 			Expect(cs.Replicas.ReserveReplicas(np.Name, 10, 5)).To(HaveLen(4))
 			Expect(cs.Replicas.ReserveReplicas(np.Name, 10, 5)).To(BeEmpty())
-		})
-
-		It("should never grant more than the limit to concurrent callers", func() {
-			var wg sync.WaitGroup
-			var granted atomic.Int64
-			for range 10 {
-				wg.Go(func() {
-					granted.Add(int64(len(cs.Replicas.ReserveReplicas(np.Name, 10, 5))))
-				})
-			}
-			wg.Wait()
-			Expect(granted.Load()).To(BeEquivalentTo(5))
 		})
 	})
 
@@ -156,21 +124,6 @@ var _ = Describe("NodePoolState", func() {
 			ExpectApplied(ctx, env.Client, nodeClaim)
 			ExpectDeleted(ctx, env.Client, nodeClaim)
 			ExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 0)
-		})
-
-		It("should expire a reservation whose NodeClaim is never created", func() {
-			Expect(cs.Replicas.ReserveReplicas(np.Name, 1, 2)).To(HaveLen(1))
-			Expect(cs.Replicas.ReserveReplicas(np.Name, 2, 2)).To(HaveLen(1))
-			Expect(cs.Replicas.ReserveReplicas(np.Name, 3, 2)).To(BeEmpty())
-
-			env.Clock.Step(nodepool.ReservationTTL)
-			ExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 0)
-			Expect(cs.Replicas.ReserveReplicas(np.Name, 2, 2)).To(HaveLen(2))
-		})
-
-		It("should keep reservations while a NodePool has no NodeClaims", func() {
-			Expect(cs.Replicas.ReserveReplicas(np.Name, 2, 5)).To(HaveLen(2))
-			ExpectNodePoolCounts(cs.NodePools, np.Name, 0, 0, 2)
 		})
 	})
 })

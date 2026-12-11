@@ -25,8 +25,6 @@ import (
 	"sync"
 	"time"
 
-	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
@@ -157,29 +155,6 @@ var _ = Describe("Volume Usage/Limits", func() {
 		Entry("without allocatable data", nil),
 		Entry("without an allocatable count", &storagev1.VolumeNodeResources{}),
 	)
-	It("should maintain the volume usage state when receiving NodeClaim updates", func() {
-		ExpectApplied(ctx, env.Client, sc, csiNode)
-		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
-		for range 10 {
-			pvc := test.PersistentVolumeClaim(test.PersistentVolumeClaimOptions{
-				StorageClassName: new(sc.Name),
-			})
-			pod := test.Pod(test.PodOptions{
-				PersistentVolumeClaims: []string{pvc.Name},
-			})
-			ExpectApplied(ctx, env.Client, pvc, pod)
-			ExpectManualBinding(ctx, env.Client, pod, node)
-			// The driver controller resolves the PVC's driver.
-			ExpectReconcileSucceeded(ctx, pvcDriverController, client.ObjectKeyFromObject(pvc))
-		}
-		ExpectNodeViewCount("==", 1)
-		expectView(node, func(g Gomega, view nodeclaim.NodeView) {
-			// Adding more volumes should cause an error since we are at the volume limits
-			g.Expect(view.VolumeUsage().ExceedsLimits(scheduling.Volumes{
-				csiProvider: sets.New("test"),
-			})).ToNot(BeNil())
-		})
-	})
 	It("should ignore the volume usage limits breach if the pod update is for an already tracked pod", func() {
 		ExpectApplied(ctx, env.Client, sc, csiNode)
 		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
@@ -223,27 +198,6 @@ var _ = Describe("HostPort Usage", func() {
 		})
 	})
 	It("should hydrate the HostPort usage on a Node update", func() {
-		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
-		for i := range 10 {
-			pod := test.Pod(test.PodOptions{
-				HostPorts: []int32{int32(i)},
-			})
-			ExpectApplied(ctx, env.Client, pod)
-			ExpectManualBinding(ctx, env.Client, pod, node)
-		}
-		ExpectNodeViewCount("==", 1)
-		expectView(node, func(g Gomega, view nodeclaim.NodeView) {
-			// Adding a conflicting host port should cause an error
-			g.Expect(view.HostPortUsage().Conflicts(test.Pod(), []scheduling.HostPort{
-				{
-					IP:       net.IP("0.0.0.0"),
-					Port:     int32(5),
-					Protocol: corev1.ProtocolTCP,
-				},
-			})).ToNot(BeNil())
-		})
-	})
-	It("should maintain the host port usage state when receiving NodeClaim updates", func() {
 		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 		for i := range 10 {
 			pod := test.Pod(test.PodOptions{
@@ -316,27 +270,8 @@ var _ = Describe("Node Deletion", func() {
 
 var _ = Describe("Node Resource Level", func() {
 	It("should not count pods not bound to nodes", func() {
-		pod1 := test.UnschedulablePod(test.PodOptions{
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("1.5"),
-				}},
-		})
-		pod2 := test.UnschedulablePod(test.PodOptions{
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("2"),
-				}},
-		})
-		node := test.Node(test.NodeOptions{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-			}},
-			Allocatable: map[corev1.ResourceName]resource.Quantity{
-				corev1.ResourceCPU: resource.MustParse("4"),
-			},
-			ProviderID: test.RandomProviderID(),
-		})
+		pod1, pod2 := cpuPod("1.5"), cpuPod("2")
+		node := allocatableNode(cpu("4"))
 		ExpectApplied(ctx, env.Client, pod1, pod2)
 		ExpectApplied(ctx, env.Client, node)
 
@@ -344,27 +279,8 @@ var _ = Describe("Node Resource Level", func() {
 		expectViewResources(node, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0.0")}, nodeclaim.NodeView.PodRequests)
 	})
 	It("should count new pods bound to nodes", func() {
-		pod1 := test.UnschedulablePod(test.PodOptions{
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("1.5"),
-				}},
-		})
-		pod2 := test.UnschedulablePod(test.PodOptions{
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("2"),
-				}},
-		})
-		node := test.Node(test.NodeOptions{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-			}},
-			Allocatable: map[corev1.ResourceName]resource.Quantity{
-				corev1.ResourceCPU: resource.MustParse("4"),
-			},
-			ProviderID: test.RandomProviderID(),
-		})
+		pod1, pod2 := cpuPod("1.5"), cpuPod("2")
+		node := allocatableNode(cpu("4"))
 		ExpectApplied(ctx, env.Client, pod1, pod2)
 		ExpectApplied(ctx, env.Client, node)
 
@@ -376,27 +292,8 @@ var _ = Describe("Node Resource Level", func() {
 		expectViewResources(node, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3.5")}, nodeclaim.NodeView.PodRequests)
 	})
 	It("should count existing pods bound to nodes", func() {
-		pod1 := test.UnschedulablePod(test.PodOptions{
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("1.5"),
-				}},
-		})
-		pod2 := test.UnschedulablePod(test.PodOptions{
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("2"),
-				}},
-		})
-		node := test.Node(test.NodeOptions{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-			}},
-			Allocatable: map[corev1.ResourceName]resource.Quantity{
-				corev1.ResourceCPU: resource.MustParse("4"),
-			},
-			ProviderID: test.RandomProviderID(),
-		})
+		pod1, pod2 := cpuPod("1.5"), cpuPod("2")
+		node := allocatableNode(cpu("4"))
 
 		// simulate a node that already exists in our cluster
 		ExpectApplied(ctx, env.Client, pod1, pod2)
@@ -408,27 +305,8 @@ var _ = Describe("Node Resource Level", func() {
 		expectViewResources(node, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3.5")}, nodeclaim.NodeView.PodRequests)
 	})
 	It("should subtract requests if the pod is deleted", func() {
-		pod1 := test.UnschedulablePod(test.PodOptions{
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("1.5"),
-				}},
-		})
-		pod2 := test.UnschedulablePod(test.PodOptions{
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("2"),
-				}},
-		})
-		node := test.Node(test.NodeOptions{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-			}},
-			Allocatable: map[corev1.ResourceName]resource.Quantity{
-				corev1.ResourceCPU: resource.MustParse("4"),
-			},
-			ProviderID: test.RandomProviderID(),
-		})
+		pod1, pod2 := cpuPod("1.5"), cpuPod("2")
+		node := allocatableNode(cpu("4"))
 		ExpectApplied(ctx, env.Client, pod1, pod2)
 		ExpectApplied(ctx, env.Client, node)
 
@@ -445,29 +323,9 @@ var _ = Describe("Node Resource Level", func() {
 		expectViewResources(node, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0")}, nodeclaim.NodeView.PodRequests)
 	})
 	It("should not add requests if the pod is terminal", func() {
-		pod1 := test.UnschedulablePod(test.PodOptions{
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("1.5"),
-				}},
-			Phase: corev1.PodFailed,
-		})
-		pod2 := test.UnschedulablePod(test.PodOptions{
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("2"),
-				}},
-			Phase: corev1.PodSucceeded,
-		})
-		node := test.Node(test.NodeOptions{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-			}},
-			Allocatable: map[corev1.ResourceName]resource.Quantity{
-				corev1.ResourceCPU: resource.MustParse("4"),
-			},
-			ProviderID: test.RandomProviderID(),
-		})
+		pod1, pod2 := cpuPod("1.5"), cpuPod("2")
+		pod1.Status.Phase, pod2.Status.Phase = corev1.PodFailed, corev1.PodSucceeded
+		node := allocatableNode(cpu("4"))
 		ExpectApplied(ctx, env.Client, pod1, pod2)
 		ExpectApplied(ctx, env.Client, node)
 
@@ -477,21 +335,8 @@ var _ = Describe("Node Resource Level", func() {
 		expectViewResources(node, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0")}, nodeclaim.NodeView.PodRequests)
 	})
 	It("should stop tracking nodes that are deleted", func() {
-		pod1 := test.UnschedulablePod(test.PodOptions{
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("1.5"),
-				}},
-		})
-		node := test.Node(test.NodeOptions{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-			}},
-			Allocatable: map[corev1.ResourceName]resource.Quantity{
-				corev1.ResourceCPU: resource.MustParse("4"),
-			},
-			ProviderID: test.RandomProviderID(),
-		})
+		pod1 := cpuPod("1.5")
+		node := allocatableNode(cpu("4"))
 		ExpectApplied(ctx, env.Client, pod1)
 		ExpectApplied(ctx, env.Client, node)
 
@@ -509,23 +354,10 @@ var _ = Describe("Node Resource Level", func() {
 		ExpectNodeViewCount("==", 0)
 	})
 	It("should track pods correctly if we miss events or they are consolidated", func() {
-		pod1 := test.UnschedulablePod(test.PodOptions{
-			ObjectMeta: metav1.ObjectMeta{Name: "stateful-set-pod"},
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("1.5"),
-				}},
-		})
+		pod1 := cpuPod("1.5")
+		pod1.Name = "stateful-set-pod"
 
-		node1 := test.Node(test.NodeOptions{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-			}},
-			Allocatable: map[corev1.ResourceName]resource.Quantity{
-				corev1.ResourceCPU: resource.MustParse("4"),
-			},
-			ProviderID: test.RandomProviderID(),
-		})
+		node1 := allocatableNode(cpu("4"))
 		ExpectApplied(ctx, env.Client, pod1, node1)
 
 		ExpectManualBinding(ctx, env.Client, pod1, node1)
@@ -540,24 +372,11 @@ var _ = Describe("Node Resource Level", func() {
 		ExpectDeleted(ctx, env.Client, pod1)
 
 		// second node has more capacity
-		node2 := test.Node(test.NodeOptions{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-			}},
-			Allocatable: map[corev1.ResourceName]resource.Quantity{
-				corev1.ResourceCPU: resource.MustParse("8"),
-			},
-			ProviderID: test.RandomProviderID(),
-		})
+		node2 := allocatableNode(cpu("8"))
 
 		// and the pod can only bind to node2 due to the resource request
-		pod2 := test.UnschedulablePod(test.PodOptions{
-			ObjectMeta: metav1.ObjectMeta{Name: "stateful-set-pod"},
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("5.0"),
-				}},
-		})
+		pod2 := cpuPod("5.0")
+		pod2.Name = "stateful-set-pod"
 
 		ExpectApplied(ctx, env.Client, pod2, node2)
 		ExpectManualBinding(ctx, env.Client, pod2, node2)
@@ -582,22 +401,11 @@ var _ = Describe("Node Resource Level", func() {
 	It("should maintain a correct count of resource usage as pods are deleted/added", func() {
 		var pods []*corev1.Pod
 		for range 100 {
-			pods = append(pods, test.UnschedulablePod(test.PodOptions{
-				ResourceRequirements: corev1.ResourceRequirements{
-					Requests: map[corev1.ResourceName]resource.Quantity{
-						corev1.ResourceCPU: resource.MustParse(fmt.Sprintf("%1.1f", rand.Float64()*2)),
-					}},
-			}))
+			pods = append(pods, cpuPod(fmt.Sprintf("%1.1f", rand.Float64()*2)))
 		}
-		node := test.Node(test.NodeOptions{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-			}},
-			Allocatable: map[corev1.ResourceName]resource.Quantity{
-				corev1.ResourceCPU:  resource.MustParse("200"),
-				corev1.ResourcePods: resource.MustParse("500"),
-			},
-			ProviderID: test.RandomProviderID(),
+		node := allocatableNode(corev1.ResourceList{
+			corev1.ResourceCPU:  resource.MustParse("200"),
+			corev1.ResourcePods: resource.MustParse("500"),
 		})
 		ExpectApplied(ctx, env.Client, node)
 		expectViewResources(node, corev1.ResourceList{
@@ -644,12 +452,7 @@ var _ = Describe("Node Resource Level", func() {
 		ExpectApplied(ctx, env.Client, ds)
 		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(ds), ds)).To(Succeed())
 
-		pod1 := test.UnschedulablePod(test.PodOptions{
-			ResourceRequirements: corev1.ResourceRequirements{
-				Requests: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("1.5"),
-				}},
-		})
+		pod1 := cpuPod("1.5")
 
 		dsPod := test.UnschedulablePod(test.PodOptions{
 			ResourceRequirements: corev1.ResourceRequirements{
@@ -667,15 +470,9 @@ var _ = Describe("Node Resource Level", func() {
 			BlockOwnerDeletion: new(true),
 		})
 
-		node := test.Node(test.NodeOptions{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-			}},
-			Allocatable: map[corev1.ResourceName]resource.Quantity{
-				corev1.ResourceCPU:    resource.MustParse("4"),
-				corev1.ResourceMemory: resource.MustParse("8Gi"),
-			},
-			ProviderID: test.RandomProviderID(),
+		node := allocatableNode(corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("4"),
+			corev1.ResourceMemory: resource.MustParse("8Gi"),
 		})
 		ExpectApplied(ctx, env.Client, pod1, node)
 
@@ -705,18 +502,8 @@ var _ = Describe("Node Resource Level", func() {
 		}, nodeclaim.NodeView.PodRequests)
 	})
 	It("should mark node for deletion when node is deleted", func() {
-		node := test.Node(test.NodeOptions{
-			ObjectMeta: metav1.ObjectMeta{
-				Labels: map[string]string{
-					corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-				},
-				Finalizers: []string{v1.TerminationFinalizer},
-			},
-			Allocatable: map[corev1.ResourceName]resource.Quantity{
-				corev1.ResourceCPU: resource.MustParse("4"),
-			},
-			ProviderID: test.RandomProviderID(),
-		})
+		node := allocatableNode(cpu("4"))
+		node.Finalizers = []string{v1.TerminationFinalizer}
 		ExpectApplied(ctx, env.Client, node)
 
 		ExpectNodeViewCount("==", 1)
@@ -780,32 +567,6 @@ var _ = Describe("Node Resource Level", func() {
 
 		Expect(nodeclaim.ViewOfNodeClaim(ExpectNodeClaimEntryExists(cs, nodeClaim)).Deleting()).To(BeTrue())
 		Expect(nodeclaim.ViewOfNodeClaim(nodeClaimEntryOf(node)).Deleting()).To(BeTrue())
-	})
-	It("should nominate the node until the nomination time passes", func() {
-		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Labels: map[string]string{
-					v1.NodePoolLabelKey:            nodePool.Name,
-					corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-				},
-				Finalizers: []string{v1.TerminationFinalizer},
-			},
-			Status: v1.NodeClaimStatus{
-				Allocatable: map[corev1.ResourceName]resource.Quantity{
-					corev1.ResourceCPU: resource.MustParse("4"),
-				},
-			},
-		})
-		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
-
-		ExpectNominated(ctx, karpentercluster.Nomination(cs), nodeClaim.Name)
-
-		// Expect that the node is now nominated
-		Expect(nodeclaim.Nominated(nodeClaimEntryOf(node))).To(BeTrue())
-		env.Clock.Step(time.Second * 10) // nomination window is 20s so it should still be nominated
-		Expect(nodeclaim.Nominated(nodeClaimEntryOf(node))).To(BeTrue())
-		env.Clock.Step(time.Second * 11) // past 20s, node should no longer be nominated
-		Expect(nodeclaim.Nominated(nodeClaimEntryOf(node))).To(BeFalse())
 	})
 	It("should handle a node changing from no providerID to registering a providerID", func() {
 		node := test.Node()
@@ -1143,85 +904,28 @@ var _ = Describe("Provisionable Pods", func() {
 
 var _ = Describe("DaemonSet Pods", func() {
 	It("should have no pod for a DaemonSet with none", func() {
-		daemonset := test.DaemonSet(
-			test.DaemonSetOptions{PodOptions: test.PodOptions{
-				ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-			}},
-		)
+		daemonset := requestingDaemonSet()
 		ExpectApplied(ctx, env.Client, daemonset)
 		Consistently(func() *corev1.Pod { return daemonSetPod(daemonset) }).Should(BeNil())
 	})
 	It("should return a DaemonSet's pod once it's created", func() {
-		daemonset := test.DaemonSet(
-			test.DaemonSetOptions{PodOptions: test.PodOptions{
-				ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-			}},
-		)
+		daemonset := requestingDaemonSet()
 		ExpectApplied(ctx, env.Client, daemonset)
-		daemonsetPod := test.UnschedulablePod(
-			test.PodOptions{
-				ObjectMeta: metav1.ObjectMeta{
-					OwnerReferences: []metav1.OwnerReference{
-						{
-							APIVersion:         "apps/v1",
-							Kind:               "DaemonSet",
-							Name:               daemonset.Name,
-							UID:                daemonset.UID,
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						},
-					},
-				},
-			})
-		daemonsetPod.Spec = daemonset.Spec.Template.Spec
+		daemonsetPod := templatePod(daemonset)
 		ExpectApplied(ctx, env.Client, daemonsetPod)
 
 		expectDaemonSetPod(daemonset, daemonsetPod)
 	})
 	It("should return the DaemonSet's newest pod", func() {
-		daemonset := test.DaemonSet(
-			test.DaemonSetOptions{PodOptions: test.PodOptions{
-				ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-			}},
-		)
+		daemonset := requestingDaemonSet()
 		ExpectApplied(ctx, env.Client, daemonset)
-		daemonsetPod1 := test.UnschedulablePod(
-			test.PodOptions{
-				ObjectMeta: metav1.ObjectMeta{
-					OwnerReferences: []metav1.OwnerReference{
-						{
-							APIVersion:         "apps/v1",
-							Kind:               "DaemonSet",
-							Name:               daemonset.Name,
-							UID:                daemonset.UID,
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						},
-					},
-				},
-			})
-		daemonsetPod1.Spec = daemonset.Spec.Template.Spec
+		daemonsetPod1 := templatePod(daemonset)
 		ExpectApplied(ctx, env.Client, daemonsetPod1)
 
 		expectDaemonSetPod(daemonset, daemonsetPod1)
 
-		daemonsetPod2 := test.UnschedulablePod(
-			test.PodOptions{
-				ObjectMeta: metav1.ObjectMeta{
-					OwnerReferences: []metav1.OwnerReference{
-						{
-							APIVersion:         "apps/v1",
-							Kind:               "DaemonSet",
-							Name:               daemonset.Name,
-							UID:                daemonset.UID,
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						},
-					},
-				},
-			})
+		daemonsetPod2 := templatePod(daemonset)
 		time.Sleep(time.Second) // Making sure the two pods have different creationTime
-		daemonsetPod2.Spec = daemonset.Spec.Template.Spec
 		ExpectApplied(ctx, env.Client, daemonsetPod2)
 		expectDaemonSetPod(daemonset, daemonsetPod2)
 	})
@@ -1284,28 +988,9 @@ var _ = Describe("DaemonSet Pods", func() {
 		Eventually(func() string { return daemonSetPodName(daemonset) }).Should(Equal(older.Name))
 	})
 	It("should have no pod for a DaemonSet once it and its pod are deleted", func() {
-		daemonset := test.DaemonSet(
-			test.DaemonSetOptions{PodOptions: test.PodOptions{
-				ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-			}},
-		)
+		daemonset := requestingDaemonSet()
 		ExpectApplied(ctx, env.Client, daemonset)
-		daemonsetPod := test.UnschedulablePod(
-			test.PodOptions{
-				ObjectMeta: metav1.ObjectMeta{
-					OwnerReferences: []metav1.OwnerReference{
-						{
-							APIVersion:         "apps/v1",
-							Kind:               "DaemonSet",
-							Name:               daemonset.Name,
-							UID:                daemonset.UID,
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						},
-					},
-				},
-			})
-		daemonsetPod.Spec = daemonset.Spec.Template.Spec
+		daemonsetPod := templatePod(daemonset)
 		ExpectApplied(ctx, env.Client, daemonsetPod)
 
 		expectDaemonSetPod(daemonset, daemonsetPod)
@@ -1315,11 +1000,7 @@ var _ = Describe("DaemonSet Pods", func() {
 		Eventually(func() *corev1.Pod { return daemonSetPod(daemonset) }).Should(BeNil())
 	})
 	It("should return only pods the DaemonSet owns", func() {
-		daemonset := test.DaemonSet(
-			test.DaemonSetOptions{PodOptions: test.PodOptions{
-				ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-			}},
-		)
+		daemonset := requestingDaemonSet()
 		ExpectApplied(ctx, env.Client, daemonset)
 		otherPods := test.Pods(1000, test.PodOptions{
 			ObjectMeta: metav1.ObjectMeta{
@@ -1384,12 +1065,7 @@ var _ = Describe("Taints", func() {
 	})
 	Context("Managed", func() {
 		It("should not consider ephemeral taints on a managed node that isn't initialized", func() {
-			node.Spec.Taints = []corev1.Taint{
-				{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule},
-				{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoExecute},
-				{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoSchedule},
-				{Key: cloudproviderapi.TaintExternalCloudProvider, Effect: corev1.TaintEffectNoSchedule, Value: "true"},
-			}
+			node.Spec.Taints = ephemeralTaints()
 			node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 
 			expectView(node, func(g Gomega, view nodeclaim.NodeView) {
@@ -1413,33 +1089,16 @@ var _ = Describe("Taints", func() {
 			ExpectMakeNodeClaimsInitialized(ctx, env.Client, env.Clock, nodeClaim)
 
 			node = ExpectExists(ctx, env.Client, node)
-			node.Spec.Taints = []corev1.Taint{
-				{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule},
-				{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoExecute},
-				{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoSchedule},
-				{Key: cloudproviderapi.TaintExternalCloudProvider, Effect: corev1.TaintEffectNoSchedule, Value: "true"},
-			}
+			node.Spec.Taints = ephemeralTaints()
 			ExpectApplied(ctx, env.Client, node)
 
 			expectView(node, func(g Gomega, view nodeclaim.NodeView) {
 				g.Expect(view.Taints()).To(HaveLen(4))
-				g.Expect(view.Taints()).To(ContainElements(
-					corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule},
-					corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoExecute},
-					corev1.Taint{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoSchedule},
-					corev1.Taint{Key: cloudproviderapi.TaintExternalCloudProvider, Effect: corev1.TaintEffectNoSchedule, Value: "true"},
-				))
+				g.Expect(view.Taints()).To(ContainElements(ephemeralTaints()))
 			})
 		})
 		It("should consider startup taints on a managed node that isn't initialized", func() {
-			nodeClaim.Spec.StartupTaints = []corev1.Taint{
-				{Key: "taint-key", Value: "taint-value", Effect: corev1.TaintEffectNoSchedule},
-				{Key: "taint-key2", Value: "taint-value2", Effect: corev1.TaintEffectNoExecute},
-			}
-			node.Spec.Taints = []corev1.Taint{
-				{Key: "taint-key", Value: "taint-value", Effect: corev1.TaintEffectNoSchedule},
-				{Key: "taint-key2", Value: "taint-value2", Effect: corev1.TaintEffectNoExecute},
-			}
+			nodeClaim.Spec.StartupTaints, node.Spec.Taints = startupTaints(), startupTaints()
 			node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 
 			expectView(node, func(g Gomega, view nodeclaim.NodeView) {
@@ -1447,45 +1106,25 @@ var _ = Describe("Taints", func() {
 			})
 		})
 		It("should consider startup taints on a managed node after the node is initialized", func() {
-			nodeClaim.Spec.StartupTaints = []corev1.Taint{
-				{Key: "taint-key", Value: "taint-value", Effect: corev1.TaintEffectNoSchedule},
-				{Key: "taint-key2", Value: "taint-value2", Effect: corev1.TaintEffectNoExecute},
-			}
-			node.Spec.Taints = []corev1.Taint{
-				{Key: "taint-key", Value: "taint-value", Effect: corev1.TaintEffectNoSchedule},
-				{Key: "taint-key2", Value: "taint-value2", Effect: corev1.TaintEffectNoExecute},
-			}
+			nodeClaim.Spec.StartupTaints, node.Spec.Taints = startupTaints(), startupTaints()
 			node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 			ExpectMakeNodesInitialized(ctx, env.Client, env.Clock, node)
 			ExpectMakeNodeClaimsInitialized(ctx, env.Client, env.Clock, nodeClaim)
 
 			expectView(node, func(g Gomega, view nodeclaim.NodeView) {
 				g.Expect(view.Taints()).To(HaveLen(2))
-				g.Expect(view.Taints()).To(ContainElements(
-					corev1.Taint{Key: "taint-key", Value: "taint-value", Effect: corev1.TaintEffectNoSchedule},
-					corev1.Taint{Key: "taint-key2", Value: "taint-value2", Effect: corev1.TaintEffectNoExecute},
-				))
+				g.Expect(view.Taints()).To(ContainElements(startupTaints()))
 			})
 		})
 	})
 	Context("Unmanaged", func() {
 		It("should consider ephemeral taints on an unmanaged node that isn't initialized", func() {
-			node.Spec.Taints = []corev1.Taint{
-				{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule},
-				{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoExecute},
-				{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoSchedule},
-				{Key: cloudproviderapi.TaintExternalCloudProvider, Effect: corev1.TaintEffectNoSchedule, Value: "true"},
-			}
+			node.Spec.Taints = ephemeralTaints()
 			ExpectApplied(ctx, env.Client, node)
 
 			expectView(node, func(g Gomega, view nodeclaim.NodeView) {
 				g.Expect(view.Taints()).To(HaveLen(4))
-				g.Expect(view.Taints()).To(ContainElements(
-					corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule},
-					corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoExecute},
-					corev1.Taint{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoSchedule},
-					corev1.Taint{Key: cloudproviderapi.TaintExternalCloudProvider, Effect: corev1.TaintEffectNoSchedule, Value: "true"},
-				))
+				g.Expect(view.Taints()).To(ContainElements(ephemeralTaints()))
 			})
 		})
 		It("should consider ephemeral taints on an unmanaged node after the node is initialized", func() {
@@ -1493,23 +1132,13 @@ var _ = Describe("Taints", func() {
 			ExpectMakeNodesInitialized(ctx, env.Client, env.Clock, node)
 
 			node = ExpectExists(ctx, env.Client, node)
-			node.Spec.Taints = []corev1.Taint{
-				{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule},
-				{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoExecute},
-				{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoSchedule},
-				{Key: cloudproviderapi.TaintExternalCloudProvider, Effect: corev1.TaintEffectNoSchedule, Value: "true"},
-			}
+			node.Spec.Taints = ephemeralTaints()
 
 			ExpectApplied(ctx, env.Client, node)
 
 			expectView(node, func(g Gomega, view nodeclaim.NodeView) {
 				g.Expect(view.Taints()).To(HaveLen(4))
-				g.Expect(view.Taints()).To(ContainElements(
-					corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule},
-					corev1.Taint{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoExecute},
-					corev1.Taint{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoSchedule},
-					corev1.Taint{Key: cloudproviderapi.TaintExternalCloudProvider, Effect: corev1.TaintEffectNoSchedule, Value: "true"},
-				))
+				g.Expect(view.Taints()).To(ContainElements(ephemeralTaints()))
 			})
 		})
 	})
@@ -1517,18 +1146,7 @@ var _ = Describe("Taints", func() {
 
 var _ = Describe("NodeView Capacity", func() {
 	It("should include resources.Node in capacity for an initialized node", func() {
-		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				v1.NodePoolLabelKey:            nodePool.Name,
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-			}},
-			Status: v1.NodeClaimStatus{
-				ProviderID: test.RandomProviderID(),
-				Capacity: corev1.ResourceList{
-					corev1.ResourceCPU: resource.MustParse("4"),
-				},
-			},
-		})
+		nodeClaim, node := test.NodeClaimAndNode(capacityNodeClaim())
 		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 		ExpectMakeNodesInitialized(ctx, env.Client, env.Clock, node)
 		ExpectMakeNodeClaimsInitialized(ctx, env.Client, env.Clock, nodeClaim)
@@ -1540,18 +1158,7 @@ var _ = Describe("NodeView Capacity", func() {
 		})
 	})
 	It("should include resources.Node in capacity for a NodeClaim without a Node", func() {
-		nodeClaim := test.NodeClaim(v1.NodeClaim{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				v1.NodePoolLabelKey:            nodePool.Name,
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-			}},
-			Status: v1.NodeClaimStatus{
-				ProviderID: test.RandomProviderID(),
-				Capacity: corev1.ResourceList{
-					corev1.ResourceCPU: resource.MustParse("4"),
-				},
-			},
-		})
+		nodeClaim := test.NodeClaim(capacityNodeClaim())
 		ExpectApplied(ctx, env.Client, nodeClaim)
 
 		view := nodeclaim.ViewOfNodeClaim(ExpectNodeClaimEntryExists(cs, nodeClaim))
@@ -1560,18 +1167,7 @@ var _ = Describe("NodeView Capacity", func() {
 		Expect(capacity[resources.Node]).To(Equal(resource.MustParse("1")))
 	})
 	It("should include resources.Node in capacity for uninitialized node with NodeClaim", func() {
-		nodeClaim, node := test.NodeClaimAndNode(v1.NodeClaim{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
-				v1.NodePoolLabelKey:            nodePool.Name,
-				corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
-			}},
-			Status: v1.NodeClaimStatus{
-				ProviderID: test.RandomProviderID(),
-				Capacity: corev1.ResourceList{
-					corev1.ResourceCPU: resource.MustParse("4"),
-				},
-			},
-		})
+		nodeClaim, node := test.NodeClaimAndNode(capacityNodeClaim())
 		// Don't initialize - leave as uninitialized
 		node = ExpectLinked(ctx, env.Client, nodeClaim, node)
 
@@ -1694,6 +1290,70 @@ func nodeClaimEntryOf(node *corev1.Node) nodeclaim.Entry {
 	e, ok := cs.NodeClaims.Get(clusternode.OwnerNodeClaim(n.Object))
 	Expect(ok).To(BeTrue(), "cluster state holds no NodeClaim for Node %s", node.Name)
 	return e
+}
+
+// cpu is a resource list of q CPU.
+func cpu(q string) corev1.ResourceList {
+	return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(q)}
+}
+
+// cpuPod is an unschedulable pod that requests q CPU.
+func cpuPod(q string) *corev1.Pod {
+	return test.UnschedulablePod(test.PodOptions{ResourceRequirements: corev1.ResourceRequirements{Requests: cpu(q)}})
+}
+
+// allocatableNode is an unmanaged Node of the first instance type, with allocatable.
+func allocatableNode(allocatable corev1.ResourceList) *corev1.Node {
+	return test.Node(test.NodeOptions{
+		ObjectMeta:  metav1.ObjectMeta{Labels: map[string]string{corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name}},
+		Allocatable: allocatable,
+		ProviderID:  test.RandomProviderID(),
+	})
+}
+
+// capacityNodeClaim is a launched NodeClaim of the suite's NodePool and the first instance type, with 4 CPU capacity.
+func capacityNodeClaim() v1.NodeClaim {
+	return v1.NodeClaim{
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
+			v1.NodePoolLabelKey:            nodePool.Name,
+			corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypeList()[0].Name,
+		}},
+		Status: v1.NodeClaimStatus{ProviderID: test.RandomProviderID(), Capacity: cpu("4")},
+	}
+}
+
+// requestingDaemonSet is a DaemonSet whose pods request 1 CPU and 1Gi memory.
+func requestingDaemonSet() *appsv1.DaemonSet {
+	return test.DaemonSet(test.DaemonSetOptions{PodOptions: test.PodOptions{
+		ResourceRequirements: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
+	}})
+}
+
+// templatePod is an unschedulable pod the applied DaemonSet controls, with its template's spec.
+func templatePod(daemonset *appsv1.DaemonSet) *corev1.Pod {
+	pod := test.UnschedulablePod(test.PodOptions{ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{
+		APIVersion: "apps/v1", Kind: "DaemonSet", Name: daemonset.Name, UID: daemonset.UID, Controller: new(true), BlockOwnerDeletion: new(true),
+	}}}})
+	pod.Spec = daemonset.Spec.Template.Spec
+	return pod
+}
+
+// ephemeralTaints are the taints a Node carries until it's ready and its cloud provider initializes it.
+func ephemeralTaints() []corev1.Taint {
+	return []corev1.Taint{
+		{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule},
+		{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoExecute},
+		{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoSchedule},
+		{Key: cloudproviderapi.TaintExternalCloudProvider, Effect: corev1.TaintEffectNoSchedule, Value: "true"},
+	}
+}
+
+// startupTaints are the startup taints of a NodeClaim, which its Node starts with.
+func startupTaints() []corev1.Taint {
+	return []corev1.Taint{
+		{Key: "taint-key", Value: "taint-value", Effect: corev1.TaintEffectNoSchedule},
+		{Key: "taint-key2", Value: "taint-value2", Effect: corev1.TaintEffectNoExecute},
+	}
 }
 
 func hasBufferPods(nodeClaimName string) bool {

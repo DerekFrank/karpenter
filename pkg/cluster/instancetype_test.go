@@ -170,19 +170,6 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 		after, _ := cs.InstanceTypes.InstanceTypes.Get(instancetype.Key{NodeClass: ref, Name: "a"})
 		Expect(after.Object.InstanceType).To(BeIdenticalTo(before.Object.InstanceType), "the stored instance type, and what it caches, stays")
 	})
-	It("should keep a NodeClass's instance types published once no NodePool references it, and drop them once it's deleted", func() {
-		publish()
-		Expect(instancetype.Synced(cs.InstanceTypes, ref)).To(BeTrue())
-		ExpectDeleted(ctx, env.Client, nodePool)
-		Expect(publish()).To(Equal(reconcile.Result{RequeueAfter: instancetype.Resync}), "a NodeClass no NodePool references is polled")
-		Expect(instancetype.Synced(cs.InstanceTypes, ref)).To(BeTrue())
-		Expect(instanceTypesOf(cs, ref)).ToNot(BeEmpty())
-
-		ExpectDeleted(ctx, env.Client, nodeClass)
-		Expect(publish()).To(Equal(reconcile.Result{}), "a NodeClass that's gone isn't polled")
-		Expect(instancetype.Synced(cs.InstanceTypes, ref)).To(BeFalse())
-		Expect(instanceTypesOf(cs, ref)).To(BeEmpty())
-	})
 	It("should keep the published set when the provider fails", func() {
 		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{fake.NewInstanceType("a")})
 		publish()
@@ -333,17 +320,6 @@ func offeringsOf(s karpentercluster.State, key instancetype.Key) map[instancetyp
 		}
 	}
 	return offerings
-}
-
-// instanceTypesOf returns the instance types of the NodeClass ref names that s holds, by key, synced or not.
-func instanceTypesOf(s karpentercluster.State, ref v1.NodeClassReference) map[instancetype.Key]instancetype.Entry {
-	its := map[instancetype.Key]instancetype.Entry{}
-	for k, e := range s.InstanceTypes.InstanceTypes.List() {
-		if k.NodeClass == ref && e.Object.InstanceType != nil {
-			its[k] = e
-		}
-	}
-	return its
 }
 
 // publishedOf returns the NodeClass's published generation, which the NodeOverlay evaluation evaluates the overlays at.

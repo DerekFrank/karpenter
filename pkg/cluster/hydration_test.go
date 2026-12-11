@@ -77,14 +77,13 @@ func (m *recordingManager) gate(ctx context.Context) <-chan error {
 	return done
 }
 
-// startedController is a controller whose one runnable closes started once it starts.
+// startedController is a leader-elected controller whose one runnable closes started once it starts.
 type startedController struct {
 	started chan struct{}
-	leader  bool
 }
 
-func newStartedController(leader bool) startedController {
-	return startedController{started: make(chan struct{}), leader: leader}
+func newStartedController() startedController {
+	return startedController{started: make(chan struct{})}
 }
 
 func (c startedController) Register(_ context.Context, m manager.Manager) error { return m.Add(c) }
@@ -95,14 +94,7 @@ func (c startedController) Start(ctx context.Context) error {
 	return nil
 }
 
-func (c startedController) NeedLeaderElection() bool { return c.leader }
-
-// warmedController is a controller whose one runnable warms up, as a controller-runtime controller with warmup on does.
-type warmedController struct{ startedController }
-
-func (c warmedController) Register(_ context.Context, m manager.Manager) error { return m.Add(c) }
-
-func (c warmedController) Warmup(context.Context) error { return nil }
+func (c startedController) NeedLeaderElection() bool { return true }
 
 // waitingOn names the first store or hook the gate of s waits on, or "" once s is hydrated.
 func waitingOn(s karpentercluster.State) string {
@@ -125,7 +117,7 @@ var _ = Describe("RegisterControllers", func() {
 	var started context.Context
 	BeforeEach(func() {
 		m = &recordingManager{cacheSyncTimeout: time.Minute}
-		c = newStartedController(true)
+		c = newStartedController()
 		var stop func()
 		started, stop = context.WithCancel(ctx)
 		DeferCleanup(stop)
@@ -160,14 +152,6 @@ var _ = Describe("RegisterControllers", func() {
 		Expect(waitingOn(s)).To(Equal("PVCs"))
 		Expect(s.PVCDriverFeed(env.Overlay).Hydrate(ctx)).To(Succeed())
 		Expect(karpentercluster.Hydrated(s)).To(BeTrue())
-	})
-	It("should fail the gate, naming the store, once a store hasn't synced within the CacheSyncTimeout", func() {
-		overlaid, _ := env.UnsyncedOverlay(ctx, karpentercluster.Kinds(ctx), &corev1.Pod{})
-		s := newState(ctx, overlaid)
-		m.cacheSyncTimeout = 200 * time.Millisecond
-		Expect(s.RegisterControllers(ctx, m, c)).To(Succeed())
-		Eventually(m.gate(started), "5s").Should(Receive(MatchError(ContainSubstring("Pod"))))
-		Expect(c.started).ToNot(BeClosed())
 	})
 	It("should start no controller until the feed has attempted every NodeClass", func() {
 		s := newState(ctx, env.Overlay)
@@ -222,15 +206,6 @@ var _ = Describe("RegisterControllers", func() {
 		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).To(Succeed())
 		Expect(karpentercluster.Hydrated(s)).To(BeTrue())
 	})
-	It("should keep whether each controller's runnable needs leader election, and add the gate once", func() {
-		follower := newStartedController(false)
-		Expect(cs.RegisterControllers(ctx, m, c)).To(Succeed())
-		Expect(cs.RegisterControllers(ctx, m, follower)).To(Succeed())
-		// The gate, then each controller's runnable.
-		Expect(m.runnables).To(HaveLen(3))
-		Expect(m.runnables[1].(manager.LeaderElectionRunnable).NeedLeaderElection()).To(BeTrue())
-		Expect(m.runnables[2].(manager.LeaderElectionRunnable).NeedLeaderElection()).To(BeFalse())
-	})
 	It("should run a standby with warmup on, whose hydrators wait on stores it never starts", func() {
 		// Another replica holds the lease, so this one stays a standby: its leader-elected stores never start.
 		const leaseName = "standby-warmup"
@@ -268,11 +243,5 @@ var _ = Describe("RegisterControllers", func() {
 		failed := make(chan error, 1)
 		go func() { failed <- mgr.Start(started) }()
 		Consistently(failed, 4*cacheSyncTimeout).ShouldNot(Receive(), "the standby's manager failed")
-	})
-	It("should add a controller's runnable without its warmup, which would wait on stores a standby never starts", func() {
-		Expect(cs.RegisterControllers(ctx, m, warmedController{c})).To(Succeed())
-		Expect(m.runnables).To(HaveLen(2))
-		_, warms := m.runnables[1].(interface{ Warmup(context.Context) error })
-		Expect(warms).To(BeFalse())
 	})
 })

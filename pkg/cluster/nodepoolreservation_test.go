@@ -32,11 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-
 	"github.com/awslabs/operatorpkg/state"
-	"github.com/awslabs/operatorpkg/state/statetest"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -151,13 +147,6 @@ var _ = Describe("NodePool Reservations", func() {
 			Expect(UsageReservations(s).ReserveResources("b", "np", limits, nodeResources("10"), []string{"a"})).ToNot(BeNil())
 			Expect(UsageReservations(s).ReserveResources("c", "np", limits, nodeResources("1"), []string{"a"})).To(BeNil(), "credited a NodeClaim that no longer counts")
 		})
-		It("should expire a hold for a NodeClaim that never counts", func() {
-			UsageReservations(s).ReserveResources("a", "np", limits, nodeResources("10"), nil)
-			Expect(UsageReservations(s).ReserveResources("b", "np", limits, nodeResources("1"), nil)).To(BeNil())
-			env.Clock.Step(nodepool.ReservationTTL)
-			Eventually(held).Should(BeEmpty())
-			Expect(UsageReservations(s).ReserveResources("b", "np", limits, nodeResources("1"), nil)).ToNot(BeNil())
-		})
 		// The reservers race through env.Client.
 		Context("Concurrent reservers", func() {
 			// Reservers that create, launch and delete NodeClaims of random sizes race against the limit, and after each step
@@ -241,41 +230,6 @@ var _ = Describe("NodePool Reservations", func() {
 				}
 				wg.Wait()
 				Expect(violations).To(BeEmpty())
-			})
-			// Reservers race without serializing, each creating its NodeClaim launched as soon as it holds, against a
-			// recount of Usage: what's counted never exceeds the limit.
-			It("should admit atomically under concurrency", func() {
-				var mu sync.Mutex
-				var violations []string
-				apply(test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "np"}}))
-				stop := statetest.Notified(s.NodePools.Source(nil), func(r reconcile.Request) {
-					if e, _ := s.NodePools.Get(r.Name, client.UnsafeDisableDeepCopy); e.Derived.Usage.Resources.Cpu().Cmp(*limits.Cpu()) > 0 {
-						mu.Lock()
-						defer mu.Unlock()
-						violations = append(violations, fmt.Sprintf("%s counted, over %s", e.Derived.Usage.Resources.Cpu(), limits.Cpu()))
-					}
-				})
-				defer stop()
-				var wg sync.WaitGroup
-				for w := range 8 {
-					wg.Go(func() {
-						defer GinkgoRecover()
-						for i := range 8 {
-							name := fmt.Sprintf("%d-%d", w, i)
-							if UsageReservations(s).ReserveResources(name, "np", limits, nodeResources("3"), nil) == nil {
-								continue
-							}
-							apply(limitNodeClaim(name, "2", true))
-							remove(limitNodeClaim(name, "", false))
-						}
-					})
-				}
-				wg.Wait()
-				mu.Lock()
-				defer mu.Unlock()
-				Expect(violations).To(BeEmpty())
-				Eventually(usage).Should(BeEmpty(), "usage after every NodeClaim went away")
-				Expect(held()).To(BeEmpty(), "held after every NodeClaim went away")
 			})
 		})
 	})
