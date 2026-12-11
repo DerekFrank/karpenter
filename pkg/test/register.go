@@ -28,18 +28,24 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
-// RegisterUnstarted registers each of cs, so that each claims the holds it writes, on a manager that's never started,
-// over a rest.Config no API server answers, for a benchmark or a spec without a test environment that drives a writer
+// UnstartedManager returns a manager over cfg that's never started, for registering controllers, whose sources aren't
+// started, as the operator registers them before it starts its manager.
+func UnstartedManager(cfg *rest.Config) (manager.Manager, error) {
+	return controllerruntime.NewManager(cfg, controllerruntime.Options{
+		Scheme:     scheme.Scheme,
+		Metrics:    metricsserver.Options{BindAddress: "0"},
+		Controller: config.Controller{SkipNameValidation: new(true)},
+	})
+}
+
+// RegisterUnstarted registers each of cs, so that each claims the holds it writes, on an UnstartedManager over a
+// rest.Config no API server answers, for a benchmark or a spec without a test environment that drives a writer
 // without a running manager: Register only builds controllers, whose sources aren't started, so nothing dials it.
 // Register each writer once per cluster state: a field's holds have one claimant.
 func RegisterUnstarted(ctx context.Context, cs ...interface {
 	Register(context.Context, manager.Manager) error
 }) error {
-	m, err := controllerruntime.NewManager(&rest.Config{Host: "https://127.0.0.1:1"}, controllerruntime.Options{
-		Scheme:     scheme.Scheme,
-		Metrics:    metricsserver.Options{BindAddress: "0"},
-		Controller: config.Controller{SkipNameValidation: new(true)},
-	})
+	m, err := UnstartedManager(&rest.Config{Host: "https://127.0.0.1:1"})
 	if err != nil {
 		return fmt.Errorf("building a manager, %w", err)
 	}

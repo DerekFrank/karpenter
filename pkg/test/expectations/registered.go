@@ -24,10 +24,6 @@ import (
 	"github.com/awslabs/operatorpkg/state"
 	. "github.com/onsi/ginkgo/v2" //nolint:revive
 	. "github.com/onsi/gomega"    //nolint:revive
-	"k8s.io/client-go/kubernetes/scheme"
-	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/config"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"sigs.k8s.io/karpenter/pkg/test"
 )
@@ -38,11 +34,7 @@ import (
 // once per cluster state: a field's holds have one claimant.
 func ExpectRegistered(ctx context.Context, env *test.Environment, cs ...controller.Controller) {
 	GinkgoHelper()
-	m, err := controllerruntime.NewManager(env.Config, controllerruntime.Options{
-		Scheme:     scheme.Scheme,
-		Metrics:    metricsserver.Options{BindAddress: "0"},
-		Controller: config.Controller{SkipNameValidation: new(true)},
-	})
+	m, err := test.UnstartedManager(env.Config)
 	Expect(err).ToNot(HaveOccurred())
 	Expect(state.NewGate().Register(ctx, m, cs...)).To(Succeed())
 }
