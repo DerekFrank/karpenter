@@ -22,10 +22,9 @@ import (
 
 	kwok "sigs.k8s.io/karpenter/kwok/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
-	"sigs.k8s.io/karpenter/pkg/cloudprovider/overlay"
+	"sigs.k8s.io/karpenter/pkg/cluster"
+	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/controllers"
-	"sigs.k8s.io/karpenter/pkg/controllers/node/health"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/operator"
 )
 
@@ -38,10 +37,11 @@ func main() {
 		log.FromContext(ctx).Error(err, "failed constructing instance types")
 	}
 
-	overlayUndecoratedCloudProvider := kwok.NewCloudProvider(ctx, op.GetClient(), instanceTypes)
-	cloudProvider := overlay.Decorate(overlayUndecoratedCloudProvider, op.GetClient(), op.InstanceTypeStore)
-	repairPolicyMatcher := lo.Must(health.NewRepairPolicyMatcher(ctx, cloudProvider))
-	clusterState := state.NewCluster(op.Clock, op.GetClient(), cloudProvider, state.WithRepairPolicyMatcher(repairPolicyMatcher))
+	cloudProvider := kwok.NewCloudProvider(ctx, op.GetClient(), instanceTypes)
+	repairPolicyMatcher := lo.Must(repair.NewPolicyMatcher(ctx, cloudProvider))
+	s := cluster.New(ctx, op.Clock, op.GetClient(), cloudProvider, cluster.WithRepairPolicyMatcher(repairPolicyMatcher))
+	defer s.Close()
+	lo.Must0(s.Register(op.Manager))
 	op.
 		WithControllers(ctx, controllers.NewControllers(
 			ctx,
@@ -50,9 +50,7 @@ func main() {
 			op.GetClient(),
 			op.EventRecorder,
 			cloudProvider,
-			overlayUndecoratedCloudProvider,
-			clusterState,
-			op.InstanceTypeStore,
+			s,
 			op.PredictionStore,
 			controllers.WithVPAPrediction(),
 		)...).Start(ctx)

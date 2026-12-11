@@ -45,6 +45,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	terminatorevents "sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator/events"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -65,6 +66,9 @@ const (
 
 type NodeDrainError struct {
 	error
+	// RetryAt is the earliest time a waiting pod's drain changes with time alone, as it becomes stuck terminating or
+	// due for force deletion. It is zero when no waiting pod has such a time.
+	RetryAt time.Time
 }
 
 func NewNodeDrainError(err error) *NodeDrainError {
@@ -103,15 +107,18 @@ type Queue struct {
 	clock      clock.Clock
 	kubeClient client.Client
 	recorder   events.Recorder
+	// nodeClaimsByProviderID finds an evicted pod's NodeClaim, whose disruption reason is the eviction's.
+	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
 }
 
-func NewQueue(clk clock.Clock, kubeClient client.Client, recorder events.Recorder) *Queue {
+func NewQueue(clk clock.Clock, kubeClient client.Client, recorder events.Recorder, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]) *Queue {
 	return &Queue{
-		source:     make(chan event.TypedGenericEvent[*corev1.Pod], 10000),
-		items:      map[QueueKey]queueItem{},
-		clock:      clk,
-		kubeClient: kubeClient,
-		recorder:   recorder,
+		source:                 make(chan event.TypedGenericEvent[*corev1.Pod], 10000),
+		items:                  map[QueueKey]queueItem{},
+		clock:                  clk,
+		kubeClient:             kubeClient,
+		recorder:               recorder,
+		nodeClaimsByProviderID: nodeClaimsByProviderID,
 	}
 }
 
@@ -317,7 +324,7 @@ func (q *Queue) evict(ctx context.Context, pod *corev1.Pod) (reconcile.Result, e
 		return reconcile.Result{}, err
 	}
 	PodsEvictionRequestsTotal.Inc(map[string]string{CodeLabel: "200"})
-	reason := evictionReason(ctx, pod, q.kubeClient)
+	reason := evictionReason(ctx, pod, q.kubeClient, q.nodeClaimsByProviderID)
 	q.recorder.Publish(terminatorevents.EvictPod(pod, reason))
 	PodsDrainedTotal.Inc(map[string]string{metrics.ReasonLabel: reason})
 	q.complete(pod)
@@ -353,7 +360,7 @@ func (q *Queue) deleteByDeadline(ctx context.Context, pod *corev1.Pod, nodeTermi
 		"delete.gracePeriodSeconds", lo.FromPtr(gracePeriodSeconds),
 		"nodeclaim.terminationTime", lo.FromPtr(nodeTerminationTime),
 	).V(1).Info("deleting pod")
-	PodsDrainedTotal.Inc(map[string]string{metrics.ReasonLabel: evictionReason(ctx, pod, q.kubeClient)})
+	PodsDrainedTotal.Inc(map[string]string{metrics.ReasonLabel: evictionReason(ctx, pod, q.kubeClient, q.nodeClaimsByProviderID)})
 	q.complete(pod)
 	return reconcile.Result{}, nil
 }
@@ -365,13 +372,13 @@ func (q *Queue) complete(pod *corev1.Pod) {
 	delete(q.items, NewQueueKey(pod))
 }
 
-func evictionReason(ctx context.Context, pod *corev1.Pod, kubeClient client.Client) string {
+func evictionReason(ctx context.Context, pod *corev1.Pod, kubeClient client.Client, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]) string {
 	node, err := podutils.NodeForPod(ctx, kubeClient, pod)
 	if err != nil {
 		log.FromContext(ctx).V(1).Error(err, "pod has no node, failed looking up pod eviction reason")
 		return ""
 	}
-	nodeClaim, err := nodeutils.NodeClaimForNode(ctx, kubeClient, node)
+	nodeClaim, err := nodeutils.NodeClaimForNodeFrom(nodeClaimsByProviderID, node)
 	if err != nil {
 		log.FromContext(ctx).V(1).Error(err, "node has no nodeclaim, failed looking up pod eviction reason")
 		return ""

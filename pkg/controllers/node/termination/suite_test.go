@@ -29,8 +29,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/util/workqueue"
+	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/operator/logging"
@@ -38,12 +43,16 @@ import (
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	"sigs.k8s.io/karpenter/pkg/metrics"
+	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
+	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	. "sigs.k8s.io/karpenter/pkg/utils/testing"
 )
 
@@ -58,6 +67,8 @@ var defaultOwnerRefs = []metav1.OwnerReference{{Kind: "ReplicaSet", APIVersion: 
 var cloudProvider *fake.CloudProvider
 var recorder *test.EventRecorder
 var queue *terminator.Queue
+var nodeState *clusternode.Store
+var clusterState karpentercluster.State
 
 func TestAPIs(t *testing.T) {
 	ctx = TestContextWithLogger(t)
@@ -69,13 +80,20 @@ var _ = BeforeSuite(func() {
 	env = test.NewEnvironment(
 		test.WithCRDs(apis.CRDs...),
 		test.WithCRDs(v1alpha1.CRDs...),
-		test.WithFieldIndexers(test.NodeClaimProviderIDFieldIndexer(ctx), test.VolumeAttachmentFieldIndexer(ctx)),
+		test.WithFieldIndexers(test.VolumeAttachmentFieldIndexer(ctx)),
 	)
+	ctx = options.ToContext(ctx, test.Options())
 
 	cloudProvider = fake.NewCloudProvider()
 	recorder = test.NewEventRecorder()
-	queue = terminator.NewQueue(env.Clock, env.Client, recorder)
-	terminationController = termination.NewController(env.Clock, env.Client, cloudProvider, terminator.NewTerminator(env.Clock, env.Client, queue, recorder), recorder)
+})
+
+var _ = BeforeEach(func() {
+	clusterState = NewClusterState(ctx, env, cloudProvider)
+	nodeState = clusterState.Nodes
+	queue = terminator.NewQueue(env.Clock, env.Overlay, recorder, clusterState.NodeClaimsByProviderID)
+	terminationController = termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder), recorder, nodeState,
+		clusterState.NodeClaims, clusterState.NodeClaimsByProviderID)
 })
 
 var _ = AfterSuite(func() {
@@ -90,7 +108,6 @@ var _ = Describe("Termination", func() {
 	BeforeEach(func() {
 		env.Clock.SetTime(time.Now())
 		cloudProvider.Reset()
-		*queue = lo.FromPtr(terminator.NewQueue(env.Clock, env.Client, recorder))
 
 		nodePool = test.NodePool()
 		nodeClaim, node = test.NodeClaimAndNode(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Finalizers: []string{v1.TerminationFinalizer}}})
@@ -148,6 +165,23 @@ var _ = Describe("Termination", func() {
 			node = ExpectNodeExists(ctx, env.Client, node.Name)
 			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
 			ExpectExists(ctx, env.Client, node)
+		})
+		It("should not delete another provider's NodeClaim that shares a managed Node's providerID", func() {
+			// The NodeClaim of a node class this cloud provider doesn't support isn't the managed Node's, even with its
+			// providerID: termination finds the Node's NodeClaim among the managed NodeClaims only.
+			foreign := nodeClaim.DeepCopy()
+			foreign.Name = fmt.Sprintf("%s-foreign", nodeClaim.Name)
+			foreign.Spec.NodeClassRef = &v1.NodeClassReference{Group: "karpenter.test.sh", Kind: "UnmanagedNodeClass", Name: "default"}
+			ExpectApplied(ctx, env.Client, node, foreign)
+			Expect(env.Client.Delete(ctx, node)).To(Succeed())
+			node = ExpectNodeExists(ctx, env.Client, node.Name)
+
+			// No managed NodeClaim has the providerID, so the Node terminates as one without a NodeClaim.
+			ExpectNotRequeued(ExpectObjectReconciled(ctx, env.Client, terminationController, node))
+			ExpectNotFound(ctx, env.Client, node)
+			foreign = ExpectExists(ctx, env.Client, foreign)
+			Expect(foreign.DeletionTimestamp.IsZero()).To(BeTrue())
+			Expect(cloudProvider.DeleteCalls).To(BeEmpty())
 		})
 		It("should delete nodeclaims associated with nodes", func() {
 			ExpectApplied(ctx, env.Client, node, nodeClaim, nodeClaim)
@@ -1071,3 +1105,81 @@ func ExpectRequeued(result reconcile.Result) {
 	//nolint:staticcheck
 	Expect(result.Requeue || result.RequeueAfter != time.Duration(0)).To(BeTrue())
 }
+
+var _ = Describe("Termination Wakes", func() {
+	var nodes *clusternode.Store
+	var wakes workqueue.TypedRateLimitingInterface[reconcile.Request]
+	var node *corev1.Node
+	BeforeEach(func() {
+		ctx := options.ToContext(ctx, test.Options())
+		nodes = nodeState
+		c := termination.NewController(env.Clock, env.Overlay, cloudProvider, terminator.NewTerminator(env.Clock, env.Overlay, queue, recorder), recorder, nodes,
+			clusterState.NodeClaims, clusterState.NodeClaimsByProviderID)
+		m, err := controllerruntime.NewManager(env.Config, controllerruntime.Options{
+			Scheme:     scheme.Scheme,
+			Metrics:    metricsserver.Options{BindAddress: "0"},
+			Controller: config.Controller{SkipNameValidation: new(true)},
+		})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(c.Register(ctx, m)).To(Succeed())
+		wakes = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(wakes.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(c.Draining().Start(started, wakes)).To(Succeed())
+		_, node = test.NodeClaimAndNode()
+		node.Finalizers = []string{v1.TerminationFinalizer}
+		ExpectApplied(ctx, env.Client, node)
+		// A Node appearing is a change; drain the initial wake, until the queue is quiet, before the spec starts.
+		ExpectQuiet(wakes)
+	})
+	AfterEach(func() { ExpectFinalizersRemoved(ctx, env.Client, node) })
+	drain := func() []string {
+		var names []string
+		for wakes.Len() > 0 {
+			req, _ := wakes.Get()
+			names = append(names, req.Name)
+			wakes.Done(req)
+		}
+		return names
+	}
+	bind := func() *corev1.Pod {
+		GinkgoHelper()
+		pod := test.Pod(test.PodOptions{NodeName: node.Name})
+		ExpectApplied(ctx, env.Client, pod)
+		return pod
+	}
+	It("should not wake for pods on a Node that isn't deleting", func() {
+		bind()
+		Consistently(drain).Should(BeEmpty())
+	})
+	It("should wake for a deleting Node whose pods bind or leave, and not when their status changes", func() {
+		pod := bind()
+		ExpectDeletionTimestampSet(ctx, env.Client, node)
+		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node once it's deleting")
+
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
+		// Each step drains the queue until it's quiet first, so a late wake of the step before can't stand in for its own.
+		ExpectQuiet(wakes)
+		Expect(env.Client.Status().Update(ctx, pod)).To(Succeed())
+		Consistently(drain).Should(BeEmpty(), "want nothing for the pod's status")
+
+		bind()
+		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node for a pod binding to it")
+		ExpectQuiet(wakes)
+		ExpectDeleted(ctx, env.Client, pod)
+		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node for a pod leaving it")
+	})
+	It("should wake for a deleting Node whose Ready status changes", func() {
+		ExpectDeletionTimestampSet(ctx, env.Client, node)
+		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node once it's deleting")
+
+		stored := ExpectExists(ctx, env.Client, node)
+		ready := nodeutils.GetCondition(stored, corev1.NodeReady).Status
+		next := lo.Ternary(ready == corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionTrue)
+		stored.Status.Conditions = lo.Reject(stored.Status.Conditions, func(c corev1.NodeCondition, _ int) bool { return c.Type == corev1.NodeReady })
+		stored.Status.Conditions = append(stored.Status.Conditions, corev1.NodeCondition{Type: corev1.NodeReady, Status: next})
+		ExpectApplied(ctx, env.Client, stored)
+		Eventually(drain).Should(Equal([]string{node.Name}), "want the Node for its Ready status changing")
+	})
+})

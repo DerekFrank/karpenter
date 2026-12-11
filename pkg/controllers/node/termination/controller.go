@@ -18,6 +18,7 @@ package termination
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"time"
 
@@ -29,27 +30,32 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator"
 	terminatorevents "sigs.k8s.io/karpenter/pkg/controllers/node/termination/terminator/events"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
+	karpenterstate "sigs.k8s.io/karpenter/pkg/state"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 	"sigs.k8s.io/karpenter/pkg/utils/pod"
@@ -60,6 +66,12 @@ const (
 	minReconciles = 100
 	maxReconciles = 5000
 	MinDrainTime  = 5 * time.Second
+	// recheckInterval bounds how long a node waits on its pods or VolumeAttachments without reconciling. Their changes
+	// wake the controller, but a change no store or watch sees, such as a PodDisruptionBudget allowing an eviction the
+	// eviction queue is retrying, shows only as the pod going.
+	recheckInterval = 30 * time.Second
+	// minRequeue is the shortest wait on a time-based change, which batches the reconciles of changes close in time.
+	minRequeue = time.Second
 )
 
 // Controller for the resource
@@ -69,16 +81,27 @@ type Controller struct {
 	cloudProvider cloudprovider.CloudProvider
 	terminator    *terminator.Terminator
 	recorder      events.Recorder
+	nodes         *clusternode.Store
+	// nodeClaims and nodeClaimsByProviderID find a deleting Node's NodeClaim by its providerID.
+	nodeClaims             *karpentercluster.NodeClaims
+	nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]
+	// draining is the Node store as a source narrowed to the pod count of each deleting managed Node, built in Register.
+	draining source.SyncingSource
 }
 
-// NewController constructs a controller instance
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, terminator *terminator.Terminator, recorder events.Recorder) *Controller {
+// NewController constructs a controller instance. It reconciles a deleting Node when it changes, when a pod binds to it
+// or leaves it, as the node state's pod store sees them, and when a VolumeAttachment of it changes.
+func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, terminator *terminator.Terminator, recorder events.Recorder, nodes *clusternode.Store,
+	nodeClaims *karpentercluster.NodeClaims, nodeClaimsByProviderID *karpentercluster.NodeClaimIndex[string]) *Controller {
 	return &Controller{
-		clock:         clk,
-		kubeClient:    kubeClient,
-		cloudProvider: cloudProvider,
-		terminator:    terminator,
-		recorder:      recorder,
+		clock:                  clk,
+		kubeClient:             kubeClient,
+		cloudProvider:          cloudProvider,
+		terminator:             terminator,
+		recorder:               recorder,
+		nodes:                  nodes,
+		nodeClaims:             nodeClaims,
+		nodeClaimsByProviderID: nodeClaimsByProviderID,
 	}
 }
 
@@ -93,6 +116,7 @@ func (c *Controller) finalize(ctx context.Context, node *corev1.Node) (reconcile
 	if !controllerutil.ContainsFinalizer(node, v1.TerminationFinalizer) {
 		return reconcile.Result{}, nil
 	}
+	// The provider's check of which Nodes are its own, which holds before the Node's NodeClaim has an entry.
 	if !nodeutils.IsManaged(node, c.cloudProvider) {
 		return reconcile.Result{}, nil
 	}
@@ -100,7 +124,7 @@ func (c *Controller) finalize(ctx context.Context, node *corev1.Node) (reconcile
 	// We're not guaranteed to find a NodeClaim for the node (e.g. if we failed to persist the provider ID to the nodeclaim
 	// at launch). If there are duplicate NodeClaims, we will treat it as though there is no NodeClaim since there is no
 	// longer a single source of truth.
-	nodeClaim, err := nodeutils.NodeClaimForNode(ctx, c.kubeClient, node)
+	nodeClaim, err := nodeutils.NodeClaimForNodeFrom(c.nodeClaimsByProviderID, node)
 	if nodeutils.IgnoreDuplicateNodeClaimError(nodeutils.IgnoreNodeClaimNotFoundError(err)) != nil {
 		return reconcile.Result{}, err
 	}
@@ -189,6 +213,12 @@ func (c *Controller) finalize(ctx context.Context, node *corev1.Node) (reconcile
 	return reconcile.Result{}, nil
 }
 
+// drainingView is what of a deleting managed Node's entry wakes the controller.
+type drainingView struct {
+	Pods  int
+	Ready corev1.ConditionStatus
+}
+
 type terminationFunc func(context.Context, *v1.NodeClaim, *corev1.Node, *time.Time) (reconcile.Result, error)
 
 // awaitDrain initiates the drain of the node and will continue to requeue until the node has been drained and the minimum drain time has passed.
@@ -204,11 +234,13 @@ func (c *Controller) awaitDrain(
 		nodeClaim.StatusConditions(status.WithClock(c.clock)).SetUnknownWithReason(v1.ConditionTypeDrained, "Draining", "Draining")
 	}
 	if err := c.terminator.Drain(ctx, node, nodeTerminationTime); err != nil {
-		if !terminator.IsNodeDrainError(err) {
+		var drainErr *terminator.NodeDrainError
+		if !stderrors.As(err, &drainErr) {
 			return reconcile.Result{}, fmt.Errorf("draining node, %w", err)
 		}
 		c.recorder.Publish(terminatorevents.NodeFailedToDrain(node, err))
-		return reconcile.Result{RequeueAfter: 1 * time.Second}, nil
+		// Pods binding to or leaving the node wake the controller, so it only waits on the pods' time-based changes.
+		return reconcile.Result{RequeueAfter: c.requeueBy(lo.Ternary(drainErr.RetryAt.IsZero(), nil, &drainErr.RetryAt))}, nil //storelint:deadline the drain's retry time or termination grace period
 	}
 
 	// If the nodeclaim exists, check if minDrainTime has elapsed. If it hasn't we should requeue.
@@ -216,8 +248,11 @@ func (c *Controller) awaitDrain(
 	// can occur when the scheduler has not seen the taint yet.
 	if nodeClaim != nil {
 		cond := nodeClaim.StatusConditions().Get(v1.ConditionTypeDrained)
-		if cond == nil || (cond.IsUnknown() && c.clock.Since(cond.LastTransitionTime.Time) < MinDrainTime) {
-			return reconcile.Result{RequeueAfter: 1 * time.Second}, nil
+		if cond == nil {
+			return reconcile.Result{RequeueAfter: MinDrainTime}, nil //storelint:deadline the minimum drain time
+		}
+		if remaining := MinDrainTime - c.clock.Since(cond.LastTransitionTime.Time); cond.IsUnknown() && remaining > 0 {
+			return reconcile.Result{RequeueAfter: remaining}, nil //storelint:deadline the minimum drain time
 		}
 	}
 
@@ -261,7 +296,8 @@ func (c *Controller) awaitVolumeDetachment(
 		if nodeClaim != nil {
 			nodeClaim.StatusConditions(status.WithClock(c.clock)).SetUnknownWithReason(v1.ConditionTypeVolumesDetached, "AwaitingVolumeDetachment", "AwaitingVolumeDetachment")
 		}
-		return reconcile.Result{RequeueAfter: 1 * time.Second}, nil
+		// VolumeAttachments changing wake the controller, so it only waits on the termination grace period elapsing.
+		return reconcile.Result{RequeueAfter: c.requeueBy(nodeTerminationTime)}, nil //storelint:deadline the termination grace period
 	}
 
 	// There are volume attachments blocking instance termination remaining, but the nodeclaim's TGP has expired. In this
@@ -291,9 +327,17 @@ func (c *Controller) awaitInstanceTermination(
 	}
 	nodeClaim.StatusConditions(status.WithClock(c.clock)).SetTrue(v1.ConditionTypeInstanceTerminating)
 	if !cloudprovider.IsNodeClaimNotFoundError(deleteErr) {
-		return reconcile.Result{RequeueAfter: 5 * time.Second}, nil
+		return reconcile.Result{RequeueAfter: 5 * time.Second}, nil //storelint:deadline retry backoff for a failed instance delete
 	}
 	return reconcile.Result{}, nil
+}
+
+// requeueBy is how long to wait to reconcile by at, if set, within minRequeue and recheckInterval.
+func (c *Controller) requeueBy(at *time.Time) time.Duration {
+	if at == nil {
+		return recheckInterval
+	}
+	return max(minRequeue, min(recheckInterval, at.Sub(c.clock.Now())))
 }
 
 func (c *Controller) hasTerminationGracePeriodElapsed(nodeTerminationTime *time.Time) bool {
@@ -409,9 +453,28 @@ func (c *Controller) Name() string {
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	maxConcurrentReconciles := utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), minReconciles, maxReconciles)
 	qps, bucketSize := utilscontroller.GetTypedBucketConfigs(10, minReconciles, maxConcurrentReconciles)
+	// draining narrows each Node's entry to its pod count and Ready status while it's a deleting managed Node, so a pod
+	// binding to or leaving any other Node, or a pod's status changing, doesn't wake the controller. A Node starting to
+	// delete or becoming managed wakes it, as does its Ready status changing, which decides whether finalize asks the
+	// cloud provider if the instance is gone.
+	c.draining = c.nodes.Source(func(_ string, e clusternode.Entry) any {
+		// The Node's own deletion timestamp is what termination finalizes; IsManaged is the provider's check of which
+		// Nodes are its own, which needs no NodeClaim entry.
+		if e.Object.DeletionTimestamp.IsZero() || !nodeutils.IsManaged(e.Object, c.cloudProvider) {
+			return nil
+		}
+		return drainingView{Pods: karpentercluster.ViewOfNode(e).Pods(), Ready: nodeutils.GetCondition(e.Object, corev1.NodeReady).Status}
+
+	})
+
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
-		For(&corev1.Node{}, builder.WithPredicates(nodeutils.IsManagedPredicateFuncs(c.cloudProvider))).
+		WatchesRawSource(c.draining).
+		// A deleting Node's NodeClaim is found in the NodeClaim store, so it's read only once the store is whole.
+		WatchesRawSource(karpenterstate.Requires(c.nodeClaims)).
+		Watches(&storagev1.VolumeAttachment{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
+			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: o.(*storagev1.VolumeAttachment).Spec.NodeName}}}
+		})).
 		WithOptions(
 			controller.Options{
 				RateLimiter: workqueue.NewTypedMaxOfRateLimiter[reconcile.Request](
