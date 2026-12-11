@@ -365,3 +365,58 @@ var _ = Describe("RegistrationHealth NodeClass Wakes", func() {
 		Expect(ExpectExists(ctx, env.Client, nodePool).Status.NodeClassObservedGeneration).To(Equal(nodeClass.Generation))
 	})
 })
+
+var _ = Describe("RegistrationHealth Condition Wakes", func() {
+	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
+	BeforeEach(func() {
+		nodePool = test.NodePool()
+		nodeClass = test.NodeClass(v1alpha1.TestNodeClass{
+			ObjectMeta: metav1.ObjectMeta{Name: nodePool.Spec.Template.Spec.NodeClassRef.Name},
+		})
+		nodePool.Spec.Template.Spec.NodeClassRef.Group = object.GVK(nodeClass).Group
+		nodePool.Spec.Template.Spec.NodeClassRef.Kind = object.GVK(nodeClass).Kind
+		_ = nodePool.StatusConditions().Clear(v1.ConditionTypeNodeRegistrationHealthy)
+		queue = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(queue.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(controller.Writes().Start(started, queue)).To(Succeed())
+		ExpectApplied(ctx, env.Client, nodePool, nodeClass)
+		nodePool = ExpectExists(ctx, env.Client, nodePool)
+		record(true)
+		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
+		expectCondition(metav1.ConditionTrue)
+		ExpectQuiet(queue)
+	})
+	DescribeTable("should set NodeRegistrationHealthy again when something else changes it",
+		func(edit func(*status.Condition)) {
+			nodePool = ExpectExists(ctx, env.Client, nodePool)
+			want := *nodePool.StatusConditions().Get(v1.ConditionTypeNodeRegistrationHealthy)
+			for i := range nodePool.Status.Conditions {
+				if nodePool.Status.Conditions[i].Type == v1.ConditionTypeNodeRegistrationHealthy {
+					edit(&nodePool.Status.Conditions[i])
+				}
+			}
+			Expect(env.Client.Status().Update(ctx, nodePool)).To(Succeed())
+			// The edit alone wakes the NodePool, and the reconcile on the wake sets the condition from its outcomes again.
+			Eventually(func() []string {
+				var names []string
+				for queue.Len() > 0 {
+					req, _ := queue.Get()
+					names = append(names, req.Name)
+					queue.Done(req)
+				}
+				return names
+			}).Should(Equal([]string{nodePool.Name}))
+			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
+			got := ExpectExists(ctx, env.Client, nodePool).StatusConditions().Get(v1.ConditionTypeNodeRegistrationHealthy)
+			Expect(got.Status).To(Equal(want.Status))
+			Expect(got.Reason).To(Equal(want.Reason))
+			Expect(got.ObservedGeneration).To(Equal(want.ObservedGeneration))
+		},
+		Entry("its status", func(c *status.Condition) {
+			c.Status, c.Reason, c.Message = metav1.ConditionFalse, "Tampered", "tampered"
+		}),
+		Entry("only its observedGeneration", func(c *status.Condition) { c.ObservedGeneration-- }),
+	)
+})

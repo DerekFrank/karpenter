@@ -21,5 +21,9 @@ import "sigs.k8s.io/controller-runtime/pkg/source"
 // Registrations is the NodePool source Register wakes on, for tests to start on a queue.
 func (c *Controller) Registrations() source.SyncingSource { return c.registrations() }
 
+// Writes is the NodePool source Register wakes on when something else changes what the controller writes, for tests
+// to start on a queue.
+func (c *Controller) Writes() source.SyncingSource { return c.writes() }
+
 // NodeClassSpecs is the NodeClass source Register wakes the NodePools of a NodeClass on, for tests to start on a queue.
 func (c *Controller) NodeClassSpecs() source.SyncingSource { return c.nodeClassSpecs() }

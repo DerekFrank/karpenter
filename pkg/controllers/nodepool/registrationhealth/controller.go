@@ -23,9 +23,11 @@ import (
 
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/status"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
 
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
@@ -136,6 +138,31 @@ func (c *Controller) registrations() source.SyncingSource {
 	return clusternodepool.RegistrationSource(c.nodePools.Reader)
 }
 
+// written is what the controller writes of a NodePool's status: its NodeRegistrationHealthy condition, including the
+// generation it's observed at, and the NodeClass generation it was set for.
+//
+// +state:equal
+type written struct {
+	Status                      metav1.ConditionStatus
+	Reason                      string
+	Message                     string
+	ObservedGeneration          int64
+	NodeClassObservedGeneration int64
+}
+
+// writes is the NodePool store narrowed to written, so that something else changing what the controller writes wakes
+// the NodePool, and the reconcile sets it again, while the NodePool's other status updates, such as its usage, don't.
+func (c *Controller) writes() source.SyncingSource {
+	return c.nodePools.Source(state.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) written {
+		w := written{NodeClassObservedGeneration: e.Object.Status.NodeClassObservedGeneration}
+		// WithObservedOnly keeps StatusConditions() from initializing conditions on the store's object.
+		if cond := e.Object.StatusConditions(status.WithObservedOnly()).Get(v1.ConditionTypeNodeRegistrationHealthy); cond != nil {
+			w.Status, w.Reason, w.Message, w.ObservedGeneration = cond.Status, cond.Reason, cond.Message, cond.ObservedGeneration
+		}
+		return w
+	}))
+}
+
 // generation is what the controller reads of a NodeClass's entry: whether it exists, and its generation.
 //
 // +state:equal
@@ -159,6 +186,7 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(c.registrations()).
+		WatchesRawSource(c.writes()).
 		WatchesRawSource(c.nodeClassSpecs()).
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000)}).
 		Complete(c)

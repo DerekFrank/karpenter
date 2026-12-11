@@ -3,6 +3,15 @@
 package registrationhealth
 
 // Equal reports whether a and b are equal, field by field.
+func (a written) Equal(b written) bool {
+	return a.Status == b.Status &&
+		a.Reason == b.Reason &&
+		a.Message == b.Message &&
+		a.ObservedGeneration == b.ObservedGeneration &&
+		a.NodeClassObservedGeneration == b.NodeClassObservedGeneration
+}
+
+// Equal reports whether a and b are equal, field by field.
 func (a generation) Equal(b generation) bool {
 	return a.Exists == b.Exists &&
 		a.Generation == b.Generation
