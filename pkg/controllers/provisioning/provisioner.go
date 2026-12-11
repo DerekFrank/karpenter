@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
-	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
@@ -117,7 +116,7 @@ type Provisioner struct {
 	nodeClaims *nodeclaim.Store
 	nodes      node.Reader
 	pods       *clusterpod.Store
-	clusters   clusterwide.Reader
+	clusters   clusternodepool.ClusterReader
 	// daemonSets are the DaemonSets, each counted on the nodes it schedules to by its newest pod, or its template.
 	daemonSets daemonset.Reader
 	// instanceTypes are read for each NodePool's instance types, with its NodeOverlays applied, and nodeClasses wake a
@@ -157,7 +156,7 @@ type Provisioner struct {
 }
 
 func NewProvisioner(kubeClient writer.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
-	nodeClaims *nodeclaim.Store, nodes node.Reader, pods *clusterpod.Store, clusters clusterwide.Reader, daemonSets daemonset.Reader,
+	nodeClaims *nodeclaim.Store, nodes node.Reader, pods *clusterpod.Store, clusters clusternodepool.ClusterReader, daemonSets daemonset.Reader,
 	instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store, capacityQuotas *capacityquota.Store, clock clock.Clock,
 	devices *deviceallocation.Devices, virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, lookups *lookup.Lookup,
 	pdbs clusterpdb.Reader, capacityBuffers clustercapacitybuffer.Reader, resourceSlices resourceslice.Reader, pvcs clusterpvc.Reader,
@@ -233,7 +232,7 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 // NodeClasses' generations and the generations the feed published and attempted, which end the wait on pending
 // instance types. It folds into the singleton's one request.
 func (p *Provisioner) wakes() source.SyncingSource {
-	return karpenterstate.Wake(nil, clusterwide.LaunchedSource(p.clusters), nodeclass.Source(p.nodeClasses, nodeclass.FeedInputs))
+	return karpenterstate.Wake(nil, clusternodepool.LaunchedSource(p.clusters), nodeclass.Source(p.nodeClasses, nodeclass.FeedInputs))
 }
 
 // capacityWakePeriod is the shortest time between two of capacityWakes' wakes. The feed publishes a NodeClass's
@@ -269,7 +268,7 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 	// A NodeClaim that's launching isn't a node in cluster state yet, so scheduling now would schedule pods off a smaller
 	// subset of nodes than actually exist, and provision for them again. The cluster's counts wake the provisioner once
 	// they launch, and that pass schedules the batch this one consumed.
-	if !clusterwide.NodeClaimsLaunched(p.clusters) {
+	if !clusternodepool.NodeClaimsLaunched(p.clusters) {
 		p.awaiting.Store(true)
 		return reconciler.Result{}, nil
 	}

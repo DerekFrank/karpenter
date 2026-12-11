@@ -14,6 +14,31 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 )
 
+// ClusterEntry is an entry of the Cluster store: a struct{} and its ClusterDerived.
+type ClusterEntry = state.Entry[struct{}, ClusterDerived]
+
+// ClusterReader reads the Cluster store.
+type ClusterReader = state.Reader[Cluster, struct{}, ClusterDerived]
+
+// ClusterChange is a change of an entry of the Cluster store.
+type ClusterChange = state.Change[Cluster, struct{}, ClusterDerived]
+
+// ClusterStore is the Cluster store and its writes.
+type ClusterStore = state.Store[Cluster, struct{}, ClusterDerived]
+
+// ClusterFields are ClusterDerived's fields, by slot, in declaration order: a state.HoldableField for one
+// marked +state:holds, which holds are made on, and a state.Field for any other.
+var ClusterFields = struct {
+	UnlaunchedNodeClaims state.Field[ClusterDerived, int]
+}{
+	UnlaunchedNodeClaims: state.FieldAt(0, "nodepool.ClusterDerived.UnlaunchedNodeClaims", func(d *ClusterDerived) *int { return &d.UnlaunchedNodeClaims }, func(a, b int) bool { return a == b }),
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a launched) Equal(b launched) bool {
+	return a.Launched == b.Launched
+}
+
 // Equal reports whether a and b are equal, field by field.
 func (a DriftBackoff) Equal(b DriftBackoff) bool {
 	return a.Level == b.Level &&
@@ -46,21 +71,21 @@ func (x DriftWindow) Covers(DriftWindow) bool {
 	return !x.Equal(DriftWindow{})
 }
 
-// Entry is an entry of the NodePool store: a *v1.NodePool and its Derived.
-type Entry = state.Entry[*v1.NodePool, Derived]
+// NodePoolEntry is an entry of the NodePool store: a *v1.NodePool and its Derived.
+type NodePoolEntry = state.Entry[*v1.NodePool, Derived]
 
-// Reader reads the NodePool store.
-type Reader = state.Reader[string, *v1.NodePool, Derived]
+// NodePoolReader reads the NodePool store.
+type NodePoolReader = state.Reader[string, *v1.NodePool, Derived]
 
-// Change is a change of an entry of the NodePool store.
-type Change = state.Change[string, *v1.NodePool, Derived]
+// NodePoolChange is a change of an entry of the NodePool store.
+type NodePoolChange = state.Change[string, *v1.NodePool, Derived]
 
-// Store is the NodePool store and its writes.
-type Store = state.Store[string, *v1.NodePool, Derived]
+// NodePoolStore is the NodePool store and its writes.
+type NodePoolStore = state.Store[string, *v1.NodePool, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
+// NodePoolFields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
 // marked +state:holds, which holds are made on, and a state.Field for any other.
-var Fields = struct {
+var NodePoolFields = struct {
 	Usage             state.HoldableField[string, string, *v1.NodePool, Derived, Usage]
 	StatusUsage       state.Field[Derived, corev1.ResourceList]
 	NodeClaims        state.HoldableField[string, string, *v1.NodePool, Derived, NodeClaimCounts]

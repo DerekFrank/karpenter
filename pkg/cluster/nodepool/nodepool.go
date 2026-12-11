@@ -102,6 +102,18 @@ type Derived struct {
 	Registration Registration
 }
 
+// Entry is a NodePool's entry.
+type Entry = NodePoolEntry
+
+// Reader reads the NodePools.
+type Reader = NodePoolReader
+
+// Store is the NodePool store.
+type Store = NodePoolStore
+
+// Fields are the NodePool's Derived fields.
+var Fields = NodePoolFields
+
 // NodeClaimCounts are a NodePool's NodeClaims by state, and a NodeClaim's contribution to them: one active, or one
 // deleting. It's its own contribution, so that a NodeClaim about to be created is held on it.
 //

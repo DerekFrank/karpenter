@@ -25,7 +25,6 @@ import (
 	"sync"
 	"time"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 	"sigs.k8s.io/karpenter/pkg/operator/writer"
 
@@ -87,7 +86,7 @@ type Controller struct {
 	// nodeClaims are the managed nodes, and nodes the Nodes, whose repair policy matches wake the controller.
 	nodeClaims *nodeclaim.Store
 	nodes      *node.Store
-	clusters   clusterwide.Reader
+	clusters   clusternodepool.ClusterReader
 	podsByNode pod.Reader
 	// instanceTypes are read for each candidate's NodePool's instance types, and nodeClasses wake a pass that waits for
 	// a NodePool's pending instance types.
@@ -118,7 +117,7 @@ func WithMethods(methods ...Method) option.Function[ControllerOptions] {
 
 func NewController(ctx context.Context, clk clock.Clock, kubeClient writer.Client, provisioner *provisioning.Provisioner,
 	cp cloudprovider.CloudProvider, recorder events.Recorder, nodeClaims *nodeclaim.Store, nodes *node.Store,
-	clusters clusterwide.Reader, podsByNode pod.Reader, instanceTypes *instancetype.Stores,
+	clusters clusternodepool.ClusterReader, podsByNode pod.Reader, instanceTypes *instancetype.Stores,
 	repairPolicyMatcher *repair.PolicyMatcher, nodePools *clusternodepool.Store, queue *Queue,
 	opts ...option.Function[ControllerOptions]) *Controller {
 
@@ -225,7 +224,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 
 	// A NodeClaim that's launching isn't a node in cluster state yet, so a decision made now would be made off a
 	// smaller subset of nodes than actually exist. The cluster's counts wake the controller once they launch.
-	if !clusterwide.NodeClaimsLaunched(c.clusters) {
+	if !clusternodepool.NodeClaimsLaunched(c.clusters) {
 		return reconciler.Result{}, nil
 	}
 	// A NodePool whose NodeClass's instance types are pending, which the feed hasn't asked the provider about at its

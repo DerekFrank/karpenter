@@ -26,7 +26,6 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/capacitybuffer"
 	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
-	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
@@ -101,7 +100,7 @@ type State struct {
 	// PVCs are the PVCs' resolved CSI drivers, which the PVC driver controller feeds.
 	PVCs *pvc.Store
 	// Cluster is the cluster-wide values, the fields of its one entry.
-	Cluster *clusterwide.Store
+	Cluster *nodepool.ClusterStore
 	// NodeClasses are the provider's NodeClasses, a store per kind: each with the generation whose instance types are
 	// published.
 	NodeClasses *nodeclass.Stores
@@ -277,7 +276,7 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	adjustments := nodeoverlay.NewAdjustments()
 	instanceTypes := instancetype.New(ctx, g, nodeClasses, adjustments.Capacity(), adjustments.Price())
 	nodeClaims := nodeclaim.New(ctx, g, clk, sources(&v1.NodeClaim{}), managed, nodes.Reader, pods.Reader, instanceTypes)
-	clusters := clusterwide.New(nodeClaims.Reader)
+	clusters := nodepool.NewCluster(nodeClaims.Reader)
 	nodePools := nodepool.New(g, clk, sources(&v1.NodePool{}), nodeClaims.Reader, nodes.Reader, o.repairPolicyMatcher)
 	quotaState := capacityquota.New(g, clk, quotas, nodeClaims.Reader, nodes.Reader)
 	nodeOverlays := nodeoverlay.New(g, overlays)

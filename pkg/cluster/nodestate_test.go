@@ -42,7 +42,7 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	cpfake "sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
-	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/test"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
@@ -149,7 +149,7 @@ var _ = Describe("Node stores", func() {
 				s, srcs := unsyncedState(ctx, cloudProvider, objs...)
 				Expect(s.NodeClaims.Synced() && s.Nodes.Synced()).To(BeFalse(), "round %d: node state is synced before its sources", round)
 				startState(GinkgoT(), ctx, s, srcs)
-				launched := clusterwide.NodeClaimsLaunched(s.Cluster.Reader)
+				launched := nodepool.NodeClaimsLaunched(s.Cluster.Reader)
 				Expect(listSynced(ctx, kubeClient, cloudProvider, s)).To(Equal(launched),
 					"round %d: synced stores with every NodeClaim launched = %t, but the List check = %t", round, launched, !launched)
 			}()

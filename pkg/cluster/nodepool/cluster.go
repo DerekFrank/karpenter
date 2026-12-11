@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package clusterwide
+package nodepool
 
 import (
 	"github.com/samber/lo"
@@ -32,36 +32,34 @@ type Cluster struct{ name string }
 // TheCluster is the key of the cluster's entry.
 var TheCluster = Cluster{name: "cluster"}
 
-//go:generate go run github.com/awslabs/operatorpkg/state/cmd/state-gen .
-
-// Derived are the cluster-wide values: each a named field written by its own DerivedField, to which a source
+// ClusterDerived are the cluster-wide values: each a named field written by its own DerivedField, to which a source
 // contributes under TheCluster while it meets the field's condition, and nothing under the zero key otherwise.
 //
 // +state:derived:store=Cluster,key=Cluster,object=struct{}
-type Derived struct {
+type ClusterDerived struct {
 	// UnlaunchedNodeClaims counts the NodeClaims without a providerID, deleting or not, which a decision that counts
 	// the cluster's nodes waits on (NodeClaimsLaunched). It isn't a NodePool's NodeClaims, which split by deletion
 	// rather than launch, nor NodePools.UnlaunchedNodeClaims, which leaves out the deleting ones.
 	UnlaunchedNodeClaims int
 }
 
-// New returns the store of the cluster's one entry, with its counts of the NodeClaims from nodeClaims, each counting
-// one toward UnlaunchedNodeClaims until it launches.
-func New(nodeClaims nodeclaim.Reader) *Store {
+// NewCluster returns the store of the cluster's one entry, with its counts of the NodeClaims from nodeClaims, each
+// counting one toward UnlaunchedNodeClaims until it launches.
+func NewCluster(nodeClaims nodeclaim.Reader) *ClusterStore {
 	launched := func(o nodeclaim.Object) bool { return nodeclaim.Launched(nodeclaim.Entry{Object: o.Object}) }
 	opts := []state.StoreOption{
 		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodeClaims),
 			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), Cluster{}, TheCluster) },
 			state.CountOne[string, nodeclaim.Object],
-			Fields.UnlaunchedNodeClaims)),
+			ClusterFields.UnlaunchedNodeClaims)),
 	}
-	return state.NewStore[Cluster, struct{}, Derived](opts...)
+	return state.NewStore[Cluster, struct{}, ClusterDerived](opts...)
 }
 
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,
 // which waits until none is launching since an unlaunched NodeClaim has no capacity yet. A controller calling it
 // wakes on LaunchedSource.
-func NodeClaimsLaunched(clusters Reader) bool {
+func NodeClaimsLaunched(clusters ClusterReader) bool {
 	e, _ := clusters.Get(TheCluster)
 	return e.Derived.UnlaunchedNodeClaims == 0
 }
@@ -69,8 +67,8 @@ func NodeClaimsLaunched(clusters Reader) bool {
 // LaunchedSource is the cluster's counts as a source that wakes, under state.Wake, when NodeClaimsLaunched changes. It
 // wakes once the counts hold the change, so a pass it wakes reads NodeClaimsLaunched as the change left it, which a
 // wake on the NodeClaim store, delivered before the counts' DerivedField applies the change, doesn't promise.
-func LaunchedSource(clusters Reader) source.SyncingSource {
-	return clusters.Source(state.SubsetOf(clusters, func(_ Cluster, e Entry) launched {
+func LaunchedSource(clusters ClusterReader) source.SyncingSource {
+	return clusters.Source(state.SubsetOf(clusters, func(_ Cluster, e ClusterEntry) launched {
 		return launched{Launched: e.Derived.UnlaunchedNodeClaims == 0}
 	}))
 }

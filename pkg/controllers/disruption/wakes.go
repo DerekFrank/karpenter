@@ -24,7 +24,6 @@ import (
 
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
@@ -66,7 +65,7 @@ type changeTracker interface{ trackChanges(*changes) }
 // inputs, and neither does a NodePool's drift back-off window arming or expiring, which only drift reads.
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.Wake(nil,
-		clusterwide.LaunchedSource(c.clusters),
+		clusternodepool.LaunchedSource(c.clusters),
 		c.nodePools.Source(karpenterstate.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) clusternodepool.DriftWindow {
 			return clusternodepool.DriftWindowOf(e)
 		})),
