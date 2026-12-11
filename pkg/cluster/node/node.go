@@ -125,7 +125,7 @@ var (
 // and so needs every Node with it, linked or not, reads them through ByProviderID.
 func New(ctx context.Context, g *state.Gate, from *overlay.Source, pods pod.Reader, csiNodes csinode.Reader, daemonSets daemonset.Reader,
 	volumeAttachments volumeattachment.Reader, matcher *repair.PolicyMatcher, opts ...state.StoreOption) *Store {
-	options := []state.StoreOption{state.WithGate(g),
+	options := []state.StoreOption{
 		state.WithIndex(byUnmanaged), state.WithIndex(ByProviderID), state.WithIndex(byLabels), state.WithIndex(byTaints),
 		state.WithDerived(requirements),
 	}
@@ -134,7 +134,7 @@ func New(ctx context.Context, g *state.Gate, from *overlay.Source, pods pod.Read
 	}
 	options = append(options, state.WithDerived(csiDrivers(csiNodes)), state.WithDerived(daemonOverhead(daemonSets)),
 		state.WithDerived(attachments(volumeAttachments)), state.WithDerived(podUsage(ctx, pods)))
-	return state.NewObjectStore[string, *corev1.Node, Derived](from, append(options, opts...)...)
+	return state.NewObjectStore[string, *corev1.Node, Derived](from, g, append(options, opts...)...)
 }
 
 // UnmanagedNodes returns the entries of the unmanaged Nodes (Unmanaged), those with neither a NodeClaim owner reference nor the

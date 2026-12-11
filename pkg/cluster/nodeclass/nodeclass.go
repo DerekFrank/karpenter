@@ -121,7 +121,7 @@ func (k Kind) Ref(name string) v1.NodeClassReference {
 func New(g *state.Gate, clk clock.Clock, sources func(client.Object) *overlay.Source, kinds []status.Object) *Stores {
 	n := &Stores{}
 	for _, example := range kinds {
-		store := state.NewObjectStore[string, status.Object, Derived](sources(example), state.WithGate(g), state.WithName(object.GVK(example).Kind),
+		store := state.NewObjectStore[string, status.Object, Derived](sources(example), g, state.WithName(object.GVK(example).Kind),
 			state.WithClock(clk))
 		n.kinds = append(n.kinds, Kind{Store: store, GroupKind: object.GVK(example).GroupKind()})
 	}

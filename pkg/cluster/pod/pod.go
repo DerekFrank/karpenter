@@ -188,7 +188,7 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) 
 			return state.Keyed[types.NamespacedName, pvc.Driver]{Key: key, Value: o.Object, Set: true}
 		},
 		Fields.Volumes)
-	return state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived](from, state.WithGate(g), state.WithClock(clk),
+	return state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived](from, g, state.WithClock(clk),
 		state.WithIndex(ByNode), state.WithIndex(ByBoundNamespace), state.WithIndex(ByDaemonSet), state.WithIndex(byClaim),
 		state.WithIndex(BySimulatedNodeClaim), state.WithIndex(byProvisionable), state.WithDerived(volumes))
 }

@@ -166,7 +166,7 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 	// Usage, Disruption and Cost each read a subset of the NodeClaim's entry, so that a write of it that moves none of
 	// what they read, such as a pod binding to its Node, which moves its linked Node's usage alone, recomputes none of
 	// them.
-	opts := []state.StoreOption{state.WithGate(g), state.WithClock(clk), state.WithIndex(ByNodeClass),
+	opts := []state.StoreOption{state.WithClock(clk), state.WithIndex(ByNodeClass),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimUsageOf,
 			Fields.Usage, expired)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimStatusUsageOf,
@@ -194,7 +194,7 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 			func(_ string, t node.Object) node.Count { return node.NewCount(legacyUnhealthy(t.Object)) },
 			Fields.LegacyNodeHealth)))
 	}
-	store := state.NewObjectStore[string, *v1.NodePool, Derived](from, opts...)
+	store := state.NewObjectStore[string, *v1.NodePool, Derived](from, g, opts...)
 	if legacyUnhealthy == nil {
 		return store, nil
 	}

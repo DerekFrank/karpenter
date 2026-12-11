@@ -276,7 +276,7 @@ var (
 func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader) *Store {
 	// The NodeClaims' DerivedField of Used is the first, so it's the one Used's holds are for.
 	inputs := state.SubsetOf(nodeClaims, quotaInputsOf)
-	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, Derived](from, state.WithGate(g), state.WithClock(clk),
+	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, Derived](from, g, state.WithClock(clk),
 		state.WithIndex(byEnforced), state.WithIndex(byLabels),
 		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimQuotaUsage, Fields.Used,
 			state.OnExpire(holds.CountExpiry(metrics.CapacityQuotaHoldStore)))),

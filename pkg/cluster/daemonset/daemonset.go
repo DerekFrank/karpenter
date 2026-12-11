@@ -52,7 +52,7 @@ type Pods = pod.Reader
 func New(g *state.Gate, from *overlay.Source, pods Pods) *Store {
 	latest := state.DerivedFieldOf[types.NamespacedName, *appsv1.DaemonSet](state.ObjectSubset(pods), ownerOf, latestOf,
 		Fields.Latest)
-	return state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived](from, state.WithGate(g), state.WithDerived(latest))
+	return state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived](from, g, state.WithDerived(latest))
 }
 
 // ownerOf is the DaemonSet that controls a pod, or none.

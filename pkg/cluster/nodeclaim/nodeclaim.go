@@ -204,7 +204,7 @@ var deleting = state.DeriveFromSelf(objectOf, func(name string, _ Object) string
 // every reader, a DerivedField's key, a List, a Get and a controller's source, would otherwise have to leave it out.
 func New(ctx context.Context, g *state.Gate, clk clock.Clock, from *overlay.Source, managed []schema.GroupKind, nodes node.Reader, pods pod.Reader,
 	instanceTypes *instancetype.Stores) *Store {
-	opts := []state.StoreOption{state.WithGate(g), state.WithClock(clk),
+	opts := []state.StoreOption{state.WithClock(clk),
 		state.WithFilter(func(nodeClaim *v1.NodeClaim) bool {
 			return nodeClaim.Spec.NodeClassRef != nil && slices.Contains(managed, nodeClaim.Spec.NodeClassRef.GroupKind())
 		}),
@@ -213,7 +213,7 @@ func New(ctx context.Context, g *state.Gate, clk clock.Clock, from *overlay.Sour
 	}
 	opts = append(opts, instanceTypesOf(instanceTypes)...)
 	opts = append(opts, state.WithDerived(costOf(ctx)))
-	return state.NewObjectStore[string, *v1.NodeClaim, Derived](from, opts...)
+	return state.NewObjectStore[string, *v1.NodeClaim, Derived](from, g, opts...)
 }
 
 // nominations derives Derived.Nominations from the pods, a held-only field only Set moves: a pod's own contribution is

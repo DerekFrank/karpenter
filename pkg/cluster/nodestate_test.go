@@ -232,7 +232,7 @@ func BenchmarkPodStoreRetained(b *testing.B) {
 				}
 				src := from.Source(&corev1.Pod{})
 				before := heapInUse()
-				pods := state.NewObjectStore[types.NamespacedName, *corev1.Pod, struct{}](src, filter.opts...)
+				pods := state.NewObjectStore[types.NamespacedName, *corev1.Pod, struct{}](src, state.NewGate(), filter.opts...)
 				retained += heapInUse() - before
 				runtime.KeepAlive(pods)
 				runtime.KeepAlive(from)
