@@ -249,9 +249,9 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 		state.WithIndex(byEnforced), state.WithIndex(byLabels),
 		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimQuotaUsage, Fields.Used,
 			state.OnExpire(holds.CountExpiry(metrics.CapacityQuotaHoldStore)))),
-		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes), nodeQuotas, nodeUsage, Fields.Used)),
+		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](nodes, nodeQuotas, nodeUsage, Fields.Used)),
 		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](inputs, nodeClaimQuotas, nodeClaimCountedUsage, Fields.Counted)),
-		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](state.EntrySubset(nodes), nodeQuotas, nodeCountedUsage, Fields.Counted)),
+		state.WithDerived(state.DerivedFieldOf[string, *autoscalingv1beta1.CapacityQuota](nodes, nodeQuotas, nodeCountedUsage, Fields.Counted)),
 		state.WithDerived(enforced))
 	return quotas
 }

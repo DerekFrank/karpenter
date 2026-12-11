@@ -160,7 +160,6 @@ func (s *State) subsets() {
 	_ = state.SubsetOf(s.NodeClaims.Reader, func(string, nodeclaim.Entry) Raw { return Raw{} }) // want `state.SubsetOf's value Raw isn't a \+state:equal type`
 	_ = state.SubsetOf(s.NodeClaims.Reader, func(string, nodeclaim.Entry) Marked { return Marked{} })
 	_ = state.ObjectSubset(s.NodeClaims.Reader)
-	_ = state.EntrySubset(s.NodeClaims.Reader)
 }
 
 // spelled names the state types by the kind's aliases, and spells them out.

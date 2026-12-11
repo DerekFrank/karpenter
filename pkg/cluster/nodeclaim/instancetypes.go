@@ -54,7 +54,7 @@ type offeringSlot struct {
 func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 	opts := []state.StoreOption{state.WithIndex(byPricedInstanceType), state.WithIndex(byOffering), state.WithIndex(ByNodeClass)}
 	// A NodeClaim is priced as one instance type, so one sets its PricedInstanceType, as a Value needs.
-	opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(instanceTypes.InstanceTypes.Reader),
+	opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](instanceTypes.InstanceTypes.Reader,
 		func(key instancetype.Key, e instancetype.Entry) state.GenericSelector[string] {
 			if e.Object.InstanceType == nil {
 				return nil
@@ -66,7 +66,7 @@ func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 		},
 		Fields.PricedInstanceType)))
 	// Only an offering an overlay prices contributes, so that a NodeClaim no overlay prices holds none.
-	opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(instanceTypes.Offerings.Reader),
+	opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](instanceTypes.Offerings.Reader,
 		func(key instancetype.OfferingKey, e instancetype.OfferingEntry) state.GenericSelector[string] {
 			if e.Object.Offering == nil || len(e.Derived.PriceOverlays) == 0 {
 				return nil
@@ -80,7 +80,7 @@ func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 		Fields.PriceOverlays)))
 	// A NodeClaim has one NodeClassRef, so one NodeClass of one kind sets its NodeClassEvaluated, as a Value needs.
 	for _, k := range instanceTypes.NodeClasses.Kinds() {
-		opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(k.Store.Reader),
+		opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodeClaim](k.Store.Reader,
 			func(name string, _ nodeclass.Entry) state.GenericSelector[string] {
 				return state.Containing(ByNodeClass, k.Ref(name))
 			},

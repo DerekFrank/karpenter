@@ -156,9 +156,9 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimDrifted,
 			Fields.Drifted)),
 		// A NodeClaim's disruption counts read its linked Node and its deletion mark, and its cost its own Derived.Cost.
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim,
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](nodeClaims, nodePoolOfNodeClaim,
 			nodeClaimDisruptionOf, Fields.Disruption, expired)),
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim,
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](nodeClaims, nodePoolOfNodeClaim,
 			func(_ string, e nodeclaim.Entry) state.Sum[nodeclaim.Cost] {
 				return state.Sum[nodeclaim.Cost]{N: nodeclaim.CostOf(e.Derived.Cost)}
 			},

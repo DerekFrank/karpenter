@@ -128,7 +128,7 @@ func hasTypeParam(t types.Type) bool {
 // checkSubsetValues exports the equalMarked fact of the package's types marked +state:equal, or another marker the
 // state generator writes the Equal of, and reports a state.SubsetOf whose value isn't such a type, and a hand-written
 // Equal, one declared outside the state generator's file, of a type a SubsetOf's value is: at the Equal if the package
-// declares it, else at the SubsetOf. ObjectSubset and EntrySubset are exempt, as is a
+// declares it, else at the SubsetOf. ObjectSubset is exempt, as is a
 // value type of the state package.
 func checkSubsetValues(c *checker) {
 	pass := c.pass

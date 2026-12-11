@@ -221,7 +221,7 @@ func nominations(pods pod.Reader) *state.DerivedField[types.NamespacedName, stri
 // NodeClaim's entry too, and its selector resolves through the NodeClaims' UIDs, so a NodeClaim that appears, or is
 // recreated under the name, is joined in its own write.
 func linked(nodes node.Reader) *state.DerivedField[string, string, *v1.NodeClaim, Derived, linkedNode] {
-	return state.DerivedFieldOf[string, *v1.NodeClaim](state.EntrySubset(nodes), linkedNodeKey, linkedNodeOf,
+	return state.DerivedFieldOf[string, *v1.NodeClaim](nodes, linkedNodeKey, linkedNodeOf,
 		Fields.Linked)
 }
 
