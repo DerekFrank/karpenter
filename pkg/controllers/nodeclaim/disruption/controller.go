@@ -18,9 +18,7 @@ package disruption
 
 import (
 	"context"
-	"time"
 
-	"github.com/patrickmn/go-cache"
 	"go.uber.org/multierr"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -31,12 +29,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
 	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
@@ -59,11 +60,11 @@ type Controller struct {
 
 // NewController constructs a nodeclaim disruption controller. Note that every sub-controller has a dependency on its nodepool.
 // Disruption mechanisms that don't depend on the nodepool (like expiration), should live elsewhere.
-func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider) *Controller {
+func NewController(clk clock.Clock, kubeClient client.Client, cloudProvider cloudprovider.CloudProvider, instanceTypes *cluster.InstanceTypes) *Controller {
 	return &Controller{
 		kubeClient:    kubeClient,
 		cloudProvider: cloudProvider,
-		drift:         &Drift{clock: clk, cloudProvider: cloudProvider, instanceTypeNotFoundCheckCache: cache.New(time.Minute*30, time.Minute)},
+		drift:         &Drift{clock: clk, cloudProvider: cloudProvider, instanceTypes: instanceTypes},
 		consolidation: &Consolidation{kubeClient: kubeClient, clock: clk},
 	}
 }
@@ -115,16 +116,29 @@ func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 		Named(c.Name()).
 		For(&v1.NodeClaim{}, builder.WithPredicates(nodeclaimutils.IsManagedPredicateFuncs(c.cloudProvider))).
 		WithOptions(controller.Options{MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 10, 1000)}).
-		Watches(&v1.NodePool{}, nodeclaimutils.NodePoolEventHandler(c.kubeClient, c.cloudProvider))
+		Watches(&v1.NodePool{}, nodeclaimutils.NodePoolEventHandler(c.kubeClient, c.cloudProvider), builder.WithPredicates(NodePoolChangedPredicate()))
 
+	// Drift reads the NodeClass's status as well as its spec, such as the images, subnets and security groups it
+	// resolves, so every NodeClass update wakes its NodeClaims.
 	for _, nodeClass := range c.cloudProvider.GetSupportedNodeClasses() {
 		b.Watches(nodeClass, nodeclaimutils.NodeClassEventHandler(c.kubeClient))
 	}
 	return b.Complete(reconcile.AsReconciler(m.GetClient(), c))
 }
 
-func (c *Controller) Reset() {
-	c.drift.instanceTypeNotFoundCheckCache.Flush()
+// NodePoolChangedPredicate passes the NodePool updates that change what drift and consolidation read from a NodePool:
+// its spec, through its generation, and its hash annotations, which nodepool.hash sets after a spec change or a hash
+// version bump. A status update, such as nodepool.counter's on every NodeClaim change, doesn't wake the NodePool's
+// NodeClaims. Creates and deletes pass.
+func NodePoolChangedPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			before, after := e.ObjectOld.GetAnnotations(), e.ObjectNew.GetAnnotations()
+			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() ||
+				before[v1.NodePoolHashAnnotationKey] != after[v1.NodePoolHashAnnotationKey] ||
+				before[v1.NodePoolHashVersionAnnotationKey] != after[v1.NodePoolHashVersionAnnotationKey]
+		},
+	}
 }
 
 func (c *Controller) runReconcilers(
