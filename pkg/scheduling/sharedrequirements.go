@@ -65,10 +65,8 @@ func (s SharedRequirements) Clone() Requirements {
 	return clone
 }
 
-// Equal returns whether s and o hold the same requirements: shared ones are (Same), without comparing them, so a
-// comparison of a value carried unchanged from the entry it was derived on costs a pointer compare; others are equal by
-// Requirements.Equal.
-func (s SharedRequirements) Equal(o SharedRequirements) bool { return s.Same(o) || s.r.Equal(o.r) }
+// Equal returns whether s and o hold equal requirements, by Requirements.Equal.
+func (s SharedRequirements) Equal(o SharedRequirements) bool { return s.r.Equal(o.r) }
 
 // Same returns whether s and o share the same requirements, by reference: SharedRequirements never change, so the same
 // ones are equal.
