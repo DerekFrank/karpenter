@@ -58,13 +58,12 @@ type Derived struct {
 	// registers, and by its Node's labels from then on. A NodeClaim stops counting once it has a deletionTimestamp or
 	// its DisruptionReason condition is true, as it does in nodepool.Fields.Usage. A NodeClaim a controller holds for
 	// (Reserve) counts what's held in its place until it counts a capacity: the most it could launch with, and one
-	// resources.Node, against every quota it may match. Admission reads only this.
+	// resources.Node, against every quota it may match. Admission reads only this. Read WithoutHolds, it's what the
+	// NodeClaims and Nodes count by their status.capacity alone, and Used less it is what's held for NodeClaims that
+	// don't count their launched capacity yet (Held).
 	//
 	// +state:holds
 	Used nodeclaim.LimitUsage
-	// Counted is what the NodeClaims and Nodes count by their status.capacity: Used without what's held. Used less
-	// Counted is what's held for NodeClaims that don't count their launched capacity yet (Held).
-	Counted corev1.ResourceList
 }
 
 // Quota is a CapacityQuota as Karpenter enforces it: its limits and selector, built once per generation of the
@@ -200,19 +199,9 @@ func (q quotaInputs) view() nodeclaim.NodeView {
 	return nodeclaim.ViewOfLinked(q.nodeClaim, q.node, q.requirements)
 }
 
-// nodeClaimCountedUsage is a NodeClaim's contribution to a quota's Counted, which holds nothing: its Used.
-func nodeClaimCountedUsage(_ string, q quotaInputs) state.Resources {
-	return state.Resources(nodeclaim.NodeClaimLimitUsage(q.nodeClaim).Resources)
-}
-
-// nodeUsage is a Node's contribution to a quota's Used, and nodeCountedUsage to its Counted: its capacity and one
-// resources.Node.
+// nodeUsage is a Node's contribution to a quota's Used: its capacity and one resources.Node.
 func nodeUsage(_ string, e node.Entry) nodeclaim.LimitUsage {
 	return nodeclaim.LimitUsageOf(e.Object.Status.Capacity)
-}
-
-func nodeCountedUsage(key string, e node.Entry) state.Resources {
-	return state.Resources(nodeUsage(key, e).Resources)
 }
 
 var (
@@ -236,7 +225,7 @@ var (
 // CapacityQuota store onto itself derives each entry's Enforced quota from its spec. A DerivedField from the NodeClaim
 // store and one from the Node store count each source against every quota whose enforced selector selects it, into
 // Used, keyed by a quotaSelector, and the NodeClaims' holds what's reserved for NodeClaims about to be created, against
-// every quota each may match at once; two more count the same into Counted, without holds. A change of an enforced
+// every quota each may match at once. A change of an enforced
 // quota, a quota appearing, or going, re-checks every source against that quota in the commit that writes it, so no
 // reader sees a quota enforced without what it selects counted.
 //
@@ -249,8 +238,6 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 		state.WithDerived(state.DerivedFieldOf(inputs, nodeClaimQuotas, nodeClaimQuotaUsage, Fields.Used,
 			state.OnExpire(holds.CountExpiry(metrics.CapacityQuotaHoldStore)))),
 		state.WithDerived(state.DerivedFieldOf(nodes, nodeQuotas, nodeUsage, Fields.Used)),
-		state.WithDerived(state.DerivedFieldOf(inputs, nodeClaimQuotas, nodeClaimCountedUsage, Fields.Counted)),
-		state.WithDerived(state.DerivedFieldOf(nodes, nodeQuotas, nodeCountedUsage, Fields.Counted)),
 		state.WithDerived(enforced))
 	return quotas
 }
@@ -383,9 +370,16 @@ func (s *Reservations) Reserve(nodeClaimName string, requirements []scheduling.R
 	return hold, nil
 }
 
-// Held returns what counts against the quota beyond what its NodeClaims and Nodes count by their status.capacity: its
-// Used less its Counted, which is the most each NodeClaim held for could launch with. It drops the resources it holds
-// none of.
-func Held(f Derived) corev1.ResourceList {
-	return holds.Beyond(f.Used.Resources, f.Counted)
+// Held returns what counts against the quota name beyond what its NodeClaims and Nodes count by their status.capacity:
+// its Used less its Used without holds, which is the most each NodeClaim held for could launch with. It drops the
+// resources it holds none of.
+//
+// It reads the Used twice, without holds and then with them, a moment apart, so a change between the reads, such as a
+// hold reserved or a NodeClaim launching, can count in one and not the other, off by that change and never below
+// nothing. Its reader plans around it, such as the scheduler's quota limits, and admits against the Used itself, under
+// the store's lock (Reserve).
+func Held(quotas Reader, name string) corev1.ResourceList {
+	unheld, _ := quotas.Get(name, state.WithoutHolds())
+	held, _ := quotas.Get(name)
+	return holds.Beyond(held.Derived.Used.Resources, unheld.Derived.Used.Resources)
 }

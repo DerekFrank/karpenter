@@ -46,8 +46,7 @@ type quotaLimit struct {
 // template, the quotas each of its instance types may match.
 func newQuotaLimits(capacityQuotas capacityquota.Reader, templates []*NodeClaimTemplate) ([]*quotaLimit, []map[string][]int) {
 	limits := lo.Map(capacityquota.Quotas(capacityQuotas), func(q *capacityquota.Quota, _ int) *quotaLimit {
-		e, _ := capacityQuotas.Get(q.Name)
-		return &quotaLimit{quota: q, remaining: resources.Subtract(q.Limits, capacityquota.Held(e.Derived))}
+		return &quotaLimit{quota: q, remaining: resources.Subtract(q.Limits, capacityquota.Held(capacityQuotas, q.Name))}
 
 	})
 	matches := lo.Map(templates, func(t *NodeClaimTemplate, _ int) map[string][]int {

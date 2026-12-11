@@ -133,7 +133,7 @@ var _ = Describe("CapacityQuota", func() {
 		Expect(nodeClaims).To(HaveLen(1))
 		Eventually(func(g Gomega) {
 			fields := statetest.DerivedOf(cs.CapacityQuotas.Reader, "team-a")
-			g.Expect(capacityquota.Held(fields)).To(BeEmpty())
+			g.Expect(capacityquota.Held(cs.CapacityQuotas.Reader, "team-a")).To(BeEmpty())
 			g.Expect(fields.Used.Resources[corev1.ResourceCPU]).To(BeComparableTo(nodeClaims[0].Status.Capacity[corev1.ResourceCPU]))
 		}).Should(Succeed())
 	})

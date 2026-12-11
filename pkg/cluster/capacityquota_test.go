@@ -66,8 +66,13 @@ var _ = Describe("CapacityQuota", func() {
 	used := func(name string) corev1.ResourceList {
 		return statetest.DerivedOf(quotas().Reader, name).Used.Resources
 	}
+	// unheld is the quota's Used without holds: what its NodeClaims and Nodes count alone.
+	unheld := func(name string) corev1.ResourceList {
+		e, _ := quotas().Get(name, state.WithoutHolds())
+		return e.Derived.Used.Resources
+	}
 	reserved := func(name string) corev1.ResourceList {
-		return capacityquota.Held(statetest.DerivedOf(quotas().Reader, name))
+		return capacityquota.Held(quotas().Reader, name)
 	}
 	// held names each hold a spec reserves for a NodeClaim it never creates.
 	var held atomic.Int64
@@ -280,6 +285,9 @@ var _ = Describe("CapacityQuota", func() {
 		Expect(reservations).ToNot(BeNil())
 		Eventually(func() string { return cpuOf(reserved("a")).String() }).Should(Equal("4"))
 		Eventually(func() string { return cpuOf(reserved("all")).String() }).Should(Equal("4"))
+		// Held is Used, 6 counted and 4 held, less the 6 counted alone.
+		Expect(cpuOf(used("all")).String()).To(Equal("10"))
+		Expect(cpuOf(unheld("all")).String()).To(Equal("6"))
 		reservations.Release()
 		Expect(reserved("a")).To(BeEmpty())
 		Expect(reserved("all")).To(BeEmpty())
@@ -290,6 +298,10 @@ var _ = Describe("CapacityQuota", func() {
 		Expect(reservation).ToNot(BeNil())
 		apply(quotaNodeClaim("nc", "a", ""))
 		Eventually(func() string { return cpuOf(reserved("a")).String() }).Should(Equal("8"))
+		// The NodeClaim counts its resources.Node alone, as what's held for it does, so Held drops the resources.Node
+		// it holds none of beyond it.
+		Expect(unheld("a")).To(HaveKey(resources.Node))
+		Expect(reserved("a")).ToNot(HaveKey(resources.Node))
 
 		apply(quotaNodeClaim("nc", "a", "2"))
 		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("2"))
@@ -467,11 +479,9 @@ var _ = Describe("CapacityQuota", func() {
 					}
 					g.Expect(counted+holding).To(BeNumerically("<=", limit), "after %s, quota %s counted and held over its limit", step, name)
 					g.Eventually(func(g Gomega) {
-						f := statetest.DerivedOf(quotas().Reader, name)
-						g.Expect(cpuOf(f.Counted).Value()).To(Equal(counted), "after %s, quota %s counted", step, name)
-						g.Expect(cpuOf(f.Used.Resources).Value()).To(Equal(counted+holding), "after %s, quota %s counted and held", step, name)
-						held := capacityquota.Held(f)
-						g.Expect(held.Cpu().Value()).To(Equal(holding), "after %s, quota %s held", step, name)
+						g.Expect(cpuOf(unheld(name)).Value()).To(Equal(counted), "after %s, quota %s counted", step, name)
+						g.Expect(cpuOf(used(name)).Value()).To(Equal(counted+holding), "after %s, quota %s counted and held", step, name)
+						g.Expect(cpuOf(reserved(name)).Value()).To(Equal(holding), "after %s, quota %s held", step, name)
 					}).Should(Succeed())
 				}
 			}

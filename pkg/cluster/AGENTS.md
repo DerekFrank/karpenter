@@ -258,9 +258,9 @@ may write it, and how controllers start on it.
   the NodeClaim counts a capacity besides its `resources.Node`. Only their keys
   differ: a quota selects by `Quota.Selects` and counts unmanaged Nodes too.
 - **A CapacityQuota's enforced quota is derived** (`capacityquota.Derived.Enforced`)
-  from its spec, and its `Used` (which counts holds) and `Counted` (which
-  doesn't, `Used` without holds, the one such duplicate left, which only
-  `capacityquota.Held` reads) from the NodeClaims and Nodes its selector selects
+  from its spec, and its `Used` (which counts holds, and which
+  `capacityquota.Held` reads with and `WithoutHolds()`, a moment apart, as
+  `nodepool.Held` does) from the NodeClaims and Nodes its selector selects
   (`Quota.Selects`), keyed by a `GenericSelector` so a quota's selector change
   counts in its own commit. `capacityquota.Reservations.Reserve` holds against
   only the quotas enforced as it chooses them, skipping one not yet enforced,
