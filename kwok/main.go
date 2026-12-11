@@ -40,7 +40,6 @@ func main() {
 	cloudProvider := kwok.NewCloudProvider(ctx, op.GetClient(), instanceTypes)
 	repairPolicyMatcher := lo.Must(repair.NewPolicyMatcher(ctx, cloudProvider))
 	s := cluster.New(ctx, op.Clock, op.Overlay, cloudProvider, cluster.WithRepairPolicyMatcher(repairPolicyMatcher),
-		cluster.WithLegacyNodeHealth(repair.LegacyNodeHealthPolicy(ctx, cloudProvider)),
 		cluster.WithPredictions(op.GetClient()), cluster.WithVPAPrediction())
 	defer s.Close()
 	lo.Must0(s.RegisterHydrators(ctx, op.Manager))

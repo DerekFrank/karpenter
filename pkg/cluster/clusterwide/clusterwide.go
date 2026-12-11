@@ -18,13 +18,10 @@ package clusterwide
 
 import (
 	"github.com/samber/lo"
-	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/awslabs/operatorpkg/state"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 )
 
@@ -46,33 +43,11 @@ type Derived struct {
 	// the cluster's nodes waits on (NodeClaimsLaunched). It isn't a NodePool's NodeClaims, which split by deletion
 	// rather than launch, nor NodePools.UnlaunchedNodeClaims, which leaves out the deleting ones.
 	UnlaunchedNodeClaims int
-	// NodeHealth counts the tracked Nodes, and those the legacy unhealthy policy New was given accepts, fed by the Node
-	// store, and zero without one.
-	NodeHealth node.Counts
 }
 
-// NodeIndexes are the indexes the cluster's store puts on the Node store, which the Node store is built with: with a
-// legacy unhealthy policy, the tracked Nodes it accepts under TheCluster.
-func NodeIndexes(legacyUnhealthy func(*corev1.Node) bool) (*state.Index[string, *corev1.Node, node.Derived, Cluster], []state.StoreOption) {
-	if legacyUnhealthy == nil {
-		return nil, nil
-	}
-	idx := state.IndexOn(func(_ string, e node.Entry) []Cluster {
-		if !node.Tracked(e.Object) || !legacyUnhealthy(e.Object) {
-			return nil
-		}
-		return []Cluster{TheCluster}
-	})
-	return idx, []state.StoreOption{state.WithIndex(idx)}
-}
-
-// New returns the store of the cluster's one entry, with its counts: of the NodeClaims from nodeClaims, each counting
-// one toward UnlaunchedNodeClaims until it launches; and, with a legacyUnhealthy policy and legacyUnhealthyNodes, the index of the Nodes it accepts that
-// NodeIndexes built the Node store with, NodeHealth: the tracked Nodes, and those it accepts. legacyUnhealthy must be
-// pure: it runs on every change of a Node. With a legacyUnhealthy policy, it also returns the unhealthy Nodes of
-// NodeHealth, and nil without one.
-func New(nodeClaims nodeclaim.Reader, nodes node.Reader, legacyUnhealthy func(*corev1.Node) bool,
-	legacyUnhealthyNodes *state.Index[string, *corev1.Node, node.Derived, Cluster]) (*Store, *node.Unhealthy[Cluster]) {
+// New returns the store of the cluster's one entry, with its counts of the NodeClaims from nodeClaims, each counting
+// one toward UnlaunchedNodeClaims until it launches.
+func New(nodeClaims nodeclaim.Reader) *Store {
 	launched := func(o nodeclaim.Object) bool { return nodeclaim.Launched(nodeclaim.Entry{Object: o.Object}) }
 	opts := []state.StoreOption{
 		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodeClaims),
@@ -80,25 +55,7 @@ func New(nodeClaims nodeclaim.Reader, nodes node.Reader, legacyUnhealthy func(*c
 			state.CountOne[string, nodeclaim.Object],
 			Fields.UnlaunchedNodeClaims)),
 	}
-	if legacyUnhealthy != nil {
-		opts = append(opts, state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodes),
-			func(_ string, o node.Object) Cluster {
-				return lo.Ternary(node.Tracked(o.Object), TheCluster, Cluster{})
-			},
-			func(_ string, t node.Object) node.Count { return node.NewCount(legacyUnhealthy(t.Object)) },
-			Fields.NodeHealth)))
-	}
-	store := state.NewStore[Cluster, struct{}, Derived](opts...)
-	if legacyUnhealthy == nil {
-		return store, nil
-	}
-	return store, node.NewUnhealthy(nodes, legacyUnhealthyNodes,
-		// The cluster's store is keyed by the synthetic Cluster{}, a Source only under Wake, whose one empty request is
-		// the cluster's.
-		state.Wake(nil, store.Source(state.SubsetOf(store.Reader, func(_ Cluster, e Entry) node.Counts {
-			return e.Derived.NodeHealth
-		}))),
-		func(reconcile.Request) Cluster { return TheCluster })
+	return state.NewStore[Cluster, struct{}, Derived](opts...)
 }
 
 // NodeClaimsLaunched returns whether every NodeClaim has launched, for a decision that counts the cluster's nodes,

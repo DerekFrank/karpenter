@@ -69,7 +69,6 @@ var Fields = struct {
 	Drifted           state.Field[Derived, int]
 	Cost              state.Field[Derived, nodeclaim.Cost]
 	NodeHealth        state.Field[Derived, node.Counts]
-	LegacyNodeHealth  state.Field[Derived, node.Counts]
 	DriftBackoff      state.HoldableField[string, string, *v1.NodePool, Derived, DriftBackoff]
 	DriftWindow       state.HoldableField[string, string, *v1.NodePool, Derived, DriftWindow]
 	Registration      state.HoldableField[string, string, *v1.NodePool, Derived, Registration]
@@ -84,10 +83,9 @@ var Fields = struct {
 	Drifted:           state.FieldAt(5, "nodepool.Derived.Drifted", func(d *Derived) *int { return &d.Drifted }, func(a, b int) bool { return a == b }),
 	Cost:              state.FieldAt(6, "nodepool.Derived.Cost", func(d *Derived) *nodeclaim.Cost { return &d.Cost }, func(a, b nodeclaim.Cost) bool { return a == b }),
 	NodeHealth:        state.FieldAt(7, "nodepool.Derived.NodeHealth", func(d *Derived) *node.Counts { return &d.NodeHealth }, func(a, b node.Counts) bool { return a.Equal(b) }),
-	LegacyNodeHealth:  state.FieldAt(8, "nodepool.Derived.LegacyNodeHealth", func(d *Derived) *node.Counts { return &d.LegacyNodeHealth }, func(a, b node.Counts) bool { return a.Equal(b) }),
-	DriftBackoff:      state.HoldableFieldAt[string, string, *v1.NodePool, Derived](9, "nodepool.Derived.DriftBackoff", func(d *Derived) *DriftBackoff { return &d.DriftBackoff }),
-	DriftWindow:       state.HoldableFieldAt[string, string, *v1.NodePool, Derived](10, "nodepool.Derived.DriftWindow", func(d *Derived) *DriftWindow { return &d.DriftWindow }),
-	Registration:      state.HoldableFieldAt[string, string, *v1.NodePool, Derived](11, "nodepool.Derived.Registration", func(d *Derived) *Registration { return &d.Registration }),
+	DriftBackoff:      state.HoldableFieldAt[string, string, *v1.NodePool, Derived](8, "nodepool.Derived.DriftBackoff", func(d *Derived) *DriftBackoff { return &d.DriftBackoff }),
+	DriftWindow:       state.HoldableFieldAt[string, string, *v1.NodePool, Derived](9, "nodepool.Derived.DriftWindow", func(d *Derived) *DriftWindow { return &d.DriftWindow }),
+	Registration:      state.HoldableFieldAt[string, string, *v1.NodePool, Derived](10, "nodepool.Derived.Registration", func(d *Derived) *Registration { return &d.Registration }),
 }
 
 // Equal reports whether a and b are equal, field by field.

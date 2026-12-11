@@ -74,8 +74,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 )
 
-// State holds every store, built once with New where the operator is wired, the unhealthy Nodes of the legacy node
-// health counts, the handles of the holds more than one writer shares, and the startup gate every store joins as New
+// State holds every store, built once with New where the operator is wired, the handles of the holds more than one writer shares, and the startup gate every store joins as New
 // builds it. Start its stores and the hydrators that fill them with RegisterHydrators, register the controllers with
 // RegisterControllers, which holds them behind the gate until the state is hydrated, give each controller the Readers it reads and the stores it writes or claims holds on, never State itself,
 // so that each constructor says what it reads and writes, and Close it once the manager stops. A controller that
@@ -132,10 +131,6 @@ type State struct {
 	// RepairPolicyMatcher is the matcher the Node store matches each Node's conditions with, or nil when node repair is
 	// disabled.
 	RepairPolicyMatcher *repair.PolicyMatcher
-	// ClusterUnhealthy and NodePoolsUnhealthy are the unhealthy Nodes of the cluster's NodeHealth and of each
-	// NodePool's LegacyNodeHealth, counted by the legacy unhealthy policy New was given, nil without one.
-	ClusterUnhealthy   *node.Unhealthy[clusterwide.Cluster]
-	NodePoolsUnhealthy *node.Unhealthy[string]
 
 	// Replicas is the handle of what's held against the NodePools' NodeClaims counts, for static provisioning and
 	// disruption, its two writers, so New claims it.
@@ -174,7 +169,6 @@ type State struct {
 // Options configure the state New builds.
 type Options struct {
 	repairPolicyMatcher *repair.PolicyMatcher
-	legacyUnhealthy     func(*corev1.Node) bool
 	predictionReader    client.Reader
 	vpa                 bool
 }
@@ -195,14 +189,6 @@ func WithPredictions(kubeClient client.Reader) option.Function[Options] {
 // the events it decides on on the store, which the gated pkg/controllers/vpa controller publishes.
 func WithVPAPrediction() option.Function[Options] {
 	return func(o *Options) { o.vpa = true }
-}
-
-// WithLegacyNodeHealth makes the NodePool and cluster stores count each NodePool's and the cluster's tracked Nodes, and
-// those unhealthy accepts, into their LegacyNodeHealth and NodeHealth, for the legacy node repair controller, whose
-// policy unhealthy is (repair.LegacyNodeHealthPolicy). A nil unhealthy counts nothing. It must be pure: it runs on
-// every change of a Node.
-func WithLegacyNodeHealth(unhealthy func(*corev1.Node) bool) option.Function[Options] {
-	return func(o *Options) { o.legacyUnhealthy = unhealthy }
 }
 
 // WithRepairPolicyMatcher makes the Node store match each Node against the repair policies as it changes. Node repair
@@ -275,11 +261,6 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	managed := lo.Map(cloudProvider.GetSupportedNodeClasses(), func(nodeClass status.Object, _ int) schema.GroupKind {
 		return object.GVK(nodeClass).GroupKind()
 	})
-	// The legacy node repair controller's node health counts, by its policy, and the indexes of the unhealthy Nodes under
-	// them, built into the Node store.
-	legacyUnhealthy := o.legacyUnhealthy
-	byNodePool, nodePoolIndexes := nodepool.NodeIndexes(legacyUnhealthy)
-	byCluster, clusterIndexes := clusterwide.NodeIndexes(legacyUnhealthy)
 	// Each store is built with the DerivedFields from the stores before it: the PVCs' drivers onto the pods that mount
 	// them; each DaemonSet's newest pod; each Node's CSINode drivers, daemon overhead by every DaemonSet's Template, and
 	// the usage of the pods bound to it; then the instance types and offerings, with the NodeOverlays' adjustments;
@@ -291,15 +272,13 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	csiNodes := csinode.New(g, sources(&storagev1.CSINode{}))
 	daemonSets := daemonset.New(g, sources(&appsv1.DaemonSet{}), pods.Reader)
 	volumeAttachments := volumeattachment.New(g, sources(&storagev1.VolumeAttachment{}))
-	nodes := node.New(ctx, g, sources(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, volumeAttachments.Reader, o.repairPolicyMatcher,
-		append(nodePoolIndexes, clusterIndexes...)...)
+	nodes := node.New(ctx, g, sources(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, volumeAttachments.Reader, o.repairPolicyMatcher)
 	nodeClasses := nodeclass.New(g, clk, sources, cloudProvider.GetSupportedNodeClasses())
 	adjustments := nodeoverlay.NewAdjustments()
 	instanceTypes := instancetype.New(ctx, g, nodeClasses, adjustments.Capacity(), adjustments.Price())
 	nodeClaims := nodeclaim.New(ctx, g, clk, sources(&v1.NodeClaim{}), managed, nodes.Reader, pods.Reader, instanceTypes)
-	clusters, clusterUnhealthy := clusterwide.New(nodeClaims.Reader, nodes.Reader, legacyUnhealthy, byCluster)
-	nodePools, nodePoolsUnhealthy := nodepool.New(g, clk, sources(&v1.NodePool{}), nodeClaims.Reader, nodes.Reader, o.repairPolicyMatcher,
-		legacyUnhealthy, byNodePool)
+	clusters := clusterwide.New(nodeClaims.Reader)
+	nodePools := nodepool.New(g, clk, sources(&v1.NodePool{}), nodeClaims.Reader, nodes.Reader, o.repairPolicyMatcher)
 	quotaState := capacityquota.New(g, clk, quotas, nodeClaims.Reader, nodes.Reader)
 	nodeOverlays := nodeoverlay.New(g, overlays)
 	pdbs := pdb.New(g, sources(&policyv1.PodDisruptionBudget{}))
@@ -337,8 +316,6 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 		VirtualPods:         virtualpods.NewVirtualPodCache(overlaid),
 		Devices:             deviceallocation.NewDevices(),
 		RepairPolicyMatcher: o.repairPolicyMatcher,
-		ClusterUnhealthy:    clusterUnhealthy,
-		NodePoolsUnhealthy:  nodePoolsUnhealthy,
 		Replicas:            nodepool.NewReplicas(nodepool.Fields.NodeClaims.Holds(nodePools)),
 		Adjustments:         adjustments,
 		Predictions:         predictions,

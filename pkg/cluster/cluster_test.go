@@ -26,7 +26,6 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
 	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
-	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/test"
 )
 
@@ -66,20 +65,5 @@ var _ = Describe("Cluster", func() {
 		Expect(gated.CapacityQuotas.Synced()).To(BeTrue())
 		Expect(ungated.Cluster.Synced()).To(BeTrue())
 		Expect(ungated.CapacityQuotas.Synced()).To(BeTrue())
-	})
-	It("should count node health by the policy WithLegacyNodeHealth gives", func() {
-		bad := func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 }
-		ungated := newSuiteState(testContext())
-		s := newSuiteState(testContext(), WithLegacyNodeHealth(bad))
-		nodes := []*corev1.Node{healthNode("a-1", "a", true), healthNode("a-2", "a", false)}
-		for _, node := range nodes {
-			node.UID, node.ResourceVersion = "", ""
-		}
-		apply(nodes[0], nodes[1])
-		Eventually(func() clusternode.Counts { return state.DerivedOf(s.Cluster.Reader, clusterwide.TheCluster).NodeHealth }).Should(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
-		Eventually(func() clusternode.Counts { return state.DerivedOf(s.NodePools.Reader, "a").LegacyNodeHealth }).Should(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
-		Consistently(func() clusternode.Counts {
-			return state.DerivedOf(ungated.Cluster.Reader, clusterwide.TheCluster).NodeHealth
-		}).Should(BeZero(), "counted without a policy")
 	})
 })

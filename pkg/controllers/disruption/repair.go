@@ -63,8 +63,7 @@ type Repair struct {
 }
 
 // NewRepair constructs the repair method around policyMatcher, the matcher cluster state matches Nodes with. It panics
-// when cluster state has none, since repair.NewPolicyMatcher only returns nil when node repair is disabled or replaced
-// by --legacy-node-repair.
+// when cluster state has none, since repair.NewPolicyMatcher only returns nil when node repair is disabled.
 func NewRepair(c consolidation, policyMatcher *repair.PolicyMatcher) *Repair {
 	if policyMatcher == nil {
 
@@ -81,8 +80,8 @@ func NewRepair(c consolidation, policyMatcher *repair.PolicyMatcher) *Repair {
 // RepairPolicy, have waited past that policy's toleration, and are not vetoed by the do-not-repair annotation. A vetoed
 // node that repair would otherwise act on (a RepairPolicy is eligible) is reported with a Blocked event.
 func (r *Repair) ShouldDisrupt(ctx context.Context, c *Candidate) bool {
-	// Repair is behind the NodeRepair feature gate, and --legacy-node-repair replaces it with the node.health controller.
-	if !options.FromContext(ctx).FeatureGates.NodeRepair || options.FromContext(ctx).LegacyNodeRepair {
+	// Repair is behind the NodeRepair feature gate.
+	if !options.FromContext(ctx).FeatureGates.NodeRepair {
 		return false
 	}
 	// A disruption candidate always has a registered Node; a nil here is an invariant violation, so fail loud.

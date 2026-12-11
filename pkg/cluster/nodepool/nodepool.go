@@ -19,7 +19,6 @@ package nodepool
 import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/clock"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/internal/holds"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
@@ -85,10 +84,6 @@ type Derived struct {
 	// NodeHealth counts the NodePool's tracked Nodes by their NodePool label, and those with a condition that matches
 	// a repair policy, fed by the Node store. A Node counts once cluster state tracks it, and until it's gone.
 	NodeHealth node.Counts
-	// LegacyNodeHealth counts the NodePool's tracked Nodes by their NodePool label, and those the unhealthy func given
-	// to cluster.WithLegacyNodeHealth accepts, fed by the Node store, and zero without one.
-	// It isn't NodeHealth, which the repair policy matcher decides.
-	LegacyNodeHealth node.Counts
 	// DriftBackoff is the NodePool's drift replacement back-off level and its last failure, held by disruption through
 	// DriftBackoffs until it resets them, and zero otherwise: no NodePool contributes to it. Read it with
 	// DriftBackoffOf.
@@ -128,40 +123,14 @@ var ByNodeClass = state.IndexOnSubset(func(_ string, e Entry) state.Object[*v1.N
 	return nil
 })
 
-// legacyUnhealthyByNodePool indexes each tracked Node that the legacy unhealthy policy accepts under its NodePool.
-func legacyUnhealthyByNodePool(unhealthy func(*corev1.Node) bool) *state.Index[string, *corev1.Node, node.Derived, string] {
-	return state.IndexOn(func(name string, e node.Entry) []string {
-		np := nodePoolOfNode(name, e.Object)
-		if np == "" || !unhealthy(e.Object) {
-			return nil
-		}
-		return []string{np}
-	})
-}
-
-// NodeIndexes are the indexes the NodePool store's builders put on the Node store, which the Node store is built with:
-// with a legacy unhealthy policy, the Nodes it accepts by NodePool.
-func NodeIndexes(legacyUnhealthy func(*corev1.Node) bool) (*state.Index[string, *corev1.Node, node.Derived, string], []state.StoreOption) {
-	if legacyUnhealthy == nil {
-		return nil, nil
-	}
-	idx := legacyUnhealthyByNodePool(legacyUnhealthy)
-	return idx, []state.StoreOption{state.WithIndex(idx)}
-}
-
 // New returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store follows from, the
-// newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy. A legacyUnhealthy
-// policy, with legacyByNodePool, the index of the Nodes it accepts that NodeIndexes built the Node store with, keeps
-// LegacyNodeHealth: the counts of each NodePool's tracked Nodes, and of those it accepts. It must be pure: it runs on
-// every change of a Node. With a legacyUnhealthy policy, it also returns the unhealthy Nodes of LegacyNodeHealth, and
-// nil without one.
+// newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy.
 //
 // The store holds each NodePool's entry, by name: the NodePool and its Derived fields, and what's held against each
 // NodePool's node and resource limits for NodeClaims about to be created. Read it through its Reader: Get and List
 // return the NodePool, a deep copy unless client.UnsafeDisableDeepCopy, with its fields. Its fields count what counts
 // toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
-func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader, matcher *repair.PolicyMatcher,
-	legacyUnhealthy func(*corev1.Node) bool, legacyByNodePool *state.Index[string, *corev1.Node, node.Derived, string]) (*Store, *node.Unhealthy[string]) {
+func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader, matcher *repair.PolicyMatcher) *Store {
 	expired := state.OnExpire(holds.CountExpiry(metrics.NodePoolHoldStore))
 	// Usage, Disruption and Cost each read a subset of the NodeClaim's entry, so that a write of it that moves none of
 	// what they read, such as a pod binding to its Node, which moves its linked Node's usage alone, recomputes none of
@@ -189,18 +158,7 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 			},
 			Fields.NodeHealth)),
 	}
-	if legacyUnhealthy != nil {
-		opts = append(opts, state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodes), nodePoolOfNodeObject,
-			func(_ string, t node.Object) node.Count { return node.NewCount(legacyUnhealthy(t.Object)) },
-			Fields.LegacyNodeHealth)))
-	}
-	store := state.NewObjectStore[string, *v1.NodePool, Derived](from, g, opts...)
-	if legacyUnhealthy == nil {
-		return store, nil
-	}
-	return store, node.NewUnhealthy(nodes, legacyByNodePool,
-		store.Source(state.SubsetOf(store.Reader, func(_ string, e Entry) node.Counts { return e.Derived.LegacyNodeHealth })),
-		func(r reconcile.Request) string { return r.Name })
+	return state.NewObjectStore[string, *v1.NodePool, Derived](from, g, opts...)
 }
 
 // nodePoolOfNodeClaim is the NodePool a NodeClaim counts toward: its NodePool label, for as long as it exists. Each

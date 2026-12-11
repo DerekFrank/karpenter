@@ -61,11 +61,10 @@ var _ = Describe("NewControllers", func() {
 	// Every controller's Register builds its sources, so one that panics or errs at construction, such as a Wake of a
 	// source that isn't a store's, fails here rather than once the operator starts.
 	DescribeTable("should register every controller it wires, with every feature gate on",
-		func(legacyNodeRepair, disableClusterStateObservability bool) {
+		func(disableClusterStateObservability bool) {
 			ctx := options.ToContext(ctx, test.Options(test.OptionsFields{
 				DisableClusterStateObservability: new(disableClusterStateObservability),
 				IgnoreDRARequests:                new(false),
-				LegacyNodeRepair:                 new(legacyNodeRepair),
 				FeatureGates: test.FeatureGates{
 					NodeRepair:                new(true),
 					ReservedCapacity:          new(true),
@@ -101,8 +100,8 @@ var _ = Describe("NewControllers", func() {
 			Expect(cs).ToNot(BeEmpty())
 			Expect(func() { Expect(s.RegisterControllers(ctx, m, cs...)).To(Succeed()) }).ToNot(Panic())
 		},
-		Entry("with node repair as a disruption method and the cluster state metrics", false, false),
+		Entry("with the cluster state metrics", false),
 		// The metrics controllers register their collectors once per process, so the second build leaves them out.
-		Entry("with legacy node repair", true, true),
+		Entry("without the cluster state metrics", true),
 	)
 })

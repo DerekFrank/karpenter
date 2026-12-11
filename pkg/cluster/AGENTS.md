@@ -58,7 +58,7 @@ may write it, and how controllers start on it.
   (`kwok/main.go`), over an `overlay.Client` that overlays `cluster.Kinds`,
   and overlays the cloud provider's `GetSupportedNodeClasses` on it. A field
   whose value needs a controller's policy takes it as an option of `New`
-  (`WithLegacyNodeHealth`, `WithRepairPolicyMatcher`); without the option the
+  (`WithRepairPolicyMatcher`); without the option the
   field reads zero. `State.Close` stops every store `New` built.
 - **No store exists outside `pkg/cluster` and its subpackages.** A controller
   builds no store, `DerivedField`, index descriptor, handle or hold of its
@@ -209,7 +209,7 @@ may write it, and how controllers start on it.
   NodeClaim's `spec.requirements` before.
 - **Cluster-wide values are the `clusterwide.TheCluster` entry's
   `clusterwide.Derived`**, each a field with its own `DerivedField`:
-  `UnlaunchedNodeClaims` and `NodeHealth`. There's no other single-number
+  `UnlaunchedNodeClaims`. There's no other single-number
   store. A count a reader can take as it ranges the store anyway, such as the
   node metrics' node count, isn't a field.
 - **A NodeClaim's cost is on its own entry** (`nodeclaim.Derived.Cost`),

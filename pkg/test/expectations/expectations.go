@@ -76,7 +76,6 @@ import (
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
-	"sigs.k8s.io/karpenter/pkg/cluster/repair"
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
@@ -1314,8 +1313,7 @@ func WithoutInstanceTypeFeed() option.Function[ClusterStateOptions] {
 func NewClusterState(ctx context.Context, env *test.Environment, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[ClusterStateOptions]) karpentercluster.State {
 	GinkgoHelper()
 	o := option.Resolve(opts...)
-	s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider,
-		append([]option.Function[karpentercluster.Options]{karpentercluster.WithLegacyNodeHealth(repair.LegacyNodeHealthPolicy(ctx, cloudProvider))}, o.cluster...)...)
+	s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider, o.cluster...)
 	DeferCleanup(s.Close)
 	if !o.noInstanceTypeFeed {
 		feed, stop := startInstanceTypeFeed(ctx, env, cloudProvider, s)

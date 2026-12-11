@@ -23,7 +23,6 @@ import (
 	"sync"
 	"time"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/clusterwide"
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
@@ -36,14 +35,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
-	"k8s.io/client-go/util/workqueue"
 
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	"sigs.k8s.io/controller-runtime/pkg/source"
 
-	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/state/statetest"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -65,48 +60,12 @@ func healthNode(name, nodePool string, bad bool) *corev1.Node {
 	return node
 }
 
-// legacyHealth is the node health counts a controller derives with its own unhealthy func, per NodePool and across the
-// cluster, as legacy repair's Register does.
-type legacyHealth struct {
-	s         State
-	nodePools *clusternode.Unhealthy[string]
-	cluster   *clusternode.Unhealthy[clusterwide.Cluster]
-}
-
-func deriveLegacyHealth(unhealthy func(*corev1.Node) bool, ctx context.Context, opts ...option.Function[Options]) legacyHealth {
-	s := newSuiteState(ctx, append(opts, WithLegacyNodeHealth(unhealthy))...)
-	return legacyHealth{s: s, nodePools: s.NodePoolsUnhealthy, cluster: s.ClusterUnhealthy}
-}
-
-func (h legacyHealth) NodePool(name string) clusternode.Counts {
-	return state.DerivedOf(h.s.NodePools.Reader, name).LegacyNodeHealth
-}
-func (h legacyHealth) Cluster() clusternode.Counts {
-	return state.DerivedOf(h.s.Cluster.Reader, clusterwide.TheCluster).NodeHealth
-}
-
-// start starts both counts' sources on queue, and waits for them to sync.
-func (h legacyHealth) start(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request], enqueue func(*corev1.Node) bool) {
-	GinkgoHelper()
-	for _, src := range []source.SyncingSource{h.nodePools.Source(enqueue), h.cluster.Source(enqueue)} {
-		Expect(src.Start(ctx, queue)).To(Succeed())
-		Expect(src.WaitForSync(ctx)).To(Succeed())
-	}
-}
-
 var _ = Describe("NodeHealth", func() {
 	// suiteNode is healthNode as the suite writes it through env.Client, which assigns its UID and resourceVersion.
 	suiteNode := func(name, nodePool string, bad bool) *corev1.Node {
 		node := healthNode(name, nodePool, bad)
 		node.UID, node.ResourceVersion = "", ""
 		return node
-	}
-	// nodePools applies a NodePool of each name: a NodePool's counts notify their Source only while it exists.
-	nodePools := func(names ...string) {
-		GinkgoHelper()
-		for _, name := range names {
-			apply(test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: name}}))
-		}
 	}
 
 	It("should count Nodes per NodePool", func() {
@@ -147,132 +106,6 @@ var _ = Describe("NodeHealth", func() {
 			return e.Derived
 		}).Should(BeZero(), "NodePool b has fields after its last Node went")
 		Eventually(health("a")).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 0}))
-	})
-	It("should enqueue the unhealthy Nodes counted where the counts change, with Source", func() {
-		h := deriveLegacyHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 }, testContext())
-		nodePools("a", "b")
-		apply(suiteNode("a-1", "a", true), suiteNode("a-2", "a", true), suiteNode("a-3", "a", false), suiteNode("b-1", "b", true))
-		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-		DeferCleanup(queue.ShutDown)
-		ctx, cancel := context.WithCancel(context.Background())
-		DeferCleanup(cancel)
-		h.start(ctx, queue, nil)
-		drain := func() []string {
-			var names []string
-			for queue.Len() > 0 {
-				req, _ := queue.Get()
-				names = append(names, req.Name)
-				queue.Done(req)
-			}
-			return names
-		}
-		// The Source enqueues the unhealthy Nodes of each key's counts once as it starts, as a store's Source does.
-		var started []string
-		Eventually(func() []string {
-			started = append(started, drain()...)
-			return lo.Uniq(started)
-		}).Should(ConsistOf("a-1", "a-2", "b-1"))
-		Consistently(drain).Should(BeEmpty(), "want nothing more until the counts change")
-
-		// a-1 recovering changes NodePool a's counts and the cluster's: the unhealthy Nodes of each are enqueued.
-		apply(suiteNode("a-1", "a", false))
-		var woken []string
-		Eventually(func() []string {
-			woken = append(woken, drain()...)
-			return woken
-		}).Should(ConsistOf("a-2", "b-1"))
-
-		// A Node's change that leaves the counts as they were enqueues nothing.
-		updated := suiteNode("a-3", "a", false)
-		updated.Annotations = map[string]string{"changed": "true"}
-		apply(updated)
-		Expect(drain()).To(BeEmpty())
-	})
-	It("should enqueue only the Nodes enqueue accepts, and count every Node", func() {
-		h := deriveLegacyHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) != 0 }, testContext())
-		nodePools("a")
-		foreign := suiteNode("a-1", "a", true)
-		foreign.Labels["foreign"] = "true"
-		apply(foreign, suiteNode("a-2", "a", true), suiteNode("a-3", "a", false))
-		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-		DeferCleanup(queue.ShutDown)
-		ctx, cancel := context.WithCancel(context.Background())
-		DeferCleanup(cancel)
-		h.start(ctx, queue, func(node *corev1.Node) bool { return node.Labels["foreign"] == "" })
-
-		// a-3 turning unhealthy changes NodePool a's counts and the cluster's, which count the foreign a-1: the unhealthy
-		// Nodes enqueue accepts are enqueued, and a-1 isn't.
-		apply(suiteNode("a-3", "a", true))
-		Eventually(func() clusternode.Counts { return h.NodePool("a") }).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 3}))
-		Eventually(h.Cluster).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 3}))
-		var woken []string
-		Eventually(func() []string {
-			for queue.Len() > 0 {
-				req, _ := queue.Get()
-				woken = append(woken, req.Name)
-				queue.Done(req)
-			}
-			return lo.Uniq(woken)
-		}).Should(ConsistOf("a-2", "a-3"))
-		Expect(woken).ToNot(ContainElement("a-1"))
-	})
-	It("should enqueue only the unhealthy Nodes counted where the counts change, without reading the other Nodes", func() {
-		var mu sync.Mutex
-		var read []string
-		h := deriveLegacyHealth(func(node *corev1.Node) bool {
-			mu.Lock()
-			defer mu.Unlock()
-			read = append(read, node.Name)
-			return len(node.Status.Conditions) != 0
-		}, testContext())
-
-		nodePools("a", "b", "c")
-		apply(suiteNode("a-1", "a", true), suiteNode("a-2", "a", true), suiteNode("b-1", "b", true), suiteNode("c-1", "c", true))
-		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-		DeferCleanup(queue.ShutDown)
-		ctx, cancel := context.WithCancel(context.Background())
-		DeferCleanup(cancel)
-		h.start(ctx, queue, nil)
-		// The Source enqueues the unhealthy Nodes of each key's counts once as it starts, as a store's Source does.
-		var started []string
-		Eventually(func() []string {
-			for queue.Len() > 0 {
-				req, _ := queue.Get()
-				started = append(started, req.Name)
-				queue.Done(req)
-			}
-			return lo.Uniq(started)
-		}).Should(ConsistOf("a-1", "a-2", "b-1", "c-1"))
-		mu.Lock()
-		read = nil
-		mu.Unlock()
-
-		// a-1 moving to NodePool b changes the counts of NodePools a and b, and leaves the cluster's: their unhealthy
-		// Nodes are enqueued, and NodePool c's aren't.
-		apply(suiteNode("a-1", "b", true))
-		var names []string
-		Eventually(func() []string {
-			for queue.Len() > 0 {
-				req, _ := queue.Get()
-				names = append(names, req.Name)
-				queue.Done(req)
-			}
-			return names
-		}).Should(ConsistOf("a-1", "a-2", "b-1"))
-		mu.Lock()
-		defer mu.Unlock()
-		Expect(read).To(HaveEach("a-1"), "read Nodes that didn't change")
-	})
-	It("should derive node health that counts with its own predicate and the Nodes already held", func() {
-		apply(suiteNode("a-1", "a", true), suiteNode("a-2", "a", false))
-		// Unhealthy here is a Node without the BadNode condition, the opposite of the matcher's.
-		h := deriveLegacyHealth(func(node *corev1.Node) bool { return len(node.Status.Conditions) == 0 }, testContext(), WithRepairPolicyMatcher(testMatcher()))
-		s := h.s
-		Expect(h.NodePool("a")).To(Equal(clusternode.Counts{Nodes: 2, Unhealthy: 1}))
-		apply(suiteNode("a-3", "a", false))
-		Eventually(func() clusternode.Counts { return h.NodePool("a") }).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 2}))
-		Eventually(func() clusternode.Counts { return state.DerivedOf(s.NodePools.Reader, "a").NodeHealth }).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 1}))
-		Eventually(h.Cluster).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 2}))
 	})
 	// Writers race through env.Client, creating, changing and removing Nodes under a few names, and the counts settle
 	// on a recount of the Node store.

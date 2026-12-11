@@ -115,8 +115,7 @@ var (
 // New returns the Node store, which follows from, the newest version of each Node, with the fields derived about each:
 // its Requirements, from its labels; its CSIDrivers, from csiNodes; its DaemonOverhead, from daemonSets; its
 // VolumeAttachments, from volumeAttachments; its Usage, from pods, reading the options ctx carries, which decide a pod's disruption cost; and, with a matcher, its
-// RepairPolicyMatches. opts are the indexes a pkg/cluster builder whose index is on the Nodes adds, such as the
-// unhealthy Nodes of a controller's node health counts. A Node is cluster-scoped, so its name is its key.
+// RepairPolicyMatches. A Node is cluster-scoped, so its name is its key.
 //
 // The store is the Nodes, by name: an object store of every Node. It's the source of each NodeClaim entry's Derived, and
 // only the scheduler, the metrics and the controllers keyed by Node read it. A managed Node is read through its
@@ -124,7 +123,7 @@ var (
 // is read from this store, through UnmanagedNodes. A controller that matches a NodeClaim to its Nodes by providerID,
 // and so needs every Node with it, linked or not, reads them through ByProviderID.
 func New(ctx context.Context, g *state.Gate, from *overlay.Source, pods pod.Reader, csiNodes csinode.Reader, daemonSets daemonset.Reader,
-	volumeAttachments volumeattachment.Reader, matcher *repair.PolicyMatcher, opts ...state.StoreOption) *Store {
+	volumeAttachments volumeattachment.Reader, matcher *repair.PolicyMatcher) *Store {
 	options := []state.StoreOption{
 		state.WithIndex(byUnmanaged), state.WithIndex(ByProviderID), state.WithIndex(byLabels), state.WithIndex(byTaints),
 		state.WithDerived(requirements),
@@ -134,7 +133,7 @@ func New(ctx context.Context, g *state.Gate, from *overlay.Source, pods pod.Read
 	}
 	options = append(options, state.WithDerived(csiDrivers(csiNodes)), state.WithDerived(daemonOverhead(daemonSets)),
 		state.WithDerived(attachments(volumeAttachments)), state.WithDerived(podUsage(ctx, pods)))
-	return state.NewObjectStore[string, *corev1.Node, Derived](from, g, append(options, opts...)...)
+	return state.NewObjectStore[string, *corev1.Node, Derived](from, g, options...)
 }
 
 // UnmanagedNodes returns the entries of the unmanaged Nodes (Unmanaged), those with neither a NodeClaim owner reference nor the
