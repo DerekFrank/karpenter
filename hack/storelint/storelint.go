@@ -28,15 +28,11 @@ limitations under the License.
 //     a NodeView's NodeClaim() or Node(), or an entry a pkg/cluster function returns, is neither passed to a client
 //     write nor written through.
 //   - nodefacts: outside pkg/cluster, a node fact NodeView owns is read through the NodeView, not from a node entry.
-//   - register: no Operator's WithControllers is called: a controller is registered only through
-//     cluster.State.RegisterControllers, the state's gate. statelint's gateregister reports a controller's Register
-//     called outside a gate, and its gatedstore an object store built without WithGate.
 //   - hydratorwrite: pkg/controllers never calls a hydrator's write API: a store's Feed, or a method of a pkg/cluster
 //     type marked //storelint:hydrator.
 //   - hydratornew: outside pkg/cluster, tests and pkg/test's helpers, nothing calls a hydrator's constructor, a
 //     pkg/cluster function or method that returns a type marked //storelint:hydrator, such as prediction.NewWriter.
 //   - clusterio: pkg/cluster makes no API writes, publishes no events, and takes no client or recorder that could.
-//   - holdsclaim: each HoldableField's Holds is called from one package.
 //   - spelledout: a state.Reader, state.Entry or state.Change is named by the kind's generated alias.
 //   - subsetvalue: a SubsetOf's value is a comparable scalar or a +state:equal type, whose Equal is generated.
 //   - readclient: outside pkg/cluster, pkg/operator, the wiring (pkg/controllers' controllers.go, kwok/), pkg/test,
@@ -102,11 +98,9 @@ var rules = []rule{
 	{name: "storeadd", doc: "reports a shared store added to a manager outside cluster.State's RegisterHydrators", check: checkStoreAdds},
 	{name: "clusterwrite", doc: "reports a client write of, or a write through, an object a pkg/cluster value shares with a store", check: checkClusterWrites},
 	{name: "nodefacts", doc: "reports a node fact NodeView owns read straight from a node entry outside pkg/cluster", check: checkNodeEntryFields},
-	{name: "register", doc: "reports an Operator's WithControllers called outside pkg/cluster and tests", check: checkRegister},
 	{name: "hydratorwrite", doc: "reports a hydrator's write API called from pkg/controllers", facts: []analysis.Fact{new(hydrator)}, check: checkHydratorWrites},
 	{name: "hydratornew", doc: "reports a hydrator's constructor called outside pkg/cluster, pkg/test and tests", facts: []analysis.Fact{new(constructsHydrator)}, check: checkHydratorConstructors},
 	{name: "clusterio", doc: "reports an API write, or a client that can write, in pkg/cluster", check: checkClusterIO},
-	{name: "holdsclaim", doc: "reports a HoldableField whose Holds a second package calls", facts: []analysis.Fact{new(holdsClaims)}, check: checkHoldsClaims},
 	{name: "spelledout", doc: "reports a spelled-out state.Reader, state.Entry or state.Change rather than the kind's generated alias", check: checkSpelledOut},
 	{name: "readclient", doc: "reports a client.Reader, client.Client, cache or field indexer held outside pkg/cluster, pkg/operator and the wiring", check: checkReadClients},
 	{name: "managerread", doc: "reports a manager's GetClient, GetAPIReader, GetCache or GetFieldIndexer called outside pkg/cluster, pkg/operator and the wiring", check: checkManagerReads},

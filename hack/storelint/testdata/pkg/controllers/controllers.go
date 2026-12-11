@@ -1,6 +1,5 @@
-// Package controllers registers the controllers, through cluster.State.RegisterControllers and otherwise, and imports
-// two packages that claim the Usage field's holds.
-package controllers // want `sigs.k8s.io/karpenter/pkg/cluster/nodeclaim.Fields.Usage's Holds is claimed by more than one package, sigs.k8s.io/karpenter/pkg/controllers/a \(.*\), sigs.k8s.io/karpenter/pkg/controllers/b \(.*\)`
+// Package controllers registers the controllers through cluster.State.RegisterControllers.
+package controllers
 
 import (
 	"context"
@@ -10,20 +9,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/controllers/a"
-	"sigs.k8s.io/karpenter/pkg/controllers/b"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
-	"sigs.k8s.io/karpenter/pkg/operator"
 )
 
-func Register(ctx context.Context, m manager.Manager, s *cluster.State, op *operator.Operator) error {
-	a.Claim(s)
-	b.Claim(s)
+func Register(ctx context.Context, m manager.Manager, s *cluster.State) error {
 	p := disruption.Claim(s)
-	_ = p.Register(ctx, m)
 	cs := []controller.Controller{p}
-	_ = cs[0].Register(ctx, m)
-	op.WithControllers(ctx, p) // want `op.WithControllers registers controllers`
 	return s.RegisterControllers(ctx, m, cs...)
 }
 

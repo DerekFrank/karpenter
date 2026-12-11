@@ -31,7 +31,7 @@ type State struct {
 
 // New builds the state every controller is given, where the operator is wired, so it carries no builds fact.
 func New(source *overlay.Source) *State {
-	return &State{NodeClaims: state.NewObjectStore[string, *corev1.Node, nodeclaim.Derived](source), source: source}
+	return &State{NodeClaims: state.NewObjectStore[string, *corev1.Node, nodeclaim.Derived](source, state.NewGate()), source: source}
 }
 
 // DeriveHealth is a builder: it builds an index by a controller's policy, through a function of the package, so it

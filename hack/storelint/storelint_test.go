@@ -17,7 +17,6 @@ limitations under the License.
 package storelint_test
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,20 +30,10 @@ import (
 // TestRules checks each rule with a passing and a failing case, on testdata that builds on the real state package,
 // controller-runtime and k8s.io/api: where stores are built and pkg/cluster builders called, shared stores added to the
 // manager, objects pkg/cluster values share written, node facts read from node entries, controllers registered,
-// hydrators written from pkg/controllers, hydrators built outside pkg/cluster and pkg/test, API writes from pkg/cluster, HoldableFields claimed by two packages,
+// hydrators written from pkg/controllers, hydrators built outside pkg/cluster and pkg/test, API writes from pkg/cluster,
 // spelled-out state types, and SubsetOf values without a generated Equal.
 func TestRules(t *testing.T) {
-	analysistest.Run(packageFacts{t}, module(t), storelint.Analyzer, "./...")
-}
-
-// packageFacts is a t that ignores the package facts holdsclaim exports, which a want can't name: they're checked
-// through the diagnostics reported from them.
-type packageFacts struct{ *testing.T }
-
-func (t packageFacts) Errorf(format string, args ...any) {
-	if msg := fmt.Sprintf(format, args...); !strings.Contains(msg, "unexpected fact: {package ") {
-		t.Error(msg)
-	}
+	analysistest.Run(t, module(t), storelint.Analyzer, "./...")
 }
 
 // module returns a copy of testdata as the module sigs.k8s.io/karpenter, with Karpenter's own go.mod and go.sum, so it
