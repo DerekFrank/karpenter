@@ -18,13 +18,13 @@ type Store = state.Store[Cluster, struct{}, Derived]
 // Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
 // marked +state:holds, which holds are made on, and a state.Field for any other.
 var Fields = struct {
-	UnlaunchedNodeClaims state.Field[Derived, int]
-	LaunchedNodeClaims   state.Field[Derived, int]
-	UnmanagedNodes       state.Field[Derived, int]
+	UnlaunchedNodeClaims state.Field[Cluster, struct{}, Derived, int]
+	LaunchedNodeClaims   state.Field[Cluster, struct{}, Derived, int]
+	UnmanagedNodes       state.Field[Cluster, struct{}, Derived, int]
 }{
-	UnlaunchedNodeClaims: state.FieldAt(0, "cluster.Derived.UnlaunchedNodeClaims", func(d *Derived) *int { return &d.UnlaunchedNodeClaims }, func(a, b int) bool { return a == b }),
-	LaunchedNodeClaims:   state.FieldAt(1, "cluster.Derived.LaunchedNodeClaims", func(d *Derived) *int { return &d.LaunchedNodeClaims }, func(a, b int) bool { return a == b }),
-	UnmanagedNodes:       state.FieldAt(2, "cluster.Derived.UnmanagedNodes", func(d *Derived) *int { return &d.UnmanagedNodes }, func(a, b int) bool { return a == b }),
+	UnlaunchedNodeClaims: state.FieldAt[Cluster, struct{}](0, "cluster.Derived.UnlaunchedNodeClaims", func(d *Derived) *int { return &d.UnlaunchedNodeClaims }, func(a, b int) bool { return a == b }),
+	LaunchedNodeClaims:   state.FieldAt[Cluster, struct{}](1, "cluster.Derived.LaunchedNodeClaims", func(d *Derived) *int { return &d.LaunchedNodeClaims }, func(a, b int) bool { return a == b }),
+	UnmanagedNodes:       state.FieldAt[Cluster, struct{}](2, "cluster.Derived.UnmanagedNodes", func(d *Derived) *int { return &d.UnmanagedNodes }, func(a, b int) bool { return a == b }),
 }
 
 // Equal reports whether a and b are equal, field by field.

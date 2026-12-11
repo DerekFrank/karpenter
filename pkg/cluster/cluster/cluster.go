@@ -60,15 +60,15 @@ type Derived struct {
 func New(nodeClaims nodeclaim.Reader, nodes node.Reader) *Store {
 	launched := func(o nodeclaim.Object) bool { return nodeclaim.Launched(nodeclaim.Entry{Object: o.Object}) }
 	return state.NewStore[Cluster, struct{}, Derived](
-		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodeClaims),
+		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodeClaims),
 			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), Cluster{}, TheCluster) },
 			state.CountOne[string, nodeclaim.Object],
 			Fields.UnlaunchedNodeClaims)),
-		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodeClaims),
+		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodeClaims),
 			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), TheCluster, Cluster{}) },
 			state.CountOne[string, nodeclaim.Object],
 			Fields.LaunchedNodeClaims)),
-		state.WithDerived(state.DerivedFieldOf[Cluster, struct{}](state.ObjectSubset(nodes),
+		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodes),
 			func(_ string, o node.Object) Cluster {
 				return lo.Ternary(node.Unmanaged(o.Object), TheCluster, Cluster{})
 			},

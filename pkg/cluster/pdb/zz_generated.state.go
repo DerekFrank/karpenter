@@ -20,7 +20,7 @@ type Store = state.Store[types.NamespacedName, *policyv1.PodDisruptionBudget, De
 // Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
 // marked +state:holds, which holds are made on, and a state.Field for any other.
 var Fields = struct {
-	Budget state.Field[Derived, *Budget]
+	Budget state.Field[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived, *Budget]
 }{
-	Budget: state.FieldAt(0, "pdb.Derived.Budget", func(d *Derived) **Budget { return &d.Budget }, func(a, b *Budget) bool { return a == b }),
+	Budget: state.FieldAt[types.NamespacedName, *policyv1.PodDisruptionBudget](0, "pdb.Derived.Budget", func(d *Derived) **Budget { return &d.Budget }, func(a, b *Budget) bool { return a == b }),
 }

@@ -234,7 +234,7 @@ func repairMatchesOfPolicies(matcher *repair.PolicyMatcher) *state.DerivedField[
 // csiDrivers carries each CSINode's drivers to its Node's entry: one contributor per key, the CSINode of the Node's
 // name.
 func csiDrivers(csiNodes CSINodeReader) *state.DerivedField[string, string, *corev1.Node, Derived, state.Value[CSIDrivers]] {
-	return state.DerivedFieldOf[string, *corev1.Node](state.ObjectSubset(csiNodes),
+	return state.DerivedFieldOf(state.ObjectSubset(csiNodes),
 		func(name string, _ state.Object[*storagev1.CSINode]) string { return name },
 		func(_ string, t state.Object[*storagev1.CSINode]) state.Value[CSIDrivers] {
 			return state.Value[CSIDrivers]{V: t.Object.Spec.Drivers}
@@ -244,7 +244,7 @@ func csiDrivers(csiNodes CSINodeReader) *state.DerivedField[string, string, *cor
 
 // attachments counts each VolumeAttachment onto the entry of the Node it attaches to, spec.nodeName.
 func attachments(volumeAttachments volumeattachment.Reader) *state.DerivedField[string, string, *corev1.Node, Derived, state.Sum[int]] {
-	return state.DerivedFieldOf[string, *corev1.Node](state.ObjectSubset(volumeAttachments),
+	return state.DerivedFieldOf(state.ObjectSubset(volumeAttachments),
 		func(_ string, t state.Object[*storagev1.VolumeAttachment]) string { return t.Object.Spec.NodeName },
 		state.CountOne[string, state.Object[*storagev1.VolumeAttachment]],
 		Fields.VolumeAttachments)
@@ -254,7 +254,7 @@ func attachments(volumeAttachments volumeattachment.Reader) *state.DerivedField[
 // pod, and the drivers of the PVCs it mounts, which are on its Volumes (pod.Derived.Volumes), so that a PVC's change
 // recomputes the pods that mount it one hop later. ctx carries the options that decide a pod's disruption cost.
 func podUsage(ctx context.Context, pods pod.Reader) *state.DerivedField[types.NamespacedName, string, *corev1.Node, Derived, podContribution] {
-	return state.DerivedFieldOf[string, *corev1.Node](state.SubsetOf(pods, pod.UsageInputsOf), podNodeKey, podContributionOf(ctx),
+	return state.DerivedFieldOf(state.SubsetOf(pods, pod.UsageInputsOf), podNodeKey, podContributionOf(ctx),
 		Fields.Usage)
 }
 

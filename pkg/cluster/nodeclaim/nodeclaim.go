@@ -223,7 +223,7 @@ func New(ctx context.Context, g *state.Gate, clk clock.Clock, from *overlay.Sour
 // NodeClaim the scheduling pass placed the pod on, an in-flight one among them, which no key from the pod could find.
 // The pod is the source, so a pod that goes, or is recreated, ends its nomination.
 func nominations(pods pod.Reader) *state.DerivedField[types.NamespacedName, string, *v1.NodeClaim, Derived, Nominations] {
-	return state.DerivedFieldOf[string, *v1.NodeClaim](state.ObjectSubset(pods),
+	return state.DerivedFieldOf(state.ObjectSubset(pods),
 		func(types.NamespacedName, state.Object[*corev1.Pod]) string { return "" },
 		func(types.NamespacedName, state.Object[*corev1.Pod]) Nominations { return Nominations{} },
 		Fields.Nominations)
@@ -234,7 +234,7 @@ func nominations(pods pod.Reader) *state.DerivedField[types.NamespacedName, stri
 // bound to the Node leaves the NodeClaim's entry as it was, and its selector resolves through the NodeClaims' UIDs, so
 // a NodeClaim that appears, or is recreated under the name, is joined in its own write.
 func linked(nodes node.Reader) *state.DerivedField[string, string, *v1.NodeClaim, Derived, linkedNode] {
-	return state.DerivedFieldOf[string, *v1.NodeClaim](state.SubsetOf(nodes, linkInputsOf), linkedNodeKey, linkedNodeOf,
+	return state.DerivedFieldOf(state.SubsetOf(nodes, linkInputsOf), linkedNodeKey, linkedNodeOf,
 		Fields.Linked)
 }
 

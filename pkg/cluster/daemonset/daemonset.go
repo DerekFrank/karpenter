@@ -50,7 +50,7 @@ type Pods = pod.Reader
 //
 //storelint:builder
 func New(g *state.Gate, from *overlay.Source, pods Pods) *Store {
-	latest := state.DerivedFieldOf[types.NamespacedName, *appsv1.DaemonSet](state.ObjectSubset(pods), ownerOf, latestOf,
+	latest := state.DerivedFieldOf(state.ObjectSubset(pods), ownerOf, latestOf,
 		Fields.Latest)
 	return state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived](from, g, state.WithDerived(latest))
 }

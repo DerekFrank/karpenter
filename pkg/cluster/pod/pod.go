@@ -180,7 +180,7 @@ func Provisionable(pods Reader, opts ...client.ListOption) iter.Seq2[types.Names
 //
 //storelint:builder
 func New(g *state.Gate, clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) *Store {
-	volumes := state.DerivedFieldOf[types.NamespacedName, *corev1.Pod](state.ObjectSubset(pvcs),
+	volumes := state.DerivedFieldOf(state.ObjectSubset(pvcs),
 		func(key types.NamespacedName, _ state.Object[pvc.Driver]) state.GenericSelector[types.NamespacedName] {
 			return state.Containing(byClaim, key)
 		},

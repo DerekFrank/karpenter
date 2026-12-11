@@ -63,21 +63,21 @@ type NodeStore = state.Store[string, *corev1.Node, Derived]
 // NodeFields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
 // marked +state:holds, which holds are made on, and a state.Field for any other.
 var NodeFields = struct {
-	Usage               state.Field[Derived, Usage]
-	CSIDrivers          state.Field[Derived, CSIDrivers]
-	RepairPolicyMatches state.Field[Derived, []repair.Match]
-	Requirements        state.Field[Derived, scheduling.SharedRequirements]
-	DaemonOverhead      state.Field[Derived, *DaemonOverhead]
-	VolumeAttachments   state.Field[Derived, int]
+	Usage               state.Field[string, *corev1.Node, Derived, Usage]
+	CSIDrivers          state.Field[string, *corev1.Node, Derived, CSIDrivers]
+	RepairPolicyMatches state.Field[string, *corev1.Node, Derived, []repair.Match]
+	Requirements        state.Field[string, *corev1.Node, Derived, scheduling.SharedRequirements]
+	DaemonOverhead      state.Field[string, *corev1.Node, Derived, *DaemonOverhead]
+	VolumeAttachments   state.Field[string, *corev1.Node, Derived, int]
 }{
-	Usage:      state.FieldAt(0, "node.Derived.Usage", func(d *Derived) *Usage { return &d.Usage }, func(a, b Usage) bool { return a.Equal(b) }),
-	CSIDrivers: state.FieldAt(1, "node.Derived.CSIDrivers", func(d *Derived) *CSIDrivers { return &d.CSIDrivers }, func(a, b CSIDrivers) bool { return a.Equal(b) }),
-	RepairPolicyMatches: state.FieldAt(2, "node.Derived.RepairPolicyMatches", func(d *Derived) *[]repair.Match { return &d.RepairPolicyMatches }, func(a, b []repair.Match) bool {
+	Usage:      state.FieldAt[string, *corev1.Node](0, "node.Derived.Usage", func(d *Derived) *Usage { return &d.Usage }, func(a, b Usage) bool { return a.Equal(b) }),
+	CSIDrivers: state.FieldAt[string, *corev1.Node](1, "node.Derived.CSIDrivers", func(d *Derived) *CSIDrivers { return &d.CSIDrivers }, func(a, b CSIDrivers) bool { return a.Equal(b) }),
+	RepairPolicyMatches: state.FieldAt[string, *corev1.Node](2, "node.Derived.RepairPolicyMatches", func(d *Derived) *[]repair.Match { return &d.RepairPolicyMatches }, func(a, b []repair.Match) bool {
 		return slices.EqualFunc(a, b, func(x, y repair.Match) bool { return x.Equal(y) })
 	}),
-	Requirements:      state.FieldAt(3, "node.Derived.Requirements", func(d *Derived) *scheduling.SharedRequirements { return &d.Requirements }, func(a, b scheduling.SharedRequirements) bool { return a.Equal(b) }),
-	DaemonOverhead:    state.FieldAt(4, "node.Derived.DaemonOverhead", func(d *Derived) **DaemonOverhead { return &d.DaemonOverhead }, func(a, b *DaemonOverhead) bool { return a == b }),
-	VolumeAttachments: state.FieldAt(5, "node.Derived.VolumeAttachments", func(d *Derived) *int { return &d.VolumeAttachments }, func(a, b int) bool { return a == b }),
+	Requirements:      state.FieldAt[string, *corev1.Node](3, "node.Derived.Requirements", func(d *Derived) *scheduling.SharedRequirements { return &d.Requirements }, func(a, b scheduling.SharedRequirements) bool { return a.Equal(b) }),
+	DaemonOverhead:    state.FieldAt[string, *corev1.Node](4, "node.Derived.DaemonOverhead", func(d *Derived) **DaemonOverhead { return &d.DaemonOverhead }, func(a, b *DaemonOverhead) bool { return a == b }),
+	VolumeAttachments: state.FieldAt[string, *corev1.Node](5, "node.Derived.VolumeAttachments", func(d *Derived) *int { return &d.VolumeAttachments }, func(a, b int) bool { return a == b }),
 }
 
 // Equal reports whether a and b are equal, field by field.

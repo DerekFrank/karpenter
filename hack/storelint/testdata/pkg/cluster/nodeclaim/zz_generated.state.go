@@ -16,11 +16,11 @@ type Reader = state.Reader[string, *corev1.Node, Derived]
 
 // Fields are Derived's fields, by slot.
 var Fields = struct {
-	Linked      state.Field[Derived, LinkedNode]
+	Linked      state.Field[string, *corev1.Node, Derived, LinkedNode]
 	Nominations state.HoldableField[types.NamespacedName, string, *corev1.Node, Derived, Nominations]
 	Usage       state.HoldableField[string, string, *corev1.Node, Derived, Usage]
 }{
-	Linked:      state.FieldAt(0, "nodeclaim.Derived.Linked", func(d *Derived) *LinkedNode { return &d.Linked }, func(a, b LinkedNode) bool { return a == b }),
+	Linked:      state.FieldAt[string, *corev1.Node](0, "nodeclaim.Derived.Linked", func(d *Derived) *LinkedNode { return &d.Linked }, func(a, b LinkedNode) bool { return a == b }),
 	Nominations: state.HoldableFieldAt[types.NamespacedName, string, *corev1.Node, Derived](1, "nodeclaim.Derived.Nominations", func(d *Derived) *Nominations { return &d.Nominations }),
 	Usage:       state.HoldableFieldAt[string, string, *corev1.Node, Derived](2, "nodeclaim.Derived.Usage", func(d *Derived) *Usage { return &d.Usage }),
 }

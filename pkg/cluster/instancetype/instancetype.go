@@ -164,7 +164,7 @@ func New(ctx context.Context, g *state.Gate, nodeClasses *nodeclass.Stores, capa
 	// DeepEqual would walk the provider's Requirements while another publish of the same shared values prints them.
 	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived](state.WithGate(g),
 		state.WithEqual(func(a, b Offering) bool { return a == b }),
-		state.WithDerived(state.DerivedFieldOf[OfferingKey, Offering](price,
+		state.WithDerived(state.DerivedFieldOf(price,
 			func(k OfferingKey, _ PriceAdjustmentEntry) OfferingKey { return k },
 			func(_ OfferingKey, e PriceAdjustmentEntry) state.Value[PriceOverlays] {
 				return state.Value[PriceOverlays]{V: e.Object}
@@ -173,14 +173,14 @@ func New(ctx context.Context, g *state.Gate, nodeClasses *nodeclass.Stores, capa
 	store := state.NewStore[Key, Object, Derived](state.WithGate(g), state.WithName("InstanceType"),
 		state.WithEqual(func(a, b Object) bool { return a == b }),
 		state.WithIndex(byNodeClass),
-		state.WithDerived(state.DerivedFieldOf[Key, Object](capacity,
+		state.WithDerived(state.DerivedFieldOf(capacity,
 			func(k Key, _ CapacityAdjustmentEntry) Key { return k },
 			func(_ Key, e CapacityAdjustmentEntry) state.Value[CapacityOverlays] {
 				return state.Value[CapacityOverlays]{V: e.Object}
 			},
 			InstanceTypeFields.CapacityOverlays)),
 		// An offering with price adjustments counts on its instance type, so that a read knows to read its offerings.
-		state.WithDerived(state.DerivedFieldOf[Key, Object](offerings.Reader,
+		state.WithDerived(state.DerivedFieldOf(offerings.Reader,
 			func(k OfferingKey, e OfferingEntry) Key {
 				if e.Object.Offering == nil || len(e.Derived.PriceOverlays) == 0 {
 					return Key{}

@@ -21,11 +21,11 @@ type Store = state.Store[types.NamespacedName, *corev1.Pod, Derived]
 // Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
 // marked +state:holds, which holds are made on, and a state.Field for any other.
 var Fields = struct {
-	Volumes    state.Field[Derived, state.Map[types.NamespacedName, pvc.Driver]]
+	Volumes    state.Field[types.NamespacedName, *corev1.Pod, Derived, state.Map[types.NamespacedName, pvc.Driver]]
 	Progress   state.HoldableField[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Progress]
 	Scheduling state.HoldableField[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, SchedulingFields]
 }{
-	Volumes:    state.FieldAt(0, "pod.Derived.Volumes", func(d *Derived) *state.Map[types.NamespacedName, pvc.Driver] { return &d.Volumes }, func(a, b state.Map[types.NamespacedName, pvc.Driver]) bool { return a == b }),
+	Volumes:    state.FieldAt[types.NamespacedName, *corev1.Pod](0, "pod.Derived.Volumes", func(d *Derived) *state.Map[types.NamespacedName, pvc.Driver] { return &d.Volumes }, func(a, b state.Map[types.NamespacedName, pvc.Driver]) bool { return a == b }),
 	Progress:   state.HoldableFieldAt[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived](1, "pod.Derived.Progress", func(d *Derived) *Progress { return &d.Progress }),
 	Scheduling: state.HoldableFieldAt[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived](2, "pod.Derived.Scheduling", func(d *Derived) *SchedulingFields { return &d.Scheduling }),
 }
