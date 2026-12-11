@@ -22,6 +22,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -207,10 +208,14 @@ var _ = Describe("Counter", func() {
 
 		expected = resources.MergeInto(expected, nodeClaim.Status.Capacity)
 		expected[resources.Node] = resource.MustParse("1")
-		nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
-			g.Expect(nodePool.Status.Resources).To(BeComparableTo(expected))
-			g.Expect(nodePool.Status.Nodes).To(Equal(new(int64(1))))
-		})
+		// One reconcile, one patch interval on: stepping the clock further would expire the hold, which would then
+		// count nothing either way.
+		env.Clock.Step(counter.MinPatchInterval)
+		ExpectReconcileSucceeded(ctx, nodePoolController, client.ObjectKeyFromObject(nodePool))
+		nodePool = ExpectExists(ctx, env.Client, nodePool)
+		Expect(nodePool.Status.Resources).To(BeComparableTo(expected))
+		Expect(nodePool.Status.Nodes).To(Equal(new(int64(1))))
+		Expect(statetest.DerivedOf(nodePools.Reader, nodePool.Name).Usage.Resources[resources.Node]).To(BeComparableTo(resource.MustParse("2")), "the hold expired")
 	})
 	It("should decrease the counter when an existing NodeClaim is deleted", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim, nodeClaim2)
@@ -261,6 +266,35 @@ var _ = Describe("Counter", func() {
 			ExpectDeleted(ctx, env.Client, nodeClaim)
 			expectQueued()
 		})
+		It("should reconcile a NodePool when one of its NodeClaims launches, and when it's deleted", func() {
+			capacity := nodeClaim.Status.Capacity
+			nodeClaim.Status.Capacity = nil
+			ExpectApplied(ctx, env.Client, nodeClaim)
+			expectQueued()
+			nodeClaim.Status.Capacity = capacity
+			ExpectApplied(ctx, env.Client, nodeClaim)
+			expectQueued()
+			ExpectDeleted(ctx, env.Client, nodeClaim)
+			expectQueued()
+		})
+		It("should reconcile a NodePool when a NodeClaim launches as it was held for, which moves only its usage without holds", func() {
+			held := resources.WithNode(nodeClaim.Status.Capacity)
+			hold := nodepool.NewUsageReservations(nodepool.Fields.Usage.Holds(nodePools)).ReserveResources(nodeClaim.Name, nodePool.Name,
+				corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100")}, held, nil)
+			Expect(hold).ToNot(BeNil())
+			DeferCleanup(hold.Release)
+			expectQueued()
+			ExpectApplied(ctx, env.Client, nodeClaim)
+			Eventually(func(g Gomega) {
+				e, _ := nodePools.Get(nodePool.Name, state.WithoutHolds())
+				g.Expect(e.Derived.Usage.Resources).To(BeComparableTo(held), "without holds, the launched NodeClaim")
+			}).Should(Succeed())
+			Expect(statetest.DerivedOf(nodePools.Reader, nodePool.Name).Usage.Resources).To(BeComparableTo(held), "held, as it was")
+			expectQueued()
+			nodePool = expectReconciled(nodePool, func(g Gomega, nodePool *v1.NodePool) {
+				g.Expect(nodePool.Status.Nodes).To(Equal(new(int64(1))))
+			})
+		})
 		It("should not reconcile a NodePool on a change that leaves its usage and status equal", func() {
 			nodePool.Spec.Weight = new(int32(10))
 			nodePool.Labels = map[string]string{"test": "changed"}
@@ -283,7 +317,7 @@ var _ = Describe("Counter", func() {
 		// The BeforeEach patched the NodePool's status just now.
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		Eventually(func() int64 {
-			q := statetest.DerivedOf(nodePools.Reader, nodePool.Name).StatusUsage[resources.Node]
+			q := statetest.DerivedOf(nodePools.Reader, nodePool.Name).Usage.Resources[resources.Node]
 			return q.Value()
 		}).Should(Equal(int64(1)))
 		env.Clock.Step(counter.MinPatchInterval / 2)

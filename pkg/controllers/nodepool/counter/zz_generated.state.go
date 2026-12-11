@@ -18,5 +18,5 @@ func (a published) Equal(b published) bool {
 func (a wakeInputs) Equal(b wakeInputs) bool {
 	return a.managed == b.managed &&
 		a.status.Equal(b.status) &&
-		maps.EqualFunc(a.statusUsage, b.statusUsage, func(x, y resource.Quantity) bool { return x.Cmp(y) == 0 })
+		maps.EqualFunc(a.usage, b.usage, func(x, y resource.Quantity) bool { return x.Cmp(y) == 0 })
 }
