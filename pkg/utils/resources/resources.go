@@ -19,6 +19,7 @@ package resources
 import (
 	"maps"
 
+	"github.com/samber/lo"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	resourcehelper "k8s.io/component-helpers/resource"
@@ -246,54 +247,11 @@ func String(list v1.ResourceList) string {
 	return pretty.Concise(list)
 }
 
-// Resources is a contribution of a resource list to a field that sums every source's, such as a NodeClaim's capacity
-// to its CapacityQuotas' usage: a field of its own type, so that it can be held (+state:holds), or, through UpdateList,
-// a ResourceList field. The field drops the resources it sums to zero, and is nil once they all are. The zero Resources
-// contributes nothing, so its Update takes prev out.
-type Resources v1.ResourceList
+// oneNode is the quantity of one Node.
+var oneNode = resource.MustParse("1")
 
-// Update returns a new f with r in place of prev, or f itself if r and prev are equal.
-func (r Resources) Update(f Resources, prev Resources) Resources {
-	return Resources(r.UpdateList(v1.ResourceList(f), prev))
-}
-
-// UpdateList is Update of a ResourceList field.
-func (r Resources) UpdateList(f v1.ResourceList, prev Resources) v1.ResourceList {
-	if r.Equal(prev) {
-		return f
-	}
-	sum := Merge(f, v1.ResourceList(r))
-	SubtractFrom(sum, v1.ResourceList(prev))
-	return nonzero(sum)
-}
-
-// Equal returns whether r and o hold equal quantities of the same resources, an empty list being equal to nil.
-// Covers returns whether the real resources count launched capacity, a resource besides the one Node every node's
-// contribution carries, such as a NodeClaim's status.capacity once it has launched, which counts in place of the most
-// it could launch with; or nothing at all, as a NodeClaim that's deleting does, which never will. A capacity of Node
-// alone, which no provider reports, reads as uncounted.
-func (r Resources) Covers(Resources) bool {
-	_, node := r[Node]
-	n := 0
-	if node {
-		n = 1
-	}
-	return len(r) == 0 || len(r) > n
-}
-
-func (r Resources) Equal(o Resources) bool {
-	return maps.EqualFunc(r, o, func(x, y resource.Quantity) bool { return x.Cmp(y) == 0 })
-}
-
-// nonzero drops list's zero quantities in place, and returns nil for a list that is all zero.
-func nonzero(list v1.ResourceList) v1.ResourceList {
-	for name, q := range list {
-		if q.IsZero() {
-			delete(list, name)
-		}
-	}
-	if len(list) == 0 {
-		return nil
-	}
-	return list
+// WithNode returns a new list of capacity and one Node, what a node counts toward its NodePool's limits and its
+// CapacityQuotas.
+func WithNode(capacity v1.ResourceList) v1.ResourceList {
+	return lo.Assign(capacity, v1.ResourceList{Node: oneNode})
 }

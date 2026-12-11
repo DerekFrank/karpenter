@@ -206,14 +206,11 @@ type Usage struct {
 	// CapacityCounted is whether Resources counts a capacity of the NodeClaim's, besides its resources.Node.
 	CapacityCounted bool
 	Deleting        bool
-	// capacity is a NodeClaim's own contribution, its status.capacity and one resources.Node, held by reference rather
-	// than copied into Resources, which a hold's contribution and the field hold.
-	capacity resources.Ref
 }
 
 // newUsage returns the contribution of a NodeClaim that counts capacity and one resources.Node.
 func newUsage(capacity corev1.ResourceList) Usage {
-	return Usage{capacity: resources.Ref{List: capacity, Node: true}, CapacityCounted: len(capacity) > 0}
+	return Usage{Resources: resources.WithNode(capacity), CapacityCounted: len(capacity) > 0}
 }
 
 // nodeClaimUsageOf is a NodeClaim's contribution to its NodePool's Usage: its status.capacity and one resources.Node,
@@ -227,24 +224,11 @@ func nodeClaimUsageOf(_ string, o nodeclaim.Object) Usage {
 
 // Update returns f with c's resources in place of prev's.
 func (c Usage) Update(f Usage, prev Usage) Usage {
-	if c.sameResources(prev) {
-		return Usage{Resources: f.Resources}
-	}
-	return Usage{Resources: resources.Sum(f.Resources, [2]resources.Ref{{List: c.Resources}, c.capacity},
-		[2]resources.Ref{{List: prev.Resources}, prev.capacity})}
-}
-
-// sameResources returns whether c and o count the same resources, as both a NodeClaim's own contributions, by
-// reference, or both copied, as holds are.
-func (c Usage) sameResources(o Usage) bool {
-	if len(c.Resources) == 0 && len(o.Resources) == 0 {
-		return c.capacity.Equal(o.capacity)
-	}
-	return c.capacity.Zero() && o.capacity.Zero() && resources.Resources(c.Resources).Equal(resources.Resources(o.Resources))
+	return Usage{Resources: state.Resources(c.Resources).Update(f.Resources, state.Resources(prev.Resources))}
 }
 
 func (c Usage) Equal(o Usage) bool {
-	return c.CapacityCounted == o.CapacityCounted && c.Deleting == o.Deleting && c.sameResources(o)
+	return c.CapacityCounted == o.CapacityCounted && c.Deleting == o.Deleting && state.Resources(c.Resources).Equal(state.Resources(o.Resources))
 }
 
 // Covers returns whether the NodeClaim's own contribution counts what was held for it: once it counts its launched
@@ -252,26 +236,14 @@ func (c Usage) Equal(o Usage) bool {
 // place.
 func (c Usage) Covers(Usage) bool { return c.CapacityCounted || c.Deleting }
 
-// statusUsage is a NodeClaim's contribution to its NodePool's StatusUsage: its status.capacity and one resources.Node,
-// while it isn't deleting. Nothing holds StatusUsage.
-type statusUsage struct{ usage resources.Ref }
-
-// nodeClaimStatusUsageOf is a NodeClaim's contribution to its NodePool's StatusUsage.
-func nodeClaimStatusUsageOf(_ string, o nodeclaim.Object) statusUsage {
+// nodeClaimStatusUsageOf is a NodeClaim's contribution to its NodePool's StatusUsage: its status.capacity and one
+// resources.Node, while it isn't deleting.
+func nodeClaimStatusUsageOf(_ string, o nodeclaim.Object) state.Resources {
 	if nodeclaim.DeletingForLimits(o.Object) {
-		return statusUsage{}
+		return nil
 	}
-	return statusUsage{usage: resources.Ref{List: o.Object.Status.Capacity, Node: true}}
+	return state.Resources(resources.WithNode(o.Object.Status.Capacity))
 }
-
-func (c statusUsage) Update(f corev1.ResourceList, prev statusUsage) corev1.ResourceList {
-	return c.usage.Update(f, prev.usage)
-}
-
-func (c statusUsage) Equal(o statusUsage) bool { return c.usage.Equal(o.usage) }
-
-// Covers returns false: nothing holds StatusUsage.
-func (statusUsage) Covers(statusUsage) bool { return false }
 
 func nodeClaimCountOf(_ string, o nodeclaim.Object) NodeClaimCounts {
 	return countOfNodeClaim(o.Object)

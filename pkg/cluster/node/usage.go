@@ -51,10 +51,10 @@ type Usage struct {
 
 	// Requests and Limits are what the pods request and limit, and DaemonSetRequests and DaemonSetLimits what the
 	// DaemonSets' pods do, each but the pods resource, which Pods and DaemonSetPods count.
-	Requests          resources.List // bounded: resource names
-	Limits            resources.List // bounded: resource names
-	DaemonSetRequests resources.List // bounded: resource names
-	DaemonSetLimits   resources.List // bounded: resource names
+	Requests          corev1.ResourceList // bounded: resource names
+	Limits            corev1.ResourceList // bounded: resource names
+	DaemonSetRequests corev1.ResourceList // bounded: resource names
+	DaemonSetLimits   corev1.ResourceList // bounded: resource names
 	// DisruptionCost sums the eviction costs of the non-DaemonSet pods with a positive cost.
 	DisruptionCost float64
 	HostPorts      *scheduling.HostPortUsage
@@ -93,8 +93,8 @@ type Volume struct {
 // bytes apart.
 type podContribution struct {
 	pod            *corev1.Pod
-	requests       resources.List
-	limits         resources.List
+	requests       state.Resources
+	limits         state.Resources
 	disruptionCost state.Sum[float64]
 	hostPorts      []scheduling.HostPort
 	volumes        []Volume
@@ -111,12 +111,14 @@ func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.Usage
 	return func(_ types.NamespacedName, in pod.UsageInputs) podContribution {
 		obj := in.Pod
 		// The same as RequestsForPods, and the limits alike, but for the pod count, which Pods counts.
-		requests, limits := resources.CeilingLists(obj, corev1.ResourcePods)
+		ceiling := resources.Ceiling(obj)
+		delete(ceiling.Requests, corev1.ResourcePods)
+		delete(ceiling.Limits, corev1.ResourcePods)
 		_, doNotDisrupt := obj.Annotations[v1.DoNotDisruptAnnotationKey]
 		p := podContribution{
 			pod:          obj,
-			requests:     requests,
-			limits:       limits,
+			requests:     state.Resources(ceiling.Requests),
+			limits:       state.Resources(ceiling.Limits),
 			daemonSet:    podutils.IsOwnedByDaemonSet(obj),
 			terminating:  podutils.IsTerminating(obj),
 			doNotDisrupt: doNotDisrupt,
@@ -136,11 +138,11 @@ func podContributionOf(ctx context.Context) func(types.NamespacedName, pod.Usage
 
 // daemonSetRequests and daemonSetLimits are what a DaemonSet's pod contributes to DaemonSetRequests and
 // DaemonSetLimits.
-func (p podContribution) daemonSetRequests() resources.List {
+func (p podContribution) daemonSetRequests() state.Resources {
 	return lo.Ternary(p.daemonSet, p.requests, nil)
 }
 
-func (p podContribution) daemonSetLimits() resources.List {
+func (p podContribution) daemonSetLimits() state.Resources {
 	return lo.Ternary(p.daemonSet, p.limits, nil)
 }
 

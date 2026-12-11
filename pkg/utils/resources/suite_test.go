@@ -19,7 +19,6 @@ package resources_test
 import (
 	"fmt"
 	"math/rand"
-	"reflect"
 	"slices"
 	"testing"
 
@@ -29,8 +28,6 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	resourcehelper "k8s.io/component-helpers/resource"
-
-	"github.com/awslabs/operatorpkg/state/statetest"
 
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
@@ -717,10 +714,6 @@ var _ = Describe("Resources", func() {
 					g := got[name]
 					Expect(g.Cmp(q)).To(Equal(0), "%v", pod)
 				}
-				// CeilingLists holds Ceiling's nonzero quantities, but for the one it skips.
-				requests, limits := resources.CeilingLists(pod, v1.ResourceMemory)
-				Expect(requests.Equal(resources.ListOf(got, v1.ResourceMemory))).To(BeTrue(), "%v", pod)
-				Expect(limits.Equal(resources.ListOf(resources.Ceiling(pod).Limits, v1.ResourceMemory))).To(BeTrue(), "%v", pod)
 			}
 		})
 	})
@@ -839,89 +832,5 @@ var _ = Describe("Resources", func() {
 				v1.ResourceMemory: resource.MustParse("2Gi"),
 			})
 		})
-	})
-})
-
-var _ = Describe("Resources contribution", func() {
-	list := func(cpu, memory string) v1.ResourceList {
-		return v1.ResourceList{v1.ResourceCPU: resource.MustParse(cpu), v1.ResourceMemory: resource.MustParse(memory)}
-	}
-	It("should keep the contribution laws", func() {
-		for _, base := range []resources.Resources{nil, resources.Resources(list("8", "8Gi")), {v1.ResourceCPU: resource.MustParse("1")}} {
-			statetest.ExpectContribution(GinkgoT(), base, resources.Resources(list("2", "1Gi")), resources.Resources(list("4", "1Gi")))
-			statetest.ExpectContribution(GinkgoT(), base, resources.Resources(list("2", "1Gi")), resources.Resources(nil))
-			statetest.ExpectContribution(GinkgoT(), base, resources.Resources{v1.ResourcePods: resource.MustParse("1")}, resources.Resources(list("1", "1Gi")))
-		}
-		held := resources.Resources(lo.Assign(list("8", "8Gi"), v1.ResourceList{resources.Node: resource.MustParse("1")}))
-		for _, real := range []resources.Resources{
-			resources.Resources(lo.Assign(list("2", "1Gi"), v1.ResourceList{resources.Node: resource.MustParse("1")})),
-			resources.Resources(list("2", "1Gi")),
-			{v1.ResourcePods: resource.MustParse("1")},
-		} {
-			Expect(real.Covers(held)).To(BeTrue(), "%v counts launched capacity, which covers the hold, however little", real)
-		}
-		for _, real := range []resources.Resources{nil, {}} {
-			Expect(real.Covers(held)).To(BeTrue(), "%v counts nothing, and never will, which covers the hold", real)
-		}
-		Expect(resources.Resources{resources.Node: resource.MustParse("1")}.Covers(held)).To(BeFalse(), "a node without launched capacity covered the hold")
-	})
-	It("should drop the resources it sums to zero, and leave the field it gets intact", func() {
-		f := list("2", "1Gi")
-		Expect(resources.Resources(nil).UpdateList(f, resources.Resources(list("2", "1Gi")))).To(BeNil(), "the last contribution leaving")
-		Expect(f).To(Equal(list("2", "1Gi")), "the field the removal got")
-		got := resources.Resources{v1.ResourceCPU: resource.MustParse("1")}.UpdateList(f, resources.Resources{v1.ResourceCPU: resource.MustParse("2")})
-		ExpectResources(got, v1.ResourceList{v1.ResourceCPU: resource.MustParse("1"), v1.ResourceMemory: resource.MustParse("1Gi")})
-		Expect(f).To(Equal(list("2", "1Gi")), "the field Update got")
-		same := resources.Resources(list("4", "1Gi")).UpdateList(f, resources.Resources(list("4000m", "1024Mi")))
-		Expect(same).To(HaveLen(len(f)), "an equal contribution in another form")
-		Expect(reflect.ValueOf(same).Pointer()).To(Equal(reflect.ValueOf(f).Pointer()), "an equal contribution in another form leaves the field as is")
-	})
-	It("should compare by quantity, an empty list being equal to none", func() {
-		Expect(resources.Resources(list("1", "1Gi")).Equal(resources.Resources(list("1000m", "1024Mi")))).To(BeTrue())
-		Expect(resources.Resources(list("1", "1Gi")).Equal(resources.Resources(list("2", "1Gi")))).To(BeFalse())
-		Expect(resources.Resources{}.Equal(nil)).To(BeTrue())
-	})
-})
-
-var _ = Describe("List", func() {
-	q := resource.MustParse
-	It("should hold a ResourceList's nonzero quantities sorted, without the one it skips", func() {
-		l := resources.ListOf(v1.ResourceList{v1.ResourceMemory: q("1Gi"), v1.ResourceCPU: q("1"), v1.ResourcePods: q("1"), "zero": q("0")}, v1.ResourcePods)
-		Expect(l).To(HaveLen(2))
-		Expect(l[0].Name).To(Equal(v1.ResourceCPU))
-		Expect(l[1].Name).To(Equal(v1.ResourceMemory))
-		Expect(resources.ListOf(v1.ResourceList{"zero": q("0")}, "")).To(BeNil())
-		Expect(l.Cpu().String()).To(Equal("1"))
-		Expect(resources.List(nil).Cpu().String()).To(Equal("0"))
-		Expect(l.ResourceList(2)).To(Equal(v1.ResourceList{v1.ResourceCPU: q("1"), v1.ResourceMemory: q("1Gi"), v1.ResourcePods: *resource.NewQuantity(2, resource.DecimalExponent)}))
-	})
-	It("should keep the contribution laws", func() {
-		of := func(cpu, gpu string) resources.List {
-			return resources.ListOf(v1.ResourceList{v1.ResourceCPU: q(cpu), "gpu": q(gpu)}, "")
-		}
-		equal := func(a, b resources.List) bool { return a.Equal(b) }
-		for _, base := range []resources.List{nil, of("3", "0"), of("0", "2")} {
-			statetest.ExpectContributionWith(GinkgoT(), equal, base, of("1", "0"), of("0", "1"))
-			statetest.ExpectContributionWith(GinkgoT(), equal, base, of("1", "1"), of("2", "1"))
-		}
-		f := of("1", "1").Update(nil, nil)
-		Expect(f.Update(f, f)).To(Equal(f), "an equal contribution returns the field itself")
-		Expect(resources.List(nil).Update(f, of("1", "1"))).To(BeNil(), "the field is nil once its quantities all leave")
-	})
-})
-
-var _ = Describe("Ref", func() {
-	q := resource.MustParse
-	It("should keep the contribution laws, counting one Node in place of the list's", func() {
-		ref := func(cpu string, node bool) resources.Ref {
-			return resources.Ref{List: v1.ResourceList{v1.ResourceCPU: q(cpu), resources.Node: q("5")}, Node: node}
-		}
-		for _, base := range []v1.ResourceList{nil, {v1.ResourceCPU: q("2")}} {
-			statetest.ExpectContribution(GinkgoT(), base, ref("1", true), ref("2", false))
-			statetest.ExpectContribution(GinkgoT(), base, ref("1", true), resources.Ref{})
-		}
-		Expect(resources.Resources(ref("1", true).Update(nil, resources.Ref{})).Equal(resources.Resources{v1.ResourceCPU: q("1"), resources.Node: q("1")})).To(BeTrue())
-		Expect(ref("1", true).Equal(resources.Ref{List: v1.ResourceList{v1.ResourceCPU: q("1000m")}, Node: true})).To(BeTrue())
-		Expect(ref("1", true).Equal(ref("1", false))).To(BeFalse())
 	})
 })

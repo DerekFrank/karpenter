@@ -52,7 +52,7 @@ var _ = Describe("Limit Usage", func() {
 	// usage is what counts against the NodePool's limits, and used what counts against the quota's.
 	usage := func() corev1.ResourceList { return state.DerivedOf(s.NodePools.Reader, nodePool.Name).Usage.Resources }
 	used := func() corev1.ResourceList {
-		return corev1.ResourceList(state.DerivedOf(s.CapacityQuotas.Reader, "all").Used)
+		return state.DerivedOf(s.CapacityQuotas.Reader, "all").Used.Resources
 	}
 	cpuMemory := func(l corev1.ResourceList) []string {
 		return []string{l.Cpu().String(), l.Memory().String(), l.Name(resources.Node, resource.DecimalSI).String()}

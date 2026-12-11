@@ -291,16 +291,16 @@ func (v NodeView) PodRequests() corev1.ResourceList {
 	if v.usage.Pods == 0 && len(v.usage.Requests) == 0 {
 		return nil
 	}
-	return v.usage.Requests.ResourceList(v.usage.Pods)
+	return withPods(v.usage.Requests, v.usage.Pods)
 }
 
 // PodLimits are the limits of the pods bound to the Node, in a new list.
-func (v NodeView) PodLimits() corev1.ResourceList { return v.usage.Limits.ResourceList(v.usage.Pods) }
+func (v NodeView) PodLimits() corev1.ResourceList { return withPods(v.usage.Limits, v.usage.Pods) }
 
 // DaemonSetRequests are the part of PodRequests from DaemonSet pods, which identifies the resources future DaemonSets
 // are expected to consume, in a new list.
 func (v NodeView) DaemonSetRequests() corev1.ResourceList {
-	return v.usage.DaemonSetRequests.ResourceList(v.usage.DaemonSetPods)
+	return withPods(v.usage.DaemonSetRequests, v.usage.DaemonSetPods)
 }
 
 // DaemonOverhead is what the DaemonSets that schedule to the node request of it, without those with DRA requirements
@@ -342,7 +342,7 @@ func DaemonSetRemaining(overhead, bound corev1.ResourceList) corev1.ResourceList
 
 // DaemonSetLimits are the part of PodLimits from DaemonSet pods, in a new list.
 func (v NodeView) DaemonSetLimits() corev1.ResourceList {
-	return v.usage.DaemonSetLimits.ResourceList(v.usage.DaemonSetPods)
+	return withPods(v.usage.DaemonSetLimits, v.usage.DaemonSetPods)
 }
 
 // DisruptionCost is the node's base disruption cost plus the positive eviction costs of its non-DaemonSet pods.
@@ -367,4 +367,16 @@ func (v NodeView) VolumeUsage() *scheduling.VolumeUsage { return v.usage.VolumeU
 // a CapacityQuota's selector, from a subset of the NodeClaim's entry.
 func ViewOfLinked(nodeClaim *v1.NodeClaim, node *corev1.Node, requirements scheduling.SharedRequirements) NodeView {
 	return NodeView{nodeClaim: nodeClaim, node: node, requirements: requirements}
+}
+
+// withPods returns a new list of r's quantities, with a pods quantity of pods if pods is positive.
+func withPods(r corev1.ResourceList, pods int) corev1.ResourceList {
+	out := make(corev1.ResourceList, len(r)+1)
+	for name, q := range r {
+		out[name] = q.DeepCopy()
+	}
+	if pods > 0 {
+		out[corev1.ResourcePods] = *resource.NewQuantity(int64(pods), resource.DecimalExponent)
+	}
+	return out
 }

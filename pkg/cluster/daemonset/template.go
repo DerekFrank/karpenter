@@ -19,6 +19,7 @@ package daemonset
 import (
 	"sync"
 
+	"github.com/awslabs/operatorpkg/state"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -71,7 +72,7 @@ func templateOf(_ types.NamespacedName, e Entry) Template {
 // Equal compares the DaemonSets' UIDs, whether each samples a pod and that pod's requests, then their templates: by
 // generation, which the API server moves with the spec alone, or else semantically.
 func (t Template) Equal(o Template) bool {
-	if t.uid != o.uid || t.sampled != o.sampled || !resources.Resources(t.latest).Equal(resources.Resources(o.latest)) {
+	if t.uid != o.uid || t.sampled != o.sampled || !state.Resources(t.latest).Equal(state.Resources(o.latest)) {
 		return false
 	}
 	if t.daemonSet == o.daemonSet || t.generation != 0 && t.generation == o.generation {

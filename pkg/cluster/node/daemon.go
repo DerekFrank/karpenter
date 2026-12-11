@@ -27,7 +27,6 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
-	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 // DaemonOverhead is what the DaemonSets that schedule to a Node, by its own labels and taints, request of it, each
@@ -46,8 +45,7 @@ func (o *DaemonOverhead) Equal(p *DaemonOverhead) bool {
 	if o == nil || p == nil {
 		return o == p
 	}
-	return resources.Resources(o.Requests).Equal(resources.Resources(p.Requests)) &&
-		resources.Resources(o.WithoutDRA).Equal(resources.Resources(p.WithoutDRA))
+	return state.Resources(o.Requests).Equal(state.Resources(p.Requests)) && state.Resources(o.WithoutDRA).Equal(state.Resources(p.WithoutDRA))
 }
 
 // noPods is the overhead of no DaemonSet: a count of zero pods. It's shared: read-only.
@@ -72,7 +70,7 @@ func (o *DaemonOverhead) For(ignoreDRA bool) corev1.ResourceList {
 
 // daemonRequests is one DaemonSet's contribution to the overhead of each Node it schedules to: its Template's requests,
 // and whether its pods have DRA requirements, which keeps them out of WithoutDRA. Each list sums through
-// resources.Resources, into a new overhead on each Update, nil once no DaemonSet contributes.
+// state.Resources, into a new overhead on each Update, nil once no DaemonSet contributes.
 type daemonRequests struct {
 	requests corev1.ResourceList
 	dra      bool
@@ -84,8 +82,8 @@ func (d daemonRequests) Update(f *DaemonOverhead, prev daemonRequests) *DaemonOv
 	if f != nil {
 		o = *f
 	}
-	o.Requests = resources.Resources(d.requests).UpdateList(o.Requests, resources.Resources(prev.requests))
-	o.WithoutDRA = resources.Resources(d.withoutDRA()).UpdateList(o.WithoutDRA, resources.Resources(prev.withoutDRA()))
+	o.Requests = state.Resources(d.requests).Update(o.Requests, state.Resources(prev.requests))
+	o.WithoutDRA = state.Resources(d.withoutDRA()).Update(o.WithoutDRA, state.Resources(prev.withoutDRA()))
 	if o.Requests == nil && o.WithoutDRA == nil {
 		return nil
 	}
@@ -102,7 +100,7 @@ func (d daemonRequests) withoutDRA() corev1.ResourceList {
 
 // Equal compares the requests by quantity, and whether the pods have DRA requirements.
 func (d daemonRequests) Equal(o daemonRequests) bool {
-	return d.dra == o.dra && resources.Resources(d.requests).Equal(resources.Resources(o.requests))
+	return d.dra == o.dra && state.Resources(d.requests).Equal(state.Resources(o.requests))
 }
 
 // Covers returns whether d requests anything. A DaemonOverhead is never held.

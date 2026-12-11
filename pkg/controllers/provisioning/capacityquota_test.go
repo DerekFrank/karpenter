@@ -134,7 +134,7 @@ var _ = Describe("CapacityQuota", func() {
 		Eventually(func(g Gomega) {
 			fields := state.DerivedOf(cs.CapacityQuotas.Reader, "team-a")
 			g.Expect(capacityquota.Held(fields)).To(BeEmpty())
-			g.Expect(corev1.ResourceList(fields.Used)[corev1.ResourceCPU]).To(BeComparableTo(nodeClaims[0].Status.Capacity[corev1.ResourceCPU]))
+			g.Expect(fields.Used.Resources[corev1.ResourceCPU]).To(BeComparableTo(nodeClaims[0].Status.Capacity[corev1.ResourceCPU]))
 		}).Should(Succeed())
 	})
 	It("should stop enforcing a quota once it's deleted", func() {

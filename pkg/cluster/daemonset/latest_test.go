@@ -28,9 +28,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/statetest"
-
-	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 func TestDaemonSet(t *testing.T) {
@@ -53,7 +52,7 @@ var _ = ginkgo.Describe("Latest", func() {
 		Expect(l.N).To(Equal(n))
 		Expect(l.Pod).To(Equal(want.pod))
 		Expect(l.CreatedAt).To(Equal(want.createdAt))
-		Expect(resources.Resources(l.Requests).Equal(resources.Resources(want.requests))).To(BeTrue(), "requests %v, want %v", l.Requests, want.requests)
+		Expect(state.Resources(l.Requests).Equal(state.Resources(want.requests))).To(BeTrue(), "requests %v, want %v", l.Requests, want.requests)
 	}
 
 	// Latest depends on history, so it's checked by its own laws, in place of the recount law ExpectContribution checks.
@@ -140,7 +139,7 @@ var _ = ginkgo.Describe("Latest", func() {
 		// samples the newer one either way. From any other Latest, the sample depends on history, which the spec above
 		// checks.
 		equal := func(a, b Latest) bool {
-			return a.Pod == b.Pod && a.CreatedAt.Equal(b.CreatedAt) && a.N == b.N && resources.Resources(a.Requests).Equal(resources.Resources(b.Requests))
+			return a.Pod == b.Pod && a.CreatedAt.Equal(b.CreatedAt) && a.N == b.N && state.Resources(a.Requests).Equal(state.Resources(b.Requests))
 		}
 		statetest.ExpectContributionWith[Latest, latestContribution](ginkgo.GinkgoT(), equal, Latest{}, pod("a", 0, "1"), pod("b", time.Second, "2"))
 		statetest.ExpectContributionWith[Latest, latestContribution](ginkgo.GinkgoT(), equal, Latest{}, pod("a", 0, "1"), pod("a", 0, "3"))
