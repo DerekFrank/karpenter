@@ -174,3 +174,47 @@ var _ = Describe("Hydration Wakes", func() {
 		Eventually(drain).Should(Equal([]string{nodeClaim.Name}), "want the NodeClaim once it's gone")
 	})
 })
+
+var _ = Describe("Hydration Node Label Wakes", func() {
+	var queue workqueue.TypedRateLimitingInterface[reconcile.Request]
+	BeforeEach(func() {
+		queue = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+		DeferCleanup(queue.ShutDown)
+		started, stop := context.WithCancel(ctx)
+		DeferCleanup(stop)
+		Expect(hydrationController.NodeLabels().Start(started, queue)).To(Succeed())
+	})
+	drain := func() []string {
+		var names []string
+		for queue.Len() > 0 {
+			req, _ := queue.Get()
+			names = append(names, req.Name)
+			queue.Done(req)
+		}
+		return names
+	}
+	It("should wake a NodeClaim when something else removes its Node's NodeClass label, and set the label again, and not on the Node's other changes", func() {
+		nodeClaim, node := test.NodeClaimAndNode()
+		key := v1.NodeClassLabelKey(nodeClaim.Spec.NodeClassRef.GroupKind())
+		ExpectApplied(ctx, env.Client, nodeClaim)
+		nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
+		node = nodeclaimutils.UpdateNodeOwnerReferences(nodeClaim, node)
+		ExpectApplied(ctx, env.Client, node)
+		ExpectReconcileSucceeded(ctx, hydrationController, client.ObjectKeyFromObject(nodeClaim))
+		Expect(ExpectExists(ctx, env.Client, node).Labels).To(HaveKeyWithValue(key, nodeClaim.Spec.NodeClassRef.Name))
+		ExpectQuiet(queue)
+
+		// A change of the Node that leaves its NodeClass label, such as another label, doesn't wake the NodeClaim.
+		node = ExpectExists(ctx, env.Client, node)
+		node.Labels["unrelated"] = "true"
+		ExpectApplied(ctx, env.Client, node)
+		Consistently(drain).Should(BeEmpty(), "want nothing for the Node's other labels")
+
+		node = ExpectExists(ctx, env.Client, node)
+		delete(node.Labels, key)
+		ExpectApplied(ctx, env.Client, node)
+		Eventually(drain).Should(Equal([]string{nodeClaim.Name}), "want the NodeClaim once its Node's NodeClass label is removed")
+		ExpectReconcileSucceeded(ctx, hydrationController, client.ObjectKeyFromObject(nodeClaim))
+		Expect(ExpectExists(ctx, env.Client, node).Labels).To(HaveKeyWithValue(key, nodeClaim.Spec.NodeClassRef.Name))
+	})
+})

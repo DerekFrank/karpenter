@@ -21,3 +21,7 @@ import "sigs.k8s.io/controller-runtime/pkg/source"
 // NodeClasses is the source Register wakes on, which wakes the controller for a NodeClaim, for tests to start on a
 // queue.
 func (c *Controller) NodeClasses() source.SyncingSource { return c.nodeClasses() }
+
+// NodeLabels is the source Register wakes a NodeClaim on when its Node's NodeClass labels change, for tests to start on
+// a queue.
+func (c *Controller) NodeLabels() source.SyncingSource { return c.nodeLabels() }

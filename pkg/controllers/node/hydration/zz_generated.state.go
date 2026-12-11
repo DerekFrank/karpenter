@@ -2,8 +2,23 @@
 
 package hydration
 
+import (
+	"slices"
+)
+
 // Equal reports whether a and b are equal, field by field.
 func (a nodeClassOf) Equal(b nodeClassOf) bool {
 	return a.Node == b.Node &&
 		a.NodeClass == b.NodeClass
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a nodeClassLabel) Equal(b nodeClassLabel) bool {
+	return a.Labeled == b.Labeled &&
+		a.Value == b.Value
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a nodeClassLabels) Equal(b nodeClassLabels) bool {
+	return slices.EqualFunc(a.Labels, b.Labels, func(x, y nodeClassLabel) bool { return x.Equal(y) })
 }

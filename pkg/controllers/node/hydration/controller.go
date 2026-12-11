@@ -23,7 +23,9 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
+	"github.com/awslabs/operatorpkg/object"
 	"github.com/awslabs/operatorpkg/reasonable"
+	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/klog/v2"
@@ -42,6 +44,7 @@ import (
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	utilscontroller "sigs.k8s.io/karpenter/pkg/utils/controller"
+	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 )
 
 // Controller hydrates information to the Node which is expected in newer versions of Karpenter, but would not exist on
@@ -54,7 +57,8 @@ type Controller struct {
 }
 
 // NewController returns the node hydration controller, which reconciles a NodeClaim when the Node it registered links
-// to it, or its NodeClass changes, as the NodeClaim store records them in the node state.
+// to it, or its NodeClass changes, as the NodeClaim store records them in the node state, and when its Node's NodeClass
+// labels change, as the Node store holds them.
 func NewController(kubeClient client.Writer, cloudProvider cloudprovider.CloudProvider, nodeClaims *nodeclaim.Store, nodes clusternode.Reader) *Controller {
 	return &Controller{
 		nodeClaims:    nodeClaims,
@@ -115,10 +119,52 @@ type nodeClassOf struct {
 	NodeClass v1.NodeClassReference
 }
 
+// nodeClassLabel is a Node's label of one NodeClass kind the cloud provider supports: whether it has it, and its value.
+//
+// +state:equal
+type nodeClassLabel struct {
+	Labeled bool
+	Value   string
+}
+
+// nodeClassLabels is what this controller writes of a Node's entry: its labels of the NodeClass kinds the cloud
+// provider supports, in their order.
+//
+// +state:equal
+type nodeClassLabels struct {
+	Labels []nodeClassLabel
+}
+
+// nodeLabels wakes the NodeClaims with a Node's providerID when the Node's NodeClass labels change, such as when
+// something else removes the label the controller set, so that the reconcile sets it again. The Node's other changes,
+// such as its heartbeats, don't wake them. A Node that's gone maps to none: it has no label to set.
+func (c *Controller) nodeLabels() source.SyncingSource {
+	keys := lo.Map(c.cloudProvider.GetSupportedNodeClasses(), func(nc status.Object, _ int) string {
+		return v1.NodeClassLabelKey(object.GVK(nc).GroupKind())
+	})
+	return karpenterstate.Mapped(c.nodes.Source(karpenterstate.SubsetOf(c.nodes, func(_ string, e clusternode.Entry) nodeClassLabels {
+		labels := nodeclaim.ViewOfNode(e).Labels()
+		return nodeClassLabels{Labels: lo.Map(keys, func(key string, _ int) nodeClassLabel {
+			value, labeled := labels[key]
+			return nodeClassLabel{Labeled: labeled, Value: value}
+		})}
+	})), func(r reconcile.Request) []reconcile.Request {
+		e, ok := c.nodes.Get(r.Name, client.UnsafeDisableDeepCopy)
+		if !ok || e.Object == nil {
+			return nil
+		}
+		return lo.Map(nodeclaimutils.WithProviderID(c.nodeClaims.Reader, e.Object.Spec.ProviderID, client.UnsafeDisableDeepCopy),
+			func(nc *v1.NodeClaim, _ int) reconcile.Request {
+				return reconcile.Request{NamespacedName: client.ObjectKeyFromObject(nc)}
+			})
+	})
+}
+
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(c.nodeClasses()).
+		WatchesRawSource(c.nodeLabels()).
 		WithOptions(controller.Options{
 			RateLimiter:             reasonable.RateLimiter(),
 			MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 1000, 5000),
