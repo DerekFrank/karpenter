@@ -178,10 +178,10 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimDrifted,
 			Fields.Drifted)),
 		// A NodeClaim's disruption counts read its linked Node and its deletion mark, and its cost its own Derived.Cost.
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.SubsetOf(nodeClaims, disruptionInputsOf),
-			nodePoolOfInputs[disruptionInputs], nodeClaimDisruptionOf, Fields.Disruption, expired)),
-		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.SubsetOf(nodeClaims, costInputsOf), nodePoolOfInputs[costInputs],
-			func(_ string, in costInputs) costSum { return costSum{cost: nodeclaim.CostOf(in.cost)} },
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim,
+			nodeClaimDisruptionOf, Fields.Disruption, expired)),
+		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.EntrySubset(nodeClaims), nodePoolOfNodeClaim,
+			func(_ string, e nodeclaim.Entry) costSum { return costSum{cost: nodeclaim.CostOf(e.Derived.Cost)} },
 			Fields.Cost)),
 		state.WithDerived(state.DerivedFieldOf[string, *v1.NodePool](state.ObjectSubset(nodes), nodePoolOfNodeObject,
 			func(_ string, t node.Object) node.Count {
@@ -208,29 +208,6 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 func nodePoolOfNodeClaim(_ string, e nodeclaim.Entry) string {
 	return e.Object.Labels[v1.NodePoolLabelKey]
 }
-
-// claimInputs is a subset of a NodeClaim's entry that holds the NodeClaim.
-type claimInputs interface{ claim() *v1.NodeClaim }
-
-// nodePoolOfInputs is nodePoolOfNodeClaim, of a subset of the NodeClaim's entry that holds the NodeClaim.
-func nodePoolOfInputs[T claimInputs](_ string, in T) string {
-	return in.claim().Labels[v1.NodePoolLabelKey]
-}
-
-// costInputs is the subset of a NodeClaim's entry its contribution to its NodePool's Cost reads: the NodeClaim, for its
-// NodePool, and its Derived.Cost.
-//
-// +state:equal
-type costInputs struct {
-	nodeClaim *v1.NodeClaim
-	cost      float64
-}
-
-func costInputsOf(_ string, e nodeclaim.Entry) costInputs {
-	return costInputs{nodeClaim: e.Object, cost: e.Derived.Cost}
-}
-
-func (in costInputs) claim() *v1.NodeClaim { return in.nodeClaim }
 
 // nodePoolOfNodeClaimObject is nodePoolOfNodeClaim, of the NodeClaim's object subset.
 func nodePoolOfNodeClaimObject(_ string, o nodeclaim.Object) string {

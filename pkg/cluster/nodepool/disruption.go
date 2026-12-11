@@ -71,30 +71,13 @@ func rebootDisrupting(nodeClaim *v1.NodeClaim) bool {
 	return ok && cond.Status == metav1.ConditionFalse && cond.Reason == v1.RebootReasonSucceeded
 }
 
-// disruptionInputs is the subset of a NodeClaim's entry its contribution to its NodePool's disruption counts reads: the
-// NodeClaim, its linked Node, and whether it's deleting, as its view reads it (nodeclaim.NodeView.Deleting), so that a
-// write of its entry that moves none of them, such as a pod binding to its Node, recomputes nothing.
-//
-// +state:equal
-type disruptionInputs struct {
-	nodeClaim *v1.NodeClaim
-	node      *corev1.Node
-	deleting  bool
-}
-
-func disruptionInputsOf(_ string, e nodeclaim.Entry) disruptionInputs {
-	return disruptionInputs{nodeClaim: e.Object, node: e.Derived.Linked.Node, deleting: nodeclaim.ViewOfNodeClaim(e).Deleting()}
-}
-
-func (in disruptionInputs) claim() *v1.NodeClaim { return in.nodeClaim }
-
 // nodeClaimDisruptionOf returns a NodeClaim's contribution to its NodePool's disruption counts, which reads its linked
 // Node from its own entry: nothing unless it counts for disruption.
-func nodeClaimDisruptionOf(_ string, in disruptionInputs) Disruption {
-	if !countsForDisruption(in.nodeClaim) {
+func nodeClaimDisruptionOf(_ string, e nodeclaim.Entry) Disruption {
+	if !countsForDisruption(e.Object) {
 		return Disruption{}
 	}
-	return nodeClaimDisruption(in)
+	return nodeClaimDisruption(e)
 }
 
 // Update returns f with c in place of prev, count by count, so the zero Disruption removes prev part by part.
@@ -117,11 +100,11 @@ func (c Disruption) Equal(o Disruption) bool { return c == o }
 // nodeClaimDisruption returns a counted NodeClaim's contribution to its NodePool's disruption counts. A NodeClaim
 // without a linked Node reads as not Ready: an initialized NodeClaim's Node has registered, so it has the owner
 // reference that links it, and a missing one is gone.
-func nodeClaimDisruption(in disruptionInputs) Disruption {
-	if in.deleting || rebootDisrupting(in.nodeClaim) {
+func nodeClaimDisruption(e nodeclaim.Entry) Disruption {
+	if nodeclaim.ViewOfNodeClaim(e).Deleting() || rebootDisrupting(e.Object) {
 		return Disruption{Nodes: 1, Disrupting: 1}
 	}
-	if in.node == nil || nodeutils.GetCondition(in.node, corev1.NodeReady).Status != corev1.ConditionTrue {
+	if n := e.Derived.Linked.Node; n == nil || nodeutils.GetCondition(n, corev1.NodeReady).Status != corev1.ConditionTrue {
 		return Disruption{Nodes: 1, NotReady: 1}
 	}
 	return Disruption{Nodes: 1}
