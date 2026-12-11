@@ -26,7 +26,6 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
-	"github.com/awslabs/operatorpkg/state"
 	. "github.com/onsi/ginkgo/v2"
 
 	"github.com/awslabs/operatorpkg/state/statetest"
@@ -796,7 +795,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		nodeClaim.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		Eventually(func() int64 {
-			return new(state.DerivedOf(cs.NodePools.Reader, nodePool.Name).Usage.Resources[corev1.ResourceCPU]).Value()
+			return new(statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name).Usage.Resources[corev1.ResourceCPU]).Value()
 		}).Should(Equal(int64(2)))
 
 		node := test.Node(test.NodeOptions{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
@@ -804,7 +803,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 			corev1.LabelInstanceTypeStable: "instance-type",
 		}}, ProviderID: nodeClaim.Status.ProviderID})
 		ExpectApplied(ctx, env.Client, node)
-		Eventually(func() int { return state.DerivedOf(cs.NodePools.Reader, nodePool.Name).NodeHealth.Nodes }).Should(Equal(1))
+		Eventually(func() int { return statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name).NodeHealth.Nodes }).Should(Equal(1))
 		Consistently(func() []string { return drain(queue) }).Should(BeEmpty(), "want nothing for the NodePool's usage and node health")
 	})
 	It("should wake once reservations that make up the shortfall expire, without a requeue, and provision in their place", func() {

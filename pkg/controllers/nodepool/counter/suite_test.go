@@ -22,7 +22,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
-	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -201,7 +201,7 @@ var _ = Describe("Counter", func() {
 		Expect(hold).ToNot(BeNil())
 		DeferCleanup(hold.Release)
 		Eventually(func() int64 {
-			q := state.DerivedOf(nodePools.Reader, nodePool.Name).Usage.Resources[resources.Node]
+			q := statetest.DerivedOf(nodePools.Reader, nodePool.Name).Usage.Resources[resources.Node]
 			return q.Value()
 		}).Should(Equal(int64(2)))
 
@@ -283,7 +283,7 @@ var _ = Describe("Counter", func() {
 		// The BeforeEach patched the NodePool's status just now.
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		Eventually(func() int64 {
-			q := state.DerivedOf(nodePools.Reader, nodePool.Name).StatusUsage[resources.Node]
+			q := statetest.DerivedOf(nodePools.Reader, nodePool.Name).StatusUsage[resources.Node]
 			return q.Value()
 		}).Should(Equal(int64(1)))
 		env.Clock.Step(counter.MinPatchInterval / 2)

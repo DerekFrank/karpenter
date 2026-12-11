@@ -26,7 +26,6 @@ import (
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
-	"github.com/awslabs/operatorpkg/state"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -84,11 +83,11 @@ var _ = Describe("NodeHealth", func() {
 		}))
 
 		health := func(name string) func() clusternode.Counts {
-			return func() clusternode.Counts { return state.DerivedOf(nodePools.Reader, name).NodeHealth }
+			return func() clusternode.Counts { return statetest.DerivedOf(nodePools.Reader, name).NodeHealth }
 		}
 		Eventually(health("a")).Should(Equal(clusternode.Counts{Nodes: 3, Unhealthy: 1}))
 		Eventually(health("b")).Should(Equal(clusternode.Counts{Nodes: 1, Unhealthy: 1}))
-		Expect(state.DerivedOf(nodePools.Reader, "missing").NodeHealth).To(Equal(clusternode.Counts{}))
+		Expect(statetest.DerivedOf(nodePools.Reader, "missing").NodeHealth).To(Equal(clusternode.Counts{}))
 
 		// A Node that recovers stops counting as unhealthy.
 		apply(suiteNode("a-1", "a", false))
@@ -169,7 +168,7 @@ var _ = Describe("NodeHealth", func() {
 			}
 			got := map[string]clusternode.Counts{}
 			for _, name := range pools[1:] {
-				if health := state.DerivedOf(c.NodePools.Reader, name).NodeHealth; health != (clusternode.Counts{}) {
+				if health := statetest.DerivedOf(c.NodePools.Reader, name).NodeHealth; health != (clusternode.Counts{}) {
 					got[name] = health
 				}
 			}

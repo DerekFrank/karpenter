@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/statetest"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -321,7 +322,7 @@ var _ = Describe("Node model", func() {
 		a := nodeClaim("a", "fake://p1")
 		byProviderID := func(providerID string) func() []string {
 			return func() []string {
-				return state.Keys(nodeclaim.ByProviderID.List(s.NodeClaims.Reader, providerID, client.UnsafeDisableDeepCopy))
+				return statetest.Keys(nodeclaim.ByProviderID.List(s.NodeClaims.Reader, providerID, client.UnsafeDisableDeepCopy))
 			}
 		}
 		apply(a, unlaunched("b"))
@@ -460,7 +461,7 @@ var _ = Describe("Node model", func() {
 	It("should count an initialized NodeClaim whose Node is missing as NotReady for disruption budgets", func() {
 		nc := nodeClaim("nc", "fake://p1")
 		nc.StatusConditions().SetTrue(v1.ConditionTypeInitialized)
-		disruption := func() nodepool.Disruption { return state.DerivedOf(s.NodePools.Reader, "default").Disruption }
+		disruption := func() nodepool.Disruption { return statetest.DerivedOf(s.NodePools.Reader, "default").Disruption }
 		apply(nc)
 		n := registeredNode("n1", "fake://p1", "nc")
 		n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
@@ -476,7 +477,7 @@ var _ = Describe("Node model", func() {
 
 		// A disrupting NodeClaim counts as Disrupting, not NotReady.
 		markForDeletion(s, "nc")
-		Expect(state.DerivedOf(s.NodePools.Reader, "default").Disruption).To(Equal(nodepool.Disruption{Nodes: 1, Disrupting: 1}))
+		Expect(statetest.DerivedOf(s.NodePools.Reader, "default").Disruption).To(Equal(nodepool.Disruption{Nodes: 1, Disrupting: 1}))
 	})
 	It("should end the holds on a NodeClaim once it's gone", func() {
 		nc := nodeClaim("nc", "fake://p1")

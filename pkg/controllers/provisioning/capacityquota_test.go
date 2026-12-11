@@ -17,7 +17,7 @@ limitations under the License.
 package provisioning_test
 
 import (
-	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -106,13 +106,13 @@ var _ = Describe("CapacityQuota", func() {
 
 		_, err := prov.CreateNodeClaims(ctx, first.NewNodeClaims)
 		Expect(err).ToNot(HaveOccurred())
-		heldByFirst := nodepool.Held(state.DerivedOf(cs.NodePools.Reader, "a"))
+		heldByFirst := nodepool.Held(statetest.DerivedOf(cs.NodePools.Reader, "a"))
 
 		// The second fits the NodePool's limits but not the quota, so its NodePool reservation is released.
 		_, err = prov.CreateNodeClaims(ctx, second.NewNodeClaims)
 		Expect(err).To(MatchError(ContainSubstring("capacityquota")))
 		Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
-		Expect(nodepool.Held(state.DerivedOf(cs.NodePools.Reader, "a"))[corev1.ResourceCPU]).To(BeComparableTo(heldByFirst[corev1.ResourceCPU]))
+		Expect(nodepool.Held(statetest.DerivedOf(cs.NodePools.Reader, "a"))[corev1.ResourceCPU]).To(BeComparableTo(heldByFirst[corev1.ResourceCPU]))
 	})
 	It("should hold a quota on a zone against a NodeClaim that may launch in it", func() {
 		nodePool("a")
@@ -132,7 +132,7 @@ var _ = Describe("CapacityQuota", func() {
 		nodeClaims := ExpectNodeClaims(ctx, env.Client)
 		Expect(nodeClaims).To(HaveLen(1))
 		Eventually(func(g Gomega) {
-			fields := state.DerivedOf(cs.CapacityQuotas.Reader, "team-a")
+			fields := statetest.DerivedOf(cs.CapacityQuotas.Reader, "team-a")
 			g.Expect(capacityquota.Held(fields)).To(BeEmpty())
 			g.Expect(fields.Used.Resources[corev1.ResourceCPU]).To(BeComparableTo(nodeClaims[0].Status.Capacity[corev1.ResourceCPU]))
 		}).Should(Succeed())
@@ -148,6 +148,6 @@ var _ = Describe("CapacityQuota", func() {
 		quotas = nil
 		ExpectProvisioned(ctx, env.Client, cloudProvider, prov, blocked)
 		ExpectScheduled(ctx, env.Client, blocked)
-		Eventually(func() capacityquota.Derived { return state.DerivedOf(cs.CapacityQuotas.Reader, "team-a") }).Should(BeZero())
+		Eventually(func() capacityquota.Derived { return statetest.DerivedOf(cs.CapacityQuotas.Reader, "team-a") }).Should(BeZero())
 	})
 })

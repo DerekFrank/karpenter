@@ -26,7 +26,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
-	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/statetest"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/types"
@@ -142,12 +142,12 @@ var _ = Describe("Queue", func() {
 			Expect(ExpectNodeExists(ctx, env.Client, node1.Name).Spec.Taints).ToNot(ContainElement(v1.DisruptedNoScheduleTaint))
 			Expect(ExpectExists(ctx, env.Client, nodeClaim1).StatusConditions().Get(v1.ConditionTypeDisruptionReason)).To(BeNil())
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
-			Expect(nodepool.Held(state.DerivedOf(cs.NodePools.Reader, nodePool.Name))).To(BeEmpty())
+			Expect(nodepool.Held(statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name))).To(BeEmpty())
 		})
 	})
 	Context("Budgets", func() {
 		var command func(*v1.NodeClaim) *disruption.Command
-		disrupting := func() int { return state.DerivedOf(cs.NodePools.Reader, nodePool.Name).Disruption.Disrupting }
+		disrupting := func() int { return statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name).Disruption.Disrupting }
 		BeforeEach(func() {
 			node1.Spec.Taints, node2.Spec.Taints = nil, nil
 			nodePool.Spec.Disruption.Budgets = []v1.Budget{{Nodes: "1"}}

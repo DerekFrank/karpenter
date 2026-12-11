@@ -33,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/statetest"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/test"
@@ -51,12 +52,12 @@ var _ = Describe("NodePool Reservations", func() {
 		It("should reserve up to replicas less what's active, held among it, within the node limit", func() {
 			s := newState()
 			apply(limitNodeClaim("a", "2", true))
-			Eventually(func() int { return state.DerivedOf(s.NodePools.Reader, "np").NodeClaims.Active }).Should(Equal(1))
+			Eventually(func() int { return statetest.DerivedOf(s.NodePools.Reader, "np").NodeClaims.Active }).Should(Equal(1))
 			replacement := s.Replicas.ReserveReplicas("np", 2, math.MaxInt64)
 			Expect(replacement).To(HaveLen(1))
 			Expect(s.Replicas.ReserveReplicas("np", 4, math.MaxInt64)).To(HaveLen(2), "reserved past 1 active and 1 held of 4 replicas")
 			Expect(s.Replicas.ReserveReplicas("np", 4, math.MaxInt64)).To(BeEmpty())
-			Expect(state.DerivedOf(s.NodePools.Reader, "np").CreatedNodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 1}), "counted what's held as created")
+			Expect(statetest.DerivedOf(s.NodePools.Reader, "np").CreatedNodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 1}), "counted what's held as created")
 			replacement.Release()
 			Expect(s.Replicas.ReserveReplicas("np", 4, 3)).To(BeEmpty(), "reserved past the node limit")
 			Expect(s.Replicas.ReserveReplicas("np", 4, 4)).To(HaveLen(1))
@@ -67,12 +68,14 @@ var _ = Describe("NodePool Reservations", func() {
 			names := lo.Map(reservations, func(r nodepool.Reservation, _ int) string { return r.NodeClaimName })
 			Expect(names).To(HaveEach(MatchRegexp(`^np-[a-z0-9]{5}$`)))
 			Expect(lo.Uniq(names)).To(HaveLen(2))
-			Expect(state.DerivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 2}))
+			Expect(statetest.DerivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 2}))
 			apply(limitNodeClaim(names[0], "", false))
-			Eventually(func() nodepool.NodeClaimCounts { return state.DerivedOf(s.NodePools.Reader, "np").CreatedNodeClaims }).Should(Equal(nodepool.NodeClaimCounts{Active: 1}))
-			Expect(state.DerivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 2}), "counted a NodeClaim and its hold both, or neither")
+			Eventually(func() nodepool.NodeClaimCounts {
+				return statetest.DerivedOf(s.NodePools.Reader, "np").CreatedNodeClaims
+			}).Should(Equal(nodepool.NodeClaimCounts{Active: 1}))
+			Expect(statetest.DerivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 2}), "counted a NodeClaim and its hold both, or neither")
 			reservations.Release()
-			Expect(state.DerivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 1}), "a covered hold's Release took its NodeClaim out")
+			Expect(statetest.DerivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 1}), "a covered hold's Release took its NodeClaim out")
 		})
 	})
 
@@ -82,9 +85,9 @@ var _ = Describe("NodePool Reservations", func() {
 		BeforeEach(func() {
 			s = newState()
 		})
-		held := func() corev1.ResourceList { return nodepool.Held(state.DerivedOf(s.NodePools.Reader, "np")) }
-		usage := func() corev1.ResourceList { return state.DerivedOf(s.NodePools.Reader, "np").Usage.Resources }
-		statusUsage := func() corev1.ResourceList { return state.DerivedOf(s.NodePools.Reader, "np").StatusUsage }
+		held := func() corev1.ResourceList { return nodepool.Held(statetest.DerivedOf(s.NodePools.Reader, "np")) }
+		usage := func() corev1.ResourceList { return statetest.DerivedOf(s.NodePools.Reader, "np").Usage.Resources }
+		statusUsage := func() corev1.ResourceList { return statetest.DerivedOf(s.NodePools.Reader, "np").StatusUsage }
 		usedCPU := func() string { return cpuOf(usage()).String() }
 
 		It("should admit up to the limit, counting usage and what is held", func() {
@@ -169,7 +172,7 @@ var _ = Describe("NodePool Reservations", func() {
 					}
 					g.Expect(counted+holds).To(BeNumerically("<=", limits.Cpu().Value()), "after %s, counted and held over the limit", step)
 					g.Eventually(func(g Gomega) {
-						f := state.DerivedOf(s.NodePools.Reader, "np")
+						f := statetest.DerivedOf(s.NodePools.Reader, "np")
 						g.Expect(f.Usage.Resources.Cpu().Value()).To(Equal(counted+holds), "after %s, counted with what's held", step)
 						g.Expect(f.StatusUsage.Cpu().Value()).To(Equal(counted), "after %s, counted", step)
 					}).Should(Succeed())

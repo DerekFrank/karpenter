@@ -31,7 +31,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
-	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/statetest"
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -79,7 +79,7 @@ var _ = Describe("NodePool", func() {
 			want := recountNodePools(s)
 			got := map[string]nodepool.Derived{}
 			for _, name := range []string{"a", "b", "c"} {
-				got[name] = state.DerivedOf(s.NodePools.Reader, name)
+				got[name] = statetest.DerivedOf(s.NodePools.Reader, name)
 			}
 			for _, name := range lo.Uniq(append(slices.Collect(maps.Keys(got)), slices.Collect(maps.Keys(want))...)) {
 				Expect(nodePoolFieldsEquality.DeepEqual(nonzeroFields(got[name]), nonzeroFields(want[name]))).To(BeTrue(),

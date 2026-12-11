@@ -25,7 +25,6 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
-	"github.com/awslabs/operatorpkg/state"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -43,7 +42,7 @@ var _ = Describe("Deletion", func() {
 	var s State
 	// withinOne admits while at most one of the NodePool's nodes counts as disrupting, with the hold counted.
 	withinOne := func(e nodepool.Entry) bool { return e.Derived.Disruption.Disrupting <= 1 }
-	disruption := func() nodepool.Disruption { return state.DerivedOf(s.NodePools.Reader, "np").Disruption }
+	disruption := func() nodepool.Disruption { return statetest.DerivedOf(s.NodePools.Reader, "np").Disruption }
 	deleting := func(name string) bool {
 		e, _ := s.NodeClaims.Get(name, client.UnsafeDisableDeepCopy)
 		return nodeclaim.ViewOfNodeClaim(e).Deleting()
@@ -218,7 +217,7 @@ func disruptableNodeClaim(name string, initialized bool) *v1.NodeClaim {
 var _ = Describe("Reboot disruption", func() {
 	var s State
 	withinOne := func(e nodepool.Entry) bool { return e.Derived.Disruption.Disrupting <= 1 }
-	disruption := func() nodepool.Disruption { return state.DerivedOf(s.NodePools.Reader, "np").Disruption }
+	disruption := func() nodepool.Disruption { return statetest.DerivedOf(s.NodePools.Reader, "np").Disruption }
 	BeforeEach(func() {
 		s = newSuiteState(testContext())
 		apply(disruptableNodeClaim("a", true), disruptableNodeClaim("b", true))

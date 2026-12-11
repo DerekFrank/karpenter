@@ -64,10 +64,10 @@ var _ = Describe("CapacityQuota", func() {
 		remove(&autoscalingv1beta1.CapacityQuota{ObjectMeta: metav1.ObjectMeta{Name: name}})
 	}
 	used := func(name string) corev1.ResourceList {
-		return state.DerivedOf(quotas().Reader, name).Used.Resources
+		return statetest.DerivedOf(quotas().Reader, name).Used.Resources
 	}
 	reserved := func(name string) corev1.ResourceList {
-		return capacityquota.Held(state.DerivedOf(quotas().Reader, name))
+		return capacityquota.Held(statetest.DerivedOf(quotas().Reader, name))
 	}
 	// held names each hold a spec reserves for a NodeClaim it never creates.
 	var held atomic.Int64
@@ -225,9 +225,9 @@ var _ = Describe("CapacityQuota", func() {
 	expectStartupQuotasEnforced := func(st State) {
 		GinkgoHelper()
 		Expect(lo.Map(capacityquota.Quotas(st.CapacityQuotas.Reader), func(q *capacityquota.Quota, _ int) string { return q.Name })).To(Equal([]string{"a", "all", "b"}))
-		Expect(cpuOf(state.DerivedOf(st.CapacityQuotas.Reader, "a").Used.Resources).String()).To(Equal("4"))
-		Expect(cpuOf(state.DerivedOf(st.CapacityQuotas.Reader, "b").Used.Resources).String()).To(Equal("2"))
-		Expect(cpuOf(state.DerivedOf(st.CapacityQuotas.Reader, "all").Used.Resources).String()).To(Equal("6"))
+		Expect(cpuOf(statetest.DerivedOf(st.CapacityQuotas.Reader, "a").Used.Resources).String()).To(Equal("4"))
+		Expect(cpuOf(statetest.DerivedOf(st.CapacityQuotas.Reader, "b").Used.Resources).String()).To(Equal("2"))
+		Expect(cpuOf(statetest.DerivedOf(st.CapacityQuotas.Reader, "all").Used.Resources).String()).To(Equal("6"))
 		reservations, refused := QuotaReservations(st).Reserve(unnamed(), teamA, nodeResources("2"), nil)
 		Expect(refused).To(BeNil())
 		Expect(reservations).ToNot(BeNil())
@@ -467,7 +467,7 @@ var _ = Describe("CapacityQuota", func() {
 					}
 					g.Expect(counted+holding).To(BeNumerically("<=", limit), "after %s, quota %s counted and held over its limit", step, name)
 					g.Eventually(func(g Gomega) {
-						f := state.DerivedOf(quotas().Reader, name)
+						f := statetest.DerivedOf(quotas().Reader, name)
 						g.Expect(cpuOf(f.Counted).Value()).To(Equal(counted), "after %s, quota %s counted", step, name)
 						g.Expect(cpuOf(f.Used.Resources).Value()).To(Equal(counted+holding), "after %s, quota %s counted and held", step, name)
 						held := capacityquota.Held(f)

@@ -25,7 +25,7 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
-	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/statetest"
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -111,12 +111,12 @@ var _ = Describe("NodePoolState Recount", func() {
 				}
 			}
 			for _, np := range []string{"a", "b", "stale"} {
-				counts := state.DerivedOf(cs.NodePools.Reader, np).NodeClaims
+				counts := statetest.DerivedOf(cs.NodePools.Reader, np).NodeClaims
 				active, deleting := counts.Active, counts.Deleting
 				Expect(nodepool.NodeClaimCounts{Active: active, Deleting: deleting}).To(Equal(want[np]),
 					"after change %d, %s counts %d active and %d deleting, want %+v", i, np, active, deleting, want[np])
-				Expect(state.DerivedOf(cs.NodePools.Reader, np).Drifted).To(Equal(wantDrifted[np]),
-					"after change %d, %s counts %d drifted, want %d", i, np, state.DerivedOf(cs.NodePools.Reader, np).Drifted, wantDrifted[np])
+				Expect(statetest.DerivedOf(cs.NodePools.Reader, np).Drifted).To(Equal(wantDrifted[np]),
+					"after change %d, %s counts %d drifted, want %d", i, np, statetest.DerivedOf(cs.NodePools.Reader, np).Drifted, wantDrifted[np])
 			}
 		}
 	})

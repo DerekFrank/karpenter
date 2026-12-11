@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/awslabs/operatorpkg/state"
+	"github.com/awslabs/operatorpkg/state/statetest"
 	"k8s.io/apimachinery/pkg/types"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/virtualpods"
@@ -2506,7 +2507,7 @@ func expectPriced() {
 		g.Expect(costs).ToNot(BeEmpty(), "the priced NodeClaims")
 		for name, cost := range costs {
 			// The NodePool sums its NodeClaims' prices in millionths, each rounded.
-			g.Expect(state.DerivedOf(cs.NodePools.Reader, name).Cost.PerHour()).To(BeNumerically("~", cost, float64(counts[name])*1e-6), name)
+			g.Expect(statetest.DerivedOf(cs.NodePools.Reader, name).Cost.PerHour()).To(BeNumerically("~", cost, float64(counts[name])*1e-6), name)
 		}
 	}).Should(Succeed())
 }
