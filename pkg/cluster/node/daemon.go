@@ -130,8 +130,8 @@ func taintsOf(_ string, e Entry) []taint {
 }
 
 // scheduleFilter is a DaemonSet's post-filter of the Nodes its label selectors find: whether its pods schedule to a
-// Node, by its taints and labels, as Template.Schedules decides. It registers every Term of the taint index, as a
-// DaemonSet may not tolerate a taint it can't name.
+// Node, by its taints and labels, as Template.Schedules decides. It Reads the taint index, every value of which it
+// registers on, as a DaemonSet may not tolerate a taint it can't name.
 type scheduleFilter struct {
 	template daemonset.Template
 	taints   *state.Index[string, *corev1.Node, Derived, taint]
@@ -141,7 +141,7 @@ func (f scheduleFilter) Matches(_ string, e Entry) bool {
 	return f.template.Schedules(e.Object.Spec.Taints, e.Object.Labels)
 }
 
-func (f scheduleFilter) Terms() []state.Term { return []state.Term{state.AnyTerm(f.taints)} }
+func (f scheduleFilter) Reads() []any { return []any{f.taints} }
 
 // Equal compares what Matches reads of the Template: whether it schedules to the same Nodes.
 func (f scheduleFilter) Equal(o scheduleFilter) bool {

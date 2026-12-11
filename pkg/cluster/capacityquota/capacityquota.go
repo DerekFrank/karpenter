@@ -286,10 +286,10 @@ type quotaFilter struct{ view nodeclaim.NodeView }
 // Matches returns whether the quota's enforced quota, as the store holds it, selects the node.
 func (q quotaFilter) Matches(_ string, e Entry) bool { return selects(e.Derived.Enforced, q.view) }
 
-func (q quotaFilter) Terms() []state.Term { return enforcedTerms }
+func (q quotaFilter) Reads() []any { return enforcedReads }
 
-// enforcedTerms are every quotaFilter's Terms, shared, never changed: any quota's enforced quota.
-var enforcedTerms = []state.Term{state.AnyTerm(byEnforced)}
+// enforcedReads are every quotaFilter's Reads, shared, never changed: the index of each quota's enforced quota.
+var enforcedReads = []any{byEnforced}
 
 // Equal compares what Selects reads of the views: whether each is complete, and the Node's requirements, by reference,
 // for a complete one, or the NodeClaim's spec.requirements for one that isn't, so that a write of the node that leaves
