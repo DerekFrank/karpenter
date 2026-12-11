@@ -160,14 +160,14 @@ func (c *Controller) nodeClaimChanges() source.SyncingSource {
 // update, such as nodepool.counter's on every NodeClaim change, doesn't wake them. The NodeClaims are those the NodeClaim
 // store's index by NodePool label holds when the NodePool wakes, which holds them after the NodePool's gone too.
 func (c *Controller) nodePoolChanges() source.SyncingSource {
-	return state.Mapped(c.nodePools.Source(state.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) nodePoolSpec {
+	return c.nodePools.Source(state.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) nodePoolSpec {
 		return nodePoolSpec{
 			Managed:     nodepoolutils.IsManaged(e.Object, c.cloudProvider),
 			Generation:  e.Object.Generation,
 			Hash:        e.Object.Annotations[v1.NodePoolHashAnnotationKey],
 			HashVersion: e.Object.Annotations[v1.NodePoolHashVersionAnnotationKey],
 		}
-	})), func(r reconcile.Request) []reconcile.Request {
+	}), func(r reconcile.Request) []reconcile.Request {
 		var reqs []reconcile.Request
 		for name := range clusternodeclaim.ByNodePool.List(c.nodeClaims.Reader, r.Name, client.UnsafeDisableDeepCopy) {
 			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})

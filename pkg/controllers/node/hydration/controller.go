@@ -140,13 +140,13 @@ func (c *Controller) nodeLabels() source.SyncingSource {
 	keys := lo.Map(c.cloudProvider.GetSupportedNodeClasses(), func(nc status.Object, _ int) string {
 		return v1.NodeClassLabelKey(object.GVK(nc).GroupKind())
 	})
-	return karpenterstate.Mapped(c.nodes.Source(karpenterstate.SubsetOf(c.nodes, func(_ string, e clusternode.Entry) nodeClassLabels {
+	return c.nodes.Source(karpenterstate.SubsetOf(c.nodes, func(_ string, e clusternode.Entry) nodeClassLabels {
 		labels := nodeclaim.ViewOfNode(e).Labels()
 		return nodeClassLabels{Labels: lo.Map(keys, func(key string, _ int) nodeClassLabel {
 			value, labeled := labels[key]
 			return nodeClassLabel{Labeled: labeled, Value: value}
 		})}
-	})), func(r reconcile.Request) []reconcile.Request {
+	}), func(r reconcile.Request) []reconcile.Request {
 		e, ok := c.nodes.Get(r.Name, client.UnsafeDisableDeepCopy)
 		if !ok || e.Object == nil {
 			return nil

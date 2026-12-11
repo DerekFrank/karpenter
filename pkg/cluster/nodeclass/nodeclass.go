@@ -186,22 +186,16 @@ func Source[T state.Equaler[T]](n *Stores, on func(v1.NodeClassReference, Entry)
 // NamedSources are each kind's store's Source, which enqueues each NodeClass, by name, that appears, goes, or whose on
 // changes: a request names a NodeClass of each kind of that name, for a controller keyed by NodeClass name, which
 // watches each source, and whose workqueue folds a name more than one enqueues. With mapTo, each request is enqueued as
-// the requests mapTo maps it to, as state.Mapped maps them. Wake can't fold them.
+// the requests mapTo maps it to, as a store's Source with mapTo enqueues them. Wake can't fold them.
 func NamedSources[T state.Equaler[T]](n *Stores, on func(v1.NodeClassReference, Entry) T, mapTo ...func(reconcile.Request) []reconcile.Request) []source.SyncingSource {
-	srcs := sources(n, on)
-	for i, src := range srcs {
-		for _, to := range mapTo {
-			srcs[i] = state.Mapped(src, to)
-		}
-	}
-	return srcs
+	return sources(n, on, mapTo...)
 }
 
-// sources are each kind's store's Source, narrowed to on.
-func sources[T state.Equaler[T]](n *Stores, on func(v1.NodeClassReference, Entry) T) []source.SyncingSource {
+// sources are each kind's store's Source, narrowed to on, with mapTo.
+func sources[T state.Equaler[T]](n *Stores, on func(v1.NodeClassReference, Entry) T, mapTo ...func(reconcile.Request) []reconcile.Request) []source.SyncingSource {
 	srcs := make([]source.SyncingSource, len(n.kinds))
 	for i, k := range n.kinds {
-		srcs[i] = k.Store.Source(state.SubsetOf(k.Store.Reader, func(name string, e Entry) T { return on(k.Ref(name), e) }))
+		srcs[i] = k.Store.Source(state.SubsetOf(k.Store.Reader, func(name string, e Entry) T { return on(k.Ref(name), e) }), mapTo...)
 	}
 	return srcs
 }
