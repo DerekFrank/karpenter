@@ -491,6 +491,9 @@ func (p *Provisioner) NewScheduler(
 
 	instanceTypes := map[string][]*cloudprovider.InstanceType{}
 	for _, np := range nodePools {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// A NodePool whose NodeClass's instance types failed to publish, or whose NodeClass doesn't exist, is skipped, so
 		// that one broken NodeClass doesn't block every NodePool. The provisioner's pass waits out a pending one first
 		// (awaitingInstanceTypes); a simulation that runs meanwhile skips it too.
@@ -550,7 +553,12 @@ func (p *Provisioner) NewScheduler(
 			deletingNodeNames.Insert(name)
 		}
 	}
-	return scheduler.NewScheduler(ctx, p.lookup, nodePools, deletingNodeNames, p.nodePools.Reader, p.capacityQuotas.Reader, nodeViews, topology, instanceTypes, daemonSetPods, p.recorder, p.clock, volumeReqs, allocator, deletingPodUIDs, predictionStore, opts...), nil
+	s := scheduler.NewScheduler(ctx, p.lookup, nodePools, deletingNodeNames, p.nodePools.Reader, p.capacityQuotas.Reader, nodeViews, topology, instanceTypes, daemonSetPods, p.recorder, p.clock, volumeReqs, allocator, deletingPodUIDs, predictionStore, opts...)
+	// A scheduler built on a done ctx is partial.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 // ExistingNodes returns the nodes the scheduler schedules onto, active, and the nodes going away, whose pods

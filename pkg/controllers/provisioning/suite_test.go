@@ -535,6 +535,38 @@ var _ = Describe("Provisioning", func() {
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
 		})
 	})
+	It("should return promptly from a long pass once its context is canceled", func() {
+		// Many NodePools, all but one tainted against the pods, as a multi-tenant cluster has, each with many instance
+		// types: a pass spends most of its time on the NodePools, before it schedules a pod.
+		cloudProvider.SetInstanceTypes(fake.InstanceTypes(400))
+		var objs []client.Object
+		for i := range 500 {
+			np := test.NodePool()
+			if i > 0 {
+				np.Spec.Template.Spec.Taints = []corev1.Taint{{Key: "tenant", Value: fmt.Sprint(i), Effect: corev1.TaintEffectNoSchedule}}
+			}
+			objs = append(objs, np)
+		}
+		for range 50 {
+			objs = append(objs, test.UnschedulablePod())
+		}
+		ExpectApplied(ctx, env.Client, objs...)
+		Eventually(func() int { return len(prov.GetPendingPods(ctx)) }).Should(Equal(50))
+
+		start := time.Now()
+		_, err := prov.Schedule(ctx)
+		Expect(err).ToNot(HaveOccurred())
+		full := time.Since(start)
+
+		canceled, cancel := context.WithCancel(ctx)
+		defer cancel()
+		time.AfterFunc(full/10, cancel)
+		start = time.Now()
+		_, err = prov.Schedule(canceled)
+		elapsed := time.Since(start)
+		Expect(err).To(MatchError(context.Canceled))
+		Expect(elapsed).To(BeNumerically("<", full/2), "want the pass canceled a tenth of the way in to return well before an uncanceled one, %s", full)
+	})
 	It("should run a bounded number of reconciles for a burst of 1000 instance type changes, and one after the last", func() {
 		const period = provisioning.CapacityWakePeriod
 		wakes := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())

@@ -82,13 +82,17 @@ func NewTopology(
 	pending []*corev1.Pod,
 	opts ...Options,
 ) (*Topology, error) {
+	domainGroups, err := buildDomainGroups(ctx, nodePools, instanceTypes)
+	if err != nil {
+		return nil, err
+	}
 	t := &Topology{
 		lookup:                lookups,
 		preferencePolicy:      option.Resolve(opts...).preferencePolicy,
 		nodes:                 nodes,
 		pods:                  pods,
 		nodeViews:             nodeViews,
-		domainGroups:          buildDomainGroups(nodePools, instanceTypes),
+		domainGroups:          domainGroups,
 		topologyGroups:        map[uint64]*TopologyGroup{},
 		inverseTopologyGroups: map[uint64]*TopologyGroup{},
 		excludedPods:          sets.New[string](),
@@ -103,6 +107,9 @@ func NewTopology(
 
 	errs := t.updateInverseAffinities(ctx)
 	for i := range pending {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		errs = multierr.Append(errs, t.Update(ctx, pending[i]))
 	}
 	if errs != nil {
@@ -111,12 +118,17 @@ func NewTopology(
 	return t, nil
 }
 
-func buildDomainGroups(nodePools []*v1.NodePool, instanceTypes map[string][]*cloudprovider.InstanceType) map[string]TopologyDomainGroup {
+// buildDomainGroups returns the domains each topology key has across the NodePools' instance types. It returns ctx's
+// error once ctx is done, checked for each NodePool, as each costs a pass over its instance types.
+func buildDomainGroups(ctx context.Context, nodePools []*v1.NodePool, instanceTypes map[string][]*cloudprovider.InstanceType) (map[string]TopologyDomainGroup, error) {
 	nodePoolIndex := lo.SliceToMap(nodePools, func(np *v1.NodePool) (string, *v1.NodePool) {
 		return np.Name, np
 	})
 	domainGroups := map[string]TopologyDomainGroup{}
 	for npName, its := range instanceTypes {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		np := nodePoolIndex[npName]
 		for _, it := range its {
 			// We need to intersect the instance type requirements with the current nodePool requirements.  This
@@ -148,7 +160,7 @@ func buildDomainGroups(nodePools []*v1.NodePool, instanceTypes map[string][]*clo
 			}
 		}
 	}
-	return domainGroups
+	return domainGroups, nil
 }
 
 // topologyError allows lazily generating the error string in the topology error.  If a pod fails to schedule, most often
@@ -322,6 +334,10 @@ func (t *Topology) Unregister(topologyKey string, domain string) {
 func (t *Topology) updateInverseAffinities(ctx context.Context) error {
 	var errs error
 	clusternode.ForPodsWithAntiAffinity(t.nodes, func(pod *corev1.Pod, node *corev1.Node) bool {
+		if err := ctx.Err(); err != nil {
+			errs = err
+			return false
+		}
 		// don't count the pod we are excluding
 		if t.excludedPods.Has(string(pod.UID)) {
 			return true

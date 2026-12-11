@@ -147,6 +147,9 @@ var IsConsolidationSimulation = func(opts *options) {
 	opts.enforceConsolidateAfter = true
 }
 
+// NewScheduler builds a scheduler for the NodePools and nodes. Once ctx is done it stops building, checked for each
+// NodePool, template and node, so the scheduler it returns is partial: Solve stops at its first pod for it, and returns
+// ctx's error.
 func NewScheduler(
 	ctx context.Context,
 	lookups *lookup.Lookup,
@@ -189,6 +192,9 @@ func NewScheduler(
 	// Pre-filter instance types eligible for NodePools to reduce work done during scheduling loops for pods
 	// if no templates remain, we still want to build the scheduler so that Karpenter can ack pods which can schedule to existing and in-flight capacity
 	templates := lo.FilterMap(pools, func(np *v1.NodePool, _ int) (*NodeClaimTemplate, bool) {
+		if ctx.Err() != nil {
+			return nil, false
+		}
 		var err error
 		nct := NewNodeClaimTemplate(np)
 		nct.InstanceTypeOptions, _, err = filterInstanceTypesByRequirements(instanceTypes[np.Name], nct.Requirements, &corev1.Pod{}, corev1.ResourceList{}, []DaemonOverheadGroup{{InstanceTypes: instanceTypes[np.Name], HostPortUsage: scheduling.NewHostPortUsage()}}, corev1.ResourceList{}, minValuesPolicy == karpopts.MinValuesPolicyBestEffort)
@@ -541,6 +547,10 @@ func (s *Scheduler) Solve(ctx context.Context, pods []*corev1.Pod) (Results, err
 				log.FromContext(ctx).V(1).WithValues("duration", s.clock.Since(startTime).Truncate(time.Second), "scheduling-id", string(s.uuid)).Info("scheduling simulation timed out")
 				break
 			}
+			// A canceled simulation stops, as a timed out one does, and returns ctx's error.
+			if errors.Is(err, context.Canceled) {
+				break
+			}
 			podErrors[pod] = err
 			if e := s.topology.Update(ctx, pod); e != nil && !errors.Is(e, context.DeadlineExceeded) {
 				log.FromContext(ctx).Error(e, "failed updating topology")
@@ -867,6 +877,9 @@ func (s *Scheduler) calculateExistingNodeClaims(ctx context.Context, nodeViews [
 	ignoreDRA := karpopts.FromContext(ctx).IgnoreDRARequests
 	// create our existing nodes
 	for _, node := range nodeViews {
+		if ctx.Err() != nil {
+			return
+		}
 		taints := node.Taints()
 		// A node whose labels and taints are its Node's own reads the daemon overhead derived onto the Node's entry; one
 		// in flight, or uninitialized, whose view leaves out taints its Node is yet to clear, computes it from the pass's
@@ -1056,6 +1069,9 @@ func buildDaemonOverheadGroups(ctx context.Context, store *prediction.Store, nod
 		requirements[i] = daemonRequirements(p)
 	}
 	return lo.SliceToMap(nodeClaimTemplates, func(nct *NodeClaimTemplate) (*NodeClaimTemplate, []DaemonOverheadGroup) {
+		if ctx.Err() != nil {
+			return nct, nil
+		}
 		var tolerated []int
 		for i, p := range daemonSetPods {
 			if ignoreDRA && pod.HasDRARequirements(p) {
