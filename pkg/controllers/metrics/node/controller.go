@@ -18,27 +18,24 @@ package node
 
 import (
 	"context"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
-	"github.com/awslabs/operatorpkg/reconciler"
-	"github.com/awslabs/operatorpkg/singleton"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/util/sets"
-	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/controllers/state"
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
+	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/metrics"
-	"sigs.k8s.io/karpenter/pkg/operator/injection"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -57,22 +54,63 @@ var (
 	managedLabel   = opmetrics.Label{Name: managed, Help: "Whether the node is managed by Karpenter.", Values: metrics.BoolValues}
 )
 
+// The node gauges are built at scrape time from cluster state's stores, by the Collector Register registers.
 var (
-	Allocatable         opmetrics.GaugeMetric
-	TotalPodRequests    opmetrics.GaugeMetric
-	TotalPodLimits      opmetrics.GaugeMetric
-	TotalDaemonRequests opmetrics.GaugeMetric
-	TotalDaemonLimits   opmetrics.GaugeMetric
-	SystemOverhead      opmetrics.GaugeMetric
-	Lifetime            opmetrics.GaugeMetric
-	ClusterUtilization  opmetrics.GaugeMetric
+	// ClusterStateNodesCount is how many nodes cluster state reads: the launched NodeClaims, and the unmanaged Nodes.
+	ClusterStateNodesCount = metrics.NewCollectedGauge(
+		prometheus.GaugeOpts{
+			Namespace: metrics.Namespace,
+			Subsystem: "cluster_state",
+			Name:      "node_count",
+			Help:      "Current count of nodes in cluster state",
+		},
+		[]opmetrics.Label{},
+		opmetrics.GA,
+	)
+	// ClusterStateSynced and ClusterStateUnsyncedTimeSeconds are built by their own Collector, which emits while the
+	// stores are unsynced.
+	ClusterStateSynced = metrics.NewCollectedGauge(
+		prometheus.GaugeOpts{
+			Namespace: metrics.Namespace,
+			Subsystem: "cluster_state",
+			Name:      "synced",
+			Help:      "Returns 1 if cluster state is synced and 0 otherwise. Synced checks that nodeclaims and nodes that are stored in the APIServer have the same representation as Karpenter's cluster state",
+		},
+		[]opmetrics.Label{},
+		opmetrics.GA,
+	)
+	ClusterStateUnsyncedTimeSeconds = metrics.NewCollectedGauge(
+		prometheus.GaugeOpts{
+			Namespace: metrics.Namespace,
+			Subsystem: "cluster_state",
+			Name:      "unsynced_time_seconds",
+			Help:      "The time for which cluster state is not synced",
+		},
+		[]opmetrics.Label{},
+		opmetrics.GA,
+	)
+	Allocatable         *metrics.CollectedGauge
+	TotalPodRequests    *metrics.CollectedGauge
+	TotalPodLimits      *metrics.CollectedGauge
+	TotalDaemonRequests *metrics.CollectedGauge
+	TotalDaemonLimits   *metrics.CollectedGauge
+	SystemOverhead      *metrics.CollectedGauge
+	Lifetime            *metrics.CollectedGauge
+	ClusterUtilization  *metrics.CollectedGauge
+
+	// wellKnownLabels are the node labels the gauges carry, each with its metric label name, in the order of the
+	// gauges' Labels.
+	wellKnownLabels []wellKnownLabel
 )
 
+type wellKnownLabel struct{ key, name string }
+
 // Initialize metrics at runtime to ensure cloud provider's well-known labels are properly
-// injected, preventing race conditions in dependency ordering during label injection for global variable. .
+// injected, preventing race conditions in dependency ordering during label injection for global variable.
 func initializeMetrics() {
-	Allocatable = opmetrics.NewPrometheusGauge(
-		crmetrics.Registry,
+	wellKnownLabels = getWellKnownLabels()
+	// Each gauge is a literal metrics.NewCollectedGauge call, which the docs generator reads.
+	Allocatable = metrics.NewCollectedGauge(
 		prometheus.GaugeOpts{
 			Namespace: metrics.Namespace,
 			Subsystem: metrics.NodeSubsystem,
@@ -82,8 +120,7 @@ func initializeMetrics() {
 		nodeLabelNamesWithResourceType(),
 		opmetrics.Beta,
 	)
-	TotalPodRequests = opmetrics.NewPrometheusGauge(
-		crmetrics.Registry,
+	TotalPodRequests = metrics.NewCollectedGauge(
 		prometheus.GaugeOpts{
 			Namespace: metrics.Namespace,
 			Subsystem: metrics.NodeSubsystem,
@@ -93,8 +130,7 @@ func initializeMetrics() {
 		nodeLabelNamesWithResourceType(),
 		opmetrics.Beta,
 	)
-	TotalPodLimits = opmetrics.NewPrometheusGauge(
-		crmetrics.Registry,
+	TotalPodLimits = metrics.NewCollectedGauge(
 		prometheus.GaugeOpts{
 			Namespace: metrics.Namespace,
 			Subsystem: metrics.NodeSubsystem,
@@ -104,8 +140,7 @@ func initializeMetrics() {
 		nodeLabelNamesWithResourceType(),
 		opmetrics.Beta,
 	)
-	TotalDaemonRequests = opmetrics.NewPrometheusGauge(
-		crmetrics.Registry,
+	TotalDaemonRequests = metrics.NewCollectedGauge(
 		prometheus.GaugeOpts{
 			Namespace: metrics.Namespace,
 			Subsystem: metrics.NodeSubsystem,
@@ -115,8 +150,7 @@ func initializeMetrics() {
 		nodeLabelNamesWithResourceType(),
 		opmetrics.Beta,
 	)
-	TotalDaemonLimits = opmetrics.NewPrometheusGauge(
-		crmetrics.Registry,
+	TotalDaemonLimits = metrics.NewCollectedGauge(
 		prometheus.GaugeOpts{
 			Namespace: metrics.Namespace,
 			Subsystem: metrics.NodeSubsystem,
@@ -126,8 +160,7 @@ func initializeMetrics() {
 		nodeLabelNamesWithResourceType(),
 		opmetrics.Beta,
 	)
-	SystemOverhead = opmetrics.NewPrometheusGauge(
-		crmetrics.Registry,
+	SystemOverhead = metrics.NewCollectedGauge(
 		prometheus.GaugeOpts{
 			Namespace: metrics.Namespace,
 			Subsystem: metrics.NodeSubsystem,
@@ -137,8 +170,7 @@ func initializeMetrics() {
 		nodeLabelNamesWithResourceType(),
 		opmetrics.Beta,
 	)
-	Lifetime = opmetrics.NewPrometheusGauge(
-		crmetrics.Registry,
+	Lifetime = metrics.NewCollectedGauge(
 		prometheus.GaugeOpts{
 			Namespace: metrics.Namespace,
 			Subsystem: metrics.NodeSubsystem,
@@ -148,8 +180,7 @@ func initializeMetrics() {
 		nodeLabelNames(),
 		opmetrics.Alpha,
 	)
-	ClusterUtilization = opmetrics.NewPrometheusGauge(
-		crmetrics.Registry,
+	ClusterUtilization = metrics.NewCollectedGauge(
 		prometheus.GaugeOpts{
 			Namespace: metrics.Namespace,
 			Subsystem: "cluster",
@@ -162,20 +193,14 @@ func initializeMetrics() {
 }
 
 func nodeLabelNamesWithResourceType() []opmetrics.Label {
-	return append(
-		nodeLabelNames(),
-		metrics.ResourceType,
-	)
+	return append(nodeLabelNames(), metrics.ResourceType)
 }
 
+// nodeLabelNames are the per-node dimensions: the well-known labels, which include the NodePool label and are
+// self-describing so are wrapped without help text, then the node's name, phase and whether it's managed.
 func nodeLabelNames() []opmetrics.Label {
 	return append(
-		// WellKnownLabels includes the nodepool label, so we don't need to add it as its own item here.
-		// If we do, prometheus will panic since there would be duplicate labels.
-		// The well-known labels are self-describing, so they are wrapped without help text.
-		lo.Map(sets.New(lo.Values(getWellKnownLabels())...).UnsortedList(), func(l string, _ int) opmetrics.Label {
-			return opmetrics.Label{Name: l}
-		}),
+		lo.Map(wellKnownLabels, func(l wellKnownLabel, _ int) opmetrics.Label { return opmetrics.Label{Name: l.name} }),
 		nodeNameLabel,
 		nodePhaseLabel,
 		managedLabel,
@@ -183,141 +208,157 @@ func nodeLabelNames() []opmetrics.Label {
 }
 
 type Controller struct {
-	cluster     *state.Cluster
-	metricStore *metrics.Store
+	nodeClaims *karpentercluster.NodeClaims
+	nodes      *clusternode.Store
+	// clusters holds the node count ClusterStateNodesCount publishes, the cluster entry's LaunchedNodeClaims and
+	// UnmanagedNodes.
+	clusters *karpentercluster.Clusters
+	// created is when the controller was built, from which ClusterStateUnsyncedTimeSeconds counts until the stores sync.
+	created time.Time
 }
 
-func NewController(cluster *state.Cluster) *Controller {
+// nodeCount is how many nodes cluster state reads: the launched NodeClaims, and the unmanaged Nodes.
+func (c *Controller) nodeCount() int {
+	cluster, _ := c.clusters.Get(karpentercluster.TheCluster)
+	counts := cluster.Derived
+	return counts.LaunchedNodeClaims + counts.UnmanagedNodes
+}
+
+// NewController returns the node metrics, which read the managed nodes from the NodeClaim store, the unmanaged Nodes
+// from the Node store and the node count from the cluster entry at scrape time.
+func NewController(nodeClaims *karpentercluster.NodeClaims, nodes *clusternode.Store, clusters *karpentercluster.Clusters) *Controller {
 	initializeMetrics()
-	return &Controller{
-		cluster:     cluster,
-		metricStore: metrics.NewStore(),
-	}
-}
-
-func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
-	ctx = injection.WithControllerName(ctx, c.Name()) //nolint:ineffassign,staticcheck
-
-	nodes := lo.Reject(c.cluster.DeepCopyNodes(), func(n *state.StateNode, _ int) bool {
-		return n.Node == nil
-	})
-
-	// Build per-node metrics
-	metricsMap := lo.SliceToMap(nodes, func(n *state.StateNode) (string, []*metrics.StoreMetric) {
-		return client.ObjectKeyFromObject(n.Node).String(), buildMetrics(n)
-	})
-
-	// Build cluster level metric
-	metricsMap["clusterUtilization"] = buildClusterUtilizationMetric(nodes)
-
-	c.metricStore.ReplaceAll(metricsMap)
-
-	return reconciler.Result{RequeueAfter: time.Second * 5}, nil
+	return &Controller{nodeClaims: nodeClaims, nodes: nodes, clusters: clusters, created: time.Now()}
 }
 
 func (c *Controller) Name() string {
 	return "metrics.node"
 }
 
-func (c *Controller) Register(_ context.Context, m manager.Manager) error {
-	return controllerruntime.NewControllerManagedBy(m).
-		Named(c.Name()).
-		WatchesRawSource(singleton.Source()).
-		Complete(singleton.AsReconciler(c))
+// Register registers the Collectors. Nothing reconciles: each scrape reads the stores.
+func (c *Controller) Register(_ context.Context, _ manager.Manager) error {
+	if err := crmetrics.Registry.Register(c.syncedCollector()); err != nil {
+		return err
+	}
+	return crmetrics.Registry.Register(c.collector())
 }
 
-func buildClusterUtilizationMetric(nodes state.StateNodes) []*metrics.StoreMetric {
+// synced returns whether the stores the node metrics read hold what the API server held when they started. The
+// NodeClaim and Node stores' sync covers the node count's Derives from them, LaunchedNodeClaims and UnmanagedNodes, which
+// swept them when cluster.New built them, so the gate doesn't wait on the cluster's entry, whose other Derives read
+// other stores.
+func (c *Controller) synced() bool { return c.nodeClaims.Synced() && c.nodes.Synced() }
 
-	// Aggregate resources allocated/utilized for all the nodes and pods inside the nodes
-	allocatableAggregate, utilizedAggregate := corev1.ResourceList{}, corev1.ResourceList{}
+// syncedCollector builds whether cluster state is synced, and for how long it hasn't been. It isn't gated on the
+// stores' sync, which is what it reports.
+func (c *Controller) syncedCollector() *metrics.Collector {
+	return metrics.NewCollector(func() bool { return true }, c.collectSynced, ClusterStateSynced, ClusterStateUnsyncedTimeSeconds)
+}
 
-	for _, node := range nodes {
-		resources.MergeInto(allocatableAggregate, node.Allocatable())
-		resources.MergeInto(utilizedAggregate, node.PodRequests())
+// collectSynced emits whether the NodeClaim and Node stores are synced, and for how long since the controller was
+// built they haven't been. A store's sync is one-way, so the unsynced time is zero from the moment they sync.
+func (c *Controller) collectSynced(emit metrics.Emit) {
+	if c.synced() {
+		emit.Gauge(ClusterStateSynced, 1)
+		emit.Gauge(ClusterStateUnsyncedTimeSeconds, 0)
+		return
 	}
+	emit.Gauge(ClusterStateSynced, 0)
+	emit.Gauge(ClusterStateUnsyncedTimeSeconds, time.Since(c.created).Seconds())
+}
 
-	res := make([]*metrics.StoreMetric, 0, len(allocatableAggregate))
+// collector builds the gauges at scrape time. It reads the stores' own objects and usage, copying none of them.
+func (c *Controller) collector() *metrics.Collector {
+	return metrics.NewCollector(
+		c.synced,
+		c.collect,
+		ClusterStateNodesCount, Allocatable, TotalPodRequests, TotalPodLimits, TotalDaemonRequests, TotalDaemonLimits, SystemOverhead, Lifetime, ClusterUtilization,
+	)
+}
 
-	for resourceName, allocatableResource := range allocatableAggregate {
+// collect emits every node gauge for the nodes cluster state reads now. It reads each node's entries once, and sums
+// allocatable and requests for the cluster's utilization as it goes.
+func (c *Controller) collect(emit metrics.Emit) {
+	emit.Gauge(ClusterStateNodesCount, float64(c.nodeCount()))
+	allocatable, utilized := corev1.ResourceList{}, corev1.ResourceList{}
+	collect := func(n karpentercluster.NodeView) {
+		collectNode(emit, n)
+		resources.MergeInto(allocatable, n.Allocatable())
+		resources.MergeInto(utilized, n.PodRequests())
+	}
+	// Each launched NodeClaim's node once its Node links to it, and each unmanaged Node.
+	for _, e := range c.nodeClaims.List(client.UnsafeDisableDeepCopy) {
+		if karpentercluster.Launched(e) && !karpentercluster.InFlight(e) {
+			collect(karpentercluster.ViewOfNodeClaim(e))
+		}
+	}
+	for _, e := range c.nodes.Unmanaged(client.UnsafeDisableDeepCopy) {
+		collect(karpentercluster.ViewOfNode(e))
+	}
+	collectClusterUtilization(emit, allocatable, utilized)
+}
 
+func collectClusterUtilization(emit metrics.Emit, allocatable, utilized corev1.ResourceList) {
+	for resourceName, allocatableResource := range allocatable {
 		if allocatableResource.Value() == 0 {
-			// This zero check may be unnecessary. I'm erring towards caution.
 			continue
 		}
-
-		utilizedResource := utilizedAggregate[resourceName]
-
+		utilizedResource := utilized[resourceName]
 		// Typecast to float before the calculation to maximize resolution
 		utilizationPercentage := 100 * lo.Ternary(
 			resourceName == corev1.ResourceCPU,
 			float64(utilizedResource.MilliValue())/float64(allocatableResource.MilliValue()),
 			float64(utilizedResource.Value())/float64(allocatableResource.Value()))
-
-		res = append(res, &metrics.StoreMetric{
-			GaugeMetric: ClusterUtilization,
-			Value:       utilizationPercentage,
-			Labels:      map[string]string{metrics.ResourceTypeLabel: resourceNameToString(resourceName)},
-		})
+		emit.Gauge(ClusterUtilization, utilizationPercentage, resourceNameToString(resourceName))
 	}
-
-	return res
 }
 
-func buildMetrics(n *state.StateNode) (res []*metrics.StoreMetric) {
-	for gaugeMetric, resourceList := range map[opmetrics.GaugeMetric]corev1.ResourceList{
-		SystemOverhead:      resources.Subtract(n.Node.Status.Capacity, n.Node.Status.Allocatable),
-		TotalPodRequests:    n.PodRequests(),
-		TotalPodLimits:      n.PodLimits(),
-		TotalDaemonRequests: n.DaemonSetRequests(),
-		TotalDaemonLimits:   n.DaemonSetLimits(),
-		Allocatable:         n.Node.Status.Allocatable,
+// collectNode emits a node's gauges. Its label values are built once, and each resource's series adds its resource
+// type.
+func collectNode(emit metrics.Emit, n karpentercluster.NodeView) {
+	node := n.Node()
+	values := nodeLabelValues(n)
+	for _, g := range []struct {
+		gauge     *metrics.CollectedGauge
+		resources corev1.ResourceList
+	}{
+		{SystemOverhead, resources.Subtract(node.Status.Capacity, node.Status.Allocatable)},
+		{TotalPodRequests, n.PodRequests()},
+		{TotalPodLimits, n.PodLimits()},
+		{TotalDaemonRequests, n.DaemonSetRequests()},
+		{TotalDaemonLimits, n.DaemonSetLimits()},
+		{Allocatable, node.Status.Allocatable},
 	} {
-		for resourceName, quantity := range resourceList {
-			res = append(res, &metrics.StoreMetric{
-				GaugeMetric: gaugeMetric,
-				Value:       lo.Ternary(resourceName == corev1.ResourceCPU, float64(quantity.MilliValue())/float64(1000), float64(quantity.Value())),
-				Labels:      getNodeLabelsWithResourceType(n, resourceNameToString(resourceName)),
-			})
+		for resourceName, quantity := range g.resources {
+			emit.Gauge(g.gauge, lo.Ternary(resourceName == corev1.ResourceCPU, float64(quantity.MilliValue())/float64(1000), float64(quantity.Value())),
+				append(values, resourceNameToString(resourceName))...)
 		}
 	}
-	return append(res,
-		&metrics.StoreMetric{
-			GaugeMetric: Lifetime,
-			Value:       time.Since(n.Node.GetCreationTimestamp().Time).Seconds(),
-			Labels:      getNodeLabels(n),
-		})
+	emit.Gauge(Lifetime, time.Since(node.GetCreationTimestamp().Time).Seconds(), values...)
 }
 
-func getNodeLabelsWithResourceType(n *state.StateNode, resourceTypeName string) prometheus.Labels {
-	metricLabels := getNodeLabels(n)
-	metricLabels[metrics.ResourceTypeLabel] = resourceTypeName
-	return metricLabels
-}
-
-func getNodeLabels(n *state.StateNode) prometheus.Labels {
-	node := n.Node
-	metricLabels := map[string]string{}
-	metricLabels[nodeName] = node.Name
-	metricLabels[nodePhase] = string(node.Status.Phase)
-	metricLabels[managed] = strconv.FormatBool(n.Managed())
-
-	// Populate well known labels
-	for wellKnownLabel, label := range getWellKnownLabels() {
-		metricLabels[label] = node.Labels[wellKnownLabel]
+// nodeLabelValues are a node's values for nodeLabelNames, in its order, with room for the resource type.
+func nodeLabelValues(n karpentercluster.NodeView) []string {
+	node := n.Node()
+	values := make([]string, 0, len(wellKnownLabels)+4)
+	for _, l := range wellKnownLabels {
+		values = append(values, node.Labels[l.key])
 	}
-	return metricLabels
+	return append(values, node.Name, string(node.Status.Phase), strconv.FormatBool(n.Managed()))
 }
 
-func getWellKnownLabels() map[string]string {
-	labels := make(map[string]string)
-	for wellKnownLabel := range v1.WellKnownLabels {
-		if parts := strings.Split(wellKnownLabel, "/"); len(parts) == 2 {
-			label := parts[1]
+// getWellKnownLabels returns the well-known node labels, each with its metric label name in snake_case, sorted and
+// deduplicated by name, since a gauge can't carry a label twice.
+func getWellKnownLabels() []wellKnownLabel {
+	byName := map[string]string{}
+	for key := range v1.WellKnownLabels {
+		if parts := strings.Split(key, "/"); len(parts) == 2 {
 			// Reformat label names to be consistent with Prometheus naming conventions (snake_case)
-			label = strings.ReplaceAll(strings.ToLower(label), "-", "_")
-			labels[wellKnownLabel] = label
+			byName[strings.ReplaceAll(strings.ToLower(parts[1]), "-", "_")] = key
 		}
 	}
+	labels := lo.MapToSlice(byName, func(name, key string) wellKnownLabel { return wellKnownLabel{key: key, name: name} })
+	sort.Slice(labels, func(i, j int) bool { return labels[i].name < labels[j].name })
 	return labels
 }
 
