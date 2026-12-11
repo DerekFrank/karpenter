@@ -258,25 +258,24 @@ func attachments(volumeAttachments volumeattachment.Reader) *state.DerivedField[
 // pod, and the drivers of the PVCs it mounts, which are on its Volumes (pod.Derived.Volumes), so that a PVC's change
 // recomputes the pods that mount it one hop later. ctx carries the options that decide a pod's disruption cost.
 func podUsage(ctx context.Context, pods pod.Reader) *state.DerivedField[types.NamespacedName, string, *corev1.Node, Derived, podContribution] {
-	return state.DerivedFieldOf[string, *corev1.Node](pod.UsageInputsSubset.In(pods), podNodeKey, podContributionOf(ctx),
+	return state.DerivedFieldOf[string, *corev1.Node](state.SubsetOf(pods, pod.UsageInputsOf), podNodeKey, podContributionOf(ctx),
 		Fields.Usage)
 }
 
-// RepairSource is the Node store narrowed to RepairMatches. It enqueues every Node it holds, by name, then each managed
-// one whose count of matches changes.
-func RepairSource(nodes Reader) source.SyncingSource { return nodes.Source(RepairMatches.In(nodes)) }
-
-// RepairMatches is how many repair policies each managed Node's conditions match, which disruption's repair reads from
-// the Node's entry by following its NodeClaim's link, and 0 for an unmanaged Node. Its In is its Subset of a Node store.
-var RepairMatches = state.SubsetSpec[string, *corev1.Node, Derived, repairMatches]{Of: repairMatchesOf}
+// RepairSource is the Node store narrowed to how many repair policies each managed Node's conditions match, which
+// disruption's repair reads from the Node's entry by following its NodeClaim's link, and 0 for an unmanaged Node. It
+// enqueues every Node it holds, by name, then each managed one whose count of matches changes.
+func RepairSource(nodes Reader) source.SyncingSource {
+	return nodes.Source(state.SubsetOf(nodes, repairMatchesOf))
+}
 
 // repairMatches is how many repair policies a managed Node's conditions match.
-type repairMatches int
-
-func (r repairMatches) Equal(o repairMatches) bool { return r == o }
+//
+// +state:equal
+type repairMatches struct{ n int }
 
 func repairMatchesOf(_ string, e Entry) repairMatches {
-	return repairMatches(lo.Ternary(OwnerNodeClaim(e.Object) == "", 0, len(e.Derived.RepairPolicyMatches)))
+	return repairMatches{n: lo.Ternary(OwnerNodeClaim(e.Object) == "", 0, len(e.Derived.RepairPolicyMatches))}
 }
 
 // ForPodsWithAntiAffinity calls fn with each pod with required anti-affinity terms bound to a tracked Node, and the

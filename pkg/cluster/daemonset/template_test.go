@@ -40,7 +40,7 @@ var _ = ginkgo.Describe("Template", func() {
 		}
 	}
 	templateOfDaemonSet := func(ds *appsv1.DaemonSet, latest Latest) Template {
-		return templateOf(types.NamespacedName{Namespace: ds.Namespace, Name: ds.Name}, Entry{Object: ds, Derived: Derived{Latest: latest}})
+		return TemplateOf(types.NamespacedName{Namespace: ds.Namespace, Name: ds.Name}, Entry{Object: ds, Derived: Derived{Latest: latest}})
 	}
 	ginkgo.It("should schedule like another Template only with the same tolerations, node selector and affinity", func() {
 		ds := daemonSet("a", 1, "1")

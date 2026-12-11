@@ -85,3 +85,8 @@ var NodeFields = struct {
 	DaemonOverhead:    state.FieldAt(4, "node.Derived.DaemonOverhead", func(d *Derived) **DaemonOverhead { return &d.DaemonOverhead }, func(a, b *DaemonOverhead) bool { return a == b }),
 	VolumeAttachments: state.FieldAt(5, "node.Derived.VolumeAttachments", func(d *Derived) *int { return &d.VolumeAttachments }, func(a, b int) bool { return a == b }),
 }
+
+// Equal reports whether a and b are equal, field by field.
+func (a repairMatches) Equal(b repairMatches) bool {
+	return a.n == b.n
+}

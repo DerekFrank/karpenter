@@ -63,10 +63,6 @@ func ownerOf(_ types.NamespacedName, o state.Object[*corev1.Pod]) types.Namespac
 	return types.NamespacedName{}
 }
 
-// Templates is each DaemonSet's Template, which a Node's daemon overhead reads from the DaemonSet's side: each
-// DaemonSet's selector resolves the Nodes it schedules to. Its In is its Subset of a DaemonSet store.
-var Templates = state.SubsetSpec[types.NamespacedName, *appsv1.DaemonSet, Derived, Template]{Of: templateOf}
-
 // Pod returns a copy of the DaemonSet's newest pod, a sample of its current template, or nil if pods holds none: its
 // Latest pod, read by key, while pods still holds it controlled by the DaemonSet, which is the newest it holds, so that
 // a scheduling pass reads each DaemonSet in O(1) whatever its pods; and only once that pod is gone or orphaned, until a

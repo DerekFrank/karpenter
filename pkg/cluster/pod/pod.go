@@ -212,10 +212,15 @@ func ClaimsOf(pod *corev1.Pod) []types.NamespacedName {
 // pod metrics have seen of it or what the provisioner decided about it, compares two pointers and two versions, and
 // recomputes nothing.
 //
-// +state:subset=Object,Derived.Volumes
+// +state:equal
 type UsageInputs struct {
 	Pod     *corev1.Pod
 	Volumes state.Versioned[state.Map[types.NamespacedName, pvc.Driver]]
+}
+
+// UsageInputsOf is the UsageInputs of a pod's entry.
+func UsageInputsOf(_ types.NamespacedName, e Entry) UsageInputs {
+	return UsageInputs{Pod: e.Object, Volumes: state.VersionedOf(Fields.Volumes, e)}
 }
 
 // DaemonSetPod returns a copy of the DaemonSet's newest pod, a sample of its current template, or nil if cluster

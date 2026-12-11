@@ -32,12 +32,8 @@ import (
 // too, so a count's change wakes it. It's a state.Wake, which enqueues one empty request and folds into another
 // Wake, as each of its controllers folds it.
 func DisruptionSource(nodeClaims Reader) source.SyncingSource {
-	return state.Wake(nil, nodeClaims.Source(DisruptionInputs.In(nodeClaims)))
+	return state.Wake(nil, nodeClaims.Source(state.SubsetOf(nodeClaims, disruptionInputsOf)))
 }
-
-// DisruptionInputs is what disruption decides on about each NodeClaim's entry, which DisruptionSource wakes on. Its In is
-// its Subset of a NodeClaim store.
-var DisruptionInputs = state.SubsetSpec[string, *v1.NodeClaim, Derived, disruptionInputs]{Of: disruptionInputsOf}
 
 // disruptionInputs are what disruption decides on about each NodeClaim's entry: whether it's a node yet and linked to
 // its Node, and the conditions and holds that make it a candidate or keep it from being one; and of its Node, whether

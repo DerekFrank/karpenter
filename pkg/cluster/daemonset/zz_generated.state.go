@@ -72,3 +72,10 @@ func (x latestContribution) Covers(latestContribution) bool {
 	var none types.NamespacedName
 	return x.pod != none
 }
+
+// Equal reports whether a and b are equal, field by field.
+func (a Template) Equal(b Template) bool {
+	return a.sampled == b.sampled &&
+		a.spec.Equal(b.spec) &&
+		maps.EqualFunc(a.latest, b.latest, func(x, y resource.Quantity) bool { return x.Cmp(y) == 0 })
+}

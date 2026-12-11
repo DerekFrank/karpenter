@@ -19,7 +19,6 @@ package daemonset
 import (
 	"sync"
 
-	"github.com/awslabs/operatorpkg/state"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -39,14 +38,33 @@ import (
 // While Latest samples a pod, the tolerations add those the DaemonSet controller adds to every pod it creates, as the
 // pod it samples carries them; the node selector and required node affinity are the template's, which the DaemonSet
 // controller replaces on each pod with a match of its Node's name.
+//
+// +state:equal
 type Template struct {
+	spec    templateSpec
+	sampled bool
+	latest  corev1.ResourceList
+}
+
+// templateSpec is a DaemonSet's pod template, with the facts a Template computes from it.
+type templateSpec struct {
 	uid        types.UID
 	generation int64
 	daemonSet  *appsv1.DaemonSet
-	sampled    bool
-	latest     corev1.ResourceList
 	// facts are what the readers check against a node, computed once, on the first read.
 	facts *facts
+}
+
+// Equal compares the DaemonSets' UIDs, then their templates: by generation, which the API server moves with the spec
+// alone, or else semantically. The facts, computed from what it compares, aren't compared.
+func (s templateSpec) Equal(o templateSpec) bool {
+	if s.uid != o.uid {
+		return false
+	}
+	if s.daemonSet == o.daemonSet || s.generation != 0 && s.generation == o.generation {
+		return true
+	}
+	return equality.Semantic.DeepEqual(s.daemonSet.Spec.Template.Spec, o.daemonSet.Spec.Template.Spec)
 }
 
 // facts are a Template's tolerations, requirements and requests, computed once.
@@ -58,43 +76,30 @@ type facts struct {
 	dra          bool
 }
 
-func templateOf(_ types.NamespacedName, e Entry) Template {
+// TemplateOf is the Template of a DaemonSet's entry.
+func TemplateOf(_ types.NamespacedName, e Entry) Template {
 	return Template{
-		uid:        e.Object.UID,
-		generation: e.Object.Generation,
-		daemonSet:  e.Object,
-		sampled:    e.Derived.Latest.Sampled(),
-		latest:     e.Derived.Latest.Requests,
-		facts:      &facts{},
+		spec:    templateSpec{uid: e.Object.UID, generation: e.Object.Generation, daemonSet: e.Object, facts: &facts{}},
+		sampled: e.Derived.Latest.Sampled(),
+		latest:  e.Derived.Latest.Requests,
 	}
-}
-
-// Equal compares the DaemonSets' UIDs, whether each samples a pod and that pod's requests, then their templates: by
-// generation, which the API server moves with the spec alone, or else semantically.
-func (t Template) Equal(o Template) bool {
-	if t.uid != o.uid || t.sampled != o.sampled || !state.Resources(t.latest).Equal(state.Resources(o.latest)) {
-		return false
-	}
-	if t.daemonSet == o.daemonSet || t.generation != 0 && t.generation == o.generation {
-		return true
-	}
-	return equality.Semantic.DeepEqual(t.daemonSet.Spec.Template.Spec, o.daemonSet.Spec.Template.Spec)
 }
 
 func (t Template) computed() *facts {
-	t.facts.once.Do(func() {
-		spec := &t.daemonSet.Spec.Template.Spec
-		t.facts.tolerations = spec.Tolerations
+	f := t.spec.facts
+	f.once.Do(func() {
+		spec := &t.spec.daemonSet.Spec.Template.Spec
+		f.tolerations = spec.Tolerations
 		if t.sampled {
-			t.facts.tolerations = append(append([]corev1.Toleration{}, spec.Tolerations...), controllerTolerations(spec.HostNetwork)...)
-			t.facts.requests = t.latest
+			f.tolerations = append(append([]corev1.Toleration{}, spec.Tolerations...), controllerTolerations(spec.HostNetwork)...)
+			f.requests = t.latest
 		} else {
-			t.facts.requests = resources.RequestsForPods(daemonsetutils.PodForDaemonSet(t.daemonSet.DeepCopy()))
+			f.requests = resources.RequestsForPods(daemonsetutils.PodForDaemonSet(t.spec.daemonSet.DeepCopy()))
 		}
-		t.facts.requirements = Requirements(spec.NodeSelector, spec.Affinity)
-		t.facts.dra = podutils.HasDRARequirements(&corev1.Pod{Spec: *spec})
+		f.requirements = Requirements(spec.NodeSelector, spec.Affinity)
+		f.dra = podutils.HasDRARequirements(&corev1.Pod{Spec: *spec})
 	})
-	return t.facts
+	return f
 }
 
 // Requests are what one of the DaemonSet's pods requests, as resources.RequestsForPods counts it. They're shared:
@@ -114,10 +119,11 @@ func (t Template) SchedulesLike(o Template) bool {
 	if t.sampled != o.sampled {
 		return false
 	}
-	if t.daemonSet == o.daemonSet || t.uid == o.uid && t.generation != 0 && t.generation == o.generation {
+	ts, other := t.spec, o.spec
+	if ts.daemonSet == other.daemonSet || ts.uid == other.uid && ts.generation != 0 && ts.generation == other.generation {
 		return true
 	}
-	a, b := &t.daemonSet.Spec.Template.Spec, &o.daemonSet.Spec.Template.Spec
+	a, b := &ts.daemonSet.Spec.Template.Spec, &other.daemonSet.Spec.Template.Spec
 	return a.HostNetwork == b.HostNetwork &&
 		equality.Semantic.DeepEqual(a.Tolerations, b.Tolerations) && equality.Semantic.DeepEqual(a.NodeSelector, b.NodeSelector) &&
 		equality.Semantic.DeepEqual(a.Affinity, b.Affinity)
