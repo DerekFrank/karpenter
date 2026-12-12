@@ -96,8 +96,8 @@ func NewNodeClaimTemplate(nodePool *v1.NodePool) *NodeClaimTemplate {
 }
 
 // EnsureName names the NodeClaim the template creates, unless it's named already, and returns the name:
-// <nodepool>-<5 random lowercase alphanumerics>, the shape the API server's generateName gives, so that what's held for
-// the NodeClaim against its limits names it before it's created. Name each NodeClaim's own template, never one shared
+// <nodepool>-<5 random lowercase alphanumerics>, the shape the API server's generateName gives, so that the permits for
+// the NodeClaim against its limits name it before it's created. Name each NodeClaim's own template, never one shared
 // by several. A NodeClaim the template doesn't name, such as a simulation's, gets the generateName <nodepool>-.
 func (i *NodeClaimTemplate) EnsureName() string {
 	if i.Name == "" {

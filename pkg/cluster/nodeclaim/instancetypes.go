@@ -50,11 +50,11 @@ type offeringSlot struct {
 //   - each NodeClass's evaluated (InstanceTypes.evaluated) to the NodeClaims whose NodeClassRef names it.
 //
 // Each resolves in the same commit as a NodeClaim's write that moves what it reads, so a NodeClaim is never written
-// without what it reads. It returns the indexes and DerivedFields the NodeClaim store is built with.
+// without what it reads. It returns the indexes and Derivers the NodeClaim store is built with.
 func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 	opts := []state.StoreOption{state.WithIndex(byPricedInstanceType), state.WithIndex(byOffering), state.WithIndex(ByNodeClass)}
 	// A NodeClaim is priced as one instance type, so one sets its PricedInstanceType, as a Value needs.
-	opts = append(opts, state.WithDerived(state.DerivedFieldOf(instanceTypes.InstanceTypes.Reader,
+	opts = append(opts, state.WithDeriver(state.DeriverOf(instanceTypes.InstanceTypes.Reader,
 		func(key instancetype.Key, e instancetype.Entry) state.GenericSelector[string] {
 			if e.Object.InstanceType == nil {
 				return nil
@@ -66,7 +66,7 @@ func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 		},
 		Fields.PricedInstanceType)))
 	// Only an offering an overlay prices contributes, so that a NodeClaim no overlay prices holds none.
-	opts = append(opts, state.WithDerived(state.DerivedFieldOf(instanceTypes.Offerings.Reader,
+	opts = append(opts, state.WithDeriver(state.DeriverOf(instanceTypes.Offerings.Reader,
 		func(key instancetype.OfferingKey, e instancetype.OfferingEntry) state.GenericSelector[string] {
 			if e.Object.Offering == nil || len(e.Derived.PriceOverlays) == 0 {
 				return nil
@@ -80,7 +80,7 @@ func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 		Fields.PriceOverlays)))
 	// A NodeClaim has one NodeClassRef, so one NodeClass of one kind sets its NodeClassEvaluated, as a Value needs.
 	for _, k := range instanceTypes.NodeClasses.Kinds() {
-		opts = append(opts, state.WithDerived(state.DerivedFieldOf(k.Store.Reader,
+		opts = append(opts, state.WithDeriver(state.DeriverOf(k.Store.Reader,
 			func(name string, _ nodeclass.Entry) state.GenericSelector[string] {
 				return state.Containing(ByNodeClass, k.Ref(name))
 			},

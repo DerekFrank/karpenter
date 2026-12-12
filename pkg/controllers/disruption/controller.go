@@ -315,13 +315,13 @@ func (c *Controller) disrupt(ctx context.Context, disruption Method) (bool, erro
 	if err != nil {
 		// A method may have reserved for commands it returns with its error; nothing will start them.
 		for i := range cmds {
-			releaseReservations(&cmds[i])
+			surrenderPermits(&cmds[i])
 		}
 		return false, fmt.Errorf("computing disruption decision, %w", err)
 	}
 	cmds = lo.Filter(cmds, func(c Command, _ int) bool {
 		if c.Decision() == NoOpDecision {
-			releaseReservations(&c)
+			surrenderPermits(&c)
 			return false
 		}
 		return true
@@ -336,7 +336,7 @@ func (c *Controller) disrupt(ctx context.Context, disruption Method) (bool, erro
 	defer func() {
 		for i := range cmds {
 			if !attempted[i] {
-				releaseReservations(&cmds[i])
+				surrenderPermits(&cmds[i])
 			}
 		}
 	}()

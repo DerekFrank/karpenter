@@ -179,7 +179,7 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 		// Static NodePools aren't reactively scheduled, so repair can't simulate a replacement — it mirrors StaticDrift.
 		if candidate.OwnedByStaticNodePool() {
 			np := candidate.NodePool
-			e, _ := r.nodePools.Get(np.Name, state.WithoutHolds())
+			e, _ := r.nodePools.Get(np.Name, state.WithoutPermits())
 			active := e.Derived.NodeClaims.Active
 
 			// Skip until scale-down completes: a replacement would just be surplus the deprovisioner deletes.
@@ -207,22 +207,22 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 			}
 			limit, ok := np.Spec.Limits[resources.Node]
 			nodeLimit := lo.Ternary(ok, limit.Value(), int64(math.MaxInt64))
-			// Atomic accounting, not a naive count: deleting/already-reserved nodes would otherwise let repair burst
-			// past limits.nodes when commands race. A zero result reserves nothing, so the delete-only path leaks no
-			// reservation; a non-zero result's slot is consumed by the replacement staged below. Full reservations are
-			// checked first so the delete-only path never takes a slot. The reservation checks replicas again,
-			// atomically, against the nodes other reservers hold too.
-			var reservations nodepool.Reservations
+			// Atomic accounting, not a naive count: deleting/already-permitted nodes would otherwise let repair burst
+			// past limits.nodes when commands race. A zero result issues nothing, so the delete-only path leaks no
+			// permit; a non-zero result's slot is consumed by the replacement staged below. Full reservations are
+			// checked first so the delete-only path never takes a slot. The permit checks replicas again,
+			// atomically, against the nodes other controllers are permitted too.
+			var permits nodepool.ReplicaPermits
 			if !reservationsFull {
 				var overReplicas bool
-				reservations, overReplicas = r.queue.replicas.ReserveReplacements(np.Name, lo.FromPtr(np.Spec.Replicas), nodeLimit, 1)
+				permits, overReplicas = r.queue.replicas.RequestReplacementPermits(np.Name, lo.FromPtr(np.Spec.Replicas), nodeLimit, 1)
 				if overReplicas {
-					// A refusal grants nothing here, since repair wants one; release whatever was granted all the same.
-					reservations.Release()
+					// A refusal issues nothing here, since repair wants one; surrender whatever was issued all the same.
+					permits.Surrender()
 					continue
 				}
 			}
-			if len(reservations) == 0 {
+			if len(permits) == 0 {
 				// Static provisioning refuses NotReady or deleting NodePools, so terminating first there would strand
 				// the workload with no replacement.
 				refillable := np.StatusConditions(status.WithObservedOnly()).Root().IsTrue() && np.DeletionTimestamp.IsZero()
@@ -238,8 +238,8 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 					TerminateFirstReason: lo.Ternary(reservationsFull, TerminateFirstNoReservedCapacity, TerminateFirstStaticAtLimit),
 				}}, nil
 			}
-			nct.Name = reservations[0].NodeClaimName
-			result := pscheduling.Results{NewNodeClaims: []*pscheduling.NodeClaim{{NodeClaimTemplate: *nct, Reservation: reservations[0].Hold}}}
+			nct.Name = permits[0].NodeClaimName
+			result := pscheduling.Results{NewNodeClaims: []*pscheduling.NodeClaim{{NodeClaimTemplate: *nct, Permit: permits[0].Permit}}}
 			return []Command{{
 				Candidates:          []*Candidate{candidate},
 				Replacements:        replacementsFromNodeClaims(result.NewNodeClaims...),
@@ -280,13 +280,13 @@ func (r *Repair) computeCommands(ctx context.Context, disruptionBudgetMapping ma
 }
 
 // commitReboot hands the candidate to the reboot controller and returns false if it is already rebooting or deleting,
-// or if its NodePool's budget no longer allows it. It holds the reboot against the budget before it writes anything, so
-// two decisions can't both spend the budget's last disruption, and releases the hold if no patch may have written the
-// Rebooting condition.
+// or if its NodePool's budget no longer allows it. It requests a permit of the reboot against the budget before it writes
+// anything, so two decisions can't both spend the budget's last disruption, and surrenders the permit if no patch may
+// have written the Rebooting condition.
 func (r *Repair) commitReboot(ctx context.Context, candidate *Candidate) (bool, error) {
 	// Re-read the NodeClaim as the store holds it now, since the candidate's entry is from when the pass began: another
 	// decision may have started its reboot or deletion since. It copies the read, which the patches write into. It
-	// guards nothing on its own: the budget hold below admits one reboot at a time, and the optimistic locks reject a
+	// guards nothing on its own: the budget permit below admits one reboot at a time, and the optimistic locks reject a
 	// patch of a NodeClaim that changed after this read.
 	e, ok := r.nodeClaims.Get(candidate.NodeClaim.Name)
 	if !ok {
@@ -296,9 +296,9 @@ func (r *Repair) commitReboot(ctx context.Context, candidate *Candidate) (bool, 
 	if nodeClaim.StatusConditions().Get(v1.ConditionTypeRebooting).IsTrue() || !nodeClaim.DeletionTimestamp.IsZero() {
 		return false, nil
 	}
-	// A node that counts toward no budget, such as one that hasn't initialized, holds nothing and is always admitted.
-	hold := r.queue.deletion.ReserveDisruption(nodeClaim.Name, nodepool.ReservationTTL, budgetAllows(r.clock, r.Reason()))
-	if hold == nil {
+	// A node that counts toward no budget, such as one that hasn't initialized, needs no permit and is always admitted.
+	permit := r.queue.deletion.RequestDisruptionPermit(nodeClaim.Name, nodepool.PermitTTL, budgetAllows(r.clock, r.Reason()))
+	if permit == nil {
 		return false, nil
 	}
 	// Fall back to the NodeClaim TGP; no TGP means an unbounded drain.
@@ -318,7 +318,7 @@ func (r *Repair) commitReboot(ctx context.Context, candidate *Candidate) (bool, 
 	if !equality.Semantic.DeepEqual(stored.Annotations, nodeClaim.Annotations) {
 		if err := r.kubeClient.Patch(ctx, nodeClaim, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})); err != nil {
 			// The reboot isn't written however the annotation patch failed.
-			hold.Release()
+			permit.Surrender()
 			return false, err
 		}
 	}
@@ -327,7 +327,7 @@ func (r *Repair) commitReboot(ctx context.Context, candidate *Candidate) (bool, 
 	nodeClaim.StatusConditions(status.WithClock(r.clock)).SetTrueWithReason(v1.ConditionTypeDisruptionReason, string(r.Reason()), string(r.Reason()))
 	nodeClaim.StatusConditions(status.WithClock(r.clock)).SetTrueWithReason(v1.ConditionTypeRebooting, v1.RebootReasonRequested,
 		fmt.Sprintf("rebooting for %s/%s", candidate.RepairPolicyResult.Condition, candidate.RepairPolicyResult.Reason))
-	if err := writeHeld(hold, func() error {
+	if err := writePermitted(permit, func() error {
 		return r.kubeClient.Status().Patch(ctx, nodeClaim, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{}))
 	}); err != nil {
 		return false, err

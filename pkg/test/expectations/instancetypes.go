@@ -72,11 +72,9 @@ type instanceTypeFeed struct {
 
 // PublishInstanceTypes publishes the instance types cloudProvider reports for the NodeClasses named name into s, as one
 // reconcile of the instance type feed does, for a benchmark or a spec that runs no feed: only a hydrator writes cluster
-// state's instance types. The feed it reconciles claims the NodeClasses' feed status, so s runs no other feed, and it's
-// called once per s.
+// state's instance types. The feed it reconciles notes the NodeClasses' feed status through each kind's Writers.
 func PublishInstanceTypes(ctx context.Context, s karpentercluster.State, cloudProvider cloudprovider.CloudProvider, name string) error {
 	feed := instancetype.NewController(cloudProvider, s.NodeClasses, s.InstanceTypes)
-	feed.Claim()
 	_, err := feed.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 	return err
 }

@@ -158,7 +158,7 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 		publish()
 		before, _ := cs.InstanceTypes.InstanceTypes.Get(instancetype.Key{NodeClass: ref, Name: "a"})
 		var changes atomic.Int64
-		stop := statetest.Notified(state.Wake(nil, cs.InstanceTypes.InstanceTypes.Source(nil), cs.InstanceTypes.Offerings.Source(nil)), func(reconcile.Request) {
+		stop := statetest.Notified(state.WakeSource(nil, cs.InstanceTypes.InstanceTypes.Source(nil), cs.InstanceTypes.Offerings.Source(nil)), func(reconcile.Request) {
 			changes.Add(1)
 		})
 		defer stop()

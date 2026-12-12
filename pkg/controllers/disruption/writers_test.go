@@ -46,8 +46,7 @@ import (
 )
 
 // switchClient is a client.Client that writes through the client a spec last switched it to, so that the suite's
-// provisioner and queue, which claim their holds once per cluster state, can write through a failing client for one
-// spec. Use switches it until the spec ends.
+// provisioner and queue, built once per cluster state, can write through a failing client for one spec. Use switches it until the spec ends.
 type switchClient struct {
 	current atomic.Pointer[client.Client]
 }
@@ -105,17 +104,17 @@ func (s *switchClient) IsObjectNamespaced(obj runtime.Object) (bool, error) {
 
 // newProvisioner returns a provisioner over the cluster state s that writes through kubeClient, unregistered.
 func newProvisioner(s karpentercluster.State, kubeClient client.Client, predictions *prediction.Store) *provisioning.Provisioner {
-	return provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.Nodes.Reader, s.Pods, s.Cluster.Reader,
-		s.DaemonSets.Reader, s.InstanceTypes, s.NodePools, s.CapacityQuotas, env.Clock, draDevices, virtualPodCache, predictions, s.Lookup, s.PDBs.Reader, s.CapacityBuffers.Reader, s.ResourceSlices.Reader, s.PVCs.Reader)
+	return provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.NodeClaimWriters, s.Nodes.Reader, s.Pods, s.PodWriters, s.Cluster.Reader,
+		s.DaemonSets.Reader, s.InstanceTypes, s.NodePools, s.NodePoolWriters, s.CapacityQuotas, s.CapacityQuotaWriters, env.Clock, draDevices, virtualPodCache, predictions, s.Lookup, s.PDBs.Reader, s.CapacityBuffers.Reader, s.ResourceSlices.Reader, s.PVCs.Reader)
 }
 
 // buildWriters builds the provisioner, over the prediction store predictions, and the queue over cs, writing through
-// suiteClient, registers them, which claims the holds they write, and builds the disruption controller over them.
+// suiteClient, registers them, and builds the disruption controller over them.
 func buildWriters(predictions *prediction.Store) {
 	GinkgoHelper()
 	prov = newProvisioner(cs, suiteClient, predictions)
-	driftBackoff = disruption.NewDriftBackoff(env.Clock, cs.NodePools.Reader)
-	*queue = lo.FromPtr(disruption.NewQueue(suiteClient, recorder, cs.NodeClaims, cs.Nodes.Reader, cs.NodePools, env.Clock, prov, cs.Replicas, driftBackoff))
+	driftBackoff = disruption.NewDriftBackoff(env.Clock, cs.NodePools.Reader, cs.NodePoolWriters.DriftBackoff, cs.NodePoolWriters.DriftWindow)
+	*queue = lo.FromPtr(disruption.NewQueue(suiteClient, recorder, cs.NodeClaims, cs.NodeClaimWriters, cs.Nodes.Reader, cs.NodePools, cs.NodePoolWriters, env.Clock, prov, cs.Replicas, driftBackoff))
 	ExpectRegistered(ctx, env, prov, queue)
 	disruptionController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster.Reader,
 		cs.Pods.Reader, cs.InstanceTypes, cs.RepairPolicyMatcher, cs.NodePools, queue, disruption.WithMethods(NewMethodsWithNopValidator()...))

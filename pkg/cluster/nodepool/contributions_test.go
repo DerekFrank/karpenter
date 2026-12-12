@@ -60,7 +60,7 @@ var _ = ginkgo.Describe("NodePool", func() {
 			statetest.ExpectContribution(ginkgo.GinkgoT(), b, NodeClaimCounts{Active: 1}, NodeClaimCounts{Deleting: 1})
 		}
 		for _, c := range []NodeClaimCounts{{Active: 1}, {Deleting: 1}} {
-			Expect(c.Covers(NodeClaimCounts{Active: 1})).To(BeTrue(), "a NodeClaim's count covers the node held for it")
+			Expect(c.Covers(NodeClaimCounts{Active: 1})).To(BeTrue(), "a NodeClaim's count covers the node permitted for it")
 		}
 		ready := Disruption{Nodes: 1}
 		notReady := Disruption{Nodes: 1, NotReady: 1}

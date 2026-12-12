@@ -25,9 +25,9 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
-// LimitUsage is what counts against a resource limit, a NodePool's or a CapacityQuota's, and a node's or a hold's
-// contribution to it: a capacity and one resources.Node. It's its own contribution, so that what's held for a NodeClaim
-// about to be created is held on it.
+// LimitUsage is what counts against a resource limit, a NodePool's or a CapacityQuota's, and a node's or a permit's
+// contribution to it: a capacity and one resources.Node. It's its own contribution, so that what's permitted for a
+// NodeClaim about to be created is permitted on it.
 type LimitUsage struct {
 	Resources corev1.ResourceList
 }
@@ -56,9 +56,9 @@ func (u LimitUsage) Equal(o LimitUsage) bool {
 	return state.Resources(u.Resources).Equal(state.Resources(o.Resources))
 }
 
-// Covers returns whether a NodeClaim's own usage counts what was held for it, the most it could launch with: once it
+// Covers returns whether a NodeClaim's own usage counts what was permitted for it, the most it could launch with: once it
 // counts a launched capacity, a resource besides its one resources.Node, or nothing at all, as a NodeClaim that's
-// deleting does, which never will. Until then what's held counts in its place. A capacity of resources.Node alone,
+// deleting does, which never will. Until then its permit counts in its place. A capacity of resources.Node alone,
 // which no provider reports, reads as uncounted.
 func (u LimitUsage) Covers(LimitUsage) bool {
 	_, node := u.Resources[resources.Node]

@@ -58,8 +58,8 @@ type NodeView struct {
 	requirements scheduling.SharedRequirements
 	// daemonOverhead is the Node's derived daemon overhead, nil without a Node.
 	daemonOverhead *node.DaemonOverhead
-	// deleting is the NodeClaim entry's Derived.Deleting: whether the disruption queue holds the managed node marked
-	// for deletion, or the self-DerivedField saw its NodeClaim deleted.
+	// deleting is the NodeClaim entry's Derived.Deleting: whether the disruption queue has the managed node marked
+	// for deletion, or the self-Deriver saw its NodeClaim deleted.
 	deleting bool
 	// relinking is whether the NodeClaim's entry links a Node the Node store no longer holds (ViewOfNodeClaim).
 	relinking bool
@@ -108,7 +108,7 @@ func LinkedNodeEntry(e Entry, nodes node.Reader) (node.Entry, bool) {
 // LinkedViewOfNodeClaim returns the view of a managed node from its NodeClaim's entry alone: its NodeClaim, its
 // deletion mark, and the Node its entry links and that Node's requirements, without the usage, CSI drivers and daemon
 // overhead on the Node's entry, for a reader of the node's identity, labels, conditions and deletion, such as a
-// DerivedField of the NodeClaim's entry. Reading its usage panics: read that through ViewOfNodeClaim.
+// Deriver of the NodeClaim's entry. Reading its usage panics: read that through ViewOfNodeClaim.
 func LinkedViewOfNodeClaim(e Entry) NodeView {
 	return NodeView{nodeClaim: e.Object, node: e.Derived.Linked.Node, requirements: e.Derived.Linked.Requirements,
 		deleting: bool(e.Derived.Deleting)}

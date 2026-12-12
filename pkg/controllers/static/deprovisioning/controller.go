@@ -80,8 +80,8 @@ type Controller struct {
 
 // activeNodeClaims are a static NodePool's active NodeClaims, which are what it deprovisions down to, and its replicas.
 // The count comes from NodePools, where a NodeClaim stops being active once it's deleting or disrupted. The Source
-// compares it held and without holds, and Reconcile reads it without, so a replacement held for that becomes a real
-// NodeClaim, which moves only the count without holds, wakes it. Static is whether the NodePool is a static NodePool
+// compares it with and without permits, and Reconcile reads it without, so a permitted replacement that becomes a
+// real NodeClaim, which moves only the count without permits, wakes it. Static is whether the NodePool is a static NodePool
 // of the cloud provider, the only kind it has a count for.
 //
 // +state:equal
@@ -133,8 +133,8 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
-	// The NodePool's NodeClaims alone, without what's held for those about to be created.
-	nodePool, _ := c.nodePools.Get(np.Name, karpenterstate.WithoutHolds())
+	// The NodePool's NodeClaims alone, without the permits for those about to be created.
+	nodePool, _ := c.nodePools.Get(np.Name, karpenterstate.WithoutPermits())
 	runningNodeClaims := nodePool.Derived.NodeClaims.Active
 	desiredReplicas := lo.FromPtr(np.Spec.Replicas)
 	// To avoid race conditions between deprovisioning and the disruption controller,

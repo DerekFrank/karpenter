@@ -120,7 +120,7 @@ var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cloudProvider)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
-	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, provClock, deviceallocation.NewDevices(), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Lookup, cs.PDBs.Reader, cs.CapacityBuffers.Reader, cs.ResourceSlices.Reader, cs.PVCs.Reader)
+	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.NodeClaimWriters, cs.Nodes.Reader, cs.Pods, cs.PodWriters, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.NodePoolWriters, cs.CapacityQuotas, cs.CapacityQuotaWriters, provClock, deviceallocation.NewDevices(), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Lookup, cs.PDBs.Reader, cs.CapacityBuffers.Reader, cs.ResourceSlices.Reader, cs.PVCs.Reader)
 	ExpectRegistered(ctx, env, prov)
 })
 
@@ -1393,7 +1393,7 @@ var _ = Describe("Provisioning", func() {
 					}})
 				}
 			})
-			It("should plan around what is held for them", func() {
+			It("should plan around what is permitted for them", func() {
 				results := ExpectProvisionedResults(ctx, env.Client, prov, pod())
 				Expect(results.NewNodeClaims).To(HaveLen(1))
 				_, err := prov.CreateNodeClaims(ctx, results.NewNodeClaims)
@@ -1417,10 +1417,10 @@ var _ = Describe("Provisioning", func() {
 				// The refused NodeClaim's reservation is released, and the created one's still holds in its place until it
 				// launches: Usage counts its most capacity and one node, once.
 				fields := statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name)
-				Expect(nodepool.Held(cs.NodePools.Reader, nodePool.Name)).To(HaveKey(corev1.ResourceCPU))
+				Expect(nodepool.Permitted(cs.NodePools.Reader, nodePool.Name)).To(HaveKey(corev1.ResourceCPU))
 				Expect(fields.Usage.Resources[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
-				unheld, _ := cs.NodePools.Get(nodePool.Name, state.WithoutHolds())
-				Expect(unheld.Derived.Usage.Resources[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
+				without, _ := cs.NodePools.Get(nodePool.Name, state.WithoutPermits())
+				Expect(without.Derived.Usage.Resources[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
 			})
 			It("should count a NodeClaim's launched capacity in place of its reservation once it launches", func() {
 				results := ExpectProvisionedResults(ctx, env.Client, prov, pod())
@@ -1434,7 +1434,7 @@ var _ = Describe("Provisioning", func() {
 				Eventually(func(g Gomega) {
 					fields := statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name)
 					g.Expect(fields.Usage.Resources[corev1.ResourceCPU]).To(BeComparableTo(resource.MustParse("2")))
-					g.Expect(nodepool.Held(cs.NodePools.Reader, nodePool.Name)).To(BeEmpty())
+					g.Expect(nodepool.Permitted(cs.NodePools.Reader, nodePool.Name)).To(BeEmpty())
 				}).Should(Succeed())
 			})
 		})
@@ -2266,7 +2266,7 @@ var _ = Describe("Provisioning", func() {
 			_, err := prov.CreateNodeClaims(ctx, results.NewNodeClaims)
 			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "created a NodeClaim under a name another has: %v", err)
 			Eventually(func(g Gomega) {
-				g.Expect(nodepool.Held(cs.NodePools.Reader, nodePool.Name)).To(BeEmpty())
+				g.Expect(nodepool.Permitted(cs.NodePools.Reader, nodePool.Name)).To(BeEmpty())
 			}).Should(Succeed())
 		})
 		It("should create a nodeclaim request with expected requirements", func() {

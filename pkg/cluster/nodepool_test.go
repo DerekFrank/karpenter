@@ -65,7 +65,7 @@ var _ = Describe("NodePool", func() {
 		func(seed uint64) {
 			s := newState(options.ToContext(context.Background(), test.Options()), clock.RealClock{}, fake.NewCloudProvider(), WithRepairPolicyMatcher(testMatcher()))
 			publishCostInstanceTypes(s)
-			marks := &deletionMarks{holds: map[string]*nodepool.DisruptionHold{}}
+			marks := &deletionMarks{holds: map[string]*nodepool.DisruptionPermit{}}
 			var wg sync.WaitGroup
 			for w := range 8 {
 				wg.Go(func() {
@@ -102,7 +102,7 @@ func nodeResources(q string) corev1.ResourceList {
 // deletionMarks are the deletion marks changeAtRandom holds, by NodeClaim name.
 type deletionMarks struct {
 	sync.Mutex
-	holds map[string]*nodepool.DisruptionHold
+	holds map[string]*nodepool.DisruptionPermit
 }
 
 // changeAtRandom makes one random change to a NodeClaim, its Node or its deletion mark.
@@ -118,7 +118,7 @@ func changeAtRandom(r *rand.Rand, s State, marks *deletionMarks, rv string) {
 	case 1:
 		removeNode(s.Nodes, "node-"+name)
 	case 2:
-		if hold, ok := Deletion(s).Reserve(name, 0, func(nodepool.Entry) bool { return true }); ok && hold.Mark(true) {
+		if hold, ok := Deletion(s).RequestDeletionPermit(name, 0, func(nodepool.Entry) bool { return true }); ok && hold.Mark(true) {
 			marks.Lock()
 			marks.holds[name] = hold
 			marks.Unlock()
@@ -128,7 +128,7 @@ func changeAtRandom(r *rand.Rand, s State, marks *deletionMarks, rv string) {
 		hold := marks.holds[name]
 		delete(marks.holds, name)
 		marks.Unlock()
-		hold.Release()
+		hold.Surrender()
 	case 4, 5, 6:
 		nc := &v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), ResourceVersion: rv, Labels: map[string]string{v1.NodePoolLabelKey: pool, corev1.LabelInstanceTypeStable: "small",

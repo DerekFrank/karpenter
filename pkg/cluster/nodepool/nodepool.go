@@ -20,7 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/clock"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/holds"
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/permits"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/awslabs/operatorpkg/state"
@@ -32,10 +32,10 @@ import (
 	"sigs.k8s.io/karpenter/pkg/metrics"
 )
 
-// Derived are the fields derived about each NodePool, on its entry, so that a reservation against the NodePool's
+// Derived are the fields derived about each NodePool, on its entry, so that a permit against the NodePool's
 // node limit is admitted atomically with the counts it checks.
 //
-// The NodeClaim side comes from the NodeClaim store, one DerivedField per field, each keyed by the NodeClaim's NodePool
+// The NodeClaim side comes from the NodeClaim store, one Deriver per field, each keyed by the NodeClaim's NodePool
 // label. The Node side comes from the Node store, keyed by each Node's NodePool label. The NodeClaim-side field that
 // reads the NodeClaim's Node (Disruption.NotReady) reads it from the NodeClaim's own entry, whose Derived.Linked.Node
 // the Node store contributes, so it sees a Node change one hop after NodeHealth does: for a moment they can disagree,
@@ -45,28 +45,28 @@ import (
 type Derived struct {
 	// Usage is what counts against the NodePool's resource limits: the status.capacity of each of its NodeClaims, empty
 	// while it's in flight, and one resources.Node each; and, in place of a NodeClaim's own until it covers it, what's
-	// held for a NodeClaim a controller is about to create, by name: the most it could launch with, and one
-	// resources.Node (ReserveResources). A NodeClaim stops counting once it has a deletionTimestamp or its
-	// DisruptionReason condition is true. Admission reads only this. Read WithoutHolds, it's the NodePool's
+	// permitted for a NodeClaim a controller is about to create, by name: the most it could launch with, and one
+	// resources.Node (Usage.RequestPermit). A NodeClaim stops counting once it has a deletionTimestamp or its
+	// DisruptionReason condition is true. Admission reads only this. Read WithoutPermits, it's the NodePool's
 	// status.resources, what its NodeClaims count alone.
 	//
-	// +state:holds
+	// +state:permits
 	Usage nodeclaim.LimitUsage
-	// NodeClaims counts the NodePool's NodeClaims, for its node limit and replicas, and the NodeClaims held for by name
-	// that a controller is about to create (ReserveReplicas, ReserveReplacements), each active until its NodeClaim
+	// NodeClaims counts the NodePool's NodeClaims, for its node limit and replicas, and the NodeClaims permitted by name
+	// that a controller is about to create (RequestPermits, RequestReplacementPermits), each active until its NodeClaim
 	// counts in its place. A NodeClaim is deleting once it has a deletionTimestamp or its DisruptionReason condition is
-	// true, and active otherwise. It counts until it's gone, launched or not, since each holds or will hold an instance
+	// true, and active otherwise. It counts until it's gone, launched or not, since each has or will have an instance
 	// against the limit. It isn't Disruption, which counts only the nodes a budget protects. Admission reads only this.
-	// Read WithoutHolds, it's the NodePool's NodeClaims alone, for a decision that acts on the NodeClaims that exist,
+	// Read WithoutPermits, it's the NodePool's NodeClaims alone, for a decision that acts on the NodeClaims that exist,
 	// such as a scale-down.
 	//
-	// +state:holds
+	// +state:permits
 	NodeClaims NodeClaimCounts
 	// Disruption counts the NodePool's nodes for its disruption budgets: only launched NodeClaims that are initialized,
 	// rebooting or re-initializing after a reboot, until their instance terminates, disrupting by the deletion mark
 	// rather than DisruptionReason. It isn't NodeClaims, which counts every NodeClaim against the node limit.
 	//
-	// +state:holds
+	// +state:permits
 	Disruption Disruption
 	// Drifted counts the NodePool's NodeClaims whose Drifted condition is true, until they're Deleting: they have a
 	// deletionTimestamp or their instance is terminating.
@@ -77,26 +77,26 @@ type Derived struct {
 	// NodeHealth counts the NodePool's tracked Nodes by their NodePool label, and those with a condition that matches
 	// a repair policy, fed by the Node store. A Node counts once cluster state tracks it, and until it's gone.
 	NodeHealth node.Counts
-	// DriftBackoff is the NodePool's drift replacement back-off level and its last failure, held by disruption through
+	// DriftBackoff is the NodePool's drift replacement back-off level and its last failure, noted by disruption through
 	// DriftBackoffs until it resets them, and zero otherwise: no NodePool contributes to it. Read it with
 	// DriftBackoffOf.
 	//
-	// +state:holds
+	// +state:notes
 	DriftBackoff DriftBackoff
-	// DriftWindow is the NodePool's drift back-off window, held by disruption through DriftBackoffs until the window's
+	// DriftWindow is the NodePool's drift back-off window, noted by disruption through DriftBackoffs until the window's
 	// end, its Until, and zero otherwise: no NodePool contributes to it. Read it with DriftBackoffAt.
 	//
-	// +state:holds
+	// +state:notes
 	DriftWindow DriftWindow
-	// Registration is the NodePool's recorded launch outcomes, held by the NodeClaim lifecycle controller through
+	// Registration is the NodePool's recorded launch outcomes, noted by the NodeClaim lifecycle controller through
 	// Registrations, and zero otherwise: no NodePool contributes to it. Read it with Registration.
 	//
-	// +state:holds
+	// +state:notes
 	Registration Registration
 }
 
 // NodeClaimCounts are a NodePool's NodeClaims by state, and a NodeClaim's contribution to them: one active, or one
-// deleting. It's its own contribution, so that a NodeClaim about to be created is held on it.
+// deleting. It's its own contribution, so that a NodeClaim about to be created is permitted on it.
 //
 // +state:contribution=sum
 type NodeClaimCounts struct {
@@ -113,42 +113,69 @@ var ByNodeClass = state.IndexOn(func(_ string, e Entry) []v1.NodeClassReference 
 	return nil
 })
 
-// New returns the NodePools' entries, derived from the NodeClaim and Node stores. Its NodePool store follows from, the
-// newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy.
+// Writers are the writers of the NodePools' permit and note fields, each field's one writer, which New attaches to the
+// store it builds and cluster.State hands to the controller that writes the field.
+type Writers struct {
+	// Usage issues the permits against the NodePools' resource limits, for the provisioner (Usage).
+	Usage *state.Issuer[string, string, *v1.NodePool, Derived, nodeclaim.LimitUsage]
+	// NodeClaims issues the permits against the NodePools' NodeClaims counts, for static provisioning and disruption
+	// (Replicas).
+	NodeClaims *state.Issuer[string, string, *v1.NodePool, Derived, NodeClaimCounts]
+	// Disruption issues the permits against the NodePools' disruption budgets, for the disruption queue (Deletion).
+	Disruption *state.Issuer[string, string, *v1.NodePool, Derived, Disruption]
+	// DriftBackoff and DriftWindow write the NodePools' drift back-off notes, for disruption (DriftBackoffs).
+	DriftBackoff *state.Notetaker[string, string, *v1.NodePool, Derived, DriftBackoff]
+	DriftWindow  *state.Notetaker[string, string, *v1.NodePool, Derived, DriftWindow]
+	// Registration writes the NodePools' launch outcome notes, for the NodeClaim lifecycle controller (Registrations).
+	Registration *state.Notetaker[string, string, *v1.NodePool, Derived, Registration]
+}
+
+// New returns the NodePools' entries, derived from the NodeClaim and Node stores, and the Writers of their permit and
+// note fields. Its NodePool store follows from, the newest version of each NodePool. A matcher counts the Nodes whose conditions match a repair policy.
 //
-// The store holds each NodePool's entry, by name: the NodePool and its Derived fields, and what's held against each
+// The store holds each NodePool's entry, by name: the NodePool and its Derived fields, and the permits against each
 // NodePool's node and resource limits for NodeClaims about to be created. Read it through its Reader: Get and List
 // return the NodePool, the store's own, which a caller changes only through a DeepCopy, with its fields. Its fields count what counts
 // toward a NodePool's name whether or not cluster state has seen the NodePool yet: Get returns them with false.
 //
 //statelint:builder
-func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader, matcher *repair.PolicyMatcher) *Store {
-	expired := state.OnExpire(holds.CountExpiry(metrics.NodePoolHoldStore))
+func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodeclaim.Reader, nodes node.Reader, matcher *repair.PolicyMatcher) (*Store, Writers) {
+	expired := state.OnExpire(permits.CountExpiry(metrics.NodePoolPermitStore))
+	w := Writers{
+		Usage:        state.IssuerOf(Fields.Usage, expired),
+		NodeClaims:   state.IssuerOf(Fields.NodeClaims, expired),
+		Disruption:   state.IssuerOf(Fields.Disruption, expired),
+		DriftBackoff: state.NotetakerOf(Fields.DriftBackoff),
+		DriftWindow:  state.NotetakerOf(Fields.DriftWindow),
+		Registration: state.NotetakerOf(Fields.Registration),
+	}
 	// Usage, Disruption and Cost each read a subset of the NodeClaim's entry, so that a write of it that moves none of
 	// what they read, such as a pod binding to its Node, which moves its linked Node's usage alone, recomputes none of
 	// them.
 	opts := []state.StoreOption{state.WithClock(clk), state.WithIndex(ByNodeClass),
-		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimUsageOf,
-			Fields.Usage, expired)),
-		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimCountOf,
-			Fields.NodeClaims, expired)),
-		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimDrifted,
+		state.WithDeriver(state.DeriverOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimUsageOf,
+			Fields.Usage)),
+		state.WithDeriver(state.DeriverOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimCountOf,
+			Fields.NodeClaims)),
+		state.WithDeriver(state.DeriverOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimDrifted,
 			Fields.Drifted)),
 		// A NodeClaim's disruption counts read its linked Node and its deletion mark, and its cost its own Derived.Cost.
-		state.WithDerived(state.DerivedFieldOf(nodeClaims, nodePoolOfNodeClaim,
-			nodeClaimDisruptionOf, Fields.Disruption, expired)),
-		state.WithDerived(state.DerivedFieldOf(nodeClaims, nodePoolOfNodeClaim,
+		state.WithDeriver(state.DeriverOf(nodeClaims, nodePoolOfNodeClaim,
+			nodeClaimDisruptionOf, Fields.Disruption)),
+		state.WithDeriver(state.DeriverOf(nodeClaims, nodePoolOfNodeClaim,
 			func(_ string, e nodeclaim.Entry) state.Sum[nodeclaim.Cost] {
 				return state.Sum[nodeclaim.Cost]{N: nodeclaim.CostOf(e.Derived.Cost)}
 			},
 			Fields.Cost)),
-		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodes), nodePoolOfNodeObject,
+		state.WithDeriver(state.DeriverOf(state.ObjectSubset(nodes), nodePoolOfNodeObject,
 			func(_ string, t node.Object) node.Count {
 				return node.NewCount(matcher != nil && matcher.MatchesAny(t.Object))
 			},
 			Fields.NodeHealth)),
 	}
-	return state.NewObjectStore[string, *v1.NodePool, Derived](from, g, opts...)
+	opts = append(opts, state.WithIssuer(w.Usage), state.WithIssuer(w.NodeClaims), state.WithIssuer(w.Disruption),
+		state.WithNotetaker(w.DriftBackoff), state.WithNotetaker(w.DriftWindow), state.WithNotetaker(w.Registration))
+	return state.NewObjectStore[string, *v1.NodePool, Derived](from, g, opts...), w
 }
 
 // nodePoolOfNodeClaim is the NodePool a NodeClaim counts toward: its NodePool label, for as long as it exists. Each
@@ -193,5 +220,5 @@ func countOfNodeClaim(nodeClaim *v1.NodeClaim) NodeClaimCounts {
 // true and it isn't deleting.
 func nodeClaimDrifted(_ string, t nodeclaim.Object) state.Sum[int] {
 	nc := t.Object
-	return state.CountIf(!nodeclaim.Deleted(nc) && nodeclaim.ConditionTrue(nc, v1.ConditionTypeDrifted))
+	return state.OneIf(!nodeclaim.Deleted(nc) && nodeclaim.ConditionTrue(nc, v1.ConditionTypeDrifted))
 }

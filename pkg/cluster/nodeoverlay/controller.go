@@ -60,7 +60,7 @@ type Controller struct {
 	instanceTypes *instancetype.Stores
 	adjustments   *Adjustments
 	// validations and evaluations are the handles of the overlays' validations and of each NodeClass's overlay
-	// evaluation, which Register claims.
+	// evaluation, noted through validation and each NodeClass kind's Writers.
 	validations *Validations
 	evaluations *nodeclass.Evaluations
 }
@@ -70,12 +70,14 @@ func (c *Controller) Name() string {
 }
 
 // NewController constructs the NodeOverlay evaluation, which reads the NodeOverlays, the NodePools and their
-// NodeClasses' instance types from cluster state, holds the overlays' validations on their entries, and writes their
-// adjustments through adjustments, and, once Register claims them, the overlays' validations and each NodeClass's
-// overlay evaluation.
-func NewController(overlays *Store, nodePools nodepool.Reader, nodeClasses *nodeclass.Stores, instanceTypes *instancetype.Stores,
-	adjustments *Adjustments) *Controller {
+// NodeClasses' instance types from cluster state, notes the overlays' validations on their entries through
+// validation, Writers.Validation, writes their adjustments through adjustments, and notes each NodeClass's overlay
+// evaluation through its kind's Writers.
+func NewController(overlays *Store, validation *karpenterstate.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Validation],
+	nodePools nodepool.Reader, nodeClasses *nodeclass.Stores, instanceTypes *instancetype.Stores, adjustments *Adjustments) *Controller {
 	return &Controller{
+		validations:   NewValidations(overlays.Reader, validation),
+		evaluations:   nodeclass.NewEvaluations(nodeClasses),
 		overlays:      overlays,
 		nodePools:     nodePools,
 		nodeClasses:   nodeClasses,
@@ -215,12 +217,6 @@ func adjustmentsOf(overlays []v1alpha1.NodeOverlay, nodeClasses map[v1.NodeClass
 // names, template labels and NodeClasses, the NodeClasses' generations and published generations, and the instance
 // types' and offerings' objects, but not on the adjustments it writes onto their entries.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
-	c.validations = NewValidations(c.overlays.Reader, Fields.Validation.Holds(c.overlays))
-	var evaluations []*nodeclass.GenerationHolds
-	for _, k := range c.nodeClasses.Kinds() {
-		evaluations = append(evaluations, nodeclass.Fields.OverlaysEvaluated.Holds(k.Store))
-	}
-	c.evaluations = nodeclass.NewEvaluations(c.nodeClasses, evaluations)
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
 		WatchesRawSource(c.wakes()).
@@ -265,7 +261,7 @@ type published struct {
 }
 
 func (c *Controller) wakes() source.SyncingSource {
-	return karpenterstate.Wake(nil,
+	return karpenterstate.WakeSource(nil,
 		c.overlays.Source(karpenterstate.SubsetOf(c.overlays.Reader, func(_ string, e Entry) generation { return generation{Generation: e.Object.Generation} })),
 		c.nodePools.Source(karpenterstate.SubsetOf(c.nodePools, func(_ string, e nodepool.Entry) nodePoolInputs {
 			return nodePoolInputs{Labels: e.Object.Spec.Template.Labels, NodeClass: lo.FromPtr(e.Object.Spec.Template.Spec.NodeClassRef)}

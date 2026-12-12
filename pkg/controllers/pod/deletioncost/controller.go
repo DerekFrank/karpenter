@@ -126,7 +126,7 @@ func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 // generation, and the instance types' shapes and offerings' terms the ranking prices nodes by, with their NodeOverlays,
 // each change of which counts.
 func (c *Controller) wakes() source.SyncingSource {
-	return karpenterstate.Wake(c.countChange, nodeclaim.DisruptionSource(c.nodeClaims.Reader, c.nodes), disruption.NodePoolSpecSource(c.nodePools, c.cloudProvider),
+	return karpenterstate.WakeSource(c.countChange, nodeclaim.DisruptionSource(c.nodeClaims.Reader, c.nodes), disruption.NodePoolSpecSource(c.nodePools, c.cloudProvider),
 		c.instanceTypes.InstanceTypes.Source(instancetype.Shapes(c.instanceTypes.InstanceTypes.Reader)),
 		c.instanceTypes.Offerings.Source(instancetype.Terms(c.instanceTypes.Offerings.Reader)))
 }

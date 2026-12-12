@@ -112,8 +112,8 @@ type Provisioner struct {
 	batcher        *Batcher[types.UID]
 	volumeTopology *scheduler.VolumeTopology
 	// nodeClaims are the managed nodes, nodes the Nodes, of which the unmanaged ones are capacity too, pods the pods,
-	// and clusters the cluster-wide counts. The provisioner claims the nominations and buffer pods on nodeClaims, what
-	// it decides about each pod on pods, and the reservations against nodePools' and capacityQuotas' limits.
+	// and clusters the cluster-wide counts. The provisioner notes the nominations and buffer pods on nodeClaims, what
+	// it decides about each pod on pods, and requests the permits against nodePools' and capacityQuotas' limits.
 	nodeClaims *nodeclaim.Store
 	nodes      node.Reader
 	pods       *clusterpod.Store
@@ -140,14 +140,15 @@ type Provisioner struct {
 	capacityBuffers clustercapacitybuffer.Reader
 	// resourceSlices are the published ResourceSlices, the DRA allocator's universe of in-cluster devices.
 	resourceSlices resourceslice.Reader
-	// nomination is the handle of the holds the provisioner makes on NodeClaims, bufferPods that of the buffer pods its
-	// last pass placed on each NodeClaim's node, podScheduling that of what it decides about each pod, and usage and
-	// quotas those of what it reserves against the NodePools' and CapacityQuotas' limits. Register claims them.
+	// nomination is the handle of the nominations the provisioner notes on NodeClaims, bufferPods that of the buffer
+	// pods its last pass placed on each NodeClaim's node, podScheduling that of what it decides about each pod, and
+	// usage and quotas those of the permits it requests against the NodePools' and CapacityQuotas' limits, each
+	// written through the stores' Writers.
 	nomination    *nodeclaim.Nomination
 	bufferPods    *nodeclaim.BufferPods
 	podScheduling *clusterpod.Scheduling
-	usage         *clusternodepool.UsageReservations
-	quotas        *capacityquota.Reservations
+	usage         *clusternodepool.Usage
+	quotas        *capacityquota.Usage
 	// awaiting is whether the last pass consumed a batch, then waited for the NodeClaims launching to launch, or for a
 	// NodePool's pending instance types: the pass the wait's end wakes schedules that batch without waiting on the
 	// batcher for a trigger it already consumed, and drains the triggers armed meanwhile, which don't wake it.
@@ -156,9 +157,13 @@ type Provisioner struct {
 	capacityChanged atomic.Bool
 }
 
+// NewProvisioner returns the provisioner. It writes the nominations and buffer pods through nodeClaimWriters, what it
+// decides about each pod through podWriters, and the permits against the NodePools' and CapacityQuotas' limits
+// through nodePoolWriters and capacityQuotaWriters: of each, only the writers of the fields it writes.
 func NewProvisioner(kubeClient writer.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
-	nodeClaims *nodeclaim.Store, nodes node.Reader, pods *clusterpod.Store, clusters cluster.Reader, daemonSets daemonset.Reader,
-	instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store, capacityQuotas *capacityquota.Store, clock clock.Clock,
+	nodeClaims *nodeclaim.Store, nodeClaimWriters nodeclaim.Writers, nodes node.Reader, pods *clusterpod.Store, podWriters clusterpod.Writers,
+	clusters cluster.Reader, daemonSets daemonset.Reader, instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store,
+	nodePoolWriters clusternodepool.Writers, capacityQuotas *capacityquota.Store, capacityQuotaWriters capacityquota.Writers, clock clock.Clock,
 	devices *deviceallocation.Devices, virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, lookups *lookup.Lookup,
 	pdbs clusterpdb.Reader, capacityBuffers clustercapacitybuffer.Reader, resourceSlices resourceslice.Reader, pvcs clusterpvc.Reader,
 ) *Provisioner {
@@ -187,6 +192,11 @@ func NewProvisioner(kubeClient writer.Client, recorder events.Recorder, cloudPro
 		pdbs:            pdbs,
 		capacityBuffers: capacityBuffers,
 		resourceSlices:  resourceSlices,
+		nomination:      nodeclaim.NewNomination(nodeClaimWriters.Nominations),
+		bufferPods:      nodeclaim.NewBufferPods(nodeClaims.Reader, nodeClaimWriters.BufferPods),
+		podScheduling:   clusterpod.NewScheduling(clock, pods.Reader, podWriters.Scheduling),
+		usage:           clusternodepool.NewUsage(nodePoolWriters.Usage),
+		quotas:          capacityquota.NewUsage(capacityQuotas.Reader, capacityQuotaWriters.Used),
 	}
 	return p
 }
@@ -210,13 +220,8 @@ func (p *Provisioner) Name() string {
 	return "provisioner"
 }
 
-// Register claims the holds the provisioner writes, and wakes it on its sources.
+// Register wakes the provisioner on its sources.
 func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
-	p.nomination = nodeclaim.NewNomination(nodeclaim.Fields.Nominations.Holds(p.nodeClaims))
-	p.bufferPods = nodeclaim.NewBufferPods(p.nodeClaims.Reader, nodeclaim.Fields.BufferPods.Holds(p.nodeClaims))
-	p.podScheduling = clusterpod.NewScheduling(p.clock, p.pods.Reader, clusterpod.Fields.Scheduling.Holds(p.pods))
-	p.usage = clusternodepool.NewUsageReservations(clusternodepool.Fields.Usage.Holds(p.nodePools))
-	p.quotas = capacityquota.NewReservations(p.capacityQuotas.Reader, capacityquota.Fields.Used.Holds(p.capacityQuotas))
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(p.Name()).
 		WatchesRawSource(singleton.Source()).
@@ -233,7 +238,7 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 // NodeClasses' generations and the generations the feed published and attempted, which end the wait on pending
 // instance types. It folds into the singleton's one request.
 func (p *Provisioner) wakes() source.SyncingSource {
-	return karpenterstate.Wake(nil, cluster.LaunchedSource(p.clusters), nodeclass.Source(p.nodeClasses, nodeclass.FeedInputs))
+	return karpenterstate.WakeSource(nil, cluster.LaunchedSource(p.clusters), nodeclass.Source(p.nodeClasses, nodeclass.FeedInputs))
 }
 
 // capacityWakePeriod is the shortest time between two of capacityWakes' wakes. The feed publishes a NodeClass's
@@ -248,7 +253,7 @@ const capacityWakePeriod = time.Second
 // of it wake it once more, as the period ends. They fold into the singleton's one request, which wakes keeps apart,
 // so that a republish never delays the wake that ends a wait.
 func (p *Provisioner) capacityWakes() source.SyncingSource {
-	return utilscontroller.Coalesce(karpenterstate.Wake(func() { p.capacityChanged.Store(true) },
+	return utilscontroller.Coalesce(karpenterstate.WakeSource(func() { p.capacityChanged.Store(true) },
 		p.instanceTypes.Offerings.Source(instancetype.Terms(p.instanceTypes.Offerings.Reader)), p.instanceTypes.InstanceTypes.Source(instancetype.Shapes(p.instanceTypes.InstanceTypes.Reader))), capacityWakePeriod, clock.RealClock{})
 }
 
@@ -362,10 +367,10 @@ func (p *Provisioner) CreateNodeClaims(ctx context.Context, nodeClaims []*schedu
 		} else {
 			nodeClaimNames[i] = name
 		}
-		// A created NodeClaim's reservation holds until the NodeClaim counts in its place, which ends it. A create that
-		// failed releases it, unless it may have succeeded anyway, which leaves it to expire.
-		if reservation := nodeClaims[i].Reservation; reservation != nil && err != nil && !ambiguous(err) {
-			reservation.Release()
+		// A created NodeClaim's permit lasts until the NodeClaim counts in its place, which covers it. A create that
+		// failed surrenders it, unless it may have succeeded anyway, which leaves it to expire.
+		if permit := nodeClaims[i].Permit; permit != nil && err != nil && !ambiguous(err) {
+			permit.Surrender()
 		}
 	})
 	// ParallelizeUntil skips the NodeClaims it hadn't started once ctx is done, so they were never created.
@@ -374,8 +379,8 @@ func (p *Provisioner) CreateNodeClaims(ctx context.Context, nodeClaims []*schedu
 			continue
 		}
 		errs[i] = fmt.Errorf("creating node claim, %w", context.Cause(ctx))
-		if nodeClaim.Reservation != nil {
-			nodeClaim.Reservation.Release()
+		if nodeClaim.Permit != nil {
+			nodeClaim.Permit.Surrender()
 		}
 	}
 	return nodeClaimNames, multierr.Combine(errs...)
@@ -749,24 +754,24 @@ func (p *Provisioner) Create(ctx context.Context, n *scheduler.NodeClaim, opts .
 	if err != nil {
 		return "", notCreatedError{fmt.Errorf("getting nodepool, %w", err)}
 	}
-	// The NodeClaim is named before anything is reserved for it, so that what's held names the NodeClaim it's for.
+	// The NodeClaim is named before any permit is requested for it, so that its permits name the NodeClaim.
 	n.EnsureName()
-	// Reserve against the NodePool's limits unless the caller already has, as the disruption queue does before it marks
-	// its candidates. The caller releases the reservation with the NodeClaim's others if the create fails.
-	if !n.LimitsReserved {
-		reservations, err := p.reserveLimits(ctx, latest, n, nil)
+	// Request permits against the NodePool's limits unless the caller already has, as the disruption queue does before
+	// it marks its candidates. The caller surrenders the permits with the NodeClaim's others if the create fails.
+	if !n.LimitsPermitted {
+		permits, err := p.requestLimitPermits(ctx, latest, n, nil)
 		if err != nil {
 			return "", notCreatedError{err}
 		}
-		n.LimitsReserved = true
-		for _, r := range reservations {
-			n.AddReservation(r)
+		n.LimitsPermitted = true
+		for _, r := range permits {
+			n.AddPermit(r)
 		}
 	}
 	nodeClaim := n.ToNodeClaim()
 
 	if err := p.kubeClient.Create(ctx, nodeClaim); err != nil {
-		// A name another NodeClaim has is a definite failure, which releases what's held for this one; the next round
+		// A name another NodeClaim has is a definite failure, which surrenders this one's permits; the next round
 		// names its NodeClaims anew.
 		if apierrors.IsAlreadyExists(err) {
 			return "", serrors.Wrap(fmt.Errorf("naming nodeclaim, %w", err), "NodeClaim", klog.KObj(nodeClaim))

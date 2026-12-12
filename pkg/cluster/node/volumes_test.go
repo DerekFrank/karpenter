@@ -74,7 +74,7 @@ var _ = ginkgo.Describe("Volumes", func() {
 		srcs, rv, changes = statetest.NewObjects(), 0, map[string]int{}
 		g := state.NewGate()
 		pvcs = pvc.New(g)
-		pods := pod.New(g, clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvcs.Reader)
+		pods, _ := pod.New(g, clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvcs.Reader)
 		nodes = New(options.ToContext(context.Background(), test.Options()), g, srcs.Source(&corev1.Node{}), pods.Reader,
 			NewCSINodes(g, srcs.Source(&storagev1.CSINode{})).Reader, daemonset.New(g, srcs.Source(&appsv1.DaemonSet{}), pods.Reader).Reader,
 			volumeattachment.New(g, srcs.Source(&storagev1.VolumeAttachment{})).Reader, nil)

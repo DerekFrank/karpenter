@@ -41,12 +41,13 @@ type Reader = karpenterstate.Reader[string, *v1alpha1.NodeOverlay, Derived]
 // Store is the NodeOverlay store and its writes.
 type Store = karpenterstate.Store[string, *v1alpha1.NodeOverlay, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
-// marked +state:holds, which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
+// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
+// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
 var Fields = struct {
-	Validation karpenterstate.HoldableField[string, string, *v1alpha1.NodeOverlay, Derived, Validation]
+	Validation karpenterstate.NoteField[string, string, *v1alpha1.NodeOverlay, Derived, Validation]
 }{
-	Validation: karpenterstate.HoldableFieldAt[string, string, *v1alpha1.NodeOverlay, Derived](0, "nodeoverlay.Derived.Validation", func(d *Derived) *Validation { return &d.Validation }),
+	Validation: karpenterstate.NoteFieldAt[string, string, *v1alpha1.NodeOverlay, Derived](0, "nodeoverlay.Derived.Validation", func(d *Derived) *Validation { return &d.Validation }),
 }
 
 // Equal reports whether a and b are equal, field by field.

@@ -16,7 +16,8 @@ type Reader = state.Reader[string, *resourcev1.ResourceSlice, Derived]
 // Store is the ResourceSlice store and its writes.
 type Store = state.Store[string, *resourcev1.ResourceSlice, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
-// marked +state:holds, which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
+// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
+// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
 var Fields = struct {
 }{}

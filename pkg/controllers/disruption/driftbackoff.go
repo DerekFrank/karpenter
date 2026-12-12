@@ -51,18 +51,18 @@ const (
 // DriftBackoff backs off drift disruption for a NodePool whose drift replacements fail. A NodePool is skipped by drift
 // candidate selection while its window holds, so it stops monopolizing the single drift command each pass and stops
 // burning launch attempts. Once the window ends the NodePool is eligible again; a successful replacement resets it, and
-// a failure doubles the window, with jitter, up to the maximum. It holds the back-off on each NodePool's entry, through
-// DriftBackoffs, so it goes with the NodePool: the back-off's level, held until it's reset, and its window, held until
-// its end, when the store expires it. A window arming or expiring notifies the NodePool's entry, which wakes the
+// a failure doubles the window, with jitter, up to the maximum. It notes the back-off on each NodePool's entry, through
+// DriftBackoffs, so it goes with the NodePool: the back-off's level, noted until it's reset, and its window, noted
+// until its end, when the store expires it. A window arming or expiring notifies the NodePool's entry, which wakes the
 // disruption controller.
 //
 // It's DriftBackoffs' one writer: the queue records drift outcomes through it, and the controller resets the NodePools
 // that have no drifted NodeClaims left. A failure reads the NodePool's entry and computes the next back-off from it, and
-// each of its holds admits only while what it read is still held, so that of failures read together only one applies.
+// each of its notes admits only while what it read is still noted, so that of failures read together only one applies.
 // See designs/drift-per-nodepool-backoff.md.
 type DriftBackoff struct {
-	// nodePools are the NodePools' entries the back-offs are held on, and backoffs holds the back-off's level and its
-	// window, bound by the queue's Register, which claims their holds.
+	// nodePools are the NodePools' entries the back-offs are noted on, and backoffs notes the back-off's level and its
+	// window.
 	nodePools nodepool.Reader
 	backoffs  *nodepool.DriftBackoffs
 	clock     clock.Clock
@@ -71,11 +71,14 @@ type DriftBackoff struct {
 	maxLevel  int
 }
 
-// NewDriftBackoff returns the drift back-off of the NodePools nodePools holds, which the queue's Register binds to the
-// holds it claims.
-func NewDriftBackoff(clk clock.Clock, nodePools nodepool.Reader) *DriftBackoff {
+// NewDriftBackoff returns the drift back-off of the NodePools nodePools holds, noted through backoffs and windows,
+// nodepool.Writers.DriftBackoff and nodepool.Writers.DriftWindow.
+func NewDriftBackoff(clk clock.Clock, nodePools nodepool.Reader,
+	backoffs *state.Notetaker[string, string, *v1.NodePool, nodepool.Derived, nodepool.DriftBackoff],
+	windows *state.Notetaker[string, string, *v1.NodePool, nodepool.Derived, nodepool.DriftWindow]) *DriftBackoff {
 	return &DriftBackoff{
 		nodePools: nodePools,
+		backoffs:  nodepool.NewDriftBackoffs(nodePools, backoffs, windows),
 		clock:     clk,
 		base:      driftBackoffBaseDelay,
 		max:       driftBackoffMaxDelay,
@@ -86,10 +89,10 @@ func NewDriftBackoff(clk clock.Clock, nodePools nodepool.Reader) *DriftBackoff {
 // Fail records an unrecoverable drift replacement failure for the NodePool, and arms or escalates its back-off window.
 // It returns whether it did. A failure of an attempt started before the last failure that armed the window is ignored,
 // even if it completes after that window ends, as is one while the window holds, or for a NodePool that's gone or was
-// replaced under its name. It holds the window at the escalated level, while the back-off is still the one it read, and
-// then the level, while the window is still the one it held: a compare-and-swap each. A failure another one refused
-// reads the back-off again, since its caller, the queue, has completed the command, and finds the other's window
-// holding. It returns true only once it held the level, and false with an error once its attempts run out.
+// replaced under its name. It notes the window at the escalated level, while the back-off is still the one it read,
+// and then the level, while the window is still the one it noted: a compare-and-swap each. A failure another one
+// refused reads the back-off again, since its caller, the queue, has completed the command, and finds the other's
+// window holding. It returns true only once it noted the level, and false with an error once its attempts run out.
 func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (bool, error) {
 	for range driftBackoffFailAttempts {
 		e, ok := b.nodePools.Get(nodePool.Name)
@@ -107,7 +110,7 @@ func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (
 		level := min(current.Level+1, b.maxLevel)
 		ttl := b.jitteredWindow(level)
 		window := nodepool.DriftWindow{Level: level, Until: now.Add(ttl)}
-		// The window is held before the level: a level that's refused leaves a window with no level, which is harmless.
+		// The window is noted before the level: a level that's refused leaves a window with no level, which is harmless.
 		if !b.backoffs.Arm(nodePool.Name, nodePool.UID, current, window, ttl) {
 			continue
 		}
@@ -116,13 +119,6 @@ func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (
 		}
 	}
 	return false, serrors.Wrap(fmt.Errorf("drift back-off changed on each of %d attempts", driftBackoffFailAttempts), "NodePool", klog.KObj(nodePool))
-}
-
-// bind holds the back-offs through backoffs and windows, the holds of nodepool.Fields.DriftBackoff and
-// nodepool.Fields.DriftWindow the queue claimed.
-func (b *DriftBackoff) bind(backoffs *state.Holds[string, string, *v1.NodePool, nodepool.Derived, nodepool.DriftBackoff],
-	windows *state.Holds[string, string, *v1.NodePool, nodepool.Derived, nodepool.DriftWindow]) {
-	b.backoffs = nodepool.NewDriftBackoffs(b.nodePools, backoffs, windows)
 }
 
 // Reset returns the NodePool to healthy, after a successful drift replacement, whatever its back-off: it ends the

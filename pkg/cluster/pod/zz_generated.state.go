@@ -18,16 +18,17 @@ type Reader = state.Reader[types.NamespacedName, *corev1.Pod, Derived]
 // Store is the Pod store and its writes.
 type Store = state.Store[types.NamespacedName, *corev1.Pod, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
-// marked +state:holds, which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
+// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
+// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
 var Fields = struct {
-	Volumes    state.Field[types.NamespacedName, *corev1.Pod, Derived, state.Map[types.NamespacedName, pvc.Driver]]
-	Progress   state.HoldableField[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Progress]
-	Scheduling state.HoldableField[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, SchedulingFields]
+	Volumes    state.DerivedField[types.NamespacedName, *corev1.Pod, Derived, state.Map[types.NamespacedName, pvc.Driver]]
+	Progress   state.NoteField[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Progress]
+	Scheduling state.NoteField[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, SchedulingFields]
 }{
-	Volumes:    state.FieldAt[types.NamespacedName, *corev1.Pod](0, "pod.Derived.Volumes", func(d *Derived) *state.Map[types.NamespacedName, pvc.Driver] { return &d.Volumes }, func(a, b state.Map[types.NamespacedName, pvc.Driver]) bool { return a == b }),
-	Progress:   state.HoldableFieldAt[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived](1, "pod.Derived.Progress", func(d *Derived) *Progress { return &d.Progress }),
-	Scheduling: state.HoldableFieldAt[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived](2, "pod.Derived.Scheduling", func(d *Derived) *SchedulingFields { return &d.Scheduling }),
+	Volumes:    state.DerivedFieldAt[types.NamespacedName, *corev1.Pod](0, "pod.Derived.Volumes", func(d *Derived) *state.Map[types.NamespacedName, pvc.Driver] { return &d.Volumes }, func(a, b state.Map[types.NamespacedName, pvc.Driver]) bool { return a == b }),
+	Progress:   state.NoteFieldAt[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived](1, "pod.Derived.Progress", func(d *Derived) *Progress { return &d.Progress }),
+	Scheduling: state.NoteFieldAt[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived](2, "pod.Derived.Scheduling", func(d *Derived) *SchedulingFields { return &d.Scheduling }),
 }
 
 // Equal reports whether a and b are equal, field by field.

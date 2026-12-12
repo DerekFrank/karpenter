@@ -36,7 +36,7 @@ var _ = Describe("Close", func() {
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		ExpectNominated(ctx, karpentercluster.Nomination(s), nodeClaim.Name)
 		ExpectNodePoolCounts(s.NodePools, nodePool.Name, 1, 0, 0)
-		Expect(s.Replicas.ReserveReplicas(nodePool.Name, 2, 2)).To(HaveLen(1))
+		Expect(s.Replicas.RequestPermits(nodePool.Name, 2, 2)).To(HaveLen(1))
 		Expect(clk.Waiters()).To(Equal(2), "want the nomination's lapse timer and the reservation's expiry timer")
 
 		s.Close()

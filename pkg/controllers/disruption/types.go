@@ -93,9 +93,9 @@ type Candidate struct {
 	NodeClaim *v1.NodeClaim
 	Node      *corev1.Node
 
-	// disruption is what the queue holds for the candidate while its command disrupts it: its disruption against its
+	// disruption is what the queue is permitted for the candidate while its command disrupts it: its disruption against its
 	// NodePool's budget, and then its deletion mark.
-	disruption *nodepool.DisruptionHold
+	disruption *nodepool.DisruptionPermit
 	// nominationUnchecked is whether NewCandidate made the candidate without checking that it isn't nominated for a
 	// pending pod, as repair makes an uninitialized one pods wait for, so the queue marks it though it's nominated.
 	nominationUnchecked bool

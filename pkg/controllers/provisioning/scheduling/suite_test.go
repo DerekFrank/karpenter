@@ -107,11 +107,11 @@ var _ = BeforeSuite(func() {
 func newState() {
 	cs = NewClusterState(ctx, env, cloudProvider)
 	// Nothing in the suite registers the disruption queue, the writer of the deletion marks, so the suite marks nodes itself.
-	deletion = clusternodepool.NewDeletion(env.Clock, cs.NodeClaims.Reader, clusternodeclaim.NewMarks(clusternodeclaim.Fields.Deleting.Holds(cs.NodeClaims)),
-		clusternodepool.Fields.Disruption.Holds(cs.NodePools))
+	deletion = clusternodepool.NewDeletion(env.Clock, cs.NodeClaims.Reader, clusternodeclaim.NewMarks(cs.NodeClaimWriters.Deleting),
+		cs.NodePoolWriters.Disruption)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
-	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewDevices(), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Lookup, cs.PDBs.Reader, cs.CapacityBuffers.Reader, cs.ResourceSlices.Reader, cs.PVCs.Reader)
+	prov = provisioning.NewProvisioner(env.Overlay, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.NodeClaimWriters, cs.Nodes.Reader, cs.Pods, cs.PodWriters, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.NodePoolWriters, cs.CapacityQuotas, cs.CapacityQuotaWriters, env.Clock, deviceallocation.NewDevices(), virtualpods.NewVirtualPodCache(env.Overlay), predictionStore, cs.Lookup, cs.PDBs.Reader, cs.CapacityBuffers.Reader, cs.ResourceSlices.Reader, cs.PVCs.Reader)
 	ExpectRegistered(ctx, env, prov)
 	podController = provisioning.NewPodController(env.Overlay, prov)
 }

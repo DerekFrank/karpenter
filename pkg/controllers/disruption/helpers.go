@@ -376,9 +376,9 @@ func budgetStats(d clusternodepool.Disruption, reason v1.DisruptionReason) (numN
 	return d.Nodes, d.Disrupting + lo.Ternary(reason == v1.DisruptionReasonUnhealthy, 0, d.NotReady)
 }
 
-// budgetAllows returns the admit of a disruption held against a NodePool's budget for reason
-// (clusternodepool.Deletion.ReserveDisruption): it accepts the NodePool's entry while the nodes it counts as consuming
-// the budget, the held one among them, are within what the NodePool's budgets allow. It reads each budget's schedule at
+// budgetAllows returns the admit of a disruption permit against a NodePool's budget for reason
+// (clusternodepool.Deletion.RequestDisruptionPermit): it accepts the NodePool's entry while the nodes it counts as
+// consuming the budget, the permitted one among them, are within what the NodePool's budgets allow. It reads each budget's schedule at
 // the time it's made, so that it never reads the clock under the store's lock.
 func budgetAllows(clk clock.Clock, reason v1.DisruptionReason) func(clusternodepool.Entry) bool {
 	at := frozenClock{Clock: clk, now: clk.Now()}
@@ -391,13 +391,13 @@ func budgetAllows(clk clock.Clock, reason v1.DisruptionReason) func(clusternodep
 	}
 }
 
-// writeHeld runs write, which records the decision hold holds for, such as a reboot's status patch, and releases the
-// hold if write definitely failed. Otherwise the record write made covers the hold once cluster state sees it, or the
-// hold expires, for a write that may or may not have landed.
-func writeHeld(hold *state.Hold, write func() error) error {
+// writePermitted runs write, which records the decision permit is for, such as a reboot's status patch, and
+// surrenders the permit if write definitely failed. Otherwise the record write made covers the permit once cluster
+// state sees it, or the permit expires, for a write that may or may not have landed.
+func writePermitted(permit *state.Permit, write func() error) error {
 	err := write()
 	if err != nil && !mayHaveWritten(err) {
-		hold.Release()
+		permit.Surrender()
 	}
 	return err
 }

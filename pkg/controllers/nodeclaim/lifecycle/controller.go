@@ -84,25 +84,25 @@ type Controller struct {
 	liveness       *Liveness
 
 	// nodeClaims are the NodeClaims it reconciles, which a Node's and a ResourceSlice's events map to through the Node's
-	// providerID, nodes their Nodes, and nodePools the NodePools whose registration outcomes Register claims.
+	// providerID, and nodes their Nodes.
 	nodeClaims clusternodeclaim.Reader
 	nodes      clusternode.Reader
-	nodePools  *nodepool.Store
 	// resourceSlices are the ResourceSlices, whose changes wake the NodeClaims of the Nodes they're local to.
 	resourceSlices resourceslice.Reader
 }
 
 // NewController returns the NodeClaim lifecycle controller, which reads the NodeClaims from nodeClaims, their Nodes
 // from nodes, the pods simulated on a NodeClaim from pods, a NodeClaim's NodePool from nodePools and its NodeClass from
-// nodeClasses, and holds the NodePools' registration outcomes on nodePools.
+// nodeClasses, and notes the NodePools' registration outcomes through registration, nodepool.Writers.Registration.
 func NewController(clk clock.Clock, kubeClient writer.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, pods pod.Reader,
-	nodeClaims clusternodeclaim.Reader, nodes clusternode.Reader, nodePools *nodepool.Store, nodeClasses *nodeclass.Stores,
+	nodeClaims clusternodeclaim.Reader, nodes clusternode.Reader, nodePools nodepool.Reader,
+	registration *state.Notetaker[string, string, *v1.NodePool, nodepool.Derived, nodepool.Registration], nodeClasses *nodeclass.Stores,
 	registrationHooks []cloudprovider.NodeLifecycleHook, resourceSlices resourceslice.Reader) *Controller {
-	outcomes := &launchOutcomes{nodePools: nodePools.Reader, nodeClasses: nodeClasses}
+	outcomes := &launchOutcomes{nodePools: nodePools, nodeClasses: nodeClasses,
+		registrations: nodepool.NewRegistrations(nodePools, registration)}
 	return &Controller{
 		nodeClaims:     nodeClaims,
 		nodes:          nodes,
-		nodePools:      nodePools,
 		resourceSlices: resourceSlices,
 		clock:          clk,
 		kubeClient:     kubeClient,
@@ -175,10 +175,8 @@ func (c *Controller) resourceSliceChanges() source.SyncingSource {
 	})
 }
 
-// Register claims the NodePools' registration outcomes, which registration and liveness hold, and starts the controller.
+// Register starts the controller.
 func (c *Controller) Register(ctx context.Context, m manager.Manager) error {
-	registrations := nodepool.NewRegistrations(c.nodePools.Reader, nodepool.Fields.Registration.Holds(c.nodePools))
-	c.registration.outcomes.registrations = registrations
 	// higher concurrency limit since we want fast reaction to node syncing and launch
 	maxConcurrentReconciles := utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), minReconciles, maxReconciles)
 	qps, bucketSize := utilscontroller.GetTypedBucketConfigs(10, minReconciles, maxConcurrentReconciles)

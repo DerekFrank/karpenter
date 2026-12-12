@@ -38,10 +38,9 @@ func UnstartedManager(cfg *rest.Config) (manager.Manager, error) {
 	})
 }
 
-// RegisterUnstarted registers each of cs, so that each claims the holds it writes, on an UnstartedManager over a
+// RegisterUnstarted registers each of cs on an UnstartedManager over a
 // rest.Config no API server answers, for a benchmark or a spec without a test environment that drives a writer
 // without a running manager: Register only builds controllers, whose sources aren't started, so nothing dials it.
-// Register each writer once per cluster state: a field's holds have one claimant.
 func RegisterUnstarted(ctx context.Context, cs ...interface {
 	Register(context.Context, manager.Manager) error
 }) error {

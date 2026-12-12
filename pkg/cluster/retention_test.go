@@ -29,15 +29,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/clock"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	fakecp "sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
-	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
 	"sigs.k8s.io/karpenter/pkg/test"
 	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 )
@@ -65,21 +62,12 @@ func leastOf(measure func() int64) int64 {
 // measurements is how many times leastOf measures.
 const measurements = 5
 
-// claimHeldOnlyFields claims the holds of the held-only fields of the NodeClaims and the pods, as the provisioner and
-// the pod metrics controller do in Register: each is kept by a DerivedField of its store's entries onto themselves,
-// which a store builds only once its holds are claimed.
-func claimHeldOnlyFields(f *storeFixture) {
-	clusternodeclaim.NewBufferPods(f.cs.NodeClaims.Reader, clusternodeclaim.Fields.BufferPods.Holds(f.cs.NodeClaims))
-	clusterpod.NewScheduling(clock.RealClock{}, f.cs.Pods.Reader, clusterpod.Fields.Scheduling.Holds(f.cs.Pods))
-	clusterpod.NewProgresses(clusterpod.Fields.Progress.Holds(f.cs.Pods))
-}
-
 // Each spec measures the heap a store retains per object, after a collection, against the same objects written in
 // their final version alone, each in a fixture of its own.
 var _ = Describe("Retention", func() {
 	It("should retain nothing of a NodeClaim's in-flight version once it launches", func() {
 		// NodeClaims whose requirements name 600 published instance types, as a scale-out's do: no entry, index or
-		// DerivedField input may keep the in-flight version, or anything derived from its instance types, once it
+		// Deriver input may keep the in-flight version, or anything derived from its instance types, once it
 		// launches.
 		const instanceTypes, nodeClaims = 600, 500
 		names := make([]string, instanceTypes)
@@ -93,7 +81,6 @@ var _ = Describe("Retention", func() {
 		retained := func(inFlight bool) int64 {
 			f := newStoreFixture(0, 0)
 			f.ingest()
-			claimHeldOnlyFields(f)
 			f.srcs.Put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
 			e, _ := nodeclass.Get(f.cs.NodeClasses, ref)
 			Expect(karpentercluster.Publisher(f.cs).Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: its, ObservedGeneration: 1})).To(Succeed())
@@ -136,7 +123,6 @@ var _ = Describe("Retention", func() {
 		retained := func(updated bool) int64 {
 			f := newStoreFixture(nodes, 0)
 			f.ingest()
-			claimHeldOnlyFields(f)
 			pod := func(i, j, version int) *corev1.Pod {
 				p := &corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pod-%d-%d", i, j), Namespace: "default", UID: types.UID(fmt.Sprintf("pod-uid-%d-%d", i, j)),

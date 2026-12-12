@@ -142,7 +142,7 @@ var _ = Describe("Queue", func() {
 			Expect(ExpectNodeExists(ctx, env.Client, node1.Name).Spec.Taints).ToNot(ContainElement(v1.DisruptedNoScheduleTaint))
 			Expect(ExpectExists(ctx, env.Client, nodeClaim1).StatusConditions().Get(v1.ConditionTypeDisruptionReason)).To(BeNil())
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
-			Expect(nodepool.Held(cs.NodePools.Reader, nodePool.Name)).To(BeEmpty())
+			Expect(nodepool.Permitted(cs.NodePools.Reader, nodePool.Name)).To(BeEmpty())
 		})
 	})
 	Context("Budgets", func() {
@@ -760,7 +760,7 @@ var _ = Describe("Queue", func() {
 					Replacements:      withReplacement(nodePool),
 				})
 				Expect(err).To(HaveOccurred())
-				Expect(err.Error()).To(ContainSubstring("reserving replacements against limits"))
+				Expect(err.Error()).To(ContainSubstring("requesting replacements' permits against limits"))
 			}
 			It("arms back-off when a drift replacement doesn't fit its NodePool's limits", func() {
 				nodePool.Spec.Limits = v1.Limits{corev1.ResourceCPU: resource.MustParse("1m")}
@@ -773,11 +773,10 @@ var _ = Describe("Queue", func() {
 				overlaid, _ := env.UnsyncedOverlay(ctx, karpentercluster.Kinds(ctx), &autoscalingv1beta1.CapacityQuota{})
 				unsynced := karpentercluster.New(ctx, env.Clock, overlaid, cloudProvider)
 				DeferCleanup(unsynced.Close)
-				// The provisioner and the queue claim their holds once per cluster state, so the spec's are over the
-				// unsynced State, whose stores follow the same overlay.
+				// The spec's provisioner and queue are over the unsynced State, whose stores follow the same overlay.
 				p := newProvisioner(unsynced, env.Overlay, store)
-				backoff := disruption.NewDriftBackoff(env.Clock, unsynced.NodePools.Reader)
-				q := disruption.NewQueue(env.Overlay, recorder, unsynced.NodeClaims, unsynced.Nodes.Reader, unsynced.NodePools, env.Clock, p, unsynced.Replicas, backoff)
+				backoff := disruption.NewDriftBackoff(env.Clock, unsynced.NodePools.Reader, unsynced.NodePoolWriters.DriftBackoff, unsynced.NodePoolWriters.DriftWindow)
+				q := disruption.NewQueue(env.Overlay, recorder, unsynced.NodeClaims, unsynced.NodeClaimWriters, unsynced.Nodes.Reader, unsynced.NodePools, unsynced.NodePoolWriters, env.Clock, p, unsynced.Replicas, backoff)
 				ExpectRegistered(ctx, env, p, q)
 				startRefused(q, p, backoff)
 				_, _, backedOff := backoff.Get(nodePool)

@@ -112,7 +112,7 @@ var _ = Describe("NodePoolStats", func() {
 			}
 			return nodes
 		}
-		marks := map[string]*nodepool.DisruptionHold{}
+		marks := map[string]*nodepool.DisruptionPermit{}
 		for i := range 2000 {
 			id := r.IntN(30)
 			name, providerID := fmt.Sprintf("node-%d", id), fmt.Sprintf("fake:///node-%d", id)
@@ -123,11 +123,11 @@ var _ = Describe("NodePoolStats", func() {
 			case op == 1:
 				remove(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
 			case op == 2:
-				if hold, ok := queue.Deletion().Reserve(name, 0, func(nodepool.Entry) bool { return true }); ok && hold.Mark(true) {
+				if hold, ok := queue.Deletion().RequestDeletionPermit(name, 0, func(nodepool.Entry) bool { return true }); ok && hold.Mark(true) {
 					marks[name] = hold
 				}
 			case op == 3:
-				marks[name].Release()
+				marks[name].Surrender()
 				delete(marks, name)
 			case op < 7:
 				nc := test.NodeClaim(v1.NodeClaim{

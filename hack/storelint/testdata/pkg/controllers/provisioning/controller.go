@@ -1,5 +1,5 @@
 // Package provisioning holds a controller that builds stores, which only pkg/cluster may, calls a pkg/cluster builder,
-// which only a controller's Register may, writes what pkg/cluster shares, and claims a HoldableField's holds.
+// which only a controller's Register may, writes what pkg/cluster shares, and builds a Notetaker, which only pkg/cluster may.
 package provisioning
 
 import (
@@ -18,27 +18,27 @@ import (
 type Controller struct {
 	state       *cluster.State
 	kube        client.Writer
-	nominations *state.Holds[types.NamespacedName, string, *corev1.Node, nodeclaim.Derived, nodeclaim.Nominations]
+	nominations *state.Notetaker[types.NamespacedName, string, *corev1.Node, nodeclaim.Derived, nodeclaim.Nominations]
 }
 
 func NewController(s *cluster.State) *Controller {
-	s.DeriveHealth(func(string) bool { return true })                 // want `s.DeriveHealth is a builder of a store, a DerivedField or an index: call it from a controller's Register`
+	s.DeriveHealth(func(string) bool { return true })                 // want `s.DeriveHealth is a builder of a store, a Deriver or an index: call it from a controller's Register`
 	_ = state.NewStore[string, *corev1.Node, nodeclaim.Derived]()     // want `state.NewStore builds a store`
 	_ = state.LabelIndexOn[string, *corev1.Node, nodeclaim.Derived]() // want `state.LabelIndexOn builds a store`
 	_ = s.Healthy()
 	return &Controller{state: s}
 }
 
-// Register passes the controller's policy to a pkg/cluster builder, which a Register may, builds a store, which it may
-// not, and claims the Nominations field's holds.
+// Register passes the controller's policy to a pkg/cluster builder, which a Register may, and builds a store and a
+// Notetaker, which it may not.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	c.state.DeriveHealth(func(string) bool { return true })
 	_ = state.IndexOn(func(string, nodeclaim.Entry) []string { return nil }) // want `state.IndexOn builds a store`
-	c.nominations = nodeclaim.Fields.Nominations.Holds(c.state.NodeClaims)
-	return m.Add(c.state.NodeClaims) // want `c.state.NodeClaims is a store: a Gate's RegisterHydrators adds it to the manager`
+	c.nominations = state.NotetakerOf(nodeclaim.Fields.Nominations)          // want `state.NotetakerOf builds a store`
+	return m.Add(c.state.NodeClaims)                                         // want `c.state.NodeClaims is a store: a Gate's RegisterHydrators adds it to the manager`
 }
 
-// Reconcile writes cluster state other than through the holds it claims.
+// Reconcile writes cluster state other than through the Writers it's handed.
 func (c *Controller) Reconcile(ctx context.Context) {
 	c.state.NodeClaims.Feed("a", nil) // want `c.state.NodeClaims.Feed feeds a store, which is a hydrator's write`
 	c.state.Publisher.Publish(nil)    // want `c.state.Publisher.Publish is a hydrator's write`

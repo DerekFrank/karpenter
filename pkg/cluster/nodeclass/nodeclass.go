@@ -35,27 +35,27 @@ import (
 )
 
 // Derived are the fields derived about a NodeClass: the instance type feed's progress on it (FeedProgress).
-// Each is a held-only field of the NodeClass's entry (+state:holds), written by its one writer with a write that
+// Each is a note field of the NodeClass's entry (+state:notes), written by its one writer with a write that
 // reads no other: it goes with the NodeClass, so a NodeClass recreated under the name never reads its predecessor's.
 // Read them with ProgressOf.
 //
 // +state:derived:store=NodeClass,key=string,object=status.Object
 type Derived struct {
-	// Published is FeedProgress.Published, held by instancetype.Publisher, through Feed.
+	// Published is FeedProgress.Published, noted by instancetype.Publisher, through Feed.
 	//
-	// +state:holds
+	// +state:notes
 	Published Generation
-	// Attempted is FeedProgress.Attempted, held by instancetype.Publisher, through Feed.
+	// Attempted is FeedProgress.Attempted, noted by instancetype.Publisher, through Feed.
 	//
-	// +state:holds
+	// +state:notes
 	Attempted Generation
-	// OverlaysEvaluated is FeedProgress.OverlaysEvaluated, held by the nodeoverlay evaluation, through Evaluations.
+	// OverlaysEvaluated is FeedProgress.OverlaysEvaluated, noted by the nodeoverlay evaluation, through Evaluations.
 	//
-	// +state:holds
+	// +state:notes
 	OverlaysEvaluated Generation
 }
 
-// Generation is a NodeClass generation the feed's progress is at: a held-only field, and the value Set on it.
+// Generation is a NodeClass generation the feed's progress is at: a note field, and the value jotted on it.
 type Generation int64
 
 // Update returns g, which sets the field, as a state.Value does.
@@ -91,8 +91,17 @@ func ProgressOf(e Entry) FeedProgress {
 		OverlaysEvaluated: int64(e.Derived.OverlaysEvaluated)}
 }
 
-// GenerationHolds are the holds on a held-only field of a NodeClass's entry, held for the NodeClass by its name.
-type GenerationHolds = state.Holds[string, string, status.Object, Derived, Generation]
+// GenerationNotetaker is the writer of a note field of a NodeClass's entry, noted for the NodeClass by its name.
+type GenerationNotetaker = state.Notetaker[string, string, status.Object, Derived, Generation]
+
+// Writers are the writers of one kind's NodeClasses' note fields, each field's one writer, which New attaches to the
+// kind's store.
+type Writers struct {
+	// Published and Attempted write the feed's progress, for instancetype.Publisher (Feed).
+	Published, Attempted *GenerationNotetaker
+	// OverlaysEvaluated writes the NodeOverlay evaluation's progress, for the nodeoverlay evaluation (Evaluations).
+	OverlaysEvaluated *GenerationNotetaker
+}
 
 // Stores are the provider's NodeClasses: an object store for each kind GetSupportedNodeClasses returns, keyed by name
 // within its kind, and read by the NodeClassReference a NodePool's nodeClassRef holds. The NodeClass objects are the
@@ -102,11 +111,12 @@ type Stores struct {
 }
 
 // Kind is one kind of NodeClass the provider supports, and its store, keyed by name within the kind, for a
-// DerivedField from the NodeClasses of each kind, such as a NodeClaim's NodeClassEvaluated, and a writer that claims a
-// field's holds in each kind's store.
+// Deriver from the NodeClasses of each kind, such as a NodeClaim's NodeClassEvaluated, and the Writers of its store's
+// note fields.
 type Kind struct {
 	Store     *Store
 	GroupKind schema.GroupKind
+	Writers   Writers
 }
 
 // Ref returns the reference to the NodeClass of this kind named name.
@@ -114,7 +124,8 @@ func (k Kind) Ref(name string) v1.NodeClassReference {
 	return v1.NodeClassReference{Group: k.GroupKind.Group, Kind: k.GroupKind.Kind, Name: name}
 }
 
-// New returns a store for each of the provider's NodeClass kinds, following sources.
+// New returns a store for each of the provider's NodeClass kinds, following sources, with the Writers of its note
+// fields on its Kind.
 //
 // The store is one kind of NodeClass's object store, keyed by name within the kind.
 //
@@ -122,9 +133,12 @@ func (k Kind) Ref(name string) v1.NodeClassReference {
 func New(g *state.Gate, clk clock.Clock, sources func(client.Object) *overlay.Source, kinds []status.Object) *Stores {
 	n := &Stores{}
 	for _, example := range kinds {
+		w := Writers{Published: state.NotetakerOf(Fields.Published), Attempted: state.NotetakerOf(Fields.Attempted),
+			OverlaysEvaluated: state.NotetakerOf(Fields.OverlaysEvaluated)}
 		store := state.NewObjectStore[string, status.Object, Derived](sources(example), g, state.WithName(object.GVK(example).Kind),
-			state.WithClock(clk))
-		n.kinds = append(n.kinds, Kind{Store: store, GroupKind: object.GVK(example).GroupKind()})
+			state.WithClock(clk), state.WithNotetaker(w.Published), state.WithNotetaker(w.Attempted),
+			state.WithNotetaker(w.OverlaysEvaluated))
+		n.kinds = append(n.kinds, Kind{Store: store, GroupKind: object.GVK(example).GroupKind(), Writers: w})
 	}
 	return n
 }
@@ -176,10 +190,10 @@ func List(n *Stores) iter.Seq2[v1.NodeClassReference, Entry] {
 }
 
 // Source wakes on each NodeClass, of every kind, that appears, goes, or whose on changes, folded into one empty
-// request as state.Wake folds its sources, for a controller that decides across NodeClasses. It's a state.Wake, so it
+// request as state.WakeSource folds its sources, for a controller that decides across NodeClasses. It's a state.WakeSource, so it
 // folds into another Wake too.
 func Source[T state.Equaler[T]](n *Stores, on func(v1.NodeClassReference, Entry) T) source.SyncingSource {
-	return state.Wake(nil, sources(n, on)...)
+	return state.WakeSource(nil, sources(n, on)...)
 }
 
 // NamedSources are each kind's store's Source, which enqueues each NodeClass, by name, that appears, goes, or whose on

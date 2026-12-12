@@ -20,12 +20,13 @@ type Reader = state.Reader[types.NamespacedName, *appsv1.DaemonSet, Derived]
 // Store is the DaemonSet store and its writes.
 type Store = state.Store[types.NamespacedName, *appsv1.DaemonSet, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
-// marked +state:holds, which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
+// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
+// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
 var Fields = struct {
-	Latest state.Field[types.NamespacedName, *appsv1.DaemonSet, Derived, Latest]
+	Latest state.DerivedField[types.NamespacedName, *appsv1.DaemonSet, Derived, Latest]
 }{
-	Latest: state.FieldAt[types.NamespacedName, *appsv1.DaemonSet](0, "daemonset.Derived.Latest", func(d *Derived) *Latest { return &d.Latest }, func(a, b Latest) bool { return a.Equal(b) }),
+	Latest: state.DerivedFieldAt[types.NamespacedName, *appsv1.DaemonSet](0, "daemonset.Derived.Latest", func(d *Derived) *Latest { return &d.Latest }, func(a, b Latest) bool { return a.Equal(b) }),
 }
 
 // Equal reports whether a and b are equal, field by field.

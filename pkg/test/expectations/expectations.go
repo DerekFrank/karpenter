@@ -1144,18 +1144,18 @@ func ExpectNodeViewExists(cluster karpentercluster.State, node *corev1.Node) clu
 }
 
 // ExpectMarkedForDeletion marks the NodeClaim's node for deletion through deletion, the handle of the deletion marks
-// the spec or the disruption queue it registered claimed, as the queue marks a command's candidate, outside its
-// NodePool's disruption budget and with no TTL, and returns the hold, which Release unmarks.
-func ExpectMarkedForDeletion(deletion *nodepool.Deletion, nodeClaimName string) *nodepool.DisruptionHold {
+// the spec or the disruption queue it built writes through, as the queue marks a command's candidate, outside its
+// NodePool's disruption budget and with no TTL, and returns the permit, which Surrender unmarks.
+func ExpectMarkedForDeletion(deletion *nodepool.Deletion, nodeClaimName string) *nodepool.DisruptionPermit {
 	GinkgoHelper()
-	hold, ok := deletion.Reserve(nodeClaimName, 0, func(nodepool.Entry) bool { return true })
+	permit, ok := deletion.RequestDeletionPermit(nodeClaimName, 0, func(nodepool.Entry) bool { return true })
 	Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaimName)
-	Expect(hold.Mark(true)).To(BeTrue(), "expected to mark NodeClaim %s for deletion", nodeClaimName)
-	return hold
+	Expect(permit.Mark(true)).To(BeTrue(), "expected to mark NodeClaim %s for deletion", nodeClaimName)
+	return permit
 }
 
 // ExpectNominated nominates the NodeClaim's node for a pending pod through nomination, the handle of the nominations
-// the spec or the provisioner it registered claimed, as a scheduling pass does, for the nomination window of ctx's
+// the spec or the provisioner it built writes through, as a scheduling pass does, for the nomination window of ctx's
 // options. The pod is a name no pod has, so only the TTL ends the nomination.
 func ExpectNominated(ctx context.Context, nomination *clusternodeclaim.Nomination, nodeClaimName string) {
 	GinkgoHelper()
@@ -1255,13 +1255,13 @@ func ConsistentlyExpectNodePoolCounts(nodePools *nodepool.Store, npName string, 
 
 func nodePoolCounts(nodePools *nodepool.Store, npName string, r, d, reservedNodes int) func(Gomega) {
 	return func(g Gomega) {
-		// What's held for NodeClaims about to be created counts as active in NodeClaims, and not in NodeClaims read
-		// without holds. The two reads are a moment apart, which the Eventually that runs this retries past.
+		// What's permitted for NodeClaims about to be created counts as active in NodeClaims, and not in NodeClaims read
+		// WithoutPermits. The two reads are a moment apart, which the Eventually that runs this retries past.
 		e, _ := nodePools.Get(npName)
-		unheld, _ := nodePools.Get(npName, state.WithoutHolds())
-		running, deleting := unheld.Derived.NodeClaims.Active, unheld.Derived.NodeClaims.Deleting
+		without, _ := nodePools.Get(npName, state.WithoutPermits())
+		running, deleting := without.Derived.NodeClaims.Active, without.Derived.NodeClaims.Deleting
 		reserved := e.Derived.NodeClaims.Active - running
-		g.Expect(e.Derived.NodeClaims.Deleting).To(Equal(deleting), "deleting, held")
+		g.Expect(e.Derived.NodeClaims.Deleting).To(Equal(deleting), "deleting, permitted")
 		g.Expect(running).To(Equal(r), "running")
 		g.Expect(deleting).To(Equal(d), "deleting")
 		g.Expect(reserved).To(Equal(reservedNodes), "reserved")

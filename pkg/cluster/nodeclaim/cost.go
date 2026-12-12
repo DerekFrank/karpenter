@@ -95,9 +95,9 @@ func priceInputsOf(_ string, e Entry) priceInputs {
 // no NodePool. It reads the NodeClaim's own entry alone (priceInputs): its NodeClassEvaluated, PricedInstanceType and
 // PriceOverlays, which instanceTypesOf carries from the NodeClass, instance type and offering stores, so that a
 // publish, an evaluation or a price the provider publishes reprices it one hop later.
-func costOf(ctx context.Context) *state.DerivedField[string, string, *v1.NodeClaim, Derived, state.Value[float64]] {
+func costOf(ctx context.Context) *state.Deriver[string, string, *v1.NodeClaim, Derived, state.Value[float64]] {
 	c := &nodeClaimCost{ctx: ctx, log: log.FromContext(ctx)}
-	return state.DeriveFromSelf(priceInputsOf,
+	return state.SelfDeriverOf(priceInputsOf,
 		func(name string, in priceInputs) string {
 			if _, ok := pricedOfferingOf(in.nodeClaim); !ok {
 				return ""

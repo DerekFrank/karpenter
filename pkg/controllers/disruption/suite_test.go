@@ -159,8 +159,8 @@ var _ = BeforeEach(func() {
 	// Rebuild the DRA device-allocation controller and the provisioner bound to it each test so DRA tracking state
 	// (which the controller accumulates across reconciles and never resets) doesn't leak between specs. Mirrors the
 	// provisioning suite. suiteClient is what the provisioner and the queue write through, which a spec switches to a
-	// failing client: each writer claims its holds once per cluster state, in Register, so a spec varies their client
-	// rather than building a second one over cs.
+	// failing client: each writer is built once per cluster state, so a spec varies their client rather than building a
+	// second one over cs.
 	suiteClient = newSwitchClient(env.Overlay)
 	draDevices = deviceallocation.NewDevices()
 	draController = deviceallocation.NewController(suiteClient, draDevices)
@@ -273,10 +273,10 @@ var _ = Describe("Simulate Scheduling", func() {
 		nodePoolMap, nodePoolToInstanceTypesMap := disruption.BuildNodePoolMap(ctx, cs.NodePools, cloudProvider, cs.InstanceTypes)
 
 		// Mark all nodeclaims as marked for deletion
-		marks := lo.Map(nodeClaims, func(nc *v1.NodeClaim, _ int) *nodepool.DisruptionHold {
+		marks := lo.Map(nodeClaims, func(nc *v1.NodeClaim, _ int) *nodepool.DisruptionPermit {
 			return ExpectMarkedForDeletion(queue.Deletion(), nc.Name)
 		})
-		marks[0].Release()
+		marks[0].Surrender()
 
 		pdbs, err := pdb.NewLimits(cs.PDBs.Reader)
 		Expect(err).To(Succeed())
@@ -659,8 +659,8 @@ var _ = Describe("Disruption Taints", func() {
 		nodeClaim.StatusConditions().SetTrue(v1.ConditionTypeDisruptionReason)
 		ExpectApplied(ctx, env.Client, nodePool, nodeClaim, node)
 		ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nodeClaim})
-		// A command marked the NodeClaim, as the queue does, and never released its hold.
-		hold, ok := queue.Deletion().Reserve(nodeClaim.Name, time.Hour, func(nodepool.Entry) bool { return true })
+		// A command marked the NodeClaim, as the queue does, and never surrendered its permit.
+		hold, ok := queue.Deletion().RequestDeletionPermit(nodeClaim.Name, time.Hour, func(nodepool.Entry) bool { return true })
 		Expect(ok).To(BeTrue())
 		Expect(hold.Mark(true)).To(BeTrue())
 

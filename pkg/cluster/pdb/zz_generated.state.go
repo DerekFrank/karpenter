@@ -17,10 +17,11 @@ type Reader = state.Reader[types.NamespacedName, *policyv1.PodDisruptionBudget, 
 // Store is the PodDisruptionBudget store and its writes.
 type Store = state.Store[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
-// marked +state:holds, which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
+// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
+// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
 var Fields = struct {
-	Budget state.Field[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived, *Budget]
+	Budget state.DerivedField[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived, *Budget]
 }{
-	Budget: state.FieldAt[types.NamespacedName, *policyv1.PodDisruptionBudget](0, "pdb.Derived.Budget", func(d *Derived) **Budget { return &d.Budget }, func(a, b *Budget) bool { return a == b }),
+	Budget: state.DerivedFieldAt[types.NamespacedName, *policyv1.PodDisruptionBudget](0, "pdb.Derived.Budget", func(d *Derived) **Budget { return &d.Budget }, func(a, b *Budget) bool { return a == b }),
 }

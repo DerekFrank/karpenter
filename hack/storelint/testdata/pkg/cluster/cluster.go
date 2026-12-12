@@ -48,7 +48,7 @@ func (s *State) deriveHealth(func(string) bool) {
 }
 
 // DeriveUnmarked builds an index, and isn't marked.
-func (s *State) DeriveUnmarked() { // want `DeriveUnmarked builds a store, a DerivedField or an index: mark it //statelint:builder`
+func (s *State) DeriveUnmarked() { // want `DeriveUnmarked builds a store, a Deriver or an index: mark it //statelint:builder`
 	_ = state.IndexOn(func(string, nodeclaim.Entry) []string { return nil })
 }
 

@@ -93,8 +93,8 @@ var _ = BeforeEach(func() {
 	cloudProvider.Reset()
 	cs = NewClusterState(ctx, env, cloudProvider)
 	// Nothing in the suite registers the disruption queue, the writer of the deletion marks, so the suite marks nodes itself.
-	deletion = clusternodepool.NewDeletion(env.Clock, cs.NodeClaims.Reader, clusternodeclaim.NewMarks(clusternodeclaim.Fields.Deleting.Holds(cs.NodeClaims)),
-		clusternodepool.Fields.Disruption.Holds(cs.NodePools))
+	deletion = clusternodepool.NewDeletion(env.Clock, cs.NodeClaims.Reader, clusternodeclaim.NewMarks(cs.NodeClaimWriters.Deleting),
+		cs.NodePoolWriters.Disruption)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 	controller = static.NewController(env.Overlay, cs.NodePools, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cloudProvider, env.Clock, recorder)
@@ -236,7 +236,7 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			Expect(existingNodeClaims.Items).To(HaveLen(2))
 			ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 0)
 		})
-		It("should count the NodePool's NodeClaims alone, not the replacements held for", func() {
+		It("should count the NodePool's NodeClaims alone, not the replacements permitted", func() {
 			nodePool := test.StaticNodePool()
 			nodePool.Spec.Replicas = new(int64(2))
 			nodeClaims, nodes := test.NodeClaimsAndNodes(2, v1.NodeClaim{
@@ -256,17 +256,17 @@ var _ = Describe("Static Deprovisioning Controller", func() {
 			})
 			ExpectApplied(ctx, env.Client, nodePool, nodeClaims[0], nodeClaims[1], nodes[0], nodes[1])
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{nodes[0], nodes[1]}, []*v1.NodeClaim{nodeClaims[0], nodeClaims[1]})
-			replacements, overReplicas := cs.Replicas.ReserveReplacements(nodePool.Name, 2, 10, 1)
+			replacements, overReplicas := cs.Replicas.RequestReplacementPermits(nodePool.Name, 2, 10, 1)
 			Expect(overReplicas).To(BeFalse())
 			Expect(replacements).To(HaveLen(1))
-			DeferCleanup(replacements.Release)
+			DeferCleanup(replacements.Surrender)
 			// Held, the NodePool has 3 active NodeClaims, over its 2 replicas; it has 2.
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 1)
 
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			existingNodeClaims := &v1.NodeClaimList{}
 			Expect(env.Client.List(ctx, existingNodeClaims)).To(Succeed())
-			Expect(existingNodeClaims.Items).To(HaveLen(2), "deprovisioned for a replacement held for")
+			Expect(existingNodeClaims.Items).To(HaveLen(2), "deprovisioned for a permitted replacement")
 			ConsistentlyExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 1)
 		})
 		It("should only consider running nodeclaims and not deleting nodeclaims", func() {
@@ -967,13 +967,13 @@ var _ = Describe("Static Deprovisioning Wakes", func() {
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 0)
 		Consistently(func() []string { return drain(queue) }).Should(BeEmpty(), "want nothing for the NodePool's deleting NodeClaim going away")
 	})
-	It("should wake for a NodePool whose active NodeClaims are held for, as the count it wakes on moves held", func() {
-		reservations := cs.Replicas.ReserveReplicas(nodePool.Name, 1, 10)
+	It("should wake for a NodePool whose active NodeClaims are permitted, as the count it wakes on moves with permits", func() {
+		reservations := cs.Replicas.RequestPermits(nodePool.Name, 1, 10)
 		Expect(reservations).To(HaveLen(1))
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 1)
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its held count")
 		ExpectQuiet(queue)
-		reservations.Release()
+		reservations.Surrender()
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 0)
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its held count released")
 	})
@@ -982,10 +982,10 @@ var _ = Describe("Static Deprovisioning Wakes", func() {
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its new NodeClaim")
 		ExpectQuiet(queue)
-		replacements, overReplicas := cs.Replicas.ReserveReplacements(nodePool.Name, 1, 10, 1)
+		replacements, overReplicas := cs.Replicas.RequestReplacementPermits(nodePool.Name, 1, 10, 1)
 		Expect(overReplicas).To(BeFalse())
 		Expect(replacements).To(HaveLen(1))
-		DeferCleanup(replacements.Release)
+		DeferCleanup(replacements.Surrender)
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 1)
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its held replacement")
 		ExpectQuiet(queue)
@@ -994,7 +994,7 @@ var _ = Describe("Static Deprovisioning Wakes", func() {
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its lowered replicas")
 		ExpectQuiet(queue)
 
-		// The replacement's NodeClaim counts in place of its hold: the held count stays at 2, and the count without
+		// The replacement's NodeClaim counts in place of its permit: the permitted count stays at 2, and the count without
 		// holds, which Reconcile deprovisions from, rises from 1 to 2.
 		replacement := test.NodeClaim(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: replacements[0].NodeClaimName, Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}},
@@ -1003,6 +1003,6 @@ var _ = Describe("Static Deprovisioning Wakes", func() {
 		ExpectApplied(ctx, env.Client, replacement)
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 2, 0, 0)
 		Expect(statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name).NodeClaims.Active).To(Equal(2), "held, as it was")
-		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for the NodeClaims its count without holds gained")
+		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for the NodeClaims its count without permits gained")
 	})
 })

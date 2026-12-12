@@ -26,7 +26,7 @@ import (
 // Refused returns whether the API server refused a write that returned err, so that it definitely didn't land: an API
 // status of a client error, such as AlreadyExists, Invalid, Forbidden, Conflict or NotFound. Any other failure may have
 // landed: a server error or timeout, or a connection reset, an EOF or a cancellation after the request was sent. A
-// caller that holds for the write releases the hold only for a refusal, and leaves it to expire otherwise.
+// caller with a permit for the write surrenders the permit only for a refusal, and leaves it to expire otherwise.
 func Refused(err error) bool {
 	var status apierrors.APIStatus
 	if !errors.As(err, &status) {

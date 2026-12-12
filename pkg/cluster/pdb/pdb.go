@@ -60,7 +60,7 @@ type Budget struct {
 func (b *Budget) Equal(o *Budget) bool { return b == o }
 
 // budgets parses each PDB's Budget from its own spec and status onto its own entry, once per version of it.
-var budgets = state.DeriveFromSelf(func(_ types.NamespacedName, e Entry) state.Object[*policyv1.PodDisruptionBudget] {
+var budgets = state.SelfDeriverOf(func(_ types.NamespacedName, e Entry) state.Object[*policyv1.PodDisruptionBudget] {
 	return state.Object[*policyv1.PodDisruptionBudget]{Object: e.Object}
 },
 	func(key types.NamespacedName, _ state.Object[*policyv1.PodDisruptionBudget]) types.NamespacedName {
@@ -92,5 +92,5 @@ func BudgetOf(key types.NamespacedName, pdb *policyv1.PodDisruptionBudget) *Budg
 //
 //statelint:builder
 func New(g *state.Gate, from *overlay.Source) *Store {
-	return state.NewObjectStore[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived](from, g, state.WithDerived(budgets))
+	return state.NewObjectStore[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived](from, g, state.WithDeriver(budgets))
 }

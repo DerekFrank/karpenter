@@ -681,8 +681,8 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 	nodeClass.SetGeneration(1)
 	srcs.Put(np.DeepCopy(), nodeClass)
 	feed := instancetype.NewController(cp, cs.NodeClasses, cs.InstanceTypes)
-	prov := provisioning.NewProvisioner(kubeClient, events.NewRecorder(&record.FakeRecorder{}), cp, cs.NodeClaims, cs.Nodes.Reader, cs.Pods,
-		cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, clock.RealClock{}, nil, nil, nil, lookup.New(kubeClient), cs.PDBs.Reader, cs.CapacityBuffers.Reader, cs.ResourceSlices.Reader, cs.PVCs.Reader)
+	prov := provisioning.NewProvisioner(kubeClient, events.NewRecorder(&record.FakeRecorder{}), cp, cs.NodeClaims, cs.NodeClaimWriters, cs.Nodes.Reader, cs.Pods, cs.PodWriters,
+		cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.NodePoolWriters, cs.CapacityQuotas, cs.CapacityQuotaWriters, clock.RealClock{}, nil, nil, nil, lookup.New(kubeClient), cs.PDBs.Reader, cs.CapacityBuffers.Reader, cs.ResourceSlices.Reader, cs.PVCs.Reader)
 	register(ctx, t, feed, prov)
 	if _, err := feed.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}}); err != nil {
 		t.Fatalf("publishing instance types, %v", err)
@@ -700,7 +700,7 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 	return results, prov
 }
 
-// register registers each of cs, so that each claims the holds it writes, on a manager that's never started, over a
+// register registers each of cs on a manager that's never started, over a
 // rest.Config no API server answers: solve schedules over an in-memory client, and Register only builds controllers,
 // whose sources aren't started, so nothing dials it.
 func register(ctx context.Context, t *caseT, cs ...controller.Controller) {

@@ -225,13 +225,13 @@ func labelNames() []opmetrics.Label {
 	}
 }
 
-// progress is what the pod metrics have seen of a pod, held on its entry.
+// progress is what the pod metrics have seen of a pod, noted on its entry.
 type progress = clusterpod.Progress
 
 type Controller struct {
 	pods  *clusterpod.Store
 	nodes *node.Store
-	// progresses is the handle of what the controller has seen of each pod, held on its entry, which Register claims.
+	// progresses is the handle of what the controller has seen of each pod, noted on its entry.
 	progresses *clusterpod.Progresses
 	// started is when the controller was built, to the second, as a pod's creationTimestamp is.
 	started time.Time
@@ -239,8 +239,11 @@ type Controller struct {
 
 // NewController returns the pod metrics: gauges built at scrape time from the pod store, with what the provisioner
 // decided about each pod on its entry, and the Node store, and durations a reconcile of each pod observes.
-func NewController(pods *clusterpod.Store, nodes *node.Store) *Controller {
-	return &Controller{pods: pods, nodes: nodes, started: time.Now().Truncate(time.Second)}
+//
+// It notes what it has seen of each pod through progress, clusterpod.Writers.Progress.
+func NewController(pods *clusterpod.Store, progress *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, clusterpod.Derived, clusterpod.Progress],
+	nodes *node.Store) *Controller {
+	return &Controller{pods: pods, progresses: clusterpod.NewProgresses(progress), nodes: nodes, started: time.Now().Truncate(time.Second)}
 }
 
 // followed returns whether the pod's durations are observed: it was created since the controller started, or the
@@ -255,9 +258,8 @@ func (c *Controller) Name() string {
 	return "metrics.pod"
 }
 
-// Register claims the pods' progress, registers the Collector, and reconciles each pod as what its durations read of it changes.
+// Register registers the Collector, and reconciles each pod as what its durations read of it changes.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
-	c.progresses = clusterpod.NewProgresses(clusterpod.Fields.Progress.Holds(c.pods))
 	if err := crmetrics.Registry.Register(c.collector()); err != nil {
 		return err
 	}
@@ -299,7 +301,7 @@ func (c *Controller) collector() *metrics.Collector {
 // Reconcile follows a pod until it starts and binds, and observes each of its durations once, on the first reconcile
 // that sees it end, once the pod is no longer pending. Each duration is measured from the pod's own timestamps, so a
 // reconcile that coalesces several changes of the pod observes what one per change would. What it has seen of the pod
-// it holds on the pod's entry, so it goes with the pod. It reads what the provisioner decided about the pod from the
+// it notes on the pod's entry, so it goes with the pod. It reads what the provisioner decided about the pod from the
 // pod's entry as it is now.
 func (c *Controller) Reconcile(_ context.Context, req reconcile.Request) (reconcile.Result, error) {
 	e, ok := c.pods.Get(req.NamespacedName)

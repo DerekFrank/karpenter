@@ -29,7 +29,7 @@ import (
 )
 
 // Disruption counts a NodePool's nodes for its disruption budgets, and is a NodeClaim's contribution to them, so that a
-// NodeClaim about to be disrupted is held on it. Each NodeClaim's entry holds the Node its
+// NodeClaim about to be disrupted is permitted on it. Each NodeClaim's entry holds the Node its
 // owner reference links, so one source decides all three counts.
 //
 // +state:contribution=sum
@@ -84,8 +84,8 @@ func nodeClaimDisruptionOf(_ string, e nodeclaim.Entry) Disruption {
 
 // Covers returns whether the NodeClaim counts as disrupting itself, as it does once its deletion mark or its reboot's
 // Rebooting condition reaches cluster state, or counts toward no budget at all, such as once its instance is
-// terminating: what ReserveDisruption holds for it ends in the commit that counts it so, and a NodeClaim that stopped
-// counting toward its budget doesn't keep spending it.
+// terminating: the permit RequestDisruptionPermit issued for it is covered in the commit that counts it so, and a
+// NodeClaim that stopped counting toward its budget doesn't keep spending it.
 func (c Disruption) Covers(Disruption) bool {
 	return c.Disrupting != 0 || c.Nodes == 0
 }

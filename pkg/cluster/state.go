@@ -73,25 +73,34 @@ import (
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 )
 
-// State holds every store, built once with New where the operator is wired, the handles of the holds more than one writer shares, and the startup gate every store joins as New
-// builds it. Start its stores and the hydrators that fill them with RegisterHydrators, register the controllers with
-// RegisterControllers, which holds them behind the gate until the state is hydrated, give each controller the Readers it reads and the stores it writes or claims holds on, never State itself,
-// so that each constructor says what it reads and writes, and Close it once the manager stops. A controller that
-// writes a hold claims the field's Holds in its Register.
+// State holds every store, built once with New where the operator is wired, the Writers of each store's permit and
+// note fields, which each store's builder attaches, the handles of the permits more than one writer shares, and the
+// startup gate every store joins as New builds it. Start its stores and the hydrators that fill them with
+// RegisterHydrators, register the controllers with RegisterControllers, which holds them behind the gate until the
+// state is hydrated, give each controller the Readers it reads, the stores it writes and the Writers it writes through,
+// never State itself, so that each constructor says what it reads and writes, and Close it once the manager stops.
 type State struct {
-	// NodePools keeps the fields of each NodePool, by name, and the reservations against its node limit.
+	// NodePools keeps the fields of each NodePool, by name, and the permits against its node limit.
 	NodePools *nodepool.Store
+	// NodePoolWriters are the writers of the NodePools' permit and note fields.
+	NodePoolWriters nodepool.Writers
 	// CapacityQuotas keeps the quota enforced from each CapacityQuota, by name, what counts against it, and the
-	// reservations against them.
+	// permits against them.
 	CapacityQuotas *capacityquota.Store
+	// CapacityQuotaWriters are the writers of the CapacityQuotas' permit field.
+	CapacityQuotaWriters capacityquota.Writers
 	// NodeClaims are the managed nodes, by NodeClaim name: each NodeClaim with its Node, that Node's usage and the
-	// holds on the node.
+	// permits and notes on the node.
 	NodeClaims *nodeclaim.Store
+	// NodeClaimWriters are the writers of the NodeClaims' permit and note fields.
+	NodeClaimWriters nodeclaim.Writers
 	// Nodes are the Nodes, by name, with the usage of the pods bound to each. node.UnmanagedNodes reads the unmanaged
 	// ones.
 	Nodes *node.Store
 	// Pods are the pods, by namespaced name, with what the provisioner decided about each.
 	Pods *pod.Store
+	// PodWriters are the writers of the pods' note fields.
+	PodWriters pod.Writers
 	// DaemonSets are the DaemonSets, by namespaced name, whose pods the scheduler counts as overhead on the nodes they
 	// schedule to.
 	DaemonSets *daemonset.Store
@@ -102,13 +111,15 @@ type State struct {
 	// Cluster is the cluster-wide values, the fields of its one entry.
 	Cluster *cluster.Store
 	// NodeClasses are the provider's NodeClasses, a store per kind: each with the generation whose instance types are
-	// published.
+	// published. Each kind carries the Writers of its store's note fields.
 	NodeClasses *nodeclass.Stores
 	// InstanceTypes are the provider's instance types and offerings, by NodeClass and name, which the instance type
 	// feed publishes. instancetype.NodePool reads a NodePool's, with its NodeOverlays applied.
 	InstanceTypes *instancetype.Stores
 	// NodeOverlays are the NodeOverlays, by name, which the store follows with the NodeOverlay feature gate.
 	NodeOverlays *nodeoverlay.Store
+	// NodeOverlayWriters are the writers of the NodeOverlays' note field.
+	NodeOverlayWriters nodeoverlay.Writers
 	// PDBs are the PodDisruptionBudgets, by namespaced name, each with its budget parsed (pdb.Derived.Budget).
 	PDBs *pdb.Store
 	// VolumeAttachments are the VolumeAttachments, by name, indexed by the Node each attaches to.
@@ -131,8 +142,8 @@ type State struct {
 	// disabled.
 	RepairPolicyMatcher *repair.PolicyMatcher
 
-	// Replicas is the handle of what's held against the NodePools' NodeClaims counts, for static provisioning and
-	// disruption, its two writers, so New claims it.
+	// Replicas is the handle of the permits against the NodePools' NodeClaims counts, for static provisioning and
+	// disruption, its two writers, so New makes it of NodePoolWriters.NodeClaims.
 	Replicas *nodepool.Replicas
 	// Adjustments is the handle of the NodeOverlays' adjustments of the instance types and offerings, plain stores, for
 	// the NodeOverlay evaluation, their one writer.
@@ -259,7 +270,7 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	managed := lo.Map(cloudProvider.GetSupportedNodeClasses(), func(nodeClass status.Object, _ int) schema.GroupKind {
 		return object.GVK(nodeClass).GroupKind()
 	})
-	// Each store is built with the DerivedFields from the stores before it: the PVCs' drivers onto the pods that mount
+	// Each store is built with the Derivers from the stores before it: the PVCs' drivers onto the pods that mount
 	// them; each DaemonSet's newest pod; each Node's CSINode drivers, daemon overhead by every DaemonSet's Template, and
 	// the usage of the pods bound to it; then the instance types and offerings, with the NodeOverlays' adjustments;
 	// then each tracked Node's entry, the pods' nominations and the instance types onto each NodeClaim's entry; then
@@ -267,7 +278,7 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	g := state.NewGate()
 	s := State{gate: g}
 	s.PVCs = pvc.New(g)
-	s.Pods = pod.New(g, clk, sources(&corev1.Pod{}), s.PVCs.Reader)
+	s.Pods, s.PodWriters = pod.New(g, clk, sources(&corev1.Pod{}), s.PVCs.Reader)
 	s.csiNodes = node.NewCSINodes(g, sources(&storagev1.CSINode{}))
 	s.DaemonSets = daemonset.New(g, sources(&appsv1.DaemonSet{}), s.Pods.Reader)
 	s.VolumeAttachments = volumeattachment.New(g, sources(&storagev1.VolumeAttachment{}))
@@ -275,15 +286,15 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	s.NodeClasses = nodeclass.New(g, clk, sources, cloudProvider.GetSupportedNodeClasses())
 	s.Adjustments = nodeoverlay.NewAdjustments(g)
 	s.InstanceTypes = instancetype.New(ctx, g, s.NodeClasses, s.Adjustments.Capacity(), s.Adjustments.Price())
-	s.NodeClaims = nodeclaim.New(ctx, g, clk, sources(&v1.NodeClaim{}), managed, s.Nodes.Reader, s.Pods.Reader, s.InstanceTypes)
+	s.NodeClaims, s.NodeClaimWriters = nodeclaim.New(ctx, g, clk, sources(&v1.NodeClaim{}), managed, s.Nodes.Reader, s.Pods.Reader, s.InstanceTypes)
 	s.Cluster = cluster.New(s.NodeClaims.Reader, s.Nodes.Reader)
-	s.NodePools = nodepool.New(g, clk, sources(&v1.NodePool{}), s.NodeClaims.Reader, s.Nodes.Reader, o.repairPolicyMatcher)
-	s.CapacityQuotas = capacityquota.New(g, clk, optional(&autoscalingv1beta1.CapacityQuota{}), s.NodeClaims.Reader, s.Nodes.Reader)
-	s.NodeOverlays = nodeoverlay.New(g, optional(&v1alpha1.NodeOverlay{}))
+	s.NodePools, s.NodePoolWriters = nodepool.New(g, clk, sources(&v1.NodePool{}), s.NodeClaims.Reader, s.Nodes.Reader, o.repairPolicyMatcher)
+	s.CapacityQuotas, s.CapacityQuotaWriters = capacityquota.New(g, clk, optional(&autoscalingv1beta1.CapacityQuota{}), s.NodeClaims.Reader, s.Nodes.Reader)
+	s.NodeOverlays, s.NodeOverlayWriters = nodeoverlay.New(g, optional(&v1alpha1.NodeOverlay{}))
 	s.PDBs = pdb.New(g, sources(&policyv1.PodDisruptionBudget{}))
 	s.ResourceSlices = resourceslice.New(g, optional(&resourcev1.ResourceSlice{}))
 	s.CapacityBuffers = capacitybuffer.New(g, optional(&autoscalingv1beta1.CapacityBuffer{}))
-	s.Replicas = nodepool.NewReplicas(nodepool.Fields.NodeClaims.Holds(s.NodePools))
+	s.Replicas = nodepool.NewReplicas(s.NodePoolWriters.NodeClaims)
 	if o.predictionReader != nil {
 		s.Predictions = prediction.NewStore(o.predictionReader)
 	}
@@ -308,7 +319,7 @@ func (s State) PVCDriverFeed(kubeClient client.Reader) *pvc.Controller {
 }
 
 // Close stops every store New built, each of which joined the gate, and the prediction store: each stops following the
-// overlay, each DerivedField into it stops, and every hold expiry timer stops. The stores keep the entries they hold.
+// overlay, each Deriver into it stops, and every hold expiry timer stops. The stores keep the entries they hold.
 // The operator closes State once the manager stops; a suite closes the State it builds for each spec. It's idempotent.
 func (s *State) Close() {
 	s.gate.Close()
@@ -330,7 +341,7 @@ func (s State) RegisterHydrators(ctx context.Context, m manager.Manager) error {
 		s.PVCDriverFeed(m.GetClient()),
 	}
 	if s.followsOverlays {
-		hydrators = append(hydrators, nodeoverlay.NewController(s.NodeOverlays, s.NodePools.Reader, s.NodeClasses, s.InstanceTypes, s.Adjustments))
+		hydrators = append(hydrators, nodeoverlay.NewController(s.NodeOverlays, s.NodeOverlayWriters.Validation, s.NodePools.Reader, s.NodeClasses, s.InstanceTypes, s.Adjustments))
 	}
 	if s.allocatesDevices {
 		hydrators = append(hydrators, deviceallocation.NewController(m.GetClient(), s.Devices))

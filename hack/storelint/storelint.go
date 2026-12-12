@@ -20,12 +20,12 @@ limitations under the License.
 // in Analyzers, and Analyzer runs them all:
 //
 //   - boundary: pkg/cluster owns the state and the API server's reads, and controllers own its writes. Outside
-//     pkg/cluster and tests, nothing builds a store, a DerivedField or an index. Outside pkg/cluster, pkg/operator,
+//     pkg/cluster and tests, nothing builds a store, a Deriver, an Issuer, a Notetaker or an index. Outside pkg/cluster, pkg/operator,
 //     the wiring (pkg/controllers' controllers.go, kwok/), pkg/test, test/ and hack/, no non-test declaration holds
 //     what reads the API server: a client.Client, a client.Reader, a cache, anything with a client.Reader's List, or
 //     a field indexer, but a Deprecated helper kept for the providers. Outside pkg/cluster, pkg/test and tests,
 //     nothing constructs a hydrator, a type marked //storelint:hydrator, and pkg/controllers, tests included, never
-//     calls one, nor a store's Feed: a controller writes cluster state only through the holds it claims. And
+//     calls one, nor a store's Feed: a controller writes cluster state only through the Writers it is handed. And
 //     pkg/cluster makes no API writes, publishes no events, and takes no client or recorder that could.
 //   - nodeview: outside pkg/cluster, a node fact NodeView owns is read through the NodeView, not from a node entry.
 //

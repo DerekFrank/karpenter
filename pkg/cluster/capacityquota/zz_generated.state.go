@@ -17,14 +17,15 @@ type Reader = state.Reader[string, *autoscalingv1beta1.CapacityQuota, Derived]
 // Store is the CapacityQuota store and its writes.
 type Store = state.Store[string, *autoscalingv1beta1.CapacityQuota, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
-// marked +state:holds, which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
+// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
+// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
 var Fields = struct {
-	Enforced state.Field[string, *autoscalingv1beta1.CapacityQuota, Derived, *Quota]
-	Used     state.HoldableField[string, string, *autoscalingv1beta1.CapacityQuota, Derived, nodeclaim.LimitUsage]
+	Enforced state.DerivedField[string, *autoscalingv1beta1.CapacityQuota, Derived, *Quota]
+	Used     state.PermitField[string, string, *autoscalingv1beta1.CapacityQuota, Derived, nodeclaim.LimitUsage]
 }{
-	Enforced: state.FieldAt[string, *autoscalingv1beta1.CapacityQuota](0, "capacityquota.Derived.Enforced", func(d *Derived) **Quota { return &d.Enforced }, func(a, b *Quota) bool { return a == b }),
-	Used:     state.HoldableFieldAt[string, string, *autoscalingv1beta1.CapacityQuota, Derived](1, "capacityquota.Derived.Used", func(d *Derived) *nodeclaim.LimitUsage { return &d.Used }),
+	Enforced: state.DerivedFieldAt[string, *autoscalingv1beta1.CapacityQuota](0, "capacityquota.Derived.Enforced", func(d *Derived) **Quota { return &d.Enforced }, func(a, b *Quota) bool { return a == b }),
+	Used:     state.PermitFieldAt[string, string, *autoscalingv1beta1.CapacityQuota, Derived](1, "capacityquota.Derived.Used", func(d *Derived) *nodeclaim.LimitUsage { return &d.Used }),
 }
 
 // Equal reports whether a and b are equal, field by field.

@@ -85,25 +85,26 @@ const (
 	StoreLabel = "store"
 )
 
-// Names of the hold store dimension's values: the cluster state stores that take holds.
+// Names of the permit store dimension's values: the cluster state stores that issue permits.
 const (
-	nodePoolHoldStore      = "nodepool"
-	capacityQuotaHoldStore = "capacityquota"
-	nodeClaimHoldStore     = "nodeclaim"
+	nodePoolPermitStore      = "nodepool"
+	capacityQuotaPermitStore = "capacityquota"
+	nodeClaimPermitStore     = "nodeclaim"
 )
 
 // Shared core metric dimensions. Provider packages and core controllers should
 // reference these rather than redeclaring the same dimension.
 var (
-	// NodePoolHoldStore, CapacityQuotaHoldStore and NodeClaimHoldStore are the values of the HoldStore dimension.
-	NodePoolHoldStore      = opmetrics.Value{Name: nodePoolHoldStore, Help: "NodePool limits and disruption budgets: static node counts, resource limits and the disruptions held against each budget."}
-	CapacityQuotaHoldStore = opmetrics.Value{Name: capacityQuotaHoldStore, Help: "CapacityQuota limits."}
-	NodeClaimHoldStore     = opmetrics.Value{Name: nodeClaimHoldStore, Help: "NodeClaims: their nodes' deletion marks."}
-	// HoldStore is the cluster state store a hold was held in.
-	HoldStore = opmetrics.Label{
+	// NodePoolPermitStore, CapacityQuotaPermitStore and NodeClaimPermitStore are the values of the PermitStore
+	// dimension.
+	NodePoolPermitStore      = opmetrics.Value{Name: nodePoolPermitStore, Help: "NodePool limits and disruption budgets: static node counts, resource limits and the disruptions permitted against each budget."}
+	CapacityQuotaPermitStore = opmetrics.Value{Name: capacityQuotaPermitStore, Help: "CapacityQuota limits."}
+	NodeClaimPermitStore     = opmetrics.Value{Name: nodeClaimPermitStore, Help: "NodeClaims: their nodes' deletion marks."}
+	// PermitStore is the cluster state store a permit was issued in.
+	PermitStore = opmetrics.Label{
 		Name:   StoreLabel,
-		Help:   "The cluster state store the hold was held in.",
-		Values: []opmetrics.Value{NodePoolHoldStore, CapacityQuotaHoldStore, NodeClaimHoldStore},
+		Help:   "The cluster state store the permit was issued in.",
+		Values: []opmetrics.Value{NodePoolPermitStore, CapacityQuotaPermitStore, NodeClaimPermitStore},
 	}
 	NodePool = opmetrics.Label{
 		Name: NodePoolLabel,

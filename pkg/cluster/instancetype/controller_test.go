@@ -360,7 +360,7 @@ var _ = Describe("Feed", func() {
 			var drops, publishedAtDrop atomic.Int64
 			var mu sync.Mutex
 			held := len(instanceTypeNames(nodeClass.Name))
-			stop := statetest.Notified(state.Wake(nil, s.InstanceTypes.InstanceTypes.Source(nil)), func(reconcile.Request) {
+			stop := statetest.Notified(state.WakeSource(nil, s.InstanceTypes.InstanceTypes.Source(nil)), func(reconcile.Request) {
 				mu.Lock()
 				defer mu.Unlock()
 				n := len(instanceTypeNames(nodeClass.Name))

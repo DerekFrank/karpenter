@@ -89,7 +89,7 @@ type Volume struct {
 // through a shared contribution, but for the host ports, the volumes and the anti-affinity pods, which fold the pod in
 // by its key or its PVCs, a shape no shared contribution has. The pod it holds is the key it folds in by, so the zero
 // podContribution, which holds none, takes out what prev folded in by prev's pod. Its counts are flags it turns into a
-// state.Sum as it writes them, which keeps it small: DerivedField keeps one per pod, and a map holds a record over 128
+// state.Sum as it writes them, which keeps it small: Deriver keeps one per pod, and a map holds a record over 128
 // bytes apart.
 type podContribution struct {
 	pod            *corev1.Pod
@@ -149,14 +149,14 @@ func (p podContribution) daemonSetLimits() state.Resources {
 // Update replaces prev's contribution with p's, copying each map at most once. It takes prev's host ports and
 // anti-affinity out by prev's pod, and puts p's in by p's, so the zero p removes prev.
 func (p podContribution) Update(f Usage, prev podContribution) Usage {
-	f.Pods = state.CountIf(p.pod != nil).Update(f.Pods, state.CountIf(prev.pod != nil))
-	f.DaemonSetPods = state.CountIf(p.pod != nil && p.daemonSet).Update(f.DaemonSetPods, state.CountIf(prev.pod != nil && prev.daemonSet))
+	f.Pods = state.OneIf(p.pod != nil).Update(f.Pods, state.OneIf(prev.pod != nil))
+	f.DaemonSetPods = state.OneIf(p.pod != nil && p.daemonSet).Update(f.DaemonSetPods, state.OneIf(prev.pod != nil && prev.daemonSet))
 	f.Requests = p.requests.Update(f.Requests, prev.requests)
 	f.Limits = p.limits.Update(f.Limits, prev.limits)
 	f.DaemonSetRequests = p.daemonSetRequests().Update(f.DaemonSetRequests, prev.daemonSetRequests())
 	f.DaemonSetLimits = p.daemonSetLimits().Update(f.DaemonSetLimits, prev.daemonSetLimits())
-	f.Terminating = state.CountIf(p.terminating).Update(f.Terminating, state.CountIf(prev.terminating))
-	f.DoNotDisrupt = state.CountIf(p.doNotDisrupt).Update(f.DoNotDisrupt, state.CountIf(prev.doNotDisrupt))
+	f.Terminating = state.OneIf(p.terminating).Update(f.Terminating, state.OneIf(prev.terminating))
+	f.DoNotDisrupt = state.OneIf(p.doNotDisrupt).Update(f.DoNotDisrupt, state.OneIf(prev.doNotDisrupt))
 	f.DisruptionCost = p.disruptionCost.Update(f.DisruptionCost, prev.disruptionCost)
 	// The host ports and volumes are copied only when they move, so that a change of a pod that keeps them, such as a
 	// resize, copies neither. The anti-affinity pods are a persistent map, which a pod's change writes in O(log n).
@@ -203,7 +203,7 @@ func countVolumes(counts map[Volume]int, volumes []Volume, by int) map[Volume]in
 	return lo.Ternary(len(counts) == 0, nil, counts)
 }
 
-// Covers returns false: nothing reserves against the field, and a hold of it ends only by Release or expiry.
+// Covers returns false: nothing issues a permit against the field, so nothing is covered.
 func (podContribution) Covers(podContribution) bool { return false }
 
 // Equal reports whether Update would leave the fields the same with either contribution.

@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package cluster holds the store of the cluster's one entry, TheCluster, the home of every cluster-wide value: each a
-// field of its Derived, written by its own DerivedField. See pkg/cluster/AGENTS.md.
+// field of its Derived, written by its own Deriver. See pkg/cluster/AGENTS.md.
 package cluster
 
 import (
@@ -29,13 +29,13 @@ import (
 )
 
 // Cluster is the cluster as a whole: the key of a singleton entry, which exists while anything counts toward it. A
-// DerivedField's zero key contributes to nothing, so the singleton's key is the one non-zero Cluster, TheCluster.
+// Deriver's zero key contributes to nothing, so the singleton's key is the one non-zero Cluster, TheCluster.
 type Cluster struct{ name string }
 
 // TheCluster is the key of the cluster's entry.
 var TheCluster = Cluster{name: "cluster"}
 
-// Derived are the cluster-wide values: each a named field written by its own DerivedField, to which a source
+// Derived are the cluster-wide values: each a named field written by its own Deriver, to which a source
 // contributes under TheCluster while it meets the field's condition, and nothing under the zero key otherwise.
 //
 // +state:derived:key=Cluster,object=struct{}
@@ -60,19 +60,19 @@ type Derived struct {
 func New(nodeClaims nodeclaim.Reader, nodes node.Reader) *Store {
 	launched := func(o nodeclaim.Object) bool { return nodeclaim.Launched(nodeclaim.Entry{Object: o.Object}) }
 	return state.NewStore[Cluster, struct{}, Derived](
-		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodeClaims),
+		state.WithDeriver(state.DeriverOf(state.ObjectSubset(nodeClaims),
 			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), Cluster{}, TheCluster) },
-			state.CountOne[string, nodeclaim.Object],
+			state.One[string, nodeclaim.Object],
 			Fields.UnlaunchedNodeClaims)),
-		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodeClaims),
+		state.WithDeriver(state.DeriverOf(state.ObjectSubset(nodeClaims),
 			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), TheCluster, Cluster{}) },
-			state.CountOne[string, nodeclaim.Object],
+			state.One[string, nodeclaim.Object],
 			Fields.LaunchedNodeClaims)),
-		state.WithDerived(state.DerivedFieldOf(state.ObjectSubset(nodes),
+		state.WithDeriver(state.DeriverOf(state.ObjectSubset(nodes),
 			func(_ string, o node.Object) Cluster {
 				return lo.Ternary(node.Unmanaged(o.Object), TheCluster, Cluster{})
 			},
-			state.CountOne[string, node.Object],
+			state.One[string, node.Object],
 			Fields.UnmanagedNodes)),
 	)
 }
@@ -91,9 +91,9 @@ func NodeClaimsLaunched(clusters Reader) bool {
 	return e.Derived.UnlaunchedNodeClaims == 0
 }
 
-// LaunchedSource is the cluster's counts as a source that wakes, under state.Wake, when NodeClaimsLaunched changes. It
+// LaunchedSource is the cluster's counts as a source that wakes, under state.WakeSource, when NodeClaimsLaunched changes. It
 // wakes once the counts hold the change, so a pass it wakes reads NodeClaimsLaunched as the change left it, which a
-// wake on the NodeClaim store, delivered before the counts' DerivedField applies the change, doesn't promise.
+// wake on the NodeClaim store, delivered before the counts' Deriver applies the change, doesn't promise.
 func LaunchedSource(clusters Reader) source.SyncingSource {
 	return clusters.Source(state.SubsetOf(clusters, func(_ Cluster, e Entry) launched {
 		return launched{Launched: e.Derived.UnlaunchedNodeClaims == 0}

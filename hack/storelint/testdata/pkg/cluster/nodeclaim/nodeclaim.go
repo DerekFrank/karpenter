@@ -9,9 +9,9 @@ import corev1 "k8s.io/api/core/v1"
 // +state:derived:store=NodeClaim,key=string,object=*corev1.Node
 type Derived struct {
 	Linked LinkedNode
-	// +state:holds,source=types.NamespacedName
+	// +state:notes,source=types.NamespacedName
 	Nominations Nominations
-	// +state:holds
+	// +state:permits
 	Usage Usage
 }
 

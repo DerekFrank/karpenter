@@ -12,7 +12,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 )
 
-// TestController builds stores, calls builders, registers controllers and claims holds, which a test may, and feeds a
+// TestController builds stores, writers and calls builders, and registers controllers, which a test may, and feeds a
 // store, which a controller's test may not either.
 func TestController(t *testing.T) {
 	var m manager.Manager
@@ -20,7 +20,7 @@ func TestController(t *testing.T) {
 	s.DeriveHealth(nil)
 	store := state.NewStore[string, *corev1.Node, nodeclaim.Derived]()
 	_ = NewController(s).Register(context.Background(), m)
-	_ = nodeclaim.Fields.Usage.Holds(store)
+	_ = state.IssuerOf(nodeclaim.Fields.Usage)
 	store.Feed("a", nil) // want `store.Feed feeds a store, which is a hydrator's write`
 	// A spec may build a hydrator, to drive it.
 	_ = cluster.NewPublisher(store)

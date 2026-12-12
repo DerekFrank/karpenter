@@ -34,10 +34,10 @@ import (
 //
 // +state:derived:store=NodeOverlay,key=string,object=*v1alpha1.NodeOverlay
 type Derived struct {
-	// Validation is the evaluation's validation of the NodeOverlay, a held-only field of its entry the evaluation, its
-	// one writer, holds until the NodeOverlay goes or another UID replaces it.
+	// Validation is the evaluation's validation of the NodeOverlay, a note field of its entry the evaluation, its
+	// one writer, notes until the NodeOverlay goes or another UID replaces it.
 	//
-	// +state:holds
+	// +state:notes
 	Validation Validation
 }
 
@@ -67,35 +67,43 @@ func (v Validation) Valid() bool { return v.Reason == "" }
 // ValidationOf returns the NodeOverlay's validation, the zero Validation until the evaluation validated it.
 func ValidationOf(e Entry) Validation { return e.Derived.Validation }
 
-// New returns the NodeOverlay store, following from.
+// Writers are the writers of the NodeOverlays' note field, its one writer, which New attaches to the store it builds
+// and cluster.State hands to the NodeOverlay evaluation.
+type Writers struct {
+	// Validation writes the NodeOverlays' validations (Validations).
+	Validation *state.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Validation]
+}
+
+// New returns the NodeOverlay store, following from, and the Writers of its note field.
 //
 // The store is the NodeOverlays, an object store by name, which follows them with the NodeOverlay feature gate.
 //
 //statelint:builder
-func New(g *state.Gate, from *overlay.Source) *Store {
-	return state.NewObjectStore[string, *v1alpha1.NodeOverlay, Derived](from, g)
+func New(g *state.Gate, from *overlay.Source) (*Store, Writers) {
+	w := Writers{Validation: state.NotetakerOf(Fields.Validation)}
+	return state.NewObjectStore[string, *v1alpha1.NodeOverlay, Derived](from, g, state.WithNotetaker(w.Validation)), w
 }
 
-// Validations is the handle of the NodeOverlays' validations, held-only fields of their entries, for the NodeOverlay
+// Validations is the handle of the NodeOverlays' validations, note fields of their entries, for the NodeOverlay
 // evaluation, their one writer.
 type Validations struct {
 	overlays Reader
-	held     *state.Holds[string, string, *v1alpha1.NodeOverlay, Derived, Validation]
+	notes    *state.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Validation]
 }
 
-// NewValidations returns the handle of the NodeOverlays' validations, read from overlays and written through held, the
-// holds of Fields.Validation its writer claimed.
-func NewValidations(overlays Reader, held *state.Holds[string, string, *v1alpha1.NodeOverlay, Derived, Validation]) *Validations {
-	return &Validations{overlays: overlays, held: held}
+// NewValidations returns the handle of the NodeOverlays' validations, read from overlays and noted through notes,
+// Writers.Validation.
+func NewValidations(overlays Reader, notes *state.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Validation]) *Validations {
+	return &Validations{overlays: overlays, notes: notes}
 }
 
-// Validate holds v on the NodeOverlay named name, if it's still the one of uid at v's generation and its validation
-// differs. It returns whether the NodeOverlay holds v.
+// Validate notes v on the NodeOverlay named name, if it's still the one of uid at v's generation and its validation
+// differs. It returns whether the NodeOverlay has v.
 func (s *Validations) Validate(name string, uid types.UID, v Validation) bool {
 	if e, ok := s.overlays.Get(name); ok && e.Object.UID == uid && ValidationOf(e) == v {
 		return true
 	}
-	_, ok := s.held.Set(name, []string{name}, v, 0, func(_ string, e Entry) bool {
+	_, ok := s.notes.Jot(name, []string{name}, v, 0, func(_ string, e Entry) bool {
 		return e.Object != nil && e.Object.UID == uid && e.Object.Generation == v.Generation
 	})
 	return ok
@@ -103,7 +111,7 @@ func (s *Validations) Validate(name string, uid types.UID, v Validation) bool {
 
 // Adjustments is the handle of the NodeOverlays' adjustments of the instance types and offerings, for the NodeOverlay
 // evaluation, their one writer. The adjustments are synthetic stores keyed as the instance types and offerings are, by NodeClass and name, which
-// the instance type store's DerivedFields carry onto those entries' CapacityOverlays and PriceOverlays.
+// the instance type store's Derivers carry onto those entries' CapacityOverlays and PriceOverlays.
 //
 //storelint:hydrator
 type Adjustments struct {

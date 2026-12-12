@@ -66,10 +66,10 @@ var _ = BeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	cluster = NewClusterState(ctx, env, cloudProvider)
-	podController = pod.NewController(cluster.Pods, cluster.Nodes)
+	podController = pod.NewController(cluster.Pods, cluster.PodWriters.Progress, cluster.Nodes)
 	ExpectRegistered(ctx, env, podController)
 	// The suite decides about pods itself, as the provisioner does, so it claims what the provisioner decides.
-	podScheduling = clusterpod.NewScheduling(env.Clock, cluster.Pods.Reader, clusterpod.Fields.Scheduling.Holds(cluster.Pods))
+	podScheduling = clusterpod.NewScheduling(env.Clock, cluster.Pods.Reader, cluster.PodWriters.Scheduling)
 	DeferCleanup(func() { crmetrics.Registry.Unregister(podController.Collector()) })
 })
 

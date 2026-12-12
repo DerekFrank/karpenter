@@ -130,7 +130,7 @@ var _ = BeforeEach(func() {
 
 // newProvisioner builds the operator's Provisioner over c, with every handle the operator gives it.
 func newProvisioner(c client.Client, virtualPodCache *virtualpods.Cache) *provisioning.Provisioner {
-	return provisioning.NewProvisioner(c, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.CapacityQuotas, env.Clock, deviceallocation.NewDevices(), virtualPodCache, nil, cs.Lookup, cs.PDBs.Reader, cs.CapacityBuffers.Reader, cs.ResourceSlices.Reader, cs.PVCs.Reader)
+	return provisioning.NewProvisioner(c, events.NewRecorder(&record.FakeRecorder{}), cloudProvider, cs.NodeClaims, cs.NodeClaimWriters, cs.Nodes.Reader, cs.Pods, cs.PodWriters, cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.NodePoolWriters, cs.CapacityQuotas, cs.CapacityQuotaWriters, env.Clock, deviceallocation.NewDevices(), virtualPodCache, nil, cs.Lookup, cs.PDBs.Reader, cs.CapacityBuffers.Reader, cs.ResourceSlices.Reader, cs.PVCs.Reader)
 }
 
 var _ = AfterSuite(func() {
@@ -197,12 +197,12 @@ var _ = Describe("Static Provisioning Controller", func() {
 			nodePool := test.StaticNodePool()
 			nodePool.Spec.Replicas = new(int64(replicas))
 			ExpectApplied(ctx, env.Client, nodePool)
-			replacements, _ := cs.Replicas.ReserveReplacements(nodePool.Name, replicas, math.MaxInt64, 1)
+			replacements, _ := cs.Replicas.RequestReplacementPermits(nodePool.Name, replicas, math.MaxInt64, 1)
 			Expect(replacements).To(HaveLen(1))
 			ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(replicas - 1))
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, replicas-1, 0, 1)
-			replacements.Release()
+			replacements.Surrender()
 		})
 		It("should never reserve past replicas while another controller reserves replacements", func() {
 			// A disruption replacement may hold one node above replicas, but this controller's own reservations never may:
@@ -239,8 +239,8 @@ var _ = Describe("Static Provisioning Controller", func() {
 						case <-done:
 							return
 						default:
-							replacements, _ := cs.Replicas.ReserveReplacements(nodePool.Name, replicas, math.MaxInt64, 1)
-							replacements.Release()
+							replacements, _ := cs.Replicas.RequestReplacementPermits(nodePool.Name, replicas, math.MaxInt64, 1)
+							replacements.Surrender()
 						}
 						if i == 0 {
 							close(started)
@@ -527,10 +527,10 @@ var _ = Describe("Static Provisioning Controller", func() {
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 3, 0, 0)
 
 			// Should be able to reserve remaining 7 NodeCounts
-			reservations := cs.Replicas.ReserveReplicas(nodePool.Name, 10, 10)
+			reservations := cs.Replicas.RequestPermits(nodePool.Name, 10, 10)
 			Expect(reservations).To(HaveLen(7))
 			// Release the 7 NodeCount we held
-			reservations.Release()
+			reservations.Surrender()
 
 			// Size up the replicas to 15 with limit 10
 			nodePool.Spec.Replicas = new(int64(15))
@@ -550,11 +550,11 @@ var _ = Describe("Static Provisioning Controller", func() {
 			Expect(nodeClaims.Items).To(HaveLen(10))
 
 			// Should not be able to Reserve more, before or after cluster state counts the NodeClaims it created
-			Expect(cs.Replicas.ReserveReplicas(nodePool.Name, 100, 10)).To(BeEmpty())
+			Expect(cs.Replicas.RequestPermits(nodePool.Name, 100, 10)).To(BeEmpty())
 			for _, nodeClaim := range nodeClaims.Items {
 				ExpectNodeClaimDeployedOrFailed(ctx, env.Client, cloudProvider, cs.InstanceTypes, &nodeClaim)
 			}
-			Expect(cs.Replicas.ReserveReplicas(nodePool.Name, 100, 10)).To(BeEmpty())
+			Expect(cs.Replicas.RequestPermits(nodePool.Name, 100, 10)).To(BeEmpty())
 
 			ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 10, 0, 0)
 		})
@@ -780,11 +780,11 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool once it's Ready")
 	})
 	It("should wake for a NodePool whose reservations change", func() {
-		reservations := cs.Replicas.ReserveReplicas(nodePool.Name, 1, 10)
+		reservations := cs.Replicas.RequestPermits(nodePool.Name, 1, 10)
 		Expect(reservations).To(HaveLen(1))
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its reservation")
 		ExpectQuiet(queue)
-		reservations.Release()
+		reservations.Surrender()
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}), "want the NodePool for its released reservation")
 	})
 	It("should not wake for a NodePool whose usage or node health change", func() {
@@ -807,7 +807,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		Consistently(func() []string { return drain(queue) }).Should(BeEmpty(), "want nothing for the NodePool's usage and node health")
 	})
 	It("should wake once reservations that make up the shortfall expire, without a requeue, and provision in their place", func() {
-		reservations := cs.Replicas.ReserveReplicas(nodePool.Name, 2, 10)
+		reservations := cs.Replicas.RequestPermits(nodePool.Name, 2, 10)
 		Expect(reservations).To(HaveLen(2))
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 2)
 		result := ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
@@ -818,7 +818,7 @@ var _ = Describe("Static Provisioning Wakes", func() {
 		ExpectQuiet(queue)
 
 		// They expire at their TTL with nothing reading them, which changes the counts that wake the controller.
-		env.Clock.Step(nodepool.ReservationTTL)
+		env.Clock.Step(nodepool.PermitTTL)
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 0, 0, 0)
 		Eventually(func() []string { return drain(queue) }).Should(Equal([]string{nodePool.Name}))
 		ExpectReconcileSucceeded(ctx, controller, client.ObjectKeyFromObject(nodePool))
@@ -829,9 +829,8 @@ var _ = Describe("Static Provisioning Wakes", func() {
 })
 
 // registeredProvisioner replaces the suite's cluster state with a fresh one and returns a provisioner over c,
-// registered on it, for a spec whose provisioner writes through a client of its own: the provisioner claims the holds
-// it writes, and a field's holds have one claimant per cluster state, which the suite's provisioner is of the state it
-// replaces.
+// registered on it, for a spec whose provisioner writes through a client of its own, so that it's the one provisioner
+// writing the state, as the suite's provisioner is of the state it replaces.
 func registeredProvisioner(c client.Client) *provisioning.Provisioner {
 	GinkgoHelper()
 	cs = NewClusterState(ctx, env, cloudProvider)

@@ -146,7 +146,7 @@ var _ = Describe("Repair/TerminateFirst", func() {
 		// slot under the limit. A naive active-node count (1 < 2) would wrongly see headroom and replace-first. It's
 		// taken after the clock step, which would otherwise expire it.
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 1, 0, 0)
-		Expect(cs.Replicas.ReserveReplicas(nodePool.Name, 2, 2)).To(HaveLen(1))
+		Expect(cs.Replicas.RequestPermits(nodePool.Name, 2, 2)).To(HaveLen(1))
 
 		ExpectSingletonReconciled(ctx, repairController)
 
@@ -685,7 +685,7 @@ var _ = Describe("Repair/TerminateFirst", func() {
 			ExpectMetricCounterValue(disruption.TerminateFirstDecisionsTotal, 1, map[string]string{metrics.NodePoolLabel: nodePool.Name, metrics.ReasonLabel: "unhealthy", disruption.TerminateFirstReasonDim.Name: string(disruption.TerminateFirstNoReservedCapacity)})
 			Expect(cmds[0].Replacements).To(HaveLen(0))
 			// The delete-only path must not hold the limits.nodes slot it never uses.
-			Expect(cs.Replicas.ReserveReplicas(nodePool.Name, 10, 2)).To(HaveLen(1))
+			Expect(cs.Replicas.RequestPermits(nodePool.Name, 10, 2)).To(HaveLen(1))
 		})
 
 		// A node whose reservation is no longer offered frees no slot a refill could launch into, so terminating it first

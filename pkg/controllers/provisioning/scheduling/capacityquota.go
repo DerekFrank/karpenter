@@ -34,8 +34,8 @@ import (
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
-// quotaLimit is what a CapacityQuota has left during a solve. It starts at the quota's limits less what is held for
-// NodeClaims that haven't launched, and each existing node the quota selects and each new NodeClaim that may match it
+// quotaLimit is what a CapacityQuota has left during a solve. It starts at the quota's limits less what is permitted
+// for NodeClaims that haven't launched, and each existing node the quota selects and each new NodeClaim that may match it
 // spends from it, as a NodePool's remaining resources do.
 type quotaLimit struct {
 	quota     *capacityquota.Quota
@@ -46,7 +46,7 @@ type quotaLimit struct {
 // template, the quotas each of its instance types may match.
 func newQuotaLimits(capacityQuotas capacityquota.Reader, templates []*NodeClaimTemplate) ([]*quotaLimit, []map[string][]int) {
 	limits := lo.Map(capacityquota.Quotas(capacityQuotas), func(q *capacityquota.Quota, _ int) *quotaLimit {
-		return &quotaLimit{quota: q, remaining: resources.Subtract(q.Limits, capacityquota.Held(capacityQuotas, q.Name))}
+		return &quotaLimit{quota: q, remaining: resources.Subtract(q.Limits, capacityquota.Permitted(capacityQuotas, q.Name))}
 
 	})
 	matches := lo.Map(templates, func(t *NodeClaimTemplate, _ int) map[string][]int {

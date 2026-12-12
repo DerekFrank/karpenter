@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package pod holds the pod store, its indexes, the held-only fields of what the provisioner decides about each pod and
+// Package pod holds the pod store, its indexes, the note fields of what the provisioner decides about each pod and
 // what the pod metrics have seen of it, and their handles. See pkg/cluster/AGENTS.md.
 package pod
 
@@ -45,14 +45,14 @@ type Derived struct {
 	// Volumes are the CSI drivers of the PVCs the pod mounts, by PVC, from the PVC store (DeriveVolumes): a PVC the store
 	// doesn't hold, one not resolved yet, has none. A pod's contribution to its Node's usage reads its drivers from here.
 	Volumes state.Map[types.NamespacedName, pvc.Driver]
-	// Progress is what the pod metrics have seen of the pod, held on its entry through Progresses: it goes with the pod.
+	// Progress is what the pod metrics have seen of the pod, noted on its entry through Progresses: it goes with the pod.
 	//
-	// +state:holds
+	// +state:notes
 	Progress Progress
-	// Scheduling is what the provisioner decided about the pod, held on its entry through the Scheduling handle: it goes
+	// Scheduling is what the provisioner decided about the pod, noted on its entry through the Scheduling handle: it goes
 	// with the pod, or once a pod of another UID takes its name.
 	//
-	// +state:holds
+	// +state:notes
 	Scheduling SchedulingFields
 }
 
@@ -81,26 +81,25 @@ type Progress struct {
 }
 
 // Progresses is the handle of what the pod metrics have seen of each pod, for the pod metrics, its one writer: a
-// held-only field of the pod's entry (+state:holds), read as Derived.Progress, so that it goes with the pod, or once
+// note field of the pod's entry (+state:notes), read as Derived.Progress, so that it goes with the pod, or once
 // a pod of another UID takes its name.
 type Progresses struct {
-	held *state.Holds[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Progress]
+	notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Progress]
 }
 
-// NewProgresses returns the handle of the pods' Derived.Progress, written through held, the field's holds its writer
-// claimed.
-func NewProgresses(held *state.Holds[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Progress]) *Progresses {
-	return &Progresses{held: held}
+// NewProgresses returns the handle of the pods' Derived.Progress, noted through notes, Writers.Progress.
+func NewProgresses(notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Progress]) *Progresses {
+	return &Progresses{notes: notes}
 }
 
-// Record holds progress on the pod's entry, the zero Progress ending what it held. It records nothing for a pod the
+// Record notes progress on the pod's entry, the zero Progress discarding what it noted. It records nothing for a pod the
 // store doesn't hold.
 func (p *Progresses) Record(key types.NamespacedName, progress Progress) {
 	if progress == (Progress{}) {
-		p.held.Release(key)
+		p.notes.Discard(key)
 		return
 	}
-	p.held.Set(key, []types.NamespacedName{key}, progress, 0,
+	p.notes.Jot(key, []types.NamespacedName{key}, progress, 0,
 		func(_ types.NamespacedName, e Entry) bool { return e.Object != nil })
 }
 
@@ -173,14 +172,15 @@ func Provisionable(pods Reader) iter.Seq2[types.NamespacedName, Entry] {
 	}
 }
 
-// New returns the pod store, which follows from, the newest version of each pod. It carries each PVC's driver to the
+// New returns the pod store, which follows from, the newest version of each pod, and the Writers of its note fields. It carries each PVC's driver to the
 // Volumes of the pods that mount it: the pods whose mounted claims contain the PVC, a selector the PVC store's
-// DerivedField resolves through byClaim, so that a pod that starts mounting a PVC gets its driver in its own write, and
+// Deriver resolves through byClaim, so that a pod that starts mounting a PVC gets its driver in its own write, and
 // a PVC's driver changes only the pods that mount it.
 //
 //statelint:builder
-func New(g *state.Gate, clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) *Store {
-	volumes := state.DerivedFieldOf(state.ObjectSubset(pvcs),
+func New(g *state.Gate, clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) (*Store, Writers) {
+	w := Writers{Scheduling: state.NotetakerOf(Fields.Scheduling), Progress: state.NotetakerOf(Fields.Progress)}
+	volumes := state.DeriverOf(state.ObjectSubset(pvcs),
 		func(key types.NamespacedName, _ state.Object[pvc.Driver]) state.GenericSelector[types.NamespacedName] {
 			return state.Containing(byClaim, key)
 		},
@@ -190,7 +190,17 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) 
 		Fields.Volumes)
 	return state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived](from, g, state.WithClock(clk),
 		state.WithIndex(ByNode), state.WithIndex(ByBoundNamespace), state.WithIndex(ByDaemonSet), state.WithIndex(byClaim),
-		state.WithIndex(BySimulatedNodeClaim), state.WithIndex(byProvisionable), state.WithDerived(volumes))
+		state.WithIndex(BySimulatedNodeClaim), state.WithIndex(byProvisionable), state.WithDeriver(volumes),
+		state.WithNotetaker(w.Scheduling), state.WithNotetaker(w.Progress)), w
+}
+
+// Writers are the writers of the pods' note fields, each field's one writer, which New attaches to the store it builds
+// and cluster.State hands to the controllers that write them.
+type Writers struct {
+	// Scheduling writes what the provisioner decides about each pod (Scheduling).
+	Scheduling *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, SchedulingFields]
+	// Progress writes what the pod metrics have seen of each pod (Progresses).
+	Progress *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Progress]
 }
 
 // MountedClaims returns the PVCs a pod mounts, by namespaced name.
@@ -251,22 +261,22 @@ func BoundTo(pods Reader, nodeName string) []*corev1.Pod {
 	return state.Objects(ByNode.List(pods, nodeName))
 }
 
-// Scheduling is the handle of what the provisioner decides about each pod as it schedules it, a held-only field of the
+// Scheduling is the handle of what the provisioner decides about each pod as it schedules it, a note field of the
 // pod's entry (Derived.Scheduling), for the provisioner, its one writer, and the provisioning pod controller, which
 // acks the pods the provisioner will schedule. Each write reads the pod's fields with their version, changes them, and
-// sets them at that version, rereading on a Conflict, so that concurrent writes, such as an Ack racing a
+// jots them at that version, rereading on a conflict, so that concurrent writes, such as an Ack racing a
 // MarkDecisions, each set a time once and lose none. A pod the store doesn't hold has no fields, so a write for it does
 // nothing.
 type Scheduling struct {
 	clock clock.Clock
 	pods  Reader
-	held  *state.Holds[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, SchedulingFields]
+	notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, SchedulingFields]
 }
 
-// NewScheduling returns the Scheduling handle of the pods' Derived.Scheduling, read from pods and written through held,
-// the field's holds its writer claimed.
-func NewScheduling(clk clock.Clock, pods Reader, held *state.Holds[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, SchedulingFields]) *Scheduling {
-	return &Scheduling{clock: clk, pods: pods, held: held}
+// NewScheduling returns the Scheduling handle of the pods' Derived.Scheduling, read from pods and noted through notes,
+// Writers.Scheduling.
+func NewScheduling(clk clock.Clock, pods Reader, notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, SchedulingFields]) *Scheduling {
+	return &Scheduling{clock: clk, pods: pods, notes: notes}
 }
 
 // writeAttempts bounds the rereads of a write whose field another write moved since it read it.
@@ -276,7 +286,7 @@ const writeAttempts = 16
 // pod store holds the pod, and the write didn't lose writeAttempts races. A change that leaves them as they were writes
 // nothing, and returns them. change runs once per attempt, on the fields as that attempt read them.
 func (p *Scheduling) write(pod types.NamespacedName, change func(*SchedulingFields)) (written SchedulingFields, ok bool) {
-	held := p.held
+	notes := p.notes
 	for range writeAttempts {
 		e, exists := p.pods.Get(pod)
 		if !exists {
@@ -286,7 +296,7 @@ func (p *Scheduling) write(pod types.NamespacedName, change func(*SchedulingFiel
 		if change(&next); next == e.Derived.Scheduling {
 			return next, true
 		}
-		_, set, err := held.SetAt(state.VersionOf(e, Fields.Scheduling.Field), pod, []types.NamespacedName{pod}, next, 0,
+		_, set, err := notes.JotAt(state.VersionOf(e, Fields.Scheduling.Field), pod, []types.NamespacedName{pod}, next, 0,
 			func(_ types.NamespacedName, e Entry) bool { return e.Object != nil })
 		if err == nil {
 			return next, set

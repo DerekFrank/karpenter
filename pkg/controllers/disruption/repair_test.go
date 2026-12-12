@@ -1157,9 +1157,9 @@ var _ = Describe("Repair", func() {
 		env.Clock.Step(31 * time.Minute)
 		// Another reserver holds a node against the NodePool before the repair pass starts.
 		ExpectNodePoolCounts(cs.NodePools, nodePool.Name, 5, 0, 0)
-		held := cs.Replicas.ReserveReplicas(nodePool.Name, 6, math.MaxInt64)
+		held := cs.Replicas.RequestPermits(nodePool.Name, 6, math.MaxInt64)
 		Expect(held).To(HaveLen(1))
-		DeferCleanup(held.Release)
+		DeferCleanup(held.Surrender)
 
 		ExpectSingletonReconciled(ctx, repairController)
 
@@ -1221,9 +1221,9 @@ var _ = Describe("Repair", func() {
 		delete(queue.NodeClaimToCommand, candidates[0].NodeClaim.Name)
 		queue.Unlock()
 
-		reservations := cs.Replicas.ReserveReplicas(nodePool.Name, 10, 6)
+		reservations := cs.Replicas.RequestPermits(nodePool.Name, 10, 6)
 		Expect(reservations).To(HaveLen(1))
-		reservations.Release()
+		reservations.Surrender()
 	})
 
 	It("should propagate replacement simulation errors", func() {

@@ -43,13 +43,13 @@ import (
 type NodeClaim struct {
 	NodeClaimTemplate
 
-	// Reservation, if set, holds the NodeClaim's place against its limits, by its name, until it is created and counts
-	// in its place.
-	Reservation Reservation
-	// LimitsReserved is whether Reservation already holds the NodeClaim's place against its NodePool's resource
-	// limits, as the disruption queue reserves a replacement's before it marks its candidates, so that creating it
-	// reserves no more.
-	LimitsReserved bool
+	// Permit, if set, is the NodeClaim's permit against its limits, by its name, until it is created and counts in its
+	// place.
+	Permit Permit
+	// LimitsPermitted is whether Permit already permits the NodeClaim against its NodePool's resource limits, as the
+	// disruption queue requests a replacement's permits before it marks its candidates, so that creating it requests no
+	// more.
+	LimitsPermitted bool
 
 	Pods                 []*corev1.Pod
 	volumes              scheduling.Volumes
@@ -73,30 +73,30 @@ type NodeClaim struct {
 	creditReservationCapacity map[string]int // reservationID -> credit count
 }
 
-// Reservation holds a NodeClaim's place against a limit, by its name, until the NodeClaim, once created, counts in its
-// place. Release it if the NodeClaim won't be created.
-type Reservation interface {
-	Release()
+// Permit is a NodeClaim's permit against a limit, by its name, until the NodeClaim, once created, counts in its
+// place. Surrender it if the NodeClaim won't be created.
+type Permit interface {
+	Surrender()
 }
 
-// Reservations are the Reservations one NodeClaim holds against several limits, released together.
-type Reservations []Reservation
+// Permits are the Permits one NodeClaim has against several limits, surrendered together.
+type Permits []Permit
 
-func (r Reservations) Release() {
-	for _, reservation := range r {
-		reservation.Release()
+func (r Permits) Surrender() {
+	for _, permit := range r {
+		permit.Surrender()
 	}
 }
 
-// AddReservation adds reservation to what the NodeClaim holds.
-func (n *NodeClaim) AddReservation(reservation Reservation) {
-	switch existing := n.Reservation.(type) {
+// AddPermit adds permit to the NodeClaim's permits.
+func (n *NodeClaim) AddPermit(permit Permit) {
+	switch existing := n.Permit.(type) {
 	case nil:
-		n.Reservation = reservation
-	case Reservations:
-		n.Reservation = append(existing, reservation)
+		n.Permit = permit
+	case Permits:
+		n.Permit = append(existing, permit)
 	default:
-		n.Reservation = Reservations{existing, reservation}
+		n.Permit = Permits{existing, permit}
 	}
 }
 

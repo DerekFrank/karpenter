@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package holds_test
+package permits_test
 
 import (
 	"testing"
@@ -24,13 +24,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/internal/holds"
+	"sigs.k8s.io/karpenter/pkg/cluster/internal/permits"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
-func TestHolds(t *testing.T) {
+func TestPermits(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "Holds")
+	RunSpecs(t, "Permits")
 }
 
 var _ = Describe("Beyond", func() {
@@ -41,6 +41,6 @@ var _ = Describe("Beyond", func() {
 		// launched between the reads.
 		without := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("6"), resources.Node: resource.MustParse("1"),
 			corev1.ResourceMemory: resource.MustParse("2Gi")}
-		Expect(holds.Beyond(with, without)).To(BeComparableTo(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}))
+		Expect(permits.Beyond(with, without)).To(BeComparableTo(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}))
 	})
 })

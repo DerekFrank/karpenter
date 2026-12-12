@@ -64,7 +64,7 @@ type RegistrationOutcome struct {
 	Reason, Message string
 }
 
-// Registration is the launch outcomes Karpenter records about a NodePool, a held-only field of its entry
+// Registration is the launch outcomes Karpenter records about a NodePool, a note field of its entry
 // (Fields.Registration). The NodeClaim lifecycle controller is its one writer; the registration health
 // controller derives the NodePool's NodeRegistrationHealthy condition from it. It goes with the NodePool, or once a
 // NodePool of another UID takes its name.
@@ -149,17 +149,17 @@ func RegistrationSource(nodePools Reader) source.SyncingSource {
 }
 
 // Registrations is the handle of the launch outcomes recorded about NodePools, which the NodeClaim lifecycle
-// controller, their one writer, holds.
+// controller, their one writer, notes.
 type Registrations struct {
 	nodePools Reader
-	// held is the held-only field of Fields.Registration.
-	held *state.Holds[string, string, *v1.NodePool, Derived, Registration]
+	// notes writes the note field Fields.Registration.
+	notes *state.Notetaker[string, string, *v1.NodePool, Derived, Registration]
 }
 
-// NewRegistrations returns the handle of the NodePools' launch outcomes, read from nodePools and written through held,
-// the holds of Fields.Registration its writer claimed.
-func NewRegistrations(nodePools Reader, held *state.Holds[string, string, *v1.NodePool, Derived, Registration]) *Registrations {
-	return &Registrations{nodePools: nodePools, held: held}
+// NewRegistrations returns the handle of the NodePools' launch outcomes, read from nodePools and noted through notes,
+// Writers.Registration.
+func NewRegistrations(nodePools Reader, notes *state.Notetaker[string, string, *v1.NodePool, Derived, Registration]) *Registrations {
+	return &Registrations{nodePools: nodePools, notes: notes}
 }
 
 // recordAttempts bounds the rereads of a Record whose outcomes another Record moved since it read them.
@@ -170,10 +170,10 @@ var nodePoolResource = schema.GroupResource{Group: apis.Group, Resource: "nodepo
 
 // Record records a launch outcome of the NodePool's current spec, with its NodeClass at nodeClassGeneration. It drops
 // the oldest outcome once there are RegistrationBufferSize, and the outcomes of any other spec. It reads the outcomes
-// with their version, appends the outcome and sets them at that version, rereading and appending again on a
-// state.Conflict, so concurrent records for one NodePool lose none: its caller can't requeue an outcome, which it
+// with their version, appends the outcome and jots them at that version, rereading and appending again on a
+// conflict, so concurrent records for one NodePool lose none: its caller can't requeue an outcome, which it
 // records once. It returns a NotFound error for a NodePool cluster state doesn't hold, which records nothing, and the
-// Conflict once recordAttempts records in a row lost the race.
+// conflict once recordAttempts records in a row lost the race.
 func (h *Registrations) Record(nodePool *v1.NodePool, nodeClassGeneration int64, outcome RegistrationOutcome) error {
 	key := RegistrationKeyOf(nodePool, nodeClassGeneration)
 	var err error
@@ -191,7 +191,7 @@ func (h *Registrations) Record(nodePool *v1.NodePool, nodeClassGeneration int64,
 			next.Reason, next.Message = outcome.Reason, outcome.Message
 		}
 		var set bool
-		if _, set, err = h.held.SetAt(state.VersionOf(e, Fields.Registration.Field), nodePool.Name, []string{nodePool.Name}, next, 0,
+		if _, set, err = h.notes.JotAt(state.VersionOf(e, Fields.Registration.Field), nodePool.Name, []string{nodePool.Name}, next, 0,
 			func(_ string, e Entry) bool { return e.Object != nil }); err == nil {
 			if !set {
 				return apierrors.NewNotFound(nodePoolResource, nodePool.Name)

@@ -95,8 +95,8 @@ func (c *Controller) Name() string {
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
 	// The NodePool is the store's own, which the controller only reads: it patches a copy. Its usage is what its
-	// NodeClaims count, without what's held for NodeClaims about to be created.
-	nodePool, ok := c.nodePools.Get(req.Name, state.WithoutHolds())
+	// NodeClaims count, without the permits for NodeClaims about to be created.
+	nodePool, ok := c.nodePools.Get(req.Name, state.WithoutPermits())
 	if !ok {
 		c.patched.Delete(req.Name)
 		return reconcile.Result{}, nil
@@ -134,7 +134,7 @@ type published struct {
 	Nodes     *int64
 }
 
-// statusOf returns the status the controller publishes for a NodePool, of its entry read WithoutHolds: its Usage over
+// statusOf returns the status the controller publishes for a NodePool, of its entry read WithoutPermits: its Usage over
 // BaseResources, the status.capacity of each NodeClaim that isn't deleting and one resources.Node each, and its node
 // count.
 func statusOf(nodePool clusternodepool.Entry) published {
@@ -145,8 +145,8 @@ func statusOf(nodePool clusternodepool.Entry) published {
 
 // wakeInputs is what Reconcile reads of a NodePool's entry: whether it's managed, its Usage, and the status it
 // publishes from it. The status terms reconcile a NodePool whose status something else wrote. The Source compares
-// Usage as held and without holds, and Reconcile reads it without, so a NodeClaim that launches as it was held for,
-// which moves only the value without holds, wakes it.
+// Usage with and without permits, and Reconcile reads it without, so a NodeClaim that launches as it was permitted,
+// which moves only the value without permits, wakes it.
 //
 // +state:equal
 type wakeInputs struct {

@@ -40,7 +40,7 @@ var apiWrites = map[string]bool{"Create": true, "Update": true, "Patch": true, "
 var evictions = map[string]bool{"Evict": true, "EvictV1": true, "EvictV1beta1": true}
 
 // checkHydrators exports the hydrator fact of pkg/cluster's types marked //storelint:hydrator, and reports a hydrator a
-// controller constructs or calls: a controller writes cluster state only through the holds it claims.
+// controller constructs or calls: a controller writes cluster state only through the Writers it is handed.
 func checkHydrators(c *checker) {
 	if inCluster(c.pass.Pkg.Path()) {
 		typeSpecs(c.pass, func(ts *ast.TypeSpec, doc *ast.CommentGroup) {
@@ -75,9 +75,9 @@ func checkHydratorWrites(c *checker) {
 		}
 		switch path := rn.Obj().Pkg().Path(); {
 		case path == statePkg && rn.Obj().Name() == "Store" && fn.Name() == "Feed":
-			c.reportf(call.Pos(), "%s feeds a store, which is a hydrator's write: a controller writes cluster state only through the holds it claims", types.ExprString(call.Fun))
+			c.reportf(call.Pos(), "%s feeds a store, which is a hydrator's write: a controller writes cluster state only through the Writers it is handed", types.ExprString(call.Fun))
 		case inCluster(path) && pass.ImportObjectFact(rn.Origin().Obj(), new(hydrator)):
-			c.reportf(call.Pos(), "%s is a hydrator's write: a controller writes cluster state only through the holds it claims", types.ExprString(call.Fun))
+			c.reportf(call.Pos(), "%s is a hydrator's write: a controller writes cluster state only through the Writers it is handed", types.ExprString(call.Fun))
 		}
 	})
 }

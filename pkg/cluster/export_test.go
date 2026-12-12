@@ -42,13 +42,13 @@ import (
 )
 
 // markForDeletion marks the NodeClaim's node for deletion as the disruption queue marks a command's candidate, outside
-// its NodePool's disruption budget and with no TTL, and returns the hold, which Release unmarks.
-func markForDeletion(s State, nodeClaimName string) *nodepool.DisruptionHold {
+// its NodePool's disruption budget and with no TTL, and returns the permit, which Surrender unmarks.
+func markForDeletion(s State, nodeClaimName string) *nodepool.DisruptionPermit {
 	GinkgoHelper()
-	hold, ok := Deletion(s).Reserve(nodeClaimName, 0, func(nodepool.Entry) bool { return true })
+	permit, ok := Deletion(s).RequestDeletionPermit(nodeClaimName, 0, func(nodepool.Entry) bool { return true })
 	Expect(ok).To(BeTrue(), "expected NodeClaim %s in cluster state", nodeClaimName)
-	Expect(hold.Mark(true)).To(BeTrue(), "expected to mark NodeClaim %s for deletion", nodeClaimName)
-	return hold
+	Expect(permit.Mark(true)).To(BeTrue(), "expected to mark NodeClaim %s for deletion", nodeClaimName)
+	return permit
 }
 
 // nominate nominates the NodeClaim's node for a pending pod, as a scheduling pass does, for the nomination window of
@@ -59,61 +59,31 @@ func nominate(s State, ctx context.Context, nodeClaimName string) {
 		To(BeTrue(), "expected to nominate NodeClaim %s", nodeClaimName)
 }
 
-// writer is a key of the handles a spec claims on a State's stores, as the writer of each claims them in its
-// Register: by the store the field is on, and the field.
-type writer struct {
-	store any
-	field string
-}
-
-// handles are the handles specs claimed, by writer, each claimed once: a field's holds have one claimant per store.
-var handles sync.Map
-
-// claimed returns the handle of the field on store, claiming it with claim the first time a spec asks for it.
-func claimed[T any](store any, field string, claim func() T) T {
-	v, _ := handles.LoadOrStore(writer{store: store, field: field}, sync.OnceValue(claim))
-	return v.(func() T)()
-}
-
 // Nomination is the provisioner's handle of the State's nominations, for a spec that nominates as the provisioner does.
 func Nomination(s State) *nodeclaim.Nomination {
-	return claimed(s.NodeClaims, "Nominations", func() *nodeclaim.Nomination {
-		return nodeclaim.NewNomination(nodeclaim.Fields.Nominations.Holds(s.NodeClaims))
-	})
+	return nodeclaim.NewNomination(s.NodeClaimWriters.Nominations)
 }
 
 // BufferPods is the provisioner's handle of the State's buffer pod counts.
 func BufferPods(s State) *nodeclaim.BufferPods {
-	return claimed(s.NodeClaims, "BufferPods", func() *nodeclaim.BufferPods {
-		return nodeclaim.NewBufferPods(s.NodeClaims.Reader, nodeclaim.Fields.BufferPods.Holds(s.NodeClaims))
-	})
+	return nodeclaim.NewBufferPods(s.NodeClaims.Reader, s.NodeClaimWriters.BufferPods)
 }
 
 // PodScheduling is the provisioner's handle of what it decides about each pod.
 func PodScheduling(s State) *pod.Scheduling {
-	return claimed(s.Pods, "Scheduling", func() *pod.Scheduling {
-		return pod.NewScheduling(env.Clock, s.Pods.Reader, pod.Fields.Scheduling.Holds(s.Pods))
-	})
+	return pod.NewScheduling(env.Clock, s.Pods.Reader, s.PodWriters.Scheduling)
 }
 
 // Progresses is the pod metrics' handle of what they've seen of each pod.
-func Progresses(s State) *pod.Progresses {
-	return claimed(s.Pods, "Progress", func() *pod.Progresses { return pod.NewProgresses(pod.Fields.Progress.Holds(s.Pods)) })
-}
+func Progresses(s State) *pod.Progresses { return pod.NewProgresses(s.PodWriters.Progress) }
 
 // Marks is the handle of the deletion marks Deletion marks through, for a spec that takes a mark apart from its budget
-// hold.
-func Marks(s State) *nodeclaim.Marks {
-	return claimed(s.NodeClaims, "Deleting", func() *nodeclaim.Marks {
-		return nodeclaim.NewMarks(nodeclaim.Fields.Deleting.Holds(s.NodeClaims))
-	})
-}
+// permit.
+func Marks(s State) *nodeclaim.Marks { return nodeclaim.NewMarks(s.NodeClaimWriters.Deleting) }
 
 // Deletion is the disruption queue's handle of the deletion marks and disruption budgets.
 func Deletion(s State) *nodepool.Deletion {
-	return claimed(s.NodePools, "Disruption", func() *nodepool.Deletion {
-		return nodepool.NewDeletion(env.Clock, s.NodeClaims.Reader, Marks(s), nodepool.Fields.Disruption.Holds(s.NodePools))
-	})
+	return nodepool.NewDeletion(env.Clock, s.NodeClaims.Reader, Marks(s), s.NodePoolWriters.Disruption)
 }
 
 // Hydrated returns whether the state is hydrated, as the gate RegisterControllers holds the controllers behind waits
@@ -128,71 +98,47 @@ func Hydrated(s State) bool {
 // or "", "" once the state is hydrated.
 func WaitingOn(s State) (name, detail string) { return s.gate.Pending() }
 
-// UsageReservations is the provisioner's handle of the reservations against the NodePools' resource limits.
-func UsageReservations(s State) *nodepool.UsageReservations {
-	return claimed(s.NodePools, "Usage", func() *nodepool.UsageReservations {
-		return nodepool.NewUsageReservations(nodepool.Fields.Usage.Holds(s.NodePools))
-	})
-}
+// Usage is the provisioner's handle of the permits against the NodePools' resource limits.
+func Usage(s State) *nodepool.Usage { return nodepool.NewUsage(s.NodePoolWriters.Usage) }
 
-// QuotaReservations is the provisioner's handle of the reservations against the CapacityQuotas.
-func QuotaReservations(s State) *capacityquota.Reservations {
-	return claimed(s.CapacityQuotas, "Used", func() *capacityquota.Reservations {
-		return capacityquota.NewReservations(s.CapacityQuotas.Reader, capacityquota.Fields.Used.Holds(s.CapacityQuotas))
-	})
+// QuotaUsage is the provisioner's handle of the permits against the CapacityQuotas.
+func QuotaUsage(s State) *capacityquota.Usage {
+	return capacityquota.NewUsage(s.CapacityQuotas.Reader, s.CapacityQuotaWriters.Used)
 }
 
 // Registrations is the NodeClaim lifecycle controller's handle of the NodePools' launch outcomes.
 func Registrations(s State) *nodepool.Registrations {
-	return claimed(s.NodePools, "Registration", func() *nodepool.Registrations {
-		return nodepool.NewRegistrations(s.NodePools.Reader, nodepool.Fields.Registration.Holds(s.NodePools))
-	})
+	return nodepool.NewRegistrations(s.NodePools.Reader, s.NodePoolWriters.Registration)
 }
 
 // DriftBackoffs is disruption's handle of the NodePools' drift back-off.
 func DriftBackoffs(s State) *nodepool.DriftBackoffs {
-	return claimed(s.NodePools, "DriftBackoff", func() *nodepool.DriftBackoffs {
-		return nodepool.NewDriftBackoffs(s.NodePools.Reader, nodepool.Fields.DriftBackoff.Holds(s.NodePools),
-			nodepool.Fields.DriftWindow.Holds(s.NodePools))
-	})
+	return nodepool.NewDriftBackoffs(s.NodePools.Reader, s.NodePoolWriters.DriftBackoff, s.NodePoolWriters.DriftWindow)
 }
 
-// Publisher is the instance type feed's handle, for a spec of a State built without the env-run feed, which claims it
-// otherwise.
+// Publisher is the instance type feed's handle, for a spec of a State built without the env-run feed.
 func Publisher(s State) *instancetype.Publisher {
-	return claimed(s.NodeClasses, "Published", func() *instancetype.Publisher {
-		var published, attempted []*nodeclass.GenerationHolds
-		for _, k := range s.NodeClasses.Kinds() {
-			published = append(published, nodeclass.Fields.Published.Holds(k.Store))
-			attempted = append(attempted, nodeclass.Fields.Attempted.Holds(k.Store))
-		}
-		return instancetype.NewPublisher(s.InstanceTypes, nodeclass.NewFeed(s.NodeClasses, published, attempted))
-	})
+	return instancetype.NewPublisher(s.InstanceTypes, nodeclass.NewFeed(s.NodeClasses))
 }
 
 // Evaluations is the NodeOverlay evaluation's handle of each NodeClass's OverlaysEvaluated, for a spec that publishes
 // adjustments as the evaluation does: Adjustments.Publish, then Evaluations.Record.
-func Evaluations(s State) *nodeclass.Evaluations {
-	return claimed(s.NodeClasses, "OverlaysEvaluated", func() *nodeclass.Evaluations {
-		var overlays []*nodeclass.GenerationHolds
-		for _, k := range s.NodeClasses.Kinds() {
-			overlays = append(overlays, nodeclass.Fields.OverlaysEvaluated.Holds(k.Store))
-		}
-		return nodeclass.NewEvaluations(s.NodeClasses, overlays)
-	})
-}
+func Evaluations(s State) *nodeclass.Evaluations { return nodeclass.NewEvaluations(s.NodeClasses) }
 
-// Feed is an instance type feed of s, asking provider, registered once per State so that it claims the NodeClasses'
-// feed status, for a spec of a State built without the env-run feed, which claims it otherwise. A State's later calls
-// return the first feed, whatever provider they name.
+// feeds are the instance type feeds Feed registered, by the State's NodeClasses, one per State.
+var feeds sync.Map
+
+// Feed is an instance type feed of s, asking provider, registered once per State, for a spec of a State built without
+// the env-run feed. A State's later calls return the first feed, whatever provider they name.
 func Feed(s State, provider cloudprovider.CloudProvider) *instancetype.Controller {
-	return claimed(s.NodeClasses, "Feed", func() *instancetype.Controller {
+	v, _ := feeds.LoadOrStore(s.NodeClasses, sync.OnceValue(func() *instancetype.Controller {
 		feed := instancetype.NewController(provider, s.NodeClasses, s.InstanceTypes)
 		if err := test.RegisterUnstarted(context.Background(), feed); err != nil {
 			panic(err)
 		}
 		return feed
-	})
+	}))
+	return v.(func() *instancetype.Controller)()
 }
 
 // testFinalizer holds an object a spec deletes as being deleted.

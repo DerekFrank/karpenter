@@ -177,7 +177,7 @@ func (r *Registration) checkRegistrationHooks(ctx context.Context, nodeClaim *v1
 }
 
 // launchOutcomes records NodeClaims' launch outcomes, reading each NodeClaim's NodePool from nodePools and its NodeClass
-// from nodeClasses. Register sets registrations once it claims them.
+// from nodeClasses, and noting them through registrations.
 type launchOutcomes struct {
 	nodePools     clusternodepool.Reader
 	nodeClasses   *nodeclass.Stores

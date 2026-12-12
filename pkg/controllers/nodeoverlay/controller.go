@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package nodeoverlay reports each NodeOverlay's ValidationSucceeded condition: the validation the NodeOverlay
-// evaluation in cluster state holds on its entry.
+// evaluation in cluster state notes on its entry.
 package nodeoverlay
 
 import (
@@ -55,7 +55,7 @@ func NewController(clk clock.Clock, kubeClient writer.Client, overlays *clustern
 
 func (c *Controller) Name() string { return "nodeoverlay.status" }
 
-// Reconcile sets the NodeOverlay's ValidationSucceeded condition from the validation the evaluation holds on its entry,
+// Reconcile sets the NodeOverlay's ValidationSucceeded condition from the validation the evaluation notes on its entry,
 // once that validation is of the NodeOverlay's generation: the controller wakes again once the evaluation validates it.
 // It patches the entry's object, so that the generation it compares is the one the evaluation read.
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {

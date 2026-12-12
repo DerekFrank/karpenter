@@ -69,8 +69,8 @@ var _ = BeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cp)
-	driftBackoffs = clusternodepool.NewDriftBackoffs(cs.NodePools.Reader, clusternodepool.Fields.DriftBackoff.Holds(cs.NodePools),
-		clusternodepool.Fields.DriftWindow.Holds(cs.NodePools))
+	driftBackoffs = clusternodepool.NewDriftBackoffs(cs.NodePools.Reader, cs.NodePoolWriters.DriftBackoff,
+		cs.NodePoolWriters.DriftWindow)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 	nodePoolController = nodepool.NewController(env.Clock, cs.NodePools, cp)

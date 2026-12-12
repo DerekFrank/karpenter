@@ -130,7 +130,7 @@ var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cloudProvider)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
-	evaluation = clusternodeoverlay.NewController(cs.NodeOverlays, cs.NodePools.Reader, cs.NodeClasses, cs.InstanceTypes, cs.Adjustments)
+	evaluation = clusternodeoverlay.NewController(cs.NodeOverlays, cs.NodeOverlayWriters.Validation, cs.NodePools.Reader, cs.NodeClasses, cs.InstanceTypes, cs.Adjustments)
 	ExpectRegistered(ctx, env, evaluation)
 	nodeOverlayController = NewController(env.Clock, env.Overlay, cs.NodeOverlays)
 

@@ -220,11 +220,11 @@ func NewScheduler(
 		volumeReqsByPod:      volumeReqsByPod,          // Volume requirements per pod
 		recorder:             recorder,
 		preferences:          &Preferences{ToleratePreferNoSchedule: toleratePreferNoSchedule},
-		// What's held against a NodePool's limits is for NodeClaims whose launched capacity no node counts yet, so it
-		// starts out spent. The reservation is the admission; planning around it only avoids refusals, so a change between
-		// Held's two reads, which it counts in one alone, costs at most a refusal or a NodeClaim left to the next pass.
+		// What's permitted against a NodePool's limits is for NodeClaims whose launched capacity no node counts yet, so it
+		// starts out spent. The permit is the admission; planning around it only avoids refusals, so a change between
+		// Permitted's two reads, which it counts in one alone, costs at most a refusal or a NodeClaim left to the next pass.
 		remainingResources: lo.SliceToMap(pools, func(np *v1.NodePool) (string, corev1.ResourceList) {
-			return np.Name, resources.Subtract(corev1.ResourceList(np.Spec.Limits), nodepool.Held(nodePools, np.Name))
+			return np.Name, resources.Subtract(corev1.ResourceList(np.Spec.Limits), nodepool.Permitted(nodePools, np.Name))
 		}),
 		clock:                     clock,
 		reservationManager:        reservationManager,
@@ -345,7 +345,7 @@ type Results struct {
 // Record sends eventing and log messages back for the results that were produced from a scheduling run
 // It also nominates nodes in the cluster state based on the scheduling run to signal to other components
 // leveraging the cluster state that a previous scheduling run that was recorded is relying on these nodes
-// nominate nominates the existing node for the pending pods placed on it. A nomination is held on the NodeClaim, so an
+// nominate nominates the existing node for the pending pods placed on it. A nomination is noted on the NodeClaim, so an
 // unmanaged node has none to nominate.
 func nominate(ctx context.Context, nomination *nodeclaim.Nomination, existing *ExistingNode, pods []*corev1.Pod) {
 	if !existing.Managed() {

@@ -142,7 +142,7 @@ func Terms(offerings OfferingReader) *state.Subset[OfferingKey, Offering, Offeri
 
 // byNodeClass indexes the instance types by their NodeClass. A publish finds an instance
 // type's offering entries through its stored object's offerings, which are the ones the feed fed with it. An entry the
-// adjustments' DerivedFields keep without an object, for an instance type the provider no longer reports, isn't
+// adjustments' Derivers keep without an object, for an instance type the provider no longer reports, isn't
 // indexed.
 var byNodeClass = state.IndexOn(func(k Key, e Entry) []v1.NodeClassReference {
 	if e.Object.InstanceType == nil {
@@ -154,7 +154,7 @@ var byNodeClass = state.IndexOn(func(k Key, e Entry) []v1.NodeClassReference {
 // New returns the instance type and offering stores, with the NodeOverlays' adjustments carried onto their entries'
 // fields from capacity and price, the synthetic stores of the adjustments (nodeoverlay.Adjustments), keyed as the
 // entries are: capacity, by instance type, onto Derived.CapacityOverlays, and price, by offering, onto
-// OfferingDerived.PriceOverlays, each with a one-key DerivedField.
+// OfferingDerived.PriceOverlays, each with a one-key Deriver.
 //
 //statelint:builder
 func New(ctx context.Context, g *state.Gate, nodeClasses *nodeclass.Stores, capacity CapacityAdjustmentReader,
@@ -163,7 +163,7 @@ func New(ctx context.Context, g *state.Gate, nodeClasses *nodeclass.Stores, capa
 	// DeepEqual would walk the provider's Requirements while another publish of the same shared values prints them.
 	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived](state.WithGate(g),
 		state.WithEqual(func(a, b Offering) bool { return a == b }),
-		state.WithDerived(state.DerivedFieldOf(price,
+		state.WithDeriver(state.DeriverOf(price,
 			func(k OfferingKey, _ PriceAdjustmentEntry) OfferingKey { return k },
 			func(_ OfferingKey, e PriceAdjustmentEntry) state.Value[PriceOverlays] {
 				return state.Value[PriceOverlays]{V: e.Object}
@@ -172,21 +172,21 @@ func New(ctx context.Context, g *state.Gate, nodeClasses *nodeclass.Stores, capa
 	store := state.NewStore[Key, Object, Derived](state.WithGate(g), state.WithName("InstanceType"),
 		state.WithEqual(func(a, b Object) bool { return a == b }),
 		state.WithIndex(byNodeClass),
-		state.WithDerived(state.DerivedFieldOf(capacity,
+		state.WithDeriver(state.DeriverOf(capacity,
 			func(k Key, _ CapacityAdjustmentEntry) Key { return k },
 			func(_ Key, e CapacityAdjustmentEntry) state.Value[CapacityOverlays] {
 				return state.Value[CapacityOverlays]{V: e.Object}
 			},
 			InstanceTypeFields.CapacityOverlays)),
 		// An offering with price adjustments counts on its instance type, so that a read knows to read its offerings.
-		state.WithDerived(state.DerivedFieldOf(offerings.Reader,
+		state.WithDeriver(state.DeriverOf(offerings.Reader,
 			func(k OfferingKey, e OfferingEntry) Key {
 				if e.Object.Offering == nil || len(e.Derived.PriceOverlays) == 0 {
 					return Key{}
 				}
 				return k.InstanceTypeKey()
 			},
-			state.CountOne[OfferingKey, OfferingEntry],
+			state.One[OfferingKey, OfferingEntry],
 			InstanceTypeFields.OverlaidOfferings)))
 	return &Stores{InstanceTypes: store, Offerings: offerings, NodeClasses: nodeClasses,
 		overlays: options.FromContext(ctx).FeatureGates.NodeOverlay}

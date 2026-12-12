@@ -38,7 +38,7 @@ type Derived struct {
 	Latest Latest
 }
 
-// Pods is the pod store's Reader, which the Latest DerivedField follows.
+// Pods is the pod store's Reader, which the Latest Deriver follows.
 type Pods = pod.Reader
 
 // New returns the DaemonSet store, which follows from, the newest version of each DaemonSet, with each one's Latest
@@ -48,9 +48,9 @@ type Pods = pod.Reader
 //
 //statelint:builder
 func New(g *state.Gate, from *overlay.Source, pods Pods) *Store {
-	latest := state.DerivedFieldOf(state.ObjectSubset(pods), ownerOf, latestOf,
+	latest := state.DeriverOf(state.ObjectSubset(pods), ownerOf, latestOf,
 		Fields.Latest)
-	return state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived](from, g, state.WithDerived(latest))
+	return state.NewObjectStore[types.NamespacedName, *appsv1.DaemonSet, Derived](from, g, state.WithDeriver(latest))
 }
 
 // ownerOf is the DaemonSet that controls a pod, or none.

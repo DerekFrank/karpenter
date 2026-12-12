@@ -86,7 +86,7 @@ var _ = ginkgo.Describe("DaemonOverhead", func() {
 	ginkgo.BeforeEach(func() {
 		srcs, rv = statetest.NewObjects(), 0
 		g := state.NewGate()
-		pods := pod.New(g, clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvc.New(g).Reader)
+		pods, _ := pod.New(g, clock.RealClock{}, srcs.Source(&corev1.Pod{}), pvc.New(g).Reader)
 		daemonSets := daemonset.New(g, srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
 		nodes = New(options.ToContext(context.Background(), test.Options()), g, srcs.Source(&corev1.Node{}), pods.Reader,
 			NewCSINodes(g, srcs.Source(&storagev1.CSINode{})).Reader, daemonSets.Reader,
@@ -103,7 +103,7 @@ var _ = ginkgo.Describe("DaemonOverhead", func() {
 				delete(seen, r.Name)
 				return
 			}
-			seen[r.Name] = state.VersionOf(e, overheadField)
+			seen[r.Name] = state.VersionOf(e, overheadField.Field)
 			if !existed {
 				return
 			}

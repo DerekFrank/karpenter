@@ -29,9 +29,8 @@ import (
 )
 
 // ExpectRegistered registers each of cs on a manager of env's that's never started, as the operator registers them
-// before it starts its manager, so that each claims the holds it writes, for a spec that drives it without a running
-// manager. Each registers through a gate of its own, as every controller registers through one. Register each writer
-// once per cluster state: a field's holds have one claimant.
+// before it starts its manager, for a spec that drives it without a running manager. Each registers through a gate of
+// its own, as every controller registers through one.
 func ExpectRegistered(ctx context.Context, env *test.Environment, cs ...controller.Controller) {
 	GinkgoHelper()
 	m, err := test.UnstartedManager(env.Config)

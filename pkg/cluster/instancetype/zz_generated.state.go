@@ -20,14 +20,15 @@ type InstanceTypeReader = state.Reader[Key, Object, Derived]
 // InstanceTypeStore is the InstanceType store and its writes.
 type InstanceTypeStore = state.Store[Key, Object, Derived]
 
-// InstanceTypeFields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
-// marked +state:holds, which holds are made on, and a state.Field for any other.
+// InstanceTypeFields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
+// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
+// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
 var InstanceTypeFields = struct {
-	CapacityOverlays  state.Field[Key, Object, Derived, CapacityOverlays]
-	OverlaidOfferings state.Field[Key, Object, Derived, int]
+	CapacityOverlays  state.DerivedField[Key, Object, Derived, CapacityOverlays]
+	OverlaidOfferings state.DerivedField[Key, Object, Derived, int]
 }{
-	CapacityOverlays:  state.FieldAt[Key, Object](0, "instancetype.Derived.CapacityOverlays", func(d *Derived) *CapacityOverlays { return &d.CapacityOverlays }, func(a, b CapacityOverlays) bool { return a.Equal(b) }),
-	OverlaidOfferings: state.FieldAt[Key, Object](1, "instancetype.Derived.OverlaidOfferings", func(d *Derived) *int { return &d.OverlaidOfferings }, func(a, b int) bool { return a == b }),
+	CapacityOverlays:  state.DerivedFieldAt[Key, Object](0, "instancetype.Derived.CapacityOverlays", func(d *Derived) *CapacityOverlays { return &d.CapacityOverlays }, func(a, b CapacityOverlays) bool { return a.Equal(b) }),
+	OverlaidOfferings: state.DerivedFieldAt[Key, Object](1, "instancetype.Derived.OverlaidOfferings", func(d *Derived) *int { return &d.OverlaidOfferings }, func(a, b int) bool { return a == b }),
 }
 
 // OfferingEntry is an entry of the Offering store: a Offering and its OfferingDerived.
@@ -39,12 +40,13 @@ type OfferingReader = state.Reader[OfferingKey, Offering, OfferingDerived]
 // OfferingStore is the Offering store and its writes.
 type OfferingStore = state.Store[OfferingKey, Offering, OfferingDerived]
 
-// OfferingFields are OfferingDerived's fields, by slot, in declaration order: a state.HoldableField for one
-// marked +state:holds, which holds are made on, and a state.Field for any other.
+// OfferingFields are OfferingDerived's fields, by slot, in declaration order: a state.PermitField for one marked
+// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
+// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
 var OfferingFields = struct {
-	PriceOverlays state.Field[OfferingKey, Offering, OfferingDerived, PriceOverlays]
+	PriceOverlays state.DerivedField[OfferingKey, Offering, OfferingDerived, PriceOverlays]
 }{
-	PriceOverlays: state.FieldAt[OfferingKey, Offering](0, "instancetype.OfferingDerived.PriceOverlays", func(d *OfferingDerived) *PriceOverlays { return &d.PriceOverlays }, func(a, b PriceOverlays) bool { return a.Equal(b) }),
+	PriceOverlays: state.DerivedFieldAt[OfferingKey, Offering](0, "instancetype.OfferingDerived.PriceOverlays", func(d *OfferingDerived) *PriceOverlays { return &d.PriceOverlays }, func(a, b PriceOverlays) bool { return a.Equal(b) }),
 }
 
 // CapacityAdjustmentEntry is an entry of the CapacityAdjustment store: a CapacityOverlays and its CapacityAdjustmentDerived.
@@ -56,8 +58,9 @@ type CapacityAdjustmentReader = state.Reader[Key, CapacityOverlays, CapacityAdju
 // CapacityAdjustmentStore is the CapacityAdjustment store and its writes.
 type CapacityAdjustmentStore = state.Store[Key, CapacityOverlays, CapacityAdjustmentDerived]
 
-// CapacityAdjustmentFields are CapacityAdjustmentDerived's fields, by slot, in declaration order: a state.HoldableField for one
-// marked +state:holds, which holds are made on, and a state.Field for any other.
+// CapacityAdjustmentFields are CapacityAdjustmentDerived's fields, by slot, in declaration order: a state.PermitField for one marked
+// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
+// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
 var CapacityAdjustmentFields = struct {
 }{}
 
@@ -70,8 +73,9 @@ type PriceAdjustmentReader = state.Reader[OfferingKey, PriceOverlays, PriceAdjus
 // PriceAdjustmentStore is the PriceAdjustment store and its writes.
 type PriceAdjustmentStore = state.Store[OfferingKey, PriceOverlays, PriceAdjustmentDerived]
 
-// PriceAdjustmentFields are PriceAdjustmentDerived's fields, by slot, in declaration order: a state.HoldableField for one
-// marked +state:holds, which holds are made on, and a state.Field for any other.
+// PriceAdjustmentFields are PriceAdjustmentDerived's fields, by slot, in declaration order: a state.PermitField for one marked
+// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
+// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
 var PriceAdjustmentFields = struct {
 }{}
 

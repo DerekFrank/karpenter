@@ -182,7 +182,7 @@ var _ = Describe("Node model", func() {
 				queue.Forget(req)
 			}
 		}
-		Expect(state.Wake(nil, cluster.LaunchedSource(s.Cluster.Reader)).Start(ctx, queue)).To(Succeed())
+		Expect(state.WakeSource(nil, cluster.LaunchedSource(s.Cluster.Reader)).Start(ctx, queue)).To(Succeed())
 		woken()
 		launched = nil
 
@@ -444,7 +444,7 @@ var _ = Describe("Node model", func() {
 			g.Expect(linked.Name).To(Equal("plain"))
 		}).Should(Succeed())
 	})
-	It("should keep the holds on a NodeClaim made before its launch once it launches", func() {
+	It("should keep the permits and notes on a NodeClaim made before its launch once it launches", func() {
 		ctx := testContext()
 		apply(unlaunched("nc"), unlaunched("marked"))
 		Eventually(viewCount).Should(BeZero())
@@ -484,7 +484,7 @@ var _ = Describe("Node model", func() {
 		markForDeletion(s, "nc")
 		Expect(statetest.DerivedOf(s.NodePools.Reader, "default").Disruption).To(Equal(nodepool.Disruption{Nodes: 1, Disrupting: 1}))
 	})
-	It("should end the holds on a NodeClaim once it's gone", func() {
+	It("should end the permits and notes on a NodeClaim once it's gone", func() {
 		nc := nodeClaim("nc", "fake://p1")
 		apply(nc)
 		apply(registeredNode("n1", "fake://p1", "nc"))

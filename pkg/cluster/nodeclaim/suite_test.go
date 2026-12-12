@@ -51,13 +51,13 @@ func TestNodeClaim(t *testing.T) {
 	ginkgo.RunSpecs(t, "NodeClaim")
 }
 
-// harness is the NodeClaim store with what its instance type DerivedFields read, the NodeClasses and the instance types,
-// built over statetest.Objects as cluster.New builds them, for the specs of the NodeClaim's own DerivedFields.
+// harness is the NodeClaim store with what its instance type Derivers read, the NodeClasses and the instance types,
+// built over statetest.Objects as cluster.New builds them, for the specs of the NodeClaim's own Derivers.
 type harness struct {
 	NodeClasses           *nodeclass.Stores
 	InstanceTypePublisher *instancetype.Publisher
 	NodeClaims            *Store
-	// nodes and pods are the stores the NodeClaims' DerivedFields read, which start starts with them.
+	// nodes and pods are the stores the NodeClaims' Derivers read, which start starts with them.
 	nodes      *node.Store
 	pods       *pod.Store
 	csiNodes   *node.CSINodeStore
@@ -75,12 +75,12 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 	nodeClasses := nodeclass.New(g, clk, srcs.Source, kinds)
 	instanceTypes := instancetype.New(ctx, g, nodeClasses, state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived]().Reader,
 		state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived]().Reader)
-	pods := pod.New(g, clk, srcs.Source(&corev1.Pod{}), pvc.New(g).Reader)
+	pods, _ := pod.New(g, clk, srcs.Source(&corev1.Pod{}), pvc.New(g).Reader)
 	csiNodes := node.NewCSINodes(g, srcs.Source(&storagev1.CSINode{}))
 	daemonSets := daemonset.New(g, srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
 	vas := volumeattachment.New(g, srcs.Source(&storagev1.VolumeAttachment{}))
 	nodes := node.New(ctx, g, srcs.Source(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, vas.Reader, nil)
-	nodeClaims := New(ctx, g, clk, srcs.Source(&v1.NodeClaim{}), managed, nodes.Reader, pods.Reader, instanceTypes)
+	nodeClaims, _ := New(ctx, g, clk, srcs.Source(&v1.NodeClaim{}), managed, nodes.Reader, pods.Reader, instanceTypes)
 	ginkgo.DeferCleanup(func() {
 		nodeClaims.Close()
 		nodes.Close()
@@ -92,13 +92,8 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 			k.Store.Close()
 		}
 	})
-	// The spec publishes as the instance type feed does, so it claims the feed's holds of each kind.
-	var published, attempted []*nodeclass.GenerationHolds
-	for _, k := range nodeClasses.Kinds() {
-		published = append(published, nodeclass.Fields.Published.Holds(k.Store))
-		attempted = append(attempted, nodeclass.Fields.Attempted.Holds(k.Store))
-	}
-	return harness{NodeClasses: nodeClasses, InstanceTypePublisher: instancetype.NewPublisher(instanceTypes, nodeclass.NewFeed(nodeClasses, published, attempted)),
+	// The spec publishes as the instance type feed does, through each kind's Writers.
+	return harness{NodeClasses: nodeClasses, InstanceTypePublisher: instancetype.NewPublisher(instanceTypes, nodeclass.NewFeed(nodeClasses)),
 		NodeClaims: nodeClaims, nodes: nodes, pods: pods, csiNodes: csiNodes, daemonSets: daemonSets, vas: vas}, srcs
 }
 

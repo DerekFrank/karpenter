@@ -67,28 +67,29 @@ type Reader = state.Reader[string, *v1.NodePool, Derived]
 // Store is the store of Derived and its writes.
 type Store = state.Store[string, *v1.NodePool, Derived]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.HoldableField for one
-// marked +state:holds, which holds are made on, and a state.Field for any other.
+// Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
+// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
+// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
 var Fields = struct {
-	Usage        state.HoldableField[string, string, *v1.NodePool, Derived, nodeclaim.LimitUsage]
-	NodeClaims   state.HoldableField[string, string, *v1.NodePool, Derived, NodeClaimCounts]
-	Disruption   state.HoldableField[string, string, *v1.NodePool, Derived, Disruption]
-	Drifted      state.Field[string, *v1.NodePool, Derived, int]
-	Cost         state.Field[string, *v1.NodePool, Derived, nodeclaim.Cost]
-	NodeHealth   state.Field[string, *v1.NodePool, Derived, node.Counts]
-	DriftBackoff state.HoldableField[string, string, *v1.NodePool, Derived, DriftBackoff]
-	DriftWindow  state.HoldableField[string, string, *v1.NodePool, Derived, DriftWindow]
-	Registration state.HoldableField[string, string, *v1.NodePool, Derived, Registration]
+	Usage        state.PermitField[string, string, *v1.NodePool, Derived, nodeclaim.LimitUsage]
+	NodeClaims   state.PermitField[string, string, *v1.NodePool, Derived, NodeClaimCounts]
+	Disruption   state.PermitField[string, string, *v1.NodePool, Derived, Disruption]
+	Drifted      state.DerivedField[string, *v1.NodePool, Derived, int]
+	Cost         state.DerivedField[string, *v1.NodePool, Derived, nodeclaim.Cost]
+	NodeHealth   state.DerivedField[string, *v1.NodePool, Derived, node.Counts]
+	DriftBackoff state.NoteField[string, string, *v1.NodePool, Derived, DriftBackoff]
+	DriftWindow  state.NoteField[string, string, *v1.NodePool, Derived, DriftWindow]
+	Registration state.NoteField[string, string, *v1.NodePool, Derived, Registration]
 }{
-	Usage:        state.HoldableFieldAt[string, string, *v1.NodePool, Derived](0, "nodepool.Derived.Usage", func(d *Derived) *nodeclaim.LimitUsage { return &d.Usage }),
-	NodeClaims:   state.HoldableFieldAt[string, string, *v1.NodePool, Derived](1, "nodepool.Derived.NodeClaims", func(d *Derived) *NodeClaimCounts { return &d.NodeClaims }),
-	Disruption:   state.HoldableFieldAt[string, string, *v1.NodePool, Derived](2, "nodepool.Derived.Disruption", func(d *Derived) *Disruption { return &d.Disruption }),
-	Drifted:      state.FieldAt[string, *v1.NodePool](3, "nodepool.Derived.Drifted", func(d *Derived) *int { return &d.Drifted }, func(a, b int) bool { return a == b }),
-	Cost:         state.FieldAt[string, *v1.NodePool](4, "nodepool.Derived.Cost", func(d *Derived) *nodeclaim.Cost { return &d.Cost }, func(a, b nodeclaim.Cost) bool { return a == b }),
-	NodeHealth:   state.FieldAt[string, *v1.NodePool](5, "nodepool.Derived.NodeHealth", func(d *Derived) *node.Counts { return &d.NodeHealth }, func(a, b node.Counts) bool { return a.Equal(b) }),
-	DriftBackoff: state.HoldableFieldAt[string, string, *v1.NodePool, Derived](6, "nodepool.Derived.DriftBackoff", func(d *Derived) *DriftBackoff { return &d.DriftBackoff }),
-	DriftWindow:  state.HoldableFieldAt[string, string, *v1.NodePool, Derived](7, "nodepool.Derived.DriftWindow", func(d *Derived) *DriftWindow { return &d.DriftWindow }),
-	Registration: state.HoldableFieldAt[string, string, *v1.NodePool, Derived](8, "nodepool.Derived.Registration", func(d *Derived) *Registration { return &d.Registration }),
+	Usage:        state.PermitFieldAt[string, string, *v1.NodePool, Derived](0, "nodepool.Derived.Usage", func(d *Derived) *nodeclaim.LimitUsage { return &d.Usage }),
+	NodeClaims:   state.PermitFieldAt[string, string, *v1.NodePool, Derived](1, "nodepool.Derived.NodeClaims", func(d *Derived) *NodeClaimCounts { return &d.NodeClaims }),
+	Disruption:   state.PermitFieldAt[string, string, *v1.NodePool, Derived](2, "nodepool.Derived.Disruption", func(d *Derived) *Disruption { return &d.Disruption }),
+	Drifted:      state.DerivedFieldAt[string, *v1.NodePool](3, "nodepool.Derived.Drifted", func(d *Derived) *int { return &d.Drifted }, func(a, b int) bool { return a == b }),
+	Cost:         state.DerivedFieldAt[string, *v1.NodePool](4, "nodepool.Derived.Cost", func(d *Derived) *nodeclaim.Cost { return &d.Cost }, func(a, b nodeclaim.Cost) bool { return a == b }),
+	NodeHealth:   state.DerivedFieldAt[string, *v1.NodePool](5, "nodepool.Derived.NodeHealth", func(d *Derived) *node.Counts { return &d.NodeHealth }, func(a, b node.Counts) bool { return a.Equal(b) }),
+	DriftBackoff: state.NoteFieldAt[string, string, *v1.NodePool, Derived](6, "nodepool.Derived.DriftBackoff", func(d *Derived) *DriftBackoff { return &d.DriftBackoff }),
+	DriftWindow:  state.NoteFieldAt[string, string, *v1.NodePool, Derived](7, "nodepool.Derived.DriftWindow", func(d *Derived) *DriftWindow { return &d.DriftWindow }),
+	Registration: state.NoteFieldAt[string, string, *v1.NodePool, Derived](8, "nodepool.Derived.Registration", func(d *Derived) *Registration { return &d.Registration }),
 }
 
 // Equal reports whether a and b are equal, field by field.

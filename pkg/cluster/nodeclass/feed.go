@@ -32,15 +32,12 @@ import (
 //storelint:hydrator
 type Feed struct {
 	nodeClasses *Stores
-	// published and attempted are the holds on each kind's Derived.Published and Attempted, by the kind's index.
-	published, attempted []*GenerationHolds
 }
 
-// NewFeed returns the handle of the NodeClasses' published and attempted generations, written through published and
-// attempted, the holds of Fields.Published and Fields.Attempted in each of n's Kinds, by the kind's index, which its
-// writer claimed.
-func NewFeed(n *Stores, published, attempted []*GenerationHolds) *Feed {
-	return &Feed{nodeClasses: n, published: published, attempted: attempted}
+// NewFeed returns the handle of the NodeClasses' published and attempted generations, noted through each of n's
+// Kinds' Writers.Published and Writers.Attempted.
+func NewFeed(n *Stores) *Feed {
+	return &Feed{nodeClasses: n}
 }
 
 // Publish records generation as the published generation of the NodeClass ref names, conditioned on e, the NodeClass's
@@ -49,7 +46,7 @@ func NewFeed(n *Stores, published, attempted []*GenerationHolds) *Feed {
 // NotFound for a NodeClass that's gone, and records nothing. A reader between the two writes sees the generation
 // published, whatever it attempted.
 func (f *Feed) Publish(ref v1.NodeClassReference, e *Entry, generation int64) error {
-	kind, k, ok := f.nodeClasses.Kind(ref)
+	kind, _, ok := f.nodeClasses.Kind(ref)
 	if !ok {
 		return nil
 	}
@@ -59,7 +56,7 @@ func (f *Feed) Publish(ref v1.NodeClassReference, e *Entry, generation int64) er
 		return nil
 	}
 	var gone bool
-	if _, ok := f.published[k].Set(ref.Name, []string{ref.Name}, Generation(generation), 0,
+	if _, ok := kind.Writers.Published.Jot(ref.Name, []string{ref.Name}, Generation(generation), 0,
 		func(_ string, cur Entry) bool {
 			gone = cur.Object == nil
 			return !gone && sameVersion(cur.Object, e.Object)
@@ -77,11 +74,11 @@ func (f *Feed) Publish(ref v1.NodeClassReference, e *Entry, generation int64) er
 // whatever the outcome, so that the NodeClass is no longer pending at it. It records nothing for a NodeClass that's
 // gone.
 func (f *Feed) Attempt(ref v1.NodeClassReference, generation int64) {
-	_, k, ok := f.nodeClasses.Kind(ref)
+	kind, _, ok := f.nodeClasses.Kind(ref)
 	if !ok {
 		return
 	}
-	f.attempted[k].Set(ref.Name, []string{ref.Name}, Generation(generation), 0,
+	kind.Writers.Attempted.Jot(ref.Name, []string{ref.Name}, Generation(generation), 0,
 		func(_ string, cur Entry) bool { return cur.Object != nil })
 }
 
@@ -102,33 +99,31 @@ func nodeClassResource(gk schema.GroupKind) schema.GroupResource {
 //storelint:hydrator
 type Evaluations struct {
 	nodeClasses *Stores
-	// overlays are the holds on each kind's Derived.OverlaysEvaluated, by the kind's index.
-	overlays []*GenerationHolds
 }
 
-// NewEvaluations returns the handle of the NodeClasses' OverlaysEvaluated, written through overlays, the holds of
-// Fields.OverlaysEvaluated in each of n's Kinds, by the kind's index, which its writer claimed.
-func NewEvaluations(n *Stores, overlays []*GenerationHolds) *Evaluations {
-	return &Evaluations{nodeClasses: n, overlays: overlays}
+// NewEvaluations returns the handle of the NodeClasses' OverlaysEvaluated, noted through each of n's Kinds'
+// Writers.OverlaysEvaluated.
+func NewEvaluations(n *Stores) *Evaluations {
+	return &Evaluations{nodeClasses: n}
 }
 
-// Record records, on each NodeClass's entry, the published generation evaluated holds for it, the one whose instance
+// Record records, on each NodeClass's entry, the published generation evaluated has for it, the one whose instance
 // types the NodeOverlays were matched against, or zero for one that wasn't evaluated. A NodeClass's overlays are
 // evaluated while that's its published generation, so a republish reads as unevaluated until it's evaluated again.
 func (v *Evaluations) Record(evaluated map[v1.NodeClassReference]int64) {
-	for i, k := range v.nodeClasses.kinds {
+	for _, k := range v.nodeClasses.kinds {
 		for name := range k.Store.List() {
-			evaluate(v.overlays[i], name, evaluated[k.Ref(name)])
+			evaluate(k.Writers.OverlaysEvaluated, name, evaluated[k.Ref(name)])
 		}
 	}
 }
 
 // evaluate records done as the published generation whose instance types the overlays were evaluated against for the
 // NodeClass named name, if the store still holds it, on overlays.
-func evaluate(overlays *GenerationHolds, name string, done int64) {
+func evaluate(overlays *GenerationNotetaker, name string, done int64) {
 	if done == 0 {
-		overlays.Release(name)
+		overlays.Discard(name)
 		return
 	}
-	overlays.Set(name, []string{name}, Generation(done), 0, func(_ string, e Entry) bool { return e.Object != nil })
+	overlays.Jot(name, []string{name}, Generation(done), 0, func(_ string, e Entry) bool { return e.Object != nil })
 }

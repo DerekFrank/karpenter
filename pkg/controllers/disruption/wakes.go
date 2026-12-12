@@ -64,12 +64,12 @@ type changeTracker interface{ trackChanges(*changes) }
 // which ends the wait on it once the counts hold the change, doesn't count, since a launch also changes the NodeClaim's
 // inputs, and neither does a NodePool's drift back-off window arming or expiring, which only drift reads.
 func (c *Controller) wakes() source.SyncingSource {
-	return karpenterstate.Wake(nil,
+	return karpenterstate.WakeSource(nil,
 		cluster.LaunchedSource(c.clusters),
 		c.nodePools.Source(karpenterstate.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) clusternodepool.DriftWindow {
 			return clusternodepool.DriftWindowOf(e)
 		})),
-		karpenterstate.Wake(c.changes.add, nodeclaim.DisruptionSource(c.nodeClaims.Reader, c.nodes.Reader), node.RepairSource(c.nodes.Reader), NodePoolSpecSource(c.nodePools, c.cloudProvider),
+		karpenterstate.WakeSource(c.changes.add, nodeclaim.DisruptionSource(c.nodeClaims.Reader, c.nodes.Reader), node.RepairSource(c.nodes.Reader), NodePoolSpecSource(c.nodePools, c.cloudProvider),
 			c.instanceTypes.Offerings.Source(instancetype.Terms(c.instanceTypes.Offerings.Reader)),
 			c.instanceTypes.InstanceTypes.Source(instancetype.Shapes(c.instanceTypes.InstanceTypes.Reader)), nodeclass.Source(c.nodeClasses, nodeclass.FeedInputs)),
 	)

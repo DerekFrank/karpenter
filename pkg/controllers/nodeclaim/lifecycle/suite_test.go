@@ -102,21 +102,21 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cloudProvider)
 	nodePools = cs.NodePools
-	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cs.Pods.Reader, cs.NodeClaims.Reader, cs.Nodes.Reader, cs.NodePools, cs.NodeClasses, nil, cs.ResourceSlices.Reader)
+	nodeClaimController = nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, recorder, cs.Pods.Reader, cs.NodeClaims.Reader, cs.Nodes.Reader, cs.NodePools.Reader, cs.NodePoolWriters.Registration, cs.NodeClasses, nil, cs.ResourceSlices.Reader)
 	ExpectRegistered(ctx, env, nodeClaimController)
 	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools, cs.NodeClasses)
 })
 
 // newHookController returns a lifecycle controller with hooks, registered on a cluster state of its own, which the
-// suite's cluster state, registration health controller and NodePool store become: the suite's controller claimed the
-// registration outcomes of the cluster state it was built on, and a field's holds have one claimant.
+// suite's cluster state, registration health controller and NodePool store become, so that the spec's outcomes are
+// of a cluster state no other lifecycle controller records into.
 func newHookController(hooks []cloudprovider.NodeLifecycleHook) *nodeclaimlifecycle.Controller {
 	GinkgoHelper()
 	cs = NewClusterState(ctx, env, cloudProvider)
 	nodePools = cs.NodePools
 	registrationHealthController = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools, cs.NodeClasses)
 	c := nodeclaimlifecycle.NewController(env.Clock, env.Overlay, cloudProvider, events.NewRecorder(&record.FakeRecorder{}),
-		cs.Pods.Reader, cs.NodeClaims.Reader, cs.Nodes.Reader, cs.NodePools, cs.NodeClasses, hooks, cs.ResourceSlices.Reader)
+		cs.Pods.Reader, cs.NodeClaims.Reader, cs.Nodes.Reader, cs.NodePools.Reader, cs.NodePoolWriters.Registration, cs.NodeClasses, hooks, cs.ResourceSlices.Reader)
 	ExpectRegistered(ctx, env, c)
 	return c
 }

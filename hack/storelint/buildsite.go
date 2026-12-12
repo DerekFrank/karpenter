@@ -23,10 +23,12 @@ import (
 	"golang.org/x/tools/go/types/typeutil"
 )
 
-// builders are the state package's functions that build a store, a DerivedField or an index descriptor.
+// builders are the state package's functions that build a store, a Deriver, an Issuer, a Notetaker or an index
+// descriptor. An Issuer or a Notetaker works only once a store's builder attaches it, so pkg/cluster builds each with
+// its store and hands it to its writer.
 var builders = map[string]bool{
-	"NewObjectStore": true, "NewStore": true, "DerivedFieldOf": true, "DeriveFromSelf": true,
-	"IndexOn": true, "LabelIndexOn": true,
+	"NewObjectStore": true, "NewStore": true, "DeriverOf": true, "SelfDeriverOf": true,
+	"IssuerOf": true, "NotetakerOf": true, "IndexOn": true, "LabelIndexOn": true,
 }
 
 // checkBuildSites reports a state builder called outside pkg/cluster and tests: a controller passes its policy to a

@@ -91,9 +91,9 @@ in `pkg/operator/options/options.go`; the `--feature-gates` default, its help te
   add its field to `FeatureGates`.
 - Reference a gate by its var (e.g. `NodeRepairFeatureGate.Name`), never a string literal.
 
-## Derived Fields and Holds
+## Derived Fields, Permits and Notes
 
-The state primitives (stores, derived fields, indexes, holds) live in
+The state primitives (stores, derived fields, indexes, permits, notes) live in
 `github.com/awslabs/operatorpkg/state` and are used as they are: never change
 them from Karpenter. Every value computed about an object from other objects,
 such as a count or a sum, is a derived field: kept in a `state.Store`, updated
@@ -101,10 +101,12 @@ on every mutation, and read with the object through its kind's Reader in
 `pkg/cluster`, such as `cluster.State.NodePools`. Read an object that has a
 store through its Reader, and write it through the client. A decision that
 takes a while to come true and that other decisions count, such as a node
-reserved against a limit, is a hold in the same store. Before adding an
-aggregate, any map or loop that computes one, or a hold, read operatorpkg's
-`state/AGENTS.md` for the primitives and `pkg/cluster/AGENTS.md` for
-Karpenter's layout.
+admitted against a limit, is a permit in the same store; a fact a controller
+records that no object says, such as a nomination, is a note. Their writers
+are built with the store in `pkg/cluster` and handed to the controllers that
+write them. Before adding an aggregate, any map or loop that computes one, a
+permit or a note, read operatorpkg's `state/AGENTS.md` for the primitives and
+`pkg/cluster/AGENTS.md` for Karpenter's layout.
 
 ## Issue and PR Guidelines
 

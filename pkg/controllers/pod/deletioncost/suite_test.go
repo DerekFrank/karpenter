@@ -113,7 +113,7 @@ var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cloudProvider)
 	queue = deletioncost.NewQueue(env.Overlay, cs.Pods.Reader)
 	// Nothing in the suite registers the provisioner, the writer of the nominations, so the suite nominates nodes itself.
-	nomination = nodeclaim.NewNomination(nodeclaim.Fields.Nominations.Holds(cs.NodeClaims))
+	nomination = nodeclaim.NewNomination(cs.NodeClaimWriters.Nominations)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 })

@@ -46,5 +46,5 @@ func NewCount(unhealthy bool) Count {
 	return Count{nodes: 1, unhealthy: lo.Ternary(unhealthy, 1, 0)}
 }
 
-// Object is the object subset of a Node's entry, for a DerivedField whose key and contribution read the Node alone.
+// Object is the object subset of a Node's entry, for a Deriver whose key and contribution read the Node alone.
 type Object = state.Object[*corev1.Node]

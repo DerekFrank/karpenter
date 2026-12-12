@@ -110,21 +110,22 @@ type Queue struct {
 	nodePools          *nodepool.Store
 	clock              clock.Clock
 	provisioner        *provisioning.Provisioner
-	// deletion is the handle of the deletion marks, which the queue holds while a command disrupts its candidates, and
-	// repair holds a reboot's budget with. Register claims it.
+	// deletion is the handle of the deletion marks, which the queue takes while a command disrupts its candidates, and
+	// repair requests a reboot's budget permit with.
 	deletion *nodepool.Deletion
-	// replicas is the handle of what's held against the NodePools' NodeClaims counts, which repair and static drift
-	// reserve their replacements against.
+	// replicas is the handle of the permits against the NodePools' NodeClaims counts, which repair and static drift
+	// request their replacements' permits against.
 	replicas *nodepool.Replicas
-	// backoff is the NodePools' drift back-off, which the queue records each drift command's outcome in. Register binds
-	// it to the holds it claims.
+	// backoff is the NodePools' drift back-off, which the queue records each drift command's outcome in.
 	backoff *DriftBackoff
 }
 
 // NewQueue creates a queue that will asynchronously orchestrate disruption commands, marking their candidates on
-// nodeClaims for deletion and holding their budgets on nodePools, and recording drift outcomes in backoff. It taints
-// the candidates' Nodes, read from nodes. Repair and static drift reserve their replacements through replicas.
-func NewQueue(kubeClient writer.Client, recorder events.Recorder, nodeClaims *clusternodeclaim.Store, nodes clusternode.Reader, nodePools *nodepool.Store,
+// nodeClaims for deletion through nodeClaimWriters.Deleting and requesting their budget permits on nodePools through
+// nodePoolWriters.Disruption, and recording drift outcomes in backoff. It taints the candidates' Nodes, read from
+// nodes. Repair and static drift request their replacements' permits through replicas.
+func NewQueue(kubeClient writer.Client, recorder events.Recorder, nodeClaims *clusternodeclaim.Store, nodeClaimWriters clusternodeclaim.Writers,
+	nodes clusternode.Reader, nodePools *nodepool.Store, nodePoolWriters nodepool.Writers,
 	clock clock.Clock, provisioner *provisioning.Provisioner, replicas *nodepool.Replicas, backoff *DriftBackoff,
 ) *Queue {
 	queue := &Queue{
@@ -141,6 +142,8 @@ func NewQueue(kubeClient writer.Client, recorder events.Recorder, nodeClaims *cl
 		provisioner:        provisioner,
 		replicas:           replicas,
 		backoff:            backoff,
+		deletion: nodepool.NewDeletion(clock, nodeClaims.Reader, clusternodeclaim.NewMarks(nodeClaimWriters.Deleting),
+			nodePoolWriters.Disruption),
 	}
 	return queue
 }
@@ -149,11 +152,8 @@ func (q *Queue) Name() string {
 	return "disruption.queue"
 }
 
-// Register claims the deletion marks, the disruption budgets and the drift back-offs the queue holds, and starts it.
+// Register starts the queue.
 func (q *Queue) Register(ctx context.Context, m manager.Manager) error {
-	marks := clusternodeclaim.NewMarks(clusternodeclaim.Fields.Deleting.Holds(q.nodeClaims))
-	q.deletion = nodepool.NewDeletion(q.clock, q.nodeClaims.Reader, marks, nodepool.Fields.Disruption.Holds(q.nodePools))
-	q.backoff.bind(nodepool.Fields.DriftBackoff.Holds(q.nodePools), nodepool.Fields.DriftWindow.Holds(q.nodePools))
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(q.Name()).
 		WatchesRawSource(source.Channel(q.source, &handler.TypedEnqueueRequestForObject[*v1.NodeClaim]{})).
@@ -426,10 +426,10 @@ func (q *Queue) createReplacementNodeClaims(ctx context.Context, cmd *Command) e
 // 2. Spin up replacement nodes
 // 3. Add Command to the queue to wait to delete the candidates.
 func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
-	queueOwnsReservations := true
+	queueOwnsPermits := true
 	defer func() {
-		if queueOwnsReservations {
-			releaseReservations(cmd)
+		if queueOwnsPermits {
+			surrenderPermits(cmd)
 		}
 	}()
 	// First check if we can add the command.
@@ -450,33 +450,34 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 		return nil
 	}
 
-	// Hold each candidate's disruption against its NodePool's budget before writing anything, so two decisions can't both
-	// spend a budget's last disruption, and a refusal leaves nothing to unwind. The holds are the queue's until the
-	// command completes; every way out of StartCommand that doesn't queue a candidate releases its hold.
-	reserved, err := q.reserveDisruptions(cmd)
+	// Request a permit of each candidate's disruption against its NodePool's budget before writing anything, so two
+	// decisions can't both spend a budget's last disruption, and a refusal leaves nothing to unwind. The permits are the
+	// queue's until the command completes; every way out of StartCommand that doesn't queue a candidate surrenders its
+	// permit.
+	permitted, err := q.requestDisruptionPermits(cmd)
 	if err != nil {
 		return serrors.Wrap(err, "command-id", cmd.ID)
 	}
 	queued := false
 	defer func() {
-		for _, c := range reserved {
+		for _, c := range permitted {
 			if !queued || !slices.Contains(cmd.Candidates, c) {
-				c.disruption.Release()
+				c.disruption.Surrender()
 			}
 		}
 	}()
 
-	// Reserve the replacements' place against their NodePools' limits before marking the candidates, so a replacement
+	// Request the replacements' permits against their NodePools' limits before marking the candidates, so a replacement
 	// that doesn't fit leaves nothing to unwind. The candidates count until they're marked, and stop counting before
 	// the replacements launch, so they're credited.
-	if err := q.provisioner.ReserveLimits(ctx, lo.Map(cmd.Replacements, func(r *Replacement, _ int) *pscheduling.NodeClaim { return r.NodeClaim }),
+	if err := q.provisioner.RequestLimitPermits(ctx, lo.Map(cmd.Replacements, func(r *Replacement, _ int) *pscheduling.NodeClaim { return r.NodeClaim }),
 		candidateNodeClaims(cmd)); err != nil {
 		// A replacement that doesn't fit its NodePool's limits can't launch, so drift backs off as it does for a failed
 		// launch. CapacityQuotas that haven't synced yet are no limit, and the next pass retries.
 		if cmd.Reason() == v1.DisruptionReasonDrifted && !stderrors.Is(err, provisioning.ErrCapacityQuotasNotSynced) {
 			q.observeDriftOutcome(ctx, cmd, false)
 		}
-		return serrors.Wrap(fmt.Errorf("reserving replacements against limits, %w", err), "command-id", cmd.ID)
+		return serrors.Wrap(fmt.Errorf("requesting replacements' permits against limits, %w", err), "command-id", cmd.ID)
 	}
 
 	// Cordon the old nodes before we launch the replacements to prevent new pods from scheduling to the old nodes
@@ -490,8 +491,8 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 	// Update the command to only consider the successfully MarkDisrupted candidates
 	cmd.Candidates = markedCandidates
 
-	// From this point onward the provisioner binds or releases the replacements' reservations.
-	queueOwnsReservations = false
+	// From this point onward the provisioner covers or surrenders the replacements' permits.
+	queueOwnsPermits = false
 	if err := q.createReplacementNodeClaims(ctx, cmd); err != nil {
 		// If we failed to launch the replacement, don't disrupt.  If this is some permanent failure,
 		// we don't want to disrupt workloads with no way to provision new nodes for them.
@@ -509,7 +510,7 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 	// to recognize that it needs to launch capacity for terminating pods, causing us to launch
 	// capacity for these pods twice instead of just once
 	// A candidate nominated for a pending pod since the command was computed, or gone, is refused its mark, under the
-	// NodeClaim store's lock, and releases its budget, unless the candidate was never checked for a nomination: repair
+	// NodeClaim store's lock, and surrenders its budget permit, unless the candidate was never checked for a nomination: repair
 	// disrupts an uninitialized node pods wait for (Candidate.nominationUnchecked). A command with replacements fails,
 	// since the replacements were launched for every candidate's pods; the replacements stay, and no command tracks
 	// them, so they're logged for an operator to find. One without replacements goes on without the refused candidates.
@@ -552,21 +553,22 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 	return nil
 }
 
-// reserveDisruptions holds each of the command's candidates' disruption against its NodePool's budget for the command's
-// reason, in turn, and returns the candidates it holds for. If one is refused, it releases what it held and returns an
-// error. A hold lasts at most maxRetryDuration, the longest a command waits for its replacements.
-func (q *Queue) reserveDisruptions(cmd *Command) ([]*Candidate, error) {
+// requestDisruptionPermits requests a permit of each of the command's candidates' disruption against its NodePool's
+// budget for the command's reason, in turn, and returns the candidates it was issued one for. If one is refused, it
+// surrenders what it was issued and returns an error. A permit lasts at most maxRetryDuration, the longest a command
+// waits for its replacements.
+func (q *Queue) requestDisruptionPermits(cmd *Command) ([]*Candidate, error) {
 	allows := budgetAllows(q.clock, cmd.Reason())
 	for i, c := range cmd.Candidates {
-		hold, ok := q.deletion.Reserve(c.NodeClaim.Name, maxRetryDuration, allows)
+		permit, ok := q.deletion.RequestDeletionPermit(c.NodeClaim.Name, maxRetryDuration, allows)
 		if !ok {
-			for _, held := range cmd.Candidates[:i] {
-				held.disruption.Release()
+			for _, permitted := range cmd.Candidates[:i] {
+				permitted.disruption.Surrender()
 			}
-			return nil, serrors.Wrap(fmt.Errorf("holding candidate's disruption, its nodepool's disruption budget is exhausted or the nodeclaim is gone"),
+			return nil, serrors.Wrap(fmt.Errorf("requesting candidate's disruption permit, its nodepool's disruption budget is exhausted or the nodeclaim is gone"),
 				"NodeClaim", klog.KObj(c.NodeClaim), "NodePool", klog.KObj(c.NodePool))
 		}
-		c.disruption = hold
+		c.disruption = permit
 	}
 	return slices.Clone(cmd.Candidates), nil
 }
@@ -597,16 +599,16 @@ func (q *Queue) recordDecisionPerformed(cmd *Command) {
 	})
 }
 
-// releaseReservations releases the reservations of a command's replacements, for a command that won't create them.
-func releaseReservations(cmd *Command) {
+// surrenderPermits surrenders the permits of a command's replacements, for a command that won't create them.
+func surrenderPermits(cmd *Command) {
 	for _, replacement := range cmd.Replacements {
-		if replacement.Reservation != nil {
-			replacement.Reservation.Release()
+		if replacement.Permit != nil {
+			replacement.Permit.Surrender()
 		}
 	}
 }
 
-// candidateNodeClaims returns the names of the command's candidates' NodeClaims, which key the holds on them.
+// candidateNodeClaims returns the names of the command's candidates' NodeClaims, which key the permits on them.
 func candidateNodeClaims(cmd *Command) []string {
 	return lo.Map(cmd.Candidates, func(c *Candidate, _ int) string { return c.NodeClaim.Name })
 }
@@ -635,7 +637,7 @@ func (q *Queue) HasAny(nodeClaimNames ...string) bool {
 func (q *Queue) CompleteCommand(cmd *Command) {
 	if !cmd.Succeeded {
 		for _, c := range cmd.Candidates {
-			c.disruption.Release()
+			c.disruption.Surrender()
 		}
 	}
 	// Remove all candidates linked to the command

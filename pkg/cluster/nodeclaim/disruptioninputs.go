@@ -31,10 +31,10 @@ import (
 // pods bound to it are on the Node's entry, so it wakes on the Node store too, for each managed Node whose pod counts
 // change (NodeDisruptionInputs); the repair policies its Node matches are on the Node's entry, which
 // node.RepairSource wakes on. The buffer pods the provisioner's last pass placed on each node are on its entry
-// too, so a count's change wakes it. It's a state.Wake, which enqueues one empty request and folds into another
+// too, so a count's change wakes it. It's a state.WakeSource, which enqueues one empty request and folds into another
 // Wake, as each of its controllers folds it.
 func DisruptionSource(nodeClaims Reader, nodes node.Reader) source.SyncingSource {
-	return state.Wake(nil, nodeClaims.Source(state.SubsetOf(nodeClaims, disruptionInputsOf)),
+	return state.WakeSource(nil, nodeClaims.Source(state.SubsetOf(nodeClaims, disruptionInputsOf)),
 		nodes.Source(state.SubsetOf(nodes, nodeDisruptionInputsOf)))
 }
 
@@ -59,7 +59,7 @@ func nodeDisruptionInputsOf(_ string, e node.Entry) nodeDisruptionInputs {
 }
 
 // disruptionInputs are what disruption decides on about each NodeClaim's entry: whether it's a node yet and linked to
-// its Node, and the conditions and holds that make it a candidate or keep it from being one; and of its Node, whether
+// its Node, and the conditions, permits and notes that make it a candidate or keep it from being one; and of its Node, whether
 // it has initialized and its do-not-disrupt annotation. The pods bound to the Node are on the Node's entry
 // (NodeDisruptionInputs). A NodeClaim's other changes, such as its nomination for a pending pod each scheduling pass, change none of
 // them. A pod counts on its Node until it's terminal or gone, so a pod's status, its other labels and annotations, and

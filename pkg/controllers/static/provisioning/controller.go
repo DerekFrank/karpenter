@@ -53,7 +53,7 @@ type Controller struct {
 	provisioner   *provisioning.Provisioner
 	nodeClaims    *nodeclaim.Store
 	nodePools     *clusternodepool.Store
-	// replicas is the handle of what's held against the NodePools' NodeClaims counts, which the controller reserves the
+	// replicas is the handle of the permits against the NodePools' NodeClaims counts, which the controller requests the
 	// NodeClaims it creates against.
 	replicas *clusternodepool.Replicas
 	// counts wakes the controller on each static NodePool's nodeCounts, built in Register.
@@ -126,21 +126,21 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	runningNodeClaims := nodePool.Derived.NodeClaims.Active
 	desiredReplicas := lo.FromPtr(np.Spec.Replicas)
 	// Size down of replicas will be handled in deprovisioning controller to drain nodes and delete NodeClaims.
-	// The active NodeClaims include those held for by name that are being created and don't exist yet: this
-	// controller's own from an earlier reconcile, held until their NodeClaims count in their place (or, for a create
-	// that failed ambiguously, until the hold expires), and replacements the disruption controller is creating. The
-	// counts, including a hold expiring, and the node limit wake the controller when they change.
+	// The active NodeClaims include those permitted by name that are being created and don't exist yet: this
+	// controller's own from an earlier reconcile, permitted until their NodeClaims count in their place (or, for a
+	// create that failed ambiguously, until the permit expires), and replacements the disruption controller is
+	// creating. The counts, including a permit expiring, and the node limit wake the controller when they change.
 	if int64(runningNodeClaims) >= desiredReplicas {
 		return reconcile.Result{}, nil
 	}
 
 	limit, ok := np.Spec.Limits[resources.Node]
 	nodeLimit := lo.Ternary(ok, limit.Value(), int64(math.MaxInt64))
-	// The shortfall read above can be stale by the time it reserves, such as once the disruption controller reserves a
-	// replacement, so the reservation admits against replicas as well as the node limit.
-	// Each reservation names the NodeClaim it holds for.
-	reservations := c.replicas.ReserveReplicas(np.Name, desiredReplicas, nodeLimit)
-	countNodeClaimsToProvision := len(reservations)
+	// The shortfall read above can be stale by the time it requests permits, such as once the disruption controller is
+	// permitted a replacement, so the permit admits against replicas as well as the node limit.
+	// Each permit names the NodeClaim it's for.
+	permits := c.replicas.RequestPermits(np.Name, desiredReplicas, nodeLimit)
+	countNodeClaimsToProvision := len(permits)
 
 	if countNodeClaimsToProvision <= 0 {
 		if e, _ := c.nodePools.Get(np.Name); int64(e.Derived.NodeClaims.Active) < desiredReplicas {
@@ -153,17 +153,17 @@ func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		Info("provisioning nodeclaims to satisfy replica count")
 
 	nodeClaims := make([]*scheduling.NodeClaim, 0, countNodeClaimsToProvision)
-	for _, reservation := range reservations {
+	for _, permit := range permits {
 		nct := scheduling.NewNodeClaimTemplate(np)
-		nct.Name = reservation.NodeClaimName
+		nct.Name = permit.NodeClaimName
 		nodeClaims = append(nodeClaims, &scheduling.NodeClaim{
 			NodeClaimTemplate: *nct,
-			Reservation:       reservation.Hold,
+			Permit:            permit.Permit,
 		})
 	}
 
-	// Each created NodeClaim counts in its reservation's place. CreateNodeClaims releases the reservation of every
-	// NodeClaim it didn't create, unless its create may have succeeded anyway, which leaves the reservation to expire.
+	// Each created NodeClaim counts in its permit's place. CreateNodeClaims surrenders the permit of every NodeClaim it
+	// didn't create, unless its create may have succeeded anyway, which leaves the permit to expire.
 	_, err := c.provisioner.CreateNodeClaims(ctx, nodeClaims, provisioning.WithReason(metrics.ProvisionedReason))
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("creating nodeclaims, %w", err)

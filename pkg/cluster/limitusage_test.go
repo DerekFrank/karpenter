@@ -72,21 +72,21 @@ var _ = Describe("Limit Usage", func() {
 		return nc
 	}
 
-	It("should count what's held for an in-flight NodeClaim until it launches, and cover it with its launched capacity", func() {
+	It("should count what's permitted for an in-flight NodeClaim until it launches, and cover it with its launched capacity", func() {
 		nc := inFlight("small", "large")
 		held := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100"), resources.Node: resource.MustParse("1")}
-		Expect(karpentercluster.UsageReservations(s).ReserveResources(nc.Name, nodePool.Name, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000")}, held, nil)).ToNot(BeNil())
-		hold, refused := karpentercluster.QuotaReservations(s).Reserve(nc.Name, []scheduling.Requirements{scheduling.NewRequirements()}, held, nil)
+		Expect(karpentercluster.Usage(s).RequestPermit(nc.Name, nodePool.Name, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000")}, held, nil)).ToNot(BeNil())
+		hold, refused := karpentercluster.QuotaUsage(s).RequestPermit(nc.Name, []scheduling.Requirements{scheduling.NewRequirements()}, held, nil)
 		Expect(refused).To(BeNil())
 		Expect(hold).ToNot(BeNil())
 		Expect(cpuMemory(usage())).To(Equal([]string{"100", "0", "1"}))
 
 		ExpectApplied(ctx, env.Client, nc)
 		Eventually(func() bool { _, ok := s.NodeClaims.Get(nc.Name); return ok }).Should(BeTrue())
-		Consistently(func() []string { return cpuMemory(usage()) }).Should(Equal([]string{"100", "0", "1"}), "what's held, until it launches")
-		Expect(cpuMemory(used())).To(Equal([]string{"100", "0", "1"}), "what's held, until it launches")
-		unheld, _ := s.NodePools.Get(nodePool.Name, state.WithoutHolds())
-		statusUsage := unheld.Derived.Usage.Resources
+		Consistently(func() []string { return cpuMemory(usage()) }).Should(Equal([]string{"100", "0", "1"}), "what's permitted, until it launches")
+		Expect(cpuMemory(used())).To(Equal([]string{"100", "0", "1"}), "what's permitted, until it launches")
+		without, _ := s.NodePools.Get(nodePool.Name, state.WithoutPermits())
+		statusUsage := without.Derived.Usage.Resources
 		Expect(cpuMemory(statusUsage)).To(Equal([]string{"0", "0", "1"}))
 
 		nc.Status.ProviderID = test.RandomProviderID()
