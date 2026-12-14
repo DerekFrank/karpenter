@@ -7,6 +7,12 @@ import (
 	"github.com/awslabs/operatorpkg/status"
 )
 
+// Equal reports whether a and b are equal, field by field.
+func (a publishedInputs) Equal(b publishedInputs) bool {
+	return a.UID == b.UID &&
+		a.ResourceVersion == b.ResourceVersion
+}
+
 // Entry is an entry of the NodeClass store: a status.Object, its Derived and its Notes.
 type Entry = state.Entry[status.Object, Derived, Notes]
 
@@ -16,17 +22,18 @@ type Reader = state.Reader[string, status.Object, Derived, Notes]
 // Store is the NodeClass store and its writes.
 type Store = state.Store[string, status.Object, Derived, Notes]
 
-// Fields are Derived's fields, by slot, in declaration order, and then Notes's: a state.PermitField for
-// one marked +state:permits, which an Issuer issues permits on, a state.DerivedField, which only
-// Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each of Notes's.
+// Fields are Derived's fields, by slot, in declaration order, and then Notes's, by slots of their own: a
+// state.PermitField for one marked +state:permits, which an Issuer issues permits on, a state.DerivedField,
+// which only Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each
+// of Notes's, with the contribution each Jot takes.
 var Fields = struct {
-	Published         state.NoteField[string, string, status.Object, Derived, Notes, Generation]
-	Attempted         state.NoteField[string, string, status.Object, Derived, Notes, Generation]
-	OverlaysEvaluated state.NoteField[string, string, status.Object, Derived, Notes, Generation]
+	Published         state.NoteField[string, status.Object, Derived, Notes, Generation, Generation]
+	Attempted         state.NoteField[string, status.Object, Derived, Notes, Generation, Generation]
+	OverlaysEvaluated state.NoteField[string, status.Object, Derived, Notes, Generation, Generation]
 }{
-	Published:         state.NoteFieldAt[string, string, status.Object, Derived](0, "nodeclass.Notes.Published", func(n *Notes) *Generation { return &n.Published }),
-	Attempted:         state.NoteFieldAt[string, string, status.Object, Derived](1, "nodeclass.Notes.Attempted", func(n *Notes) *Generation { return &n.Attempted }),
-	OverlaysEvaluated: state.NoteFieldAt[string, string, status.Object, Derived](2, "nodeclass.Notes.OverlaysEvaluated", func(n *Notes) *Generation { return &n.OverlaysEvaluated }),
+	Published:         state.NoteFieldAt[string, status.Object, Derived, Generation](0, "nodeclass.Notes.Published", func(n *Notes) *Generation { return &n.Published }, func(a, b Generation) bool { return a.Equal(b) }),
+	Attempted:         state.NoteFieldAt[string, status.Object, Derived, Generation](1, "nodeclass.Notes.Attempted", func(n *Notes) *Generation { return &n.Attempted }, func(a, b Generation) bool { return a.Equal(b) }),
+	OverlaysEvaluated: state.NoteFieldAt[string, status.Object, Derived, Generation](2, "nodeclass.Notes.OverlaysEvaluated", func(n *Notes) *Generation { return &n.OverlaysEvaluated }, func(a, b Generation) bool { return a.Equal(b) }),
 }
 
 // Equal reports whether a and b are equal, field by field.

@@ -225,7 +225,7 @@ func recountNodePools(s State) map[string]nodepool.Derived {
 		if nc.Status.ProviderID == "" {
 			continue
 		}
-		// Disruption: the launched, initialized or rebooting NodeClaims, and those disrupting or not ready.
+		// Disruption: the launched, initialized or rebooting NodeClaims, and those disrupting (Disrupting) or not ready.
 		if nodeclaim.ConditionTrue(nc, v1.ConditionTypeInstanceTerminating) || (!nodeclaim.ConditionTrue(nc, v1.ConditionTypeInitialized) && !nodeclaim.Rebooting(nc)) {
 			continue
 		}
@@ -233,7 +233,7 @@ func recountNodePools(s State) map[string]nodepool.Derived {
 			n.Disruption.Nodes++
 			switch {
 			case nodeclaim.LinkedViewOfNodeClaim(f).Deleting() || nodeclaim.Rebooting(nc):
-				n.Disruption.Disrupting++
+				n.Disrupting.N++
 			case node == nil || nodeutils.GetCondition(node, corev1.NodeReady).Status != corev1.ConditionTrue:
 				n.Disruption.NotReady++
 			}
@@ -258,7 +258,7 @@ func recountNodePools(s State) map[string]nodepool.Derived {
 // nodePoolFieldsEquality is equality.Semantic with the drift back-off fields compared by their Equal, since
 // equality.Semantic can't compare a time.Time.
 var nodePoolFieldsEquality = func() conversion.Equalities {
-	eq := conversion.EqualitiesOrDie(func(a, b nodepool.DriftBackoff) bool { return a.Equal(b) }, func(a, b nodepool.DriftWindow) bool { return a.Equal(b) })
+	eq := conversion.EqualitiesOrDie(func(a, b nodepool.DriftBackoff) bool { return a.Equal(b) })
 	maps.Copy(eq.Equalities, equality.Semantic.Equalities)
 	return eq
 }()

@@ -28,9 +28,9 @@ import (
 	nodeutils "sigs.k8s.io/karpenter/pkg/utils/node"
 )
 
-// Disruption counts a NodePool's nodes for its disruption budgets, and is a NodeClaim's contribution to them, so that a
-// NodeClaim about to be disrupted is permitted on it. Each NodeClaim's entry holds the Node its
-// owner reference links, so one source decides all three counts.
+// Disruption counts a NodePool's nodes for its disruption budgets, and is a NodeClaim's contribution to them. Each
+// NodeClaim's entry holds the Node its owner reference links, so one source decides both counts. The nodes among them
+// that are disrupting are Disrupting, a field of its own, on which a NodeClaim about to be disrupted is permitted.
 //
 // +state:contribution=sum
 type Disruption struct {
@@ -39,13 +39,18 @@ type Disruption struct {
 	// has no pods scheduled to it yet and counts toward no budget, so that a replacement doesn't round a percentage
 	// budget up.
 	Nodes int
-	// Disrupting counts the NodeClaims among Nodes that are marked for deletion, deleting, rebooting or
-	// re-initializing after a reboot, which every disruption budget subtracts.
-	Disrupting int
-	// NotReady counts the NodeClaims among Nodes that aren't Disrupting and whose linked Node isn't Ready or is missing,
-	// which every disruption budget but repair's subtracts.
+	// NotReady counts the NodeClaims among Nodes that aren't disrupting and whose linked Node isn't Ready or is
+	// missing, which every disruption budget but repair's subtracts.
 	NotReady int
 }
+
+// Disrupting counts the NodePool's nodes among Disruption.Nodes that are marked for deletion, deleting, rebooting or
+// re-initializing after a reboot, which every disruption budget subtracts, and is a NodeClaim's contribution to it: one
+// once its deletion mark or its reboot's Rebooting condition reaches cluster state, and nothing before. So it replaces
+// the permit RequestDisruptionPermit issued for it in the commit that counts it.
+//
+// +state:contribution=sum
+type Disrupting struct{ N int }
 
 // countsForDisruption returns whether a NodeClaim counts toward its NodePool's disruption budgets. A rebooted
 // NodeClaim counts until it re-initializes, though it's uninitialized from the reboot's issuance until then. A
@@ -74,31 +79,33 @@ func rebootDisrupting(nodeClaim *v1.NodeClaim) bool {
 }
 
 // nodeClaimDisruptionOf returns a NodeClaim's contribution to its NodePool's disruption counts, which reads its linked
-// Node from its own entry: nothing unless it counts for disruption.
+// Node from its own entry: nothing unless it counts for disruption. A NodeClaim without a linked Node reads as not
+// Ready: an initialized NodeClaim's Node has registered, so it has the owner reference that links it, and a missing one
+// is gone.
 func nodeClaimDisruptionOf(_ string, e nodeclaim.Entry) Disruption {
 	if !countsForDisruption(e.Object) {
 		return Disruption{}
 	}
-	return nodeClaimDisruption(e)
-}
-
-// Covers returns whether the NodeClaim counts as disrupting itself, as it does once its deletion mark or its reboot's
-// Rebooting condition reaches cluster state, or counts toward no budget at all, such as once its instance is
-// terminating: the permit RequestDisruptionPermit issued for it is covered in the commit that counts it so, and a
-// NodeClaim that stopped counting toward its budget doesn't keep spending it.
-func (c Disruption) Covers(Disruption) bool {
-	return c.Disrupting != 0 || c.Nodes == 0
-}
-
-// nodeClaimDisruption returns a counted NodeClaim's contribution to its NodePool's disruption counts. A NodeClaim
-// without a linked Node reads as not Ready: an initialized NodeClaim's Node has registered, so it has the owner
-// reference that links it, and a missing one is gone.
-func nodeClaimDisruption(e nodeclaim.Entry) Disruption {
-	if nodeclaim.LinkedViewOfNodeClaim(e).Deleting() || rebootDisrupting(e.Object) {
-		return Disruption{Nodes: 1, Disrupting: 1}
+	if disrupting(e) {
+		return Disruption{Nodes: 1}
 	}
 	if n := e.Derived.Linked.Node; n == nil || nodeutils.GetCondition(n, corev1.NodeReady).Status != corev1.ConditionTrue {
 		return Disruption{Nodes: 1, NotReady: 1}
 	}
 	return Disruption{Nodes: 1}
+}
+
+// nodeClaimDisruptingOf returns a NodeClaim's contribution to its NodePool's Disrupting: one while it counts for
+// disruption and is disrupting.
+func nodeClaimDisruptingOf(_ string, e nodeclaim.Entry) Disrupting {
+	if !countsForDisruption(e.Object) || !disrupting(e) {
+		return Disrupting{}
+	}
+	return Disrupting{N: 1}
+}
+
+// disrupting returns whether a NodeClaim is disrupting: it's Deleting, its deletion mark among what makes it so, or its
+// reboot is disrupting it.
+func disrupting(e nodeclaim.Entry) bool {
+	return nodeclaim.LinkedViewOfNodeClaim(e).Deleting() || rebootDisrupting(e.Object)
 }

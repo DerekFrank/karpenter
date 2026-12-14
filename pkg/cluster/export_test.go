@@ -32,7 +32,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -52,16 +51,16 @@ func markForDeletion(s State, nodeClaimName string) *nodepool.DisruptionPermit {
 }
 
 // nominate nominates the NodeClaim's node for a pending pod, as a scheduling pass does, for the nomination window of
-// ctx's options. The pod is a name no pod has, so only the TTL ends the nomination.
+// ctx's options, so only the window, or the NodeClaim going or being marked, ends the nomination.
 func nominate(s State, ctx context.Context, nodeClaimName string) {
 	GinkgoHelper()
-	Expect(Nomination(s).Nominate(ctx, nodeClaimName, types.NamespacedName{Namespace: "nominations", Name: "pending-for-" + nodeClaimName})).
+	Expect(Nomination(s).Nominate(ctx, nodeClaimName)).
 		To(BeTrue(), "expected to nominate NodeClaim %s", nodeClaimName)
 }
 
 // Nomination is the provisioner's handle of the State's nominations, for a spec that nominates as the provisioner does.
 func Nomination(s State) *nodeclaim.Nomination {
-	return nodeclaim.NewNomination(s.NodeClaimWriters.Nominations)
+	return nodeclaim.NewNomination(s.NodeClaims.Reader, env.Clock, s.NodeClaimWriters.Nominated)
 }
 
 // BufferPods is the provisioner's handle of the State's buffer pod counts.
@@ -71,7 +70,7 @@ func BufferPods(s State) *nodeclaim.BufferPods {
 
 // PodScheduling is the provisioner's handle of what it decides about each pod.
 func PodScheduling(s State) *pod.Scheduling {
-	return pod.NewScheduling(env.Clock, s.Pods.Reader, s.PodWriters.Scheduling)
+	return pod.NewScheduling(env.Clock, s.PodWriters.Scheduling, s.PodWriters.Placement)
 }
 
 // Progresses is the pod metrics' handle of what they've seen of each pod.
@@ -79,11 +78,13 @@ func Progresses(s State) *pod.Progresses { return pod.NewProgresses(s.PodWriters
 
 // Marks is the handle of the deletion marks Deletion marks through, for a spec that takes a mark apart from its budget
 // permit.
-func Marks(s State) *nodeclaim.Marks { return nodeclaim.NewMarks(s.NodeClaimWriters.Deleting) }
+func Marks(s State) *nodeclaim.Marks {
+	return nodeclaim.NewMarks(env.Clock, s.NodeClaimWriters.Deleting)
+}
 
 // Deletion is the disruption queue's handle of the deletion marks and disruption budgets.
 func Deletion(s State) *nodepool.Deletion {
-	return nodepool.NewDeletion(env.Clock, s.NodeClaims.Reader, Marks(s), s.NodePoolWriters.Disruption)
+	return nodepool.NewDeletion(env.Clock, s.NodeClaims.Reader, Marks(s), s.NodePoolWriters.Disrupting)
 }
 
 // Hydrated returns whether the state is hydrated, as the gate RegisterControllers holds the controllers behind waits
@@ -99,21 +100,21 @@ func Hydrated(s State) bool {
 func WaitingOn(s State) (name, detail string) { return s.gate.Pending() }
 
 // Usage is the provisioner's handle of the permits against the NodePools' resource limits.
-func Usage(s State) *nodepool.Usage { return nodepool.NewUsage(s.NodePoolWriters.Usage) }
+func Usage(s State) *nodepool.Usage { return nodepool.NewUsage(env.Clock, s.NodePoolWriters.Usage) }
 
 // QuotaUsage is the provisioner's handle of the permits against the CapacityQuotas.
 func QuotaUsage(s State) *capacityquota.Usage {
-	return capacityquota.NewUsage(s.CapacityQuotas.Reader, s.CapacityQuotaWriters.Used)
+	return capacityquota.NewUsage(env.Clock, s.CapacityQuotas.Reader, s.CapacityQuotaWriters.Used)
 }
 
 // Registrations is the NodeClaim lifecycle controller's handle of the NodePools' launch outcomes.
 func Registrations(s State) *nodepool.Registrations {
-	return nodepool.NewRegistrations(s.NodePools.Reader, s.NodePoolWriters.Registration)
+	return nodepool.NewRegistrations(s.NodePoolWriters.Registration)
 }
 
 // DriftBackoffs is disruption's handle of the NodePools' drift back-off.
 func DriftBackoffs(s State) *nodepool.DriftBackoffs {
-	return nodepool.NewDriftBackoffs(s.NodePools.Reader, s.NodePoolWriters.DriftBackoff, s.NodePoolWriters.DriftWindow)
+	return nodepool.NewDriftBackoffs(s.NodePools.Reader, s.NodePoolWriters.DriftBackoff)
 }
 
 // Publisher is the instance type feed's handle, for a spec of a State built without the env-run feed.

@@ -14,48 +14,40 @@ import (
 // Equal reports whether a and b are equal, field by field.
 func (a Disruption) Equal(b Disruption) bool {
 	return a.Nodes == b.Nodes &&
-		a.Disrupting == b.Disrupting &&
 		a.NotReady == b.NotReady
 }
 
 // Update returns f with x in place of prev, field by field: the zero Disruption contributes nothing.
 func (x Disruption) Update(f Disruption, prev Disruption) Disruption {
 	f.Nodes = f.Nodes + (x.Nodes - prev.Nodes)
-	f.Disrupting = f.Disrupting + (x.Disrupting - prev.Disrupting)
 	f.NotReady = f.NotReady + (x.NotReady - prev.NotReady)
+	return f
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a Disrupting) Equal(b Disrupting) bool {
+	return a.N == b.N
+}
+
+// Update returns f with x in place of prev, field by field: the zero Disrupting contributes nothing.
+func (x Disrupting) Update(f Disrupting, prev Disrupting) Disrupting {
+	f.N = f.N + (x.N - prev.N)
 	return f
 }
 
 // Equal reports whether a and b are equal, field by field.
 func (a DriftBackoff) Equal(b DriftBackoff) bool {
 	return a.Level == b.Level &&
+		a.WindowUntil.Equal(b.WindowUntil) &&
 		a.LastFailure.Equal(b.LastFailure)
 }
 
-// Update returns x, which sets the field: the zero DriftBackoff, which removes a source, zeroes it.
-func (x DriftBackoff) Update(DriftBackoff, DriftBackoff) DriftBackoff {
-	return x
-}
-
-// Covers returns whether x isn't the zero DriftBackoff, compared as Equal compares.
-func (x DriftBackoff) Covers(DriftBackoff) bool {
-	return !x.Equal(DriftBackoff{})
-}
-
 // Equal reports whether a and b are equal, field by field.
-func (a DriftWindow) Equal(b DriftWindow) bool {
-	return a.Level == b.Level &&
-		a.Until.Equal(b.Until)
-}
-
-// Update returns x, which sets the field: the zero DriftWindow, which removes a source, zeroes it.
-func (x DriftWindow) Update(DriftWindow, DriftWindow) DriftWindow {
-	return x
-}
-
-// Covers returns whether x isn't the zero DriftWindow, compared as Equal compares.
-func (x DriftWindow) Covers(DriftWindow) bool {
-	return !x.Equal(DriftWindow{})
+func (a DriftFailure) Equal(b DriftFailure) bool {
+	return a.Frac == b.Frac &&
+		a.Max == b.Max &&
+		a.At.Equal(b.At) &&
+		a.Started.Equal(b.Started)
 }
 
 // Entry is an entry of the store of Derived: a *v1.NodePool, its Derived and its Notes.
@@ -67,29 +59,30 @@ type Reader = state.Reader[string, *v1.NodePool, Derived, Notes]
 // Store is the store of Derived and its writes.
 type Store = state.Store[string, *v1.NodePool, Derived, Notes]
 
-// Fields are Derived's fields, by slot, in declaration order, and then Notes's: a state.PermitField for
-// one marked +state:permits, which an Issuer issues permits on, a state.DerivedField, which only
-// Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each of Notes's.
+// Fields are Derived's fields, by slot, in declaration order, and then Notes's, by slots of their own: a
+// state.PermitField for one marked +state:permits, which an Issuer issues permits on, a state.DerivedField,
+// which only Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each
+// of Notes's, with the contribution each Jot takes.
 var Fields = struct {
 	Usage        state.PermitField[string, string, *v1.NodePool, Derived, Notes, nodeclaim.LimitUsage]
 	NodeClaims   state.PermitField[string, string, *v1.NodePool, Derived, Notes, NodeClaimCounts]
-	Disruption   state.PermitField[string, string, *v1.NodePool, Derived, Notes, Disruption]
+	Disruption   state.DerivedField[string, *v1.NodePool, Derived, Notes, Disruption]
+	Disrupting   state.PermitField[string, string, *v1.NodePool, Derived, Notes, Disrupting]
 	Drifted      state.DerivedField[string, *v1.NodePool, Derived, Notes, int]
 	Cost         state.DerivedField[string, *v1.NodePool, Derived, Notes, nodeclaim.Cost]
 	NodeHealth   state.DerivedField[string, *v1.NodePool, Derived, Notes, node.Counts]
-	DriftBackoff state.NoteField[string, string, *v1.NodePool, Derived, Notes, DriftBackoff]
-	DriftWindow  state.NoteField[string, string, *v1.NodePool, Derived, Notes, DriftWindow]
-	Registration state.NoteField[string, string, *v1.NodePool, Derived, Notes, Registration]
+	DriftBackoff state.NoteField[string, *v1.NodePool, Derived, Notes, DriftBackoff, DriftFailure]
+	Registration state.NoteField[string, *v1.NodePool, Derived, Notes, Registration, RegistrationRecord]
 }{
 	Usage:        state.PermitFieldAt[string, string, *v1.NodePool, Notes](0, "nodepool.Derived.Usage", func(d *Derived) *nodeclaim.LimitUsage { return &d.Usage }),
 	NodeClaims:   state.PermitFieldAt[string, string, *v1.NodePool, Notes](1, "nodepool.Derived.NodeClaims", func(d *Derived) *NodeClaimCounts { return &d.NodeClaims }),
-	Disruption:   state.PermitFieldAt[string, string, *v1.NodePool, Notes](2, "nodepool.Derived.Disruption", func(d *Derived) *Disruption { return &d.Disruption }),
-	Drifted:      state.DerivedFieldAt[string, *v1.NodePool, Notes](3, "nodepool.Derived.Drifted", func(d *Derived) *int { return &d.Drifted }, func(a, b int) bool { return a == b }),
-	Cost:         state.DerivedFieldAt[string, *v1.NodePool, Notes](4, "nodepool.Derived.Cost", func(d *Derived) *nodeclaim.Cost { return &d.Cost }, func(a, b nodeclaim.Cost) bool { return a == b }),
-	NodeHealth:   state.DerivedFieldAt[string, *v1.NodePool, Notes](5, "nodepool.Derived.NodeHealth", func(d *Derived) *node.Counts { return &d.NodeHealth }, func(a, b node.Counts) bool { return a.Equal(b) }),
-	DriftBackoff: state.NoteFieldAt[string, string, *v1.NodePool, Derived](6, "nodepool.Notes.DriftBackoff", func(n *Notes) *DriftBackoff { return &n.DriftBackoff }),
-	DriftWindow:  state.NoteFieldAt[string, string, *v1.NodePool, Derived](7, "nodepool.Notes.DriftWindow", func(n *Notes) *DriftWindow { return &n.DriftWindow }),
-	Registration: state.NoteFieldAt[string, string, *v1.NodePool, Derived](8, "nodepool.Notes.Registration", func(n *Notes) *Registration { return &n.Registration }),
+	Disruption:   state.DerivedFieldAt[string, *v1.NodePool, Notes](2, "nodepool.Derived.Disruption", func(d *Derived) *Disruption { return &d.Disruption }, func(a, b Disruption) bool { return a.Equal(b) }),
+	Disrupting:   state.PermitFieldAt[string, string, *v1.NodePool, Notes](3, "nodepool.Derived.Disrupting", func(d *Derived) *Disrupting { return &d.Disrupting }),
+	Drifted:      state.DerivedFieldAt[string, *v1.NodePool, Notes](4, "nodepool.Derived.Drifted", func(d *Derived) *int { return &d.Drifted }, func(a, b int) bool { return a == b }),
+	Cost:         state.DerivedFieldAt[string, *v1.NodePool, Notes](5, "nodepool.Derived.Cost", func(d *Derived) *nodeclaim.Cost { return &d.Cost }, func(a, b nodeclaim.Cost) bool { return a == b }),
+	NodeHealth:   state.DerivedFieldAt[string, *v1.NodePool, Notes](6, "nodepool.Derived.NodeHealth", func(d *Derived) *node.Counts { return &d.NodeHealth }, func(a, b node.Counts) bool { return a.Equal(b) }),
+	DriftBackoff: state.NoteFieldAt[string, *v1.NodePool, Derived, DriftFailure](0, "nodepool.Notes.DriftBackoff", func(n *Notes) *DriftBackoff { return &n.DriftBackoff }, func(a, b DriftBackoff) bool { return a.Equal(b) }),
+	Registration: state.NoteFieldAt[string, *v1.NodePool, Derived, RegistrationRecord](1, "nodepool.Notes.Registration", func(n *Notes) *Registration { return &n.Registration }, func(a, b Registration) bool { return a.Equal(b) }),
 }
 
 // Equal reports whether a and b are equal, field by field.
@@ -105,12 +98,6 @@ func (x NodeClaimCounts) Update(f NodeClaimCounts, prev NodeClaimCounts) NodeCla
 	return f
 }
 
-// Covers returns whether x adds anything.
-func (x NodeClaimCounts) Covers(NodeClaimCounts) bool {
-	return x.Active != 0 ||
-		x.Deleting != 0
-}
-
 // Equal reports whether a and b are equal, field by field.
 func (a Registration) Equal(b Registration) bool {
 	return a.Reason == b.Reason &&
@@ -119,19 +106,15 @@ func (a Registration) Equal(b Registration) bool {
 		slices.Equal(a.Outcomes, b.Outcomes)
 }
 
-// Update returns x, which sets the field: the zero Registration, which removes a source, zeroes it.
-func (x Registration) Update(Registration, Registration) Registration {
-	return x
-}
-
-// Covers returns whether x isn't the zero Registration, compared as Equal compares.
-func (x Registration) Covers(Registration) bool {
-	return !x.Equal(Registration{})
-}
-
 // Equal reports whether a and b are equal, field by field.
 func (a registrationInputs) Equal(b registrationInputs) bool {
 	return a.generation == b.generation &&
 		a.key == b.key &&
 		a.health == b.health
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a RegistrationRecord) Equal(b RegistrationRecord) bool {
+	return a.RegistrationKey == b.RegistrationKey &&
+		a.RegistrationOutcome == b.RegistrationOutcome
 }

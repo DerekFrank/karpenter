@@ -15,7 +15,7 @@ type Derived struct {
 
 // Notes are the NodeClaim store's notes.
 type Notes struct {
-	// +state:notes,source=types.NamespacedName
+	// +state:notes
 	Nominations Nominations
 }
 

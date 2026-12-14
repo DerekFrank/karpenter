@@ -5,7 +5,6 @@ package nodeclaim
 import (
 	"github.com/awslabs/operatorpkg/state"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
 )
 
 // Entry is an entry of the NodeClaim store.
@@ -18,17 +17,15 @@ type Reader = state.Reader[string, *corev1.Node, Derived, Notes]
 var Fields = struct {
 	Linked      state.DerivedField[string, *corev1.Node, Derived, Notes, LinkedNode]
 	Usage       state.PermitField[string, string, *corev1.Node, Derived, Notes, Usage]
-	Nominations state.NoteField[types.NamespacedName, string, *corev1.Node, Derived, Notes, Nominations]
+	Nominations state.NoteField[string, *corev1.Node, Derived, Notes, Nominations, Nominations]
 }{
 	Linked:      state.DerivedFieldAt[string, *corev1.Node, Notes](0, "nodeclaim.Derived.Linked", func(d *Derived) *LinkedNode { return &d.Linked }, func(a, b LinkedNode) bool { return a == b }),
 	Usage:       state.PermitFieldAt[string, string, *corev1.Node, Notes](1, "nodeclaim.Derived.Usage", func(d *Derived) *Usage { return &d.Usage }),
-	Nominations: state.NoteFieldAt[types.NamespacedName, string, *corev1.Node, Derived](2, "nodeclaim.Notes.Nominations", func(n *Notes) *Nominations { return &n.Nominations }),
+	Nominations: state.NoteFieldAt[string, *corev1.Node, Derived, Nominations](0, "nodeclaim.Notes.Nominations", func(n *Notes) *Nominations { return &n.Nominations }, func(a, b Nominations) bool { return a.Equal(b) }),
 }
 
 func (n Nominations) Update(f Nominations, prev Nominations) Nominations { return f + n - prev }
 func (n Nominations) Equal(o Nominations) bool                           { return n == o }
-func (n Nominations) Covers(Nominations) bool                            { return n != 0 }
 
 func (u Usage) Update(f Usage, prev Usage) Usage { return f + u - prev }
 func (u Usage) Equal(o Usage) bool               { return u == o }
-func (u Usage) Covers(Usage) bool                { return u != 0 }

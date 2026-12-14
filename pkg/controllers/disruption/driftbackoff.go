@@ -18,7 +18,6 @@ package disruption
 
 import (
 	"context"
-	"fmt"
 	"math/rand"
 	"time"
 
@@ -26,8 +25,6 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
-	"github.com/awslabs/operatorpkg/serrors"
-	"k8s.io/klog/v2"
 	"k8s.io/utils/clock"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -37,88 +34,54 @@ import (
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 )
 
-const (
-	// driftBackoffBaseDelay is the first back-off window applied to a NodePool after its first unrecoverable drift
-	// replacement failure. Each failure after a window ends doubles it, up to driftBackoffMaxDelay.
-	driftBackoffBaseDelay = 1 * time.Minute
-	// driftBackoffMaxDelay is the ceiling on the back-off window, before jitter.
-	driftBackoffMaxDelay = 10 * time.Minute
-	// driftBackoffFailAttempts is how many times Fail reads the back-off again after another write of it refused its
-	// own. Each refusal is another write that applied, after which Fail reads a window that holds, and does nothing.
-	driftBackoffFailAttempts = 5
-)
-
 // DriftBackoff backs off drift disruption for a NodePool whose drift replacements fail. A NodePool is skipped by drift
 // candidate selection while its window holds, so it stops monopolizing the single drift command each pass and stops
 // burning launch attempts. Once the window ends the NodePool is eligible again; a successful replacement resets it, and
 // a failure doubles the window, with jitter, up to the maximum. It notes the back-off on each NodePool's entry, through
-// DriftBackoffs, so it goes with the NodePool: the back-off's level, noted until it's reset, and its window, noted
-// until its end, when the store expires it. A window arming or expiring notifies the NodePool's entry, which wakes the
-// disruption controller.
+// DriftBackoffs, so it goes with the NodePool: its level and the end of its window, in one note, until it's reset. A
+// failure arming the window notifies the NodePool's entry, which wakes the disruption controller, and the controller
+// requeues itself at the earliest window's end (nextDriftWindowEnd), since nothing expires a window.
 //
 // It's DriftBackoffs' one writer: the queue records drift outcomes through it, and the controller resets the NodePools
-// that have no drifted NodeClaims left. A failure reads the NodePool's entry and computes the next back-off from it, and
-// each of its notes admits only while what it read is still noted, so that of failures read together only one applies.
-// See designs/drift-per-nodepool-backoff.md.
+// that have no drifted NodeClaims left. A failure is folded into the back-off under the store's lock (nodepool.DriftFailure),
+// so of failures read together only one escalates it. See designs/drift-per-nodepool-backoff.md.
 type DriftBackoff struct {
-	// nodePools are the NodePools' entries the back-offs are noted on, and backoffs notes the back-off's level and its
-	// window.
+	// nodePools are the NodePools' entries the back-offs are noted on, and backoffs notes them.
 	nodePools nodepool.Reader
 	backoffs  *nodepool.DriftBackoffs
 	clock     clock.Clock
-	base      time.Duration
-	max       time.Duration
 	maxLevel  int
 }
 
-// NewDriftBackoff returns the drift back-off of the NodePools nodePools holds, noted through backoffs and windows,
-// nodepool.Writers.DriftBackoff and nodepool.Writers.DriftWindow.
+// NewDriftBackoff returns the drift back-off of the NodePools nodePools holds, noted through notes,
+// nodepool.Writers.DriftBackoff.
 func NewDriftBackoff(clk clock.Clock, nodePools nodepool.Reader,
-	backoffs *state.Notetaker[string, string, *v1.NodePool, nodepool.Derived, nodepool.Notes, nodepool.DriftBackoff],
-	windows *state.Notetaker[string, string, *v1.NodePool, nodepool.Derived, nodepool.Notes, nodepool.DriftWindow]) *DriftBackoff {
+	notes *state.Notetaker[string, *v1.NodePool, nodepool.Derived, nodepool.Notes, nodepool.DriftBackoff, nodepool.DriftFailure]) *DriftBackoff {
 	return &DriftBackoff{
 		nodePools: nodePools,
-		backoffs:  nodepool.NewDriftBackoffs(nodePools, backoffs, windows),
+		backoffs:  nodepool.NewDriftBackoffs(nodePools, notes),
 		clock:     clk,
-		base:      driftBackoffBaseDelay,
-		max:       driftBackoffMaxDelay,
-		maxLevel:  saturationLevel(driftBackoffBaseDelay, driftBackoffMaxDelay),
+		maxLevel:  nodepool.DriftSaturationLevel(),
 	}
 }
 
 // Fail records an unrecoverable drift replacement failure for the NodePool, and arms or escalates its back-off window.
 // It returns whether it did. A failure of an attempt started before the last failure that armed the window is ignored,
 // even if it completes after that window ends, as is one while the window holds, or for a NodePool that's gone or was
-// replaced under its name. It notes the window at the escalated level, while the back-off is still the one it read,
-// and then the level, while the window is still the one it noted: a compare-and-swap each. A failure another one
-// refused reads the back-off again, since its caller, the queue, has completed the command, and finds the other's
-// window holding. It returns true only once it noted the level, and false with an error once its attempts run out.
-func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) (bool, error) {
-	for range driftBackoffFailAttempts {
-		e, ok := b.nodePools.Get(nodePool.Name)
-		if !ok || e.Object.UID != nodePool.UID {
-			return false, nil
-		}
-		now := b.clock.Now()
-		current := nodepool.DriftBackoffOf(e)
-		if !current.LastFailure.IsZero() && !attemptStartedAt.After(current.LastFailure) {
-			return false, nil
-		}
-		if _, _, backedOff := nodepool.DriftBackoffAt(e, now); backedOff {
-			return false, nil
-		}
-		level := min(current.Level+1, b.maxLevel)
-		ttl := b.jitteredWindow(level)
-		window := nodepool.DriftWindow{Level: level, Until: now.Add(ttl)}
-		// The window is noted before the level: a level that's refused leaves a window with no level, which is harmless.
-		if !b.backoffs.Arm(nodePool.Name, nodePool.UID, current, window, ttl) {
-			continue
-		}
-		if b.backoffs.Record(nodePool.Name, nodePool.UID, window, nodepool.DriftBackoff{Level: level, LastFailure: now}) {
-			return true, nil
-		}
+// replaced under its name. The failure is folded into the back-off under the store's lock, so of failures read together
+// only one escalates it; it escalated it if the window it noted is the one its own jitter draws.
+func (b *DriftBackoff) Fail(nodePool *v1.NodePool, attemptStartedAt time.Time) bool {
+	e, ok := b.nodePools.Get(nodePool.Name)
+	if !ok || e.Object.UID != nodePool.UID {
+		return false
 	}
-	return false, serrors.Wrap(fmt.Errorf("drift back-off changed on each of %d attempts", driftBackoffFailAttempts), "NodePool", klog.KObj(nodePool))
+	now := b.clock.Now()
+	frac := rand.Float64() //nolint:gosec // jitter does not need a cryptographic source
+	noted, ok := b.backoffs.Fail(nodePool.Name, nodepool.DriftFailure{At: now, Started: attemptStartedAt, Frac: frac, Max: b.maxLevel})
+	if !ok {
+		return false
+	}
+	return noted.LastFailure.Equal(now) && noted.WindowUntil.Equal(now.Add(nodepool.JitteredDriftWindow(noted.Level, frac)))
 }
 
 // Reset returns the NodePool to healthy, after a successful drift replacement, whatever its back-off: it ends the
@@ -152,41 +115,18 @@ func (b *DriftBackoff) Get(nodePool *v1.NodePool) (level int, until time.Time, b
 	return nodepool.DriftBackoffOf(e).Level, until, backedOff
 }
 
-// window returns the back-off window for a level, before jitter: base doubled for each level after the first, up to max.
-func (b *DriftBackoff) window(level int) time.Duration {
-	shift := max(level-1, 0)
-	if shift >= 63 {
-		return b.max
-	}
-	scaled := b.base << shift
-	if scaled <= 0 || scaled >= b.max {
-		return b.max
-	}
-	return scaled
-}
-
-// jitteredWindow is the level's window with equal jitter: uniform in [w/2, w), which keeps half the window while
-// spreading out NodePools that fail at the same instant.
-func (b *DriftBackoff) jitteredWindow(level int) time.Duration {
-	w := b.window(level)
-	half := w / 2
-	if half <= 0 {
-		return w
-	}
-	return half + time.Duration(rand.Int63n(int64(half))) //nolint:gosec // jitter does not need a cryptographic source
-}
-
-// saturationLevel returns the smallest level, from 1, whose window before jitter reaches max, so that the level stops
-// growing once the window saturates.
-func saturationLevel(base, max time.Duration) int {
-	level := 1
-	for base > 0 && level < 63 {
-		if base<<(level-1) >= max {
-			break
+// nextWindowEnd returns how long from now the earliest drift back-off window that holds now ends, and whether one
+// does, for the controller to requeue at, since nothing expires a window.
+func (b *DriftBackoff) nextWindowEnd() (time.Duration, bool) {
+	now := b.clock.Now()
+	var next time.Duration
+	found := false
+	for _, e := range b.nodePools.List() {
+		if _, until, backedOff := nodepool.DriftBackoffAt(e, now); backedOff && (!found || until.Sub(now) < next) {
+			next, found = until.Sub(now), true
 		}
-		level++
 	}
-	return level
+	return next, found
 }
 
 func driftBackoffEnabled(ctx context.Context, backoff *DriftBackoff) bool {

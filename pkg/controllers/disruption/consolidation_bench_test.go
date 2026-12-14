@@ -158,7 +158,7 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 	prov := provisioning.NewProvisioner(kubeClient, recorder, cp, fixtureState.NodeClaims, fixtureState.NodeClaimWriters, fixtureState.Nodes.Reader, fixtureState.Pods, fixtureState.PodWriters, fixtureState.Cluster.Reader, fixtureState.DaemonSets.Reader,
 		fixtureState.InstanceTypes, fixtureState.NodePools, fixtureState.NodePoolWriters, fixtureState.CapacityQuotas, fixtureState.CapacityQuotaWriters, clk, deviceallocation.NewDevices(),
 		virtualpods.NewVirtualPodCache(kubeClient), nil, fixtureState.Lookup, fixtureState.PDBs.Reader, fixtureState.CapacityBuffers.Reader, fixtureState.ResourceSlices.Reader, fixtureState.PVCs.Reader)
-	fixtureQueue := disruption.NewQueue(kubeClient, recorder, fixtureState.NodeClaims, fixtureState.NodeClaimWriters, fixtureState.Nodes.Reader, fixtureState.NodePools, fixtureState.NodePoolWriters, clk, prov, fixtureState.Replicas, disruption.NewDriftBackoff(clk, fixtureState.NodePools.Reader, fixtureState.NodePoolWriters.DriftBackoff, fixtureState.NodePoolWriters.DriftWindow))
+	fixtureQueue := disruption.NewQueue(kubeClient, recorder, fixtureState.NodeClaims, fixtureState.NodeClaimWriters, fixtureState.Nodes.Reader, fixtureState.NodePools, fixtureState.NodePoolWriters, clk, prov, fixtureState.Replicas, disruption.NewDriftBackoff(clk, fixtureState.NodePools.Reader, fixtureState.NodePoolWriters.DriftBackoff))
 	// The provisioner and the queue register on a manager that's never started, as the operator registers them before
 	// it starts its manager. Nothing serves the manager's config: it never connects.
 	m, err := controllerruntime.NewManager(&rest.Config{Host: "http://127.0.0.1:0"}, controllerruntime.Options{

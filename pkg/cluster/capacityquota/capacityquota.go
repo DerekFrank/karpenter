@@ -172,8 +172,8 @@ func ownQuota(name string, _ state.Object[*autoscalingv1beta1.CapacityQuota]) st
 // selects returns whether q, nil for a quota that isn't enforced, selects the node.
 func selects(q *Quota, view nodeclaim.NodeView) bool { return q != nil && q.Selects(view) }
 
-// nodeClaimQuotaUsage is a NodeClaim's contribution to a quota's Used, its nodeclaim.NodeClaimLimitUsage, which covers
-// its permit as a NodePool's Usage does.
+// nodeClaimQuotaUsage is a NodeClaim's contribution to a quota's Used, its nodeclaim.NodeClaimLimitUsage, which
+// replaces its permit as a NodePool's Usage does: nothing until the NodeClaim has launched.
 func nodeClaimQuotaUsage(_ string, q quotaInputs) nodeclaim.LimitUsage {
 	return nodeclaim.NodeClaimLimitUsage(q.nodeClaim)
 }
@@ -225,7 +225,7 @@ var (
 // The store holds each CapacityQuota's entry, by name, and the permits against them. A Deriver from the
 // CapacityQuota store onto itself derives each entry's Enforced quota from its spec. A Deriver from the NodeClaim
 // store and one from the Node store count each source against every quota whose enforced selector selects it, into
-// Used, keyed by a quotaSelector, and the NodeClaims' Deriver covers the permits for NodeClaims about to be created, against
+// Used, keyed by a quotaSelector, and the NodeClaims' Deriver replaces the permits for NodeClaims about to be created, against
 // every quota each may match at once. A change of an enforced
 // quota, a quota appearing, or going, re-checks every source against that quota in the commit that writes it, so no
 // reader sees a quota enforced without what it selects counted.
@@ -251,7 +251,7 @@ type Writers struct {
 }
 
 // nodeClaimQuotas are the quotas a NodeClaim counts against: those whose enforced selector selects its node. One that's
-// deleting keeps them, contributing nothing, so that its commit covers a permit for it (nodeClaimQuotaUsage).
+// deleting keeps them, contributing nothing, so that its permits stay keyed until it goes (nodeClaimQuotaUsage).
 func nodeClaimQuotas(_ string, q quotaInputs) state.GenericSelector[string] {
 	return quotaSelector(q.view())
 }
@@ -330,14 +330,15 @@ func (r *Refusal) Error() string {
 // Usage is the handle of the permits against the CapacityQuotas' Used for NodeClaims about to be created, for the
 // provisioner, its one writer.
 type Usage struct {
+	clock  clock.Clock
 	quotas Reader
 	used   *state.Issuer[string, string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}, nodeclaim.LimitUsage]
 }
 
 // NewUsage returns the handle of the permits against the CapacityQuotas' Used, read from quotas and issued through
-// used, Writers.Used.
-func NewUsage(quotas Reader, used *state.Issuer[string, string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}, nodeclaim.LimitUsage]) *Usage {
-	return &Usage{quotas: quotas, used: used}
+// used, Writers.Used, each until nodepool.PermitTTL from now on clk.
+func NewUsage(clk clock.Clock, quotas Reader, used *state.Issuer[string, string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}, nodeclaim.LimitUsage]) *Usage {
+	return &Usage{clock: clk, quotas: quotas, used: used}
 }
 
 // RequestPermit requests a permit of value, the most a NodeClaim could launch with and one resources.Node, as the contribution of the
@@ -345,7 +346,7 @@ func NewUsage(quotas Reader, used *state.Issuer[string, string, *autoscalingv1be
 // with any of requirements may match, all or none, under the quota store's lock, without a quota's Used exceeding a
 // limit, and returns the permit, nil if no quota may match. A refusal issues nothing, and names the first quota, in name
 // order, that refused: a NotSynced one for a quota that isn't enforced as it admits. Once the
-// NodeClaim counts its launched capacity, its own contribution covers the permit in the commit that counts it. Until then the permit follows the
+// NodeClaim counts its launched capacity, its own contribution replaces the permit in the commit that counts it. Until then the permit follows the
 // NodeClaim's quotaSelector once the NodeClaim exists, as every selector Deriver's permit follows its source's selector.
 // replacing names NodeClaims that count now and stop counting before the new one launches, such as the candidates a
 // disruption command replaces, so what they count is credited. The caller Surrenders the permit if the create definitely
@@ -363,14 +364,14 @@ func (s *Usage) RequestPermit(nodeClaimName string, requirements []scheduling.Re
 	synced := true
 	permit, refusedBy, ok := s.used.Issue(nodeClaimName, names,
 		func(nodeclaim.LimitUsage, bool) nodeclaim.LimitUsage { return nodeclaim.LimitUsage{Resources: value} },
-		nodepool.PermitTTL, replacing, func(_ string, e Entry) bool {
+		replacing, func(_ string, e Entry) bool {
 			// The store's lock is held, so Enforced is the quota the entry enforces now, counting what it selects.
 			if e.Derived.Enforced == nil {
 				synced = false
 				return false
 			}
 			return permits.WithinLimits(e.Derived.Enforced.Limits, e.Derived.Used.Resources)
-		})
+		}, state.Until(s.clock.Now().Add(nodepool.PermitTTL)))
 	if !ok {
 		// A refused Issue's permit is nil.
 		return permit, &Refusal{Quota: refusedBy, NotSynced: !synced}

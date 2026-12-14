@@ -72,7 +72,7 @@ var _ = Describe("Limit Usage", func() {
 		return nc
 	}
 
-	It("should count what's permitted for an in-flight NodeClaim until it launches, and cover it with its launched capacity", func() {
+	It("should count what's permitted for an in-flight NodeClaim until it launches, and replace it with its launched capacity", func() {
 		nc := inFlight("small", "large")
 		held := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100"), resources.Node: resource.MustParse("1")}
 		Expect(karpentercluster.Usage(s).RequestPermit(nc.Name, nodePool.Name, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000")}, held, nil)).ToNot(BeNil())
@@ -87,7 +87,7 @@ var _ = Describe("Limit Usage", func() {
 		Expect(cpuMemory(used())).To(Equal([]string{"100", "0", "1"}), "what's permitted, until it launches")
 		without, _ := s.NodePools.Get(nodePool.Name, state.WithoutPermits())
 		statusUsage := without.Derived.Usage.Resources
-		Expect(cpuMemory(statusUsage)).To(Equal([]string{"0", "0", "1"}))
+		Expect(cpuMemory(statusUsage)).To(Equal([]string{"0", "0", "0"}), "an in-flight NodeClaim counts nothing")
 
 		nc.Status.ProviderID = test.RandomProviderID()
 		nc.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("16Gi")}
@@ -95,22 +95,25 @@ var _ = Describe("Limit Usage", func() {
 		Eventually(func() []string { return cpuMemory(usage()) }).Should(Equal([]string{"2", "16Gi", "1"}))
 		Eventually(func() []string { return cpuMemory(used()) }).Should(Equal([]string{"2", "16Gi", "1"}))
 	})
-	It("should count an in-flight NodeClaim as a node alone, whatever the instance types it names", func() {
-		ExpectApplied(ctx, env.Client, inFlight("small", "large", "unpublished"))
-		Eventually(func() []string { return cpuMemory(usage()) }).Should(Equal([]string{"0", "0", "1"}))
-		Eventually(func() []string { return cpuMemory(used()) }).Should(Equal([]string{"0", "0", "1"}))
+	It("should count an in-flight NodeClaim as nothing, whatever the instance types it names", func() {
+		nc := inFlight("small", "large", "unpublished")
+		ExpectApplied(ctx, env.Client, nc)
+		Eventually(func() bool { _, ok := s.NodeClaims.Get(nc.Name); return ok }).Should(BeTrue())
+		Expect(cpuMemory(usage())).To(Equal([]string{"0", "0", "0"}))
+		Expect(cpuMemory(used())).To(Equal([]string{"0", "0", "0"}))
 		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
 			fake.NewInstanceType("small", fake.WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("16Gi")})),
 			fake.NewInstanceType("large", fake.WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("32"), corev1.ResourceMemory: resource.MustParse("4Gi")})),
 			fake.NewInstanceType("unpublished", fake.WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("16"), corev1.ResourceMemory: resource.MustParse("1Gi")})),
 		})
-		Consistently(func() []string { return cpuMemory(usage()) }).Should(Equal([]string{"0", "0", "1"}))
-		Expect(cpuMemory(used())).To(Equal([]string{"0", "0", "1"}))
+		Consistently(func() []string { return cpuMemory(usage()) }).Should(Equal([]string{"0", "0", "0"}))
+		Expect(cpuMemory(used())).To(Equal([]string{"0", "0", "0"}))
 	})
 	It("should count a launched NodeClaim's own capacity", func() {
 		nc := inFlight("small", "large")
 		ExpectApplied(ctx, env.Client, nc)
-		Eventually(func() []string { return cpuMemory(usage()) }).Should(Equal([]string{"0", "0", "1"}))
+		Eventually(func() bool { _, ok := s.NodeClaims.Get(nc.Name); return ok }).Should(BeTrue())
+		Expect(cpuMemory(usage())).To(Equal([]string{"0", "0", "0"}))
 		nc.Status.ProviderID = test.RandomProviderID()
 		nc.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("16Gi")}
 		ExpectApplied(ctx, env.Client, nc)

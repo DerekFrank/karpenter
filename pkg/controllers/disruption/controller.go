@@ -283,7 +283,13 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 		}
 	}
 
-	// All methods did nothing, so wait for a change, or for the revalidation period
+	// All methods did nothing, so wait for a change, for the earliest drift back-off window to end, which nothing
+	// expires, or for the revalidation period.
+	if driftBackoffEnabled(ctx, c.queue.backoff) {
+		if next, ok := c.queue.backoff.nextWindowEnd(); ok && next < revalidationPeriod {
+			return reconciler.Result{RequeueAfter: next}, nil //statelint:deadline the end of a NodePool's drift back-off window
+		}
+	}
 	return reconciler.Result{RequeueAfter: revalidationPeriod}, nil //statelint:poll PodDisruptionBudgets and VPA predictions, which no store holds, and budget schedules, tolerations and durations
 }
 

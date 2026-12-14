@@ -48,7 +48,7 @@ func nodeResources(q string) corev1.ResourceList {
 func contributionBase() Derived {
 	return Derived{
 		Usage: nodeclaim.LimitUsage{Resources: nodeResources("8")}, NodeClaims: NodeClaimCounts{Active: 3, Deleting: 1},
-		Disruption: Disruption{Nodes: 4, Disrupting: 1, NotReady: 2}, Drifted: 1, Cost: nodeclaim.CostOf(1.5),
+		Disruption: Disruption{Nodes: 4, NotReady: 2}, Disrupting: Disrupting{N: 1}, Drifted: 1, Cost: nodeclaim.CostOf(1.5),
 		NodeHealth: node.Counts{Nodes: 3, Unhealthy: 1},
 	}
 }
@@ -59,16 +59,15 @@ var _ = ginkgo.Describe("NodePool", func() {
 		for _, b := range []NodeClaimCounts{{}, base.NodeClaims} {
 			statetest.ExpectContribution(ginkgo.GinkgoT(), b, NodeClaimCounts{Active: 1}, NodeClaimCounts{Deleting: 1})
 		}
-		for _, c := range []NodeClaimCounts{{Active: 1}, {Deleting: 1}} {
-			Expect(c.Covers(NodeClaimCounts{Active: 1})).To(BeTrue(), "a NodeClaim's count covers the node permitted for it")
-		}
 		ready := Disruption{Nodes: 1}
 		notReady := Disruption{Nodes: 1, NotReady: 1}
-		disrupting := Disruption{Nodes: 1, Disrupting: 1}
 		for _, b := range []Disruption{{}, base.Disruption} {
-			for _, pair := range [][2]Disruption{{ready, notReady}, {notReady, disrupting}, {disrupting, ready}} {
+			for _, pair := range [][2]Disruption{{ready, notReady}, {notReady, {}}, {{}, ready}} {
 				statetest.ExpectContribution(ginkgo.GinkgoT(), b, pair[0], pair[1])
 			}
+		}
+		for _, b := range []Disrupting{{}, base.Disrupting} {
+			statetest.ExpectContribution(ginkgo.GinkgoT(), b, Disrupting{}, Disrupting{N: 1})
 		}
 	})
 })
@@ -94,20 +93,27 @@ var _ = ginkgo.Describe("NodePool Disruption Reboot", func() {
 		node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
 		return nodeclaim.Entry{Object: nc, Derived: nodeclaim.Derived{Linked: nodeclaim.LinkedNode{Node: node}}}
 	}
-	disruptionOf := func(e nodeclaim.Entry) Disruption { return nodeClaimDisruptionOf("", e) }
+	// counts are a NodeClaim's contributions to its NodePool's Disruption and Disrupting.
+	type counts struct {
+		Disruption
+		Disrupting
+	}
+	disruptionOf := func(e nodeclaim.Entry) counts {
+		return counts{nodeClaimDisruptionOf("", e), nodeClaimDisruptingOf("", e)}
+	}
 	ginkgo.It("should count a node as disrupting after a successful reboot while it's uninitialized", func() {
-		Expect(disruptionOf(rebooted(metav1.ConditionFalse, v1.RebootReasonSucceeded, false))).To(Equal(Disruption{Nodes: 1, Disrupting: 1}))
+		Expect(disruptionOf(rebooted(metav1.ConditionFalse, v1.RebootReasonSucceeded, false))).To(Equal(counts{Disruption{Nodes: 1}, Disrupting{N: 1}}))
 	})
 	ginkgo.It("should count a node normally once it re-initializes after a reboot", func() {
-		Expect(disruptionOf(rebooted(metav1.ConditionFalse, v1.RebootReasonSucceeded, true))).To(Equal(Disruption{Nodes: 1}))
+		Expect(disruptionOf(rebooted(metav1.ConditionFalse, v1.RebootReasonSucceeded, true))).To(Equal(counts{Disruption: Disruption{Nodes: 1}}))
 	})
 	ginkgo.It("should not count an uninitialized node after a failed reboot", func() {
-		Expect(disruptionOf(rebooted(metav1.ConditionFalse, v1.RebootReasonFailed, false))).To(Equal(Disruption{}))
+		Expect(disruptionOf(rebooted(metav1.ConditionFalse, v1.RebootReasonFailed, false))).To(BeZero())
 	})
 	ginkgo.It("should count a node as disrupting while its reboot is in progress", func() {
-		Expect(disruptionOf(rebooted(metav1.ConditionTrue, v1.RebootReasonIssued, false))).To(Equal(Disruption{Nodes: 1, Disrupting: 1}))
+		Expect(disruptionOf(rebooted(metav1.ConditionTrue, v1.RebootReasonIssued, false))).To(Equal(counts{Disruption{Nodes: 1}, Disrupting{N: 1}}))
 	})
 	ginkgo.It("should not count an uninitialized node that never rebooted", func() {
-		Expect(disruptionOf(rebooted("", "", false))).To(Equal(Disruption{}))
+		Expect(disruptionOf(rebooted("", "", false))).To(BeZero())
 	})
 })

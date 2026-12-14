@@ -65,12 +65,6 @@ func (x latestContribution) Update(f Latest, prev latestContribution) Latest {
 	return f
 }
 
-// Covers returns whether x is a contribution: its pod isn't zero.
-func (x latestContribution) Covers(latestContribution) bool {
-	var none types.NamespacedName
-	return x.pod != none
-}
-
 // Equal reports whether a and b are equal, field by field.
 func (a Template) Equal(b Template) bool {
 	return a.sampled == b.sampled &&

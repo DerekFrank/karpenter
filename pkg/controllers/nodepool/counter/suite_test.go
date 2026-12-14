@@ -68,7 +68,7 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	s := NewClusterState(ctx, env, cloudProvider)
 	nodePools = s.NodePools
-	usage = nodepool.NewUsage(s.NodePoolWriters.Usage)
+	usage = nodepool.NewUsage(env.Clock, s.NodePoolWriters.Usage)
 	nodePoolController = counter.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
 })
 
@@ -273,8 +273,8 @@ var _ = Describe("Counter", func() {
 		It("should reconcile a NodePool when one of its NodeClaims launches, and when it's deleted", func() {
 			capacity := nodeClaim.Status.Capacity
 			nodeClaim.Status.Capacity = nil
+			// An unlaunched NodeClaim counts nothing toward its NodePool's usage, so its creation moves nothing.
 			ExpectApplied(ctx, env.Client, nodeClaim)
-			expectQueued()
 			nodeClaim.Status.Capacity = capacity
 			ExpectApplied(ctx, env.Client, nodeClaim)
 			expectQueued()

@@ -101,52 +101,69 @@ may write it, and how controllers start on it.
   `+state:derived` marker's `notes=` names, read as `e.Notes.X`. A kind's
   builder builds one `Writers` struct beside its store: an `Issuer`
   (`state.IssuerOf`, with its `OnExpire`) for each permit field and a
-  `Notetaker` (`state.NotetakerOf`) for each note field, `From` the pods for
-  a NodeClaim's `Nominations`, whose sources are pods, attached with
+  `Notetaker` (`state.NotetakerOf`, with `InvalidatedBy` where a note is
+  computed from what its entry was) for each note field, attached with
   `WithIssuer` and `WithNotetaker`, and returns it with the store, such as
-  `nodepool.New`'s `nodepool.Writers{Usage, NodeClaims, Disruption,
-  DriftWindow, DriftBackoff, Registration}`. `cluster.State` carries them, and
+  `nodepool.New`'s `nodepool.Writers{Usage, NodeClaims, Disrupting,
+  DriftBackoff, Registration}`. `cluster.State` carries them, and
   the operator's wiring passes each controller the writers it writes through,
   which it hands to the handle's constructor in the field's own subpackage,
-  such as `nodeclaim.NewNomination(nodeClaimWriters.Nominations)` in the
+  such as `nodeclaim.NewNomination(nodeClaims, clock, nodeClaimWriters.Nominated)` in the
   provisioner's constructor; any other code that writes the field goes
   through that handle. `State.Replicas` is built once, by `cluster.New`, since
   every writer of a NodePool's replicas shares it.
+- **A permit is replaced by its source's real contribution once that isn't
+  zero, so a permit field's contribution counts nothing until it counts what
+  the permit stood in for.** A permit lives `Until` its deadline, which the
+  handle computes from its clock (`PermitTTL` for limits and replicas), or
+  until its source's object goes. So a NodeClaim's `LimitUsage` is nothing
+  until it has a launched capacity, and its `Disrupting` nothing until its
+  deletion mark or its reboot's `Rebooting` condition reaches the store: a
+  NodeClaim deleted before it launches keeps its limit permit until it goes
+  or the permit's deadline, and a launch slower than `PermitTTL` counts
+  nothing in between.
 - **The handles and their writers:**
   - `nodepool.Deletion` (`RequestDeletionPermit`, then `DisruptionPermit.Mark`
     and `Surrender`) for the disruption queue: a permit of a node's
-    disruption against its NodePool's budget
-    (`nodepool.Deletion.RequestDisruptionPermit`), and its deletion mark, a
-    permit on the NodeClaim's `Deleting` (`nodeclaim.Marks`).
+    disruption on its NodePool's `Disrupting`, against its budget
+    (`nodepool.Deletion.RequestDisruptionPermit`), none for a NodeClaim that
+    counts toward no budget, and its deletion mark, a permit on the
+    NodeClaim's `Deleting` (`nodeclaim.Marks`).
   - `nodepool.Usage` (`RequestPermit`) and `capacityquota.Usage`
     (`RequestPermit`) for the provisioner: permits against the NodePools'
     resource limits and the CapacityQuotas'.
   - `nodepool.Replicas` (`RequestPermits`, `RequestReplacementPermits`) for
     static provisioning and disruption: permits against a static NodePool's
     replicas and node limit.
-  - `nodeclaim.Nomination` (`Nominate`) for the provisioner: a `Jot` on the
-    NodeClaim's `Nominations` per pod a pass placed on it, for
-    `NominationWindow`.
+  - `nodeclaim.Nomination` (`Nominate`) for the provisioner: a `Jot` of
+    `true` on the NodeClaim's `Nominated`, `Since` the entry it read and
+    `Until` the `NominationWindow` from now, refused for a NodeClaim that's
+    `Deleting` or has moved by UID or `Deleting` since.
   - `nodeclaim.BufferPods` (`Replace`) for the provisioner: each NodeClaim's
-    buffer pod count, replaced whole by each pass.
+    buffer pod count, replaced whole by each pass, zero clearing it.
   - `pod.Scheduling` (`Ack`, `MarkDecisions`, `MapToNodeClaims`), for the
-    provisioner and the pod controller: `JotAt`s on each pod's `Scheduling`,
-    rereading on a conflict.
+    provisioner and the pod controller: `Jot`s on each pod's `Scheduling`
+    (`SchedulingTimes`, each time first-wins) and `Placement` (replaced,
+    keeping the first `SchedulableAt`), folded under the store's lock.
   - `nodepool.Registrations` (`Record`) for the NodeClaim lifecycle
-    controller: `JotAt`s on each NodePool's `Registration`, which the
-    registration health controller reads to set `NodeRegistrationHealthy`.
-  - `nodepool.DriftBackoffs` (`Arm`, `Record`, `Reset`) for disruption:
-    `Jot`s on the NodePool's `DriftBackoff` and `DriftWindow`, each admitted
-    only while what it was computed from is still noted.
+    controller: a `Jot` of each outcome on its NodePool's `Registration`
+    (`RegistrationRecord`, folded into the ring under the store's lock), which
+    the registration health controller reads to set `NodeRegistrationHealthy`.
+  - `nodepool.DriftBackoffs` (`Fail`, `Reset`) for disruption: `Jot`s of a
+    `DriftFailure` on the NodePool's `DriftBackoff`, which escalates it only
+    once its window has ended, and of the zero one, which resets it. Its
+    readers compare `WindowUntil` with now; nothing expires it.
   - `nodeoverlay.Adjustments` (`Publish`) for the NodeOverlay evaluation: the
     overlays' adjustments. The evaluation also records, through
     `nodeclass.Evaluations` (`Record`), a `Jot` on each NodeClass's
     `OverlaysEvaluated`, and notes each NodeOverlay's `Validation`, through
-    `nodeoverlay.Validations` of the `Writers.Validation` it's given, which
-    the NodeOverlay status controller reports.
+    `nodeoverlay.Validations` of the `Writers.Validation` it's given, `Since`
+    the entry it validated, refused once the NodeOverlay moved by UID or
+    generation, which the NodeOverlay status controller reports.
   - `instancetype.Publisher` (`Publish`, `Attempt`, `Drop`), for the instance
     type feed: the instance type and offering stores, and each NodeClass's
-    `Published` and `Attempted`.
+    `Published`, `Since` the entry it read, refused once the NodeClass moved
+    by UID or resourceVersion, and `Attempted`.
   - `pod.Progresses` (`Record`) for the pod metrics: a `Jot` on each pod's
     `Progress`.
 
@@ -235,8 +252,8 @@ may write it, and how controllers start on it.
   nothing to the NodeClaim's entry. Everything else derived about the Node is
   on the Node's entry alone;
   `Deleting` is derived from its deletion timestamp or terminating instance
-  and covers the disruption queue's deletion marks, its permits;
-  `Nominations` and `BufferPods` are note fields, in its `Notes`. `Launched`, `Registered`, `InFlight` and `Nominated` are
+  and replaces the disruption queue's deletion marks, its permits;
+  `Nominated` and `BufferPods` are note fields, in its `Notes`. `Launched`, `Registered`, `InFlight` and `Nominated` are
   functions of a `nodeclaim.Entry`. Karpenter notes nothing on unmanaged
   nodes.
 - **Nodes are every Node.** A Node's `Derived` holds the usage of the pods
@@ -264,20 +281,22 @@ may write it, and how controllers start on it.
   `Cost`, a `nodeclaim.Cost`, sums them, which balanced consolidation and the
   NodePool metrics read through `PerHour`.
 - **A NodePool's entry sums its NodeClaims**, keyed by their NodePool label:
-  `Usage`, `NodeClaims` and `Disruption` are permit fields, since decisions
+  `Usage`, `NodeClaims` and `Disrupting` are permit fields, since decisions
   admit against them. What's published, and a decision on the NodeClaims that
   exist, such as a static NodePool's scale-down, reads `Usage` and
   `NodeClaims` `WithoutPermits()`, and wakes on a `Source` narrowed to them,
   which fires on their value with or without permits: no field duplicates
   them without permits. `nodepool.Permitted` reads both, a moment apart.
-  `DriftBackoff`, `DriftWindow` and `Registration` are note fields, in its
+  `Disruption` counts the nodes toward the disruption budgets, and their
+  NotReady ones, and `Disrupting` the disrupting ones, which the budget
+  permits are on. `DriftBackoff` and `Registration` are note fields, in its
   `Notes`.
 - **A resource list sums through `state.Resources`**, a pod's requests and
   limits into its Node's, a NodeClaim's capacity into its NodePool's and its
   quotas'. A NodePool's `Usage` and a quota's `Used` are one permitted
   contribution, `nodeclaim.LimitUsage`: a node's capacity and one
-  `resources.Node`, nothing once it's deleting, whose `Covers` covers a permit once
-  the NodeClaim counts a capacity besides its `resources.Node`. Only their keys
+  `resources.Node` once it has a launched capacity, and nothing before or
+  once it's deleting, so it replaces a permit once it counts. Only their keys
   differ: a quota selects by `Quota.Selects` and counts unmanaged Nodes too.
 - **A CapacityQuota's enforced quota is derived** (`capacityquota.Derived.Enforced`)
   from its spec, and its `Used` (a permit field, which

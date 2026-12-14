@@ -482,7 +482,8 @@ var _ = Describe("Node model", func() {
 
 		// A disrupting NodeClaim counts as Disrupting, not NotReady.
 		markForDeletion(s, "nc")
-		Expect(statetest.DerivedOf(s.NodePools.Reader, "default").Disruption).To(Equal(nodepool.Disruption{Nodes: 1, Disrupting: 1}))
+		Expect(statetest.DerivedOf(s.NodePools.Reader, "default").Disruption).To(Equal(nodepool.Disruption{Nodes: 1}))
+		Expect(statetest.DerivedOf(s.NodePools.Reader, "default").Disrupting).To(Equal(nodepool.Disrupting{N: 1}))
 	})
 	It("should end the permits and notes on a NodeClaim once it's gone", func() {
 		nc := nodeClaim("nc", "fake://p1")

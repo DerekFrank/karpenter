@@ -69,8 +69,7 @@ var _ = BeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cp)
-	driftBackoffs = clusternodepool.NewDriftBackoffs(cs.NodePools.Reader, cs.NodePoolWriters.DriftBackoff,
-		cs.NodePoolWriters.DriftWindow)
+	driftBackoffs = clusternodepool.NewDriftBackoffs(cs.NodePools.Reader, cs.NodePoolWriters.DriftBackoff)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 	nodePoolController = nodepool.NewController(env.Clock, cs.NodePools, cp)
@@ -214,15 +213,17 @@ var _ = Describe("Metrics", func() {
 	})
 	Context("drift backoff metric", func() {
 		const metricName = "karpenter_nodepools_drift_backoff_seconds"
-		// backOff arms the NodePool's drift back-off window for a minute, as disruption does after a failed drift.
+		// backOff arms the NodePool's drift back-off window for a minute, as disruption does after failed drifts: a
+		// failure a minute ago, whose level 1 window has ended, and one now, which escalates to level 2, whose window
+		// at the least jitter is a minute.
 		backOff := func() {
 			GinkgoHelper()
 			now := env.Clock.Now()
-			e, ok := cs.NodePools.Get(nodePool.Name)
+			_, ok := driftBackoffs.Fail(nodePool.Name, clusternodepool.DriftFailure{At: now.Add(-time.Minute), Started: now.Add(-time.Minute), Max: 10})
 			Expect(ok).To(BeTrue())
-			window := clusternodepool.DriftWindow{Level: 1, Until: now.Add(time.Minute)}
-			Expect(driftBackoffs.Arm(nodePool.Name, e.Object.UID, clusternodepool.DriftBackoff{}, window, time.Minute)).To(BeTrue())
-			Expect(driftBackoffs.Record(nodePool.Name, e.Object.UID, window, clusternodepool.DriftBackoff{Level: 1, LastFailure: now})).To(BeTrue())
+			b, ok := driftBackoffs.Fail(nodePool.Name, clusternodepool.DriftFailure{At: now, Started: now, Max: 10})
+			Expect(ok).To(BeTrue())
+			Expect(b).To(Equal(clusternodepool.DriftBackoff{Level: 2, WindowUntil: now.Add(time.Minute), LastFailure: now}))
 		}
 		expectRemaining := func(seconds float64) {
 			GinkgoHelper()

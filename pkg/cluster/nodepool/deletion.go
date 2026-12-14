@@ -31,18 +31,18 @@ import (
 // Deletion is the handle of the deletion marks on NodeClaims' nodes, which the disruption queue takes while a command
 // disrupts the nodes. A mark is a permit on the NodeClaim's Derived.Deleting (nodeclaim.Marks), taken only with a
 // permit of the node's disruption against its NodePool's disruption budget (DisruptionPermit), a permit on its
-// NodePool's Derived.Disruption, which RequestDisruptionPermit also issues alone, for a reboot.
+// NodePool's Derived.Disrupting, which RequestDisruptionPermit also issues alone, for a reboot.
 type Deletion struct {
 	marks      *nodeclaim.Marks
 	nodeClaims nodeclaim.Reader
-	disruption *state.Issuer[string, string, *v1.NodePool, Derived, Notes, Disruption]
+	disruption *state.Issuer[string, string, *v1.NodePool, Derived, Notes, Disrupting]
 	clock      clock.Clock
 }
 
 // NewDeletion returns the handle of the deletion marks, which marks through marks and issues budget permits through
-// disruption, Writers.Disruption, for the NodePools of the NodeClaims nodeClaims holds.
+// disruption, Writers.Disrupting, for the NodePools of the NodeClaims nodeClaims holds.
 func NewDeletion(clk clock.Clock, nodeClaims nodeclaim.Reader, marks *nodeclaim.Marks,
-	disruption *state.Issuer[string, string, *v1.NodePool, Derived, Notes, Disruption]) *Deletion {
+	disruption *state.Issuer[string, string, *v1.NodePool, Derived, Notes, Disrupting]) *Deletion {
 	return &Deletion{marks: marks, nodeClaims: nodeClaims, disruption: disruption, clock: clk}
 }
 
@@ -56,8 +56,8 @@ type DisruptionPermit struct {
 	mark          *state.Permit
 }
 
-// RequestDeletionPermit requests a permit of the NodeClaim's node as one disrupting in its NodePool's Disruption
-// counts while allows accepts the NodePool's entry with it counted, as RequestDisruptionPermit does, for ttl, for a
+// RequestDeletionPermit requests a permit of the NodeClaim's node as one disrupting in its NodePool's Disrupting
+// count while allows accepts the NodePool's entry with it counted, as RequestDisruptionPermit does, for ttl, for a
 // command about to disrupt the node, which Marks it once its replacements launch. It returns false, issuing nothing,
 // if allows refused or cluster state doesn't hold the NodeClaim.
 func (d *Deletion) RequestDeletionPermit(nodeClaimName string, ttl time.Duration, allows func(Entry) bool) (*DisruptionPermit, bool) {

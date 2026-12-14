@@ -67,9 +67,6 @@ func (g Generation) Update(Generation, Generation) Generation { return g }
 // Equal compares the generations.
 func (g Generation) Equal(o Generation) bool { return g == o }
 
-// Covers returns whether g is a generation.
-func (g Generation) Covers(Generation) bool { return g != 0 }
-
 // FeedProgress is the instance type feed's progress on a NodeClass, read from its entry with ProgressOf.
 type FeedProgress struct {
 	// Published is the NodeClass generation whose instance types the feed last published, recorded by
@@ -95,7 +92,7 @@ func ProgressOf(e Entry) FeedProgress {
 }
 
 // GenerationNotetaker is the writer of a note field of a NodeClass's entry, noted for the NodeClass by its name.
-type GenerationNotetaker = state.Notetaker[string, string, status.Object, Derived, Notes, Generation]
+type GenerationNotetaker = state.Notetaker[string, status.Object, Derived, Notes, Generation, Generation]
 
 // Writers are the writers of one kind's NodeClasses' note fields, each field's one writer, which New attaches to the
 // kind's store.
@@ -136,7 +133,7 @@ func (k Kind) Ref(name string) v1.NodeClassReference {
 func New(g *state.Gate, clk clock.Clock, sources func(client.Object) *overlay.Source, kinds []status.Object) *Stores {
 	n := &Stores{}
 	for _, example := range kinds {
-		w := Writers{Published: state.NotetakerOf(Fields.Published), Attempted: state.NotetakerOf(Fields.Attempted),
+		w := Writers{Published: state.NotetakerOf(Fields.Published, state.InvalidatedBy(publishedInputsOf)), Attempted: state.NotetakerOf(Fields.Attempted),
 			OverlaysEvaluated: state.NotetakerOf(Fields.OverlaysEvaluated)}
 		store := state.NewObjectStore[string, status.Object, Derived, Notes](sources(example), g, state.WithName(object.GVK(example).Kind),
 			state.WithClock(clk), state.WithNotetaker(w.Published), state.WithNotetaker(w.Attempted),

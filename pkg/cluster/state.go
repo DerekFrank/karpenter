@@ -286,7 +286,7 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	s.NodeClasses = nodeclass.New(g, clk, sources, cloudProvider.GetSupportedNodeClasses())
 	s.Adjustments = nodeoverlay.NewAdjustments(g)
 	s.InstanceTypes = instancetype.New(ctx, g, s.NodeClasses, s.Adjustments.Capacity(), s.Adjustments.Price())
-	s.NodeClaims, s.NodeClaimWriters = nodeclaim.New(ctx, g, clk, sources(&v1.NodeClaim{}), managed, s.Nodes.Reader, s.Pods.Reader, s.InstanceTypes)
+	s.NodeClaims, s.NodeClaimWriters = nodeclaim.New(ctx, g, clk, sources(&v1.NodeClaim{}), managed, s.Nodes.Reader, s.InstanceTypes)
 	s.Cluster = cluster.New(s.NodeClaims.Reader, s.Nodes.Reader)
 	s.NodePools, s.NodePoolWriters = nodepool.New(g, clk, sources(&v1.NodePool{}), s.NodeClaims.Reader, s.Nodes.Reader, o.repairPolicyMatcher)
 	s.CapacityQuotas, s.CapacityQuotaWriters = capacityquota.New(g, clk, optional(&autoscalingv1beta1.CapacityQuota{}), s.NodeClaims.Reader, s.Nodes.Reader)
@@ -294,7 +294,7 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	s.PDBs = pdb.New(g, sources(&policyv1.PodDisruptionBudget{}))
 	s.ResourceSlices = resourceslice.New(g, optional(&resourcev1.ResourceSlice{}))
 	s.CapacityBuffers = capacitybuffer.New(g, optional(&autoscalingv1beta1.CapacityBuffer{}))
-	s.Replicas = nodepool.NewReplicas(s.NodePoolWriters.NodeClaims)
+	s.Replicas = nodepool.NewReplicas(clk, s.NodePoolWriters.NodeClaims)
 	if o.predictionReader != nil {
 		s.Predictions = prediction.NewStore(o.predictionReader)
 	}

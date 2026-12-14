@@ -103,9 +103,6 @@ func (d daemonRequests) Equal(o daemonRequests) bool {
 	return d.dra == o.dra && state.Resources(d.requests).Equal(state.Resources(o.requests))
 }
 
-// Covers returns whether d requests anything. A DaemonOverhead is never held.
-func (d daemonRequests) Covers(daemonRequests) bool { return len(d.requests) != 0 }
-
 // daemonRequestsOf is a DaemonSet's contribution to each Node it schedules to.
 func daemonRequestsOf(_ types.NamespacedName, t daemonset.Template) daemonRequests {
 	return daemonRequests{requests: t.Requests(), dra: t.DRA()}

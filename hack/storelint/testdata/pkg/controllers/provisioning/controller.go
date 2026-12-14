@@ -7,7 +7,6 @@ import (
 
 	"github.com/awslabs/operatorpkg/state"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
@@ -18,7 +17,7 @@ import (
 type Controller struct {
 	state       *cluster.State
 	kube        client.Writer
-	nominations *state.Notetaker[types.NamespacedName, string, *corev1.Node, nodeclaim.Derived, nodeclaim.Notes, nodeclaim.Nominations]
+	nominations *state.Notetaker[string, *corev1.Node, nodeclaim.Derived, nodeclaim.Notes, nodeclaim.Nominations, nodeclaim.Nominations]
 }
 
 func NewController(s *cluster.State) *Controller {

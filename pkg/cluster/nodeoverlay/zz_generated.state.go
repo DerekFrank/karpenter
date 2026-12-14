@@ -41,13 +41,14 @@ type Reader = karpenterstate.Reader[string, *v1alpha1.NodeOverlay, Derived, Note
 // Store is the NodeOverlay store and its writes.
 type Store = karpenterstate.Store[string, *v1alpha1.NodeOverlay, Derived, Notes]
 
-// Fields are Derived's fields, by slot, in declaration order, and then Notes's: a state.PermitField for
-// one marked +state:permits, which an Issuer issues permits on, a state.DerivedField, which only
-// Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each of Notes's.
+// Fields are Derived's fields, by slot, in declaration order, and then Notes's, by slots of their own: a
+// state.PermitField for one marked +state:permits, which an Issuer issues permits on, a state.DerivedField,
+// which only Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each
+// of Notes's, with the contribution each Jot takes.
 var Fields = struct {
-	Validation karpenterstate.NoteField[string, string, *v1alpha1.NodeOverlay, Derived, Notes, Validation]
+	Validation karpenterstate.NoteField[string, *v1alpha1.NodeOverlay, Derived, Notes, Validation, Validation]
 }{
-	Validation: karpenterstate.NoteFieldAt[string, string, *v1alpha1.NodeOverlay, Derived](0, "nodeoverlay.Notes.Validation", func(n *Notes) *Validation { return &n.Validation }),
+	Validation: karpenterstate.NoteFieldAt[string, *v1alpha1.NodeOverlay, Derived, Validation](0, "nodeoverlay.Notes.Validation", func(n *Notes) *Validation { return &n.Validation }, func(a, b Validation) bool { return a.Equal(b) }),
 }
 
 // Equal reports whether a and b are equal, field by field.
@@ -62,7 +63,8 @@ func (x Validation) Update(Validation, Validation) Validation {
 	return x
 }
 
-// Covers returns whether x isn't the zero Validation, compared as Equal compares.
-func (x Validation) Covers(Validation) bool {
-	return !x.Equal(Validation{})
+// Equal reports whether a and b are equal, field by field.
+func (a validationInputs) Equal(b validationInputs) bool {
+	return a.UID == b.UID &&
+		a.Generation == b.Generation
 }

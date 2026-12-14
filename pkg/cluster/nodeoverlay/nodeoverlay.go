@@ -74,7 +74,7 @@ func ValidationOf(e Entry) Validation { return e.Notes.Validation }
 // and cluster.State hands to the NodeOverlay evaluation.
 type Writers struct {
 	// Validation writes the NodeOverlays' validations (Validations).
-	Validation *state.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Notes, Validation]
+	Validation *state.Notetaker[string, *v1alpha1.NodeOverlay, Derived, Notes, Validation, Validation]
 }
 
 // New returns the NodeOverlay store, following from, and the Writers of its note field.
@@ -83,32 +83,38 @@ type Writers struct {
 //
 //statelint:builder
 func New(g *state.Gate, from *overlay.Source) (*Store, Writers) {
-	w := Writers{Validation: state.NotetakerOf(Fields.Validation)}
+	w := Writers{Validation: state.NotetakerOf(Fields.Validation, state.InvalidatedBy(validationInputsOf))}
 	return state.NewObjectStore[string, *v1alpha1.NodeOverlay, Derived, Notes](from, g, state.WithNotetaker(w.Validation)), w
+}
+
+// validationInputs are what invalidates a validation: the NodeOverlay, by UID and generation, so that a validation
+// of a NodeOverlay that has moved on since the evaluation read it, or of another NodeOverlay of the name, lands nowhere.
+//
+// +state:equal
+type validationInputs struct {
+	UID        types.UID
+	Generation int64
+}
+
+func validationInputsOf(e Entry) validationInputs {
+	return validationInputs{UID: e.Object.UID, Generation: e.Object.Generation}
 }
 
 // Validations is the handle of the NodeOverlays' validations, note fields of their entries, for the NodeOverlay
 // evaluation, their one writer.
 type Validations struct {
-	overlays Reader
-	notes    *state.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Notes, Validation]
+	notes *state.Notetaker[string, *v1alpha1.NodeOverlay, Derived, Notes, Validation, Validation]
 }
 
-// NewValidations returns the handle of the NodeOverlays' validations, read from overlays and noted through notes,
-// Writers.Validation.
-func NewValidations(overlays Reader, notes *state.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Notes, Validation]) *Validations {
-	return &Validations{overlays: overlays, notes: notes}
+// NewValidations returns the handle of the NodeOverlays' validations, noted through notes, Writers.Validation.
+func NewValidations(notes *state.Notetaker[string, *v1alpha1.NodeOverlay, Derived, Notes, Validation, Validation]) *Validations {
+	return &Validations{notes: notes}
 }
 
-// Validate notes v on the NodeOverlay named name, if it's still the one of uid at v's generation and its validation
-// differs. It returns whether the NodeOverlay has v.
-func (s *Validations) Validate(name string, uid types.UID, v Validation) bool {
-	if e, ok := s.overlays.Get(name); ok && e.Object.UID == uid && ValidationOf(e) == v {
-		return true
-	}
-	_, ok := s.notes.Jot(name, []string{name}, v, 0, func(_ string, e Entry) bool {
-		return e.Object != nil && e.Object.UID == uid && e.Object.Generation == v.Generation
-	})
+// Validate notes v on the NodeOverlay named name, whose entry the evaluation validated was e, if it's still at e's UID
+// and generation. It returns whether the NodeOverlay has v.
+func (s *Validations) Validate(name string, e Entry, v Validation) bool {
+	_, ok := s.notes.Jot(name, v, state.Since(e))
 	return ok
 }
 

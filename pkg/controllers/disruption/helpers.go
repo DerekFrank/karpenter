@@ -367,13 +367,13 @@ func BuildNodePoolMap(ctx context.Context, nodePools *clusternodepool.Store, clo
 // says which nodes count.
 func NodePoolStats(nodePools *clusternodepool.Store, nodePool string, reason v1.DisruptionReason) (numNodes, disrupting int) {
 	e, _ := nodePools.Get(nodePool)
-	return budgetStats(e.Derived.Disruption, reason)
+	return budgetStats(e.Derived.Disruption, e.Derived.Disrupting, reason)
 }
 
 // budgetStats returns the nodes d counts toward a NodePool's disruption budgets, and how many of them consume the
-// budget for reason, as NodePoolStats says.
-func budgetStats(d clusternodepool.Disruption, reason v1.DisruptionReason) (numNodes, disrupting int) {
-	return d.Nodes, d.Disrupting + lo.Ternary(reason == v1.DisruptionReasonUnhealthy, 0, d.NotReady)
+// budget for reason, as NodePoolStats says: the n disrupting, permitted or counted, and d's NotReady but for repair.
+func budgetStats(d clusternodepool.Disruption, n clusternodepool.Disrupting, reason v1.DisruptionReason) (numNodes, disrupting int) {
+	return d.Nodes, n.N + lo.Ternary(reason == v1.DisruptionReasonUnhealthy, 0, d.NotReady)
 }
 
 // budgetAllows returns the admit of a disruption permit against a NodePool's budget for reason
@@ -386,13 +386,13 @@ func budgetAllows(clk clock.Clock, reason v1.DisruptionReason) func(clusternodep
 		if e.Object == nil {
 			return false
 		}
-		numNodes, disrupting := budgetStats(e.Derived.Disruption, reason)
+		numNodes, disrupting := budgetStats(e.Derived.Disruption, e.Derived.Disrupting, reason)
 		return disrupting <= e.Object.MustGetAllowedDisruptions(at, numNodes, reason)
 	}
 }
 
 // writePermitted runs write, which records the decision permit is for, such as a reboot's status patch, and
-// surrenders the permit if write definitely failed. Otherwise the record write made covers the permit once cluster
+// surrenders the permit if write definitely failed. Otherwise the record write made replaces the permit once cluster
 // state sees it, or the permit expires, for a write that may or may not have landed.
 func writePermitted(permit *state.Permit, write func() error) error {
 	err := write()

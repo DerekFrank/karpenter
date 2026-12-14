@@ -4,7 +4,6 @@ package nodeclaim
 
 import (
 	"github.com/awslabs/operatorpkg/state"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 )
@@ -47,9 +46,10 @@ type Reader = state.Reader[string, *v1.NodeClaim, Derived, Notes]
 // Store is the NodeClaim store and its writes.
 type Store = state.Store[string, *v1.NodeClaim, Derived, Notes]
 
-// Fields are Derived's fields, by slot, in declaration order, and then Notes's: a state.PermitField for
-// one marked +state:permits, which an Issuer issues permits on, a state.DerivedField, which only
-// Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each of Notes's.
+// Fields are Derived's fields, by slot, in declaration order, and then Notes's, by slots of their own: a
+// state.PermitField for one marked +state:permits, which an Issuer issues permits on, a state.DerivedField,
+// which only Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each
+// of Notes's, with the contribution each Jot takes.
 var Fields = struct {
 	Linked             state.DerivedField[string, *v1.NodeClaim, Derived, Notes, LinkedNode]
 	Cost               state.DerivedField[string, *v1.NodeClaim, Derived, Notes, float64]
@@ -57,8 +57,8 @@ var Fields = struct {
 	PriceOverlays      state.DerivedField[string, *v1.NodeClaim, Derived, Notes, state.Map[instancetype.OfferingKey, instancetype.PriceOverlays]]
 	NodeClassEvaluated state.DerivedField[string, *v1.NodeClaim, Derived, Notes, bool]
 	Deleting           state.PermitField[string, string, *v1.NodeClaim, Derived, Notes, Deleting]
-	Nominations        state.NoteField[types.NamespacedName, string, *v1.NodeClaim, Derived, Notes, Nominations]
-	BufferPods         state.NoteField[string, string, *v1.NodeClaim, Derived, Notes, BufferPodCount]
+	Nominated          state.NoteField[string, *v1.NodeClaim, Derived, Notes, bool, state.Value[bool]]
+	BufferPods         state.NoteField[string, *v1.NodeClaim, Derived, Notes, BufferPodCount, BufferPodCount]
 }{
 	Linked:             state.DerivedFieldAt[string, *v1.NodeClaim, Notes](0, "nodeclaim.Derived.Linked", func(d *Derived) *LinkedNode { return &d.Linked }, func(a, b LinkedNode) bool { return a.Equal(b) }),
 	Cost:               state.DerivedFieldAt[string, *v1.NodeClaim, Notes](1, "nodeclaim.Derived.Cost", func(d *Derived) *float64 { return &d.Cost }, func(a, b float64) bool { return a == b }),
@@ -68,24 +68,14 @@ var Fields = struct {
 	}, func(a, b state.Map[instancetype.OfferingKey, instancetype.PriceOverlays]) bool { return a == b }),
 	NodeClassEvaluated: state.DerivedFieldAt[string, *v1.NodeClaim, Notes](4, "nodeclaim.Derived.NodeClassEvaluated", func(d *Derived) *bool { return &d.NodeClassEvaluated }, func(a, b bool) bool { return a == b }),
 	Deleting:           state.PermitFieldAt[string, string, *v1.NodeClaim, Notes](5, "nodeclaim.Derived.Deleting", func(d *Derived) *Deleting { return &d.Deleting }),
-	Nominations:        state.NoteFieldAt[types.NamespacedName, string, *v1.NodeClaim, Derived](6, "nodeclaim.Notes.Nominations", func(n *Notes) *Nominations { return &n.Nominations }),
-	BufferPods:         state.NoteFieldAt[string, string, *v1.NodeClaim, Derived](7, "nodeclaim.Notes.BufferPods", func(n *Notes) *BufferPodCount { return &n.BufferPods }),
+	Nominated:          state.NoteFieldAt[string, *v1.NodeClaim, Derived, state.Value[bool]](0, "nodeclaim.Notes.Nominated", func(n *Notes) *bool { return &n.Nominated }, func(a, b bool) bool { return a == b }),
+	BufferPods:         state.NoteFieldAt[string, *v1.NodeClaim, Derived, BufferPodCount](1, "nodeclaim.Notes.BufferPods", func(n *Notes) *BufferPodCount { return &n.BufferPods }, func(a, b BufferPodCount) bool { return a.Equal(b) }),
 }
 
 // Equal reports whether a and b are equal, field by field.
-func (a Nominations) Equal(b Nominations) bool {
-	return a.N == b.N
-}
-
-// Update returns f with x in place of prev, field by field: the zero Nominations contributes nothing.
-func (x Nominations) Update(f Nominations, prev Nominations) Nominations {
-	f.N = f.N + (x.N - prev.N)
-	return f
-}
-
-// Covers returns whether x adds anything.
-func (x Nominations) Covers(Nominations) bool {
-	return x.N != 0
+func (a nominationInputs) Equal(b nominationInputs) bool {
+	return a.UID == b.UID &&
+		a.Deleting == b.Deleting
 }
 
 // Equal reports whether a and b are equal, field by field.

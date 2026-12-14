@@ -73,10 +73,10 @@ func (c *Controller) Name() string {
 // NodeClasses' instance types from cluster state, notes the overlays' validations on their entries through
 // validation, Writers.Validation, writes their adjustments through adjustments, and notes each NodeClass's overlay
 // evaluation through its kind's Writers.
-func NewController(overlays *Store, validation *karpenterstate.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Notes, Validation],
+func NewController(overlays *Store, validation *karpenterstate.Notetaker[string, *v1alpha1.NodeOverlay, Derived, Notes, Validation, Validation],
 	nodePools nodepool.Reader, nodeClasses *nodeclass.Stores, instanceTypes *instancetype.Stores, adjustments *Adjustments) *Controller {
 	return &Controller{
-		validations:   NewValidations(overlays.Reader, validation),
+		validations:   NewValidations(validation),
 		evaluations:   nodeclass.NewEvaluations(nodeClasses),
 		overlays:      overlays,
 		nodePools:     nodePools,
@@ -92,8 +92,11 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	ctx = injection.WithControllerName(ctx, c.Name())
 
 	overlayList := &v1alpha1.NodeOverlayList{}
-	for _, e := range c.overlays.List() {
+	// entries are the overlays' entries as listed, which each validation is noted since.
+	entries := map[string]Entry{}
+	for name, e := range c.overlays.List() {
 		overlayList.Items = append(overlayList.Items, *e.Object)
+		entries[name] = e
 	}
 	conflicts := newConflictTracker()
 	nodePoolToInstanceTypes := map[string][]*cloudprovider.InstanceType{}
@@ -143,7 +146,7 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			valid = append(valid, *overlay)
 		}
 		// A NodeOverlay that moved on since the list is validated again once its generation wakes the controller.
-		c.validations.Validate(overlay.Name, overlay.UID, validation)
+		c.validations.Validate(overlay.Name, entries[overlay.Name], validation)
 	}
 
 	capacity, price := adjustmentsOf(valid, nodeClassInstanceTypes)

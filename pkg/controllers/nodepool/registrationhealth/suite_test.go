@@ -75,7 +75,7 @@ var _ = BeforeEach(func() {
 	nodePools = cs.NodePools
 	nodeClasses = cs.NodeClasses
 	// The suite records launch outcomes itself, as the NodeClaim lifecycle controller does, so it claims them.
-	registrations = nodepool.NewRegistrations(nodePools.Reader, cs.NodePoolWriters.Registration)
+	registrations = nodepool.NewRegistrations(cs.NodePoolWriters.Registration)
 	controller = registrationhealth.NewController(env.Clock, env.Overlay, cloudProvider, nodePools, nodeClasses)
 })
 var _ = AfterEach(func() {

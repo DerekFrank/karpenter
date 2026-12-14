@@ -203,9 +203,6 @@ func countVolumes(counts map[Volume]int, volumes []Volume, by int) map[Volume]in
 	return lo.Ternary(len(counts) == 0, nil, counts)
 }
 
-// Covers returns false: nothing issues a permit against the field, so nothing is covered.
-func (podContribution) Covers(podContribution) bool { return false }
-
 // Equal reports whether Update would leave the fields the same with either contribution.
 func (p podContribution) Equal(o podContribution) bool {
 	if (p.pod == nil) != (o.pod == nil) || (p.pod != nil && client.ObjectKeyFromObject(p.pod) != client.ObjectKeyFromObject(o.pod)) {

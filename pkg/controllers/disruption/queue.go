@@ -122,7 +122,7 @@ type Queue struct {
 
 // NewQueue creates a queue that will asynchronously orchestrate disruption commands, marking their candidates on
 // nodeClaims for deletion through nodeClaimWriters.Deleting and requesting their budget permits on nodePools through
-// nodePoolWriters.Disruption, and recording drift outcomes in backoff. It taints the candidates' Nodes, read from
+// nodePoolWriters.Disrupting, and recording drift outcomes in backoff. It taints the candidates' Nodes, read from
 // nodes. Repair and static drift request their replacements' permits through replicas.
 func NewQueue(kubeClient writer.Client, recorder events.Recorder, nodeClaims *clusternodeclaim.Store, nodeClaimWriters clusternodeclaim.Writers,
 	nodes clusternode.Reader, nodePools *nodepool.Store, nodePoolWriters nodepool.Writers,
@@ -142,8 +142,8 @@ func NewQueue(kubeClient writer.Client, recorder events.Recorder, nodeClaims *cl
 		provisioner:        provisioner,
 		replicas:           replicas,
 		backoff:            backoff,
-		deletion: nodepool.NewDeletion(clock, nodeClaims.Reader, clusternodeclaim.NewMarks(nodeClaimWriters.Deleting),
-			nodePoolWriters.Disruption),
+		deletion: nodepool.NewDeletion(clock, nodeClaims.Reader, clusternodeclaim.NewMarks(clock, nodeClaimWriters.Deleting),
+			nodePoolWriters.Disrupting),
 	}
 	return queue
 }
@@ -236,11 +236,7 @@ func (q *Queue) observeDriftOutcome(ctx context.Context, cmd *Command, succeeded
 		}
 		return
 	}
-	backedOff, err := q.backoff.Fail(nodePool, cmd.CreationTimestamp)
-	if err != nil {
-		log.FromContext(ctx).Error(err, "failed backing off drift disruption for nodepool", "NodePool", klog.KObj(nodePool))
-	}
-	if !backedOff {
+	if !q.backoff.Fail(nodePool, cmd.CreationTimestamp) {
 		return
 	}
 	DriftBackoffsTotal.Inc(map[string]string{metrics.NodePoolLabel: nodePool.Name})
@@ -491,7 +487,7 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 	// Update the command to only consider the successfully MarkDisrupted candidates
 	cmd.Candidates = markedCandidates
 
-	// From this point onward the provisioner covers or surrenders the replacements' permits.
+	// From this point onward the provisioner's NodeClaims replace, or it surrenders, the replacements' permits.
 	queueOwnsPermits = false
 	if err := q.createReplacementNodeClaims(ctx, cmd); err != nil {
 		// If we failed to launch the replacement, don't disrupt.  If this is some permanent failure,

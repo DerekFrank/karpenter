@@ -105,7 +105,10 @@ admitted against a limit, is a permit in the same store; a fact a controller
 records that no object says, such as a nomination, is a note, in the entry's
 `Notes` rather than its `Derived`: a Deriver's value is a function of the
 stores' facts, so rebuilding the store from its objects gives the same value, and
-a value that fails this is a permit or a note. Their writers
+a value that fails this is a permit or a note. A permit is replaced by its
+source's real contribution once that isn't zero, so a permit field's source
+contributes nothing until it counts what the permit stood in for; a note ends
+with its entry's object, or at its `Until`. Their writers
 are built with the store in `pkg/cluster` and handed to the controllers that
 write them. Before adding an aggregate, any map or loop that computes one, a
 permit or a note, read operatorpkg's `state/AGENTS.md` for the primitives and

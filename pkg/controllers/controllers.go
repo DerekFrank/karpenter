@@ -105,7 +105,7 @@ func NewControllers(
 	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder, s.NodeClaims.Reader, s.Nodes.Reader, s.Pods.Reader)
 	disruptionQueue := disruption.NewQueue(kubeClient, recorder, s.NodeClaims, s.NodeClaimWriters, s.Nodes.Reader, s.NodePools,
 		s.NodePoolWriters, clock, p, s.Replicas,
-		disruption.NewDriftBackoff(clock, s.NodePools.Reader, s.NodePoolWriters.DriftBackoff, s.NodePoolWriters.DriftWindow))
+		disruption.NewDriftBackoff(clock, s.NodePools.Reader, s.NodePoolWriters.DriftBackoff))
 	controllers := []controller.Controller{
 		p, evictionQueue, disruptionQueue,
 		disruption.NewController(ctx, clock, kubeClient, p, cloudProvider, recorder, s.NodeClaims, s.Nodes, s.Cluster.Reader, s.Pods.Reader, s.InstanceTypes, s.RepairPolicyMatcher, s.NodePools, disruptionQueue),

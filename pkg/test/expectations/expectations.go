@@ -1092,14 +1092,20 @@ func ExpectNodeClaims(ctx context.Context, c client.Client) []*v1.NodeClaim {
 	return lo.ToSlicePtr(nodeClaims.Items)
 }
 
+// PodScheduling is what the provisioner decided about a pod: its Notes.Scheduling and Notes.Placement.
+type PodScheduling struct {
+	clusterpod.SchedulingTimes
+	clusterpod.Placement
+}
+
 // PodSchedulingOf returns what the provisioner decided about the pod the pod store holds under the namespaced name,
 // from its entry, or none for a pod it doesn't hold.
-func PodSchedulingOf(pods *clusterpod.Store, pod types.NamespacedName) clusterpod.SchedulingFields {
+func PodSchedulingOf(pods *clusterpod.Store, pod types.NamespacedName) PodScheduling {
 	e, ok := pods.Get(pod)
 	if !ok {
-		return clusterpod.SchedulingFields{}
+		return PodScheduling{}
 	}
-	return e.Notes.Scheduling
+	return PodScheduling{SchedulingTimes: e.Notes.Scheduling, Placement: e.Notes.Placement}
 }
 
 // NodeViews returns the views of every launched NodeClaim's node and every unmanaged Node, deleting or not, so it
@@ -1156,10 +1162,10 @@ func ExpectMarkedForDeletion(deletion *nodepool.Deletion, nodeClaimName string) 
 
 // ExpectNominated nominates the NodeClaim's node for a pending pod through nomination, the handle of the nominations
 // the spec or the provisioner it built writes through, as a scheduling pass does, for the nomination window of ctx's
-// options. The pod is a name no pod has, so only the TTL ends the nomination.
+// options, so only the window, or the NodeClaim going or being marked, ends the nomination.
 func ExpectNominated(ctx context.Context, nomination *clusternodeclaim.Nomination, nodeClaimName string) {
 	GinkgoHelper()
-	Expect(nomination.Nominate(ctx, nodeClaimName, types.NamespacedName{Namespace: "nominations", Name: "pending-for-" + nodeClaimName})).
+	Expect(nomination.Nominate(ctx, nodeClaimName)).
 		To(BeTrue(), "expected to nominate NodeClaim %s", nodeClaimName)
 }
 

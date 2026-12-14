@@ -241,7 +241,7 @@ type Controller struct {
 // decided about each pod on its entry, and the Node store, and durations a reconcile of each pod observes.
 //
 // It notes what it has seen of each pod through progress, clusterpod.Writers.Progress.
-func NewController(pods *clusterpod.Store, progress *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, clusterpod.Derived, clusterpod.Notes, clusterpod.Progress],
+func NewController(pods *clusterpod.Store, progress *state.Notetaker[types.NamespacedName, *corev1.Pod, clusterpod.Derived, clusterpod.Notes, clusterpod.Progress, clusterpod.Progress],
 	nodes *node.Store) *Controller {
 	return &Controller{pods: pods, progresses: clusterpod.NewProgresses(progress), nodes: nodes, started: time.Now().Truncate(time.Second)}
 }
@@ -314,7 +314,7 @@ func (c *Controller) Reconcile(_ context.Context, req reconcile.Request) (reconc
 	case pod.Status.Phase == corev1.PodPending:
 		next.Pending = true
 	case c.followed(pod, p):
-		schedulableTime := e.Notes.Scheduling.SchedulableAt
+		schedulableTime := e.Notes.Placement.SchedulableAt
 		if !p.Started && observeStarted(pod, schedulableTime) {
 			next.Started = true
 		}
@@ -381,14 +381,14 @@ func (c *Controller) collectPod(emit metrics.Emit, now time.Time, e clusterpod.E
 		until := lo.Ternary(scheduled, cond.LastTransitionTime.Time, now)
 		dynamicResources := strconv.FormatBool(podutils.HasDRARequirements(pod))
 		emit.Gauge(PodUnboundTimeSeconds, until.Sub(pod.CreationTimestamp.Time).Seconds(), pod.Name, pod.Namespace, dynamicResources)
-		if !sched.SchedulableAt.IsZero() {
-			emit.Gauge(PodProvisioningUnboundTimeSeconds, until.Sub(sched.SchedulableAt).Seconds(), pod.Name, pod.Namespace, dynamicResources)
+		if !e.Notes.Placement.SchedulableAt.IsZero() {
+			emit.Gauge(PodProvisioningUnboundTimeSeconds, until.Sub(e.Notes.Placement.SchedulableAt).Seconds(), pod.Name, pod.Namespace, dynamicResources)
 		}
 	}
 	if _, ready := condition(pod, corev1.PodReady); c.followed(pod, e.Notes.Progress) && !e.Notes.Progress.Started && !ready && !podutils.IsTerminal(pod) {
 		emit.Gauge(PodUnstartedTimeSeconds, now.Sub(pod.CreationTimestamp.Time).Seconds(), pod.Name, pod.Namespace)
-		if !sched.SchedulableAt.IsZero() {
-			emit.Gauge(PodProvisioningUnstartedTimeSeconds, now.Sub(sched.SchedulableAt).Seconds(), pod.Name, pod.Namespace)
+		if !e.Notes.Placement.SchedulableAt.IsZero() {
+			emit.Gauge(PodProvisioningUnstartedTimeSeconds, now.Sub(e.Notes.Placement.SchedulableAt).Seconds(), pod.Name, pod.Namespace)
 		}
 	}
 }

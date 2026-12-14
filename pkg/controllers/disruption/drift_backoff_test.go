@@ -123,7 +123,7 @@ var _ = Describe("Drift back-off", func() {
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{bNode, hNode}, []*v1.NodeClaim{bNC, hNC})
 
 			// Back off the older pool.
-			Expect(driftBackoff.Fail(backedOff, env.Clock.Now())).Error().ToNot(HaveOccurred())
+			Expect(driftBackoff.Fail(backedOff, env.Clock.Now())).To(BeTrue())
 			Expect(driftBackedOff(backedOff)).To(BeTrue())
 
 			ExpectSingletonReconciled(ctx, disruptionController)
@@ -144,7 +144,7 @@ var _ = Describe("Drift back-off", func() {
 			ExpectApplied(ctx, env.Client, backedOff, healthy, bNC, bNode, hNC, hNode)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{bNode, hNode}, []*v1.NodeClaim{bNC, hNC})
 
-			Expect(driftBackoff.Fail(backedOff, env.Clock.Now())).Error().ToNot(HaveOccurred())
+			Expect(driftBackoff.Fail(backedOff, env.Clock.Now())).To(BeTrue())
 			Expect(driftBackedOff(backedOff)).To(BeTrue())
 
 			ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodePoolDriftBackoff: new(false)}}))
@@ -170,12 +170,15 @@ var _ = Describe("Drift back-off", func() {
 			ExpectApplied(ctx, env.Client, nodePool, nc, node)
 			ExpectMakeNodesAndNodeClaimsInitialized(ctx, env.Client, env.Clock, []*corev1.Node{node}, []*v1.NodeClaim{nc})
 
-			Expect(driftBackoff.Fail(nodePool, env.Clock.Now())).Error().ToNot(HaveOccurred())
+			Expect(driftBackoff.Fail(nodePool, env.Clock.Now())).To(BeTrue())
 			Expect(driftBackedOff(nodePool)).To(BeTrue())
 
-			// While backed off, drift produces no command for the pool.
-			ExpectSingletonReconciled(ctx, disruptionController)
+			// While backed off, drift produces no command for the pool, and the controller requeues at the window's end,
+			// which nothing expires.
+			_, until, _ := driftBackoff.Get(nodePool)
+			result := ExpectSingletonReconciled(ctx, disruptionController)
 			Expect(queue.GetCommands()).To(HaveLen(0))
+			Expect(result.RequeueAfter).To(Equal(until.Sub(env.Clock.Now())), "want a requeue at the window's end")
 
 			// The default back-off window is <= 1m; step past it and the pool is serviceable again.
 			env.Clock.Step(2 * time.Minute)
@@ -358,17 +361,18 @@ var _ = Describe("DriftBackoff", func() {
 		level, _, _ = backoff.Get(spark)
 		Expect(level).To(Equal(2))
 	})
-	It("should hold the window on the NodePool's entry until its end, and expire it there", func() {
+	It("should hold the window on the NodePool's entry until its end, and read it as ended from then", func() {
 		Expect(backoff.Fail(spark, env.Clock.Now())).To(BeTrue())
 		_, until, _ := backoff.Get(spark)
-		Expect(nodepool.DriftWindowOf(entry(spark))).To(Equal(nodepool.DriftWindow{Level: 1, Until: until}))
-		Expect(nodepool.DriftBackoffOf(entry(spark)).Level).To(Equal(1))
+		Expect(nodepool.DriftBackoffOf(entry(spark))).To(Equal(nodepool.DriftBackoff{Level: 1, WindowUntil: until, LastFailure: env.Clock.Now()}))
 
 		env.Clock.Step(until.Sub(env.Clock.Now()) - time.Nanosecond)
-		Expect(nodepool.DriftWindowOf(entry(spark)).Level).To(Equal(1), "expired before its end")
+		_, _, held := nodepool.DriftBackoffAt(entry(spark), env.Clock.Now())
+		Expect(held).To(BeTrue(), "ended before its end")
 		env.Clock.Step(time.Nanosecond)
-		Expect(nodepool.DriftWindowOf(entry(spark))).To(BeZero(), "the store expired the window at its end")
-		Expect(nodepool.DriftBackoffOf(entry(spark)).Level).To(Equal(1), "the level expired with the window")
+		_, _, held = nodepool.DriftBackoffAt(entry(spark), env.Clock.Now())
+		Expect(held).To(BeFalse(), "held at its end")
+		Expect(nodepool.DriftBackoffOf(entry(spark)).Level).To(Equal(1), "the level ended with the window")
 	})
 	It("should advance the level by one for each window under concurrent failures, never skipping or losing one", func() {
 		const failures = 8
@@ -381,9 +385,7 @@ var _ = Describe("DriftBackoff", func() {
 				wg.Go(func() {
 					defer GinkgoRecover()
 					<-start
-					ok, err := backoff.Fail(spark, env.Clock.Now())
-					Expect(err).ToNot(HaveOccurred())
-					if ok {
+					if backoff.Fail(spark, env.Clock.Now()) {
 						recorded.Add(1)
 					}
 				})
@@ -394,7 +396,7 @@ var _ = Describe("DriftBackoff", func() {
 			level, until, b := backoff.Get(spark)
 			Expect(level).To(Equal(want))
 			Expect(b).To(BeTrue())
-			Expect(nodepool.DriftWindowOf(entry(spark))).To(Equal(nodepool.DriftWindow{Level: want, Until: until}),
+			Expect(nodepool.DriftBackoffOf(entry(spark))).To(Equal(nodepool.DriftBackoff{Level: want, WindowUntil: until, LastFailure: env.Clock.Now()}),
 				"the window isn't the one the recorded level armed")
 		}
 	})

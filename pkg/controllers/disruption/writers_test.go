@@ -113,7 +113,7 @@ func newProvisioner(s karpentercluster.State, kubeClient client.Client, predicti
 func buildWriters(predictions *prediction.Store) {
 	GinkgoHelper()
 	prov = newProvisioner(cs, suiteClient, predictions)
-	driftBackoff = disruption.NewDriftBackoff(env.Clock, cs.NodePools.Reader, cs.NodePoolWriters.DriftBackoff, cs.NodePoolWriters.DriftWindow)
+	driftBackoff = disruption.NewDriftBackoff(env.Clock, cs.NodePools.Reader, cs.NodePoolWriters.DriftBackoff)
 	*queue = lo.FromPtr(disruption.NewQueue(suiteClient, recorder, cs.NodeClaims, cs.NodeClaimWriters, cs.Nodes.Reader, cs.NodePools, cs.NodePoolWriters, env.Clock, prov, cs.Replicas, driftBackoff))
 	ExpectRegistered(ctx, env, prov, queue)
 	disruptionController = disruption.NewController(ctx, env.Clock, env.Overlay, prov, cloudProvider, recorder, cs.NodeClaims, cs.Nodes, cs.Cluster.Reader,

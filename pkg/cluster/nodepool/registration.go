@@ -66,10 +66,10 @@ type RegistrationOutcome struct {
 
 // Registration is the launch outcomes Karpenter records about a NodePool, a note field of its entry
 // (Fields.Registration). The NodeClaim lifecycle controller is its one writer; the registration health
-// controller derives the NodePool's NodeRegistrationHealthy condition from it. It goes with the NodePool, or once a
-// NodePool of another UID takes its name.
+// controller derives the NodePool's NodeRegistrationHealthy condition from it. Each Jot folds one outcome in
+// (RegistrationRecord). It goes with the NodePool, or once a NodePool of another UID takes its name.
 //
-// +state:contribution=value
+// +state:equal
 type Registration struct {
 	// RegistrationKey is the NodePool and spec the outcomes are of. Outcomes recorded for an earlier NodePool of the same
 	// name, or an earlier spec, don't count.
@@ -148,58 +148,57 @@ func RegistrationSource(nodePools Reader) source.SyncingSource {
 	}))
 }
 
+// RegistrationRecord is one launch outcome of the NodePool and spec its key names: what a Jot of the NodePool's
+// Registration folds in, under the store's lock, so that concurrent records for one NodePool lose none.
+//
+// +state:equal
+type RegistrationRecord struct {
+	RegistrationKey
+	RegistrationOutcome
+}
+
+// Update returns field with r's outcome appended, keeping the newest RegistrationBufferSize, and the outcomes of any
+// other key than r's dropped; its Reason and Message are the newest failed outcome's of r's key. The zero
+// RegistrationRecord clears the outcomes.
+func (r RegistrationRecord) Update(field Registration, _ RegistrationRecord) Registration {
+	if r.Equal(RegistrationRecord{}) {
+		return Registration{}
+	}
+	next := Registration{RegistrationKey: r.RegistrationKey, Outcomes: record(field.outcomes(r.RegistrationKey), r.Registered)}
+	if field.RegistrationKey == r.RegistrationKey {
+		next.Reason, next.Message = field.Reason, field.Message
+	}
+	if !r.Registered {
+		next.Reason, next.Message = r.Reason, r.Message
+	}
+	return next
+}
+
 // Registrations is the handle of the launch outcomes recorded about NodePools, which the NodeClaim lifecycle
 // controller, their one writer, notes.
 type Registrations struct {
-	nodePools Reader
 	// notes writes the note field Fields.Registration.
-	notes *state.Notetaker[string, string, *v1.NodePool, Derived, Notes, Registration]
+	notes *state.Notetaker[string, *v1.NodePool, Derived, Notes, Registration, RegistrationRecord]
 }
 
-// NewRegistrations returns the handle of the NodePools' launch outcomes, read from nodePools and noted through notes,
-// Writers.Registration.
-func NewRegistrations(nodePools Reader, notes *state.Notetaker[string, string, *v1.NodePool, Derived, Notes, Registration]) *Registrations {
-	return &Registrations{nodePools: nodePools, notes: notes}
+// NewRegistrations returns the handle of the NodePools' launch outcomes, noted through notes, Writers.Registration.
+func NewRegistrations(notes *state.Notetaker[string, *v1.NodePool, Derived, Notes, Registration, RegistrationRecord]) *Registrations {
+	return &Registrations{notes: notes}
 }
-
-// recordAttempts bounds the rereads of a Record whose outcomes another Record moved since it read them.
-const recordAttempts = 16
 
 // nodePoolResource names the NodePools in the NotFound error of a Record for a NodePool cluster state doesn't hold.
 var nodePoolResource = schema.GroupResource{Group: apis.Group, Resource: "nodepools"}
 
 // Record records a launch outcome of the NodePool's current spec, with its NodeClass at nodeClassGeneration. It drops
-// the oldest outcome once there are RegistrationBufferSize, and the outcomes of any other spec. It reads the outcomes
-// with their version, appends the outcome and jots them at that version, rereading and appending again on a
-// conflict, so concurrent records for one NodePool lose none: its caller can't requeue an outcome, which it
-// records once. It returns a NotFound error for a NodePool cluster state doesn't hold, which records nothing, and the
-// conflict once recordAttempts records in a row lost the race.
+// the oldest outcome once there are RegistrationBufferSize, and the outcomes of any other spec. The outcome is folded
+// into the NodePool's outcomes under the store's lock (RegistrationRecord), so concurrent records for one NodePool
+// lose none: its caller can't requeue an outcome, which it records once. It returns a NotFound error for a NodePool
+// cluster state doesn't hold, which records nothing.
 func (h *Registrations) Record(nodePool *v1.NodePool, nodeClassGeneration int64, outcome RegistrationOutcome) error {
-	key := RegistrationKeyOf(nodePool, nodeClassGeneration)
-	var err error
-	for range recordAttempts {
-		e, ok := h.nodePools.Get(nodePool.Name)
-		if !ok {
-			return apierrors.NewNotFound(nodePoolResource, nodePool.Name)
-		}
-		cur := e.Notes.Registration
-		next := Registration{RegistrationKey: key, Outcomes: record(cur.outcomes(key), outcome.Registered)}
-		if cur.RegistrationKey == key {
-			next.Reason, next.Message = cur.Reason, cur.Message
-		}
-		if !outcome.Registered {
-			next.Reason, next.Message = outcome.Reason, outcome.Message
-		}
-		var set bool
-		if _, set, err = h.notes.JotAt(Fields.Registration.VersionOf(e), nodePool.Name, []string{nodePool.Name}, next, 0,
-			func(_ string, e Entry) bool { return e.Object != nil }); err == nil {
-			if !set {
-				return apierrors.NewNotFound(nodePoolResource, nodePool.Name)
-			}
-			return nil
-		}
+	if _, ok := h.notes.Jot(nodePool.Name, RegistrationRecord{RegistrationKey: RegistrationKeyOf(nodePool, nodeClassGeneration), RegistrationOutcome: outcome}); !ok {
+		return apierrors.NewNotFound(nodePoolResource, nodePool.Name)
 	}
-	return err
+	return nil
 }
 
 // record returns outcomes with the outcome appended, keeping the newest RegistrationBufferSize, in a new slice.

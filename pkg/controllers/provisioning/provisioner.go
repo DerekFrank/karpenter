@@ -192,11 +192,11 @@ func NewProvisioner(kubeClient writer.Client, recorder events.Recorder, cloudPro
 		pdbs:            pdbs,
 		capacityBuffers: capacityBuffers,
 		resourceSlices:  resourceSlices,
-		nomination:      nodeclaim.NewNomination(nodeClaimWriters.Nominations),
+		nomination:      nodeclaim.NewNomination(nodeClaims.Reader, clock, nodeClaimWriters.Nominated),
 		bufferPods:      nodeclaim.NewBufferPods(nodeClaims.Reader, nodeClaimWriters.BufferPods),
-		podScheduling:   clusterpod.NewScheduling(clock, pods.Reader, podWriters.Scheduling),
-		usage:           clusternodepool.NewUsage(nodePoolWriters.Usage),
-		quotas:          capacityquota.NewUsage(capacityQuotas.Reader, capacityQuotaWriters.Used),
+		podScheduling:   clusterpod.NewScheduling(clock, podWriters.Scheduling, podWriters.Placement),
+		usage:           clusternodepool.NewUsage(clock, nodePoolWriters.Usage),
+		quotas:          capacityquota.NewUsage(clock, capacityQuotas.Reader, capacityQuotaWriters.Used),
 	}
 	return p
 }
@@ -367,7 +367,7 @@ func (p *Provisioner) CreateNodeClaims(ctx context.Context, nodeClaims []*schedu
 		} else {
 			nodeClaimNames[i] = name
 		}
-		// A created NodeClaim's permit lasts until the NodeClaim counts in its place, which covers it. A create that
+		// A created NodeClaim's permit lasts until the NodeClaim counts in its place, which replaces it. A create that
 		// failed surrenders it, unless it may have succeeded anyway, which leaves it to expire.
 		if permit := nodeClaims[i].Permit; permit != nil && err != nil && !ambiguous(err) {
 			permit.Surrender()

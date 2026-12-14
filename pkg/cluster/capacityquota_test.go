@@ -99,14 +99,14 @@ var _ = Describe("CapacityQuota", func() {
 		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("4"))
 		Eventually(func() corev1.ResourceList { return used("b") }).Should(BeEmpty())
 	})
-	It("should count a NodeClaim that hasn't launched as a node against every quota it may match", func() {
+	It("should count a NodeClaim that hasn't launched against no quota, even one it may match", func() {
 		putQuota(capacityQuota("zone-1", &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelTopologyZone: "test-zone-1"}}, "8"))
 		putQuota(capacityQuota("b", team("b"), "8"))
-		// The zone is open, so it may launch in test-zone-1; it has no team label, so it won't be team b's.
+		// The zone is open, so it may launch in test-zone-1, but until it launches it counts nothing.
 		apply(quotaNodeClaim("nc", "", ""))
-		Eventually(func() corev1.ResourceList { return used("zone-1") }).Should(HaveLen(1))
-		Eventually(func() resource.Quantity { return used("zone-1")[resources.Node] }).Should(BeComparableTo(resource.MustParse("1")))
-		Eventually(func() corev1.ResourceList { return used("b") }).Should(BeEmpty())
+		Eventually(func() bool { _, ok := s.NodeClaims.Get("nc"); return ok }).Should(BeTrue())
+		Consistently(func() corev1.ResourceList { return used("zone-1") }).Should(BeEmpty())
+		Expect(used("b")).To(BeEmpty())
 	})
 	It("should stop counting a NodeClaim once it's disrupted", func() {
 		putQuota(capacityQuota("a", team("a"), "8"))
@@ -298,10 +298,9 @@ var _ = Describe("CapacityQuota", func() {
 		Expect(reservation).ToNot(BeNil())
 		apply(quotaNodeClaim("nc", "a", ""))
 		Eventually(func() string { return cpuOf(reserved("a")).String() }).Should(Equal("8"))
-		// The NodeClaim counts its resources.Node alone, as what's permitted for it does, so Permitted drops the resources.Node
-		// it holds none of beyond it.
-		Expect(without("a")).To(HaveKey(resources.Node))
-		Expect(reserved("a")).ToNot(HaveKey(resources.Node))
+		// The NodeClaim counts nothing until it launches, so what's permitted for it, its resources.Node too, is held.
+		Expect(without("a")).To(BeEmpty())
+		Expect(reserved("a")).To(HaveKey(resources.Node))
 
 		apply(quotaNodeClaim("nc", "a", "2"))
 		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("2"))

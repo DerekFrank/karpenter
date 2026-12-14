@@ -25,6 +25,7 @@ import (
 	"github.com/awslabs/operatorpkg/state/statetest"
 
 	"sigs.k8s.io/karpenter/pkg/test"
+	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 // capacity is a capacity of q CPU.
@@ -47,11 +48,13 @@ var _ = ginkgo.Describe("Contributions", func() {
 		launched := LimitUsageOf(capacity("2"))
 		Expect(LimitUsage{}.Update(launched.Update(LimitUsage{}, LimitUsage{}), launched).Resources).To(BeNil())
 	})
-	ginkgo.It("should count a NodeClaim's launched capacity once its usage holds more than its one node", func() {
-		held := LimitUsageOf(capacity("8"))
-		Expect(LimitUsageOf(nil).Covers(held)).To(BeFalse(), "an unlaunched NodeClaim's one node")
-		Expect(LimitUsageOf(capacity("2")).Covers(held)).To(BeTrue(), "a launched NodeClaim's capacity")
-		Expect(LimitUsage{Resources: capacity("1")}.Covers(held)).To(BeTrue(), "capacity without the node")
-		Expect(LimitUsage{}.Covers(held)).To(BeTrue(), "a deleting NodeClaim's usage, which never will count")
+	ginkgo.It("should count a NodeClaim's usage only once it has a launched capacity", func() {
+		nc := test.NodeClaim()
+		nc.Status.Capacity = nil
+		Expect(NodeClaimLimitUsage(nc)).To(Equal(LimitUsage{}), "an unlaunched NodeClaim counts nothing, not its one node")
+		nc.Status.Capacity = corev1.ResourceList{resources.Node: resource.MustParse("1")}
+		Expect(NodeClaimLimitUsage(nc)).To(Equal(LimitUsage{}), "a capacity of the node alone reads as unlaunched")
+		nc.Status.Capacity = capacity("2")
+		Expect(NodeClaimLimitUsage(nc).Equal(LimitUsageOf(capacity("2")))).To(BeTrue(), "a launched NodeClaim's capacity and its one node")
 	})
 })

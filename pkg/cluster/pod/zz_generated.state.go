@@ -18,35 +18,33 @@ type Reader = state.Reader[types.NamespacedName, *corev1.Pod, Derived, Notes]
 // Store is the Pod store and its writes.
 type Store = state.Store[types.NamespacedName, *corev1.Pod, Derived, Notes]
 
-// Fields are Derived's fields, by slot, in declaration order, and then Notes's: a state.PermitField for
-// one marked +state:permits, which an Issuer issues permits on, a state.DerivedField, which only
-// Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each of Notes's.
+// Fields are Derived's fields, by slot, in declaration order, and then Notes's, by slots of their own: a
+// state.PermitField for one marked +state:permits, which an Issuer issues permits on, a state.DerivedField,
+// which only Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each
+// of Notes's, with the contribution each Jot takes.
 var Fields = struct {
 	Volumes    state.DerivedField[types.NamespacedName, *corev1.Pod, Derived, Notes, state.Map[types.NamespacedName, pvc.Driver]]
-	Progress   state.NoteField[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, Progress]
-	Scheduling state.NoteField[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, SchedulingFields]
+	Progress   state.NoteField[types.NamespacedName, *corev1.Pod, Derived, Notes, Progress, Progress]
+	Scheduling state.NoteField[types.NamespacedName, *corev1.Pod, Derived, Notes, SchedulingTimes, SchedulingTimes]
+	Placement  state.NoteField[types.NamespacedName, *corev1.Pod, Derived, Notes, Placement, Placement]
 }{
 	Volumes:    state.DerivedFieldAt[types.NamespacedName, *corev1.Pod, Notes](0, "pod.Derived.Volumes", func(d *Derived) *state.Map[types.NamespacedName, pvc.Driver] { return &d.Volumes }, func(a, b state.Map[types.NamespacedName, pvc.Driver]) bool { return a == b }),
-	Progress:   state.NoteFieldAt[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived](1, "pod.Notes.Progress", func(n *Notes) *Progress { return &n.Progress }),
-	Scheduling: state.NoteFieldAt[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived](2, "pod.Notes.Scheduling", func(n *Notes) *SchedulingFields { return &n.Scheduling }),
+	Progress:   state.NoteFieldAt[types.NamespacedName, *corev1.Pod, Derived, Progress](0, "pod.Notes.Progress", func(n *Notes) *Progress { return &n.Progress }, func(a, b Progress) bool { return a.Equal(b) }),
+	Scheduling: state.NoteFieldAt[types.NamespacedName, *corev1.Pod, Derived, SchedulingTimes](1, "pod.Notes.Scheduling", func(n *Notes) *SchedulingTimes { return &n.Scheduling }, func(a, b SchedulingTimes) bool { return a.Equal(b) }),
+	Placement:  state.NoteFieldAt[types.NamespacedName, *corev1.Pod, Derived, Placement](2, "pod.Notes.Placement", func(n *Notes) *Placement { return &n.Placement }, func(a, b Placement) bool { return a.Equal(b) }),
 }
 
 // Equal reports whether a and b are equal, field by field.
-func (a SchedulingFields) Equal(b SchedulingFields) bool {
-	return a.NodeClaim == b.NodeClaim &&
+func (a SchedulingTimes) Equal(b SchedulingTimes) bool {
+	return a.decision == b.decision &&
 		a.AckedAt.Equal(b.AckedAt) &&
-		a.DecidedAt.Equal(b.DecidedAt) &&
+		a.DecidedAt.Equal(b.DecidedAt)
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a Placement) Equal(b Placement) bool {
+	return a.NodeClaim == b.NodeClaim &&
 		a.SchedulableAt.Equal(b.SchedulableAt)
-}
-
-// Update returns x, which sets the field: the zero SchedulingFields, which removes a source, zeroes it.
-func (x SchedulingFields) Update(SchedulingFields, SchedulingFields) SchedulingFields {
-	return x
-}
-
-// Covers returns whether x isn't the zero SchedulingFields, compared as Equal compares.
-func (x SchedulingFields) Covers(SchedulingFields) bool {
-	return !x.Equal(SchedulingFields{})
 }
 
 // Equal reports whether a and b are equal, field by field.
@@ -59,11 +57,6 @@ func (a Progress) Equal(b Progress) bool {
 // Update returns x, which sets the field: the zero Progress, which removes a source, zeroes it.
 func (x Progress) Update(Progress, Progress) Progress {
 	return x
-}
-
-// Covers returns whether x isn't the zero Progress, compared as Equal compares.
-func (x Progress) Covers(Progress) bool {
-	return !x.Equal(Progress{})
 }
 
 // Equal reports whether a and b are equal, field by field.

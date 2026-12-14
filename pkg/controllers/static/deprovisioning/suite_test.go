@@ -93,8 +93,8 @@ var _ = BeforeEach(func() {
 	cloudProvider.Reset()
 	cs = NewClusterState(ctx, env, cloudProvider)
 	// Nothing in the suite registers the disruption queue, the writer of the deletion marks, so the suite marks nodes itself.
-	deletion = clusternodepool.NewDeletion(env.Clock, cs.NodeClaims.Reader, clusternodeclaim.NewMarks(cs.NodeClaimWriters.Deleting),
-		cs.NodePoolWriters.Disruption)
+	deletion = clusternodepool.NewDeletion(env.Clock, cs.NodeClaims.Reader, clusternodeclaim.NewMarks(env.Clock, cs.NodeClaimWriters.Deleting),
+		cs.NodePoolWriters.Disrupting)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
 	controller = static.NewController(env.Overlay, cs.NodePools, cs.NodeClaims, cs.Nodes.Reader, cs.Pods, cloudProvider, env.Clock, recorder)

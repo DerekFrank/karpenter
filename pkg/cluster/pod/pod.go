@@ -20,6 +20,7 @@ package pod
 
 import (
 	"iter"
+	"sync/atomic"
 	"time"
 
 	"github.com/samber/lo"
@@ -54,25 +55,65 @@ type Notes struct {
 	//
 	// +state:notes
 	Progress Progress
-	// Scheduling is what the provisioner decided about the pod, noted on its entry through the Scheduling handle: it goes
-	// with the pod, or once a pod of another UID takes its name.
+	// Scheduling is when the provisioner first saw and first decided on the pod, noted on its entry through the
+	// Scheduling handle: it goes with the pod, or once a pod of another UID takes its name.
 	//
 	// +state:notes
-	Scheduling SchedulingFields
+	Scheduling SchedulingTimes
+	// Placement is where the provisioner's scheduling simulations placed the pod, noted on its entry through the
+	// Scheduling handle: it goes with the pod, or once a pod of another UID takes its name.
+	//
+	// +state:notes
+	Placement Placement
 }
 
-// SchedulingFields are what Karpenter decides about a pod as it schedules it. Each time is set once, the first time.
+// SchedulingTimes are when Karpenter first saw a pod as pending and first decided on it as it schedules it: the field,
+// and what the Scheduling handle jots on it, which sets each time once, the first time.
 //
-// +state:contribution=value
-type SchedulingFields struct {
+// +state:equal
+type SchedulingTimes struct {
 	// AckedAt is when the provisioner first saw the pod as pending.
 	AckedAt time.Time
 	// DecidedAt is when the provisioner first decided whether the pod could schedule.
 	DecidedAt time.Time
+	// decision is which of the Scheduling handles' decisions set DecidedAt, so that of two decisions at one instant, the one whose
+	// jot set it can tell, and only it observes the decision latency.
+	decision uint64
+}
+
+// Update returns field with each time of s that field hasn't set yet: the first jot of a time wins. The zero
+// SchedulingTimes clears them.
+func (s SchedulingTimes) Update(field, _ SchedulingTimes) SchedulingTimes {
+	if s.Equal(SchedulingTimes{}) {
+		return SchedulingTimes{}
+	}
+	field.AckedAt = lo.Ternary(field.AckedAt.IsZero(), s.AckedAt, field.AckedAt)
+	if field.DecidedAt.IsZero() {
+		field.DecidedAt, field.decision = s.DecidedAt, s.decision
+	}
+	return field
+}
+
+// Placement is where Karpenter's scheduling simulations placed a pod: the field, and what the Scheduling handle jots
+// on it, which replaces it, keeping the first SchedulableAt and, for a jot of none, the NodeClaim.
+//
+// +state:equal
+type Placement struct {
 	// SchedulableAt is when a scheduling simulation first fit the pod to a node, until one fails it.
 	SchedulableAt time.Time
 	// NodeClaim is the NodeClaim the most recent scheduling simulation placed the pod on.
 	NodeClaim string
+}
+
+// Update returns p in place of field, keeping field's SchedulableAt once it's set, and its NodeClaim for a p of none.
+// The zero Placement, a simulation failing the pod, clears it.
+func (p Placement) Update(field, _ Placement) Placement {
+	if p.Equal(Placement{}) {
+		return Placement{}
+	}
+	p.SchedulableAt = lo.Ternary(field.SchedulableAt.IsZero(), p.SchedulableAt, field.SchedulableAt)
+	p.NodeClaim = lo.Ternary(p.NodeClaim == "", field.NodeClaim, p.NodeClaim)
+	return p
 }
 
 // Progress is what the pod metrics have seen of a pod: whether they saw it pending, and whether they've observed its
@@ -89,23 +130,18 @@ type Progress struct {
 // note field of the pod's entry (+state:notes), read as Notes.Progress, so that it goes with the pod, or once
 // a pod of another UID takes its name.
 type Progresses struct {
-	notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, Progress]
+	notes *state.Notetaker[types.NamespacedName, *corev1.Pod, Derived, Notes, Progress, Progress]
 }
 
 // NewProgresses returns the handle of the pods' Notes.Progress, noted through notes, Writers.Progress.
-func NewProgresses(notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, Progress]) *Progresses {
+func NewProgresses(notes *state.Notetaker[types.NamespacedName, *corev1.Pod, Derived, Notes, Progress, Progress]) *Progresses {
 	return &Progresses{notes: notes}
 }
 
-// Record notes progress on the pod's entry, the zero Progress discarding what it noted. It records nothing for a pod the
-// store doesn't hold.
+// Record notes progress on the pod's entry, which it replaces, the zero Progress clearing it. It records nothing for a
+// pod the store doesn't hold.
 func (p *Progresses) Record(key types.NamespacedName, progress Progress) {
-	if progress == (Progress{}) {
-		p.notes.Discard(key)
-		return
-	}
-	p.notes.Jot(key, []types.NamespacedName{key}, progress, 0,
-		func(_ types.NamespacedName, e Entry) bool { return e.Object != nil })
+	p.notes.Jot(key, progress)
 }
 
 var (
@@ -138,10 +174,10 @@ var (
 	// BySimulatedNodeClaim indexes the pods by Notes.Scheduling.NodeClaim: the NodeClaim the provisioner's most recent
 	// scheduling simulation of each placed it on.
 	BySimulatedNodeClaim = state.IndexOn(func(_ types.NamespacedName, e Entry) []string {
-		if e.Notes.Scheduling.NodeClaim == "" {
+		if e.Notes.Placement.NodeClaim == "" {
 			return nil
 		}
-		return []string{e.Notes.Scheduling.NodeClaim}
+		return []string{e.Notes.Placement.NodeClaim}
 	})
 	// byProvisionable indexes the pods that wait for the provisioner (IsProvisionable) under one value, so that a pass
 	// reads them (Provisionable) in O(pending), whatever the pods bound.
@@ -184,7 +220,8 @@ func Provisionable(pods Reader) iter.Seq2[types.NamespacedName, Entry] {
 //
 //statelint:builder
 func New(g *state.Gate, clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) (*Store, Writers) {
-	w := Writers{Scheduling: state.NotetakerOf(Fields.Scheduling), Progress: state.NotetakerOf(Fields.Progress)}
+	w := Writers{Scheduling: state.NotetakerOf(Fields.Scheduling), Placement: state.NotetakerOf(Fields.Placement),
+		Progress: state.NotetakerOf(Fields.Progress)}
 	volumes := state.DeriverOf(state.ObjectSubset(pvcs),
 		func(key types.NamespacedName, _ state.Object[pvc.Driver]) state.GenericSelector[types.NamespacedName] {
 			return state.Containing(byClaim, key)
@@ -196,16 +233,18 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) 
 	return state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived, Notes](from, g, state.WithClock(clk),
 		state.WithIndex(ByNode), state.WithIndex(ByBoundNamespace), state.WithIndex(ByDaemonSet), state.WithIndex(byClaim),
 		state.WithIndex(BySimulatedNodeClaim), state.WithIndex(byProvisionable), state.WithDeriver(volumes),
-		state.WithNotetaker(w.Scheduling), state.WithNotetaker(w.Progress)), w
+		state.WithNotetaker(w.Scheduling), state.WithNotetaker(w.Placement), state.WithNotetaker(w.Progress)), w
 }
 
 // Writers are the writers of the pods' note fields, each field's one writer, which New attaches to the store it builds
 // and cluster.State hands to the controllers that write them.
 type Writers struct {
-	// Scheduling writes what the provisioner decides about each pod (Scheduling).
-	Scheduling *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, SchedulingFields]
+	// Scheduling writes when the provisioner first saw and decided on each pod (Scheduling).
+	Scheduling *state.Notetaker[types.NamespacedName, *corev1.Pod, Derived, Notes, SchedulingTimes, SchedulingTimes]
+	// Placement writes where the provisioner placed each pod (Scheduling).
+	Placement *state.Notetaker[types.NamespacedName, *corev1.Pod, Derived, Notes, Placement, Placement]
 	// Progress writes what the pod metrics have seen of each pod (Progresses).
-	Progress *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, Progress]
+	Progress *state.Notetaker[types.NamespacedName, *corev1.Pod, Derived, Notes, Progress, Progress]
 }
 
 // MountedClaims returns the PVCs a pod mounts, by namespaced name.
@@ -266,57 +305,29 @@ func BoundTo(pods Reader, nodeName string) []*corev1.Pod {
 	return state.Objects(ByNode.List(pods, nodeName))
 }
 
-// Scheduling is the handle of what the provisioner decides about each pod as it schedules it, a note field of the
-// pod's entry (Notes.Scheduling), for the provisioner, its one writer, and the provisioning pod controller, which
-// acks the pods the provisioner will schedule. Each write reads the pod's fields with their version, changes them, and
-// jots them at that version, rereading on a conflict, so that concurrent writes, such as an Ack racing a
-// MarkDecisions, each set a time once and lose none. A pod the store doesn't hold has no fields, so a write for it does
-// nothing.
+// Scheduling is the handle of what the provisioner decides about each pod as it schedules it, the note fields
+// Notes.Scheduling and Notes.Placement of the pod's entry, for the provisioner, its one writer, and the provisioning
+// pod controller, which acks the pods the provisioner will schedule. Each jot folds into the pod's fields under the
+// store's lock (SchedulingTimes, Placement), so that concurrent writes, such as an Ack racing a MarkDecisions, each set
+// a time once and lose none. A pod the store doesn't hold has no fields, so a write for it does nothing.
 type Scheduling struct {
-	clock clock.Clock
-	pods  Reader
-	notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, SchedulingFields]
+	clock     clock.Clock
+	times     *state.Notetaker[types.NamespacedName, *corev1.Pod, Derived, Notes, SchedulingTimes, SchedulingTimes]
+	placement *state.Notetaker[types.NamespacedName, *corev1.Pod, Derived, Notes, Placement, Placement]
 }
 
-// NewScheduling returns the Scheduling handle of the pods' Notes.Scheduling, read from pods and noted through notes,
-// Writers.Scheduling.
-func NewScheduling(clk clock.Clock, pods Reader, notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, SchedulingFields]) *Scheduling {
-	return &Scheduling{clock: clk, pods: pods, notes: notes}
-}
-
-// writeAttempts bounds the rereads of a write whose field another write moved since it read it.
-const writeAttempts = 16
-
-// write changes the pod's fields with change, and returns them as written, and whether they're the pod's: whether the
-// pod store holds the pod, and the write didn't lose writeAttempts races. A change that leaves them as they were writes
-// nothing, and returns them. change runs once per attempt, on the fields as that attempt read them.
-func (p *Scheduling) write(pod types.NamespacedName, change func(*SchedulingFields)) (written SchedulingFields, ok bool) {
-	notes := p.notes
-	for range writeAttempts {
-		e, exists := p.pods.Get(pod)
-		if !exists {
-			return written, false
-		}
-		next := e.Notes.Scheduling
-		if change(&next); next == e.Notes.Scheduling {
-			return next, true
-		}
-		_, set, err := notes.JotAt(Fields.Scheduling.VersionOf(e), pod, []types.NamespacedName{pod}, next, 0,
-			func(_ types.NamespacedName, e Entry) bool { return e.Object != nil })
-		if err == nil {
-			return next, set
-		}
-	}
-	return written, false
+// NewScheduling returns the Scheduling handle of the pods' Notes.Scheduling and Notes.Placement, noted through times,
+// Writers.Scheduling, and placement, Writers.Placement.
+func NewScheduling(clk clock.Clock, times *state.Notetaker[types.NamespacedName, *corev1.Pod, Derived, Notes, SchedulingTimes, SchedulingTimes],
+	placement *state.Notetaker[types.NamespacedName, *corev1.Pod, Derived, Notes, Placement, Placement]) *Scheduling {
+	return &Scheduling{clock: clk, times: times, placement: placement}
 }
 
 // Ack records when the provisioner first saw each pod as pending.
 func (p *Scheduling) Ack(pods ...*corev1.Pod) {
 	now := p.clock.Now()
 	for _, pod := range pods {
-		p.write(client.ObjectKeyFromObject(pod), func(f *SchedulingFields) {
-			f.AckedAt = lo.Ternary(f.AckedAt.IsZero(), now, f.AckedAt)
-		})
+		p.times.Jot(client.ObjectKeyFromObject(pod), SchedulingTimes{AckedAt: now})
 	}
 }
 
@@ -326,9 +337,7 @@ func (p *Scheduling) Ack(pods ...*corev1.Pod) {
 func (p *Scheduling) MarkDecisions(podErrors map[*corev1.Pod]error, npPods map[string][]*corev1.Pod, ncPods map[string][]*corev1.Pod) {
 	now := p.clock.Now()
 	for pod := range podErrors {
-		p.markDecision(client.ObjectKeyFromObject(pod), now, func(f *SchedulingFields) {
-			f.SchedulableAt, f.NodeClaim = time.Time{}, ""
-		})
+		p.markDecision(client.ObjectKeyFromObject(pod), now, Placement{})
 	}
 	for _, pods := range npPods {
 		for _, pod := range pods {
@@ -339,26 +348,24 @@ func (p *Scheduling) MarkDecisions(podErrors map[*corev1.Pod]error, npPods map[s
 			if podutils.IsScheduled(pod) {
 				continue
 			}
-			p.markDecision(client.ObjectKeyFromObject(pod), now, func(f *SchedulingFields) {
-				f.SchedulableAt = lo.Ternary(f.SchedulableAt.IsZero(), now, f.SchedulableAt)
-			})
+			p.markDecision(client.ObjectKeyFromObject(pod), now, Placement{SchedulableAt: now})
 		}
 	}
 	p.MapToNodeClaims(ncPods)
 }
 
-// markDecision applies the decision to the pod's fields, records now as when the pod was first decided on, and
-// observes the decision latency from the pod's ack the first time.
-func (p *Scheduling) markDecision(pod types.NamespacedName, now time.Time, decide func(*SchedulingFields)) {
-	var first bool
-	written, ok := p.write(pod, func(f *SchedulingFields) {
-		decide(f)
-		if first = f.DecidedAt.IsZero(); first {
-			f.DecidedAt = now
-		}
-	})
+// decisions numbers the decisions every Scheduling handle jots, from 1 (SchedulingTimes.decision), so that two handles'
+// decisions are told apart too.
+var decisions atomic.Uint64
+
+// markDecision jots the placement on the pod, records now as when the pod was first decided on, and observes the
+// decision latency from the pod's ack the first time: when the jot's decision is the one that set DecidedAt.
+func (p *Scheduling) markDecision(pod types.NamespacedName, now time.Time, placement Placement) {
+	p.placement.Jot(pod, placement)
+	decision := decisions.Add(1)
+	written, ok := p.times.Jot(pod, SchedulingTimes{DecidedAt: now, decision: decision})
 	// We should have ACK'd the pod.
-	if ok && first && !written.AckedAt.IsZero() {
+	if ok && written.decision == decision && !written.AckedAt.IsZero() {
 		SchedulingDecisionSeconds.Observe(p.clock.Since(written.AckedAt).Seconds(), nil)
 	}
 }
@@ -367,7 +374,7 @@ func (p *Scheduling) markDecision(pod types.NamespacedName, now time.Time, decid
 func (p *Scheduling) MapToNodeClaims(ncPods map[string][]*corev1.Pod) {
 	for nodeClaim, pods := range ncPods {
 		for _, pod := range pods {
-			p.write(client.ObjectKeyFromObject(pod), func(f *SchedulingFields) { f.NodeClaim = nodeClaim })
+			p.placement.Jot(client.ObjectKeyFromObject(pod), Placement{NodeClaim: nodeClaim})
 		}
 	}
 }

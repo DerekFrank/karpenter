@@ -37,13 +37,26 @@ func LimitUsageOf(capacity corev1.ResourceList) LimitUsage {
 	return LimitUsage{Resources: resources.WithNode(capacity)}
 }
 
-// NodeClaimLimitUsage is a NodeClaim's LimitUsage: its status.capacity and one resources.Node, and nothing once it's
-// deleting (DeletingForLimits).
+// NodeClaimLimitUsage is a NodeClaim's LimitUsage: its status.capacity and one resources.Node once it has a launched
+// capacity, a resource besides resources.Node, and nothing before, nor once it's deleting (DeletingForLimits). So it
+// contributes nothing until it counts what its permit stood in for, the most it could launch with and one
+// resources.Node (nodepool.Usage.RequestPermit), whose permit it replaces once it does. A capacity of resources.Node
+// alone, which no provider reports, reads as not launched.
 func NodeClaimLimitUsage(nodeClaim *v1.NodeClaim) LimitUsage {
-	if DeletingForLimits(nodeClaim) {
+	if DeletingForLimits(nodeClaim) || !launchedCapacity(nodeClaim.Status.Capacity) {
 		return LimitUsage{}
 	}
 	return LimitUsageOf(nodeClaim.Status.Capacity)
+}
+
+// launchedCapacity returns whether capacity has a resource besides resources.Node.
+func launchedCapacity(capacity corev1.ResourceList) bool {
+	for name := range capacity {
+		if name != resources.Node {
+			return true
+		}
+	}
+	return false
 }
 
 // Update returns f with u's resources in place of prev's.
@@ -54,17 +67,4 @@ func (u LimitUsage) Update(f LimitUsage, prev LimitUsage) LimitUsage {
 // Equal returns whether u and o hold equal quantities of the same resources.
 func (u LimitUsage) Equal(o LimitUsage) bool {
 	return state.Resources(u.Resources).Equal(state.Resources(o.Resources))
-}
-
-// Covers returns whether a NodeClaim's own usage counts what was permitted for it, the most it could launch with: once it
-// counts a launched capacity, a resource besides its one resources.Node, or nothing at all, as a NodeClaim that's
-// deleting does, which never will. Until then its permit counts in its place. A capacity of resources.Node alone,
-// which no provider reports, reads as uncounted.
-func (u LimitUsage) Covers(LimitUsage) bool {
-	_, node := u.Resources[resources.Node]
-	n := len(u.Resources)
-	if node {
-		n--
-	}
-	return len(u.Resources) == 0 || n > 0
 }

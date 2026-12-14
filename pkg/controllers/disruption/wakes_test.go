@@ -120,7 +120,7 @@ var _ = Describe("Wakes", func() {
 		ExpectMarkedForDeletion(queue.Deletion(), nodeClaim.Name)
 		Expect(drain()).To(BeTrue(), "want a wake for the node's deletion mark")
 	})
-	It("should wake when a NodePool's drift back-off window arms, read it as ended at its end, and wake when the store lapses it", func() {
+	It("should wake when a NodePool's drift back-off window arms, and read it as ended at its end, which nothing lapses", func() {
 		Expect(driftBackoff.Fail(nodePool, env.Clock.Now())).To(BeTrue())
 		Expect(drain()).To(BeTrue(), "want a wake for the window arming")
 		ExpectQuiet(wakes)
@@ -128,8 +128,9 @@ var _ = Describe("Wakes", func() {
 		_, until, _ := driftBackoff.Get(nodePool)
 		env.Clock.Step(until.Sub(env.Clock.Now()))
 		Expect(driftBackedOff(nodePool)).To(BeFalse(), "the window, read at its end")
-		// The store lapses the window in the Step that passes its end, which runs the store's timer.
-		Expect(wakes.Len()).To(BeNumerically(">", 0), "want a wake for the window lapsing")
+		// The window's end is no change to the NodePool's entry: the controller requeues itself for it instead
+		// (Drift back-off, "becomes eligible again once the back-off window elapses").
+		Expect(wakes.Len()).To(BeZero(), "want no wake for the window's end")
 	})
 	It("should skip consolidation until a change, and revalidate once the revalidation period passes", func() {
 		nothingToDo()

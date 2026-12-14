@@ -46,12 +46,6 @@ func (x Count) Update(f Counts, prev Count) Counts {
 	return f
 }
 
-// Covers returns whether x adds anything.
-func (x Count) Covers(Count) bool {
-	return x.nodes != 0 ||
-		x.unhealthy != 0
-}
-
 // NodeEntry is an entry of the Node store: a *corev1.Node and its Derived.
 type NodeEntry = state.Entry[*corev1.Node, Derived, struct{}]
 

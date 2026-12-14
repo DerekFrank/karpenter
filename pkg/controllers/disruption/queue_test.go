@@ -147,7 +147,7 @@ var _ = Describe("Queue", func() {
 	})
 	Context("Budgets", func() {
 		var command func(*v1.NodeClaim) *disruption.Command
-		disrupting := func() int { return statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name).Disruption.Disrupting }
+		disrupting := func() int { return statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name).Disrupting.N }
 		BeforeEach(func() {
 			node1.Spec.Taints, node2.Spec.Taints = nil, nil
 			nodePool.Spec.Disruption.Budgets = []v1.Budget{{Nodes: "1"}}
@@ -775,7 +775,7 @@ var _ = Describe("Queue", func() {
 				DeferCleanup(unsynced.Close)
 				// The spec's provisioner and queue are over the unsynced State, whose stores follow the same overlay.
 				p := newProvisioner(unsynced, env.Overlay, store)
-				backoff := disruption.NewDriftBackoff(env.Clock, unsynced.NodePools.Reader, unsynced.NodePoolWriters.DriftBackoff, unsynced.NodePoolWriters.DriftWindow)
+				backoff := disruption.NewDriftBackoff(env.Clock, unsynced.NodePools.Reader, unsynced.NodePoolWriters.DriftBackoff)
 				q := disruption.NewQueue(env.Overlay, recorder, unsynced.NodeClaims, unsynced.NodeClaimWriters, unsynced.Nodes.Reader, unsynced.NodePools, unsynced.NodePoolWriters, env.Clock, p, unsynced.Replicas, backoff)
 				ExpectRegistered(ctx, env, p, q)
 				startRefused(q, p, backoff)

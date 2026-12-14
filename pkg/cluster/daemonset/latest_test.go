@@ -103,7 +103,7 @@ var _ = ginkgo.Describe("Latest", func() {
 				case r.IntN(3) == 0:
 					delete(current, name)
 					l = zero.Update(l, prev)
-				case prev.Covers(latestContribution{}):
+				case !prev.Equal(latestContribution{}):
 					// A change of the pod's requests, at its creation time.
 					next := pod(name, prev.createdAt.Sub(base), fmt.Sprint(r.IntN(9)+1))
 					current[name] = next
@@ -115,7 +115,7 @@ var _ = ginkgo.Describe("Latest", func() {
 					next := pod(name, time.Duration(r.IntN(20))*time.Second, fmt.Sprint(r.IntN(9)+1))
 					current[name] = next
 					l = next.Update(l, zero)
-					if !newest.Covers(latestContribution{}) || newerThan(next, Latest{Pod: newest.pod, CreatedAt: newest.createdAt}) {
+					if newest.Equal(latestContribution{}) || newerThan(next, Latest{Pod: newest.pod, CreatedAt: newest.createdAt}) {
 						newest = next
 					}
 				}

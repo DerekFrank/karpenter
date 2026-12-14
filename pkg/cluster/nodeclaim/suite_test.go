@@ -80,7 +80,7 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 	daemonSets := daemonset.New(g, srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
 	vas := volumeattachment.New(g, srcs.Source(&storagev1.VolumeAttachment{}))
 	nodes := node.New(ctx, g, srcs.Source(&corev1.Node{}), pods.Reader, csiNodes.Reader, daemonSets.Reader, vas.Reader, nil)
-	nodeClaims, _ := New(ctx, g, clk, srcs.Source(&v1.NodeClaim{}), managed, nodes.Reader, pods.Reader, instanceTypes)
+	nodeClaims, _ := New(ctx, g, clk, srcs.Source(&v1.NodeClaim{}), managed, nodes.Reader, instanceTypes)
 	ginkgo.DeferCleanup(func() {
 		nodeClaims.Close()
 		nodes.Close()

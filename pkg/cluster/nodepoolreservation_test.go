@@ -75,7 +75,7 @@ var _ = Describe("NodePool Reservations", func() {
 			}).Should(Equal(nodepool.NodeClaimCounts{Active: 1}))
 			Expect(statetest.DerivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 2}), "counted a NodeClaim and its permit both, or neither")
 			reservations.Surrender()
-			Expect(statetest.DerivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 1}), "a covered permit's Surrender took its NodeClaim out")
+			Expect(statetest.DerivedOf(s.NodePools.Reader, "np").NodeClaims).To(Equal(nodepool.NodeClaimCounts{Active: 1}), "a replaced permit's Surrender took its NodeClaim out")
 		})
 	})
 
@@ -105,10 +105,10 @@ var _ = Describe("NodePool Reservations", func() {
 		It("should hold in a NodeClaim's place until its usage counts its launched capacity", func() {
 			Expect(Usage(s).RequestPermit("a", "np", limits, nodeResources("8"), nil)).ToNot(BeNil())
 
-			// Created, not launched: the NodeClaim counts as a node, not its capacity, so what's permitted counts in its place.
+			// Created, not launched: the NodeClaim counts nothing, so what's permitted counts in its place.
 			apply(limitNodeClaim("a", "", false))
-			Eventually(statusUsage).Should(HaveKey(resources.Node))
-			Expect(cpuOf(statusUsage()).IsZero()).To(BeTrue())
+			Eventually(func() bool { _, ok := s.NodeClaims.Get("a"); return ok }).Should(BeTrue())
+			Expect(statusUsage()).To(BeEmpty())
 			Expect(usage()).To(BeComparableTo(nodeResources("8")), "counted the NodeClaim and what's permitted for it both, or neither")
 			Expect(cpuOf(held()).String()).To(Equal("8"))
 

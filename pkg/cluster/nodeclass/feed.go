@@ -19,9 +19,10 @@ package nodeclass
 import (
 	"errors"
 
+	"github.com/awslabs/operatorpkg/state"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+	"k8s.io/apimachinery/pkg/types"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 )
@@ -42,8 +43,8 @@ func NewFeed(n *Stores) *Feed {
 
 // Publish records generation as the published generation of the NodeClass ref names, conditioned on e, the NodeClass's
 // entry as the caller read it before it asked the provider, and then as its attempted one. A NodeClass that changed
-// since, by UID or resourceVersion, conflicts the published generation's write: Publish returns a Conflict, or a
-// NotFound for a NodeClass that's gone, and records nothing. A reader between the two writes sees the generation
+// since, by UID or resourceVersion (publishedInputs), refuses the published generation's jot: Publish returns a
+// Conflict, or a NotFound for a NodeClass that's gone, and records nothing. A reader between the two writes sees the generation
 // published, whatever it attempted.
 func (f *Feed) Publish(ref v1.NodeClassReference, e *Entry, generation int64) error {
 	kind, _, ok := f.nodeClasses.Kind(ref)
@@ -55,16 +56,11 @@ func (f *Feed) Publish(ref v1.NodeClassReference, e *Entry, generation int64) er
 		f.Attempt(ref, generation)
 		return nil
 	}
-	var gone bool
-	if _, ok := kind.Writers.Published.Jot(ref.Name, []string{ref.Name}, Generation(generation), 0,
-		func(_ string, cur Entry) bool {
-			gone = cur.Object == nil
-			return !gone && sameVersion(cur.Object, e.Object)
-		}); ok {
+	if _, ok := kind.Writers.Published.Jot(ref.Name, Generation(generation), state.Since(*e)); ok {
 		f.Attempt(ref, generation)
 		return nil
 	}
-	if gone {
+	if _, held := kind.Store.Get(ref.Name); !held {
 		return apierrors.NewNotFound(nodeClassResource(gk), ref.Name)
 	}
 	return apierrors.NewConflict(nodeClassResource(gk), ref.Name, errors.New("the NodeClass changed since it was read"))
@@ -78,13 +74,20 @@ func (f *Feed) Attempt(ref v1.NodeClassReference, generation int64) {
 	if !ok {
 		return
 	}
-	kind.Writers.Attempted.Jot(ref.Name, []string{ref.Name}, Generation(generation), 0,
-		func(_ string, cur Entry) bool { return cur.Object != nil })
+	kind.Writers.Attempted.Jot(ref.Name, Generation(generation))
 }
 
-// sameVersion returns whether a and b are one version of one NodeClass, by UID and resourceVersion.
-func sameVersion(a, b client.Object) bool {
-	return a.GetUID() == b.GetUID() && a.GetResourceVersion() == b.GetResourceVersion()
+// publishedInputs are what invalidates a published generation: the NodeClass, by UID and resourceVersion, so that a
+// generation published from instance types the provider computed for a NodeClass that has changed since lands nowhere.
+//
+// +state:equal
+type publishedInputs struct {
+	UID             types.UID
+	ResourceVersion string
+}
+
+func publishedInputsOf(e Entry) publishedInputs {
+	return publishedInputs{UID: e.Object.GetUID(), ResourceVersion: e.Object.GetResourceVersion()}
 }
 
 // nodeClassResource names a kind of NodeClass in the errors of a write of the feed's progress. Core knows the
@@ -119,11 +122,7 @@ func (v *Evaluations) Record(evaluated map[v1.NodeClassReference]int64) {
 }
 
 // evaluate records done as the published generation whose instance types the overlays were evaluated against for the
-// NodeClass named name, if the store still holds it, on overlays.
+// NodeClass named name, if the store still holds it, on overlays, zero clearing it.
 func evaluate(overlays *GenerationNotetaker, name string, done int64) {
-	if done == 0 {
-		overlays.Discard(name)
-		return
-	}
-	overlays.Jot(name, []string{name}, Generation(done), 0, func(_ string, e Entry) bool { return e.Object != nil })
+	overlays.Jot(name, Generation(done))
 }

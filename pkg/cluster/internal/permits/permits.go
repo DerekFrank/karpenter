@@ -19,9 +19,13 @@ limitations under the License.
 package permits
 
 import (
+	"time"
+
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
+	"github.com/awslabs/operatorpkg/state"
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/clock"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"sigs.k8s.io/karpenter/pkg/metrics"
@@ -68,4 +72,13 @@ func WithinLimits(limits, used corev1.ResourceList) bool {
 		}
 	}
 	return true
+}
+
+// For returns the lifetime of a permit issued now for ttl, on clk: Until a ttl from now, or, for a ttl of 0, nothing,
+// so that it holds until it's surrendered or its source's object goes.
+func For(clk clock.Clock, ttl time.Duration) []state.JotOption {
+	if ttl == 0 {
+		return nil
+	}
+	return []state.JotOption{state.Until(clk.Now().Add(ttl))}
 }

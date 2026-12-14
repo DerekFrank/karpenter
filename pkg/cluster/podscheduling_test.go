@@ -48,7 +48,7 @@ var _ = Describe("Pod Ack", func() {
 		ExpectApplied(ctx, env.Client, pod)
 		nn := client.ObjectKeyFromObject(pod)
 		var mu sync.Mutex
-		var seen []clusterpod.SchedulingFields
+		var seen []PodScheduling
 		DeferCleanup(statetest.Notified(cs.Pods.Source(nil), func(r reconcile.Request) {
 			if r.NamespacedName == nn {
 				mu.Lock()
