@@ -80,8 +80,8 @@ func ListManaged(ctx context.Context, c client.Client, cloudProvider cloudprovid
 // ManagedFrom returns the managed NodePools the NodePool store holds, read through nodePools, such as cluster.State's
 // NodePools. They're the store's own objects, not copies: a caller only reads them, reads their conditions with
 // status.WithObservedOnly, and copies one before changing it or writing it.
-func ManagedFrom[D any](nodePools state.Reader[string, *v1.NodePool, D], cloudProvider cloudprovider.CloudProvider) []*v1.NodePool {
-	return state.Objects(state.Where(nodePools.List(), func(e state.Entry[*v1.NodePool, D]) bool {
+func ManagedFrom[D, N any](nodePools state.Reader[string, *v1.NodePool, D, N], cloudProvider cloudprovider.CloudProvider) []*v1.NodePool {
+	return state.Objects(state.Where(nodePools.List(), func(e state.Entry[*v1.NodePool, D, N]) bool {
 		return IsManaged(e.Object, cloudProvider)
 	}))
 }

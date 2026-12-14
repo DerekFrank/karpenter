@@ -18,13 +18,13 @@ import (
 type Controller struct {
 	state       *cluster.State
 	kube        client.Writer
-	nominations *state.Notetaker[types.NamespacedName, string, *corev1.Node, nodeclaim.Derived, nodeclaim.Nominations]
+	nominations *state.Notetaker[types.NamespacedName, string, *corev1.Node, nodeclaim.Derived, nodeclaim.Notes, nodeclaim.Nominations]
 }
 
 func NewController(s *cluster.State) *Controller {
-	s.DeriveHealth(func(string) bool { return true })                 // want `s.DeriveHealth is a builder of a store, a Deriver or an index: call it from a controller's Register`
-	_ = state.NewStore[string, *corev1.Node, nodeclaim.Derived]()     // want `state.NewStore builds a store`
-	_ = state.LabelIndexOn[string, *corev1.Node, nodeclaim.Derived]() // want `state.LabelIndexOn builds a store`
+	s.DeriveHealth(func(string) bool { return true })                                  // want `s.DeriveHealth is a builder of a store, a Deriver or an index: call it from a controller's Register`
+	_ = state.NewStore[string, *corev1.Node, nodeclaim.Derived, nodeclaim.Notes]()     // want `state.NewStore builds a store`
+	_ = state.LabelIndexOn[string, *corev1.Node, nodeclaim.Derived, nodeclaim.Notes]() // want `state.LabelIndexOn builds a store`
 	_ = s.Healthy()
 	return &Controller{state: s}
 }

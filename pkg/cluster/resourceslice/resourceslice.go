@@ -56,5 +56,5 @@ func Nodes(slice *resourcev1.ResourceSlice) []string {
 //
 //statelint:builder
 func New(g *state.Gate, from *overlay.Source) *Store {
-	return state.NewObjectStore[string, *resourcev1.ResourceSlice, Derived](from, g, state.WithIndex(ByNode))
+	return state.NewObjectStore[string, *resourcev1.ResourceSlice, Derived, struct{}](from, g, state.WithIndex(ByNode))
 }

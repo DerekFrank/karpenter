@@ -134,7 +134,7 @@ func taintsOf(_ string, e Entry) []taint {
 // registers on, as a DaemonSet may not tolerate a taint it can't name.
 type scheduleFilter struct {
 	template daemonset.Template
-	taints   *state.Index[string, *corev1.Node, Derived, taint]
+	taints   *state.Index[string, *corev1.Node, Derived, struct{}, taint]
 }
 
 func (f scheduleFilter) Matches(_ string, e Entry) bool {
@@ -182,7 +182,7 @@ func labelSelectorsOf(requirements []scheduling.Requirements) []labelsel.Selecto
 
 // byLabels and byTaints index the Nodes by their labels and their taints, which a DaemonSet's selector resolves through.
 var (
-	byLabels = state.LabelIndexOn[string, *corev1.Node, Derived]()
+	byLabels = state.LabelIndexOn[string, *corev1.Node, Derived, struct{}]()
 	byTaints = state.IndexOn(taintsOf)
 )
 
@@ -191,7 +191,7 @@ var (
 // recomputes only the Nodes it scheduled to or schedules to now; a Node's relabel or retaint re-checks that Node alone
 // against the DaemonSets whose selectors reference what it changed; a DaemonSet's status change, or a pod binding to a
 // Node, recomputes nothing.
-func daemonOverhead(daemonSets daemonset.Reader) *state.Deriver[types.NamespacedName, string, *corev1.Node, Derived, daemonRequests] {
+func daemonOverhead(daemonSets daemonset.Reader) *state.Deriver[types.NamespacedName, string, *corev1.Node, Derived, struct{}, daemonRequests] {
 	return state.DeriverOf(state.SubsetOf(daemonSets, daemonset.TemplateOf),
 		func(_ types.NamespacedName, t daemonset.Template) state.GenericSelector[string] {
 			return state.MatchingLabels(byLabels, scheduleFilter{template: t, taints: byTaints}, labelSelectorsOf(t.Requirements())...)

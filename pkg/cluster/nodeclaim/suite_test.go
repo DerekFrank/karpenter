@@ -73,8 +73,8 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 	managed := lo.Map(kinds, func(nodeClass status.Object, _ int) schema.GroupKind { return object.GVK(nodeClass).GroupKind() })
 	g := state.NewGate()
 	nodeClasses := nodeclass.New(g, clk, srcs.Source, kinds)
-	instanceTypes := instancetype.New(ctx, g, nodeClasses, state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived]().Reader,
-		state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived]().Reader)
+	instanceTypes := instancetype.New(ctx, g, nodeClasses, state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived, struct{}]().Reader,
+		state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived, struct{}]().Reader)
 	pods, _ := pod.New(g, clk, srcs.Source(&corev1.Pod{}), pvc.New(g).Reader)
 	csiNodes := node.NewCSINodes(g, srcs.Source(&storagev1.CSINode{}))
 	daemonSets := daemonset.New(g, srcs.Source(&appsv1.DaemonSet{}), pods.Reader)

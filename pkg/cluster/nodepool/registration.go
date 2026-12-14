@@ -121,7 +121,7 @@ func RegistrationHealthOf(nodePools Reader, nodePool *v1.NodePool, nodeClassGene
 // modified.
 func RegistrationOf(nodePools Reader, name string) Registration {
 	e, _ := nodePools.Get(name)
-	return e.Derived.Registration
+	return e.Notes.Registration
 }
 
 // registrationInputs are what the registration health controller reads of a NodePool's entry: the NodePool's
@@ -143,7 +143,7 @@ func RegistrationSource(nodePools Reader) source.SyncingSource {
 		if e.Object != nil {
 			generation = e.Object.Generation
 		}
-		r := e.Derived.Registration
+		r := e.Notes.Registration
 		return registrationInputs{generation: generation, key: r.RegistrationKey, health: r.Health()}
 	}))
 }
@@ -153,12 +153,12 @@ func RegistrationSource(nodePools Reader) source.SyncingSource {
 type Registrations struct {
 	nodePools Reader
 	// notes writes the note field Fields.Registration.
-	notes *state.Notetaker[string, string, *v1.NodePool, Derived, Registration]
+	notes *state.Notetaker[string, string, *v1.NodePool, Derived, Notes, Registration]
 }
 
 // NewRegistrations returns the handle of the NodePools' launch outcomes, read from nodePools and noted through notes,
 // Writers.Registration.
-func NewRegistrations(nodePools Reader, notes *state.Notetaker[string, string, *v1.NodePool, Derived, Registration]) *Registrations {
+func NewRegistrations(nodePools Reader, notes *state.Notetaker[string, string, *v1.NodePool, Derived, Notes, Registration]) *Registrations {
 	return &Registrations{nodePools: nodePools, notes: notes}
 }
 
@@ -182,7 +182,7 @@ func (h *Registrations) Record(nodePool *v1.NodePool, nodeClassGeneration int64,
 		if !ok {
 			return apierrors.NewNotFound(nodePoolResource, nodePool.Name)
 		}
-		cur := e.Derived.Registration
+		cur := e.Notes.Registration
 		next := Registration{RegistrationKey: key, Outcomes: record(cur.outcomes(key), outcome.Registered)}
 		if cur.RegistrationKey == key {
 			next.Reason, next.Message = cur.Reason, cur.Message
@@ -191,7 +191,7 @@ func (h *Registrations) Record(nodePool *v1.NodePool, nodeClassGeneration int64,
 			next.Reason, next.Message = outcome.Reason, outcome.Message
 		}
 		var set bool
-		if _, set, err = h.notes.JotAt(state.VersionOf(e, Fields.Registration.Field), nodePool.Name, []string{nodePool.Name}, next, 0,
+		if _, set, err = h.notes.JotAt(Fields.Registration.VersionOf(e), nodePool.Name, []string{nodePool.Name}, next, 0,
 			func(_ string, e Entry) bool { return e.Object != nil }); err == nil {
 			if !set {
 				return apierrors.NewNotFound(nodePoolResource, nodePool.Name)

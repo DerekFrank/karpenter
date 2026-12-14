@@ -101,5 +101,5 @@ var ByWorkload = state.IndexOn(func(_ types.NamespacedName, e Entry) []WorkloadR
 //
 //statelint:builder
 func New() *Store {
-	return state.NewStore[types.NamespacedName, Record, Derived](state.WithEqual(Record.Equal), state.WithIndex(ByWorkload))
+	return state.NewStore[types.NamespacedName, Record, Derived, struct{}](state.WithEqual(Record.Equal), state.WithIndex(ByWorkload))
 }

@@ -12,21 +12,21 @@ import (
 )
 
 // Entry is an entry of the DaemonSet store: a *appsv1.DaemonSet and its Derived.
-type Entry = state.Entry[*appsv1.DaemonSet, Derived]
+type Entry = state.Entry[*appsv1.DaemonSet, Derived, struct{}]
 
 // Reader reads the DaemonSet store.
-type Reader = state.Reader[types.NamespacedName, *appsv1.DaemonSet, Derived]
+type Reader = state.Reader[types.NamespacedName, *appsv1.DaemonSet, Derived, struct{}]
 
 // Store is the DaemonSet store and its writes.
-type Store = state.Store[types.NamespacedName, *appsv1.DaemonSet, Derived]
+type Store = state.Store[types.NamespacedName, *appsv1.DaemonSet, Derived, struct{}]
 
 // Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
-// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
-// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
+// +state:permits, which an Issuer issues permits on, and a state.DerivedField, which only Derivers
+// write, for any other.
 var Fields = struct {
-	Latest state.DerivedField[types.NamespacedName, *appsv1.DaemonSet, Derived, Latest]
+	Latest state.DerivedField[types.NamespacedName, *appsv1.DaemonSet, Derived, struct{}, Latest]
 }{
-	Latest: state.DerivedFieldAt[types.NamespacedName, *appsv1.DaemonSet](0, "daemonset.Derived.Latest", func(d *Derived) *Latest { return &d.Latest }, func(a, b Latest) bool { return a.Equal(b) }),
+	Latest: state.DerivedFieldAt[types.NamespacedName, *appsv1.DaemonSet, struct{}](0, "daemonset.Derived.Latest", func(d *Derived) *Latest { return &d.Latest }, func(a, b Latest) bool { return a.Equal(b) }),
 }
 
 // Equal reports whether a and b are equal, field by field.

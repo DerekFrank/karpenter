@@ -35,14 +35,14 @@ import (
 type Deletion struct {
 	marks      *nodeclaim.Marks
 	nodeClaims nodeclaim.Reader
-	disruption *state.Issuer[string, string, *v1.NodePool, Derived, Disruption]
+	disruption *state.Issuer[string, string, *v1.NodePool, Derived, Notes, Disruption]
 	clock      clock.Clock
 }
 
 // NewDeletion returns the handle of the deletion marks, which marks through marks and issues budget permits through
 // disruption, Writers.Disruption, for the NodePools of the NodeClaims nodeClaims holds.
 func NewDeletion(clk clock.Clock, nodeClaims nodeclaim.Reader, marks *nodeclaim.Marks,
-	disruption *state.Issuer[string, string, *v1.NodePool, Derived, Disruption]) *Deletion {
+	disruption *state.Issuer[string, string, *v1.NodePool, Derived, Notes, Disruption]) *Deletion {
 	return &Deletion{marks: marks, nodeClaims: nodeClaims, disruption: disruption, clock: clk}
 }
 

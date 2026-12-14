@@ -9,19 +9,19 @@ import (
 )
 
 // Entry is an entry of the PodDisruptionBudget store: a *policyv1.PodDisruptionBudget and its Derived.
-type Entry = state.Entry[*policyv1.PodDisruptionBudget, Derived]
+type Entry = state.Entry[*policyv1.PodDisruptionBudget, Derived, struct{}]
 
 // Reader reads the PodDisruptionBudget store.
-type Reader = state.Reader[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived]
+type Reader = state.Reader[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived, struct{}]
 
 // Store is the PodDisruptionBudget store and its writes.
-type Store = state.Store[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived]
+type Store = state.Store[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived, struct{}]
 
 // Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
-// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
-// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
+// +state:permits, which an Issuer issues permits on, and a state.DerivedField, which only Derivers
+// write, for any other.
 var Fields = struct {
-	Budget state.DerivedField[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived, *Budget]
+	Budget state.DerivedField[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived, struct{}, *Budget]
 }{
-	Budget: state.DerivedFieldAt[types.NamespacedName, *policyv1.PodDisruptionBudget](0, "pdb.Derived.Budget", func(d *Derived) **Budget { return &d.Budget }, func(a, b *Budget) bool { return a == b }),
+	Budget: state.DerivedFieldAt[types.NamespacedName, *policyv1.PodDisruptionBudget, struct{}](0, "pdb.Derived.Budget", func(d *Derived) **Budget { return &d.Budget }, func(a, b *Budget) bool { return a == b }),
 }

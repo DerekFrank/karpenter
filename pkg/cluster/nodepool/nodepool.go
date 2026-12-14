@@ -41,7 +41,7 @@ import (
 // the Node store contributes, so it sees a Node change one hop after NodeHealth does: for a moment they can disagree,
 // and each converges.
 //
-// +state:derived:key=string,object=*v1.NodePool
+// +state:derived:key=string,object=*v1.NodePool,notes=Notes
 type Derived struct {
 	// Usage is what counts against the NodePool's resource limits: the status.capacity of each of its NodeClaims, empty
 	// while it's in flight, and one resources.Node each; and, in place of a NodeClaim's own until it covers it, what's
@@ -77,6 +77,11 @@ type Derived struct {
 	// NodeHealth counts the NodePool's tracked Nodes by their NodePool label, and those with a condition that matches
 	// a repair policy, fed by the Node store. A Node counts once cluster state tracks it, and until it's gone.
 	NodeHealth node.Counts
+}
+
+// Notes are the records about a NodePool that no rebuild from the objects reproduces: its drift back-off and its
+// launch outcomes.
+type Notes struct {
 	// DriftBackoff is the NodePool's drift replacement back-off level and its last failure, noted by disruption through
 	// DriftBackoffs until it resets them, and zero otherwise: no NodePool contributes to it. Read it with
 	// DriftBackoffOf.
@@ -117,17 +122,17 @@ var ByNodeClass = state.IndexOn(func(_ string, e Entry) []v1.NodeClassReference 
 // store it builds and cluster.State hands to the controller that writes the field.
 type Writers struct {
 	// Usage issues the permits against the NodePools' resource limits, for the provisioner (Usage).
-	Usage *state.Issuer[string, string, *v1.NodePool, Derived, nodeclaim.LimitUsage]
+	Usage *state.Issuer[string, string, *v1.NodePool, Derived, Notes, nodeclaim.LimitUsage]
 	// NodeClaims issues the permits against the NodePools' NodeClaims counts, for static provisioning and disruption
 	// (Replicas).
-	NodeClaims *state.Issuer[string, string, *v1.NodePool, Derived, NodeClaimCounts]
+	NodeClaims *state.Issuer[string, string, *v1.NodePool, Derived, Notes, NodeClaimCounts]
 	// Disruption issues the permits against the NodePools' disruption budgets, for the disruption queue (Deletion).
-	Disruption *state.Issuer[string, string, *v1.NodePool, Derived, Disruption]
+	Disruption *state.Issuer[string, string, *v1.NodePool, Derived, Notes, Disruption]
 	// DriftBackoff and DriftWindow write the NodePools' drift back-off notes, for disruption (DriftBackoffs).
-	DriftBackoff *state.Notetaker[string, string, *v1.NodePool, Derived, DriftBackoff]
-	DriftWindow  *state.Notetaker[string, string, *v1.NodePool, Derived, DriftWindow]
+	DriftBackoff *state.Notetaker[string, string, *v1.NodePool, Derived, Notes, DriftBackoff]
+	DriftWindow  *state.Notetaker[string, string, *v1.NodePool, Derived, Notes, DriftWindow]
 	// Registration writes the NodePools' launch outcome notes, for the NodeClaim lifecycle controller (Registrations).
-	Registration *state.Notetaker[string, string, *v1.NodePool, Derived, Registration]
+	Registration *state.Notetaker[string, string, *v1.NodePool, Derived, Notes, Registration]
 }
 
 // New returns the NodePools' entries, derived from the NodeClaim and Node stores, and the Writers of their permit and
@@ -175,7 +180,7 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 	}
 	opts = append(opts, state.WithIssuer(w.Usage), state.WithIssuer(w.NodeClaims), state.WithIssuer(w.Disruption),
 		state.WithNotetaker(w.DriftBackoff), state.WithNotetaker(w.DriftWindow), state.WithNotetaker(w.Registration))
-	return state.NewObjectStore[string, *v1.NodePool, Derived](from, g, opts...), w
+	return state.NewObjectStore[string, *v1.NodePool, Derived, Notes](from, g, opts...), w
 }
 
 // nodePoolOfNodeClaim is the NodePool a NodeClaim counts toward: its NodePool label, for as long as it exists. Each

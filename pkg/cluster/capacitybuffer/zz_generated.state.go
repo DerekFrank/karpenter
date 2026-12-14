@@ -9,16 +9,16 @@ import (
 )
 
 // Entry is an entry of the CapacityBuffer store: a *autoscalingv1beta1.CapacityBuffer and its Derived.
-type Entry = state.Entry[*autoscalingv1beta1.CapacityBuffer, Derived]
+type Entry = state.Entry[*autoscalingv1beta1.CapacityBuffer, Derived, struct{}]
 
 // Reader reads the CapacityBuffer store.
-type Reader = state.Reader[types.NamespacedName, *autoscalingv1beta1.CapacityBuffer, Derived]
+type Reader = state.Reader[types.NamespacedName, *autoscalingv1beta1.CapacityBuffer, Derived, struct{}]
 
 // Store is the CapacityBuffer store and its writes.
-type Store = state.Store[types.NamespacedName, *autoscalingv1beta1.CapacityBuffer, Derived]
+type Store = state.Store[types.NamespacedName, *autoscalingv1beta1.CapacityBuffer, Derived, struct{}]
 
 // Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
-// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
-// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
+// +state:permits, which an Issuer issues permits on, and a state.DerivedField, which only Derivers
+// write, for any other.
 var Fields = struct {
 }{}

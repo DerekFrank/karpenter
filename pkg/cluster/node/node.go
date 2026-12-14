@@ -80,7 +80,7 @@ type CSIDrivers []storagev1.CSINodeDriver
 func (d CSIDrivers) Equal(o CSIDrivers) bool { return equality.Semantic.DeepEqual(d, o) }
 
 // ObjectSubset is the Subset of each Node's entry that is the Node.
-type ObjectSubset = state.Subset[string, *corev1.Node, Derived, state.Object[*corev1.Node]]
+type ObjectSubset = state.Subset[string, *corev1.Node, Derived, struct{}, state.Object[*corev1.Node]]
 
 // unmanaged is an unmanaged Node's values in byUnmanaged, shared, never changed.
 var unmanaged = []bool{true}
@@ -139,7 +139,7 @@ func New(ctx context.Context, g *state.Gate, from *overlay.Source, pods pod.Read
 	}
 	options = append(options, state.WithDeriver(csiDrivers(csiNodes)), state.WithDeriver(daemonOverhead(daemonSets)),
 		state.WithDeriver(attachments(volumeAttachments)), state.WithDeriver(podUsage(ctx, pods)))
-	return state.NewObjectStore[string, *corev1.Node, Derived](from, g, options...)
+	return state.NewObjectStore[string, *corev1.Node, Derived, struct{}](from, g, options...)
 }
 
 // UnmanagedNodes returns the entries of the unmanaged Nodes (Unmanaged), those with neither a NodeClaim owner reference nor the
@@ -214,7 +214,7 @@ func (l labels) Equal(o labels) bool { return maps.Equal(l.labels, o.labels) }
 // repairMatchesOfPolicies matches each tracked Node against the repair policies as it changes, onto its own entry's
 // RepairPolicyMatches: one contributor per key, the Node itself. Matching only runs for a Node with a condition a
 // policy covers.
-func repairMatchesOfPolicies(matcher *repair.PolicyMatcher) *state.Deriver[string, string, *corev1.Node, Derived, state.Value[[]repair.Match]] {
+func repairMatchesOfPolicies(matcher *repair.PolicyMatcher) *state.Deriver[string, string, *corev1.Node, Derived, struct{}, state.Value[[]repair.Match]] {
 	return state.SelfDeriverOf(func(_ string, e Entry) state.Object[*corev1.Node] {
 		return state.Object[*corev1.Node]{Object: e.Object}
 	},
@@ -232,7 +232,7 @@ func repairMatchesOfPolicies(matcher *repair.PolicyMatcher) *state.Deriver[strin
 
 // csiDrivers carries each CSINode's drivers to its Node's entry: one contributor per key, the CSINode of the Node's
 // name.
-func csiDrivers(csiNodes CSINodeReader) *state.Deriver[string, string, *corev1.Node, Derived, state.Value[CSIDrivers]] {
+func csiDrivers(csiNodes CSINodeReader) *state.Deriver[string, string, *corev1.Node, Derived, struct{}, state.Value[CSIDrivers]] {
 	return state.DeriverOf(state.ObjectSubset(csiNodes),
 		func(name string, _ state.Object[*storagev1.CSINode]) string { return name },
 		func(_ string, t state.Object[*storagev1.CSINode]) state.Value[CSIDrivers] {
@@ -242,7 +242,7 @@ func csiDrivers(csiNodes CSINodeReader) *state.Deriver[string, string, *corev1.N
 }
 
 // attachments counts each VolumeAttachment onto the entry of the Node it attaches to, spec.nodeName.
-func attachments(volumeAttachments volumeattachment.Reader) *state.Deriver[string, string, *corev1.Node, Derived, state.Sum[int]] {
+func attachments(volumeAttachments volumeattachment.Reader) *state.Deriver[string, string, *corev1.Node, Derived, struct{}, state.Sum[int]] {
 	return state.DeriverOf(state.ObjectSubset(volumeAttachments),
 		func(_ string, t state.Object[*storagev1.VolumeAttachment]) string { return t.Object.Spec.NodeName },
 		state.One[string, state.Object[*storagev1.VolumeAttachment]],
@@ -252,7 +252,7 @@ func attachments(volumeAttachments volumeattachment.Reader) *state.Deriver[strin
 // podUsage carries the usage of the pods bound to each Node to its entry, reading only each pod's pod.UsageInputs: the
 // pod, and the drivers of the PVCs it mounts, which are on its Volumes (pod.Derived.Volumes), so that a PVC's change
 // recomputes the pods that mount it one hop later. ctx carries the options that decide a pod's disruption cost.
-func podUsage(ctx context.Context, pods pod.Reader) *state.Deriver[types.NamespacedName, string, *corev1.Node, Derived, podContribution] {
+func podUsage(ctx context.Context, pods pod.Reader) *state.Deriver[types.NamespacedName, string, *corev1.Node, Derived, struct{}, podContribution] {
 	return state.DeriverOf(state.SubsetOf(pods, pod.UsageInputsOf), podNodeKey, podContributionOf(ctx),
 		Fields.Usage)
 }

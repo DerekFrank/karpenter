@@ -30,10 +30,13 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 )
 
-// Derived is what's derived of a NodeOverlay.
+// Derived is what's derived of a NodeOverlay: nothing, since its one field is a note, in Notes.
 //
-// +state:derived:store=NodeOverlay,key=string,object=*v1alpha1.NodeOverlay
-type Derived struct {
+// +state:derived:store=NodeOverlay,key=string,object=*v1alpha1.NodeOverlay,notes=Notes
+type Derived struct{}
+
+// Notes are the records about a NodeOverlay that no rebuild from the objects reproduces: the evaluation's validation.
+type Notes struct {
 	// Validation is the evaluation's validation of the NodeOverlay, a note field of its entry the evaluation, its
 	// one writer, notes until the NodeOverlay goes or another UID replaces it.
 	//
@@ -65,13 +68,13 @@ const (
 func (v Validation) Valid() bool { return v.Reason == "" }
 
 // ValidationOf returns the NodeOverlay's validation, the zero Validation until the evaluation validated it.
-func ValidationOf(e Entry) Validation { return e.Derived.Validation }
+func ValidationOf(e Entry) Validation { return e.Notes.Validation }
 
 // Writers are the writers of the NodeOverlays' note field, its one writer, which New attaches to the store it builds
 // and cluster.State hands to the NodeOverlay evaluation.
 type Writers struct {
 	// Validation writes the NodeOverlays' validations (Validations).
-	Validation *state.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Validation]
+	Validation *state.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Notes, Validation]
 }
 
 // New returns the NodeOverlay store, following from, and the Writers of its note field.
@@ -81,19 +84,19 @@ type Writers struct {
 //statelint:builder
 func New(g *state.Gate, from *overlay.Source) (*Store, Writers) {
 	w := Writers{Validation: state.NotetakerOf(Fields.Validation)}
-	return state.NewObjectStore[string, *v1alpha1.NodeOverlay, Derived](from, g, state.WithNotetaker(w.Validation)), w
+	return state.NewObjectStore[string, *v1alpha1.NodeOverlay, Derived, Notes](from, g, state.WithNotetaker(w.Validation)), w
 }
 
 // Validations is the handle of the NodeOverlays' validations, note fields of their entries, for the NodeOverlay
 // evaluation, their one writer.
 type Validations struct {
 	overlays Reader
-	notes    *state.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Validation]
+	notes    *state.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Notes, Validation]
 }
 
 // NewValidations returns the handle of the NodeOverlays' validations, read from overlays and noted through notes,
 // Writers.Validation.
-func NewValidations(overlays Reader, notes *state.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Validation]) *Validations {
+func NewValidations(overlays Reader, notes *state.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Notes, Validation]) *Validations {
 	return &Validations{overlays: overlays, notes: notes}
 }
 
@@ -125,8 +128,8 @@ type Adjustments struct {
 //statelint:builder
 func NewAdjustments(g *state.Gate) *Adjustments {
 	return &Adjustments{
-		capacity: state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived](state.WithGate(g)),
-		price:    state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived](state.WithGate(g)),
+		capacity: state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived, struct{}](state.WithGate(g)),
+		price:    state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived, struct{}](state.WithGate(g)),
 	}
 }
 

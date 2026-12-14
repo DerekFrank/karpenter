@@ -32,22 +32,22 @@ func (a published) Equal(b published) bool {
 		a.Generation == b.Generation
 }
 
-// Entry is an entry of the NodeOverlay store: a *v1alpha1.NodeOverlay and its Derived.
-type Entry = karpenterstate.Entry[*v1alpha1.NodeOverlay, Derived]
+// Entry is an entry of the NodeOverlay store: a *v1alpha1.NodeOverlay, its Derived and its Notes.
+type Entry = karpenterstate.Entry[*v1alpha1.NodeOverlay, Derived, Notes]
 
 // Reader reads the NodeOverlay store.
-type Reader = karpenterstate.Reader[string, *v1alpha1.NodeOverlay, Derived]
+type Reader = karpenterstate.Reader[string, *v1alpha1.NodeOverlay, Derived, Notes]
 
 // Store is the NodeOverlay store and its writes.
-type Store = karpenterstate.Store[string, *v1alpha1.NodeOverlay, Derived]
+type Store = karpenterstate.Store[string, *v1alpha1.NodeOverlay, Derived, Notes]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
-// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
-// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
+// Fields are Derived's fields, by slot, in declaration order, and then Notes's: a state.PermitField for
+// one marked +state:permits, which an Issuer issues permits on, a state.DerivedField, which only
+// Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each of Notes's.
 var Fields = struct {
-	Validation karpenterstate.NoteField[string, string, *v1alpha1.NodeOverlay, Derived, Validation]
+	Validation karpenterstate.NoteField[string, string, *v1alpha1.NodeOverlay, Derived, Notes, Validation]
 }{
-	Validation: karpenterstate.NoteFieldAt[string, string, *v1alpha1.NodeOverlay, Derived](0, "nodeoverlay.Derived.Validation", func(d *Derived) *Validation { return &d.Validation }),
+	Validation: karpenterstate.NoteFieldAt[string, string, *v1alpha1.NodeOverlay, Derived](0, "nodeoverlay.Notes.Validation", func(n *Notes) *Validation { return &n.Validation }),
 }
 
 // Equal reports whether a and b are equal, field by field.

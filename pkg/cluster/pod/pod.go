@@ -40,11 +40,16 @@ import (
 
 // Derived are the fields derived about a pod.
 //
-// +state:derived:store=Pod,key=types.NamespacedName,object=*corev1.Pod
+// +state:derived:store=Pod,key=types.NamespacedName,object=*corev1.Pod,notes=Notes
 type Derived struct {
 	// Volumes are the CSI drivers of the PVCs the pod mounts, by PVC, from the PVC store (DeriveVolumes): a PVC the store
 	// doesn't hold, one not resolved yet, has none. A pod's contribution to its Node's usage reads its drivers from here.
 	Volumes state.Map[types.NamespacedName, pvc.Driver]
+}
+
+// Notes are the records about a pod that no rebuild from the objects reproduces: what Karpenter decided about it, and
+// what the pod metrics have seen of it.
+type Notes struct {
 	// Progress is what the pod metrics have seen of the pod, noted on its entry through Progresses: it goes with the pod.
 	//
 	// +state:notes
@@ -81,14 +86,14 @@ type Progress struct {
 }
 
 // Progresses is the handle of what the pod metrics have seen of each pod, for the pod metrics, its one writer: a
-// note field of the pod's entry (+state:notes), read as Derived.Progress, so that it goes with the pod, or once
+// note field of the pod's entry (+state:notes), read as Notes.Progress, so that it goes with the pod, or once
 // a pod of another UID takes its name.
 type Progresses struct {
-	notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Progress]
+	notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, Progress]
 }
 
-// NewProgresses returns the handle of the pods' Derived.Progress, noted through notes, Writers.Progress.
-func NewProgresses(notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Progress]) *Progresses {
+// NewProgresses returns the handle of the pods' Notes.Progress, noted through notes, Writers.Progress.
+func NewProgresses(notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, Progress]) *Progresses {
 	return &Progresses{notes: notes}
 }
 
@@ -130,13 +135,13 @@ var (
 	})
 	// byClaim indexes the pods by the PVCs they mount (MountedClaims), which a PVC's driver resolves to (Volumes).
 	byClaim = state.IndexOn(MountedClaims)
-	// BySimulatedNodeClaim indexes the pods by Derived.Scheduling.NodeClaim: the NodeClaim the provisioner's most recent
+	// BySimulatedNodeClaim indexes the pods by Notes.Scheduling.NodeClaim: the NodeClaim the provisioner's most recent
 	// scheduling simulation of each placed it on.
 	BySimulatedNodeClaim = state.IndexOn(func(_ types.NamespacedName, e Entry) []string {
-		if e.Derived.Scheduling.NodeClaim == "" {
+		if e.Notes.Scheduling.NodeClaim == "" {
 			return nil
 		}
-		return []string{e.Derived.Scheduling.NodeClaim}
+		return []string{e.Notes.Scheduling.NodeClaim}
 	})
 	// byProvisionable indexes the pods that wait for the provisioner (IsProvisionable) under one value, so that a pass
 	// reads them (Provisionable) in O(pending), whatever the pods bound.
@@ -188,7 +193,7 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) 
 			return state.Keyed[types.NamespacedName, pvc.Driver]{Key: key, Value: o.Object, Set: true}
 		},
 		Fields.Volumes)
-	return state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived](from, g, state.WithClock(clk),
+	return state.NewObjectStore[types.NamespacedName, *corev1.Pod, Derived, Notes](from, g, state.WithClock(clk),
 		state.WithIndex(ByNode), state.WithIndex(ByBoundNamespace), state.WithIndex(ByDaemonSet), state.WithIndex(byClaim),
 		state.WithIndex(BySimulatedNodeClaim), state.WithIndex(byProvisionable), state.WithDeriver(volumes),
 		state.WithNotetaker(w.Scheduling), state.WithNotetaker(w.Progress)), w
@@ -198,9 +203,9 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, pvcs pvc.Reader) 
 // and cluster.State hands to the controllers that write them.
 type Writers struct {
 	// Scheduling writes what the provisioner decides about each pod (Scheduling).
-	Scheduling *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, SchedulingFields]
+	Scheduling *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, SchedulingFields]
 	// Progress writes what the pod metrics have seen of each pod (Progresses).
-	Progress *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Progress]
+	Progress *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, Progress]
 }
 
 // MountedClaims returns the PVCs a pod mounts, by namespaced name.
@@ -262,7 +267,7 @@ func BoundTo(pods Reader, nodeName string) []*corev1.Pod {
 }
 
 // Scheduling is the handle of what the provisioner decides about each pod as it schedules it, a note field of the
-// pod's entry (Derived.Scheduling), for the provisioner, its one writer, and the provisioning pod controller, which
+// pod's entry (Notes.Scheduling), for the provisioner, its one writer, and the provisioning pod controller, which
 // acks the pods the provisioner will schedule. Each write reads the pod's fields with their version, changes them, and
 // jots them at that version, rereading on a conflict, so that concurrent writes, such as an Ack racing a
 // MarkDecisions, each set a time once and lose none. A pod the store doesn't hold has no fields, so a write for it does
@@ -270,12 +275,12 @@ func BoundTo(pods Reader, nodeName string) []*corev1.Pod {
 type Scheduling struct {
 	clock clock.Clock
 	pods  Reader
-	notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, SchedulingFields]
+	notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, SchedulingFields]
 }
 
-// NewScheduling returns the Scheduling handle of the pods' Derived.Scheduling, read from pods and noted through notes,
+// NewScheduling returns the Scheduling handle of the pods' Notes.Scheduling, read from pods and noted through notes,
 // Writers.Scheduling.
-func NewScheduling(clk clock.Clock, pods Reader, notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, SchedulingFields]) *Scheduling {
+func NewScheduling(clk clock.Clock, pods Reader, notes *state.Notetaker[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, SchedulingFields]) *Scheduling {
 	return &Scheduling{clock: clk, pods: pods, notes: notes}
 }
 
@@ -292,11 +297,11 @@ func (p *Scheduling) write(pod types.NamespacedName, change func(*SchedulingFiel
 		if !exists {
 			return written, false
 		}
-		next := e.Derived.Scheduling
-		if change(&next); next == e.Derived.Scheduling {
+		next := e.Notes.Scheduling
+		if change(&next); next == e.Notes.Scheduling {
 			return next, true
 		}
-		_, set, err := notes.JotAt(state.VersionOf(e, Fields.Scheduling.Field), pod, []types.NamespacedName{pod}, next, 0,
+		_, set, err := notes.JotAt(Fields.Scheduling.VersionOf(e), pod, []types.NamespacedName{pod}, next, 0,
 			func(_ types.NamespacedName, e Entry) bool { return e.Object != nil })
 		if err == nil {
 			return next, set

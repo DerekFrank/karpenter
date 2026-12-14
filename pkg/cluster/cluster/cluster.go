@@ -59,7 +59,7 @@ type Derived struct {
 //statelint:builder
 func New(nodeClaims nodeclaim.Reader, nodes node.Reader) *Store {
 	launched := func(o nodeclaim.Object) bool { return nodeclaim.Launched(nodeclaim.Entry{Object: o.Object}) }
-	return state.NewStore[Cluster, struct{}, Derived](
+	return state.NewStore[Cluster, struct{}, Derived, struct{}](
 		state.WithDeriver(state.DeriverOf(state.ObjectSubset(nodeClaims),
 			func(_ string, o nodeclaim.Object) Cluster { return lo.Ternary(launched(o), Cluster{}, TheCluster) },
 			state.One[string, nodeclaim.Object],

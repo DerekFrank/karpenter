@@ -44,5 +44,5 @@ var ByNode = state.IndexOn(func(_ string, e Entry) []string {
 //
 //statelint:builder
 func New(g *state.Gate, from *overlay.Source) *Store {
-	return state.NewObjectStore[string, *storagev1.VolumeAttachment, Derived](from, g, state.WithIndex(ByNode))
+	return state.NewObjectStore[string, *storagev1.VolumeAttachment, Derived, struct{}](from, g, state.WithIndex(ByNode))
 }

@@ -90,7 +90,7 @@ func disruptionInputsOf(_ string, e Entry) disruptionInputs {
 		Consolidatable: ConditionTrue(nc, v1.ConditionTypeConsolidatable),
 		Rebooting:      ConditionTrue(nc, v1.ConditionTypeRebooting),
 		DoNotDisrupt:   nc.Annotations[v1.DoNotDisruptAnnotationKey] == "true",
-		BufferPods:     int(e.Derived.BufferPods),
+		BufferPods:     int(e.Notes.BufferPods),
 	}
 
 	if n := e.Derived.Linked.Node; n != nil {

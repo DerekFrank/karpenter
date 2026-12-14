@@ -73,7 +73,7 @@ func (c *Controller) Name() string {
 // NodeClasses' instance types from cluster state, notes the overlays' validations on their entries through
 // validation, Writers.Validation, writes their adjustments through adjustments, and notes each NodeClass's overlay
 // evaluation through its kind's Writers.
-func NewController(overlays *Store, validation *karpenterstate.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Validation],
+func NewController(overlays *Store, validation *karpenterstate.Notetaker[string, string, *v1alpha1.NodeOverlay, Derived, Notes, Validation],
 	nodePools nodepool.Reader, nodeClasses *nodeclass.Stores, instanceTypes *instancetype.Stores, adjustments *Adjustments) *Controller {
 	return &Controller{
 		validations:   NewValidations(overlays.Reader, validation),

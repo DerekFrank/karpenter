@@ -9,20 +9,20 @@ import (
 )
 
 // Entry is an entry of the NodeClaim store.
-type Entry = state.Entry[*corev1.Node, Derived]
+type Entry = state.Entry[*corev1.Node, Derived, Notes]
 
 // Reader reads the NodeClaim store.
-type Reader = state.Reader[string, *corev1.Node, Derived]
+type Reader = state.Reader[string, *corev1.Node, Derived, Notes]
 
-// Fields are Derived's fields, by slot.
+// Fields are Derived's fields, by slot, and then Notes'.
 var Fields = struct {
-	Linked      state.DerivedField[string, *corev1.Node, Derived, LinkedNode]
-	Nominations state.NoteField[types.NamespacedName, string, *corev1.Node, Derived, Nominations]
-	Usage       state.PermitField[string, string, *corev1.Node, Derived, Usage]
+	Linked      state.DerivedField[string, *corev1.Node, Derived, Notes, LinkedNode]
+	Usage       state.PermitField[string, string, *corev1.Node, Derived, Notes, Usage]
+	Nominations state.NoteField[types.NamespacedName, string, *corev1.Node, Derived, Notes, Nominations]
 }{
-	Linked:      state.DerivedFieldAt[string, *corev1.Node](0, "nodeclaim.Derived.Linked", func(d *Derived) *LinkedNode { return &d.Linked }, func(a, b LinkedNode) bool { return a == b }),
-	Nominations: state.NoteFieldAt[types.NamespacedName, string, *corev1.Node, Derived](1, "nodeclaim.Derived.Nominations", func(d *Derived) *Nominations { return &d.Nominations }),
-	Usage:       state.PermitFieldAt[string, string, *corev1.Node, Derived](2, "nodeclaim.Derived.Usage", func(d *Derived) *Usage { return &d.Usage }),
+	Linked:      state.DerivedFieldAt[string, *corev1.Node, Notes](0, "nodeclaim.Derived.Linked", func(d *Derived) *LinkedNode { return &d.Linked }, func(a, b LinkedNode) bool { return a == b }),
+	Usage:       state.PermitFieldAt[string, string, *corev1.Node, Notes](1, "nodeclaim.Derived.Usage", func(d *Derived) *Usage { return &d.Usage }),
+	Nominations: state.NoteFieldAt[types.NamespacedName, string, *corev1.Node, Derived](2, "nodeclaim.Notes.Nominations", func(n *Notes) *Nominations { return &n.Nominations }),
 }
 
 func (n Nominations) Update(f Nominations, prev Nominations) Nominations { return f + n - prev }

@@ -8,17 +8,17 @@ import (
 )
 
 // Entry is an entry of the Record store: a Record and its Derived.
-type Entry = state.Entry[Record, Derived]
+type Entry = state.Entry[Record, Derived, struct{}]
 
 // Reader reads the Record store.
-type Reader = state.Reader[types.NamespacedName, Record, Derived]
+type Reader = state.Reader[types.NamespacedName, Record, Derived, struct{}]
 
 // Store is the Record store and its writes.
-type Store = state.Store[types.NamespacedName, Record, Derived]
+type Store = state.Store[types.NamespacedName, Record, Derived, struct{}]
 
 // Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
-// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
-// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
+// +state:permits, which an Issuer issues permits on, and a state.DerivedField, which only Derivers
+// write, for any other.
 var Fields = struct {
 }{}
 

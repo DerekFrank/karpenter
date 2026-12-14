@@ -38,38 +38,38 @@ func (a disruptionInputs) Equal(b disruptionInputs) bool {
 		a.NodeDoNotDisrupt == b.NodeDoNotDisrupt
 }
 
-// Entry is an entry of the NodeClaim store: a *v1.NodeClaim and its Derived.
-type Entry = state.Entry[*v1.NodeClaim, Derived]
+// Entry is an entry of the NodeClaim store: a *v1.NodeClaim, its Derived and its Notes.
+type Entry = state.Entry[*v1.NodeClaim, Derived, Notes]
 
 // Reader reads the NodeClaim store.
-type Reader = state.Reader[string, *v1.NodeClaim, Derived]
+type Reader = state.Reader[string, *v1.NodeClaim, Derived, Notes]
 
 // Store is the NodeClaim store and its writes.
-type Store = state.Store[string, *v1.NodeClaim, Derived]
+type Store = state.Store[string, *v1.NodeClaim, Derived, Notes]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
-// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
-// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
+// Fields are Derived's fields, by slot, in declaration order, and then Notes's: a state.PermitField for
+// one marked +state:permits, which an Issuer issues permits on, a state.DerivedField, which only
+// Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each of Notes's.
 var Fields = struct {
-	Linked             state.DerivedField[string, *v1.NodeClaim, Derived, LinkedNode]
-	Cost               state.DerivedField[string, *v1.NodeClaim, Derived, float64]
-	PricedInstanceType state.DerivedField[string, *v1.NodeClaim, Derived, SharedInstanceType]
-	PriceOverlays      state.DerivedField[string, *v1.NodeClaim, Derived, state.Map[instancetype.OfferingKey, instancetype.PriceOverlays]]
-	NodeClassEvaluated state.DerivedField[string, *v1.NodeClaim, Derived, bool]
-	Deleting           state.PermitField[string, string, *v1.NodeClaim, Derived, Deleting]
-	Nominations        state.NoteField[types.NamespacedName, string, *v1.NodeClaim, Derived, Nominations]
-	BufferPods         state.NoteField[string, string, *v1.NodeClaim, Derived, BufferPodCount]
+	Linked             state.DerivedField[string, *v1.NodeClaim, Derived, Notes, LinkedNode]
+	Cost               state.DerivedField[string, *v1.NodeClaim, Derived, Notes, float64]
+	PricedInstanceType state.DerivedField[string, *v1.NodeClaim, Derived, Notes, SharedInstanceType]
+	PriceOverlays      state.DerivedField[string, *v1.NodeClaim, Derived, Notes, state.Map[instancetype.OfferingKey, instancetype.PriceOverlays]]
+	NodeClassEvaluated state.DerivedField[string, *v1.NodeClaim, Derived, Notes, bool]
+	Deleting           state.PermitField[string, string, *v1.NodeClaim, Derived, Notes, Deleting]
+	Nominations        state.NoteField[types.NamespacedName, string, *v1.NodeClaim, Derived, Notes, Nominations]
+	BufferPods         state.NoteField[string, string, *v1.NodeClaim, Derived, Notes, BufferPodCount]
 }{
-	Linked:             state.DerivedFieldAt[string, *v1.NodeClaim](0, "nodeclaim.Derived.Linked", func(d *Derived) *LinkedNode { return &d.Linked }, func(a, b LinkedNode) bool { return a.Equal(b) }),
-	Cost:               state.DerivedFieldAt[string, *v1.NodeClaim](1, "nodeclaim.Derived.Cost", func(d *Derived) *float64 { return &d.Cost }, func(a, b float64) bool { return a == b }),
-	PricedInstanceType: state.DerivedFieldAt[string, *v1.NodeClaim](2, "nodeclaim.Derived.PricedInstanceType", func(d *Derived) *SharedInstanceType { return &d.PricedInstanceType }, func(a, b SharedInstanceType) bool { return a.Equal(b) }),
-	PriceOverlays: state.DerivedFieldAt[string, *v1.NodeClaim](3, "nodeclaim.Derived.PriceOverlays", func(d *Derived) *state.Map[instancetype.OfferingKey, instancetype.PriceOverlays] {
+	Linked:             state.DerivedFieldAt[string, *v1.NodeClaim, Notes](0, "nodeclaim.Derived.Linked", func(d *Derived) *LinkedNode { return &d.Linked }, func(a, b LinkedNode) bool { return a.Equal(b) }),
+	Cost:               state.DerivedFieldAt[string, *v1.NodeClaim, Notes](1, "nodeclaim.Derived.Cost", func(d *Derived) *float64 { return &d.Cost }, func(a, b float64) bool { return a == b }),
+	PricedInstanceType: state.DerivedFieldAt[string, *v1.NodeClaim, Notes](2, "nodeclaim.Derived.PricedInstanceType", func(d *Derived) *SharedInstanceType { return &d.PricedInstanceType }, func(a, b SharedInstanceType) bool { return a.Equal(b) }),
+	PriceOverlays: state.DerivedFieldAt[string, *v1.NodeClaim, Notes](3, "nodeclaim.Derived.PriceOverlays", func(d *Derived) *state.Map[instancetype.OfferingKey, instancetype.PriceOverlays] {
 		return &d.PriceOverlays
 	}, func(a, b state.Map[instancetype.OfferingKey, instancetype.PriceOverlays]) bool { return a == b }),
-	NodeClassEvaluated: state.DerivedFieldAt[string, *v1.NodeClaim](4, "nodeclaim.Derived.NodeClassEvaluated", func(d *Derived) *bool { return &d.NodeClassEvaluated }, func(a, b bool) bool { return a == b }),
-	Deleting:           state.PermitFieldAt[string, string, *v1.NodeClaim, Derived](5, "nodeclaim.Derived.Deleting", func(d *Derived) *Deleting { return &d.Deleting }),
-	Nominations:        state.NoteFieldAt[types.NamespacedName, string, *v1.NodeClaim, Derived](6, "nodeclaim.Derived.Nominations", func(d *Derived) *Nominations { return &d.Nominations }),
-	BufferPods:         state.NoteFieldAt[string, string, *v1.NodeClaim, Derived](7, "nodeclaim.Derived.BufferPods", func(d *Derived) *BufferPodCount { return &d.BufferPods }),
+	NodeClassEvaluated: state.DerivedFieldAt[string, *v1.NodeClaim, Notes](4, "nodeclaim.Derived.NodeClassEvaluated", func(d *Derived) *bool { return &d.NodeClassEvaluated }, func(a, b bool) bool { return a == b }),
+	Deleting:           state.PermitFieldAt[string, string, *v1.NodeClaim, Notes](5, "nodeclaim.Derived.Deleting", func(d *Derived) *Deleting { return &d.Deleting }),
+	Nominations:        state.NoteFieldAt[types.NamespacedName, string, *v1.NodeClaim, Derived](6, "nodeclaim.Notes.Nominations", func(n *Notes) *Nominations { return &n.Nominations }),
+	BufferPods:         state.NoteFieldAt[string, string, *v1.NodeClaim, Derived](7, "nodeclaim.Notes.BufferPods", func(n *Notes) *BufferPodCount { return &n.BufferPods }),
 }
 
 // Equal reports whether a and b are equal, field by field.

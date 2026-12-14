@@ -96,7 +96,7 @@ type Controller struct {
 // nodeClasses, and notes the NodePools' registration outcomes through registration, nodepool.Writers.Registration.
 func NewController(clk clock.Clock, kubeClient writer.Client, cloudProvider cloudprovider.CloudProvider, recorder events.Recorder, pods pod.Reader,
 	nodeClaims clusternodeclaim.Reader, nodes clusternode.Reader, nodePools nodepool.Reader,
-	registration *state.Notetaker[string, string, *v1.NodePool, nodepool.Derived, nodepool.Registration], nodeClasses *nodeclass.Stores,
+	registration *state.Notetaker[string, string, *v1.NodePool, nodepool.Derived, nodepool.Notes, nodepool.Registration], nodeClasses *nodeclass.Stores,
 	registrationHooks []cloudprovider.NodeLifecycleHook, resourceSlices resourceslice.Reader) *Controller {
 	outcomes := &launchOutcomes{nodePools: nodePools, nodeClasses: nodeClasses,
 		registrations: nodepool.NewRegistrations(nodePools, registration)}

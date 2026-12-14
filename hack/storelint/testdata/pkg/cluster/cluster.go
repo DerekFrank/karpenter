@@ -18,7 +18,7 @@ import (
 
 // State holds a raw store per kind.
 type State struct {
-	NodeClaims *state.Store[string, *corev1.Node, nodeclaim.Derived]
+	NodeClaims *state.Store[string, *corev1.Node, nodeclaim.Derived, nodeclaim.Notes]
 	Publisher  *Publisher
 	gate       *state.Gate
 	reader     client.Reader
@@ -34,7 +34,7 @@ type State struct {
 //
 //statelint:wiring
 func New(source *overlay.Source) *State {
-	return &State{NodeClaims: state.NewObjectStore[string, *corev1.Node, nodeclaim.Derived](source, state.NewGate()), source: source}
+	return &State{NodeClaims: state.NewObjectStore[string, *corev1.Node, nodeclaim.Derived, nodeclaim.Notes](source, state.NewGate()), source: source}
 }
 
 // DeriveHealth is a builder: it builds an index by a controller's policy, through a function of the package, and is
@@ -107,11 +107,11 @@ func (s *State) own(v *NodeView) {
 //
 //storelint:hydrator
 type Publisher struct { // want Publisher:"hydrator"
-	store *state.Store[string, *corev1.Node, nodeclaim.Derived]
+	store *state.Store[string, *corev1.Node, nodeclaim.Derived, nodeclaim.Notes]
 }
 
 // NewPublisher is the Publisher's constructor, which only pkg/cluster and pkg/test's helpers call.
-func NewPublisher(store *state.Store[string, *corev1.Node, nodeclaim.Derived]) *Publisher {
+func NewPublisher(store *state.Store[string, *corev1.Node, nodeclaim.Derived, nodeclaim.Notes]) *Publisher {
 	return &Publisher{store: store}
 }
 

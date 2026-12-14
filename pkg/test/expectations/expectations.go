@@ -1099,7 +1099,7 @@ func PodSchedulingOf(pods *clusterpod.Store, pod types.NamespacedName) clusterpo
 	if !ok {
 		return clusterpod.SchedulingFields{}
 	}
-	return e.Derived.Scheduling
+	return e.Notes.Scheduling
 }
 
 // NodeViews returns the views of every launched NodeClaim's node and every unmanaged Node, deleting or not, so it

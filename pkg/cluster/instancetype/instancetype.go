@@ -130,13 +130,13 @@ type Stores struct {
 
 // Shapes is the Subset of each instance type's shape, for a source that wakes on what a NodePool's read of it reads,
 // such as the provisioner's and deletion cost's. Its offerings' terms are Terms.
-func Shapes(instanceTypes Reader) *state.Subset[Key, Object, Derived, Shape] {
+func Shapes(instanceTypes Reader) *state.Subset[Key, Object, Derived, struct{}, Shape] {
 	return state.SubsetOf(instanceTypes, shapeOf)
 }
 
 // Terms is the Subset of each offering's terms, its price, availability, reservation capacity and the NodeOverlays
 // pricing it, for a source that wakes on them, such as consolidation's.
-func Terms(offerings OfferingReader) *state.Subset[OfferingKey, Offering, OfferingDerived, OfferingTerms] {
+func Terms(offerings OfferingReader) *state.Subset[OfferingKey, Offering, OfferingDerived, struct{}, OfferingTerms] {
 	return state.SubsetOf(offerings, termsOf)
 }
 
@@ -161,7 +161,7 @@ func New(ctx context.Context, g *state.Gate, nodeClasses *nodeclass.Stores, capa
 	price PriceAdjustmentReader) *Stores {
 	// publish feeds the object it holds again for an equal instance type or offering, so identity is equality; a
 	// DeepEqual would walk the provider's Requirements while another publish of the same shared values prints them.
-	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived](state.WithGate(g),
+	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived, struct{}](state.WithGate(g),
 		state.WithEqual(func(a, b Offering) bool { return a == b }),
 		state.WithDeriver(state.DeriverOf(price,
 			func(k OfferingKey, _ PriceAdjustmentEntry) OfferingKey { return k },
@@ -169,7 +169,7 @@ func New(ctx context.Context, g *state.Gate, nodeClasses *nodeclass.Stores, capa
 				return state.Value[PriceOverlays]{V: e.Object}
 			},
 			OfferingFields.PriceOverlays)))
-	store := state.NewStore[Key, Object, Derived](state.WithGate(g), state.WithName("InstanceType"),
+	store := state.NewStore[Key, Object, Derived, struct{}](state.WithGate(g), state.WithName("InstanceType"),
 		state.WithEqual(func(a, b Object) bool { return a == b }),
 		state.WithIndex(byNodeClass),
 		state.WithDeriver(state.DeriverOf(capacity,

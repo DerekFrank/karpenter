@@ -35,5 +35,5 @@ type CSINodeDerived struct{}
 //
 //statelint:builder
 func NewCSINodes(g *state.Gate, from *overlay.Source) *CSINodeStore {
-	return state.NewObjectStore[string, *storagev1.CSINode, CSINodeDerived](from, g)
+	return state.NewObjectStore[string, *storagev1.CSINode, CSINodeDerived, struct{}](from, g)
 }

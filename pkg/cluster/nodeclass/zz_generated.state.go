@@ -7,26 +7,26 @@ import (
 	"github.com/awslabs/operatorpkg/status"
 )
 
-// Entry is an entry of the NodeClass store: a status.Object and its Derived.
-type Entry = state.Entry[status.Object, Derived]
+// Entry is an entry of the NodeClass store: a status.Object, its Derived and its Notes.
+type Entry = state.Entry[status.Object, Derived, Notes]
 
 // Reader reads the NodeClass store.
-type Reader = state.Reader[string, status.Object, Derived]
+type Reader = state.Reader[string, status.Object, Derived, Notes]
 
 // Store is the NodeClass store and its writes.
-type Store = state.Store[string, status.Object, Derived]
+type Store = state.Store[string, status.Object, Derived, Notes]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
-// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
-// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
+// Fields are Derived's fields, by slot, in declaration order, and then Notes's: a state.PermitField for
+// one marked +state:permits, which an Issuer issues permits on, a state.DerivedField, which only
+// Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each of Notes's.
 var Fields = struct {
-	Published         state.NoteField[string, string, status.Object, Derived, Generation]
-	Attempted         state.NoteField[string, string, status.Object, Derived, Generation]
-	OverlaysEvaluated state.NoteField[string, string, status.Object, Derived, Generation]
+	Published         state.NoteField[string, string, status.Object, Derived, Notes, Generation]
+	Attempted         state.NoteField[string, string, status.Object, Derived, Notes, Generation]
+	OverlaysEvaluated state.NoteField[string, string, status.Object, Derived, Notes, Generation]
 }{
-	Published:         state.NoteFieldAt[string, string, status.Object, Derived](0, "nodeclass.Derived.Published", func(d *Derived) *Generation { return &d.Published }),
-	Attempted:         state.NoteFieldAt[string, string, status.Object, Derived](1, "nodeclass.Derived.Attempted", func(d *Derived) *Generation { return &d.Attempted }),
-	OverlaysEvaluated: state.NoteFieldAt[string, string, status.Object, Derived](2, "nodeclass.Derived.OverlaysEvaluated", func(d *Derived) *Generation { return &d.OverlaysEvaluated }),
+	Published:         state.NoteFieldAt[string, string, status.Object, Derived](0, "nodeclass.Notes.Published", func(n *Notes) *Generation { return &n.Published }),
+	Attempted:         state.NoteFieldAt[string, string, status.Object, Derived](1, "nodeclass.Notes.Attempted", func(n *Notes) *Generation { return &n.Attempted }),
+	OverlaysEvaluated: state.NoteFieldAt[string, string, status.Object, Derived](2, "nodeclass.Notes.OverlaysEvaluated", func(n *Notes) *Generation { return &n.OverlaysEvaluated }),
 }
 
 // Equal reports whether a and b are equal, field by field.

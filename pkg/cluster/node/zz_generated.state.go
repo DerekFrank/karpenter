@@ -13,17 +13,17 @@ import (
 )
 
 // CSINodeEntry is an entry of the CSINode store: a *storagev1.CSINode and its CSINodeDerived.
-type CSINodeEntry = state.Entry[*storagev1.CSINode, CSINodeDerived]
+type CSINodeEntry = state.Entry[*storagev1.CSINode, CSINodeDerived, struct{}]
 
 // CSINodeReader reads the CSINode store.
-type CSINodeReader = state.Reader[string, *storagev1.CSINode, CSINodeDerived]
+type CSINodeReader = state.Reader[string, *storagev1.CSINode, CSINodeDerived, struct{}]
 
 // CSINodeStore is the CSINode store and its writes.
-type CSINodeStore = state.Store[string, *storagev1.CSINode, CSINodeDerived]
+type CSINodeStore = state.Store[string, *storagev1.CSINode, CSINodeDerived, struct{}]
 
 // CSINodeFields are CSINodeDerived's fields, by slot, in declaration order: a state.PermitField for one marked
-// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
-// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
+// +state:permits, which an Issuer issues permits on, and a state.DerivedField, which only Derivers
+// write, for any other.
 var CSINodeFields = struct {
 }{}
 
@@ -53,33 +53,33 @@ func (x Count) Covers(Count) bool {
 }
 
 // NodeEntry is an entry of the Node store: a *corev1.Node and its Derived.
-type NodeEntry = state.Entry[*corev1.Node, Derived]
+type NodeEntry = state.Entry[*corev1.Node, Derived, struct{}]
 
 // NodeReader reads the Node store.
-type NodeReader = state.Reader[string, *corev1.Node, Derived]
+type NodeReader = state.Reader[string, *corev1.Node, Derived, struct{}]
 
 // NodeStore is the Node store and its writes.
-type NodeStore = state.Store[string, *corev1.Node, Derived]
+type NodeStore = state.Store[string, *corev1.Node, Derived, struct{}]
 
 // NodeFields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
-// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
-// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
+// +state:permits, which an Issuer issues permits on, and a state.DerivedField, which only Derivers
+// write, for any other.
 var NodeFields = struct {
-	Usage               state.DerivedField[string, *corev1.Node, Derived, Usage]
-	CSIDrivers          state.DerivedField[string, *corev1.Node, Derived, CSIDrivers]
-	RepairPolicyMatches state.DerivedField[string, *corev1.Node, Derived, []repair.Match]
-	Requirements        state.DerivedField[string, *corev1.Node, Derived, scheduling.SharedRequirements]
-	DaemonOverhead      state.DerivedField[string, *corev1.Node, Derived, *DaemonOverhead]
-	VolumeAttachments   state.DerivedField[string, *corev1.Node, Derived, int]
+	Usage               state.DerivedField[string, *corev1.Node, Derived, struct{}, Usage]
+	CSIDrivers          state.DerivedField[string, *corev1.Node, Derived, struct{}, CSIDrivers]
+	RepairPolicyMatches state.DerivedField[string, *corev1.Node, Derived, struct{}, []repair.Match]
+	Requirements        state.DerivedField[string, *corev1.Node, Derived, struct{}, scheduling.SharedRequirements]
+	DaemonOverhead      state.DerivedField[string, *corev1.Node, Derived, struct{}, *DaemonOverhead]
+	VolumeAttachments   state.DerivedField[string, *corev1.Node, Derived, struct{}, int]
 }{
-	Usage:      state.DerivedFieldAt[string, *corev1.Node](0, "node.Derived.Usage", func(d *Derived) *Usage { return &d.Usage }, func(a, b Usage) bool { return a.Equal(b) }),
-	CSIDrivers: state.DerivedFieldAt[string, *corev1.Node](1, "node.Derived.CSIDrivers", func(d *Derived) *CSIDrivers { return &d.CSIDrivers }, func(a, b CSIDrivers) bool { return a.Equal(b) }),
-	RepairPolicyMatches: state.DerivedFieldAt[string, *corev1.Node](2, "node.Derived.RepairPolicyMatches", func(d *Derived) *[]repair.Match { return &d.RepairPolicyMatches }, func(a, b []repair.Match) bool {
+	Usage:      state.DerivedFieldAt[string, *corev1.Node, struct{}](0, "node.Derived.Usage", func(d *Derived) *Usage { return &d.Usage }, func(a, b Usage) bool { return a.Equal(b) }),
+	CSIDrivers: state.DerivedFieldAt[string, *corev1.Node, struct{}](1, "node.Derived.CSIDrivers", func(d *Derived) *CSIDrivers { return &d.CSIDrivers }, func(a, b CSIDrivers) bool { return a.Equal(b) }),
+	RepairPolicyMatches: state.DerivedFieldAt[string, *corev1.Node, struct{}](2, "node.Derived.RepairPolicyMatches", func(d *Derived) *[]repair.Match { return &d.RepairPolicyMatches }, func(a, b []repair.Match) bool {
 		return slices.EqualFunc(a, b, func(x, y repair.Match) bool { return x.Equal(y) })
 	}),
-	Requirements:      state.DerivedFieldAt[string, *corev1.Node](3, "node.Derived.Requirements", func(d *Derived) *scheduling.SharedRequirements { return &d.Requirements }, func(a, b scheduling.SharedRequirements) bool { return a.Equal(b) }),
-	DaemonOverhead:    state.DerivedFieldAt[string, *corev1.Node](4, "node.Derived.DaemonOverhead", func(d *Derived) **DaemonOverhead { return &d.DaemonOverhead }, func(a, b *DaemonOverhead) bool { return a == b }),
-	VolumeAttachments: state.DerivedFieldAt[string, *corev1.Node](5, "node.Derived.VolumeAttachments", func(d *Derived) *int { return &d.VolumeAttachments }, func(a, b int) bool { return a == b }),
+	Requirements:      state.DerivedFieldAt[string, *corev1.Node, struct{}](3, "node.Derived.Requirements", func(d *Derived) *scheduling.SharedRequirements { return &d.Requirements }, func(a, b scheduling.SharedRequirements) bool { return a.Equal(b) }),
+	DaemonOverhead:    state.DerivedFieldAt[string, *corev1.Node, struct{}](4, "node.Derived.DaemonOverhead", func(d *Derived) **DaemonOverhead { return &d.DaemonOverhead }, func(a, b *DaemonOverhead) bool { return a == b }),
+	VolumeAttachments: state.DerivedFieldAt[string, *corev1.Node, struct{}](5, "node.Derived.VolumeAttachments", func(d *Derived) *int { return &d.VolumeAttachments }, func(a, b int) bool { return a == b }),
 }
 
 // Equal reports whether a and b are equal, field by field.

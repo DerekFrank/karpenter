@@ -102,7 +102,10 @@ on every mutation, and read with the object through its kind's Reader in
 store through its Reader, and write it through the client. A decision that
 takes a while to come true and that other decisions count, such as a node
 admitted against a limit, is a permit in the same store; a fact a controller
-records that no object says, such as a nomination, is a note. Their writers
+records that no object says, such as a nomination, is a note, in the entry's
+`Notes` rather than its `Derived`: a Deriver's value is a function of the
+stores' facts, so rebuilding the store from its objects gives the same value, and
+a value that fails this is a permit or a note. Their writers
 are built with the store in `pkg/cluster` and handed to the controllers that
 write them. Before adding an aggregate, any map or loop that computes one, a
 permit or a note, read operatorpkg's `state/AGENTS.md` for the primitives and

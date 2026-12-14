@@ -74,8 +74,8 @@ type DriftBackoff struct {
 // NewDriftBackoff returns the drift back-off of the NodePools nodePools holds, noted through backoffs and windows,
 // nodepool.Writers.DriftBackoff and nodepool.Writers.DriftWindow.
 func NewDriftBackoff(clk clock.Clock, nodePools nodepool.Reader,
-	backoffs *state.Notetaker[string, string, *v1.NodePool, nodepool.Derived, nodepool.DriftBackoff],
-	windows *state.Notetaker[string, string, *v1.NodePool, nodepool.Derived, nodepool.DriftWindow]) *DriftBackoff {
+	backoffs *state.Notetaker[string, string, *v1.NodePool, nodepool.Derived, nodepool.Notes, nodepool.DriftBackoff],
+	windows *state.Notetaker[string, string, *v1.NodePool, nodepool.Derived, nodepool.Notes, nodepool.DriftWindow]) *DriftBackoff {
 	return &DriftBackoff{
 		nodePools: nodePools,
 		backoffs:  nodepool.NewDriftBackoffs(nodePools, backoffs, windows),

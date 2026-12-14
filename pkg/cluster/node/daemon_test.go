@@ -103,7 +103,7 @@ var _ = ginkgo.Describe("DaemonOverhead", func() {
 				delete(seen, r.Name)
 				return
 			}
-			seen[r.Name] = state.VersionOf(e, overheadField.Field)
+			seen[r.Name] = overheadField.VersionOf(e)
 			if !existed {
 				return
 			}

@@ -50,11 +50,11 @@ type DriftWindow struct {
 }
 
 // DriftBackoffOf returns the NodePool's drift back-off, noted until it's reset: its level is 0 for a healthy NodePool.
-func DriftBackoffOf(e Entry) DriftBackoff { return e.Derived.DriftBackoff }
+func DriftBackoffOf(e Entry) DriftBackoff { return e.Notes.DriftBackoff }
 
 // DriftWindowOf returns the NodePool's drift back-off window as it's noted, the zero window once it ended. A decision
 // reads it at an instant with DriftBackoffAt.
-func DriftWindowOf(e Entry) DriftWindow { return e.Derived.DriftWindow }
+func DriftWindowOf(e Entry) DriftWindow { return e.Notes.DriftWindow }
 
 // DriftBackoffAt returns the NodePool's drift back-off window at now: its level, its end, and whether it holds then. A
 // window holds until its Until, at which the store expires it, and reads as ended from then on, however late the store
@@ -74,15 +74,15 @@ func DriftBackoffAt(e Entry, now time.Time) (level int, until time.Time, backedO
 // Reader.
 type DriftBackoffs struct {
 	Reader
-	backoffs *state.Notetaker[string, string, *v1.NodePool, Derived, DriftBackoff]
-	windows  *state.Notetaker[string, string, *v1.NodePool, Derived, DriftWindow]
+	backoffs *state.Notetaker[string, string, *v1.NodePool, Derived, Notes, DriftBackoff]
+	windows  *state.Notetaker[string, string, *v1.NodePool, Derived, Notes, DriftWindow]
 }
 
 // NewDriftBackoffs returns the handle of the drift back-offs, which reads nodePools and notes their DriftBackoff and
 // DriftWindow through backoffs and windows, Writers.DriftBackoff and Writers.DriftWindow: note fields, so each note
 // ends when it's discarded, at its TTL, with its NodePool, or once another UID replaces it.
-func NewDriftBackoffs(nodePools Reader, backoffs *state.Notetaker[string, string, *v1.NodePool, Derived, DriftBackoff],
-	windows *state.Notetaker[string, string, *v1.NodePool, Derived, DriftWindow]) *DriftBackoffs {
+func NewDriftBackoffs(nodePools Reader, backoffs *state.Notetaker[string, string, *v1.NodePool, Derived, Notes, DriftBackoff],
+	windows *state.Notetaker[string, string, *v1.NodePool, Derived, Notes, DriftWindow]) *DriftBackoffs {
 	return &DriftBackoffs{Reader: nodePools, backoffs: backoffs, windows: windows}
 }
 

@@ -27,7 +27,7 @@ import (
 // ExpectStoreObjectUnchangedBy reads key's object from r, calls f, such as a reconcile that patches the object, and
 // expects the object r held before f to be as it was: every reader shares a store's object, so a controller changes
 // and writes only a DeepCopy of it. f may replace the store's object, as a write through the overlay does.
-func ExpectStoreObjectUnchangedBy[K comparable, O interface{ DeepCopy() O }, D any](r state.Reader[K, O, D], key K, f func()) {
+func ExpectStoreObjectUnchangedBy[K comparable, O interface{ DeepCopy() O }, D, N any](r state.Reader[K, O, D, N], key K, f func()) {
 	GinkgoHelper()
 	var held O
 	Eventually(func(g Gomega) {

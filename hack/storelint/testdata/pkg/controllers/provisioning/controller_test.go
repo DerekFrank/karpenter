@@ -18,7 +18,7 @@ func TestController(t *testing.T) {
 	var m manager.Manager
 	s := cluster.New(nil)
 	s.DeriveHealth(nil)
-	store := state.NewStore[string, *corev1.Node, nodeclaim.Derived]()
+	store := state.NewStore[string, *corev1.Node, nodeclaim.Derived, nodeclaim.Notes]()
 	_ = NewController(s).Register(context.Background(), m)
 	_ = state.IssuerOf(nodeclaim.Fields.Usage)
 	store.Feed("a", nil) // want `store.Feed feeds a store, which is a hydrator's write`

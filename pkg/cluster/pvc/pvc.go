@@ -55,7 +55,7 @@ type Derived struct{}
 //
 //statelint:builder
 func New(g *state.Gate) *Store {
-	return state.NewStore[types.NamespacedName, Driver, Derived](state.WithGate(g))
+	return state.NewStore[types.NamespacedName, Driver, Derived, struct{}](state.WithGate(g))
 }
 
 // Resolved returns whether cluster state holds the PVC's driver.

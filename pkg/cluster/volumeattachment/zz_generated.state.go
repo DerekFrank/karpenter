@@ -8,16 +8,16 @@ import (
 )
 
 // Entry is an entry of the VolumeAttachment store: a *storagev1.VolumeAttachment and its Derived.
-type Entry = state.Entry[*storagev1.VolumeAttachment, Derived]
+type Entry = state.Entry[*storagev1.VolumeAttachment, Derived, struct{}]
 
 // Reader reads the VolumeAttachment store.
-type Reader = state.Reader[string, *storagev1.VolumeAttachment, Derived]
+type Reader = state.Reader[string, *storagev1.VolumeAttachment, Derived, struct{}]
 
 // Store is the VolumeAttachment store and its writes.
-type Store = state.Store[string, *storagev1.VolumeAttachment, Derived]
+type Store = state.Store[string, *storagev1.VolumeAttachment, Derived, struct{}]
 
 // Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
-// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
-// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
+// +state:permits, which an Issuer issues permits on, and a state.DerivedField, which only Derivers
+// write, for any other.
 var Fields = struct {
 }{}

@@ -211,7 +211,7 @@ var (
 	})
 	// byLabels is the quotas' label index, through which a quotaSelector resolves every quota, post-filtered by
 	// whether its enforced quota selects the node.
-	byLabels = state.LabelIndexOn[string, *autoscalingv1beta1.CapacityQuota, Derived]()
+	byLabels = state.LabelIndexOn[string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}]()
 	// enforced derives each quota's Enforced from its own spec.
 	enforced = state.SelfDeriverOf(func(_ string, e Entry) state.Object[*autoscalingv1beta1.CapacityQuota] {
 		return state.Object[*autoscalingv1beta1.CapacityQuota]{Object: e.Object}
@@ -235,7 +235,7 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 	w := Writers{Used: state.IssuerOf(Fields.Used, state.OnExpire(permits.CountExpiry(metrics.CapacityQuotaPermitStore)))}
 	// The NodeClaims' Deriver of Used is the first, so it's the one Used's permits are for.
 	inputs := state.SubsetOf(nodeClaims, quotaInputsOf)
-	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, Derived](from, g, state.WithClock(clk),
+	quotas := state.NewObjectStore[string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}](from, g, state.WithClock(clk),
 		state.WithIndex(byEnforced), state.WithIndex(byLabels),
 		state.WithDeriver(state.DeriverOf(inputs, nodeClaimQuotas, nodeClaimQuotaUsage, Fields.Used)),
 		state.WithDeriver(state.DeriverOf(nodes, nodeQuotas, nodeUsage, Fields.Used)),
@@ -247,7 +247,7 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 // builds and cluster.State hands to the provisioner.
 type Writers struct {
 	// Used issues the permits against the CapacityQuotas' limits (Usage).
-	Used *state.Issuer[string, string, *autoscalingv1beta1.CapacityQuota, Derived, nodeclaim.LimitUsage]
+	Used *state.Issuer[string, string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}, nodeclaim.LimitUsage]
 }
 
 // nodeClaimQuotas are the quotas a NodeClaim counts against: those whose enforced selector selects its node. One that's
@@ -331,12 +331,12 @@ func (r *Refusal) Error() string {
 // provisioner, its one writer.
 type Usage struct {
 	quotas Reader
-	used   *state.Issuer[string, string, *autoscalingv1beta1.CapacityQuota, Derived, nodeclaim.LimitUsage]
+	used   *state.Issuer[string, string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}, nodeclaim.LimitUsage]
 }
 
 // NewUsage returns the handle of the permits against the CapacityQuotas' Used, read from quotas and issued through
 // used, Writers.Used.
-func NewUsage(quotas Reader, used *state.Issuer[string, string, *autoscalingv1beta1.CapacityQuota, Derived, nodeclaim.LimitUsage]) *Usage {
+func NewUsage(quotas Reader, used *state.Issuer[string, string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}, nodeclaim.LimitUsage]) *Usage {
 	return &Usage{quotas: quotas, used: used}
 }
 

@@ -42,7 +42,7 @@ var _ = Describe("Nomination", func() {
 	}
 	nominations := func(name string) int {
 		e, _ := s.NodeClaims.Get(name)
-		return e.Derived.Nominations.N
+		return e.Notes.Nominations.N
 	}
 	BeforeEach(func() {
 		s = newSuiteState(testContext())

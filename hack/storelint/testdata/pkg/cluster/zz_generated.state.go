@@ -17,4 +17,4 @@ func (a Inputs) Equal(b Inputs) bool {
 }
 
 // spelledOut is a generated file's, which spells out what it aliases.
-type spelledOut = state.Reader[string, *corev1.Node, nodeclaim.Derived]
+type spelledOut = state.Reader[string, *corev1.Node, nodeclaim.Derived, nodeclaim.Notes]

@@ -75,7 +75,7 @@ var (
 //
 //statelint:builder
 func New(g *state.Gate, from *overlay.Source) *Store {
-	return state.NewObjectStore[types.NamespacedName, *autoscalingv1beta1.CapacityBuffer, Derived](from, g,
+	return state.NewObjectStore[types.NamespacedName, *autoscalingv1beta1.CapacityBuffer, Derived, struct{}](from, g,
 		state.WithIndex(ByPodTemplate), state.WithIndex(ByWorkload))
 }
 

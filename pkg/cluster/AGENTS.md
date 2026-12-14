@@ -95,10 +95,14 @@ may write it, and how controllers start on it.
   `pkg/controllers`, reads through Readers, writes objects through the
   client, and writes cluster state only through the handles of the `Writers`
   `cluster.State` gives it.
-- **Each `+state:permits` and `+state:notes` field has one writer, built with
-  its store.** A kind's builder builds one `Writers` struct beside its store:
-  an `Issuer` (`state.IssuerOf`, with its `OnExpire`) for each permit field and
-  a `Notetaker` (`state.NotetakerOf`) for each note field, attached with
+- **Each `+state:permits` field and each note field has one writer, built with
+  its store.** A kind's `Derived` holds what a rebuild from the objects
+  reproduces, and its permits; its notes are in its `Notes` struct, which the
+  `+state:derived` marker's `notes=` names, read as `e.Notes.X`. A kind's
+  builder builds one `Writers` struct beside its store: an `Issuer`
+  (`state.IssuerOf`, with its `OnExpire`) for each permit field and a
+  `Notetaker` (`state.NotetakerOf`) for each note field, `From` the pods for
+  a NodeClaim's `Nominations`, whose sources are pods, attached with
   `WithIssuer` and `WithNotetaker`, and returns it with the store, such as
   `nodepool.New`'s `nodepool.Writers{Usage, NodeClaims, Disruption,
   DriftWindow, DriftBackoff, Registration}`. `cluster.State` carries them, and
@@ -232,7 +236,7 @@ may write it, and how controllers start on it.
   on the Node's entry alone;
   `Deleting` is derived from its deletion timestamp or terminating instance
   and covers the disruption queue's deletion marks, its permits;
-  `Nominations` is a note field. `Launched`, `Registered`, `InFlight` and `Nominated` are
+  `Nominations` and `BufferPods` are note fields, in its `Notes`. `Launched`, `Registered`, `InFlight` and `Nominated` are
   functions of a `nodeclaim.Entry`. Karpenter notes nothing on unmanaged
   nodes.
 - **Nodes are every Node.** A Node's `Derived` holds the usage of the pods
@@ -266,7 +270,8 @@ may write it, and how controllers start on it.
   `NodeClaims` `WithoutPermits()`, and wakes on a `Source` narrowed to them,
   which fires on their value with or without permits: no field duplicates
   them without permits. `nodepool.Permitted` reads both, a moment apart.
-  `DriftBackoff`, `DriftWindow` and `Registration` are note fields.
+  `DriftBackoff`, `DriftWindow` and `Registration` are note fields, in its
+  `Notes`.
 - **A resource list sums through `state.Resources`**, a pod's requests and
   limits into its Node's, a NodeClaim's capacity into its NodePool's and its
   quotas'. A NodePool's `Usage` and a quota's `Used` are one permitted
@@ -292,8 +297,8 @@ may write it, and how controllers start on it.
   each under its own key (`instancetype.Key`, `instancetype.OfferingKey`).
   `nodeclass.Stores` holds an object store per kind
   `GetSupportedNodeClasses` returns. The feed's progress on each NodeClass,
-  `nodeclass.FeedProgress`, is note fields: `Published`, `Attempted` and
-  `OverlaysEvaluated`, each with one writer on the kind's `Writers`, read with
+  `nodeclass.FeedProgress`, is note fields of the NodeClass's `Notes`:
+  `Published`, `Attempted` and `OverlaysEvaluated`, each with one writer on the kind's `Writers`, read with
   `ProgressOf`, and gone with the NodeClass.
 - **The provider computes, cluster state keeps.** The instance type feed
   (`instancetype.Controller`) is the stores' one writer and the only caller of

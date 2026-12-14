@@ -92,5 +92,5 @@ func BudgetOf(key types.NamespacedName, pdb *policyv1.PodDisruptionBudget) *Budg
 //
 //statelint:builder
 func New(g *state.Gate, from *overlay.Source) *Store {
-	return state.NewObjectStore[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived](from, g, state.WithDeriver(budgets))
+	return state.NewObjectStore[types.NamespacedName, *policyv1.PodDisruptionBudget, Derived, struct{}](from, g, state.WithDeriver(budgets))
 }

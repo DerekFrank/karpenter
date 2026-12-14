@@ -34,13 +34,16 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 )
 
-// Derived are the fields derived about a NodeClass: the instance type feed's progress on it (FeedProgress).
-// Each is a note field of the NodeClass's entry (+state:notes), written by its one writer with a write that
-// reads no other: it goes with the NodeClass, so a NodeClass recreated under the name never reads its predecessor's.
-// Read them with ProgressOf.
+// Derived are the fields derived about a NodeClass: none, since the instance type feed's progress on it (FeedProgress)
+// is in its Notes.
 //
-// +state:derived:store=NodeClass,key=string,object=status.Object
-type Derived struct {
+// +state:derived:store=NodeClass,key=string,object=status.Object,notes=Notes
+type Derived struct{}
+
+// Notes are the instance type feed's progress on a NodeClass (FeedProgress). Each is a note field of the NodeClass's
+// entry (+state:notes), written by its one writer with a write that reads no other: it goes with the NodeClass, so a
+// NodeClass recreated under the name never reads its predecessor's. Read them with ProgressOf.
+type Notes struct {
 	// Published is FeedProgress.Published, noted by instancetype.Publisher, through Feed.
 	//
 	// +state:notes
@@ -87,12 +90,12 @@ type FeedProgress struct {
 
 // ProgressOf returns the feed's progress on the NodeClass of e.
 func ProgressOf(e Entry) FeedProgress {
-	return FeedProgress{Published: int64(e.Derived.Published), Attempted: int64(e.Derived.Attempted),
-		OverlaysEvaluated: int64(e.Derived.OverlaysEvaluated)}
+	return FeedProgress{Published: int64(e.Notes.Published), Attempted: int64(e.Notes.Attempted),
+		OverlaysEvaluated: int64(e.Notes.OverlaysEvaluated)}
 }
 
 // GenerationNotetaker is the writer of a note field of a NodeClass's entry, noted for the NodeClass by its name.
-type GenerationNotetaker = state.Notetaker[string, string, status.Object, Derived, Generation]
+type GenerationNotetaker = state.Notetaker[string, string, status.Object, Derived, Notes, Generation]
 
 // Writers are the writers of one kind's NodeClasses' note fields, each field's one writer, which New attaches to the
 // kind's store.
@@ -135,7 +138,7 @@ func New(g *state.Gate, clk clock.Clock, sources func(client.Object) *overlay.So
 	for _, example := range kinds {
 		w := Writers{Published: state.NotetakerOf(Fields.Published), Attempted: state.NotetakerOf(Fields.Attempted),
 			OverlaysEvaluated: state.NotetakerOf(Fields.OverlaysEvaluated)}
-		store := state.NewObjectStore[string, status.Object, Derived](sources(example), g, state.WithName(object.GVK(example).Kind),
+		store := state.NewObjectStore[string, status.Object, Derived, Notes](sources(example), g, state.WithName(object.GVK(example).Kind),
 			state.WithClock(clk), state.WithNotetaker(w.Published), state.WithNotetaker(w.Attempted),
 			state.WithNotetaker(w.OverlaysEvaluated))
 		n.kinds = append(n.kinds, Kind{Store: store, GroupKind: object.GVK(example).GroupKind(), Writers: w})

@@ -68,12 +68,12 @@ func oneActive(NodeClaimCounts, bool) NodeClaimCounts { return NodeClaimCounts{A
 // NodeClaims about to be created: the static NodePools' replicas and their replacements. It's shared by static
 // provisioning and disruption, so cluster.New makes it of Writers.NodeClaims and hands it to both.
 type Replicas struct {
-	issuer *state.Issuer[string, string, *v1.NodePool, Derived, NodeClaimCounts]
+	issuer *state.Issuer[string, string, *v1.NodePool, Derived, Notes, NodeClaimCounts]
 }
 
 // NewReplicas returns the handle of the permits against the NodePools' NodeClaims counts, issued through issuer,
 // Writers.NodeClaims.
-func NewReplicas(issuer *state.Issuer[string, string, *v1.NodePool, Derived, NodeClaimCounts]) *Replicas {
+func NewReplicas(issuer *state.Issuer[string, string, *v1.NodePool, Derived, Notes, NodeClaimCounts]) *Replicas {
 	return &Replicas{issuer: issuer}
 }
 
@@ -137,11 +137,11 @@ func (n *Replicas) RequestReplacementPermits(nodePoolName string, replicas, limi
 // Usage is the handle of the permits against the NodePools' Usage, their resource limits, for NodeClaims about to be
 // created, for the provisioner, its one writer.
 type Usage struct {
-	issuer *state.Issuer[string, string, *v1.NodePool, Derived, nodeclaim.LimitUsage]
+	issuer *state.Issuer[string, string, *v1.NodePool, Derived, Notes, nodeclaim.LimitUsage]
 }
 
 // NewUsage returns the handle of the permits against the NodePools' Usage, issued through issuer, Writers.Usage.
-func NewUsage(issuer *state.Issuer[string, string, *v1.NodePool, Derived, nodeclaim.LimitUsage]) *Usage {
+func NewUsage(issuer *state.Issuer[string, string, *v1.NodePool, Derived, Notes, nodeclaim.LimitUsage]) *Usage {
 	return &Usage{issuer: issuer}
 }
 

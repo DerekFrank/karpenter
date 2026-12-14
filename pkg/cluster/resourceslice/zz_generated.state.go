@@ -8,16 +8,16 @@ import (
 )
 
 // Entry is an entry of the ResourceSlice store: a *resourcev1.ResourceSlice and its Derived.
-type Entry = state.Entry[*resourcev1.ResourceSlice, Derived]
+type Entry = state.Entry[*resourcev1.ResourceSlice, Derived, struct{}]
 
 // Reader reads the ResourceSlice store.
-type Reader = state.Reader[string, *resourcev1.ResourceSlice, Derived]
+type Reader = state.Reader[string, *resourcev1.ResourceSlice, Derived, struct{}]
 
 // Store is the ResourceSlice store and its writes.
-type Store = state.Store[string, *resourcev1.ResourceSlice, Derived]
+type Store = state.Store[string, *resourcev1.ResourceSlice, Derived, struct{}]
 
 // Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
-// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
-// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
+// +state:permits, which an Issuer issues permits on, and a state.DerivedField, which only Derivers
+// write, for any other.
 var Fields = struct {
 }{}

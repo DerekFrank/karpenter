@@ -9,26 +9,26 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/pvc"
 )
 
-// Entry is an entry of the Pod store: a *corev1.Pod and its Derived.
-type Entry = state.Entry[*corev1.Pod, Derived]
+// Entry is an entry of the Pod store: a *corev1.Pod, its Derived and its Notes.
+type Entry = state.Entry[*corev1.Pod, Derived, Notes]
 
 // Reader reads the Pod store.
-type Reader = state.Reader[types.NamespacedName, *corev1.Pod, Derived]
+type Reader = state.Reader[types.NamespacedName, *corev1.Pod, Derived, Notes]
 
 // Store is the Pod store and its writes.
-type Store = state.Store[types.NamespacedName, *corev1.Pod, Derived]
+type Store = state.Store[types.NamespacedName, *corev1.Pod, Derived, Notes]
 
-// Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
-// +state:permits, which an Issuer issues permits on, a state.NoteField for one marked +state:notes, which a
-// Notetaker writes, and a state.DerivedField, which only Derivers write, for any other.
+// Fields are Derived's fields, by slot, in declaration order, and then Notes's: a state.PermitField for
+// one marked +state:permits, which an Issuer issues permits on, a state.DerivedField, which only
+// Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each of Notes's.
 var Fields = struct {
-	Volumes    state.DerivedField[types.NamespacedName, *corev1.Pod, Derived, state.Map[types.NamespacedName, pvc.Driver]]
-	Progress   state.NoteField[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Progress]
-	Scheduling state.NoteField[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, SchedulingFields]
+	Volumes    state.DerivedField[types.NamespacedName, *corev1.Pod, Derived, Notes, state.Map[types.NamespacedName, pvc.Driver]]
+	Progress   state.NoteField[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, Progress]
+	Scheduling state.NoteField[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived, Notes, SchedulingFields]
 }{
-	Volumes:    state.DerivedFieldAt[types.NamespacedName, *corev1.Pod](0, "pod.Derived.Volumes", func(d *Derived) *state.Map[types.NamespacedName, pvc.Driver] { return &d.Volumes }, func(a, b state.Map[types.NamespacedName, pvc.Driver]) bool { return a == b }),
-	Progress:   state.NoteFieldAt[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived](1, "pod.Derived.Progress", func(d *Derived) *Progress { return &d.Progress }),
-	Scheduling: state.NoteFieldAt[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived](2, "pod.Derived.Scheduling", func(d *Derived) *SchedulingFields { return &d.Scheduling }),
+	Volumes:    state.DerivedFieldAt[types.NamespacedName, *corev1.Pod, Notes](0, "pod.Derived.Volumes", func(d *Derived) *state.Map[types.NamespacedName, pvc.Driver] { return &d.Volumes }, func(a, b state.Map[types.NamespacedName, pvc.Driver]) bool { return a == b }),
+	Progress:   state.NoteFieldAt[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived](1, "pod.Notes.Progress", func(n *Notes) *Progress { return &n.Progress }),
+	Scheduling: state.NoteFieldAt[types.NamespacedName, types.NamespacedName, *corev1.Pod, Derived](2, "pod.Notes.Scheduling", func(n *Notes) *SchedulingFields { return &n.Scheduling }),
 }
 
 // Equal reports whether a and b are equal, field by field.
