@@ -22,7 +22,6 @@ import (
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
-	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -273,25 +272,23 @@ var _ = Describe("Counter", func() {
 		It("should reconcile a NodePool when one of its NodeClaims launches, and when it's deleted", func() {
 			capacity := nodeClaim.Status.Capacity
 			nodeClaim.Status.Capacity = nil
-			// An unlaunched NodeClaim counts nothing toward its NodePool's usage, so its creation moves nothing.
 			ExpectApplied(ctx, env.Client, nodeClaim)
+			expectQueued()
 			nodeClaim.Status.Capacity = capacity
 			ExpectApplied(ctx, env.Client, nodeClaim)
 			expectQueued()
 			ExpectDeleted(ctx, env.Client, nodeClaim)
 			expectQueued()
 		})
-		It("should reconcile a NodePool when a NodeClaim launches as it was permitted, which moves only its usage without permits", func() {
+		It("should reconcile a NodePool when a NodeClaim launches as it was permitted, which moves only its status resources", func() {
 			held := resources.WithNode(nodeClaim.Status.Capacity)
 			hold := usage.RequestPermit(nodeClaim.Name, nodePool.Name,
 				corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100")}, held, nil)
 			Expect(hold).ToNot(BeNil())
 			DeferCleanup(hold.Surrender)
-			expectQueued()
 			ExpectApplied(ctx, env.Client, nodeClaim)
 			Eventually(func(g Gomega) {
-				e, _ := nodePools.Get(nodePool.Name, state.WithoutPermits())
-				g.Expect(e.Derived.Usage.Resources).To(BeComparableTo(held), "without permits, the launched NodeClaim")
+				g.Expect(statetest.DerivedOf(nodePools.Reader, nodePool.Name).Resources.Resources).To(BeComparableTo(held), "the launched NodeClaim")
 			}).Should(Succeed())
 			Expect(statetest.DerivedOf(nodePools.Reader, nodePool.Name).Usage.Resources).To(BeComparableTo(held), "held, as it was")
 			expectQueued()

@@ -195,10 +195,16 @@ func recountNodePools(s State) map[string]nodepool.Derived {
 		disrupted := lo.ContainsBy(nc.Status.Conditions, func(c status.Condition) bool {
 			return c.Type == v1.ConditionTypeDisruptionReason && c.Status == metav1.ConditionTrue
 		})
-		// Usage: every NodeClaim's status.capacity and one node, until it's deleting or disrupted.
+		// Resources: every NodeClaim's status.capacity and one node, until it's deleting or disrupted; Usage: alike, once
+		// it has launched, a resource in its status.capacity besides a node.
 		if nc.DeletionTimestamp.IsZero() && !disrupted {
+			counted := resources.Merge(nc.Status.Capacity, corev1.ResourceList{resources.Node: resource.MustParse("1")})
+			launched := lo.SomeBy(lo.Keys(nc.Status.Capacity), func(name corev1.ResourceName) bool { return name != resources.Node })
 			update(pool, func(n nodepool.Derived) nodepool.Derived {
-				n.Usage.Resources = resources.Merge(n.Usage.Resources, nc.Status.Capacity, corev1.ResourceList{resources.Node: resource.MustParse("1")})
+				n.Resources.Resources = resources.Merge(n.Resources.Resources, counted)
+				if launched {
+					n.Usage.Resources = resources.Merge(n.Usage.Resources, counted)
+				}
 				return n
 			})
 		}
@@ -266,6 +272,7 @@ var nodePoolFieldsEquality = func() conversion.Equalities {
 // nonzeroFields drops the zero quantities a sum leaves, so that fields compare by what they count.
 func nonzeroFields(f nodepool.Derived) nodepool.Derived {
 	f.Usage.Resources = lo.OmitBy(f.Usage.Resources, func(_ corev1.ResourceName, q resource.Quantity) bool { return q.IsZero() })
+	f.Resources.Resources = lo.OmitBy(f.Resources.Resources, func(_ corev1.ResourceName, q resource.Quantity) bool { return q.IsZero() })
 	return f
 }
 

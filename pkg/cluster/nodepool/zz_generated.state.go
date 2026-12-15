@@ -26,12 +26,14 @@ func (x Disruption) Update(f Disruption, prev Disruption) Disruption {
 
 // Equal reports whether a and b are equal, field by field.
 func (a Disrupting) Equal(b Disrupting) bool {
-	return a.N == b.N
+	return a.N == b.N &&
+		a.NotReady == b.NotReady
 }
 
 // Update returns f with x in place of prev, field by field: the zero Disrupting contributes nothing.
 func (x Disrupting) Update(f Disrupting, prev Disrupting) Disrupting {
 	f.N = f.N + (x.N - prev.N)
+	f.NotReady = f.NotReady + (x.NotReady - prev.NotReady)
 	return f
 }
 
@@ -65,6 +67,7 @@ type Store = state.Store[string, *v1.NodePool, Derived, Notes]
 // of Notes's, with the contribution each Jot takes.
 var Fields = struct {
 	Usage        state.PermitField[string, string, *v1.NodePool, Derived, Notes, nodeclaim.LimitUsage]
+	Resources    state.DerivedField[string, *v1.NodePool, Derived, Notes, nodeclaim.LimitUsage]
 	NodeClaims   state.PermitField[string, string, *v1.NodePool, Derived, Notes, NodeClaimCounts]
 	Disruption   state.DerivedField[string, *v1.NodePool, Derived, Notes, Disruption]
 	Disrupting   state.PermitField[string, string, *v1.NodePool, Derived, Notes, Disrupting]
@@ -75,12 +78,13 @@ var Fields = struct {
 	Registration state.NoteField[string, *v1.NodePool, Derived, Notes, Registration, RegistrationRecord]
 }{
 	Usage:        state.PermitFieldAt[string, string, *v1.NodePool, Notes](0, "nodepool.Derived.Usage", func(d *Derived) *nodeclaim.LimitUsage { return &d.Usage }),
-	NodeClaims:   state.PermitFieldAt[string, string, *v1.NodePool, Notes](1, "nodepool.Derived.NodeClaims", func(d *Derived) *NodeClaimCounts { return &d.NodeClaims }),
-	Disruption:   state.DerivedFieldAt[string, *v1.NodePool, Notes](2, "nodepool.Derived.Disruption", func(d *Derived) *Disruption { return &d.Disruption }, func(a, b Disruption) bool { return a.Equal(b) }),
-	Disrupting:   state.PermitFieldAt[string, string, *v1.NodePool, Notes](3, "nodepool.Derived.Disrupting", func(d *Derived) *Disrupting { return &d.Disrupting }),
-	Drifted:      state.DerivedFieldAt[string, *v1.NodePool, Notes](4, "nodepool.Derived.Drifted", func(d *Derived) *int { return &d.Drifted }, func(a, b int) bool { return a == b }),
-	Cost:         state.DerivedFieldAt[string, *v1.NodePool, Notes](5, "nodepool.Derived.Cost", func(d *Derived) *nodeclaim.Cost { return &d.Cost }, func(a, b nodeclaim.Cost) bool { return a == b }),
-	NodeHealth:   state.DerivedFieldAt[string, *v1.NodePool, Notes](6, "nodepool.Derived.NodeHealth", func(d *Derived) *node.Counts { return &d.NodeHealth }, func(a, b node.Counts) bool { return a.Equal(b) }),
+	Resources:    state.DerivedFieldAt[string, *v1.NodePool, Notes](1, "nodepool.Derived.Resources", func(d *Derived) *nodeclaim.LimitUsage { return &d.Resources }, func(a, b nodeclaim.LimitUsage) bool { return a.Equal(b) }),
+	NodeClaims:   state.PermitFieldAt[string, string, *v1.NodePool, Notes](2, "nodepool.Derived.NodeClaims", func(d *Derived) *NodeClaimCounts { return &d.NodeClaims }),
+	Disruption:   state.DerivedFieldAt[string, *v1.NodePool, Notes](3, "nodepool.Derived.Disruption", func(d *Derived) *Disruption { return &d.Disruption }, func(a, b Disruption) bool { return a.Equal(b) }),
+	Disrupting:   state.PermitFieldAt[string, string, *v1.NodePool, Notes](4, "nodepool.Derived.Disrupting", func(d *Derived) *Disrupting { return &d.Disrupting }),
+	Drifted:      state.DerivedFieldAt[string, *v1.NodePool, Notes](5, "nodepool.Derived.Drifted", func(d *Derived) *int { return &d.Drifted }, func(a, b int) bool { return a == b }),
+	Cost:         state.DerivedFieldAt[string, *v1.NodePool, Notes](6, "nodepool.Derived.Cost", func(d *Derived) *nodeclaim.Cost { return &d.Cost }, func(a, b nodeclaim.Cost) bool { return a == b }),
+	NodeHealth:   state.DerivedFieldAt[string, *v1.NodePool, Notes](7, "nodepool.Derived.NodeHealth", func(d *Derived) *node.Counts { return &d.NodeHealth }, func(a, b node.Counts) bool { return a.Equal(b) }),
 	DriftBackoff: state.NoteFieldAt[string, *v1.NodePool, Derived, DriftFailure](0, "nodepool.Notes.DriftBackoff", func(n *Notes) *DriftBackoff { return &n.DriftBackoff }, func(a, b DriftBackoff) bool { return a.Equal(b) }),
 	Registration: state.NoteFieldAt[string, *v1.NodePool, Derived, RegistrationRecord](1, "nodepool.Notes.Registration", func(n *Notes) *Registration { return &n.Registration }, func(a, b Registration) bool { return a.Equal(b) }),
 }

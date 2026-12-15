@@ -23,9 +23,11 @@ type Store = state.Store[string, *autoscalingv1beta1.CapacityQuota, Derived, str
 var Fields = struct {
 	Enforced state.DerivedField[string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}, *Quota]
 	Used     state.PermitField[string, string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}, nodeclaim.LimitUsage]
+	Counted  state.DerivedField[string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}, nodeclaim.LimitUsage]
 }{
 	Enforced: state.DerivedFieldAt[string, *autoscalingv1beta1.CapacityQuota, struct{}](0, "capacityquota.Derived.Enforced", func(d *Derived) **Quota { return &d.Enforced }, func(a, b *Quota) bool { return a == b }),
 	Used:     state.PermitFieldAt[string, string, *autoscalingv1beta1.CapacityQuota, struct{}](1, "capacityquota.Derived.Used", func(d *Derived) *nodeclaim.LimitUsage { return &d.Used }),
+	Counted:  state.DerivedFieldAt[string, *autoscalingv1beta1.CapacityQuota, struct{}](2, "capacityquota.Derived.Counted", func(d *Derived) *nodeclaim.LimitUsage { return &d.Counted }, func(a, b nodeclaim.LimitUsage) bool { return a.Equal(b) }),
 }
 
 // Equal reports whether a and b are equal, field by field.

@@ -50,7 +50,13 @@ type Disruption struct {
 // the permit RequestDisruptionPermit issued for it in the commit that counts it.
 //
 // +state:contribution=sum
-type Disrupting struct{ N int }
+type Disrupting struct {
+	N int
+	// NotReady is what the permits count against Disruption.NotReady: minus one for each NodeClaim permitted that
+	// Disruption counts as not Ready, which, once it's disrupting, it counts in N alone, so that a permitted NodeClaim
+	// counts once toward a budget, as it does once it's disrupting. A NodeClaim's own contribution is zero.
+	NotReady int
+}
 
 // countsForDisruption returns whether a NodeClaim counts toward its NodePool's disruption budgets. A rebooted
 // NodeClaim counts until it re-initializes, though it's uninitialized from the reboot's issuance until then. A

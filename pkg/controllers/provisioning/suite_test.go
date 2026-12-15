@@ -38,7 +38,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/metrics"
 
 	"github.com/awslabs/operatorpkg/object"
-	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -1419,9 +1418,8 @@ var _ = Describe("Provisioning", func() {
 				fields := statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name)
 				Expect(nodepool.Permitted(cs.NodePools.Reader, nodePool.Name)).To(HaveKey(corev1.ResourceCPU))
 				Expect(fields.Usage.Resources[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
-				// Without permits, the unlaunched NodeClaim counts nothing.
-				without, _ := cs.NodePools.Get(nodePool.Name, state.WithoutPermits())
-				Expect(without.Derived.Usage.Resources).ToNot(HaveKey(resources.Node))
+				// Its status counts the unlaunched NodeClaim as a node.
+				Expect(fields.Resources.Resources[resources.Node]).To(BeComparableTo(resource.MustParse("1")))
 			})
 			It("should count a NodeClaim's launched capacity in place of its reservation once it launches", func() {
 				results := ExpectProvisionedResults(ctx, env.Client, prov, pod())

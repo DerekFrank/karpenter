@@ -94,9 +94,9 @@ func (c *Controller) Name() string {
 
 func (c *Controller) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, c.Name())
-	// The NodePool is the store's own, which the controller only reads: it patches a copy. Its usage is what its
-	// NodeClaims count, without the permits for NodeClaims about to be created.
-	nodePool, ok := c.nodePools.Get(req.Name, state.WithoutPermits())
+	// The NodePool is the store's own, which the controller only reads: it patches a copy. Its Resources are what its
+	// NodeClaims count by their status.capacity, without the permits for NodeClaims about to be created.
+	nodePool, ok := c.nodePools.Get(req.Name)
 	if !ok {
 		c.patched.Delete(req.Name)
 		return reconcile.Result{}, nil
@@ -134,19 +134,16 @@ type published struct {
 	Nodes     *int64
 }
 
-// statusOf returns the status the controller publishes for a NodePool, of its entry read WithoutPermits: its Usage over
-// BaseResources, the status.capacity of each NodeClaim that isn't deleting and one resources.Node each, and its node
+// statusOf returns the status the controller publishes for a NodePool: its Resources over BaseResources, the status.capacity of each NodeClaim that isn't deleting and one resources.Node each, and its node
 // count.
 func statusOf(nodePool clusternodepool.Entry) published {
-	res := lo.Assign(BaseResources, nodePool.Derived.Usage.Resources)
+	res := lo.Assign(BaseResources, nodePool.Derived.Resources.Resources)
 	nodes := res[resources.Node]
 	return published{Resources: res, Nodes: new(nodes.Value())}
 }
 
-// wakeInputs is what Reconcile reads of a NodePool's entry: whether it's managed, its Usage, and the status it
-// publishes from it. The status terms reconcile a NodePool whose status something else wrote. The Source compares
-// Usage with and without permits, and Reconcile reads it without, so a NodeClaim that launches as it was permitted,
-// which moves only the value without permits, wakes it.
+// wakeInputs is what Reconcile reads of a NodePool's entry: whether it's managed, its Resources, and the status it
+// publishes from them. The status terms reconcile a NodePool whose status something else wrote.
 //
 // +state:equal
 type wakeInputs struct {
@@ -160,7 +157,7 @@ func (c *Controller) wakes() source.SyncingSource {
 	return c.nodePools.Source(state.SubsetOf(c.nodePools.Reader, func(_ string, e clusternodepool.Entry) wakeInputs {
 		return wakeInputs{
 			managed: nodepoolutils.IsManaged(e.Object, c.cloudProvider),
-			usage:   e.Derived.Usage.Resources,
+			usage:   e.Derived.Resources.Resources,
 			status:  published{Resources: e.Object.Status.Resources, Nodes: e.Object.Status.Nodes},
 		}
 	}))

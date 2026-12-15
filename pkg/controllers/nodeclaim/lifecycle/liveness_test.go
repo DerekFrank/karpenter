@@ -35,7 +35,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
-	nodeclaimlifecycle "sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 )
@@ -190,8 +190,8 @@ var _ = Describe("Liveness", func() {
 		ExpectExists(ctx, env.Client, nodeClaim)
 	})
 	It("should respect a custom launch timeout configured via the LaunchTimeout var", func() {
-		nodeclaimlifecycle.LaunchTimeout = 45 * time.Second
-		DeferCleanup(func() { nodeclaimlifecycle.LaunchTimeout = 5 * time.Minute })
+		clusternodeclaim.LaunchTimeout = 45 * time.Second
+		DeferCleanup(func() { clusternodeclaim.LaunchTimeout = 5 * time.Minute })
 		nodeClaim := test.NodeClaim(v1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{
 				Labels: map[string]string{

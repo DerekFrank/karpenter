@@ -31,9 +31,14 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 )
 
-// PermitTTL bounds how long a permit against a NodePool or a CapacityQuota for a NodeClaim lasts when the NodeClaim
-// never counts in its place, such as one whose caller dropped it, or whose create failed ambiguously.
+// PermitTTL bounds how long a permit of a NodeClaim's replica or disruption lasts when the NodeClaim never counts in its
+// place, such as one whose caller dropped it, or whose create failed ambiguously.
 const PermitTTL = 2 * time.Minute
+
+// LimitPermitTTL is how long a permit against a NodePool's or a CapacityQuota's limits for a NodeClaim lasts: the
+// nodeclaim.LaunchTimeout after which Karpenter gives up on a NodeClaim that hasn't launched and deletes it, so that a
+// NodeClaim counts against limits, by its permit and then by its launched capacity, for as long as it can exist.
+func LimitPermitTTL() time.Duration { return nodeclaim.LaunchTimeout }
 
 // ReplicaPermit is the permit of one node against a static NodePool's node limit and replicas for the NodeClaim
 // NodeClaimName, which a caller is about to create, until the NodePool's NodeClaims count that NodeClaim in its place.
@@ -144,7 +149,7 @@ type Usage struct {
 }
 
 // NewUsage returns the handle of the permits against the NodePools' Usage, issued through issuer, Writers.Usage, each
-// until PermitTTL from now on clk.
+// until LimitPermitTTL from now on clk.
 func NewUsage(clk clock.Clock, issuer *state.Issuer[string, string, *v1.NodePool, Derived, Notes, nodeclaim.LimitUsage]) *Usage {
 	return &Usage{clock: clk, issuer: issuer}
 }
@@ -153,23 +158,26 @@ func NewUsage(clk clock.Clock, issuer *state.Issuer[string, string, *v1.NodePool
 // contribution of the NodeClaim nodeClaimName, which a caller is about to create, to its NodePool's Usage, without
 // Usage exceeding a limit, and returns the permit, or nil if it doesn't fit or the store doesn't hold the NodePool.
 // Once the NodeClaim counts its launched capacity, its own contribution replaces the permit in the commit that counts
-// it; a NodeClaim that's deleting before it launches counts nothing, so its permit lingers until it goes or PermitTTL
+// it; a NodeClaim that's deleting before it launches counts nothing, so its permit lingers until it goes or LimitPermitTTL
 // passes. replacing names NodeClaims that count now and stop counting before the new one launches, such as the
 // candidates a disruption command replaces, so what they count is credited. The caller Surrenders the permit if the
-// create definitely failed, and otherwise leaves it to PermitTTL.
+// create definitely failed, and otherwise leaves it to LimitPermitTTL.
 func (n *Usage) RequestPermit(nodeClaimName, nodePoolName string, limits, value corev1.ResourceList, replacing []string) *state.Permit {
 	// A refused Issue returns a nil permit.
 	permit, _, _ := n.issuer.Issue(nodeClaimName, []string{nodePoolName},
 		func(nodeclaim.LimitUsage, bool) nodeclaim.LimitUsage { return nodeclaim.LimitUsage{Resources: value} },
 		replacing, func(_ string, e Entry) bool {
 			return e.Object != nil && permits.WithinLimits(limits, e.Derived.Usage.Resources)
-		}, state.Until(n.clock.Now().Add(PermitTTL)))
+		}, state.Until(n.clock.Now().Add(LimitPermitTTL())))
 	return permit
 }
 
-// oneDisrupting is the permit of a NodeClaim about to be disrupted against its NodePool's Disrupting count: one node, as
-// the NodeClaim counts once cluster state sees its deletion mark or its reboot.
-func oneDisrupting(Disrupting, bool) Disrupting { return Disrupting{N: 1} }
+// oneDisrupting returns the permit of a NodeClaim about to be disrupted against its NodePool's Disrupting count, whose
+// contribution to the NodePool's Disruption is d: one node, as the NodeClaim counts once cluster state sees its deletion
+// mark or its reboot, less the not Ready one it counts until then, which it stops counting once it's disrupting.
+func oneDisrupting(d Disruption) func(Disrupting, bool) Disrupting {
+	return func(Disrupting, bool) Disrupting { return Disrupting{N: 1, NotReady: -d.NotReady} }
+}
 
 // RequestDisruptionPermit requests a permit of the NodeClaim nodeClaimName as one node disrupting in its NodePool's
 // Disrupting count, for ttl, or until it's surrendered for a ttl of 0, for a caller about to disrupt it: to mark it for deletion
@@ -196,21 +204,18 @@ func (d *Deletion) RequestDisruptionPermit(nodeClaimName string, ttl time.Durati
 		return &state.Permit{}
 	}
 	// A refused Issue returns a nil permit.
-	permit, _, _ := d.disruption.Issue(nodeClaimName, []string{nodePoolName}, oneDisrupting, nil,
+	// The NodeClaim's not Ready count is read with it, a moment before the Issue: a Node whose readiness changes between
+	// the two, or while the permit lasts, counts once more or once less toward the budget until its disruption counts.
+	permit, _, _ := d.disruption.Issue(nodeClaimName, []string{nodePoolName}, oneDisrupting(nodeClaimDisruptionOf(nodeClaimName, e)), nil,
 		func(_ string, e Entry) bool { return allows(e) }, permits.For(d.clock, ttl)...)
 	return permit
 }
 
 // Permitted returns what counts against the NodePool name's resource limits beyond what its NodeClaims count by their
-// status.capacity: its Usage less its Usage WithoutPermits, which is the most each NodeClaim permitted, or in flight,
-// could launch with, less the resources.Node one that exists counts already. It drops the resources no permit counts.
-//
-// It reads the Usage twice, without permits and then with them, a moment apart, so a change between the reads, such
-// as a permit issued or a NodeClaim launching, can count in one and not the other, off by that change and never below
-// nothing. Its reader plans around it, such as the scheduler's remaining resources, and admits against the Usage
-// itself, under the store's lock (RequestPermit).
+// status.capacity: its Usage less its Resources, which is the most each NodeClaim permitted, or in flight, could launch
+// with, less the resources.Node one that exists counts already. It drops the resources no permit counts. It reads both
+// from one entry, so they agree.
 func Permitted(nodePools Reader, name string) corev1.ResourceList {
-	without, _ := nodePools.Get(name, state.WithoutPermits())
-	with, _ := nodePools.Get(name)
-	return permits.Beyond(with.Derived.Usage.Resources, without.Derived.Usage.Resources)
+	e, _ := nodePools.Get(name)
+	return permits.Beyond(e.Derived.Usage.Resources, e.Derived.Resources.Resources)
 }

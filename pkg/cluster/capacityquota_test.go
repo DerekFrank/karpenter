@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
+	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
@@ -71,6 +72,11 @@ var _ = Describe("CapacityQuota", func() {
 		e, _ := quotas().Get(name, state.WithoutPermits())
 		return e.Derived.Used.Resources
 	}
+	// counted is the quota's Counted: what its NodeClaims and Nodes count by their status.capacity, an unlaunched
+	// NodeClaim as a node.
+	counted := func(name string) corev1.ResourceList {
+		return statetest.DerivedOf(quotas().Reader, name).Counted.Resources
+	}
 	reserved := func(name string) corev1.ResourceList {
 		return capacityquota.Permitted(quotas().Reader, name)
 	}
@@ -99,13 +105,16 @@ var _ = Describe("CapacityQuota", func() {
 		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("4"))
 		Eventually(func() corev1.ResourceList { return used("b") }).Should(BeEmpty())
 	})
-	It("should count a NodeClaim that hasn't launched against no quota, even one it may match", func() {
+	It("should count a NodeClaim that hasn't launched as a node against every quota it may match, and against no limit", func() {
 		putQuota(capacityQuota("zone-1", &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelTopologyZone: "test-zone-1"}}, "8"))
 		putQuota(capacityQuota("b", team("b"), "8"))
-		// The zone is open, so it may launch in test-zone-1, but until it launches it counts nothing.
+		// The zone is open, so it may launch in test-zone-1; it has no team label, so it won't be team b's.
 		apply(quotaNodeClaim("nc", "", ""))
-		Eventually(func() bool { _, ok := s.NodeClaims.Get("nc"); return ok }).Should(BeTrue())
-		Consistently(func() corev1.ResourceList { return used("zone-1") }).Should(BeEmpty())
+		Eventually(func() corev1.ResourceList { return counted("zone-1") }).Should(HaveLen(1))
+		Eventually(func() resource.Quantity { return counted("zone-1")[resources.Node] }).Should(BeComparableTo(resource.MustParse("1")))
+		Expect(counted("b")).To(BeEmpty())
+		// Until it launches, it counts nothing against a limit, where its permit counts in its place.
+		Expect(used("zone-1")).To(BeEmpty())
 		Expect(used("b")).To(BeEmpty())
 	})
 	It("should stop counting a NodeClaim once it's disrupted", func() {
@@ -298,9 +307,10 @@ var _ = Describe("CapacityQuota", func() {
 		Expect(reservation).ToNot(BeNil())
 		apply(quotaNodeClaim("nc", "a", ""))
 		Eventually(func() string { return cpuOf(reserved("a")).String() }).Should(Equal("8"))
-		// The NodeClaim counts nothing until it launches, so what's permitted for it, its resources.Node too, is held.
-		Expect(without("a")).To(BeEmpty())
-		Expect(reserved("a")).To(HaveKey(resources.Node))
+		// The NodeClaim counts its resources.Node alone, as what's permitted for it does, so Permitted drops the resources.Node
+		// it holds none of beyond it.
+		Expect(counted("a")).To(HaveKey(resources.Node))
+		Expect(reserved("a")).ToNot(HaveKey(resources.Node))
 
 		apply(quotaNodeClaim("nc", "a", "2"))
 		Eventually(func() string { return cpuOf(used("a")).String() }).Should(Equal("2"))
@@ -330,7 +340,7 @@ var _ = Describe("CapacityQuota", func() {
 		remove(quotaNodeClaim("nc", "a", ""))
 		Eventually(func() corev1.ResourceList { return used("a") }).Should(BeEmpty(), "permitted for a NodeClaim that went")
 	})
-	DescribeTable("should end a permit whose NodeClaim starts deleting before it launches",
+	DescribeTable("should keep a permit whose NodeClaim starts deleting before it launches until the NodeClaim goes or its Until",
 		func(startDeleting func(*v1.NodeClaim)) {
 			putQuota(capacityQuota("a", team("a"), "8"))
 			reservation, _ := QuotaUsage(s).RequestPermit("nc", teamA, nodeResources("8"), nil)
@@ -338,8 +348,14 @@ var _ = Describe("CapacityQuota", func() {
 			apply(quotaNodeClaim("nc", "a", ""))
 			Eventually(func() string { return cpuOf(reserved("a")).String() }).Should(Equal("8"))
 			startDeleting(quotaNodeClaim("nc", "a", ""))
-			Eventually(func() corev1.ResourceList { return used("a") }).Should(BeEmpty(), "permitted for a NodeClaim that won't launch")
-			Eventually(func() corev1.ResourceList { return reserved("a") }).Should(BeEmpty())
+			Eventually(func() corev1.ResourceList { return counted("a") }).Should(BeEmpty())
+			Expect(cpuOf(used("a")).String()).To(Equal("8"), "ended the permit of a NodeClaim that's deleting")
+			Expect(reserved("a")).To(BeComparableTo(nodeResources("8")))
+			env.Clock.Step(nodepool.LimitPermitTTL() - 1)
+			Expect(cpuOf(used("a")).String()).To(Equal("8"), "ended the permit before its Until")
+			env.Clock.Step(1)
+			Expect(used("a")).To(BeEmpty())
+			Expect(reserved("a")).To(BeEmpty())
 		},
 		Entry("when it's disrupted", func(nc *v1.NodeClaim) {
 			nc.Status.Conditions = []status.Condition{{Type: v1.ConditionTypeDisruptionReason, Status: metav1.ConditionTrue, Reason: "Drifted", LastTransitionTime: metav1.Now()}}

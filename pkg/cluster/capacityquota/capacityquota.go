@@ -58,12 +58,14 @@ type Derived struct {
 	// registers, and by its Node's labels from then on. A NodeClaim stops counting once it has a deletionTimestamp or
 	// its DisruptionReason condition is true, as it does in nodepool.Fields.Usage. A NodeClaim a controller is permitted
 	// (RequestPermit) counts its permit in its place until it counts a capacity: the most it could launch with, and one
-	// resources.Node, against every quota it may match. Admission reads only this. Read WithoutPermits, it's what the
-	// NodeClaims and Nodes count by their status.capacity alone, and Used less it is what's permitted for NodeClaims
-	// that don't count their launched capacity yet (Permitted).
+	// resources.Node, against every quota it may match. Admission reads only this.
 	//
 	// +state:permits
 	Used nodeclaim.LimitUsage
+	// Counted is what the NodeClaims and Nodes Used counts count by their status.capacity alone, a NodeClaim in flight
+	// counting one resources.Node (nodeclaim.NodeClaimStatusUsage), against the same quotas. Used less it is what's
+	// permitted for NodeClaims about to be created or in flight (Permitted).
+	Counted nodeclaim.LimitUsage
 }
 
 // Quota is a CapacityQuota as Karpenter enforces it: its limits and selector, built once per generation of the
@@ -178,6 +180,11 @@ func nodeClaimQuotaUsage(_ string, q quotaInputs) nodeclaim.LimitUsage {
 	return nodeclaim.NodeClaimLimitUsage(q.nodeClaim)
 }
 
+// nodeClaimQuotaCounted is a NodeClaim's contribution to a quota's Counted, its nodeclaim.NodeClaimStatusUsage.
+func nodeClaimQuotaCounted(_ string, q quotaInputs) nodeclaim.LimitUsage {
+	return nodeclaim.NodeClaimStatusUsage(q.nodeClaim)
+}
+
 // quotaInputs is the subset of a NodeClaim's entry its quota Derivers read: the NodeClaim, and its Node and that
 // Node's requirements, which decide the quotas it counts against (quotaSelector), so that a write of its entry that
 // moves none of them, such as a pod binding to its Node, which moves the Node's usage alone, recomputes neither.
@@ -239,6 +246,8 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 		state.WithIndex(byEnforced), state.WithIndex(byLabels),
 		state.WithDeriver(state.DeriverOf(inputs, nodeClaimQuotas, nodeClaimQuotaUsage, Fields.Used)),
 		state.WithDeriver(state.DeriverOf(nodes, nodeQuotas, nodeUsage, Fields.Used)),
+		state.WithDeriver(state.DeriverOf(inputs, nodeClaimQuotas, nodeClaimQuotaCounted, Fields.Counted)),
+		state.WithDeriver(state.DeriverOf(nodes, nodeQuotas, nodeUsage, Fields.Counted)),
 		state.WithDeriver(enforced), state.WithIssuer(w.Used))
 	return quotas, w
 }
@@ -336,7 +345,7 @@ type Usage struct {
 }
 
 // NewUsage returns the handle of the permits against the CapacityQuotas' Used, read from quotas and issued through
-// used, Writers.Used, each until nodepool.PermitTTL from now on clk.
+// used, Writers.Used, each until nodepool.LimitPermitTTL from now on clk.
 func NewUsage(clk clock.Clock, quotas Reader, used *state.Issuer[string, string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}, nodeclaim.LimitUsage]) *Usage {
 	return &Usage{clock: clk, quotas: quotas, used: used}
 }
@@ -350,7 +359,7 @@ func NewUsage(clk clock.Clock, quotas Reader, used *state.Issuer[string, string,
 // NodeClaim's quotaSelector once the NodeClaim exists, as every selector Deriver's permit follows its source's selector.
 // replacing names NodeClaims that count now and stop counting before the new one launches, such as the candidates a
 // disruption command replaces, so what they count is credited. The caller Surrenders the permit if the create definitely
-// failed, and otherwise leaves it to nodepool.PermitTTL.
+// failed, and otherwise leaves it to nodepool.LimitPermitTTL.
 func (s *Usage) RequestPermit(nodeClaimName string, requirements []scheduling.Requirements, value corev1.ResourceList, replacing []string) (*state.Permit, *Refusal) {
 	var names []string
 	for _, q := range Quotas(s.quotas) {
@@ -371,7 +380,7 @@ func (s *Usage) RequestPermit(nodeClaimName string, requirements []scheduling.Re
 				return false
 			}
 			return permits.WithinLimits(e.Derived.Enforced.Limits, e.Derived.Used.Resources)
-		}, state.Until(s.clock.Now().Add(nodepool.PermitTTL)))
+		}, state.Until(s.clock.Now().Add(nodepool.LimitPermitTTL())))
 	if !ok {
 		// A refused Issue's permit is nil.
 		return permit, &Refusal{Quota: refusedBy, NotSynced: !synced}
@@ -380,15 +389,10 @@ func (s *Usage) RequestPermit(nodeClaimName string, requirements []scheduling.Re
 }
 
 // Permitted returns what counts against the quota name beyond what its NodeClaims and Nodes count by their
-// status.capacity: its Used less its Used WithoutPermits, which is the most each NodeClaim permitted could launch with.
-// It drops the resources no permit counts.
-//
-// It reads the Used twice, without permits and then with them, a moment apart, so a change between the reads, such as
-// a permit issued or a NodeClaim launching, can count in one and not the other, off by that change and never below
-// nothing. Its reader plans around it, such as the scheduler's quota limits, and admits against the Used itself, under
-// the store's lock (RequestPermit).
+// status.capacity: its Used less its Counted, which is the most each NodeClaim permitted, or in flight, could launch
+// with, less the resources.Node one that exists counts already. It drops the resources no permit counts. It reads both
+// from one entry, so they agree.
 func Permitted(quotas Reader, name string) corev1.ResourceList {
-	without, _ := quotas.Get(name, state.WithoutPermits())
-	with, _ := quotas.Get(name)
-	return permits.Beyond(with.Derived.Used.Resources, without.Derived.Used.Resources)
+	e, _ := quotas.Get(name)
+	return permits.Beyond(e.Derived.Used.Resources, e.Derived.Counted.Resources)
 }

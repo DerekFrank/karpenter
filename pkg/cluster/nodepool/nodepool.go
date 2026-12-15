@@ -47,12 +47,16 @@ type Derived struct {
 	// NodeClaims, and one resources.Node each, a NodeClaim counting nothing until it has launched; and, in place of a
 	// NodeClaim's own until it counts, what's permitted for a NodeClaim a controller is about to create, by name: the
 	// most it could launch with, and one resources.Node (Usage.RequestPermit), which lingers for a NodeClaim that never
-	// launches until it goes or PermitTTL passes. A NodeClaim stops counting once it has a deletionTimestamp or its
-	// DisruptionReason condition is true. Admission reads only this. Read WithoutPermits, it's the NodePool's
-	// status.resources, what its NodeClaims count alone.
+	// launches until it goes or LimitPermitTTL passes. A NodeClaim stops counting once it has a deletionTimestamp or its
+	// DisruptionReason condition is true. Admission reads only this.
 	//
 	// +state:permits
 	Usage nodeclaim.LimitUsage
+	// Resources is what the NodePool's NodeClaims count by their status.capacity alone, launched or not: each one's
+	// status.capacity, empty while it's in flight, and one resources.Node (nodeclaim.NodeClaimStatusUsage), until it
+	// has a deletionTimestamp or its DisruptionReason condition is true. It's the NodePool's status.resources and
+	// status.nodes, and Usage less it is what's permitted for NodeClaims about to be created or in flight (Permitted).
+	Resources nodeclaim.LimitUsage
 	// NodeClaims counts the NodePool's NodeClaims, for its node limit and replicas, and the NodeClaims permitted by name
 	// that a controller is about to create (RequestPermits, RequestReplacementPermits), each active until its NodeClaim
 	// counts in its place. A NodeClaim is deleting once it has a deletionTimestamp or its DisruptionReason condition is
@@ -160,6 +164,8 @@ func New(g *state.Gate, clk clock.Clock, from *overlay.Source, nodeClaims nodecl
 	opts := []state.StoreOption{state.WithClock(clk), state.WithIndex(ByNodeClass),
 		state.WithDeriver(state.DeriverOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimUsageOf,
 			Fields.Usage)),
+		state.WithDeriver(state.DeriverOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimResourcesOf,
+			Fields.Resources)),
 		state.WithDeriver(state.DeriverOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimCountOf,
 			Fields.NodeClaims)),
 		state.WithDeriver(state.DeriverOf(state.ObjectSubset(nodeClaims), nodePoolOfNodeClaimObject, nodeClaimDrifted,
@@ -210,6 +216,11 @@ func nodePoolOfNode(_ string, n *corev1.Node) string {
 // nodeClaimUsageOf is a NodeClaim's contribution to its NodePool's Usage, its nodeclaim.NodeClaimLimitUsage.
 func nodeClaimUsageOf(_ string, o nodeclaim.Object) nodeclaim.LimitUsage {
 	return nodeclaim.NodeClaimLimitUsage(o.Object)
+}
+
+// nodeClaimResourcesOf is a NodeClaim's contribution to its NodePool's Resources, its nodeclaim.NodeClaimStatusUsage.
+func nodeClaimResourcesOf(_ string, o nodeclaim.Object) nodeclaim.LimitUsage {
+	return nodeclaim.NodeClaimStatusUsage(o.Object)
 }
 
 func nodeClaimCountOf(_ string, o nodeclaim.Object) NodeClaimCounts {

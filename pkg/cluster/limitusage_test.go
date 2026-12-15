@@ -17,7 +17,6 @@ limitations under the License.
 package cluster_test
 
 import (
-	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -57,6 +56,14 @@ var _ = Describe("Limit Usage", func() {
 	used := func() corev1.ResourceList {
 		return statetest.DerivedOf(s.CapacityQuotas.Reader, "all").Used.Resources
 	}
+	// status is what the NodePool's status.resources publish, and counted what the quota's NodeClaims count, by their
+	// status.capacity, an in-flight NodeClaim as a node.
+	status := func() corev1.ResourceList {
+		return statetest.DerivedOf(s.NodePools.Reader, nodePool.Name).Resources.Resources
+	}
+	counted := func() corev1.ResourceList {
+		return statetest.DerivedOf(s.CapacityQuotas.Reader, "all").Counted.Resources
+	}
 	cpuMemory := func(l corev1.ResourceList) []string {
 		return []string{l.Cpu().String(), l.Memory().String(), l.Name(resources.Node, resource.DecimalSI).String()}
 	}
@@ -85,9 +92,7 @@ var _ = Describe("Limit Usage", func() {
 		Eventually(func() bool { _, ok := s.NodeClaims.Get(nc.Name); return ok }).Should(BeTrue())
 		Consistently(func() []string { return cpuMemory(usage()) }).Should(Equal([]string{"100", "0", "1"}), "what's permitted, until it launches")
 		Expect(cpuMemory(used())).To(Equal([]string{"100", "0", "1"}), "what's permitted, until it launches")
-		without, _ := s.NodePools.Get(nodePool.Name, state.WithoutPermits())
-		statusUsage := without.Derived.Usage.Resources
-		Expect(cpuMemory(statusUsage)).To(Equal([]string{"0", "0", "0"}), "an in-flight NodeClaim counts nothing")
+		Expect(cpuMemory(status())).To(Equal([]string{"0", "0", "1"}))
 
 		nc.Status.ProviderID = test.RandomProviderID()
 		nc.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("16Gi")}
@@ -95,10 +100,10 @@ var _ = Describe("Limit Usage", func() {
 		Eventually(func() []string { return cpuMemory(usage()) }).Should(Equal([]string{"2", "16Gi", "1"}))
 		Eventually(func() []string { return cpuMemory(used()) }).Should(Equal([]string{"2", "16Gi", "1"}))
 	})
-	It("should count an in-flight NodeClaim as nothing, whatever the instance types it names", func() {
-		nc := inFlight("small", "large", "unpublished")
-		ExpectApplied(ctx, env.Client, nc)
-		Eventually(func() bool { _, ok := s.NodeClaims.Get(nc.Name); return ok }).Should(BeTrue())
+	It("should count an in-flight NodeClaim as a node alone, and against no limit, whatever the instance types it names", func() {
+		ExpectApplied(ctx, env.Client, inFlight("small", "large", "unpublished"))
+		Eventually(func() []string { return cpuMemory(status()) }).Should(Equal([]string{"0", "0", "1"}))
+		Eventually(func() []string { return cpuMemory(counted()) }).Should(Equal([]string{"0", "0", "1"}))
 		Expect(cpuMemory(usage())).To(Equal([]string{"0", "0", "0"}))
 		Expect(cpuMemory(used())).To(Equal([]string{"0", "0", "0"}))
 		cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{
@@ -106,18 +111,22 @@ var _ = Describe("Limit Usage", func() {
 			fake.NewInstanceType("large", fake.WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("32"), corev1.ResourceMemory: resource.MustParse("4Gi")})),
 			fake.NewInstanceType("unpublished", fake.WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("16"), corev1.ResourceMemory: resource.MustParse("1Gi")})),
 		})
-		Consistently(func() []string { return cpuMemory(usage()) }).Should(Equal([]string{"0", "0", "0"}))
+		Consistently(func() []string { return cpuMemory(status()) }).Should(Equal([]string{"0", "0", "1"}))
+		Expect(cpuMemory(counted())).To(Equal([]string{"0", "0", "1"}))
+		Expect(cpuMemory(usage())).To(Equal([]string{"0", "0", "0"}))
 		Expect(cpuMemory(used())).To(Equal([]string{"0", "0", "0"}))
 	})
 	It("should count a launched NodeClaim's own capacity", func() {
 		nc := inFlight("small", "large")
 		ExpectApplied(ctx, env.Client, nc)
-		Eventually(func() bool { _, ok := s.NodeClaims.Get(nc.Name); return ok }).Should(BeTrue())
+		Eventually(func() []string { return cpuMemory(status()) }).Should(Equal([]string{"0", "0", "1"}))
 		Expect(cpuMemory(usage())).To(Equal([]string{"0", "0", "0"}))
 		nc.Status.ProviderID = test.RandomProviderID()
 		nc.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("16Gi")}
 		ExpectApplied(ctx, env.Client, nc)
 		Eventually(func() []string { return cpuMemory(usage()) }).Should(Equal([]string{"2", "16Gi", "1"}))
 		Eventually(func() []string { return cpuMemory(used()) }).Should(Equal([]string{"2", "16Gi", "1"}))
+		Expect(cpuMemory(status())).To(Equal([]string{"2", "16Gi", "1"}))
+		Expect(cpuMemory(counted())).To(Equal([]string{"2", "16Gi", "1"}))
 	})
 })

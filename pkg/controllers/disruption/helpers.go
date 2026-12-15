@@ -371,9 +371,10 @@ func NodePoolStats(nodePools *clusternodepool.Store, nodePool string, reason v1.
 }
 
 // budgetStats returns the nodes d counts toward a NodePool's disruption budgets, and how many of them consume the
-// budget for reason, as NodePoolStats says: the n disrupting, permitted or counted, and d's NotReady but for repair.
+// budget for reason, as NodePoolStats says: the n disrupting, permitted or counted, and d's NotReady but for repair, less
+// those of them permitted, which n.NotReady counts, so that a NodeClaim permitted counts once.
 func budgetStats(d clusternodepool.Disruption, n clusternodepool.Disrupting, reason v1.DisruptionReason) (numNodes, disrupting int) {
-	return d.Nodes, n.N + lo.Ternary(reason == v1.DisruptionReasonUnhealthy, 0, d.NotReady)
+	return d.Nodes, n.N + lo.Ternary(reason == v1.DisruptionReasonUnhealthy, 0, max(0, d.NotReady+n.NotReady))
 }
 
 // budgetAllows returns the admit of a disruption permit against a NodePool's budget for reason

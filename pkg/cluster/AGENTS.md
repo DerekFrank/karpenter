@@ -115,13 +115,20 @@ may write it, and how controllers start on it.
 - **A permit is replaced by its source's real contribution once that isn't
   zero, so a permit field's contribution counts nothing until it counts what
   the permit stood in for.** A permit lives `Until` its deadline, which the
-  handle computes from its clock (`PermitTTL` for limits and replicas), or
+  handle computes from its clock (`LimitPermitTTL` for limits, which is
+  `nodeclaim.LaunchTimeout`, after which the NodeClaim liveness controller
+  deletes a NodeClaim that hasn't launched, and `PermitTTL` for replicas), or
   until its source's object goes. So a NodeClaim's `LimitUsage` is nothing
   until it has a launched capacity, and its `Disrupting` nothing until its
   deletion mark or its reboot's `Rebooting` condition reaches the store: a
   NodeClaim deleted before it launches keeps its limit permit until it goes
-  or the permit's deadline, and a launch slower than `PermitTTL` counts
-  nothing in between.
+  or the permit's deadline. What's published, such as a NodePool's
+  `status.resources`, reads a field that isn't a permit field
+  (`nodepool.Derived.Resources`, `capacityquota.Derived.Counted`), which
+  counts an unlaunched NodeClaim as one `resources.Node`; a permit field
+  less it is what's permitted (`Permitted`). A disruption permit counts its
+  NodeClaim's not Ready node out (`Disrupting.NotReady`), as its own
+  contribution will, so that it counts toward a budget once.
 - **The handles and their writers:**
   - `nodepool.Deletion` (`RequestDeletionPermit`, then `DisruptionPermit.Mark`
     and `Surrender`) for the disruption queue: a permit of a node's
@@ -282,11 +289,13 @@ may write it, and how controllers start on it.
   NodePool metrics read through `PerHour`.
 - **A NodePool's entry sums its NodeClaims**, keyed by their NodePool label:
   `Usage`, `NodeClaims` and `Disrupting` are permit fields, since decisions
-  admit against them. What's published, and a decision on the NodeClaims that
-  exist, such as a static NodePool's scale-down, reads `Usage` and
-  `NodeClaims` `WithoutPermits()`, and wakes on a `Source` narrowed to them,
-  which fires on their value with or without permits: no field duplicates
-  them without permits. `nodepool.Permitted` reads both, a moment apart.
+  admit against them. A decision on the NodeClaims that exist, such as a
+  static NodePool's scale-down, reads `NodeClaims` `WithoutPermits()`, and
+  wakes on a `Source` narrowed to it, which fires on its value with or
+  without permits. What's published, `status.resources` and `status.nodes`,
+  reads `Resources`, which isn't a permit field: `Usage` counts an unlaunched
+  NodeClaim as nothing, and `Resources` as one `resources.Node`, as the
+  status always has. `nodepool.Permitted` is `Usage` less `Resources`.
   `Disruption` counts the nodes toward the disruption budgets, and their
   NotReady ones, and `Disrupting` the disrupting ones, which the budget
   permits are on. `DriftBackoff` and `Registration` are note fields, in its
@@ -296,12 +305,14 @@ may write it, and how controllers start on it.
   quotas'. A NodePool's `Usage` and a quota's `Used` are one permitted
   contribution, `nodeclaim.LimitUsage`: a node's capacity and one
   `resources.Node` once it has a launched capacity, and nothing before or
-  once it's deleting, so it replaces a permit once it counts. Only their keys
-  differ: a quota selects by `Quota.Selects` and counts unmanaged Nodes too.
+  once it's deleting, so it replaces a permit once it counts. A NodePool's
+  `Resources` and a quota's `Counted` count the same sources by
+  `nodeclaim.NodeClaimStatusUsage`, an unlaunched NodeClaim as one
+  `resources.Node`. Only their keys differ: a quota selects by `Quota.Selects` and counts unmanaged Nodes too.
 - **A CapacityQuota's enforced quota is derived** (`capacityquota.Derived.Enforced`)
   from its spec, and its `Used` (a permit field, which
-  `capacityquota.Permitted` reads with and `WithoutPermits()`, a moment apart,
-  as `nodepool.Permitted` does) from the NodeClaims and Nodes its selector selects
+  `capacityquota.Permitted` reads less its `Counted`, as `nodepool.Permitted`
+  does) and `Counted` from the NodeClaims and Nodes its selector selects
   (`Quota.Selects`), keyed by a `GenericSelector` so a quota's selector change
   counts in its own commit. `capacityquota.Usage.RequestPermit` requests permits
   against only the quotas enforced as it chooses them, skipping one not yet enforced,

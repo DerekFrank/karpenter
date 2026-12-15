@@ -49,6 +49,17 @@ func NodeClaimLimitUsage(nodeClaim *v1.NodeClaim) LimitUsage {
 	return LimitUsageOf(nodeClaim.Status.Capacity)
 }
 
+// NodeClaimStatusUsage is what a NodeClaim counts by its status.capacity alone, launched or not: its status.capacity,
+// empty while it's in flight, and one resources.Node, and nothing once it's deleting (DeletingForLimits). It's what a
+// NodePool's status.resources counts, and what a limit's permits count beyond, which NodeClaimLimitUsage, nothing until
+// the NodeClaim has launched, isn't.
+func NodeClaimStatusUsage(nodeClaim *v1.NodeClaim) LimitUsage {
+	if DeletingForLimits(nodeClaim) {
+		return LimitUsage{}
+	}
+	return LimitUsageOf(nodeClaim.Status.Capacity)
+}
+
 // launchedCapacity returns whether capacity has a resource besides resources.Node.
 func launchedCapacity(capacity corev1.ResourceList) bool {
 	for name := range capacity {

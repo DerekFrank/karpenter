@@ -157,6 +157,23 @@ var _ = Describe("Deletion", func() {
 		Expect(deleting("nc-0")).To(BeFalse())
 		Expect(disrupting()).To(BeZero(), "the budget hold outlived the mark that replaced it")
 	})
+	It("should count a candidate that isn't Ready once toward its budget, permitted as marked", func() {
+		// The candidates have no Node, so each counts as not Ready, which every budget but repair's subtracts.
+		consumed := func() int {
+			e := statetest.DerivedOf(s.NodePools.Reader, "np")
+			return e.Disrupting.N + e.Disruption.NotReady + e.Disrupting.NotReady
+		}
+		Expect(consumed()).To(Equal(nodes))
+		budget := Deletion(s).RequestDisruptionPermit("nc-0", time.Hour, withinOne)
+		Expect(budget).ToNot(BeNil())
+		Expect(disrupting()).To(Equal(1))
+		Expect(consumed()).To(Equal(nodes), "counted a permitted candidate as disrupting and not Ready both")
+		mark := Marks(s).Mark("nc-0", time.Hour, true)
+		Expect(mark).ToNot(BeNil())
+		Expect(disruption()).To(Equal(nodepool.Disruption{Nodes: nodes, NotReady: nodes - 1}))
+		Expect(statetest.DerivedOf(s.NodePools.Reader, "np").Disrupting).To(Equal(nodepool.Disrupting{N: 1}))
+		Expect(consumed()).To(Equal(nodes))
+	})
 	It("should free the budget once the deletion mark expires", func() {
 		Expect(reserveAndMark("nc-0", time.Minute)).ToNot(BeNil())
 		Expect(reserveAndMark("nc-1", time.Minute)).To(BeNil(), "spent the budget's last disruption twice")

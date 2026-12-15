@@ -390,6 +390,12 @@ type Nomination struct {
 	notes      *state.Notetaker[string, *v1.NodeClaim, Derived, Notes, bool, state.Value[bool]]
 }
 
+// LaunchTimeout is how long a NodeClaim may go unlaunched: the NodeClaim liveness controller deletes one whose Launched
+// condition hasn't gone true this long after it was set, and a limit permit for a NodeClaim about to be created lasts
+// as long (nodepool.LimitPermitTTL), so that an unlaunched NodeClaim is counted by its permit for as long as it can
+// exist unlaunched. A provider may set it before it builds the controllers.
+var LaunchTimeout = 5 * time.Minute
+
 // minNominationWindow is the shortest a nomination lasts.
 const minNominationWindow = 10 * time.Second
 

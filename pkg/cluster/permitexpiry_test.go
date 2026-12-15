@@ -61,7 +61,7 @@ var _ = Describe("Hold expiry", func() {
 	}
 	It("should expire a resource hold whose NodeClaim is never created at its TTL", func() {
 		Expect(karpentercluster.Usage(cs).RequestPermit("never-created", nodePool.Name, limits, held, nil)).ToNot(BeNil())
-		env.Clock.Step(nodepool.PermitTTL)
+		env.Clock.Step(nodepool.LimitPermitTTL())
 		Eventually(heldResources).Should(BeEmpty())
 		ExpectMetricCounterValue(permits.PermitsExpiredTotal, 1, map[string]string{metrics.PermitStore.Name: metrics.NodePoolPermitStore.Name})
 	})
@@ -71,8 +71,9 @@ var _ = Describe("Hold expiry", func() {
 		Expect(karpentercluster.Usage(cs).RequestPermit(nodeClaim.Name, nodePool.Name, limits, held, nil)).ToNot(BeNil())
 		ExpectApplied(ctx, env.Client, nodeClaim)
 
-		// The NodeClaim hasn't launched, so what's permitted counts in its place until its TTL.
-		env.Clock.Step(nodepool.PermitTTL - 1)
+		// The NodeClaim hasn't launched, so what's permitted counts in its place until its TTL, the launch timeout after
+		// which the NodeClaim liveness controller deletes it.
+		env.Clock.Step(nodepool.LimitPermitTTL() - 1)
 		Expect(new(heldResources()[corev1.ResourceCPU])).To(BeComparableTo(new(resource.MustParse("8"))))
 		_, expired := FindMetricWithLabelValues("karpenter_cluster_state_permits_expired_total", map[string]string{metrics.PermitStore.Name: metrics.NodePoolPermitStore.Name})
 		Expect(expired).To(BeFalse(), "counted an expiry")
@@ -80,7 +81,7 @@ var _ = Describe("Hold expiry", func() {
 		env.Clock.Step(1)
 		Eventually(heldResources).Should(BeEmpty())
 		ExpectMetricCounterValue(permits.PermitsExpiredTotal, 1, map[string]string{metrics.PermitStore.Name: metrics.NodePoolPermitStore.Name})
-		Expect(statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name).Usage.Resources).To(HaveKey(resources.Node), "the NodeClaim stopped counting with its permit")
+		Expect(statetest.DerivedOf(cs.NodePools.Reader, nodePool.Name).Resources.Resources).To(HaveKey(resources.Node), "the NodeClaim's status stopped counting it with its permit")
 	})
 	It("should never expire a resource hold whose NodeClaim launched in its place", func() {
 		nodeClaim := test.NodeClaim(v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}}})
@@ -88,7 +89,7 @@ var _ = Describe("Hold expiry", func() {
 		Expect(karpentercluster.Usage(cs).RequestPermit(nodeClaim.Name, nodePool.Name, limits, held, nil)).ToNot(BeNil())
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		Eventually(heldResources).Should(BeEmpty())
-		env.Clock.Step(10 * nodepool.PermitTTL)
+		env.Clock.Step(10 * nodepool.LimitPermitTTL())
 		_, expired := FindMetricWithLabelValues("karpenter_cluster_state_permits_expired_total", map[string]string{metrics.PermitStore.Name: metrics.NodePoolPermitStore.Name})
 		Expect(expired).To(BeFalse(), "counted an expiry")
 	})

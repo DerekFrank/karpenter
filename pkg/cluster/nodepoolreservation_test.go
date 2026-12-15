@@ -87,7 +87,8 @@ var _ = Describe("NodePool Reservations", func() {
 		})
 		held := func() corev1.ResourceList { return nodepool.Permitted(s.NodePools.Reader, "np") }
 		usage := func() corev1.ResourceList { return statetest.DerivedOf(s.NodePools.Reader, "np").Usage.Resources }
-		statusUsage := func() corev1.ResourceList { return withoutPermitsNodePool(s).Usage.Resources }
+		// statusUsage is what the NodePool's status.resources publish: what its NodeClaims count by their status.capacity.
+		statusUsage := func() corev1.ResourceList { return statetest.DerivedOf(s.NodePools.Reader, "np").Resources.Resources }
 		usedCPU := func() string { return cpuOf(usage()).String() }
 
 		It("should admit up to the limit, counting usage and what is permitted", func() {
@@ -105,23 +106,41 @@ var _ = Describe("NodePool Reservations", func() {
 		It("should hold in a NodeClaim's place until its usage counts its launched capacity", func() {
 			Expect(Usage(s).RequestPermit("a", "np", limits, nodeResources("8"), nil)).ToNot(BeNil())
 
-			// Created, not launched: the NodeClaim counts nothing, so what's permitted counts in its place.
+			// Created, not launched: the NodeClaim counts nothing against the limit, so what's permitted counts in its
+			// place, and its status counts it as a node, not its capacity.
 			apply(limitNodeClaim("a", "", false))
-			Eventually(func() bool { _, ok := s.NodeClaims.Get("a"); return ok }).Should(BeTrue())
-			Expect(statusUsage()).To(BeEmpty())
+			Eventually(statusUsage).Should(HaveKey(resources.Node))
+			Expect(cpuOf(statusUsage()).IsZero()).To(BeTrue())
 			Expect(usage()).To(BeComparableTo(nodeResources("8")), "counted the NodeClaim and what's permitted for it both, or neither")
 			Expect(cpuOf(held()).String()).To(Equal("8"))
+			Expect(held()).ToNot(HaveKey(resources.Node), "held the node its status counts")
 
 			apply(limitNodeClaim("a", "2", true))
 			Eventually(usedCPU).Should(Equal("2"))
 			Expect(held()).To(BeEmpty())
 		})
-		It("should end a permit once its NodeClaim is deleting before it launches", func() {
+		It("should keep a permit whose NodeClaim is deleting before it launches until the NodeClaim goes", func() {
 			Expect(Usage(s).RequestPermit("a", "np", limits, nodeResources("8"), nil)).ToNot(BeNil())
 			nc := limitNodeClaim("a", "", false)
 			apply(nc)
 			markDeleting(nc)
+			Eventually(statusUsage).Should(BeEmpty())
+			Expect(usage()).To(BeComparableTo(nodeResources("8")), "ended the permit of a NodeClaim that's deleting")
+			Expect(held()).To(BeComparableTo(nodeResources("8")))
+			remove(nc)
 			Eventually(usage).Should(BeEmpty())
+			Expect(held()).To(BeEmpty())
+		})
+		It("should keep a permit whose NodeClaim is deleting before it launches until its Until", func() {
+			Expect(Usage(s).RequestPermit("a", "np", limits, nodeResources("8"), nil)).ToNot(BeNil())
+			nc := limitNodeClaim("a", "", false)
+			apply(nc)
+			markDeleting(nc)
+			Eventually(statusUsage).Should(BeEmpty())
+			env.Clock.Step(nodepool.LimitPermitTTL() - 1)
+			Expect(usage()).To(BeComparableTo(nodeResources("8")), "ended the permit before its Until")
+			env.Clock.Step(1)
+			Expect(usage()).To(BeEmpty())
 			Expect(held()).To(BeEmpty())
 		})
 		It("should surrender a permit for a NodeClaim that's never created", func() {
