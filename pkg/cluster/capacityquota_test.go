@@ -17,6 +17,8 @@ limitations under the License.
 package cluster
 
 import (
+	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
+
 	"context"
 	"fmt"
 	"maps"
@@ -26,7 +28,6 @@ import (
 	"sync/atomic"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"github.com/awslabs/operatorpkg/status"
 	. "github.com/onsi/ginkgo/v2"
@@ -351,7 +352,7 @@ var _ = Describe("CapacityQuota", func() {
 			Eventually(func() corev1.ResourceList { return counted("a") }).Should(BeEmpty())
 			Expect(cpuOf(used("a")).String()).To(Equal("8"), "ended the permit of a NodeClaim that's deleting")
 			Expect(reserved("a")).To(BeComparableTo(nodeResources("8")))
-			env.Clock.Step(nodepool.LimitPermitTTL() - 1)
+			env.Clock.Step(lifecycle.LaunchTimeout - 1)
 			Expect(cpuOf(used("a")).String()).To(Equal("8"), "ended the permit before its Until")
 			env.Clock.Step(1)
 			Expect(used("a")).To(BeEmpty())

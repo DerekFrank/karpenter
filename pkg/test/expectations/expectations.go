@@ -1291,6 +1291,12 @@ func ExpectQuiet[T comparable](queue workqueue.TypedInterface[T]) []T {
 	return drained
 }
 
+// LaunchPermits returns the provisioner's handle of the limit permits of s's NodeClaims that haven't launched, each
+// lasting the NodeClaim lifecycle's launch timeout, as the controllers' wiring makes it.
+func LaunchPermits(s karpentercluster.State) *karpentercluster.LaunchPermits {
+	return s.LaunchPermits(func() time.Duration { return lifecycle.LaunchTimeout })
+}
+
 // ClusterStateOptions configure the cluster state NewClusterState builds.
 type ClusterStateOptions struct {
 	cluster            []option.Function[karpentercluster.Options]

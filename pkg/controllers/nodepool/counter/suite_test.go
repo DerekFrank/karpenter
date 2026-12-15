@@ -17,6 +17,10 @@ limitations under the License.
 package counter_test
 
 import (
+	"time"
+
+	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
+
 	"context"
 	"testing"
 
@@ -67,7 +71,7 @@ var _ = BeforeSuite(func() {
 var _ = BeforeEach(func() {
 	s := NewClusterState(ctx, env, cloudProvider)
 	nodePools = s.NodePools
-	usage = nodepool.NewUsage(env.Clock, s.NodePoolWriters.Usage)
+	usage = nodepool.NewUsage(env.Clock, s.NodePoolWriters.Usage, func() time.Duration { return lifecycle.LaunchTimeout })
 	nodePoolController = counter.NewController(env.Clock, env.Overlay, cloudProvider, nodePools)
 })
 

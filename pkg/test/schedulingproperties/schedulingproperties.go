@@ -76,6 +76,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	pkgscheduling "sigs.k8s.io/karpenter/pkg/scheduling"
 	"sigs.k8s.io/karpenter/pkg/test"
+	"sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -682,7 +683,7 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 	srcs.Put(np.DeepCopy(), nodeClass)
 	feed := instancetype.NewController(cp, cs.NodeClasses, cs.InstanceTypes)
 	prov := provisioning.NewProvisioner(kubeClient, events.NewRecorder(&record.FakeRecorder{}), cp, cs.NodeClaims, cs.NodeClaimWriters, cs.Nodes.Reader, cs.Pods, cs.PodWriters,
-		cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, cs.NodePoolWriters, cs.CapacityQuotas, cs.CapacityQuotaWriters, clock.RealClock{}, nil, nil, nil, lookup.New(kubeClient), cs.PDBs.Reader, cs.CapacityBuffers.Reader, cs.ResourceSlices.Reader, cs.PVCs.Reader)
+		cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, expectations.LaunchPermits(cs), cs.CapacityQuotas, clock.RealClock{}, nil, nil, nil, lookup.New(kubeClient), cs.PDBs.Reader, cs.CapacityBuffers.Reader, cs.ResourceSlices.Reader, cs.PVCs.Reader)
 	register(ctx, t, feed, prov)
 	if _, err := feed.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}}); err != nil {
 		t.Fatalf("publishing instance types, %v", err)

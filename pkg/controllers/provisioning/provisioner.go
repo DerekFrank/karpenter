@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
 	"sigs.k8s.io/karpenter/pkg/cluster/cluster"
 	clusternodepool "sigs.k8s.io/karpenter/pkg/cluster/nodepool"
@@ -149,6 +150,8 @@ type Provisioner struct {
 	podScheduling *clusterpod.Scheduling
 	usage         *clusternodepool.Usage
 	quotas        *capacityquota.Usage
+	// launches holds a created NodeClaim's limit permits until its launch times out.
+	launches *karpentercluster.LaunchPermits
 	// awaiting is whether the last pass consumed a batch, then waited for the NodeClaims launching to launch, or for a
 	// NodePool's pending instance types: the pass the wait's end wakes schedules that batch without waiting on the
 	// batcher for a trigger it already consumed, and drains the triggers armed meanwhile, which don't wake it.
@@ -159,11 +162,11 @@ type Provisioner struct {
 
 // NewProvisioner returns the provisioner. It writes the nominations and buffer pods through nodeClaimWriters, what it
 // decides about each pod through podWriters, and the permits against the NodePools' and CapacityQuotas' limits
-// through nodePoolWriters and capacityQuotaWriters: of each, only the writers of the fields it writes.
+// through launches (cluster.State.LaunchPermits): of each, only the writers of the fields it writes.
 func NewProvisioner(kubeClient writer.Client, recorder events.Recorder, cloudProvider cloudprovider.CloudProvider,
 	nodeClaims *nodeclaim.Store, nodeClaimWriters nodeclaim.Writers, nodes node.Reader, pods *clusterpod.Store, podWriters clusterpod.Writers,
 	clusters cluster.Reader, daemonSets daemonset.Reader, instanceTypes *instancetype.Stores, nodePools *clusternodepool.Store,
-	nodePoolWriters clusternodepool.Writers, capacityQuotas *capacityquota.Store, capacityQuotaWriters capacityquota.Writers, clock clock.Clock,
+	launches *karpentercluster.LaunchPermits, capacityQuotas *capacityquota.Store, clock clock.Clock,
 	devices *deviceallocation.Devices, virtualPodCache *virtualpods.Cache, predictionStore *prediction.Store, lookups *lookup.Lookup,
 	pdbs clusterpdb.Reader, capacityBuffers clustercapacitybuffer.Reader, resourceSlices resourceslice.Reader, pvcs clusterpvc.Reader,
 ) *Provisioner {
@@ -195,8 +198,9 @@ func NewProvisioner(kubeClient writer.Client, recorder events.Recorder, cloudPro
 		nomination:      nodeclaim.NewNomination(nodeClaims.Reader, clock, nodeClaimWriters.Nominated),
 		bufferPods:      nodeclaim.NewBufferPods(nodeClaims.Reader, nodeClaimWriters.BufferPods),
 		podScheduling:   clusterpod.NewScheduling(clock, podWriters.Scheduling, podWriters.Placement),
-		usage:           clusternodepool.NewUsage(clock, nodePoolWriters.Usage),
-		quotas:          capacityquota.NewUsage(clock, capacityQuotas.Reader, capacityQuotaWriters.Used),
+		launches:        launches,
+		usage:           launches.Usage,
+		quotas:          launches.Quotas,
 	}
 	return p
 }
@@ -778,6 +782,9 @@ func (p *Provisioner) Create(ctx context.Context, n *scheduler.NodeClaim, opts .
 		}
 		return "", err
 	}
+
+	// The NodeClaim's limit permits last until its launch times out, from its creation as the API server recorded it.
+	p.launches.Hold(nodeClaim, nodeclaim.MaxCapacity(n.InstanceTypeOptions), capacityquota.LaunchRequirements(n.Requirements, n.InstanceTypeOptions))
 
 	// Update pod to nodeClaim mapping for newly created nodeClaims.
 	p.podScheduling.MapToNodeClaims(map[string][]*corev1.Pod{nodeClaim.Name: n.Pods})

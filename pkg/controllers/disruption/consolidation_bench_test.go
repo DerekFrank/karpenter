@@ -156,7 +156,7 @@ func newConsolidationFixture(b *testing.B, n, podsPerNode, nDaemonSets int, mult
 	})...).WithStatusSubresource(&v1.NodeClaim{}, &v1.NodePool{}).Build()
 	recorder := events.NewRecorder(&record.FakeRecorder{})
 	prov := provisioning.NewProvisioner(kubeClient, recorder, cp, fixtureState.NodeClaims, fixtureState.NodeClaimWriters, fixtureState.Nodes.Reader, fixtureState.Pods, fixtureState.PodWriters, fixtureState.Cluster.Reader, fixtureState.DaemonSets.Reader,
-		fixtureState.InstanceTypes, fixtureState.NodePools, fixtureState.NodePoolWriters, fixtureState.CapacityQuotas, fixtureState.CapacityQuotaWriters, clk, deviceallocation.NewDevices(),
+		fixtureState.InstanceTypes, fixtureState.NodePools, expectations.LaunchPermits(fixtureState), fixtureState.CapacityQuotas, clk, deviceallocation.NewDevices(),
 		virtualpods.NewVirtualPodCache(kubeClient), nil, fixtureState.Lookup, fixtureState.PDBs.Reader, fixtureState.CapacityBuffers.Reader, fixtureState.ResourceSlices.Reader, fixtureState.PVCs.Reader)
 	fixtureQueue := disruption.NewQueue(kubeClient, recorder, fixtureState.NodeClaims, fixtureState.NodeClaimWriters, fixtureState.Nodes.Reader, fixtureState.NodePools, fixtureState.NodePoolWriters, clk, prov, fixtureState.Replicas, disruption.NewDriftBackoff(clk, fixtureState.NodePools.Reader, fixtureState.NodePoolWriters.DriftBackoff))
 	// The provisioner and the queue register on a manager that's never started, as the operator registers them before

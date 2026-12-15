@@ -115,10 +115,17 @@ may write it, and how controllers start on it.
 - **A permit is replaced by its source's real contribution once that isn't
   zero, so a permit field's contribution counts nothing until it counts what
   the permit stood in for.** A permit lives `Until` its deadline, which the
-  handle computes from its clock (`LimitPermitTTL` for limits, which is
-  `nodeclaim.LaunchTimeout`, after which the NodeClaim liveness controller
-  deletes a NodeClaim that hasn't launched, and `PermitTTL` for replicas), or
-  until its source's object goes. So a NodeClaim's `LimitUsage` is nothing
+  handle computes from its clock (`PermitTTL` for replicas and disruptions),
+  or until its source's object goes. A limit permit lasts until the NodeClaim
+  liveness controller gives up on the launch: the lifecycle's
+  `LaunchTimeout`, which the controllers' wiring passes as a
+  `func() time.Duration` read at each use, from now as it's requested, and
+  from `nodeclaim.LaunchStart`, the start liveness measures from, once
+  `LaunchPermits.Hold` holds it for the created NodeClaim. Permits live in
+  memory: `State.LaunchPermits` joins the startup gate last, with a pass that
+  holds the limit permits of every NodeClaim the stores hold that hasn't
+  launched and isn't deleting, without the limits' admit, so no limit check
+  runs before a restarted replica counts them. So a NodeClaim's `LimitUsage` is nothing
   until it has a launched capacity, and its `Disrupting` nothing until its
   deletion mark or its reboot's `Rebooting` condition reaches the store: a
   NodeClaim deleted before it launches keeps its limit permit until it goes
@@ -136,9 +143,10 @@ may write it, and how controllers start on it.
     (`nodepool.Deletion.RequestDisruptionPermit`), none for a NodeClaim that
     counts toward no budget, and its deletion mark, a permit on the
     NodeClaim's `Deleting` (`nodeclaim.Marks`).
-  - `nodepool.Usage` (`RequestPermit`) and `capacityquota.Usage`
-    (`RequestPermit`) for the provisioner: permits against the NodePools'
-    resource limits and the CapacityQuotas'.
+  - `cluster.LaunchPermits` (`Usage.RequestPermit`, `Quotas.RequestPermit`,
+    then `Hold`) for the provisioner: permits against the NodePools' resource
+    limits and the CapacityQuotas', of `nodepool.Usage` and
+    `capacityquota.Usage`.
   - `nodepool.Replicas` (`RequestPermits`, `RequestReplacementPermits`) for
     static provisioning and disruption: permits against a static NodePool's
     replicas and node limit.

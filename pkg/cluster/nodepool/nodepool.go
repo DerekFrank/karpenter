@@ -47,7 +47,7 @@ type Derived struct {
 	// NodeClaims, and one resources.Node each, a NodeClaim counting nothing until it has launched; and, in place of a
 	// NodeClaim's own until it counts, what's permitted for a NodeClaim a controller is about to create, by name: the
 	// most it could launch with, and one resources.Node (Usage.RequestPermit), which lingers for a NodeClaim that never
-	// launches until it goes or LimitPermitTTL passes. A NodeClaim stops counting once it has a deletionTimestamp or its
+	// launches until it goes or its launch times out. A NodeClaim stops counting once it has a deletionTimestamp or its
 	// DisruptionReason condition is true. Admission reads only this.
 	//
 	// +state:permits

@@ -17,6 +17,8 @@ limitations under the License.
 package cluster
 
 import (
+	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
+
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -137,7 +139,7 @@ var _ = Describe("NodePool Reservations", func() {
 			apply(nc)
 			markDeleting(nc)
 			Eventually(statusUsage).Should(BeEmpty())
-			env.Clock.Step(nodepool.LimitPermitTTL() - 1)
+			env.Clock.Step(lifecycle.LaunchTimeout - 1)
 			Expect(usage()).To(BeComparableTo(nodeResources("8")), "ended the permit before its Until")
 			env.Clock.Step(1)
 			Expect(usage()).To(BeEmpty())

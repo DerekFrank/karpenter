@@ -35,11 +35,6 @@ import (
 // place, such as one whose caller dropped it, or whose create failed ambiguously.
 const PermitTTL = 2 * time.Minute
 
-// LimitPermitTTL is how long a permit against a NodePool's or a CapacityQuota's limits for a NodeClaim lasts: the
-// nodeclaim.LaunchTimeout after which Karpenter gives up on a NodeClaim that hasn't launched and deletes it, so that a
-// NodeClaim counts against limits, by its permit and then by its launched capacity, for as long as it can exist.
-func LimitPermitTTL() time.Duration { return nodeclaim.LaunchTimeout }
-
 // ReplicaPermit is the permit of one node against a static NodePool's node limit and replicas for the NodeClaim
 // NodeClaimName, which a caller is about to create, until the NodePool's NodeClaims count that NodeClaim in its place.
 // Surrender it if the NodeClaim won't be created.
@@ -146,31 +141,50 @@ func (n *Replicas) RequestReplacementPermits(nodePoolName string, replicas, limi
 type Usage struct {
 	clock  clock.Clock
 	issuer *state.Issuer[string, string, *v1.NodePool, Derived, Notes, nodeclaim.LimitUsage]
+	// launchTimeout is the NodeClaim lifecycle's launch timeout, read at each use, which a permit lasts.
+	launchTimeout func() time.Duration
 }
 
 // NewUsage returns the handle of the permits against the NodePools' Usage, issued through issuer, Writers.Usage, each
-// until LimitPermitTTL from now on clk.
-func NewUsage(clk clock.Clock, issuer *state.Issuer[string, string, *v1.NodePool, Derived, Notes, nodeclaim.LimitUsage]) *Usage {
-	return &Usage{clock: clk, issuer: issuer}
+// until launchTimeout, the NodeClaim lifecycle's launch timeout, read at each use, from now on clk, the most a launch
+// can take before the lifecycle gives up on it.
+func NewUsage(clk clock.Clock, issuer *state.Issuer[string, string, *v1.NodePool, Derived, Notes, nodeclaim.LimitUsage], launchTimeout func() time.Duration) *Usage {
+	return &Usage{clock: clk, issuer: issuer, launchTimeout: launchTimeout}
 }
 
 // RequestPermit requests a permit of value, the most a NodeClaim could launch with and one resources.Node, as the
 // contribution of the NodeClaim nodeClaimName, which a caller is about to create, to its NodePool's Usage, without
 // Usage exceeding a limit, and returns the permit, or nil if it doesn't fit or the store doesn't hold the NodePool.
 // Once the NodeClaim counts its launched capacity, its own contribution replaces the permit in the commit that counts
-// it; a NodeClaim that's deleting before it launches counts nothing, so its permit lingers until it goes or LimitPermitTTL
+// it; a NodeClaim that's deleting before it launches counts nothing, so its permit lingers until it goes or the launch timeout
 // passes. replacing names NodeClaims that count now and stop counting before the new one launches, such as the
 // candidates a disruption command replaces, so what they count is credited. The caller Surrenders the permit if the
-// create definitely failed, and otherwise leaves it to LimitPermitTTL.
+// create definitely failed, and otherwise leaves it to the launch timeout, or to Hold once it's created.
 func (n *Usage) RequestPermit(nodeClaimName, nodePoolName string, limits, value corev1.ResourceList, replacing []string) *state.Permit {
 	// A refused Issue returns a nil permit.
 	permit, _, _ := n.issuer.Issue(nodeClaimName, []string{nodePoolName},
 		func(nodeclaim.LimitUsage, bool) nodeclaim.LimitUsage { return nodeclaim.LimitUsage{Resources: value} },
 		replacing, func(_ string, e Entry) bool {
 			return e.Object != nil && permits.WithinLimits(limits, e.Derived.Usage.Resources)
-		}, state.Until(n.clock.Now().Add(LimitPermitTTL())))
+		}, state.Until(n.clock.Now().Add(n.launchTimeout())))
 	return permit
 }
+
+// Hold issues a permit of value as the contribution of the NodeClaim nodeClaimName, which exists and hasn't launched,
+// to its NodePool's Usage until until, the moment the NodeClaim lifecycle gives up on its launch, without the limits'
+// admit: the NodeClaim exists, so it counts, within the limits or not. It replaces the NodeClaim's permit, if it had
+// one, moving only its deadline when value is the same, and issues nothing for a NodeClaim that counts its launched
+// capacity already, or a NodePool the store doesn't hold. It returns the permit, which a caller leaves to its deadline,
+// or nil.
+func (n *Usage) Hold(nodeClaimName, nodePoolName string, value corev1.ResourceList, until time.Time) *state.Permit {
+	permit, _, _ := n.issuer.Issue(nodeClaimName, []string{nodePoolName},
+		func(nodeclaim.LimitUsage, bool) nodeclaim.LimitUsage { return nodeclaim.LimitUsage{Resources: value} },
+		nil, func(_ string, e Entry) bool { return e.Object != nil }, state.Until(until))
+	return permit
+}
+
+// LaunchTimeout returns the NodeClaim lifecycle's launch timeout, which a permit lasts.
+func (n *Usage) LaunchTimeout() time.Duration { return n.launchTimeout() }
 
 // oneDisrupting returns the permit of a NodeClaim about to be disrupted against its NodePool's Disrupting count, whose
 // contribution to the NodePool's Disruption is d: one node, as the NodeClaim counts once cluster state sees its deletion

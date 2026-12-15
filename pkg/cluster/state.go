@@ -153,6 +153,10 @@ type State struct {
 	// and disruption read them with the PredictionEnabled feature gate.
 	Predictions *prediction.Store
 
+	// clock is the clock the stores and the handles New makes read.
+	clock clock.Clock
+	// capacityQuotas is the CapacityQuota feature gate, with which LaunchPermits holds permits against the quotas.
+	capacityQuotas bool
 	// followsOverlays is the NodeOverlay feature gate, with which RegisterHydrators registers the NodeOverlay
 	// evaluation, and the gate waits for it.
 	followsOverlays bool
@@ -276,7 +280,7 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	// then each tracked Node's entry, the pods' nominations and the instance types onto each NodeClaim's entry; then
 	// the cluster's, the NodePools' and the CapacityQuotas' counts.
 	g := state.NewGate()
-	s := State{gate: g}
+	s := State{gate: g, clock: clk, capacityQuotas: options.FromContext(ctx).FeatureGates.CapacityQuota}
 	s.PVCs = pvc.New(g)
 	s.Pods, s.PodWriters = pod.New(g, clk, sources(&corev1.Pod{}), s.PVCs.Reader)
 	s.csiNodes = node.NewCSINodes(g, sources(&storagev1.CSINode{}))

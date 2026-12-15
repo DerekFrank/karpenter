@@ -17,6 +17,8 @@ limitations under the License.
 package cluster_test
 
 import (
+	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
+
 	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
@@ -61,7 +63,7 @@ var _ = Describe("Hold expiry", func() {
 	}
 	It("should expire a resource hold whose NodeClaim is never created at its TTL", func() {
 		Expect(karpentercluster.Usage(cs).RequestPermit("never-created", nodePool.Name, limits, held, nil)).ToNot(BeNil())
-		env.Clock.Step(nodepool.LimitPermitTTL())
+		env.Clock.Step(lifecycle.LaunchTimeout)
 		Eventually(heldResources).Should(BeEmpty())
 		ExpectMetricCounterValue(permits.PermitsExpiredTotal, 1, map[string]string{metrics.PermitStore.Name: metrics.NodePoolPermitStore.Name})
 	})
@@ -73,7 +75,7 @@ var _ = Describe("Hold expiry", func() {
 
 		// The NodeClaim hasn't launched, so what's permitted counts in its place until its TTL, the launch timeout after
 		// which the NodeClaim liveness controller deletes it.
-		env.Clock.Step(nodepool.LimitPermitTTL() - 1)
+		env.Clock.Step(lifecycle.LaunchTimeout - 1)
 		Expect(new(heldResources()[corev1.ResourceCPU])).To(BeComparableTo(new(resource.MustParse("8"))))
 		_, expired := FindMetricWithLabelValues("karpenter_cluster_state_permits_expired_total", map[string]string{metrics.PermitStore.Name: metrics.NodePoolPermitStore.Name})
 		Expect(expired).To(BeFalse(), "counted an expiry")
@@ -89,7 +91,7 @@ var _ = Describe("Hold expiry", func() {
 		Expect(karpentercluster.Usage(cs).RequestPermit(nodeClaim.Name, nodePool.Name, limits, held, nil)).ToNot(BeNil())
 		ExpectApplied(ctx, env.Client, nodeClaim)
 		Eventually(heldResources).Should(BeEmpty())
-		env.Clock.Step(10 * nodepool.LimitPermitTTL())
+		env.Clock.Step(10 * lifecycle.LaunchTimeout)
 		_, expired := FindMetricWithLabelValues("karpenter_cluster_state_permits_expired_total", map[string]string{metrics.PermitStore.Name: metrics.NodePoolPermitStore.Name})
 		Expect(expired).To(BeFalse(), "counted an expiry")
 	})

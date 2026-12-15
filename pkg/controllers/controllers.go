@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"time"
 
 	"sigs.k8s.io/karpenter/pkg/controllers/capacityquota"
 
@@ -100,8 +101,11 @@ func NewControllers(
 	opts ...option.Function[ControllerOptions],
 ) []controller.Controller {
 	o := option.Resolve(opts...)
+	// The limit permits of a NodeClaim that hasn't launched last as long as its launch can, so they read the lifecycle's
+	// launch timeout at each use, which a provider may set.
+	launches := s.LaunchPermits(func() time.Duration { return nodeclaimlifecycle.LaunchTimeout })
 	p := provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.NodeClaimWriters, s.Nodes.Reader, s.Pods, s.PodWriters, s.Cluster.Reader, s.DaemonSets.Reader,
-		s.InstanceTypes, s.NodePools, s.NodePoolWriters, s.CapacityQuotas, s.CapacityQuotaWriters, clock, s.Devices, s.VirtualPods, s.Predictions, s.Lookup, s.PDBs.Reader, s.CapacityBuffers.Reader, s.ResourceSlices.Reader, s.PVCs.Reader)
+		s.InstanceTypes, s.NodePools, launches, s.CapacityQuotas, clock, s.Devices, s.VirtualPods, s.Predictions, s.Lookup, s.PDBs.Reader, s.CapacityBuffers.Reader, s.ResourceSlices.Reader, s.PVCs.Reader)
 	evictionQueue := terminator.NewQueue(clock, kubeClient, recorder, s.NodeClaims.Reader, s.Nodes.Reader, s.Pods.Reader)
 	disruptionQueue := disruption.NewQueue(kubeClient, recorder, s.NodeClaims, s.NodeClaimWriters, s.Nodes.Reader, s.NodePools,
 		s.NodePoolWriters, clock, p, s.Replicas,

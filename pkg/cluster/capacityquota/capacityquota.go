@@ -20,8 +20,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
+	"time"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/internal/permits"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
@@ -342,12 +341,16 @@ type Usage struct {
 	clock  clock.Clock
 	quotas Reader
 	used   *state.Issuer[string, string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}, nodeclaim.LimitUsage]
+	// launchTimeout is the NodeClaim lifecycle's launch timeout, read at each use, which a permit lasts.
+	launchTimeout func() time.Duration
 }
 
 // NewUsage returns the handle of the permits against the CapacityQuotas' Used, read from quotas and issued through
-// used, Writers.Used, each until nodepool.LimitPermitTTL from now on clk.
-func NewUsage(clk clock.Clock, quotas Reader, used *state.Issuer[string, string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}, nodeclaim.LimitUsage]) *Usage {
-	return &Usage{clock: clk, quotas: quotas, used: used}
+// used, Writers.Used, each until launchTimeout, the NodeClaim lifecycle's launch timeout, read at each use, from now on
+// clk.
+func NewUsage(clk clock.Clock, quotas Reader, used *state.Issuer[string, string, *autoscalingv1beta1.CapacityQuota, Derived, struct{}, nodeclaim.LimitUsage],
+	launchTimeout func() time.Duration) *Usage {
+	return &Usage{clock: clk, quotas: quotas, used: used, launchTimeout: launchTimeout}
 }
 
 // RequestPermit requests a permit of value, the most a NodeClaim could launch with and one resources.Node, as the contribution of the
@@ -359,14 +362,9 @@ func NewUsage(clk clock.Clock, quotas Reader, used *state.Issuer[string, string,
 // NodeClaim's quotaSelector once the NodeClaim exists, as every selector Deriver's permit follows its source's selector.
 // replacing names NodeClaims that count now and stop counting before the new one launches, such as the candidates a
 // disruption command replaces, so what they count is credited. The caller Surrenders the permit if the create definitely
-// failed, and otherwise leaves it to nodepool.LimitPermitTTL.
+// failed, and otherwise leaves it to the launch timeout, or to Hold once it's created.
 func (s *Usage) RequestPermit(nodeClaimName string, requirements []scheduling.Requirements, value corev1.ResourceList, replacing []string) (*state.Permit, *Refusal) {
-	var names []string
-	for _, q := range Quotas(s.quotas) {
-		if q.MayMatchAny(requirements) {
-			names = append(names, q.Name)
-		}
-	}
+	names := s.mayMatch(requirements)
 	if len(names) == 0 {
 		return nil, nil
 	}
@@ -380,12 +378,37 @@ func (s *Usage) RequestPermit(nodeClaimName string, requirements []scheduling.Re
 				return false
 			}
 			return permits.WithinLimits(e.Derived.Enforced.Limits, e.Derived.Used.Resources)
-		}, state.Until(s.clock.Now().Add(nodepool.LimitPermitTTL())))
+		}, state.Until(s.clock.Now().Add(s.launchTimeout())))
 	if !ok {
 		// A refused Issue's permit is nil.
 		return permit, &Refusal{Quota: refusedBy, NotSynced: !synced}
 	}
 	return permit, nil
+}
+
+// Hold issues a permit of value as the contribution of the NodeClaim nodeClaimName, which exists and hasn't launched,
+// to the Used of every enforced quota a NodeClaim launched with any of requirements may match, until until, the moment
+// the NodeClaim lifecycle gives up on its launch, without the limits' admit: the NodeClaim exists, so it counts, within
+// the limits or not. It replaces the NodeClaim's permit, if it had one, and issues nothing for a NodeClaim that counts
+// its launched capacity already. The permit follows the NodeClaim's quotaSelector, as RequestPermit's does. It returns
+// the permit, which a caller leaves to its deadline.
+func (s *Usage) Hold(nodeClaimName string, requirements []scheduling.Requirements, value corev1.ResourceList, until time.Time) *state.Permit {
+	permit, _, _ := s.used.Issue(nodeClaimName, s.mayMatch(requirements),
+		func(nodeclaim.LimitUsage, bool) nodeclaim.LimitUsage { return nodeclaim.LimitUsage{Resources: value} },
+		nil, func(string, Entry) bool { return true }, state.Until(until))
+	return permit
+}
+
+// mayMatch returns the names of the enforced quotas, in name order, a NodeClaim launched with any of requirements may
+// match.
+func (s *Usage) mayMatch(requirements []scheduling.Requirements) []string {
+	var names []string
+	for _, q := range Quotas(s.quotas) {
+		if q.MayMatchAny(requirements) {
+			names = append(names, q.Name)
+		}
+	}
+	return names
 }
 
 // Permitted returns what counts against the quota name beyond what its NodeClaims and Nodes count by their

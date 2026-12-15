@@ -57,6 +57,12 @@ const (
 	launchTimeoutReason       = metrics.LaunchTimeoutReason
 )
 
+// LaunchTimeout is a heuristic time that we expect to be able to launch within
+// If we don't launch within this time, then we should delete the NodeClaim and try again. It's measured from
+// clusternodeclaim.LaunchStart, and a NodeClaim's limit permits last until then, as the controllers' wiring passes it to
+// cluster state (cluster.State.LaunchPermits), which reads it at each use, so a provider may set it at any time.
+var LaunchTimeout = time.Minute * 5
+
 func (l *Liveness) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {
 	registered := nodeClaim.StatusConditions().Get(v1.ConditionTypeRegistered)
 	if registered.IsTrue() {
@@ -67,14 +73,14 @@ func (l *Liveness) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reco
 		return reconcile.Result{Requeue: true}, nil
 	}
 	if !launched.IsTrue() {
-		if timeUntilTimeout := clusternodeclaim.LaunchTimeout - l.clock.Since(launched.LastTransitionTime.Time); timeUntilTimeout > 0 {
+		if timeUntilTimeout := LaunchTimeout - l.clock.Since(clusternodeclaim.LaunchStart(nodeClaim)); timeUntilTimeout > 0 {
 			// This should never occur because if we failed to launch we requeue the object with error instead of this requeueAfter
 			return reconcile.Result{RequeueAfter: timeUntilTimeout}, nil //statelint:deadline launch timeout
 		}
 		if err := l.recordFailure(nodeClaim); err != nil {
 			return reconcile.Result{}, err
 		}
-		if err := l.deleteNodeClaimForTimeout(ctx, clusternodeclaim.LaunchTimeout, launchTimeoutReason, nodeClaim); err != nil {
+		if err := l.deleteNodeClaimForTimeout(ctx, LaunchTimeout, launchTimeoutReason, nodeClaim); err != nil {
 			if client.IgnoreNotFound(err) != nil {
 				return reconcile.Result{}, err
 			}

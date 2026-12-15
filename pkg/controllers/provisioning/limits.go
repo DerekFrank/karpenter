@@ -22,18 +22,15 @@ import (
 	"fmt"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
+	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"github.com/awslabs/operatorpkg/serrors"
-	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/klog/v2"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
-	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	scheduler "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
 // ErrCapacityQuotasNotSynced is the refusal of a permit requested before the CapacityQuota store has synced, or
@@ -85,7 +82,7 @@ func (p *Provisioner) RequestLimitPermits(ctx context.Context, nodeClaims []*sch
 // was issued. Meanwhile another caller can be refused by a permit that is about to be surrendered; that caller retries
 // on its next round, so the limits are never exceeded, though a NodeClaim near several limits can wait a round.
 func (p *Provisioner) requestLimitPermits(ctx context.Context, nodePool *v1.NodePool, n *scheduler.NodeClaim, replacing []string) (scheduler.Permits, error) {
-	value := MaxCapacity(n.InstanceTypeOptions)
+	value := clusternodeclaim.MaxCapacity(n.InstanceTypeOptions)
 	var permits scheduler.Permits
 	// A static NodePool only limits its node count, which its NodeClaims' node count permits count.
 	if nodePool.Spec.Replicas == nil && len(nodePool.Spec.Limits) > 0 {
@@ -118,11 +115,4 @@ func (p *Provisioner) requestLimitPermits(ctx context.Context, nodePool *v1.Node
 		permits = append(permits, quotaPermit)
 	}
 	return permits, nil
-}
-
-// MaxCapacity is the most a NodeClaim with these instance type options could count against a limit once it launches:
-// the largest capacity of each resource among them, and one resources.Node.
-func MaxCapacity(instanceTypes []*cloudprovider.InstanceType) corev1.ResourceList {
-	return lo.Assign(resources.MaxResources(lo.Map(instanceTypes, func(it *cloudprovider.InstanceType, _ int) corev1.ResourceList { return it.Capacity })...),
-		corev1.ResourceList{resources.Node: resource.MustParse("1")})
 }

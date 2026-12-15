@@ -125,7 +125,7 @@ var _ = Describe("Queue", func() {
 		// fitsInPlace is a CPU limit the candidate and the largest replacement don't fit together, but the replacement
 		// fits in the candidate's place.
 		fitsInPlace := func() resource.Quantity {
-			largest := provisioning.MaxCapacity(cloudProvider.InstanceTypeList())[corev1.ResourceCPU]
+			largest := nodeclaim.MaxCapacity(cloudProvider.InstanceTypeList())[corev1.ResourceCPU]
 			return lo.Ternary(largest.Cmp(resource.MustParse("32")) > 0, largest, resource.MustParse("32"))
 		}
 		It("should start a command whose replacement fits once its candidate stops counting", func() {
@@ -134,7 +134,7 @@ var _ = Describe("Queue", func() {
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
 		})
 		It("should refuse a command whose replacement doesn't fit before marking its candidate", func() {
-			largest := provisioning.MaxCapacity(cloudProvider.InstanceTypeList())[corev1.ResourceCPU]
+			largest := nodeclaim.MaxCapacity(cloudProvider.InstanceTypeList())[corev1.ResourceCPU]
 			largest.Sub(resource.MustParse("1"))
 			setup(largest)
 			Expect(queue.StartCommand(ctx, command())).ToNot(Succeed())

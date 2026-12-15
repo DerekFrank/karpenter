@@ -17,6 +17,10 @@ limitations under the License.
 package cluster
 
 import (
+	"time"
+
+	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
+
 	"context"
 	"sync"
 
@@ -100,11 +104,13 @@ func Hydrated(s State) bool {
 func WaitingOn(s State) (name, detail string) { return s.gate.Pending() }
 
 // Usage is the provisioner's handle of the permits against the NodePools' resource limits.
-func Usage(s State) *nodepool.Usage { return nodepool.NewUsage(env.Clock, s.NodePoolWriters.Usage) }
+func Usage(s State) *nodepool.Usage {
+	return nodepool.NewUsage(env.Clock, s.NodePoolWriters.Usage, func() time.Duration { return lifecycle.LaunchTimeout })
+}
 
 // QuotaUsage is the provisioner's handle of the permits against the CapacityQuotas.
 func QuotaUsage(s State) *capacityquota.Usage {
-	return capacityquota.NewUsage(env.Clock, s.CapacityQuotas.Reader, s.CapacityQuotaWriters.Used)
+	return capacityquota.NewUsage(env.Clock, s.CapacityQuotas.Reader, s.CapacityQuotaWriters.Used, func() time.Duration { return lifecycle.LaunchTimeout })
 }
 
 // Registrations is the NodeClaim lifecycle controller's handle of the NodePools' launch outcomes.

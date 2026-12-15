@@ -105,7 +105,7 @@ func (s *switchClient) IsObjectNamespaced(obj runtime.Object) (bool, error) {
 // newProvisioner returns a provisioner over the cluster state s that writes through kubeClient, unregistered.
 func newProvisioner(s karpentercluster.State, kubeClient client.Client, predictions *prediction.Store) *provisioning.Provisioner {
 	return provisioning.NewProvisioner(kubeClient, recorder, cloudProvider, s.NodeClaims, s.NodeClaimWriters, s.Nodes.Reader, s.Pods, s.PodWriters, s.Cluster.Reader,
-		s.DaemonSets.Reader, s.InstanceTypes, s.NodePools, s.NodePoolWriters, s.CapacityQuotas, s.CapacityQuotaWriters, env.Clock, draDevices, virtualPodCache, predictions, s.Lookup, s.PDBs.Reader, s.CapacityBuffers.Reader, s.ResourceSlices.Reader, s.PVCs.Reader)
+		s.DaemonSets.Reader, s.InstanceTypes, s.NodePools, LaunchPermits(s), s.CapacityQuotas, env.Clock, draDevices, virtualPodCache, predictions, s.Lookup, s.PDBs.Reader, s.CapacityBuffers.Reader, s.ResourceSlices.Reader, s.PVCs.Reader)
 }
 
 // buildWriters builds the provisioner, over the prediction store predictions, and the queue over cs, writing through

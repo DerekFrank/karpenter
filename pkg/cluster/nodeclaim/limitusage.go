@@ -17,11 +17,17 @@ limitations under the License.
 package nodeclaim
 
 import (
+	"time"
+
+	"github.com/awslabs/operatorpkg/status"
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/awslabs/operatorpkg/state"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -58,6 +64,31 @@ func NodeClaimStatusUsage(nodeClaim *v1.NodeClaim) LimitUsage {
 		return LimitUsage{}
 	}
 	return LimitUsageOf(nodeClaim.Status.Capacity)
+}
+
+// Unlaunched returns whether a NodeClaim counts against limits by its permit alone: it hasn't launched a capacity
+// (NodeClaimLimitUsage is nothing), and isn't deleting (DeletingForLimits), so it may yet launch.
+func Unlaunched(nodeClaim *v1.NodeClaim) bool {
+	return !DeletingForLimits(nodeClaim) && !launchedCapacity(nodeClaim.Status.Capacity)
+}
+
+// LaunchStart is when a NodeClaim's launch started, as the NodeClaim liveness controller measures its launch timeout
+// from: its Launched condition's last transition, which the condition's initialization sets to the NodeClaim's
+// creation, or its creation before the condition is set. A NodeClaim's limit permits last until LaunchStart plus the
+// launch timeout, so a permit ends as the liveness controller gives up on the launch.
+func LaunchStart(nodeClaim *v1.NodeClaim) time.Time {
+	// It reads the conditions as they are, as the NodeClaim is the store's own, which StatusConditions may initialize.
+	if launched, ok := lo.Find(nodeClaim.Status.Conditions, func(c status.Condition) bool { return c.Type == v1.ConditionTypeLaunched }); ok {
+		return launched.LastTransitionTime.Time
+	}
+	return nodeClaim.CreationTimestamp.Time
+}
+
+// MaxCapacity is the most a NodeClaim with these instance type options could count against a limit once it launches,
+// the value of its limit permits: the largest capacity of each resource among them, and one resources.Node.
+func MaxCapacity(instanceTypes []*cloudprovider.InstanceType) corev1.ResourceList {
+	return lo.Assign(resources.MaxResources(lo.Map(instanceTypes, func(it *cloudprovider.InstanceType, _ int) corev1.ResourceList { return it.Capacity })...),
+		corev1.ResourceList{resources.Node: resource.MustParse("1")})
 }
 
 // launchedCapacity returns whether capacity has a resource besides resources.Node.
