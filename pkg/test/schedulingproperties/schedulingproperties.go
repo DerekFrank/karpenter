@@ -67,6 +67,7 @@ import (
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider/offering"
 	karpcluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
@@ -665,13 +666,16 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 		}
 		return c.Get(ctx, key, obj, opts...)
 	}}).Build()
-	cp := drawnInstanceTypes{CloudProvider: cfg.CloudProvider, its: s.its}
+	its := s.its
+	cp := drawnInstanceTypes{CloudProvider: cfg.CloudProvider, offerings: offering.NewSource(func(_ context.Context, nodeClass client.Object) (cloudprovider.InstanceTypes, int64, error) {
+		return its, nodeClass.GetGeneration(), nil
+	})}
 	// Cluster state holds no nodes: every pod is pending, read from the pod store.
 	srcs := statetest.NewObjects()
 	cs := karpcluster.New(ctx, clock.RealClock{}, srcs.Client(karpcluster.Kinds(ctx)...), cp)
 	srcs.Put(lo.Map(s.pods, func(pod *corev1.Pod, _ int) client.Object { return pod.DeepCopy() })...)
-	// The NodePool's NodeClass, whose instance types are the drawn ones, published as the feed publishes them. Cluster
-	// state holds only the kinds the provider supports, so it's one of them.
+	// The NodePool's NodeClass, whose instance types are the drawn ones, resolved as the NodeClass controller has the
+	// offering source resolve them. Cluster state holds only the kinds the provider supports, so it's one of them.
 	ref := np.Spec.Template.Spec.NodeClassRef
 	example, ok := lo.Find(cfg.CloudProvider.GetSupportedNodeClasses(), func(nc status.Object) bool { return object.GVK(nc).GroupKind() == ref.GroupKind() })
 	if !ok {
@@ -681,7 +685,7 @@ func solve(ctx context.Context, t *caseT, cfg Config, s scenario) (scheduling.Re
 	nodeClass.SetName(ref.Name)
 	nodeClass.SetGeneration(1)
 	srcs.Put(np.DeepCopy(), nodeClass)
-	feed := instancetype.NewController(cp, cs.NodeClasses, cs.InstanceTypes)
+	feed := instancetype.NewController(cp.Offerings(), cs.NodeClasses)
 	prov := provisioning.NewProvisioner(kubeClient, events.NewRecorder(&record.FakeRecorder{}), cp, cs.NodeClaims, cs.NodeClaimWriters, cs.Nodes.Reader, cs.Pods, cs.PodWriters,
 		cs.Cluster.Reader, cs.DaemonSets.Reader, cs.InstanceTypes, cs.NodePools, expectations.LaunchPermits(cs), cs.CapacityQuotas, clock.RealClock{}, nil, nil, nil, lookup.New(kubeClient), cs.PDBs.Reader, cs.CapacityBuffers.Reader, cs.ResourceSlices.Reader, cs.PVCs.Reader)
 	register(ctx, t, feed, prov)
@@ -727,15 +731,14 @@ func supportedNodeClass(t *caseT, cfg Config) status.Object {
 	return kinds[0]
 }
 
-// drawnInstanceTypes returns the drawn instance types for every NodeClass.
+// drawnInstanceTypes is the cloud provider whose offering source resolves the drawn instance types for every
+// NodeClass.
 type drawnInstanceTypes struct {
 	cloudprovider.CloudProvider
-	its []*cloudprovider.InstanceType
+	offerings *offering.Source
 }
 
-func (d drawnInstanceTypes) InstanceTypes(_ context.Context, nodeClass client.Object) (cloudprovider.InstanceTypeSet, error) {
-	return cloudprovider.InstanceTypeSet{Items: d.its, ObservedGeneration: nodeClass.GetGeneration()}, nil
-}
+func (d drawnInstanceTypes) Offerings() cloudprovider.OfferingSource { return d.offerings }
 
 // placement is a new NodeClaim with the pods placed on it and the nodes its instance type options launch as.
 type placement struct {

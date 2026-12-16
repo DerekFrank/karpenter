@@ -18,6 +18,7 @@ package metrics
 
 import (
 	"context"
+	"sync"
 
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
 	"github.com/prometheus/client_golang/prometheus"
@@ -68,7 +69,7 @@ var (
 var (
 	Method = opmetrics.Label{
 		Name: metricLabelMethod,
-		Help: "The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `InstanceTypes`, `IsDrifted`.",
+		Help: "The CloudProvider interface method that was called, e.g. `Create`, `Delete`, `Get`, `List`, `Observe` (of its offering source), `IsDrifted`.",
 	}
 	Provider = opmetrics.Label{
 		Name: metricLabelProvider,
@@ -122,6 +123,9 @@ var (
 
 type decorator struct {
 	cloudprovider.CloudProvider
+	// offerings is the provider's offering source, measured, built on the first call of Offerings.
+	offerings     offerings
+	offeringsOnce sync.Once
 }
 
 // Decorate returns a new `CloudProvider` instance that will delegate all method
@@ -132,7 +136,7 @@ type decorator struct {
 // Do not decorate a `CloudProvider` multiple times or published metrics will contain
 // duplicated method call counts and latencies.
 func Decorate(cloudProvider cloudprovider.CloudProvider) cloudprovider.CloudProvider {
-	return &decorator{cloudProvider}
+	return &decorator{CloudProvider: cloudProvider}
 }
 
 func (d *decorator) Create(ctx context.Context, nodeClaim *v1.NodeClaim) (*v1.NodeClaim, error) {
@@ -187,15 +191,27 @@ func (d *decorator) List(ctx context.Context) ([]*v1.NodeClaim, error) {
 	return nodeClaims, err
 }
 
-func (d *decorator) InstanceTypes(ctx context.Context, nodeClass client.Object) (cloudprovider.InstanceTypeSet, error) {
-	method := "InstanceTypes"
-	defer metrics.Measure(MethodDuration, getLabelsMapForDuration(ctx, d, method))()
-	set, err := d.CloudProvider.InstanceTypes(ctx, nodeClass)
+// Offerings returns the provider's offering source, with its Observe measured as the method `Observe`.
+func (d *decorator) Offerings() cloudprovider.OfferingSource {
+	d.offeringsOnce.Do(func() { d.offerings = offerings{OfferingSource: d.CloudProvider.Offerings(), d: d} })
+	return d.offerings
+}
+
+// offerings is a provider's offering source whose Observe is measured.
+type offerings struct {
+	cloudprovider.OfferingSource
+	d *decorator
+}
+
+func (o offerings) Observe(ctx context.Context, ref v1.NodeClassReference, nodeClass client.Object) error {
+	method := "Observe"
+	defer metrics.Measure(MethodDuration, getLabelsMapForDuration(ctx, o.d, method))()
+	err := o.OfferingSource.Observe(ctx, ref, nodeClass)
 	if err != nil {
 		// A NodeClass can back several NodePools, so there is no single NodePool to label.
-		ErrorsTotal.Inc(getLabelsMapForError(ctx, d, method, "", err))
+		ErrorsTotal.Inc(getLabelsMapForError(ctx, o.d, method, "", err))
 	}
-	return set, err
+	return err
 }
 
 func (d *decorator) IsDrifted(ctx context.Context, nodeClaim *v1.NodeClaim) (cloudprovider.DriftReason, error) {

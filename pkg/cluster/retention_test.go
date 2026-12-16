@@ -34,7 +34,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	fakecp "sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	"sigs.k8s.io/karpenter/pkg/test"
 	testv1alpha1 "sigs.k8s.io/karpenter/pkg/test/v1alpha1"
 )
@@ -82,8 +81,7 @@ var _ = Describe("Retention", func() {
 			f := newStoreFixture(0, 0)
 			f.ingest()
 			f.srcs.Put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
-			e, _ := nodeclass.Get(f.cs.NodeClasses, ref)
-			Expect(karpentercluster.Publisher(f.cs).Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: its, ObservedGeneration: 1})).To(Succeed())
+			Expect(karpentercluster.Publish(f.cs, ref, its)).To(Succeed())
 			before := heapInuse()
 			for i := range nodeClaims {
 				nc := &v1.NodeClaim{

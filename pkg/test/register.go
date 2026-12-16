@@ -20,6 +20,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/awslabs/operatorpkg/controller"
+	"github.com/awslabs/operatorpkg/state"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	controllerruntime "sigs.k8s.io/controller-runtime"
@@ -40,18 +42,16 @@ func UnstartedManager(cfg *rest.Config) (manager.Manager, error) {
 
 // RegisterUnstarted registers each of cs on an UnstartedManager over a
 // rest.Config no API server answers, for a benchmark or a spec without a test environment that drives a writer
-// without a running manager: Register only builds controllers, whose sources aren't started, so nothing dials it.
-func RegisterUnstarted(ctx context.Context, cs ...interface {
-	Register(context.Context, manager.Manager) error
-}) error {
+// without a running manager: Register only builds controllers, whose sources aren't started, so nothing dials it. It
+// registers them through a gate of their own, as every controller that reads the state is registered, which never
+// opens, since the manager never starts.
+func RegisterUnstarted(ctx context.Context, cs ...controller.Controller) error {
 	m, err := UnstartedManager(&rest.Config{Host: "https://127.0.0.1:1"})
 	if err != nil {
 		return fmt.Errorf("building a manager, %w", err)
 	}
-	for _, c := range cs {
-		if err := c.Register(ctx, m); err != nil {
-			return fmt.Errorf("registering %T, %w", c, err)
-		}
+	if err := state.NewGate().Register(ctx, m, cs...); err != nil {
+		return fmt.Errorf("registering controllers, %w", err)
 	}
 	return nil
 }

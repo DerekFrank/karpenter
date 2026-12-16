@@ -1308,8 +1308,8 @@ func WithClusterOptions(opts ...option.Function[karpentercluster.Options]) optio
 	return func(o *ClusterStateOptions) { o.cluster = append(o.cluster, opts...) }
 }
 
-// WithoutInstanceTypeFeed runs no instance type feed against the cluster state, for a spec that reconciles one itself,
-// as the instance type feed's own specs do.
+// WithoutInstanceTypeFeed runs no NodeClass controller against the cluster state, for a spec that reconciles one
+// itself, as the controller's own specs do: the offering source resolves only what the spec has it observe.
 func WithoutInstanceTypeFeed() option.Function[ClusterStateOptions] {
 	return func(o *ClusterStateOptions) { o.noInstanceTypeFeed = true }
 }
@@ -1318,13 +1318,14 @@ func WithoutInstanceTypeFeed() option.Function[ClusterStateOptions] {
 // follows env.Overlay's Sources, so each write through env.Client returns once every store of the state holds it, and
 // it closes when the spec ends. ctx carries the options its derived fields read.
 //
-// Unless WithoutInstanceTypeFeed, it runs the production instance type feed against the state and cloudProvider, as
-// the manager does, woken by its own Sources: the NodeClass stores, and cloudProvider's InstanceTypeChanges. A write
-// through env.Client of a NodeClass then returns once it's published, whether or not a NodePool references it, and a
-// setter of the fake provider once its change is, whenever there's something to wait for (see
-// instanceTypeFeed.unpublished), and NewClusterState returns once the NodeClasses the API server already holds are.
-// The feed stops when the spec ends, before the State closes: its cleanup is registered after the State's, and Ginkgo
-// runs cleanups last registered first. It stops once no reconcile of it runs, so none reads a closing store.
+// Unless WithoutInstanceTypeFeed, it runs the production NodeClass controller against the state and cloudProvider's
+// offering source, as the manager does, woken by its own Sources, the NodeClass stores. A write through env.Client of a
+// NodeClass then returns once the source has resolved it, whether or not a NodePool references it, whenever there's
+// something to wait for (see instanceTypeFeed.unresolved), and NewClusterState returns once the NodeClasses the API
+// server already holds are. A setter of the fake provider returns once cluster state holds its change, whatever runs:
+// the state's stores follow the source's changes on the setter's goroutine. The controller stops when the spec ends,
+// before the State closes: its cleanup is registered after the State's, and Ginkgo runs cleanups last registered
+// first. It stops once no reconcile of it runs, so none reads a closing store.
 func NewClusterState(ctx context.Context, env *test.Environment, cloudProvider cloudprovider.CloudProvider, opts ...option.Function[ClusterStateOptions]) karpentercluster.State {
 	GinkgoHelper()
 	o := option.Resolve(opts...)

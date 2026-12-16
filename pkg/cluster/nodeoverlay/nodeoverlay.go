@@ -26,6 +26,7 @@ import (
 	"github.com/awslabs/operatorpkg/state"
 	"github.com/awslabs/operatorpkg/state/overlay"
 
+	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 )
@@ -124,19 +125,27 @@ func (s *Validations) Validate(name string, e Entry, v Validation) bool {
 //
 //storelint:hydrator
 type Adjustments struct {
-	capacity *instancetype.CapacityAdjustmentStore
-	price    *instancetype.PriceAdjustmentStore
+	capacity    *instancetype.CapacityAdjustmentStore
+	price       *instancetype.PriceAdjustmentStore
+	evaluations *instancetype.EvaluationStore
 }
 
-// NewAdjustments returns the handle of the NodeOverlays' adjustments, which the instance type store is built from
-// (Capacity and Price). Its stores join g, which closes them.
+// NewAdjustments returns the handle of the NodeOverlays' adjustments and of each NodeClass's evaluation, which the
+// instance type stores are built from (Capacity, Price and Evaluations). Its stores join g, which closes them.
 //
 //statelint:builder
 func NewAdjustments(g *state.Gate) *Adjustments {
 	return &Adjustments{
-		capacity: state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived, struct{}](state.WithGate(g)),
-		price:    state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived, struct{}](state.WithGate(g)),
+		capacity:    state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived, struct{}](state.WithGate(g)),
+		price:       state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived, struct{}](state.WithGate(g)),
+		evaluations: state.NewStore[v1.NodeClassReference, instancetype.Evaluation, instancetype.EvaluationDerived, struct{}](state.WithGate(g)),
 	}
+}
+
+// Evaluations is the evaluation's records' Reader, the shape of each NodeClass's instance types it matched the
+// NodeOverlays against, which instancetype.ReadinessOf compares with the NodeClass's status.
+func (a *Adjustments) Evaluations() instancetype.EvaluationReader {
+	return a.evaluations.Reader
 }
 
 // Capacity is the capacity adjustments' Reader, which the instance type store derives each entry's CapacityOverlays
@@ -151,8 +160,11 @@ func (a *Adjustments) Price() instancetype.PriceAdjustmentReader {
 }
 
 // Publish makes capacity and price the adjustments of every instance type and offering, entry by entry: it feeds each
-// adjustment that changed, then drops each it no longer has.
-func (a *Adjustments) Publish(capacity map[instancetype.Key]instancetype.CapacityOverlays, price map[instancetype.OfferingKey]instancetype.PriceOverlays) {
+// adjustment that changed, then drops each it no longer has. Then it makes evaluated, the shape of each
+// NodeClass's instance types the adjustments were matched against, each NodeClass's evaluation, dropping the others', so
+// that a NodeClass reads as evaluated only once its adjustments are published.
+func (a *Adjustments) Publish(capacity map[instancetype.Key]instancetype.CapacityOverlays, price map[instancetype.OfferingKey]instancetype.PriceOverlays,
+	evaluated map[v1.NodeClassReference]int64) {
 	for k, v := range capacity {
 		if cur, _ := a.capacity.Get(k); !cur.Object.Equal(v) {
 			a.capacity.Feed(k, v)
@@ -171,6 +183,15 @@ func (a *Adjustments) Publish(capacity map[instancetype.Key]instancetype.Capacit
 	for k := range a.price.List() {
 		if _, ok := price[k]; !ok {
 			a.price.Feed(k, nil)
+		}
+	}
+	for ref, shape := range evaluated {
+		// The zero shape, a NodeClass with no instance types fed, is the zero entry: a read of none reads it.
+		a.evaluations.Feed(ref, instancetype.Evaluation{Shape: shape})
+	}
+	for ref := range a.evaluations.List() {
+		if _, ok := evaluated[ref]; !ok {
+			a.evaluations.Feed(ref, instancetype.Evaluation{})
 		}
 	}
 }

@@ -83,7 +83,8 @@ may write it, and how controllers start on it.
 - **Hydrators live in `pkg/cluster` and make no API writes.** A hydrator is a
   controller that only fills a store, through its `Feed` or a type marked
   `//storelint:hydrator`, and lives in its kind's subpackage: the PVC driver
-  controller in `pvc`, the instance type feed in `instancetype`, the
+  controller in `pvc`, the NodeClass controller in `instancetype`, which
+  hands the offering source each NodeClass, the
   NodeOverlay evaluation in `nodeoverlay`, the device allocation feed in
   `deviceallocation`, and the VPA prediction feed in `vpa`. Nothing in `pkg/cluster` writes to
   the API server, nor takes a `client.Client`, `client.Writer` or
@@ -125,7 +126,11 @@ may write it, and how controllers start on it.
   memory: `State.LaunchPermits` joins the startup gate last, with a pass that
   holds the limit permits of every NodeClaim the stores hold that hasn't
   launched and isn't deleting, without the limits' admit, so no limit check
-  runs before a restarted replica counts them. So a NodeClaim's `LimitUsage` is nothing
+  runs before a restarted replica counts them. It joins after the
+  `"InstanceTypes"` and `"NodeOverlays"` hooks, and sizes each permit from
+  the instance types of the NodeClaim's NodePool, read from the offering
+  stores (`instancetype.NodePool`) while its NodeClass is Current, and as one
+  `resources.Node` otherwise. So a NodeClaim's `LimitUsage` is nothing
   until it has a launched capacity, and its `Disrupting` nothing until its
   deletion mark or its reboot's `Rebooting` condition reaches the store: a
   NodeClaim deleted before it launches keeps its limit permit until it goes
@@ -169,16 +174,12 @@ may write it, and how controllers start on it.
     once its window has ended, and of the zero one, which resets it. Its
     readers compare `WindowUntil` with now; nothing expires it.
   - `nodeoverlay.Adjustments` (`Publish`) for the NodeOverlay evaluation: the
-    overlays' adjustments. The evaluation also records, through
-    `nodeclass.Evaluations` (`Record`), a `Jot` on each NodeClass's
-    `OverlaysEvaluated`, and notes each NodeOverlay's `Validation`, through
-    `nodeoverlay.Validations` of the `Writers.Validation` it's given, `Since`
-    the entry it validated, refused once the NodeOverlay moved by UID or
-    generation, which the NodeOverlay status controller reports.
-  - `instancetype.Publisher` (`Publish`, `Attempt`, `Drop`), for the instance
-    type feed: the instance type and offering stores, and each NodeClass's
-    `Published`, `Since` the entry it read, refused once the NodeClass moved
-    by UID or resourceVersion, and `Attempted`.
+    overlays' adjustments and, in the same call, each NodeClass's
+    `instancetype.Evaluation`, the `Shape` of its instance types the overlays
+    were evaluated against. The evaluation also notes each NodeOverlay's
+    `Validation`, through `nodeoverlay.Validations` of the `Writers.Validation`
+    it's given, `Since` the entry it validated, refused once the NodeOverlay
+    moved by UID or generation, which the NodeOverlay status controller reports.
   - `pod.Progresses` (`Record`) for the pod metrics: a `Jot` on each pod's
     `Progress`.
 
@@ -189,28 +190,30 @@ may write it, and how controllers start on it.
   `state/AGENTS.md`, Startup), and every kind's constructor takes it and
   passes it to `NewObjectStore`, so the gate waits on the stores in the
   order `New` builds them; a `NewStore` with a `Deriver` from one joins
-  it too, and the instance type and offering stores join it `WithGate`.
+  it too, and the instance type, offering and status stores, source stores
+  of the provider's offering source (`state.NewSourceStore`), take it too.
   There's no list of stores to keep. After the stores, `New` adds the
   Karpenter hooks (`hydration.go`), each a `Gate.Await(name, pending)`, whose
   `pending` names what's still awaited, or "" once nothing is: `"PVCs"` for
   the PVC driver feed's initial list; `"DeviceAllocations"` without
   `--ignore-dra-requests`; `"Predictions"` with the `PredictionEnabled`
-  feature gate; `"InstanceTypes"` for the instance type feed's first attempt
-  at every NodeClass's current generation, published or failed; and, with the
-  NodeOverlay feature gate, `"NodeOverlays"` for the evaluation of every
-  published NodeClass a NodePool references.
+  feature gate; `"InstanceTypes"` until the offering source has resolved
+  every NodeClass at its current UID and generation, Current or Failed
+  (`instancetype.Resolved`); and, with the NodeOverlay feature gate,
+  `"NodeOverlays"` for the evaluation of every Current NodeClass a NodePool
+  references.
 - **`cluster.State.RegisterHydrators` adds the shared stores to the manager
   and registers the hydrators** through `Gate.RegisterHydrators`, which adds
-  each object store that joined the gate, once, and starts the hydrators at
+  each object or source store that joined the gate, once, and starts the hydrators at
   once. The controllers are registered only through
   `cluster.State.RegisterControllers`, which is `Gate.Register`: each starts
   once the state has hydrated. Nothing else calls a controller's `Register`
   or an operator's `WithControllers`, and nothing else adds a shared store
   to a manager.
 - **Every wait is bounded by the manager's `CacheSyncTimeout`,** the
-  instance type feed's included: a store or hook that isn't hydrated within
-  it, such as a NodeClass the feed can't attempt while the cloud provider is
-  down, fails the manager with an error naming it, so a replica that can't
+  offering source's included: a store or hook that isn't hydrated within
+  it, such as a NodeClass the source can't resolve while the cloud provider
+  hangs, fails the manager with an error naming it, so a replica that can't
   hydrate fails its rollout. Meanwhile the gate logs `waiting-on` whenever it
   changes, and every 10s. `karpenter_cluster_state_synced` reports the
   NodeClaim and Node stores' sync, which is one-way.
@@ -223,7 +226,7 @@ may write it, and how controllers start on it.
 - **An unbounded condition is waited on in `Reconcile`, and woken on.** The
   provisioner and disruption check `NodeClaimsLaunched` and wake on
   `cluster.LaunchedSource`; while a NodePool's NodeClass is
-  pending they wake on `nodeclass.Source(nodeClasses, nodeclass.FeedInputs)`.
+  `Pending` they wake on `instancetype.ReadinessSource`.
 
 ## Reading
 
@@ -332,28 +335,44 @@ may write it, and how controllers start on it.
 ## The instance type layout
 
 - **The stores are flat, NodePool → NodeClass → instance type → offering**,
-  each under its own key (`instancetype.Key`, `instancetype.OfferingKey`).
-  `nodeclass.Stores` holds an object store per kind
-  `GetSupportedNodeClasses` returns. The feed's progress on each NodeClass,
-  `nodeclass.FeedProgress`, is note fields of the NodeClass's `Notes`:
-  `Published`, `Attempted` and `OverlaysEvaluated`, each with one writer on the kind's `Writers`, read with
-  `ProgressOf`, and gone with the NodeClass.
-- **The provider computes, cluster state keeps.** The instance type feed
-  (`instancetype.Controller`) is the stores' one writer and the only caller of
-  the provider's `InstanceTypes`. It wakes on each NodeClass
-  (`nodeclass.NamedSource`), on `InstanceTypeChanges()`, and on an
-  hourly `//statelint:poll` resync, asks the provider outside every lock with
-  `instancetype.Timeout`, and publishes only a set for the NodeClass's
-  current generation. Every outcome records the generation as `Attempted`.
-- **A NodeClass is published, pending or failed at its generation**
-  (`nodeclass.FeedStatusOf`, `instancetype.FeedStatus`). A pass that
-  decides across NodePools waits on pending (`instancetype.Pending`)
-  without a `RequeueAfter`, and skips a NodePool whose NodeClass failed.
+  each under its own key (`instancetype.Key`, `instancetype.OfferingKey`),
+  beside a status per NodeClass (`instancetype.Status`, keyed by its
+  `v1.NodeClassReference`). `nodeclass.Stores` holds a plain object store per
+  kind `GetSupportedNodeClasses` returns; no store notes anything on a
+  NodeClass.
+- **The provider computes and keeps, cluster state follows.** The cloud
+  provider's `Offerings()` (`cloudprovider.OfferingSource`) is two
+  `state.Source`s: `InstanceTypes()`, an entry per NodeClass and instance
+  type, and `Statuses()`, a status per NodeClass, each notifying every key
+  that changes once a read sees it. `instancetype.New` builds the instance
+  type and status stores on them with `state.NewSourceStore`, and the
+  offering store on the instance types' offerings; nothing else writes them.
+  A source store applies each notified key's newest value synchronously, on
+  the notifying goroutine, so a provider call that changes the source (an
+  ICE from `Create`, a reservation consumed) returns only once cluster state
+  holds the change. A NodeClass's `StatusDerived.Shape`, a Deriver from the
+  instance types, moves when an instance type is added or dropped, or its
+  requirements or an offering's requirements change; price and availability
+  don't. A status whose `ObservedGeneration` lags its `Generation` reads
+  `Failed`, as a failed resolution does.
+- **The NodeClass controller (`instancetype.Controller`) only hands the
+  source each NodeClass** (`Observe`, with the object, or nil once it's
+  gone), on each NodeClass change, bounded by `instancetype.Timeout`. Nothing
+  polls: a provider refreshes its own source when its own state changes.
+- **A NodeClass is Current, Pending, Failed or Missing**
+  (`instancetype.ReadinessOf`, `ReadinessOfNodePool`), the one helper every
+  gated reader compares through: Pending until its status is at its UID and
+  generation and, with the NodeOverlay gate, its `Evaluation` at its
+  `Shape`. A Failed NodeClass keeps its last instance types. A pass that
+  decides across NodePools waits on Pending (`instancetype.Awaiting`) without
+  a `RequeueAfter`, waking on `instancetype.ReadinessSource`, and skips a
+  NodePool whose NodeClass isn't Current.
 - **NodeOverlays adjust at read time.** The NodeOverlay evaluation publishes
   each overlay's adjustments through `Adjustments`, which `Deriver`s carry
   onto the instance types' `CapacityOverlays` and the offerings'
   `PriceOverlays`; `instancetype.NodePool` resolves the ones a NodePool
-  meets, highest weight first.
+  meets, highest weight first. A NodeClaim's `Cost` reads them, and the
+  offering's price, with no wait on the evaluation.
 
 ## Lint
 
@@ -396,13 +415,16 @@ with a manager whose `GetClient`, `GetAPIReader`, `GetCache` and
   `env.Client`**, and `ExpectApplied` and friends wait until every store shows
   the write. A spec reconciles only the controller under test, and asserts
   what follows from a write with `Eventually`.
-- **`NewClusterState` runs the instance type feed**, unless built with
+- **`NewClusterState` runs the NodeClass controller**, unless built with
   `WithoutInstanceTypeFeed()`, and a write of a NodeClass through
-  `env.Client` returns once the feed has published it. The fake provider's
-  instance types change only through its setters (`SetInstanceTypes`,
-  `SetInstanceTypesForNodeClass`, `SetErrorForNodeClass`,
+  `env.Client` returns once the offering source has resolved it. The fake
+  provider's instance types change only through its setters
+  (`SetInstanceTypes`, `SetInstanceTypesForNodeClass`, `SetErrorForNodeClass`,
   `SetObservedGeneration`, `ClearObservedGeneration`, `Reset`,
-  `EmitInstanceTypeChange`, `HoldInstanceTypes`).
+  `EmitInstanceTypeChange`, `HoldInstanceTypes`) and its `Create`'s
+  `SetInsufficientCapacity` ICEs and reservations; each resolves the
+  NodeClasses its source observed again, and returns once cluster state holds
+  the change.
 - **A spec on a shared fake clock** waits on a `test.NewClockView(env.Clock)`'s
   `HasWaiters`, which doesn't count cluster state's expiry timers.
 - **`statetest.Objects` is for what the API server can't produce**, such as a

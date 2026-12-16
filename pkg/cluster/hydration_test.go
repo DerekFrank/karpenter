@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	"sigs.k8s.io/karpenter/pkg/cluster/deviceallocation"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
@@ -103,11 +104,15 @@ func waitingOn(s karpentercluster.State) string {
 }
 
 var _ = Describe("RegisterControllers", func() {
+	// Each spec's cluster state follows a provider of its own: a provider's offering source is shared by every State
+	// built over it, and the suite's has resolved the NodeClasses the env-run controller handed it.
+	var provider *fake.CloudProvider
+	BeforeEach(func() { provider = fake.NewCloudProvider() })
 	// newState builds cluster state over overlaid, closed when the spec ends, with its PVC drivers' initial list
 	// resolved, as the PVC driver feed State.RegisterHydrators registers resolves it. No instance type feed runs against it.
 	newState := func(ctx context.Context, overlaid karpentercluster.Sources, opts ...option.Function[karpentercluster.Options]) karpentercluster.State {
 		GinkgoHelper()
-		s := karpentercluster.New(ctx, env.Clock, overlaid, cloudProvider, opts...)
+		s := karpentercluster.New(ctx, env.Clock, overlaid, provider, opts...)
 		DeferCleanup(s.Close)
 		Expect(s.PVCDriverFeed(env.Overlay).Hydrate(ctx)).To(Succeed())
 		return s
@@ -127,7 +132,7 @@ var _ = Describe("RegisterControllers", func() {
 		// The pod informer hasn't synced as cluster state is built, as before its first List.
 		overlaid, synced := env.UnsyncedOverlay(ctx, karpentercluster.Kinds(ctx), &corev1.Pod{})
 		s := newState(ctx, overlaid)
-		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).To(Succeed())
+		Expect(PublishInstanceTypes(ctx, s, provider, test.DefaultNodeClass().Name)).To(Succeed())
 		Expect(s.RegisterControllers(ctx, m, c)).To(Succeed())
 		m.start(started)
 		// The pod store starts as State.RegisterHydrators' runnable.
@@ -146,9 +151,9 @@ var _ = Describe("RegisterControllers", func() {
 		Expect(waitingOn(s)).To(Equal("TestNodeClass"))
 	})
 	It("should start no controller until the PVC driver feed has resolved its initial list", func() {
-		s := karpentercluster.New(ctx, env.Clock, env.Overlay, cloudProvider)
+		s := karpentercluster.New(ctx, env.Clock, env.Overlay, provider)
 		DeferCleanup(s.Close)
-		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).To(Succeed())
+		Expect(PublishInstanceTypes(ctx, s, provider, test.DefaultNodeClass().Name)).To(Succeed())
 		Expect(waitingOn(s)).To(Equal("PVCs"))
 		Expect(s.PVCDriverFeed(env.Overlay).Hydrate(ctx)).To(Succeed())
 		Expect(karpentercluster.Hydrated(s)).To(BeTrue())
@@ -163,7 +168,7 @@ var _ = Describe("RegisterControllers", func() {
 		name, detail := karpentercluster.WaitingOn(s)
 		Expect(name).To(Equal("InstanceTypes"))
 		Expect(detail).To(ContainSubstring(test.DefaultNodeClass().Name))
-		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).To(Succeed())
+		Expect(PublishInstanceTypes(ctx, s, provider, test.DefaultNodeClass().Name)).To(Succeed())
 		Eventually(gate).Should(Receive(BeNil()))
 		Eventually(c.started).Should(BeClosed())
 	})
@@ -179,16 +184,16 @@ var _ = Describe("RegisterControllers", func() {
 		s := newState(ctx, env.Overlay)
 		Expect(karpentercluster.Hydrated(s)).To(BeFalse())
 		// The provider fails the NodeClass, as one that's broken, or a provider that's down, does.
-		cloudProvider.SetErrorForNodeClass(test.DefaultNodeClass().Name, errors.New("unavailable"))
-		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).ToNot(Succeed())
+		provider.SetErrorForNodeClass(test.DefaultNodeClass().Name, errors.New("unavailable"))
+		Expect(PublishInstanceTypes(ctx, s, provider, test.DefaultNodeClass().Name)).ToNot(Succeed())
 		Expect(karpentercluster.Hydrated(s)).To(BeTrue())
-		_, synced := instancetype.NodeClass(s.InstanceTypes, *nodePool.Spec.Template.Spec.NodeClassRef)
-		Expect(synced).To(BeFalse(), "the failed NodeClass's instance types read as synced")
+		Expect(instancetype.ReadinessOf(s.InstanceTypes, *nodePool.Spec.Template.Spec.NodeClassRef)).To(Equal(instancetype.Failed))
+		Expect(instancetype.NodeClass(s.InstanceTypes, *nodePool.Spec.Template.Spec.NodeClassRef)).To(BeEmpty())
 	})
 	It("should start no controller until a prediction source hydrates the prediction store, with the PredictionEnabled feature gate", func() {
 		predicting := options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{PredictionEnabled: new(true)}}))
 		s := newState(predicting, env.Overlay, karpentercluster.WithPredictions(env.Overlay))
-		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).To(Succeed())
+		Expect(PublishInstanceTypes(ctx, s, provider, test.DefaultNodeClass().Name)).To(Succeed())
 		Expect(waitingOn(s)).To(Equal("Predictions"))
 		MarkPredictionsHydrated(s.Predictions)
 		Expect(karpentercluster.Hydrated(s)).To(BeTrue())
@@ -196,14 +201,14 @@ var _ = Describe("RegisterControllers", func() {
 	It("should start no controller until the device allocation feed has seeded the devices, without --ignore-dra-requests", func() {
 		allocating := options.ToContext(ctx, test.Options(test.OptionsFields{IgnoreDRARequests: new(false)}))
 		s := newState(allocating, env.Overlay)
-		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).To(Succeed())
+		Expect(PublishInstanceTypes(ctx, s, provider, test.DefaultNodeClass().Name)).To(Succeed())
 		Expect(waitingOn(s)).To(Equal("DeviceAllocations"))
 		Expect(deviceallocation.NewController(env.Overlay, s.Devices).Hydrate(ctx)).To(Succeed())
 		Expect(karpentercluster.Hydrated(s)).To(BeTrue())
 	})
 	It("should not wait for the prediction store without the PredictionEnabled feature gate", func() {
 		s := newState(ctx, env.Overlay, karpentercluster.WithPredictions(env.Overlay))
-		Expect(PublishInstanceTypes(ctx, s, cloudProvider, test.DefaultNodeClass().Name)).To(Succeed())
+		Expect(PublishInstanceTypes(ctx, s, provider, test.DefaultNodeClass().Name)).To(Succeed())
 		Expect(karpentercluster.Hydrated(s)).To(BeTrue())
 	})
 	It("should run a standby with warmup on, whose hydrators wait on stores it never starts", func() {
@@ -237,7 +242,7 @@ var _ = Describe("RegisterControllers", func() {
 				return overlaid, err
 			},
 		}))
-		s := karpentercluster.New(ctx, env.Clock, overlaid, cloudProvider)
+		s := karpentercluster.New(ctx, env.Clock, overlaid, provider)
 		DeferCleanup(s.Close)
 		Expect(s.RegisterHydrators(ctx, mgr)).To(Succeed())
 		failed := make(chan error, 1)

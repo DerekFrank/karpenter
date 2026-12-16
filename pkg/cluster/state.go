@@ -110,11 +110,10 @@ type State struct {
 	PVCs *pvc.Store
 	// Cluster is the cluster-wide values, the fields of its one entry.
 	Cluster *cluster.Store
-	// NodeClasses are the provider's NodeClasses, a store per kind: each with the generation whose instance types are
-	// published. Each kind carries the Writers of its store's note fields.
+	// NodeClasses are the provider's NodeClasses, a store per kind.
 	NodeClasses *nodeclass.Stores
-	// InstanceTypes are the provider's instance types and offerings, by NodeClass and name, which the instance type
-	// feed publishes. instancetype.NodePool reads a NodePool's, with its NodeOverlays applied.
+	// InstanceTypes are the provider's instance types and offerings, by NodeClass and name, stores that follow the
+	// provider's offering source. instancetype.NodePool reads a NodePool's, with its NodeOverlays applied.
 	InstanceTypes *instancetype.Stores
 	// NodeOverlays are the NodeOverlays, by name, which the store follows with the NodeOverlay feature gate.
 	NodeOverlays *nodeoverlay.Store
@@ -160,7 +159,8 @@ type State struct {
 	// followsOverlays is the NodeOverlay feature gate, with which RegisterHydrators registers the NodeOverlay
 	// evaluation, and the gate waits for it.
 	followsOverlays bool
-	// cloudProvider is the provider the instance type feed, which RegisterHydrators registers, asks for instance types.
+	// cloudProvider is the provider whose offering source InstanceTypes follow, and which the NodeClass controller,
+	// which RegisterHydrators registers, hands each NodeClass.
 	cloudProvider cloudprovider.CloudProvider
 	// predictions is Predictions with the PredictionEnabled feature gate, which the gate waits for, or nil.
 	predictions *prediction.Store
@@ -289,7 +289,7 @@ func New(ctx context.Context, clk clock.Clock, overlaid Sources, cloudProvider c
 	s.Nodes = node.New(ctx, g, sources(&corev1.Node{}), s.Pods.Reader, s.csiNodes.Reader, s.DaemonSets.Reader, s.VolumeAttachments.Reader, o.repairPolicyMatcher)
 	s.NodeClasses = nodeclass.New(g, clk, sources, cloudProvider.GetSupportedNodeClasses())
 	s.Adjustments = nodeoverlay.NewAdjustments(g)
-	s.InstanceTypes = instancetype.New(ctx, g, s.NodeClasses, s.Adjustments.Capacity(), s.Adjustments.Price())
+	s.InstanceTypes = instancetype.New(ctx, g, cloudProvider.Offerings(), s.NodeClasses, s.Adjustments.Capacity(), s.Adjustments.Price(), s.Adjustments.Evaluations())
 	s.NodeClaims, s.NodeClaimWriters = nodeclaim.New(ctx, g, clk, sources(&v1.NodeClaim{}), managed, s.Nodes.Reader, s.InstanceTypes)
 	s.Cluster = cluster.New(s.NodeClaims.Reader, s.Nodes.Reader)
 	s.NodePools, s.NodePoolWriters = nodepool.New(g, clk, sources(&v1.NodePool{}), s.NodeClaims.Reader, s.Nodes.Reader, o.repairPolicyMatcher)
@@ -334,18 +334,18 @@ func (s *State) Close() {
 
 // RegisterHydrators adds every object store New built as a manager runnable, once, through the gate they joined, so
 // that each applies what its source holds once the manager's caches sync, and registers the hydrators through the gate, which doesn't hold them, since it
-// waits on what they fill: the instance type feed, the PVC driver feed, without --ignore-dra-requests the device
+// waits on what they fill: the NodeClass controller, which hands the offering source each NodeClass, the PVC driver feed, without --ignore-dra-requests the device
 // allocation feed, with the NodeOverlay feature gate the NodeOverlay evaluation, and, with the PredictionEnabled
 // feature gate and WithVPAPrediction, the VPA prediction feed. A hydrator starts at once, and waits only on the stores
 // it reads, through its sources. The controllers, which controllers.NewControllers builds, are registered through
 // RegisterControllers, which holds them until the state is hydrated.
 func (s State) RegisterHydrators(ctx context.Context, m manager.Manager) error {
 	hydrators := []controller.Controller{
-		instancetype.NewController(s.cloudProvider, s.NodeClasses, s.InstanceTypes),
+		instancetype.NewController(s.cloudProvider.Offerings(), s.NodeClasses),
 		s.PVCDriverFeed(m.GetClient()),
 	}
 	if s.followsOverlays {
-		hydrators = append(hydrators, nodeoverlay.NewController(s.NodeOverlays, s.NodeOverlayWriters.Validation, s.NodePools.Reader, s.NodeClasses, s.InstanceTypes, s.Adjustments))
+		hydrators = append(hydrators, nodeoverlay.NewController(s.NodeOverlays, s.NodeOverlayWriters.Validation, s.NodePools.Reader, s.InstanceTypes, s.Adjustments))
 	}
 	if s.allocatesDevices {
 		hydrators = append(hydrators, deviceallocation.NewController(m.GetClient(), s.Devices))

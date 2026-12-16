@@ -32,7 +32,6 @@ import (
 
 	clusternode "sigs.k8s.io/karpenter/pkg/cluster/node"
 	clusternodeclaim "sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 
@@ -230,18 +229,16 @@ func (f *storeFixture) price(b *testing.B, overlay bool) {
 		Price:        1, Available: true, Compatible: true,
 	}
 	it := fakecp.NewInstanceType("m5.large", fakecp.WithOfferings(offering))
-	e, _ := nodeclass.Get(f.cs.NodeClasses, ref)
-	if err := karpentercluster.Publisher(f.cs).Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: cloudprovider.InstanceTypes{it}, ObservedGeneration: 1}); err != nil {
+	if err := karpentercluster.Publish(f.cs, ref, cloudprovider.InstanceTypes{it}); err != nil {
 		b.Fatal(err)
 	}
 	if !overlay {
 		return
 	}
-	key := instancetype.OfferingKeyOf(instancetype.Key{NodeClass: ref, Name: it.Name}, it.Offerings[0])
+	key := instancetype.OfferingKeyOf(instancetype.Key{NodeClass: ref, InstanceType: it.Name}, it.Offerings[0])
 	f.cs.Adjustments.Publish(nil, map[instancetype.OfferingKey]instancetype.PriceOverlays{key: {{
 		Overlay: "bench", Weight: 10, Condition: scheduling.NewLabelRequirements(map[string]string{"team": "a"}), Price: "+1",
-	}}})
-	karpentercluster.Evaluations(f.cs).Record(map[v1.NodeClassReference]int64{ref: 1})
+	}}}, map[v1.NodeClassReference]int64{ref: karpentercluster.Shape(f.cs, ref)})
 }
 
 // benchConditionUpdate returns the pod with a changed condition, the most common pod update, which can't change usage.

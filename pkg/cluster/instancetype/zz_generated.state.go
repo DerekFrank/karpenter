@@ -4,12 +4,46 @@ package instancetype
 
 import (
 	"github.com/awslabs/operatorpkg/state"
+	"sigs.k8s.io/karpenter/pkg/apis/v1"
 )
 
 // Equal reports whether a and b are equal, field by field.
 func (a resourceVersion) Equal(b resourceVersion) bool {
 	return a.Version == b.Version
 }
+
+// StatusEntry is an entry of the Status store: a Status and its StatusDerived.
+type StatusEntry = state.Entry[Status, StatusDerived, struct{}]
+
+// StatusReader reads the Status store.
+type StatusReader = state.Reader[v1.NodeClassReference, Status, StatusDerived, struct{}]
+
+// StatusStore is the Status store and its writes.
+type StatusStore = state.Store[v1.NodeClassReference, Status, StatusDerived, struct{}]
+
+// StatusFields are StatusDerived's fields, by slot, in declaration order: a state.PermitField for one marked
+// +state:permits, which an Issuer issues permits on, and a state.DerivedField, which only Derivers
+// write, for any other.
+var StatusFields = struct {
+	Shape state.DerivedField[v1.NodeClassReference, Status, StatusDerived, struct{}, int64]
+}{
+	Shape: state.DerivedFieldAt[v1.NodeClassReference, Status, struct{}](0, "instancetype.StatusDerived.Shape", func(d *StatusDerived) *int64 { return &d.Shape }, func(a, b int64) bool { return a == b }),
+}
+
+// EvaluationEntry is an entry of the Evaluation store: a Evaluation and its EvaluationDerived.
+type EvaluationEntry = state.Entry[Evaluation, EvaluationDerived, struct{}]
+
+// EvaluationReader reads the Evaluation store.
+type EvaluationReader = state.Reader[v1.NodeClassReference, Evaluation, EvaluationDerived, struct{}]
+
+// EvaluationStore is the Evaluation store and its writes.
+type EvaluationStore = state.Store[v1.NodeClassReference, Evaluation, EvaluationDerived, struct{}]
+
+// EvaluationFields are EvaluationDerived's fields, by slot, in declaration order: a state.PermitField for one marked
+// +state:permits, which an Issuer issues permits on, and a state.DerivedField, which only Derivers
+// write, for any other.
+var EvaluationFields = struct {
+}{}
 
 // InstanceTypeEntry is an entry of the InstanceType store: a Object and its Derived.
 type InstanceTypeEntry = state.Entry[Object, Derived, struct{}]
@@ -80,6 +114,12 @@ var PriceAdjustmentFields = struct {
 }{}
 
 // Equal reports whether a and b are equal, field by field.
+func (a nodeClassVersion) Equal(b nodeClassVersion) bool {
+	return a.UID == b.UID &&
+		a.Generation == b.Generation
+}
+
+// Equal reports whether a and b are equal, field by field.
 func (a Shape) Equal(b Shape) bool {
 	return a.Object == b.Object &&
 		a.CapacityOverlays.Equal(b.CapacityOverlays)
@@ -92,4 +132,9 @@ func (a OfferingTerms) Equal(b OfferingTerms) bool {
 		a.Available == b.Available &&
 		a.ReservationCapacity == b.ReservationCapacity &&
 		a.PriceOverlays.Equal(b.PriceOverlays)
+}
+
+// Equal reports whether a and b are equal, field by field.
+func (a instanceTypeShape) Equal(b instanceTypeShape) bool {
+	return a.Fingerprint == b.Fingerprint
 }

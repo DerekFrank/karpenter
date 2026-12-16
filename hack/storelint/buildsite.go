@@ -27,7 +27,7 @@ import (
 // descriptor. An Issuer or a Notetaker works only once a store's builder attaches it, so pkg/cluster builds each with
 // its store and hands it to its writer.
 var builders = map[string]bool{
-	"NewObjectStore": true, "NewStore": true, "DeriverOf": true, "SelfDeriverOf": true,
+	"NewObjectStore": true, "NewSourceStore": true, "NewStore": true, "DeriverOf": true, "SelfDeriverOf": true,
 	"IssuerOf": true, "NotetakerOf": true, "IndexOn": true, "LabelIndexOn": true,
 }
 

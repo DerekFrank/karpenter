@@ -20,18 +20,6 @@ func (a generation) Equal(b generation) bool {
 	return a.Generation == b.Generation
 }
 
-// Equal reports whether a and b are equal, field by field.
-func (a nodeClassInputs) Equal(b nodeClassInputs) bool {
-	return a.Generation == b.Generation &&
-		a.Published == b.Published
-}
-
-// Equal reports whether a and b are equal, field by field.
-func (a published) Equal(b published) bool {
-	return a.Object == b.Object &&
-		a.Generation == b.Generation
-}
-
 // Entry is an entry of the NodeOverlay store: a *v1alpha1.NodeOverlay, its Derived and its Notes.
 type Entry = karpenterstate.Entry[*v1alpha1.NodeOverlay, Derived, Notes]
 

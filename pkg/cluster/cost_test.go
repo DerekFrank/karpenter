@@ -41,8 +41,9 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
+	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeoverlay"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -91,6 +92,23 @@ var _ = Describe("Cost", func() {
 		Eventually(nodeClaimCost(cs, od)).Should(BeNumerically("~", 3.00, 1e-9))
 		Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 6.00, 1e-9))
 		Eventually(nodePoolCost(cs, pool2)).Should(BeNumerically("~", 3.00, 1e-9))
+	})
+	It("should reprice a NodeClaim, a plain Deriver of the offerings, by the time the provider's setter that fed them returns", func() {
+		// The setter resolves the NodeClass on this goroutine, the offering store follows the source's notification on
+		// it, and runs the NodeClaims' cost Deriver before it returns: the goroutine that fed the source reads its
+		// own write in the derived field, with no Eventually.
+		nc := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeSpot)
+		ExpectApplied(ctx, env.Client, nc)
+		Eventually(nodeClaimCost(cs, nc)).Should(BeNumerically("~", 1.50, 1e-9))
+		for i := range 20 {
+			price := 2.0 + float64(i)
+			repriced := *spot
+			repriced.Price = price
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{{Name: instanceType.Name, Requirements: instanceType.Requirements,
+				Offerings: []*cloudprovider.Offering{&repriced, onDemand}}})
+			Expect(nodeClaimCost(cs, nc)()).To(BeNumerically("~", price, 1e-9))
+			Expect(nodePoolCost(cs, pool)()).To(BeNumerically("~", price, 1e-9))
+		}
 	})
 	It("should take a deleted NodeClaim's cost out of its NodePool's", func() {
 		spot1 := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeSpot)
@@ -168,9 +186,7 @@ var _ = Describe("Cost", func() {
 			DeferCleanup(published.Close)
 			ref = *test.NodeClaim().Spec.NodeClassRef
 			srcs.Put(&testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
-			e, _ := nodeclass.Get(published.NodeClasses, ref)
-			Expect(karpentercluster.Publisher(published).Publish(ref, &e, cloudprovider.InstanceTypeSet{
-				Items: cloudprovider.InstanceTypes{instanceType}, ObservedGeneration: 1})).To(Succeed())
+			Expect(karpentercluster.Publish(published, ref, cloudprovider.InstanceTypes{instanceType})).To(Succeed())
 		})
 		errorLogs := func() []observer.LoggedEntry { return logs.FilterLevelExact(zapcore.ErrorLevel).All() }
 		It("should log nothing for a NodeClaim whose instance type its NodeClass's instance types drop", func() {
@@ -178,11 +194,10 @@ var _ = Describe("Cost", func() {
 			nc.Name = "dropped"
 			srcs.Put(nc)
 			Expect(nodeClaimCost(published, nc)()).To(BeNumerically("~", 3.00, 1e-9))
-			// The feed drops a NodeClass's instance types once it's gone, which can reach the NodeClaim before the
-			// NodeClass's removal does: its NodeClassEvaluated still holds.
-			karpentercluster.Publisher(published).Drop(ref)
+			// The provider drops a NodeClass's instance types once it's gone, which can reach the NodeClaim before the
+			// NodeClass's removal does.
+			karpentercluster.Drop(published, ref)
 			e, _ := published.NodeClaims.Get(nc.Name)
-			Expect(e.Derived.NodeClassEvaluated).To(BeTrue())
 			Expect(e.Derived.Cost).To(BeZero())
 			Expect(errorLogs()).To(BeEmpty())
 		})
@@ -229,22 +244,28 @@ var _ = Describe("Cost", func() {
 		Eventually(nodeClaimCost(cs, dear)).Should(BeNumerically("~", 0.75, 1e-9))
 		Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 1.00, 1e-9))
 	})
-	It("should cost nothing while its NodeClass's current generation isn't published", func() {
+	It("should keep pricing a NodeClaim at its NodeClass's published instance types while its new generation isn't resolved", func() {
 		nc := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeSpot)
 		ExpectApplied(ctx, env.Client, nc)
 		Eventually(nodeClaimCost(cs, nc)).Should(BeNumerically("~", 1.50, 1e-9))
 		nodeClass := test.DefaultNodeClass()
 		Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(nodeClass), nodeClass)).To(Succeed())
 		// The provider stays at the published generation, so the instance types it published stay while the NodeClass's
-		// new generation isn't published.
+		// new generation isn't resolved, and price the NodeClaims priced as them.
 		cloudProvider.SetObservedGeneration(nodeClass.Name, nodeClass.Generation)
 		nodeClass.Spec.Tags = map[string]string{"republish": test.RandomName()}
 		ExpectApplied(ctx, env.Client, nodeClass)
-		Eventually(nodeClaimCost(cs, nc)).Should(BeZero())
-		Eventually(nodePoolCost(cs, pool)).Should(BeZero())
+		Eventually(func() instancetype.Readiness {
+			return instancetype.ReadinessOf(cs.InstanceTypes, *pool.Spec.Template.Spec.NodeClassRef)
+		}).Should(Equal(instancetype.Failed))
+		Expect(nodeClaimCost(cs, nc)()).To(BeNumerically("~", 1.50, 1e-9))
+		Expect(nodePoolCost(cs, pool)()).To(BeNumerically("~", 1.50, 1e-9))
 		cloudProvider.ClearObservedGeneration(nodeClass.Name)
-		Eventually(nodeClaimCost(cs, nc)).Should(BeNumerically("~", 1.50, 1e-9))
-		Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 1.50, 1e-9))
+		Eventually(func() instancetype.Readiness {
+			return instancetype.ReadinessOf(cs.InstanceTypes, *pool.Spec.Template.Spec.NodeClassRef)
+		}).Should(Equal(instancetype.Current))
+		Expect(nodeClaimCost(cs, nc)()).To(BeNumerically("~", 1.50, 1e-9))
+		Expect(nodePoolCost(cs, pool)()).To(BeNumerically("~", 1.50, 1e-9))
 	})
 	Context("NodeOverlays", func() {
 		var gated karpentercluster.State
@@ -252,7 +273,7 @@ var _ = Describe("Cost", func() {
 		BeforeEach(func() {
 			ctx := options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodeOverlay: new(true)}}))
 			gated = NewClusterState(ctx, env, cloudProvider)
-			overlays = nodeoverlay.NewController(gated.NodeOverlays, gated.NodeOverlayWriters.Validation, gated.NodePools.Reader, gated.NodeClasses, gated.InstanceTypes, gated.Adjustments)
+			overlays = nodeoverlay.NewController(gated.NodeOverlays, gated.NodeOverlayWriters.Validation, gated.NodePools.Reader, gated.InstanceTypes, gated.Adjustments)
 			ExpectRegistered(ctx, env, overlays)
 			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
 		})
@@ -296,17 +317,18 @@ var _ = Describe("Cost", func() {
 			Eventually(nodePoolCost(gated, pool)).Should(BeNumerically("~", 0.25, 1e-9))
 			Eventually(nodePoolCost(gated, pool2)).Should(BeNumerically("~", 0.25, 1e-9))
 		})
-		It("should cost nothing while its NodeClass's NodeOverlays aren't evaluated at its published generation", func() {
+		It("should keep pricing a NodeClaim while its NodeClass's NodeOverlays aren't evaluated against its new instance types", func() {
 			nc := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeSpot)
 			ExpectApplied(ctx, env.Client, nc)
 			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 1.50, 1e-9))
-			nodeClass := test.DefaultNodeClass()
-			Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(nodeClass), nodeClass)).To(Succeed())
-			nodeClass.Spec.Tags = map[string]string{"republish": test.RandomName()}
-			ExpectApplied(ctx, env.Client, nodeClass)
-			Eventually(nodeClaimCost(gated, nc)).Should(BeZero())
+			ref := *pool.Spec.Template.Spec.NodeClassRef
+			// Instance types of a new shape leave the overlays unevaluated, and the NodeClaim priced as it was.
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{instanceType, fake.NewInstanceType("added")})
+			Expect(instancetype.ReadinessOf(gated.InstanceTypes, ref)).To(Equal(instancetype.Pending))
+			Consistently(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 1.50, 1e-9))
 			ExpectReconcileSucceeded(ctx, overlays, client.ObjectKey{})
-			Eventually(nodeClaimCost(gated, nc)).Should(BeNumerically("~", 1.50, 1e-9))
+			Expect(instancetype.ReadinessOf(gated.InstanceTypes, ref)).To(Equal(instancetype.Current))
+			Expect(nodeClaimCost(gated, nc)()).To(BeNumerically("~", 1.50, 1e-9))
 		})
 		It("should price a NodeClaim by the overlay its own labels meet, whether or not its NodePool exists", func() {
 			late := test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "late-nodepool"}})
@@ -385,7 +407,7 @@ var _ = Describe("Cost", func() {
 			ExpectDeleted(ctx, env.Client, annotated)
 			Eventually(nodePoolCost(cs, pool)).Should(BeNumerically("~", 4.00, 1e-9))
 		})
-		It("should price a NodeClaim the provider prices alone while its NodeClass's current generation isn't published", func() {
+		It("should price a NodeClaim the provider prices alone, and keep an offering-priced one, while its NodeClass's new generation isn't resolved", func() {
 			annotated := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeOnDemand)
 			annotated.Annotations = map[string]string{priceAnnotation: "0.75"}
 			unannotated := costNodeClaim(pool, instanceType.Name, v1.CapacityTypeOnDemand)
@@ -396,10 +418,13 @@ var _ = Describe("Cost", func() {
 			cloudProvider.SetObservedGeneration(nodeClass.Name, nodeClass.Generation)
 			nodeClass.Spec.Tags = map[string]string{"republish": test.RandomName()}
 			ExpectApplied(ctx, env.Client, nodeClass)
-			// The offering-priced NodeClaim waits for the publish; the provider-priced one doesn't.
-			Eventually(nodeClaimCost(cs, unannotated)).Should(BeZero())
-			Consistently(nodeClaimCost(cs, annotated)).Should(BeNumerically("~", 0.75, 1e-9))
-			Expect(nodePoolCost(cs, pool)()).To(BeNumerically("~", 0.75, 1e-9))
+			Eventually(func() instancetype.Readiness {
+				return instancetype.ReadinessOf(cs.InstanceTypes, *pool.Spec.Template.Spec.NodeClassRef)
+			}).Should(Equal(instancetype.Failed))
+			// The offering-priced NodeClaim keeps the price of the instance types held; the provider-priced one is its own.
+			Consistently(nodeClaimCost(cs, unannotated)).Should(BeNumerically("~", 3.00, 1e-9))
+			Expect(nodeClaimCost(cs, annotated)()).To(BeNumerically("~", 0.75, 1e-9))
+			Expect(nodePoolCost(cs, pool)()).To(BeNumerically("~", 3.75, 1e-9))
 		})
 	})
 })

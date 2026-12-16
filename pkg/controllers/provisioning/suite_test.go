@@ -29,7 +29,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
 	clusterpod "sigs.k8s.io/karpenter/pkg/cluster/pod"
@@ -640,7 +639,7 @@ var _ = Describe("Provisioning", func() {
 			nodePool := test.NodePool()
 			pod := test.UnschedulablePod()
 			ExpectApplied(ctx, env.Client, nodePool, pod)
-			Expect(instancetype.FeedStatus(cs.InstanceTypes, nodePool)).To(Equal(nodeclass.FeedPublished))
+			Expect(instancetype.ReadinessOfNodePool(cs.InstanceTypes, nodePool)).To(Equal(instancetype.Current))
 
 			// The NodeClass's spec changes, and the provider hasn't answered the feed's ask about its new generation, so
 			// the patch doesn't wait for a publish.
@@ -651,7 +650,7 @@ var _ = Describe("Provisioning", func() {
 			stored := nodeClass.DeepCopy()
 			nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
 			Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
-			Eventually(func() nodeclass.FeedStatus { return instancetype.FeedStatus(cs.InstanceTypes, nodePool) }).Should(Equal(nodeclass.FeedPending))
+			Eventually(func() instancetype.Readiness { return instancetype.ReadinessOfNodePool(cs.InstanceTypes, nodePool) }).Should(Equal(instancetype.Pending))
 
 			prov.Trigger(pod.UID)
 			Expect(reconcileProvisioner()).To(Equal(reconcile.Result{}), "want the wait for the instance types to end on a wake, not a requeue")
@@ -667,7 +666,7 @@ var _ = Describe("Provisioning", func() {
 			wakes.Done(req)
 
 			release()
-			Eventually(func() nodeclass.FeedStatus { return instancetype.FeedStatus(cs.InstanceTypes, nodePool) }).Should(Equal(nodeclass.FeedPublished))
+			Eventually(func() instancetype.Readiness { return instancetype.ReadinessOfNodePool(cs.InstanceTypes, nodePool) }).Should(Equal(instancetype.Current))
 			Eventually(wakes.Len).Should(Equal(1), "want a wake for the publish")
 
 			// The pass the publish wakes schedules the pod the wait held, with no trigger of its own.
@@ -686,8 +685,8 @@ var _ = Describe("Provisioning", func() {
 				healthy := test.NodePool()
 				pod := test.UnschedulablePod()
 				ExpectApplied(ctx, env.Client, broken, preferred, healthy, pod)
-				Expect(instancetype.FeedStatus(cs.InstanceTypes, preferred)).To(Equal(nodeclass.FeedFailed))
-				Expect(instancetype.FeedStatus(cs.InstanceTypes, healthy)).To(Equal(nodeclass.FeedPublished))
+				Expect(instancetype.ReadinessOfNodePool(cs.InstanceTypes, preferred)).To(Equal(instancetype.Failed))
+				Expect(instancetype.ReadinessOfNodePool(cs.InstanceTypes, healthy)).To(Equal(instancetype.Current))
 
 				prov.Trigger(pod.UID)
 				Expect(reconcileProvisioner()).To(Equal(reconcile.Result{}))

@@ -33,7 +33,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
 	"github.com/awslabs/operatorpkg/option"
 	"github.com/awslabs/operatorpkg/reconciler"
@@ -88,10 +87,9 @@ type Controller struct {
 	nodes      *node.Store
 	clusters   cluster.Reader
 	podsByNode pod.Reader
-	// instanceTypes are read for each candidate's NodePool's instance types, and nodeClasses wake a pass that waits for
-	// a NodePool's pending instance types.
+	// instanceTypes are read for each candidate's NodePool's instance types, and their readiness wakes a pass that
+	// waits for a NodePool's pending instance types.
 	instanceTypes *instancetype.Stores
-	nodeClasses   *nodeclass.Stores
 	nodePools     *clusternodepool.Store
 	provisioner   *provisioning.Provisioner
 	recorder      events.Recorder
@@ -132,7 +130,6 @@ func NewController(ctx context.Context, clk clock.Clock, kubeClient writer.Clien
 		clusters:      clusters,
 		podsByNode:    podsByNode,
 		instanceTypes: instanceTypes,
-		nodeClasses:   instanceTypes.NodeClasses,
 		nodePools:     nodePools,
 		provisioner:   provisioner,
 		recorder:      recorder,
@@ -227,11 +224,11 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 	if !cluster.NodeClaimsLaunched(c.clusters) {
 		return reconciler.Result{}, nil
 	}
-	// A NodePool whose NodeClass's instance types are pending, which the feed hasn't asked the provider about at its
-	// current generation, would be left out of every simulation, so a decision made now could replace nodes onto the
-	// other NodePools. The NodeClasses wake the controller once the feed publishes them or fails to; a NodePool whose
+	// A NodePool whose NodeClass's instance types are Pending, which the offering source hasn't resolved at its current
+	// generation, would be left out of every simulation, so a decision made now could replace nodes onto the other
+	// NodePools. ReadinessSource wakes the controller once the source resolves them or fails to; a NodePool whose
 	// NodeClass failed is left out, so that one broken NodeClass can't block disruption.
-	if np, pending := instancetype.Pending(c.instanceTypes, nodepoolutils.ManagedFrom(c.nodePools.Reader, c.cloudProvider)); pending {
+	if np, pending := instancetype.Awaiting(c.instanceTypes, nodepoolutils.ManagedFrom(c.nodePools.Reader, c.cloudProvider)); pending {
 		log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("waiting for the nodepool's instance types")
 		return reconciler.Result{}, nil
 	}

@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 
 	"github.com/awslabs/operatorpkg/state"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -34,11 +35,8 @@ import (
 	"sigs.k8s.io/karpenter/pkg/scheduling"
 )
 
-// Key identifies one of a NodeClass's instance types.
-type Key struct {
-	NodeClass v1.NodeClassReference
-	Name      string
-}
+// Key identifies one of a NodeClass's instance types, as the provider's offering source keys it.
+type Key = cloudprovider.OfferingKey
 
 // OfferingKey identifies one offering of a NodeClass's instance type: its requirements, such as its zone, capacity type
 // and reservation, as their string.
@@ -50,28 +48,50 @@ type OfferingKey struct {
 
 // InstanceTypeKey is the key of the instance type the offering is of.
 func (k OfferingKey) InstanceTypeKey() Key {
-	return Key{NodeClass: k.NodeClass, Name: k.InstanceType}
+	return Key{NodeClass: k.NodeClass, InstanceType: k.InstanceType}
 }
 
 // OfferingKeyOf is the key of the offering o of the instance type key names.
 func OfferingKeyOf(key Key, o *cloudprovider.Offering) OfferingKey {
-	return OfferingKey{NodeClass: key.NodeClass, InstanceType: key.Name, Offering: o.Requirements.String()}
+	return OfferingKey{NodeClass: key.NodeClass, InstanceType: key.InstanceType, Offering: o.Requirements.String()}
 }
 
-// Object is one of a NodeClass's instance types as the provider reported it, with its offerings, and the
-// generation of the NodeClass it was published from, as a Kubernetes object carries its metadata.generation. The
+// Object is one of a NodeClass's instance types as the provider's offering source reports it, with its offerings. The
 // instance type is the provider's, shared and immutable: never change it.
-type Object struct {
-	*cloudprovider.InstanceType
-	Generation int64
-}
+type Object = *cloudprovider.InstanceType
 
-// Offering is one offering of a NodeClass's instance type as the provider reported it, and the generation of the
-// NodeClass it was published from. The offering is the provider's, shared and immutable: never change it.
+// Offering is one offering of a NodeClass's instance type as the provider's offering source reports it. The offering
+// is the provider's, shared and immutable: never change it.
 type Offering struct {
 	*cloudprovider.Offering
-	Generation int64
 }
+
+// Status is a NodeClass's entry in the status store: where the provider's offering source stands on the NodeClass.
+type Status = cloudprovider.NodeClassStatus
+
+// Evaluation is the NodeOverlay evaluation's record of a NodeClass: the shape (StatusDerived.Shape) of the instance
+// types it matched the NodeOverlays against, fed by the evaluation, its one writer, through nodeoverlay.Adjustments.
+type Evaluation struct {
+	Shape int64
+}
+
+// StatusDerived are the fields derived about a NodeClass's status.
+//
+// +state:derived:store=Status,key=v1.NodeClassReference,object=Status
+type StatusDerived struct {
+	// Shape is the fingerprint of what matching a NodeOverlay reads of the NodeClass's instance types, from the
+	// instance type store: each one's name and requirements, and its offerings' requirements, in order, hashed, and
+	// summed over the instance types, wrapping. It moves with an instance type added or dropped, or one whose requirements or
+	// offerings' requirements changed, and with nothing else, such as a price, so the NodeOverlay evaluation's record
+	// of the shape it matched against (Evaluation) is current while it's equal. Zero is a NodeClass without instance
+	// types.
+	Shape int64
+}
+
+// EvaluationDerived are the fields derived about a NodeClass's NodeOverlay evaluation: none.
+//
+// +state:derived:store=Evaluation,key=v1.NodeClassReference,object=Evaluation
+type EvaluationDerived struct{}
 
 // Derived are the fields derived about an instance type.
 //
@@ -116,14 +136,19 @@ type Reader = InstanceTypeReader
 type Store = InstanceTypeStore
 
 // Stores are the provider's instance types, by NodeClass and name, and their offerings, by NodeClass, instance type
-// and offering: flat synthetic stores, which the instance type feed publishes entry by entry and is the only writer of.
-// A NodeClass's entries drop when the provider stops reporting them, the NodeClass goes, or no NodePool references it.
-// A NodePool's instance types, with its NodeOverlays applied, are NodePool's. They hold the NodeClass stores their reads
-// wait on, and the NodeOverlay feature gate, read once in cluster.New, which makes a NodePool's instance types wait for
-// its NodeClass's NodeOverlays to be evaluated.
+// and offering: flat stores of the provider's offering source (state.NewSourceStore), which hold each entry as the
+// source notifies it, on the notifying goroutine, entry by entry; and each NodeClass's status, as the source reports
+// it. A NodeClass's entries drop
+// when the source drops them, once the NodeClass is gone; a spec change replaces them entry by entry, so a reader sees
+// the earlier generation's until the source feeds the new one. A NodePool's instance types, with its NodeOverlays
+// applied, are NodePool's, and whether they reflect its NodeClass's current spec is ReadinessOf's. They hold the
+// NodeClass stores ReadinessOf reads, the NodeOverlay evaluation's records, and the NodeOverlay feature gate, read once
+// in cluster.New, with which a NodeClass is Current only once its NodeOverlays are evaluated.
 type Stores struct {
 	InstanceTypes *Store
 	Offerings     *OfferingStore
+	Statuses      *StatusStore
+	Evaluations   EvaluationReader
 	NodeClasses   *nodeclass.Stores
 	overlays      bool
 }
@@ -140,37 +165,49 @@ func Terms(offerings OfferingReader) *state.Subset[OfferingKey, Offering, Offeri
 	return state.SubsetOf(offerings, termsOf)
 }
 
-// byNodeClass indexes the instance types by their NodeClass. A publish finds an instance
-// type's offering entries through its stored object's offerings, which are the ones the feed fed with it. An entry the
-// adjustments' Derivers keep without an object, for an instance type the provider no longer reports, isn't
-// indexed.
+// byNodeClass indexes the instance types by their NodeClass. An entry the adjustments' Derivers keep without an
+// object, for an instance type the provider no longer reports, isn't indexed.
 var byNodeClass = state.IndexOn(func(k Key, e Entry) []v1.NodeClassReference {
-	if e.Object.InstanceType == nil {
+	if e.Object == nil {
 		return nil
 	}
 	return []v1.NodeClassReference{k.NodeClass}
 })
 
-// New returns the instance type and offering stores, with the NodeOverlays' adjustments carried onto their entries'
-// fields from capacity and price, the synthetic stores of the adjustments (nodeoverlay.Adjustments), keyed as the
-// entries are: capacity, by instance type, onto Derived.CapacityOverlays, and price, by offering, onto
-// OfferingDerived.PriceOverlays, each with a one-key Deriver.
+// byInstanceType indexes the offerings by their instance type, so that a change of an instance type finds the offerings
+// of it that the store holds, and drops those it no longer has.
+var byInstanceType = state.IndexOn(func(k OfferingKey, e OfferingEntry) []Key {
+	if e.Object.Offering == nil {
+		return nil
+	}
+	return []Key{k.InstanceTypeKey()}
+})
+
+// New returns the instance type, offering and status stores of source, the provider's offering source, with the
+// NodeOverlays' adjustments carried onto their entries' fields from capacity and price, the synthetic stores of the
+// adjustments (nodeoverlay.Adjustments), keyed as the entries are: capacity, by instance type, onto
+// Derived.CapacityOverlays, and price, by offering, onto OfferingDerived.PriceOverlays, each with a one-key Deriver. The
+// offering store follows the instance types' offerings (offeringsOf), and each NodeClass's status carries the shape of
+// its instance types (StatusDerived.Shape).
 //
 //statelint:builder
-func New(ctx context.Context, g *state.Gate, nodeClasses *nodeclass.Stores, capacity CapacityAdjustmentReader,
-	price PriceAdjustmentReader) *Stores {
-	// publish feeds the object it holds again for an equal instance type or offering, so identity is equality; a
-	// DeepEqual would walk the provider's Requirements while another publish of the same shared values prints them.
-	offerings := state.NewStore[OfferingKey, Offering, OfferingDerived, struct{}](state.WithGate(g),
-		state.WithEqual(func(a, b Offering) bool { return a == b }),
+func New(ctx context.Context, g *state.Gate, source cloudprovider.OfferingSource, nodeClasses *nodeclass.Stores,
+	capacity CapacityAdjustmentReader, price PriceAdjustmentReader, evaluations EvaluationReader) *Stores {
+	offeringSource := &offeringsOf{instanceTypes: source.InstanceTypes()}
+	// An instance type or an offering the provider rebuilt equal to the one held keeps the one held: it changes nothing
+	// and notifies no one, and keeps what the held one caches about itself.
+	offerings := state.NewSourceStore[OfferingKey, Offering, OfferingDerived, struct{}](offeringSource, g,
+		state.WithEqual(func(a, b Offering) bool { return equalOfferings(a.Offering, b.Offering) }),
+		state.WithIndex(byInstanceType),
 		state.WithDeriver(state.DeriverOf(price,
 			func(k OfferingKey, _ PriceAdjustmentEntry) OfferingKey { return k },
 			func(_ OfferingKey, e PriceAdjustmentEntry) state.Value[PriceOverlays] {
 				return state.Value[PriceOverlays]{V: e.Object}
 			},
 			OfferingFields.PriceOverlays)))
-	store := state.NewStore[Key, Object, Derived, struct{}](state.WithGate(g), state.WithName("InstanceType"),
-		state.WithEqual(func(a, b Object) bool { return a == b }),
+	offeringSource.held = offerings.Reader
+	store := state.NewSourceStore[Key, Object, Derived, struct{}](source.InstanceTypes(), g, state.WithName("InstanceType"),
+		state.WithEqual(equalInstanceTypes),
 		state.WithIndex(byNodeClass),
 		state.WithDeriver(state.DeriverOf(capacity,
 			func(k Key, _ CapacityAdjustmentEntry) Key { return k },
@@ -188,91 +225,153 @@ func New(ctx context.Context, g *state.Gate, nodeClasses *nodeclass.Stores, capa
 			},
 			state.One[OfferingKey, OfferingEntry],
 			InstanceTypeFields.OverlaidOfferings)))
-	return &Stores{InstanceTypes: store, Offerings: offerings, NodeClasses: nodeClasses,
+	statuses := state.NewSourceStore[v1.NodeClassReference, Status, StatusDerived, struct{}](source.Statuses(), g,
+		state.WithEqual(func(a, b Status) bool { return a.Equal(b) }),
+		state.WithDeriver(state.DeriverOf(state.SubsetOf(store.Reader, offeringSource.shapeOf),
+			func(k Key, s instanceTypeShape) v1.NodeClassReference {
+				if s == (instanceTypeShape{}) {
+					return v1.NodeClassReference{}
+				}
+				return k.NodeClass
+			},
+			func(_ Key, s instanceTypeShape) state.Sum[int64] { return state.Sum[int64]{N: s.Fingerprint} },
+			StatusFields.Shape)))
+	return &Stores{InstanceTypes: store, Offerings: offerings, Statuses: statuses, Evaluations: evaluations, NodeClasses: nodeClasses,
 		overlays: options.FromContext(ctx).FeatureGates.NodeOverlay}
 }
 
-// Synced returns whether the NodeClass's instance types are published for its current generation, so that a read of
-// them reflects its spec. It's checked on every read: a NodeClass falls out of sync each time its spec changes, until
-// the feed publishes its new generation.
-func Synced(i *Stores, ref v1.NodeClassReference) bool {
-	e, ok := nodeclass.Get(i.NodeClasses, ref)
-	return ok && nodeclass.Published(e)
+// Readiness is whether a NodeClass's instance types, as the stores hold them, reflect its current spec: ReadinessOf.
+type Readiness int
+
+const (
+	// Pending is a NodeClass the offering source hasn't resolved at its current UID and generation yet, or, with the
+	// NodeOverlay feature gate, whose NodeOverlays aren't evaluated against the instance types the stores hold for it
+	// yet. The stores hold the instance types of an earlier generation, or none. It's the zero Readiness, so that a
+	// Readiness no one read never reads as Current.
+	Pending Readiness = iota
+	// Current is a NodeClass the offering source resolved at its current UID and generation, and, with the NodeOverlay
+	// feature gate, whose NodeOverlays are evaluated against the instance types the stores hold for it.
+	Current
+	// Failed is a NodeClass the offering source failed to resolve at its current UID and generation, or whose instance
+	// types it resolved reflect an earlier generation (NodeClassStatus.ObservedGeneration). The stores hold the
+	// instance types of an earlier generation, or none.
+	Failed
+	// Missing is a NodeClass the stores don't hold, of a kind the provider doesn't support or that doesn't exist, or the
+	// NodeClass of a NodePool without one.
+	Missing
+)
+
+// ReadinessOf returns whether the NodeClass ref names has its instance types resolved for its current UID and
+// generation, and, with the NodeOverlay feature gate, its NodeOverlays evaluated against them. It's the one reading of
+// a NodeClass's readiness: a reader that decides on a NodeClass's current spec, such as the provisioner, disruption
+// and drift, reads it, and one that reads what the stores hold reads them without it. A pass that decides across
+// NodePools waits while one it would decide on is Pending (Pending), and skips one that's Failed or Missing, so that one
+// broken NodeClass can't block every NodePool. It reads the NodeClass's entry, its status and its evaluation, each at
+// its own moment; a source that wakes on what it reads is ReadinessSource.
+func ReadinessOf(i *Stores, ref v1.NodeClassReference) Readiness {
+	r, st := Resolved(i, ref)
+	if r != Current {
+		return r
+	}
+	if i.overlays {
+		if ev, _ := i.Evaluations.Get(ref); ev.Object.Shape != st.Derived.Shape {
+			return Pending
+		}
+	}
+	return Current
 }
 
-// NodeClass returns the NodeClass's instance types, as the provider reported them, without NodeOverlays, ordered by
-// name, and whether they're synced. They're shared and immutable: never change one.
-func NodeClass(i *Stores, ref v1.NodeClassReference) (cloudprovider.InstanceTypes, bool) {
-	if !Synced(i, ref) {
-		return nil, false
+// ReadinessOfNodePool returns the ReadinessOf the NodePool's NodeClass, Missing for a NodePool without one.
+func ReadinessOfNodePool(i *Stores, nodePool *v1.NodePool) Readiness {
+	if ref := nodePool.Spec.Template.Spec.NodeClassRef; ref != nil {
+		return ReadinessOf(i, *ref)
 	}
-	return read(i, ref, nil), true
+	return Missing
 }
 
-// NodePool returns the NodePool's instance types: its NodeClass's, ordered by name, each with the NodeOverlays matching
-// the NodePool applied, resolved against the NodePool's name and template labels by weight. ok is false while the
-// NodePool isn't synced: its NodeClass's instance types aren't published for its current generation, or, with the
-// NodeOverlay feature gate, its NodeClass's NodeOverlays aren't evaluated at its published generation yet. An instance type no overlay adjusts is
-// the provider's own; one an overlay adjusts is a copy for the read. Either is shared and immutable: never change one.
-func NodePool(i *Stores, nodePool *v1.NodePool) (cloudprovider.InstanceTypes, bool) {
-	ref := nodePool.Spec.Template.Spec.NodeClassRef
-	if ref == nil {
-		return nil, false
+// Resolved returns the ReadinessOf the NodeClass ref names without its NodeOverlays, whether the offering source
+// resolved it at its current UID and generation, and its status entry, for the startup gate, which waits on the source
+// and on the NodeOverlay evaluation apart. A NodeClass the source resolved at its generation, but whose instance types
+// reflect an earlier one (NodeClassStatus.ObservedGeneration), is Failed, as one whose resolution failed is: the
+// provider can't reflect its spec yet, and a pass skips it rather than wait on it.
+func Resolved(i *Stores, ref v1.NodeClassReference) (Readiness, StatusEntry) {
+	nc, ok := nodeclass.Get(i.NodeClasses, ref)
+	if !ok || nc.Object == nil {
+		return Missing, StatusEntry{}
 	}
-	if e, ok := nodeclass.Get(i.NodeClasses, *ref); !evaluated(i, e, ok) {
-		return nil, false
+	st, reported := i.Statuses.Get(ref)
+	switch {
+	case !reported || st.Object.UID != nc.Object.GetUID() || st.Object.Generation != nc.Object.GetGeneration():
+		return Pending, st
+	case st.Object.Failed() || st.Object.ObservedGeneration != st.Object.Generation:
+		return Failed, st
+	default:
+		return Current, st
 	}
-	return read(i, *ref, nodePoolRequirements(nodePool)), true
 }
 
-// evaluated returns whether the NodeClass of e, which the store held if ok, has its instance types published for its
-// current generation and, with the NodeOverlay feature gate, its NodeOverlays evaluated at that generation: whether its
-// instance types, with the overlays applied, reflect its spec.
-func evaluated(i *Stores, e nodeclass.Entry, ok bool) bool {
-	return ok && nodeclass.Published(e) && (!i.overlays || nodeclass.ProgressOf(e).OverlaysEvaluated == nodeclass.ProgressOf(e).Published)
-}
-
-// Evaluated returns whether the NodeClass of e, an entry of the NodeClass stores, has its instance types published for
-// its current generation and, with the NodeOverlay feature gate, its NodeOverlays evaluated at that generation, as a
-// NodePool's read waits for.
-func Evaluated(i *Stores, e nodeclass.Entry) bool { return evaluated(i, e, true) }
-
-// FeedStatus returns where the instance type feed stands on the NodePool's NodeClass (FeedStatusOf), FeedMissing for a
-// NodePool without one. With the NodeOverlay feature gate, a NodeClass published but with its NodeOverlays not yet
-// evaluated at that generation is FeedPending, as its NodePools' reads (NodePool) wait for the evaluation. A pass that
-// decides across NodePools waits while one it would decide on is FeedPending, and skips one that's FeedFailed or
-// FeedMissing, so that one broken NodeClass can't block every NodePool.
-func FeedStatus(i *Stores, nodePool *v1.NodePool) nodeclass.FeedStatus {
-	ref := nodePool.Spec.Template.Spec.NodeClassRef
-	if ref == nil {
-		return nodeclass.FeedMissing
-	}
-	e, ok := nodeclass.Get(i.NodeClasses, *ref)
-	if status := nodeclass.FeedStatusOf(e, ok); status != nodeclass.FeedPublished || evaluated(i, e, ok) {
-		return status
-	}
-	return nodeclass.FeedPending
-}
-
-// Pending returns a NodePool of nodePools whose NodeClass is FeedPending, and whether there's one: a pass deciding
-// across them waits, returning without a RequeueAfter, and wakes on nodeclass.Source(nodeClasses, FeedInputs).
-func Pending(i *Stores, nodePools []*v1.NodePool) (*v1.NodePool, bool) {
+// Awaiting returns a NodePool of nodePools whose NodeClass is Pending, and whether there's one: a pass deciding across
+// them waits, returning without a RequeueAfter, and wakes on ReadinessSource.
+func Awaiting(i *Stores, nodePools []*v1.NodePool) (*v1.NodePool, bool) {
 	for _, np := range nodePools {
-		if FeedStatus(i, np) == nodeclass.FeedPending {
+		if ReadinessOfNodePool(i, np) == Pending {
 			return np, true
 		}
 	}
 	return nil, false
 }
 
+// ReadinessSource wakes on each change of what ReadinessOf reads, of any NodeClass, folded into one empty request as
+// state.WakeSource folds its sources, for a controller that waits out a Pending NodeClass: each NodeClass's UID and
+// generation, its status, and its NodeOverlay evaluation.
+func ReadinessSource(i *Stores) source.SyncingSource {
+	return state.WakeSource(nil,
+		nodeclass.Source(i.NodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) nodeClassVersion {
+			if e.Object == nil {
+				return nodeClassVersion{}
+			}
+			return nodeClassVersion{UID: string(e.Object.GetUID()), Generation: e.Object.GetGeneration()}
+		}),
+		i.Statuses.Source(nil), i.Evaluations.Source(nil))
+}
+
+// nodeClassVersion is what ReadinessOf reads of a NodeClass's entry: its UID and generation.
+//
+// +state:equal
+type nodeClassVersion struct {
+	UID        string
+	Generation int64
+}
+
+// NodeClass returns the NodeClass's instance types as the stores hold them, as the provider reported them, without
+// NodeOverlays, ordered by name, whatever its ReadinessOf. They're shared and immutable: never change one.
+func NodeClass(i *Stores, ref v1.NodeClassReference) cloudprovider.InstanceTypes {
+	return read(i, ref, nil)
+}
+
+// NodePool returns the NodePool's instance types: its NodeClass's as the stores hold them, ordered by name, each with
+// the NodeOverlays matching the NodePool applied, resolved against the NodePool's name and template labels by weight,
+// and their ReadinessOf, read first. A reader that decides on the NodeClass's current spec reads them only while
+// they're Current; any other reads them as they are, an earlier generation's while the NodeClass's spec changes, and
+// none for a NodeClass the source hasn't fed. An instance type no overlay adjusts is the provider's own; one an overlay
+// adjusts is a copy for the read. Either is shared and immutable: never change one.
+func NodePool(i *Stores, nodePool *v1.NodePool) (cloudprovider.InstanceTypes, Readiness) {
+	ref := nodePool.Spec.Template.Spec.NodeClassRef
+	if ref == nil {
+		return nil, Missing
+	}
+	r := ReadinessOf(i, *ref)
+	return read(i, *ref, nodePoolRequirements(nodePool)), r
+}
+
 // InstanceType returns the NodeClass's instance type named name, as the provider reported it, and whether the
 // NodeClass's instance types have it. It reads the one entry, for a reader that looks up a node's instance type.
 func InstanceType(i *Stores, ref v1.NodeClassReference, name string) (*cloudprovider.InstanceType, bool) {
-	e, ok := i.InstanceTypes.Get(Key{NodeClass: ref, Name: name})
-	if !ok || e.Object.InstanceType == nil {
+	e, ok := i.InstanceTypes.Get(Key{NodeClass: ref, InstanceType: name})
+	if !ok || e.Object == nil {
 		return nil, false
 	}
-	return e.Object.InstanceType, true
+	return e.Object, true
 }
 
 // read returns the NodeClass's instance types, ordered by name, with the overlays nodePool meets applied, or none for a
@@ -290,7 +389,7 @@ func read(i *Stores, ref v1.NodeClassReference, nodePool scheduling.Requirements
 // overlaid returns the instance type of e with the overlays nodePool meets applied: the provider's own when none
 // applies, and otherwise a copy that shares what the overlays leave as they were.
 func overlaid(i *Stores, key Key, e Entry, nodePool scheduling.Requirements) *cloudprovider.InstanceType {
-	it := e.Object.InstanceType
+	it := e.Object
 	if nodePool == nil || (len(e.Derived.CapacityOverlays) == 0 && e.Derived.OverlaidOfferings == 0) {
 		return it
 	}
@@ -355,7 +454,7 @@ func equalOfferings(a, b *cloudprovider.Offering) bool {
 }
 
 // Shape is what a NodePool's read of an instance type's shape reads: the provider's object, by identity, since the
-// feed replaces it only with one that differs, zero for an entry without one, and the capacity adjustments of the
+// store replaces it only with one that differs, zero for an entry without one, and the capacity adjustments of the
 // NodeOverlays matching it.
 //
 // +state:equal
@@ -366,10 +465,10 @@ type Shape struct {
 
 // shapeOf narrows an instance type's entry to its shape, the Shapes subset. Its offerings' terms are termsOf's.
 func shapeOf(_ Key, e Entry) Shape {
-	if e.Object.InstanceType == nil {
+	if e.Object == nil {
 		return Shape{}
 	}
-	return Shape{Object: reflect.ValueOf(e.Object.InstanceType).Pointer(), CapacityOverlays: e.Derived.CapacityOverlays}
+	return Shape{Object: reflect.ValueOf(e.Object).Pointer(), CapacityOverlays: e.Derived.CapacityOverlays}
 }
 
 // OfferingTerms are what consolidation decides on about an offering: its price, with the NodeOverlays adjusting it,

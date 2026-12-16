@@ -19,14 +19,12 @@ package nodeoverlay
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
 	"github.com/awslabs/operatorpkg/reasonable"
 	"github.com/samber/lo"
@@ -49,20 +47,17 @@ import (
 
 // Controller is the NodeOverlay evaluation: it validates the NodeOverlays, holding each one's validation on its entry,
 // and matches the valid ones against every NodeClass's instance types and offerings: it publishes their adjustments to
-// cluster state, which carries them onto the instance type and offering entries, and records each NodeClass whose
-// instance types it matched them against. It writes nothing to the API server.
+// cluster state, which carries them onto the instance type and offering entries, with the shape of each
+// NodeClass's instance types it matched them against (instancetype.Evaluation). It writes nothing to the API server.
 //
 //storelint:hydrator
 type Controller struct {
 	overlays      *Store
 	nodePools     nodepool.Reader
-	nodeClasses   *nodeclass.Stores
 	instanceTypes *instancetype.Stores
 	adjustments   *Adjustments
-	// validations and evaluations are the handles of the overlays' validations and of each NodeClass's overlay
-	// evaluation, noted through validation and each NodeClass kind's Writers.
+	// validations is the handle of the overlays' validations, noted through validation.
 	validations *Validations
-	evaluations *nodeclass.Evaluations
 }
 
 func (c *Controller) Name() string {
@@ -71,16 +66,13 @@ func (c *Controller) Name() string {
 
 // NewController constructs the NodeOverlay evaluation, which reads the NodeOverlays, the NodePools and their
 // NodeClasses' instance types from cluster state, notes the overlays' validations on their entries through
-// validation, Writers.Validation, writes their adjustments through adjustments, and notes each NodeClass's overlay
-// evaluation through its kind's Writers.
+// validation, Writers.Validation, and writes their adjustments, and each NodeClass's evaluation, through adjustments.
 func NewController(overlays *Store, validation *karpenterstate.Notetaker[string, *v1alpha1.NodeOverlay, Derived, Notes, Validation, Validation],
-	nodePools nodepool.Reader, nodeClasses *nodeclass.Stores, instanceTypes *instancetype.Stores, adjustments *Adjustments) *Controller {
+	nodePools nodepool.Reader, instanceTypes *instancetype.Stores, adjustments *Adjustments) *Controller {
 	return &Controller{
 		validations:   NewValidations(validation),
-		evaluations:   nodeclass.NewEvaluations(nodeClasses),
 		overlays:      overlays,
 		nodePools:     nodePools,
-		nodeClasses:   nodeClasses,
 		instanceTypes: instanceTypes,
 		adjustments:   adjustments,
 	}
@@ -101,8 +93,8 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	conflicts := newConflictTracker()
 	nodePoolToInstanceTypes := map[string][]*cloudprovider.InstanceType{}
 	nodeClassInstanceTypes := map[v1.NodeClassReference]cloudprovider.InstanceTypes{}
-	// evaluated is the published generation of each NodeClass whose instance types the overlays are matched against,
-	// read before its instance types, so that a republish meanwhile reads as unevaluated, and wakes the controller.
+	// evaluated is the shape of each NodeClass whose instance types the overlays are matched against, read
+	// before its instance types, so that a change of their shape meanwhile reads as unevaluated, and wakes the controller.
 	evaluated := map[v1.NodeClassReference]int64{}
 
 	var evaluatedNodePoolItems []v1.NodePool
@@ -111,22 +103,24 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		ref := e.Object.Spec.Template.Spec.NodeClassRef
 		// The NodePool's instance types without NodeOverlays: its NodeClass's.
 		var its cloudprovider.InstanceTypes
+		var shape int64
 		ok := ref != nil
-		var published int64
 		if ok {
-			nc, _ := nodeclass.Get(c.nodeClasses, *ref)
-			published = nodeclass.ProgressOf(nc).Published
-			its, ok = instancetype.NodeClass(c.instanceTypes, *ref)
+			st, reported := c.instanceTypes.Statuses.Get(*ref)
+			shape = st.Derived.Shape
+			its = instancetype.NodeClass(c.instanceTypes, *ref)
+			ok = len(its) > 0 || (reported && !st.Object.Failed())
 		}
 		if !ok {
-			// A NodePool whose NodeClass's instance types aren't synced, such as one whose NodeClass doesn't exist yet,
-			// isn't evaluated, so that a broken NodePool doesn't block overlays from applying to the healthy ones. The
-			// controller wakes once they're published.
+			// A NodePool whose NodeClass's offering source has resolved no instance types for it, such as one whose
+			// NodeClass doesn't exist yet, or that the source failed to resolve from the start, isn't evaluated, so that a
+			// broken NodePool doesn't block overlays from applying to the healthy ones. The controller wakes once the
+			// source resolves it.
 			errs = multierr.Append(errs, fmt.Errorf("instance types for nodepool %q aren't synced", name))
 			continue
 		}
 		nodeClassInstanceTypes[*ref] = its
-		evaluated[*ref] = published
+		evaluated[*ref] = shape
 		nodePoolToInstanceTypes[name] = its
 		evaluatedNodePoolItems = append(evaluatedNodePoolItems, *e.Object)
 	}
@@ -150,10 +144,9 @@ func (c *Controller) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 
 	capacity, price := adjustmentsOf(valid, nodeClassInstanceTypes)
-	c.adjustments.Publish(capacity, price)
-	// Each NodeClass records the published generation whose instance types the overlays were matched against, or zero
-	// for one that wasn't evaluated, once its adjustments are published.
-	c.evaluations.Record(evaluated)
+	// Each NodeClass's evaluation is the shape of the instance types the overlays were matched against, which
+	// Publish records once its adjustments are published.
+	c.adjustments.Publish(capacity, price, evaluated)
 
 	// If some NodePools' instance types aren't synced, return the aggregated errors so controller-runtime logs them via
 	// its standard "Reconciler error" path and retries through the rate limiter; the controller also wakes once they
@@ -195,7 +188,7 @@ func adjustmentsOf(overlays []v1alpha1.NodeOverlay, nodeClasses map[v1.NodeClass
 				if len(offerings) == 0 {
 					continue
 				}
-				key := instancetype.Key{NodeClass: ref, Name: it.Name}
+				key := instancetype.Key{NodeClass: ref, InstanceType: it.Name}
 				if overlay.Spec.Capacity != nil {
 					capacity[key] = append(capacity[key], instancetype.CapacityAdjustment{
 						Overlay: overlay.Name, Weight: weight, Condition: condition, Capacity: overlay.Spec.Capacity,
@@ -217,8 +210,9 @@ func adjustmentsOf(overlays []v1alpha1.NodeOverlay, nodeClasses map[v1.NodeClass
 }
 
 // Register wakes the controller, which validates every overlay at once, on the NodeOverlays' specs, the NodePools'
-// names, template labels and NodeClasses, the NodeClasses' generations and published generations, and the instance
-// types' and offerings' objects, but not on the adjustments it writes onto their entries.
+// names, template labels and NodeClasses, and each NodeClass's status, whose shape moves with every change of
+// its instance types a match reads, but not on the adjustments it writes onto their entries, nor on a change of a price
+// or an availability, which no match reads.
 func (c *Controller) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(c.Name()).
@@ -245,39 +239,13 @@ type generation struct {
 	Generation int64
 }
 
-// nodeClassInputs are what the controller reads of a NodeClass's entry: its generation, and the generation the feed
-// published its instance types for.
-//
-// +state:equal
-type nodeClassInputs struct {
-	Generation int64
-	Published  int64
-}
-
-// published is an instance type's or offering's object as the feed published it: the provider's object, by identity,
-// since the feed replaces it only with one that differs, and its generation.
-//
-// +state:equal
-type published struct {
-	Object     uintptr
-	Generation int64
-}
-
 func (c *Controller) wakes() source.SyncingSource {
 	return karpenterstate.WakeSource(nil,
 		c.overlays.Source(karpenterstate.SubsetOf(c.overlays.Reader, func(_ string, e Entry) generation { return generation{Generation: e.Object.Generation} })),
 		c.nodePools.Source(karpenterstate.SubsetOf(c.nodePools, func(_ string, e nodepool.Entry) nodePoolInputs {
 			return nodePoolInputs{Labels: e.Object.Spec.Template.Labels, NodeClass: lo.FromPtr(e.Object.Spec.Template.Spec.NodeClassRef)}
 		})),
-		nodeclass.Source(c.nodeClasses, func(_ v1.NodeClassReference, e nodeclass.Entry) nodeClassInputs {
-			return nodeClassInputs{Generation: e.Object.GetGeneration(), Published: nodeclass.ProgressOf(e).Published}
-		}),
-		c.instanceTypes.InstanceTypes.Source(karpenterstate.SubsetOf(c.instanceTypes.InstanceTypes.Reader, func(_ instancetype.Key, e instancetype.Entry) published {
-			return published{Object: reflect.ValueOf(e.Object.InstanceType).Pointer(), Generation: e.Object.Generation}
-		})),
-		c.instanceTypes.Offerings.Source(karpenterstate.SubsetOf(c.instanceTypes.Offerings.Reader, func(_ instancetype.OfferingKey, e instancetype.OfferingEntry) published {
-			return published{Object: reflect.ValueOf(e.Object.Offering).Pointer(), Generation: e.Object.Generation}
-		})),
+		c.instanceTypes.Statuses.Source(nil),
 	)
 }
 

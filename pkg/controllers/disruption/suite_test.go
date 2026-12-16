@@ -2488,8 +2488,8 @@ func expectPriced() {
 			if !ok {
 				continue
 			}
-			its, ok := instancetype.NodePool(cs.InstanceTypes, np.Object)
-			g.Expect(ok).To(BeTrue(), "the instance types of %s", name)
+			its, readiness := instancetype.NodePool(cs.InstanceTypes, np.Object)
+			g.Expect(readiness).To(Equal(instancetype.Current), "the instance types of %s", name)
 			it, ok := lo.Find(its, func(it *cloudprovider.InstanceType) bool {
 				return it.Name == e.Object.Labels[corev1.LabelInstanceTypeStable]
 			})

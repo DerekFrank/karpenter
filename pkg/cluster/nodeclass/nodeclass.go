@@ -34,74 +34,10 @@ import (
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 )
 
-// Derived are the fields derived about a NodeClass: none, since the instance type feed's progress on it (FeedProgress)
-// is in its Notes.
+// Derived are the fields derived about a NodeClass: none.
 //
-// +state:derived:store=NodeClass,key=string,object=status.Object,notes=Notes
+// +state:derived:store=NodeClass,key=string,object=status.Object
 type Derived struct{}
-
-// Notes are the instance type feed's progress on a NodeClass (FeedProgress). Each is a note field of the NodeClass's
-// entry (+state:notes), written by its one writer with a write that reads no other: it goes with the NodeClass, so a
-// NodeClass recreated under the name never reads its predecessor's. Read them with ProgressOf.
-type Notes struct {
-	// Published is FeedProgress.Published, noted by instancetype.Publisher, through Feed.
-	//
-	// +state:notes
-	Published Generation
-	// Attempted is FeedProgress.Attempted, noted by instancetype.Publisher, through Feed.
-	//
-	// +state:notes
-	Attempted Generation
-	// OverlaysEvaluated is FeedProgress.OverlaysEvaluated, noted by the nodeoverlay evaluation, through Evaluations.
-	//
-	// +state:notes
-	OverlaysEvaluated Generation
-}
-
-// Generation is a NodeClass generation the feed's progress is at: a note field, and the value jotted on it.
-type Generation int64
-
-// Update returns g, which sets the field, as a state.Value does.
-func (g Generation) Update(Generation, Generation) Generation { return g }
-
-// Equal compares the generations.
-func (g Generation) Equal(o Generation) bool { return g == o }
-
-// FeedProgress is the instance type feed's progress on a NodeClass, read from its entry with ProgressOf.
-type FeedProgress struct {
-	// Published is the NodeClass generation whose instance types the feed last published, recorded by
-	// instancetype.Publisher once every instance type and offering of the set is fed, even an empty set. The NodeClass is
-	// synced while it's the NodeClass's generation (Published).
-	Published int64
-	// Attempted is the NodeClass generation the feed last asked the provider about, recorded by instancetype.Publisher
-	// after every outcome of the ask: a published set, an empty one, a provider error or timeout, or a provider behind
-	// the generation. While it's behind the NodeClass's generation the NodeClass is pending; once it's caught up and
-	// Published hasn't, the NodeClass failed (FeedStatusOf).
-	Attempted int64
-	// OverlaysEvaluated is the published generation whose instance types the NodeOverlay evaluation last matched the
-	// NodeOverlays against, recorded through Evaluations. With the NodeOverlay feature gate, a NodePool's
-	// instance types aren't synced until it's its NodeClass's Published, so a republish reads as unevaluated until the
-	// controller evaluates it.
-	OverlaysEvaluated int64
-}
-
-// ProgressOf returns the feed's progress on the NodeClass of e.
-func ProgressOf(e Entry) FeedProgress {
-	return FeedProgress{Published: int64(e.Notes.Published), Attempted: int64(e.Notes.Attempted),
-		OverlaysEvaluated: int64(e.Notes.OverlaysEvaluated)}
-}
-
-// GenerationNotetaker is the writer of a note field of a NodeClass's entry, noted for the NodeClass by its name.
-type GenerationNotetaker = state.Notetaker[string, status.Object, Derived, Notes, Generation, Generation]
-
-// Writers are the writers of one kind's NodeClasses' note fields, each field's one writer, which New attaches to the
-// kind's store.
-type Writers struct {
-	// Published and Attempted write the feed's progress, for instancetype.Publisher (Feed).
-	Published, Attempted *GenerationNotetaker
-	// OverlaysEvaluated writes the NodeOverlay evaluation's progress, for the nodeoverlay evaluation (Evaluations).
-	OverlaysEvaluated *GenerationNotetaker
-}
 
 // Stores are the provider's NodeClasses: an object store for each kind GetSupportedNodeClasses returns, keyed by name
 // within its kind, and read by the NodeClassReference a NodePool's nodeClassRef holds. The NodeClass objects are the
@@ -110,13 +46,10 @@ type Stores struct {
 	kinds []Kind
 }
 
-// Kind is one kind of NodeClass the provider supports, and its store, keyed by name within the kind, for a
-// Deriver from the NodeClasses of each kind, such as a NodeClaim's NodeClassEvaluated, and the Writers of its store's
-// note fields.
+// Kind is one kind of NodeClass the provider supports, and its store, keyed by name within the kind.
 type Kind struct {
 	Store     *Store
 	GroupKind schema.GroupKind
-	Writers   Writers
 }
 
 // Ref returns the reference to the NodeClass of this kind named name.
@@ -124,8 +57,7 @@ func (k Kind) Ref(name string) v1.NodeClassReference {
 	return v1.NodeClassReference{Group: k.GroupKind.Group, Kind: k.GroupKind.Kind, Name: name}
 }
 
-// New returns a store for each of the provider's NodeClass kinds, following sources, with the Writers of its note
-// fields on its Kind.
+// New returns a store for each of the provider's NodeClass kinds, following sources.
 //
 // The store is one kind of NodeClass's object store, keyed by name within the kind.
 //
@@ -133,12 +65,9 @@ func (k Kind) Ref(name string) v1.NodeClassReference {
 func New(g *state.Gate, clk clock.Clock, sources func(client.Object) *overlay.Source, kinds []status.Object) *Stores {
 	n := &Stores{}
 	for _, example := range kinds {
-		w := Writers{Published: state.NotetakerOf(Fields.Published, state.InvalidatedBy(publishedInputsOf)), Attempted: state.NotetakerOf(Fields.Attempted),
-			OverlaysEvaluated: state.NotetakerOf(Fields.OverlaysEvaluated)}
-		store := state.NewObjectStore[string, status.Object, Derived, Notes](sources(example), g, state.WithName(object.GVK(example).Kind),
-			state.WithClock(clk), state.WithNotetaker(w.Published), state.WithNotetaker(w.Attempted),
-			state.WithNotetaker(w.OverlaysEvaluated))
-		n.kinds = append(n.kinds, Kind{Store: store, GroupKind: object.GVK(example).GroupKind(), Writers: w})
+		store := state.NewObjectStore[string, status.Object, Derived, struct{}](sources(example), g, state.WithName(object.GVK(example).Kind),
+			state.WithClock(clk))
+		n.kinds = append(n.kinds, Kind{Store: store, GroupKind: object.GVK(example).GroupKind()})
 	}
 	return n
 }
@@ -211,66 +140,4 @@ func sources[T state.Equaler[T]](n *Stores, on func(v1.NodeClassReference, Entry
 		srcs[i] = k.Store.Source(state.SubsetOf(k.Store.Reader, func(name string, e Entry) T { return on(k.Ref(name), e) }), mapTo...)
 	}
 	return srcs
-}
-
-// Published returns whether the NodeClass's instance types are published for its current generation: the feed has fed
-// the set the provider reported for it, which may be empty.
-func Published(e Entry) bool {
-	published := ProgressOf(e).Published
-	return e.Object != nil && published != 0 && published == e.Object.GetGeneration()
-}
-
-// FeedStatus is where the instance type feed stands on a NodeClass's current generation.
-type FeedStatus int
-
-const (
-	// FeedPublished is a NodeClass whose instance types are published for its current generation (Published).
-	FeedPublished FeedStatus = iota
-	// FeedPending is a NodeClass the feed hasn't yet asked the provider about at its current generation: Attempted is
-	// behind its generation.
-	FeedPending
-	// FeedFailed is a NodeClass the feed asked the provider about at its current generation without publishing it:
-	// Attempted is its generation and Published isn't, after a provider error or timeout, or a provider behind it.
-	FeedFailed
-	// FeedMissing is a NodeClass the stores don't hold, of a kind the provider doesn't support or that doesn't exist:
-	// the feed has nothing to ask about until it appears.
-	FeedMissing
-)
-
-// FeedStatusOf returns where the feed stands on the NodeClass of e, which the store held if ok.
-func FeedStatusOf(e Entry, ok bool) FeedStatus {
-	switch {
-	case !ok || e.Object == nil:
-		return FeedMissing
-	case Published(e):
-		return FeedPublished
-	case ProgressOf(e).Attempted < e.Object.GetGeneration():
-		return FeedPending
-	default:
-		return FeedFailed
-	}
-}
-
-// FeedInputs narrows a NodeClass's entry to what FeedStatusOf and, with the NodeOverlay feature gate, the instance types'
-// FeedStatus read: its generation and the generations the feed published and attempted and its NodeOverlays were
-// evaluated at, for a source that wakes as a NodeClass's feed status changes.
-func FeedInputs(_ v1.NodeClassReference, e Entry) FeedWake {
-	if e.Object == nil {
-		return FeedWake{}
-	}
-	p := ProgressOf(e)
-	return FeedWake{Exists: true, Generation: e.Object.GetGeneration(), Published: p.Published, Attempted: p.Attempted,
-		OverlaysEvaluated: p.OverlaysEvaluated}
-}
-
-// FeedWake is what FeedInputs reads of a NodeClass's entry: whether it has an object, its generation, and the generations
-// the feed published and attempted and its NodeOverlays were evaluated at.
-//
-// +state:equal
-type FeedWake struct {
-	Exists            bool
-	Generation        int64
-	Published         int64
-	Attempted         int64
-	OverlaysEvaluated int64
 }

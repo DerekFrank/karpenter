@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodepool"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
@@ -292,10 +291,6 @@ func publishCostInstanceTypes(s State) {
 			Price:        price, Available: true, Compatible: true,
 		})
 	}
-	e, ok := nodeclass.Get(s.NodeClasses, ref)
-	Expect(ok).To(BeTrue())
-	Expect(Publisher(s).Publish(ref, &e, cloudprovider.InstanceTypeSet{
-		Items: cloudprovider.InstanceTypes{fake.NewInstanceType("small", fake.WithOfferings(offerings...))}, ObservedGeneration: 1,
-	})).To(Succeed())
-	Expect(instancetype.Synced(s.InstanceTypes, ref)).To(BeTrue())
+	Expect(Publish(s, ref, cloudprovider.InstanceTypes{fake.NewInstanceType("small", fake.WithOfferings(offerings...))})).To(Succeed())
+	Expect(instancetype.ReadinessOf(s.InstanceTypes, ref)).To(Equal(instancetype.Current))
 }

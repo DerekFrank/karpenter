@@ -96,9 +96,12 @@ func (l *LaunchPermits) holdAll() {
 		}
 		its, ok := types[name]
 		if !ok {
-			// A NodePool whose instance types aren't published, such as one whose NodeClass's feed failed, has none, so
-			// its NodeClaim is permitted its one resources.Node.
-			its, _ = instancetype.NodePool(l.instanceTypes, np.Object)
+			// A NodePool whose instance types don't reflect its NodeClass's current spec, such as one the offering source
+			// failed to resolve, has none, so its NodeClaim is permitted its one resources.Node.
+			var r instancetype.Readiness
+			if its, r = instancetype.NodePool(l.instanceTypes, np.Object); r != instancetype.Current {
+				its = nil
+			}
 			types[name] = its
 		}
 		requirements := scheduling.NewNodeSelectorRequirementsWithMinValues(nodeClaim.Spec.Requirements...)

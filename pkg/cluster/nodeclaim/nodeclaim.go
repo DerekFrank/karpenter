@@ -55,21 +55,18 @@ type Derived struct {
 	// its offering's price, from its own PricedInstanceType and PriceOverlays, with the NodeOverlays its own labels meet
 	// applied: those carry its NodePool's name and template labels from its creation, so a NodePool's labels changed
 	// since don't reprice it. It's 0 for a NodeClaim without every costLabel, one the provider doesn't price alone
-	// whose NodeClass's instance types aren't published, with its NodeOverlays evaluated, for its current generation,
-	// or one nothing prices. Derived from the NodeClaim's own entry (costOf).
+	// whose instance type the stores don't hold, or one nothing prices. It's priced from the instance types the stores
+	// hold, whatever their NodeClass's readiness: a NodeClass's spec change keeps the earlier generation's price until
+	// the offering source resolves the new one. Derived from the NodeClaim's own entry (costOf).
 	Cost float64
 	// PricedInstanceType is the instance type the NodeClaim is priced as (pricedOfferingOf), as the provider reported
-	// it, contributed by the instance type store (instanceTypesOf), and nil while it isn't published. Its Cost reads
+	// it, contributed by the instance type store (instanceTypesOf), and nil while the store doesn't hold it. Its Cost reads
 	// its offering from it.
 	PricedInstanceType SharedInstanceType
 	// PriceOverlays are the price adjustments of the NodeOverlays pricing each offering of PricedInstanceType in the
 	// NodeClaim's zone and capacity type, by offering, contributed by the offering store for an offering an overlay
 	// prices (instanceTypesOf). Its Cost reads its offering's.
 	PriceOverlays state.Map[instancetype.OfferingKey, instancetype.PriceOverlays]
-	// NodeClassEvaluated is whether the NodeClaim's NodeClass has its instance types published for its current
-	// generation and, with the NodeOverlay feature gate, its NodeOverlays evaluated at it (InstanceTypes.evaluated),
-	// contributed by the NodeClass stores (instanceTypesOf). Its Cost waits on it.
-	NodeClassEvaluated bool
 	// Deleting is whether the NodeClaim is being deleted or its instance is terminating (deleted), derived from its own
 	// object, or the disruption queue has its node marked for deletion, a permit on this field (Marks) that the first
 	// replaces: a NodeClaim contributes false, nothing, until it's deleting. It's permitted, so read it only through a NodeView's Deleting, which combines it with deleted, so a reader
@@ -207,8 +204,8 @@ type Writers struct {
 
 // New returns the NodeClaim store, and the Writers of its permit and note fields, which follows from, the newest version of each NodeClaim of a NodeClass kind in
 // managed, with the fields derived about each: its Deleting, from its own object; its Linked Node, from nodes; its
-// nomination, noted by the provisioner; its PricedInstanceType, PriceOverlays and NodeClassEvaluated, from instanceTypes and its
-// NodeClasses; and its Cost, from those, priced with ctx.
+// nomination, noted by the provisioner; its PricedInstanceType and PriceOverlays, from instanceTypes; and its Cost,
+// from those, priced with ctx.
 //
 // The store is the NodeClaims of the cloud provider's node classes, by name: an object store over the newest version of
 // each NodeClaim, and the store of managed nodes, launched or in flight. The NodeClaim is the source of truth for

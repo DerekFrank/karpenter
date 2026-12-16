@@ -61,9 +61,13 @@ func newInstanceTypeFixture(b *testing.B) *instanceTypeFixture {
 	np := test.NodePool(v1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "default"}})
 	ref := np.Spec.Template.Spec.NodeClassRef
 	srcs.Put(np, &testv1alpha1.TestNodeClass{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Generation: 1}})
-	return &instanceTypeFixture{cs: state, provider: provider, nodePool: np, request: reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}}}
+	f := &instanceTypeFixture{cs: state, provider: provider, nodePool: np, request: reconcile.Request{NamespacedName: types.NamespacedName{Name: ref.Name}}}
+	f.publish(b)
+	return f
 }
 
+// publish has the provider's offering source observe the NodeClass, as the NodeClass controller does, so that each
+// SetInstanceTypes since publishes the provider's instance types for it before it returns.
 func (f *instanceTypeFixture) publish(b *testing.B) {
 	if _, err := karpentercluster.Feed(f.cs, f.provider).Reconcile(options.ToContext(context.Background(), test.Options()), f.request); err != nil {
 		b.Fatal(err)
@@ -101,31 +105,26 @@ func BenchmarkInstanceTypePublish(b *testing.B) {
 			for b.Loop() {
 				// Alternate the set and the empty set, so that every other publish adds every entry; report both.
 				f.provider.SetInstanceTypes(sets[i%2])
-				f.publish(b)
 				i++
 			}
 		})
 		b.Run(fmt.Sprintf("instancetypes=%d/offerings=%d/unchanged", tc.n, tc.m), func(b *testing.B) {
 			f := newInstanceTypeFixture(b)
 			f.provider.SetInstanceTypes(instanceTypeSet(tc.n, tc.m, 1))
-			f.publish(b)
 			rebuilt := instanceTypeSet(tc.n, tc.m, 1)
 			b.ReportAllocs()
 			for b.Loop() {
 				f.provider.SetInstanceTypes(rebuilt)
-				f.publish(b)
 			}
 		})
 		b.Run(fmt.Sprintf("instancetypes=%d/offerings=%d/repriced", tc.n, tc.m), func(b *testing.B) {
 			f := newInstanceTypeFixture(b)
 			sets := [2][]*cloudprovider.InstanceType{instanceTypeSet(tc.n, tc.m, 1), instanceTypeSet(tc.n, tc.m, 2)}
 			f.provider.SetInstanceTypes(sets[0])
-			f.publish(b)
 			b.ReportAllocs()
 			i := 1
 			for b.Loop() {
 				f.provider.SetInstanceTypes(sets[i%2])
-				f.publish(b)
 				i++
 			}
 		})
@@ -141,7 +140,6 @@ func BenchmarkInstanceTypeRead(b *testing.B) {
 			f := newInstanceTypeFixture(b)
 			sets := [2][]*cloudprovider.InstanceType{instanceTypeSet(800, 12, 1), instanceTypeSet(800, 12, 2)}
 			f.provider.SetInstanceTypes(sets[0])
-			f.publish(b)
 			var stop atomic.Bool
 			var publishes atomic.Int64
 			var wg sync.WaitGroup
@@ -149,16 +147,15 @@ func BenchmarkInstanceTypeRead(b *testing.B) {
 				wg.Go(func() {
 					for i := 1; !stop.Load(); i++ {
 						f.provider.SetInstanceTypes(sets[i%2])
-						f.publish(b)
 						publishes.Add(1)
 					}
 				})
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				its, ok := instancetype.NodePool(f.cs.InstanceTypes, f.nodePool)
-				if !ok || len(its) != 800 {
-					b.Fatalf("read %d instance types, synced %t", len(its), ok)
+				its, readiness := instancetype.NodePool(f.cs.InstanceTypes, f.nodePool)
+				if readiness != instancetype.Current || len(its) != 800 {
+					b.Fatalf("read %d instance types, readiness %d", len(its), readiness)
 				}
 			}
 			stop.Store(true)

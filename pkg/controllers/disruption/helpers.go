@@ -334,8 +334,8 @@ func BuildNodePoolMap(ctx context.Context, nodePools *clusternodepool.Store, clo
 	for _, np := range nodepoolutils.ManagedFrom(nodePools.Reader, cloudProvider) {
 		nodePoolMap[np.Name] = np
 
-		nodePoolInstanceTypes, ok := instancetype.NodePool(instanceTypes, np)
-		if !ok {
+		nodePoolInstanceTypes, readiness := instancetype.NodePool(instanceTypes, np)
+		if readiness != instancetype.Current {
 			// don't error out on building the node pool, we just won't be able to handle any nodes that
 			// were created by it until its instance types sync
 			log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("skipping, awaiting its instance types")
@@ -492,8 +492,8 @@ func templateCompatibleOffering(nct *scheduling.NodeClaimTemplate, it *cloudprov
 // first. A non-reserved offering that isn't Compatible can never launch, so it doesn't count. A static
 // replacement is the bare NodePool template, so this is an offering lookup rather than a scheduling simulation.
 func staticReservations(instanceTypes *instancetype.Stores, np *v1.NodePool, nct *scheduling.NodeClaimTemplate) (bool, sets.Set[string], error) {
-	its, ok := instancetype.NodePool(instanceTypes, np)
-	if !ok {
+	its, readiness := instancetype.NodePool(instanceTypes, np)
+	if readiness != instancetype.Current {
 		return false, nil, serrors.Wrap(fmt.Errorf("instance types aren't synced"), "NodePool", klog.KObj(np))
 	}
 	offered := sets.New[string]()
@@ -522,8 +522,8 @@ func staticReservations(instanceTypes *instancetype.Stores, np *v1.NodePool, nct
 // unavailable (Compatible but not Available) and that every reschedulable pod could use.
 func awaitsTransientCapacity(ctx context.Context, instanceTypes *instancetype.Stores, c *Candidate) bool {
 	// The simulation drops instance types with no Available offering, so look them up.
-	its, ok := instancetype.NodePool(instanceTypes, c.NodePool)
-	if !ok {
+	its, readiness := instancetype.NodePool(instanceTypes, c.NodePool)
+	if readiness != instancetype.Current {
 		// We can't rule out a fallback that may come back, so wait.
 		log.FromContext(ctx).WithValues("NodePool", klog.KObj(c.NodePool)).Info("waiting instead of terminating first, its instance types aren't synced")
 		return true

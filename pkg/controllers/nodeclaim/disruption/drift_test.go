@@ -115,7 +115,7 @@ var _ = Describe("Drift", func() {
 		nodeClass := ExpectExists(ctx, env.Client, test.DefaultNodeClass())
 		nodeClass.Spec.Tags = map[string]string{"changed": "true"}
 		ExpectApplied(ctx, env.Client, nodeClass, nodePool, nodeClaim)
-		Expect(instancetype.Synced(cs.InstanceTypes, *nodeClaim.Spec.NodeClassRef)).To(BeFalse())
+		Expect(instancetype.ReadinessOf(cs.InstanceTypes, *nodeClaim.Spec.NodeClassRef)).ToNot(Equal(instancetype.Current))
 		env.Clock.Step(time.Hour * 2)
 		ExpectReconcileSucceeded(ctx, nodeClaimDisruptionController, client.ObjectKeyFromObject(nodeClaim))
 
@@ -148,7 +148,9 @@ var _ = Describe("Drift", func() {
 		Expect(nodeClaim.StatusConditions().Get(v1.ConditionTypeDrifted).IsTrue()).To(BeTrue())
 	})
 	It("should detect stale instance type drift if the instance type offerings doesn't exist", func() {
+		// The provider's instance types are shared and immutable: each change is a copy.
 		cp.SetInstanceTypes(lo.Map(cp.InstanceTypeList(), func(it *cloudprovider.InstanceType, _ int) *cloudprovider.InstanceType {
+			it = it.DeepCopy()
 			it.Offerings = cloudprovider.Offerings{}
 			return it
 		}))
@@ -162,6 +164,7 @@ var _ = Describe("Drift", func() {
 	It("should detect stale instance type drift if the instance type offerings aren't compatible with the nodeclaim", func() {
 		cp.SetInstanceTypes(lo.Map(cp.InstanceTypeList(), func(it *cloudprovider.InstanceType, _ int) *cloudprovider.InstanceType {
 			if it.Name == nodeClaim.Labels[corev1.LabelInstanceTypeStable] {
+				it = it.DeepCopy()
 				for i := range it.Offerings {
 					it.Offerings[i].Requirements = scheduling.NewLabelRequirements(map[string]string{
 						corev1.LabelTopologyZone: test.RandomName(),

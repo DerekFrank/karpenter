@@ -23,7 +23,6 @@ import (
 	"testing"
 
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -57,8 +56,7 @@ func BenchmarkInstanceTypeRepublishNodeClaims(b *testing.B) {
 			}
 			sets := [2]cloudprovider.InstanceTypes{instanceTypeSet(instanceTypes, 12, 1), instanceTypeSet(instanceTypes, 12, 2)}
 			publish := func(its cloudprovider.InstanceTypes) {
-				e, _ := nodeclass.Get(f.cs.NodeClasses, ref)
-				if err := karpentercluster.Publisher(f.cs).Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: its, ObservedGeneration: 1}); err != nil {
+				if err := karpentercluster.Publish(f.cs, ref, its); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -110,8 +108,7 @@ func BenchmarkClusterNodeClaimStatusPatch(b *testing.B) {
 		f.version(np)
 		f.srcs.Put(np)
 	}
-	e, _ := nodeclass.Get(f.cs.NodeClasses, ref)
-	if err := karpentercluster.Publisher(f.cs).Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: instanceTypeSet(instanceTypes, 12, 1), ObservedGeneration: 1}); err != nil {
+	if err := karpentercluster.Publish(f.cs, ref, instanceTypeSet(instanceTypes, 12, 1)); err != nil {
 		b.Fatal(err)
 	}
 	inFlight := make([]*v1.NodeClaim, nodeClaims)
@@ -158,8 +155,7 @@ func inFlightFixture(b *testing.B, instanceTypes int) (*storeFixture, func(i int
 		f.version(np)
 		f.srcs.Put(np)
 	}
-	e, _ := nodeclass.Get(f.cs.NodeClasses, ref)
-	if err := karpentercluster.Publisher(f.cs).Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: instanceTypeSet(instanceTypes, 12, 1), ObservedGeneration: 1}); err != nil {
+	if err := karpentercluster.Publish(f.cs, ref, instanceTypeSet(instanceTypes, 12, 1)); err != nil {
 		b.Fatal(err)
 	}
 	return f, func(i int) *v1.NodeClaim {

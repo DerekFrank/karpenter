@@ -31,8 +31,8 @@ import (
 // await joins the gate with what fills the state from outside the stores' sources, after every store New built, so
 // the gate checks each once the stores have synced: the PVC driver feed's initial list, without --ignore-dra-requests
 // the device allocation feed's seed, with the PredictionEnabled feature gate the prediction store's hydration, the
-// instance type feed's first attempt at every NodeClass, and, with the NodeOverlay feature gate, the NodeOverlay
-// evaluation of every published NodeClass a NodePool references.
+// offering source's first resolution of every NodeClass, and, with the NodeOverlay feature gate, the NodeOverlay
+// evaluation of every resolved NodeClass a NodePool references.
 func (s State) await() {
 	s.gate.Await("PVCs", pendingUntil("PVCs", func() bool { return s.pvcsListed.Load() && s.PVCs.Synced() }))
 	if s.allocatesDevices {
@@ -57,19 +57,19 @@ func pendingUntil(name string, hydrated func() bool) func() string {
 	}
 }
 
-// unfed returns the first NodeClass the instance type feed hasn't attempted at its current generation, or "" once it
-// has attempted every one, whether it published or failed, so that one broken NodeClass doesn't hold every controller.
+// unfed returns the first NodeClass the offering source hasn't resolved at its current UID and generation, or "" once
+// it has every one, whether it succeeded or failed, so that one broken NodeClass doesn't hold every controller.
 func (s State) unfed() string {
-	for ref, e := range nodeclass.List(s.NodeClasses) {
-		if nodeclass.FeedStatusOf(e, true) == nodeclass.FeedPending {
+	for ref := range nodeclass.List(s.NodeClasses) {
+		if r, _ := instancetype.Resolved(s.InstanceTypes, ref); r == instancetype.Pending {
 			return fmt.Sprintf("instance types of %s %s", ref.Kind, ref.Name)
 		}
 	}
 	return ""
 }
 
-// unevaluated returns the first NodeClass a NodePool references whose published instance types the NodeOverlay
-// evaluation hasn't matched the overlays against, or "" once it has every one.
+// unevaluated returns the first NodeClass a NodePool references whose instance types, resolved at its current
+// generation, the NodeOverlay evaluation hasn't matched the overlays against, or "" once it has every one.
 func (s State) unevaluated() string {
 	referenced := map[v1.NodeClassReference]bool{}
 	for _, e := range s.NodePools.List() {
@@ -78,9 +78,8 @@ func (s State) unevaluated() string {
 		}
 	}
 	for ref := range referenced {
-		// A NodePool's NodeClass that doesn't exist, or whose instance types the feed failed to publish, has nothing to
-		// evaluate.
-		if e, ok := nodeclass.Get(s.NodeClasses, ref); ok && nodeclass.Published(e) && !instancetype.Evaluated(s.InstanceTypes, e) {
+		// A NodePool's NodeClass that doesn't exist, or that the source failed to resolve, has nothing to evaluate.
+		if r, _ := instancetype.Resolved(s.InstanceTypes, ref); r == instancetype.Current && instancetype.ReadinessOf(s.InstanceTypes, ref) == instancetype.Pending {
 			return fmt.Sprintf("NodeOverlays of %s %s", ref.Kind, ref.Name)
 		}
 	}
@@ -91,7 +90,7 @@ func (s State) unevaluated() string {
 // hydrated: it is the one way a controller of pkg/controllers is registered, so that none acts on state that is still
 // filling. The gate is one for every controller, and opens once every store New built has synced and every hook await
 // joined is hydrated. Hydration is bounded by m's CacheSyncTimeout: a store or hook that isn't hydrated within it, such
-// as a NodeClass the instance type feed can't attempt while the cloud provider is down, fails the manager with an error
+// as a NodeClass the offering source can't resolve while the cloud provider is down, fails the manager with an error
 // naming it, and the gate logs what it's waiting on meanwhile. Hydrators, which fill the state, aren't among
 // controllers: RegisterHydrators registers them, each waiting only on what it reads.
 func (s State) RegisterControllers(ctx context.Context, m manager.Manager, controllers ...controller.Controller) error {

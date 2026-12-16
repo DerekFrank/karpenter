@@ -20,7 +20,6 @@ import (
 	"slices"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
 	"github.com/awslabs/operatorpkg/state"
 
@@ -42,12 +41,11 @@ type offeringSlot struct {
 	zone, capacityType string
 }
 
-// instanceTypesOf carries the instance types and offerings each NodeClaim's cost reads onto its own entry, and whether
-// its NodeClass is evaluated, so that its cost reads its entry alone:
+// instanceTypesOf carries the instance types and offerings each NodeClaim's cost reads onto its own entry, so that its
+// cost reads its entry alone:
 //   - each instance type to the PricedInstanceType of the NodeClaims priced as it (pricedOfferingOf);
 //   - the price adjustments of each offering an overlay prices to the PriceOverlays of the NodeClaims priced in its
-//     instance type, zone and capacity type;
-//   - each NodeClass's evaluated (InstanceTypes.evaluated) to the NodeClaims whose NodeClassRef names it.
+//     instance type, zone and capacity type.
 //
 // Each resolves in the same commit as a NodeClaim's write that moves what it reads, so a NodeClaim is never written
 // without what it reads. It returns the indexes and Derivers the NodeClaim store is built with.
@@ -56,13 +54,13 @@ func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 	// A NodeClaim is priced as one instance type, so one sets its PricedInstanceType, as a Value needs.
 	opts = append(opts, state.WithDeriver(state.DeriverOf(instanceTypes.InstanceTypes.Reader,
 		func(key instancetype.Key, e instancetype.Entry) state.GenericSelector[string] {
-			if e.Object.InstanceType == nil {
+			if e.Object == nil {
 				return nil
 			}
 			return state.Containing(byPricedInstanceType, key)
 		},
 		func(_ instancetype.Key, e instancetype.Entry) state.Value[SharedInstanceType] {
-			return state.Value[SharedInstanceType]{V: SharedInstanceType{e.Object.InstanceType}}
+			return state.Value[SharedInstanceType]{V: SharedInstanceType{e.Object}}
 		},
 		Fields.PricedInstanceType)))
 	// Only an offering an overlay prices contributes, so that a NodeClaim no overlay prices holds none.
@@ -78,17 +76,6 @@ func instanceTypesOf(instanceTypes *instancetype.Stores) []state.StoreOption {
 			return state.Keyed[instancetype.OfferingKey, instancetype.PriceOverlays]{Key: key, Value: e.Derived.PriceOverlays, Set: true}
 		},
 		Fields.PriceOverlays)))
-	// A NodeClaim has one NodeClassRef, so one NodeClass of one kind sets its NodeClassEvaluated, as a Value needs.
-	for _, k := range instanceTypes.NodeClasses.Kinds() {
-		opts = append(opts, state.WithDeriver(state.DeriverOf(k.Store.Reader,
-			func(name string, _ nodeclass.Entry) state.GenericSelector[string] {
-				return state.Containing(ByNodeClass, k.Ref(name))
-			},
-			func(_ string, e nodeclass.Entry) state.Value[bool] {
-				return state.Value[bool]{V: instancetype.Evaluated(instanceTypes, e)}
-			},
-			Fields.NodeClassEvaluated)))
-	}
 	return opts
 }
 

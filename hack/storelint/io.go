@@ -24,7 +24,7 @@ import (
 )
 
 // hydratorDirective marks, in a pkg/cluster type's doc comment, a hydrator: a type whose methods write cluster state
-// from outside the informers, such as the instance type Publisher, the overlay Adjustments or the NodeClass feed.
+// from outside the informers, such as the overlay Adjustments.
 const hydratorDirective = "//storelint:hydrator"
 
 // hydrator is the fact of a pkg/cluster type marked //storelint:hydrator.

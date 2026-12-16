@@ -35,9 +35,6 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
@@ -120,7 +117,10 @@ type RepairPolicy struct {
 // CloudProvider interface is implemented by cloud providers to support provisioning.
 type CloudProvider interface {
 	// Create launches a NodeClaim with the given resource requests and requirements and returns a hydrated
-	// NodeClaim back with resolved NodeClaim labels for the launched NodeClaim
+	// NodeClaim back with resolved NodeClaim labels for the launched NodeClaim. A Create that changes what the offering
+	// source reports, such as an offering it found without capacity or a reservation it consumed, returns, with its
+	// error or without, only once the source has notified each entry it changed (see OfferingSource), so that the
+	// caller's next read of cluster state sees it.
 	Create(context.Context, *v1.NodeClaim) (*v1.NodeClaim, error)
 	// Delete removes a NodeClaim from the cloudprovider by its provider id. Delete should return
 	// NodeClaimNotFoundError if the cloudProvider instance is already terminated and nil if deletion was triggered.
@@ -130,24 +130,10 @@ type CloudProvider interface {
 	Get(context.Context, string) (*v1.NodeClaim, error)
 	// List retrieves all NodeClaims from the cloudprovider
 	List(context.Context) ([]*v1.NodeClaim, error)
-	// InstanceTypes returns the instance types of nodeClass, one of the kinds GetSupportedNodeClasses returns: every
-	// instance type, even those with no offering available. It's a function of the object it's passed, its spec and
-	// status, and the provider's own state, and it never reads the NodeClass back through a client. Its callers are
-	// core's instance type feed (instancetype.Controller), which keeps what it returns as cluster state,
-	// and test expectations that publish a NodeClass's set the way the feed does; a NodePool's instance types are read
-	// from cluster state, never from here. What the feed keeps is shared and immutable: the provider never changes an
-	// instance type or an offering once it returned it, and returns a new one instead. The feed relies on:
-	//   - ObservedGeneration: the set counts only for the NodeClass generation it reports. A set for an older
-	//     generation, a provider still behind the spec, keeps the set already published, and the feed retries.
-	//   - an error keeps the set already published, and the feed retries.
-	//   - an empty set, with no error, at the NodeClass's generation, publishes: the NodeClass has no instance types.
-	// The feed passes a context with a deadline, so that a hung call can't stall it; a call that runs past it returns
-	// an error, which counts as one.
-	InstanceTypes(ctx context.Context, nodeClass client.Object) (InstanceTypeSet, error)
-	// InstanceTypeChanges emits the NodeClasses, by name, whose instance types may have changed out of band, such as on
-	// a capacity error or a price refresh. A request with an empty name means every NodeClass. Core recomputes a
-	// NodeClass's instance types on its own spec and status changes, so the provider needn't emit those.
-	InstanceTypeChanges() source.TypedSource[reconcile.Request]
+	// Offerings returns the provider's offering source: each NodeClass's instance types, with their offerings, and where
+	// the source stands on each NodeClass, which core's cluster state follows (see OfferingSource). It returns the same
+	// source on every call. A NodePool's instance types are read from cluster state, never from the provider.
+	Offerings() OfferingSource
 	// IsDrifted returns whether a NodeClaim has drifted from the provisioning requirements
 	// it is tied to.
 	IsDrifted(context.Context, *v1.NodeClaim) (DriftReason, error)
@@ -222,15 +208,6 @@ type InstanceType struct {
 }
 
 type InstanceTypes []*InstanceType
-
-// InstanceTypeSet is a NodeClass's instance types, as the provider reports them for one generation of the NodeClass.
-type InstanceTypeSet struct {
-	// Items are the NodeClass's instance types.
-	Items InstanceTypes
-	// ObservedGeneration is the NodeClass generation the provider's state reflects. Core publishes Items only once it's
-	// the NodeClass's current generation, so that a set computed from a stale spec never counts.
-	ObservedGeneration int64
-}
 
 // Since we have a no copy the sync.Once field, we need to maintain a custom
 // DeepCopyInto function.

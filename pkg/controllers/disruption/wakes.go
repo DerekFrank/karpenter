@@ -27,7 +27,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/source"
@@ -59,7 +58,7 @@ type changeTracker interface{ trackChanges(*changes) }
 
 // wakes are the sources the controller wakes on. Each change of the NodeClaim and Node stores' inputs, of an
 // offering's terms (instancetype.Terms), of an instance type's shape (instancetype.Shapes), and of a
-// NodeClass's feed status (nodeclass.FeedInputs), which ends the wait on pending instance types, counts, as the sources enqueue it, so the run it wakes sees it, and so
+// NodeClass's readiness (instancetype.ReadinessSource), which ends the wait on pending instance types, counts, as the sources enqueue it, so the run it wakes sees it, and so
 // does a managed NodePool's spec changing, through its generation. The cluster's counts changing NodeClaimsLaunched,
 // which ends the wait on it once the counts hold the change, doesn't count, since a launch also changes the NodeClaim's
 // inputs, and neither does a NodePool's drift back-off window arming, which only drift reads. Nothing expires a window:
@@ -72,7 +71,7 @@ func (c *Controller) wakes() source.SyncingSource {
 		})),
 		karpenterstate.WakeSource(c.changes.add, nodeclaim.DisruptionSource(c.nodeClaims.Reader, c.nodes.Reader), node.RepairSource(c.nodes.Reader), NodePoolSpecSource(c.nodePools, c.cloudProvider),
 			c.instanceTypes.Offerings.Source(instancetype.Terms(c.instanceTypes.Offerings.Reader)),
-			c.instanceTypes.InstanceTypes.Source(instancetype.Shapes(c.instanceTypes.InstanceTypes.Reader)), nodeclass.Source(c.nodeClasses, nodeclass.FeedInputs)),
+			c.instanceTypes.InstanceTypes.Source(instancetype.Shapes(c.instanceTypes.InstanceTypes.Reader)), instancetype.ReadinessSource(c.instanceTypes)),
 	)
 }
 

@@ -7,40 +7,17 @@ import (
 	"github.com/awslabs/operatorpkg/status"
 )
 
-// Equal reports whether a and b are equal, field by field.
-func (a publishedInputs) Equal(b publishedInputs) bool {
-	return a.UID == b.UID &&
-		a.ResourceVersion == b.ResourceVersion
-}
-
-// Entry is an entry of the NodeClass store: a status.Object, its Derived and its Notes.
-type Entry = state.Entry[status.Object, Derived, Notes]
+// Entry is an entry of the NodeClass store: a status.Object and its Derived.
+type Entry = state.Entry[status.Object, Derived, struct{}]
 
 // Reader reads the NodeClass store.
-type Reader = state.Reader[string, status.Object, Derived, Notes]
+type Reader = state.Reader[string, status.Object, Derived, struct{}]
 
 // Store is the NodeClass store and its writes.
-type Store = state.Store[string, status.Object, Derived, Notes]
+type Store = state.Store[string, status.Object, Derived, struct{}]
 
-// Fields are Derived's fields, by slot, in declaration order, and then Notes's, by slots of their own: a
-// state.PermitField for one marked +state:permits, which an Issuer issues permits on, a state.DerivedField,
-// which only Derivers write, for any other of Derived's, and a state.NoteField, which a Notetaker writes, for each
-// of Notes's, with the contribution each Jot takes.
+// Fields are Derived's fields, by slot, in declaration order: a state.PermitField for one marked
+// +state:permits, which an Issuer issues permits on, and a state.DerivedField, which only Derivers
+// write, for any other.
 var Fields = struct {
-	Published         state.NoteField[string, status.Object, Derived, Notes, Generation, Generation]
-	Attempted         state.NoteField[string, status.Object, Derived, Notes, Generation, Generation]
-	OverlaysEvaluated state.NoteField[string, status.Object, Derived, Notes, Generation, Generation]
-}{
-	Published:         state.NoteFieldAt[string, status.Object, Derived, Generation](0, "nodeclass.Notes.Published", func(n *Notes) *Generation { return &n.Published }, func(a, b Generation) bool { return a.Equal(b) }),
-	Attempted:         state.NoteFieldAt[string, status.Object, Derived, Generation](1, "nodeclass.Notes.Attempted", func(n *Notes) *Generation { return &n.Attempted }, func(a, b Generation) bool { return a.Equal(b) }),
-	OverlaysEvaluated: state.NoteFieldAt[string, status.Object, Derived, Generation](2, "nodeclass.Notes.OverlaysEvaluated", func(n *Notes) *Generation { return &n.OverlaysEvaluated }, func(a, b Generation) bool { return a.Equal(b) }),
-}
-
-// Equal reports whether a and b are equal, field by field.
-func (a FeedWake) Equal(b FeedWake) bool {
-	return a.Exists == b.Exists &&
-		a.Generation == b.Generation &&
-		a.Published == b.Published &&
-		a.Attempted == b.Attempted &&
-		a.OverlaysEvaluated == b.OverlaysEvaluated
-}
+}{}

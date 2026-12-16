@@ -70,31 +70,28 @@ type nodeClaimCost struct {
 	unpriced sync.Map
 }
 
-// priceInputs is what a NodeClaim's price reads of its entry: the NodeClaim, whether its NodeClass is evaluated, and
-// the instance type and price overlays it's priced by, each compared by identity, so that a write of the entry's other
-// fields, such as a pod binding to its node, reprices nothing.
+// priceInputs is what a NodeClaim's price reads of its entry: the NodeClaim, and the instance type and price overlays
+// it's priced by, each compared by identity, so that a write of the entry's other fields, such as a pod binding to its
+// node, reprices nothing.
 //
 // +state:equal
 type priceInputs struct {
 	nodeClaim          *v1.NodeClaim
-	nodeClassEvaluated bool
 	pricedInstanceType SharedInstanceType
 	priceOverlays      state.Map[instancetype.OfferingKey, instancetype.PriceOverlays]
 }
 
 func priceInputsOf(_ string, e Entry) priceInputs {
-	return priceInputs{nodeClaim: e.Object, nodeClassEvaluated: e.Derived.NodeClassEvaluated,
-		pricedInstanceType: e.Derived.PricedInstanceType, priceOverlays: e.Derived.PriceOverlays}
+	return priceInputs{nodeClaim: e.Object, pricedInstanceType: e.Derived.PricedInstanceType, priceOverlays: e.Derived.PriceOverlays}
 }
 
 // costOf prices each NodeClaim with every costLabel onto its entry's Derived.Cost: the price the
-// NodeClaimPriceProvider gives for the NodeClaim alone, or else, once its NodeClass's instance types are published,
-// with its NodeOverlays evaluated, for its current generation, and 0 until then, its offering's price with the
+// NodeClaimPriceProvider gives for the NodeClaim alone, or else its offering's price, as the stores hold it, with the
 // NodeOverlays its own labels meet applied. A NodeClaim carries its NodePool's name and template labels as labels from
 // its creation, so an overlay whose condition is on the NodePool is decided by the NodeClaim alone, and the cost reads
-// no NodePool. It reads the NodeClaim's own entry alone (priceInputs): its NodeClassEvaluated, PricedInstanceType and
-// PriceOverlays, which instanceTypesOf carries from the NodeClass, instance type and offering stores, so that a
-// publish, an evaluation or a price the provider publishes reprices it one hop later.
+// no NodePool. It reads the NodeClaim's own entry alone (priceInputs): its PricedInstanceType and PriceOverlays, which
+// instanceTypesOf carries from the instance type and offering stores, so that a price the source reports, or an
+// evaluation, reprices it one hop later.
 func costOf(ctx context.Context) *state.Deriver[string, string, *v1.NodeClaim, Derived, Notes, state.Value[float64]] {
 	c := &nodeClaimCost{ctx: ctx, log: log.FromContext(ctx)}
 	return state.SelfDeriverOf(priceInputsOf,
@@ -123,7 +120,7 @@ func pricedOfferingOf(nodeClaim *v1.NodeClaim) (pricedOffering, bool) {
 		}
 	}
 	o := pricedOffering{
-		instanceType: instancetype.Key{NodeClass: *nodeClaim.Spec.NodeClassRef, Name: nodeClaim.Labels[corev1.LabelInstanceTypeStable]},
+		instanceType: instancetype.Key{NodeClass: *nodeClaim.Spec.NodeClassRef, InstanceType: nodeClaim.Labels[corev1.LabelInstanceTypeStable]},
 		zone:         nodeClaim.Labels[corev1.LabelTopologyZone],
 		capacityType: nodeClaim.Labels[v1.CapacityTypeLabelKey],
 	}
@@ -164,23 +161,17 @@ func dependOnNodePool(p instancetype.PriceOverlays) bool {
 }
 
 // price returns what a NodeClaim with every costLabel costs per hour: the price the NodeClaimPriceProvider gives for
-// the NodeClaim alone, or else its offering's, from its own entry, which is 0 until its NodeClass's instance types are
-// published, with its NodeOverlays evaluated, for its current generation, 0 while they don't hold its instance type,
-// and 0, logged once per offering, when its instance type has no offering that prices it.
+// the NodeClaim alone, or else its offering's, from its own entry, which is 0 while the stores don't hold its instance
+// type, and 0, logged once per offering, when its instance type has no offering that prices it.
 func (c *nodeClaimCost) price(in priceInputs) float64 {
 	nodeClaim := in.nodeClaim
-	// A price the provider gives the NodeClaim alone comes from neither the published instance types nor the overlays,
-	// so it doesn't wait on them.
+	// A price the provider gives the NodeClaim alone comes from neither the instance types nor the overlays.
 	if price, ok := cloudprovider.PriceNodeClaim(c.ctx, nodeClaim, nil); ok {
 		return price
 	}
-	if !in.nodeClassEvaluated {
-		return 0
-	}
 	o, _ := pricedOfferingOf(nodeClaim)
-	// An instance type the NodeClass's published instance types don't hold prices nothing, unlogged: its NodeClaims are
-	// those of an instance type the provider no longer reports, or of a NodeClass going away, whose instance types the
-	// feed drops while its NodeClassEvaluated is still on its way to them.
+	// An instance type the stores don't hold prices nothing, unlogged: its NodeClaims are those of an instance type the
+	// source no longer reports, or hasn't yet, or of a NodeClass going away, whose instance types the source drops.
 	it := in.pricedInstanceType.InstanceType
 	if it == nil {
 		return 0
@@ -205,12 +196,12 @@ func (c *nodeClaimCost) price(in priceInputs) float64 {
 	return price
 }
 
-// logUnpriced logs, once per offering, a NodeClaim that nothing prices: its NodeClass's instance types are published,
-// and its instance type has no offering of its zone and capacity type, and reservation for a NodeClaim of one.
+// logUnpriced logs, once per offering, a NodeClaim that nothing prices: the stores hold its instance type, which has no
+// offering of its zone and capacity type, and reservation for a NodeClaim of one.
 func (c *nodeClaimCost) logUnpriced(nodeClaim *v1.NodeClaim, o pricedOffering) {
 	if _, logged := c.unpriced.LoadOrStore(o, struct{}{}); logged {
 		return
 	}
 	c.log.Error(fmt.Errorf("offering not found"), "offering price unknown, cost tracking counts its nodeclaims at nothing",
-		"NodeClaim", klog.KObj(nodeClaim), "instance-type", o.instanceType.Name, "zone", o.zone, "capacity-type", o.capacityType)
+		"NodeClaim", klog.KObj(nodeClaim), "instance-type", o.instanceType.InstanceType, "zone", o.zone, "capacity-type", o.capacityType)
 }

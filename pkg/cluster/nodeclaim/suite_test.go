@@ -35,8 +35,11 @@ import (
 
 	"github.com/awslabs/operatorpkg/state/statetest"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider/offering"
 	"sigs.k8s.io/karpenter/pkg/cluster/daemonset"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/node"
@@ -54,9 +57,12 @@ func TestNodeClaim(t *testing.T) {
 // harness is the NodeClaim store with what its instance type Derivers read, the NodeClasses and the instance types,
 // built over statetest.Objects as cluster.New builds them, for the specs of the NodeClaim's own Derivers.
 type harness struct {
-	NodeClasses           *nodeclass.Stores
-	InstanceTypePublisher *instancetype.Publisher
-	NodeClaims            *Store
+	NodeClasses *nodeclass.Stores
+	NodeClaims  *Store
+	// offerings is the offering source the instance type stores follow, which resolves the instance types publish
+	// sets.
+	offerings *offering.Source
+	resolved  *cloudprovider.InstanceTypes
 	// nodes and pods are the stores the NodeClaims' Derivers read, which start starts with them.
 	nodes      *node.Store
 	pods       *pod.Store
@@ -73,8 +79,13 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 	managed := lo.Map(kinds, func(nodeClass status.Object, _ int) schema.GroupKind { return object.GVK(nodeClass).GroupKind() })
 	g := state.NewGate()
 	nodeClasses := nodeclass.New(g, clk, srcs.Source, kinds)
-	instanceTypes := instancetype.New(ctx, g, nodeClasses, state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived, struct{}]().Reader,
-		state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived, struct{}]().Reader)
+	resolved := &cloudprovider.InstanceTypes{}
+	offerings := offering.NewSource(func(_ context.Context, nodeClass client.Object) (cloudprovider.InstanceTypes, int64, error) {
+		return *resolved, nodeClass.GetGeneration(), nil
+	})
+	instanceTypes := instancetype.New(ctx, g, offerings, nodeClasses, state.NewStore[instancetype.Key, instancetype.CapacityOverlays, instancetype.CapacityAdjustmentDerived, struct{}]().Reader,
+		state.NewStore[instancetype.OfferingKey, instancetype.PriceOverlays, instancetype.PriceAdjustmentDerived, struct{}]().Reader,
+		state.NewStore[v1.NodeClassReference, instancetype.Evaluation, instancetype.EvaluationDerived, struct{}]().Reader)
 	pods, _ := pod.New(g, clk, srcs.Source(&corev1.Pod{}), pvc.New(g).Reader)
 	csiNodes := node.NewCSINodes(g, srcs.Source(&storagev1.CSINode{}))
 	daemonSets := daemonset.New(g, srcs.Source(&appsv1.DaemonSet{}), pods.Reader)
@@ -88,13 +99,24 @@ func newHarness(ctx context.Context, cloudProvider cloudprovider.CloudProvider) 
 		pods.Close()
 		instanceTypes.InstanceTypes.Close()
 		instanceTypes.Offerings.Close()
+		instanceTypes.Statuses.Close()
 		for _, k := range nodeClasses.Kinds() {
 			k.Store.Close()
 		}
 	})
-	// The spec publishes as the instance type feed does, through each kind's Writers.
-	return harness{NodeClasses: nodeClasses, InstanceTypePublisher: instancetype.NewPublisher(instanceTypes, nodeclass.NewFeed(nodeClasses)),
+	// The spec publishes through the offering source, as a provider's does, which the stores follow.
+	return harness{NodeClasses: nodeClasses, offerings: offerings, resolved: resolved,
 		NodeClaims: nodeClaims, nodes: nodes, pods: pods, csiNodes: csiNodes, daemonSets: daemonSets, vas: vas}, srcs
+}
+
+// publish makes its the instance types of the NodeClass ref names, which the offering source resolves from its entry,
+// and returns once the stores hold them.
+func (h harness) publish(ref v1.NodeClassReference, its cloudprovider.InstanceTypes) {
+	ginkgo.GinkgoHelper()
+	e, ok := nodeclass.Get(h.NodeClasses, ref)
+	Expect(ok).To(BeTrue())
+	*h.resolved = its
+	Expect(h.offerings.Observe(context.Background(), ref, e.Object)).To(Succeed())
 }
 
 // start starts the object stores, as State.RegisterHydrators does under the manager, marks srcs synced, and returns once they

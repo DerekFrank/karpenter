@@ -25,8 +25,6 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/nodeclaim"
 
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -250,13 +248,13 @@ var _ = Describe("Wakes", func() {
 		stored := nodeClass.DeepCopy()
 		nodeClass.Spec.Tags = map[string]string{"changed": test.RandomName()}
 		Expect(env.Client.Patch(ctx, nodeClass, client.MergeFrom(stored))).To(Succeed())
-		Eventually(func() nodeclass.FeedStatus { return instancetype.FeedStatus(cs.InstanceTypes, nodePool) }).Should(Equal(nodeclass.FeedPending))
+		Eventually(func() instancetype.Readiness { return instancetype.ReadinessOfNodePool(cs.InstanceTypes, nodePool) }).Should(Equal(instancetype.Pending))
 		Eventually(drain).Should(BeTrue(), "want a wake for the NodeClass's generation")
 		ExpectQuiet(wakes)
 		Expect(emptiness.IsConsolidated()).To(BeFalse(), "want the change counted for consolidation")
 
 		release()
-		Eventually(func() nodeclass.FeedStatus { return instancetype.FeedStatus(cs.InstanceTypes, nodePool) }).Should(Equal(nodeclass.FeedPublished))
+		Eventually(func() instancetype.Readiness { return instancetype.ReadinessOfNodePool(cs.InstanceTypes, nodePool) }).Should(Equal(instancetype.Current))
 		Eventually(drain).Should(BeTrue(), "want a wake for the publish, which ends the wait on pending instance types")
 	})
 	It("should run at least every revalidation period", func() {

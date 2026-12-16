@@ -22,8 +22,8 @@ import (
 	"sigs.k8s.io/karpenter/pkg/controllers/nodeclaim/lifecycle"
 
 	"context"
-	"sync"
 
+	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cluster/capacityquota"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
@@ -36,6 +36,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -123,29 +124,38 @@ func DriftBackoffs(s State) *nodepool.DriftBackoffs {
 	return nodepool.NewDriftBackoffs(s.NodePools.Reader, s.NodePoolWriters.DriftBackoff)
 }
 
-// Publisher is the instance type feed's handle, for a spec of a State built without the env-run feed.
-func Publisher(s State) *instancetype.Publisher {
-	return instancetype.NewPublisher(s.InstanceTypes, nodeclass.NewFeed(s.NodeClasses))
+// Publish makes its the instance types the fake provider s is built over resolves for the NodeClass ref names, and
+// returns once s holds them, for a spec or a benchmark of a State built without the env-run NodeClass controller: it
+// sets them, which resolves the NodeClass again once the provider's offering source has observed it, and has the source
+// observe the NodeClass, as the NodeClass controller does, while it hasn't resolved it at its current version.
+func Publish(s State, ref v1.NodeClassReference, its cloudprovider.InstanceTypes) error {
+	s.cloudProvider.(*fake.CloudProvider).SetInstanceTypesForNodeClass(ref.Name, its)
+	e, ok := nodeclass.Get(s.NodeClasses, ref)
+	if !ok {
+		return apierrors.NewNotFound(schema.GroupResource{Group: ref.Group, Resource: ref.Kind}, ref.Name)
+	}
+	if r, _ := instancetype.Resolved(s.InstanceTypes, ref); r != instancetype.Pending {
+		return nil
+	}
+	return s.cloudProvider.Offerings().Observe(context.Background(), ref, e.Object)
 }
 
-// Evaluations is the NodeOverlay evaluation's handle of each NodeClass's OverlaysEvaluated, for a spec that publishes
-// adjustments as the evaluation does: Adjustments.Publish, then Evaluations.Record.
-func Evaluations(s State) *nodeclass.Evaluations { return nodeclass.NewEvaluations(s.NodeClasses) }
+// Drop has the provider's offering source drop the NodeClass ref names, as it does once the NodeClass is gone.
+func Drop(s State, ref v1.NodeClassReference) {
+	Expect(s.cloudProvider.Offerings().Observe(context.Background(), ref, nil)).To(Succeed())
+}
 
-// feeds are the instance type feeds Feed registered, by the State's NodeClasses, one per State.
-var feeds sync.Map
+// Shape is the shape of the NodeClass's instance types as s holds them, which a spec that publishes
+// adjustments as the NodeOverlay evaluation does records as its evaluation (nodeoverlay.Adjustments.Publish).
+func Shape(s State, ref v1.NodeClassReference) int64 {
+	st, _ := s.InstanceTypes.Statuses.Get(ref)
+	return st.Derived.Shape
+}
 
-// Feed is an instance type feed of s, asking provider, registered once per State, for a spec of a State built without
-// the env-run feed. A State's later calls return the first feed, whatever provider they name.
+// Feed is the NodeClass controller of s, which hands provider's offering source each NodeClass, for a spec of a State
+// built without the env-run controller.
 func Feed(s State, provider cloudprovider.CloudProvider) *instancetype.Controller {
-	v, _ := feeds.LoadOrStore(s.NodeClasses, sync.OnceValue(func() *instancetype.Controller {
-		feed := instancetype.NewController(provider, s.NodeClasses, s.InstanceTypes)
-		if err := test.RegisterUnstarted(context.Background(), feed); err != nil {
-			panic(err)
-		}
-		return feed
-	}))
-	return v.(func() *instancetype.Controller)()
+	return instancetype.NewController(provider.Offerings(), s.NodeClasses)
 }
 
 // testFinalizer holds an object a spec deletes as being deleted.

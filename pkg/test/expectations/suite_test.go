@@ -69,18 +69,6 @@ var _ = AfterEach(func() {
 	cloudProvider.Reset()
 })
 
-// feedOf returns the env-run instance type feed of s.
-func feedOf(s karpentercluster.State) *instanceTypeFeed {
-	GinkgoHelper()
-	for _, a := range env.Client.(*test.SyncingClient).Awaiters() {
-		if f, ok := a.(*instanceTypeFeed); ok && f.state.NodeClasses == s.NodeClasses {
-			return f
-		}
-	}
-	Fail("the cluster state runs no instance type feed")
-	return nil
-}
-
 var _ = Describe("NewClusterState", func() {
 	var nodeClass *v1alpha1.TestNodeClass
 	var nodePool *v1.NodePool
@@ -92,40 +80,35 @@ var _ = Describe("NewClusterState", func() {
 		ref = *nodePool.Spec.Template.Spec.NodeClassRef
 	})
 	published := func(s karpentercluster.State) bool {
-		e, ok := nodeclass.Get(s.NodeClasses, ref)
-		return ok && nodeclass.Published(e)
+		return instancetype.ReadinessOf(s.InstanceTypes, ref) == instancetype.Current
 	}
 	It("should return a write of a NodePool's NodeClass once the instance type feed publishes it", func() {
 		s := NewClusterState(ctx, env, cloudProvider)
 		ExpectApplied(ctx, env.Client, nodeClass, nodePool)
 		Expect(published(s)).To(BeTrue())
-		its, ok := instancetype.NodePool(s.InstanceTypes, nodePool)
-		Expect(ok).To(BeTrue())
+		its, readiness := instancetype.NodePool(s.InstanceTypes, nodePool)
+		Expect(readiness).To(Equal(instancetype.Current))
 		Expect(its).To(HaveLen(len(fake.DefaultInstanceTypes())))
 	})
 	It("should return a provider setter once the feed publishes its change", func() {
 		s := NewClusterState(ctx, env, cloudProvider)
 		ExpectApplied(ctx, env.Client, nodeClass, nodePool)
 		cloudProvider.SetInstanceTypesForNodeClass(nodeClass.Name, []*cloudprovider.InstanceType{fake.NewInstanceType("only")})
-		its, ok := instancetype.NodePool(s.InstanceTypes, nodePool)
-		Expect(ok).To(BeTrue())
+		its, readiness := instancetype.NodePool(s.InstanceTypes, nodePool)
+		Expect(readiness).To(Equal(instancetype.Current))
 		Expect(its).To(HaveLen(1))
 		Expect(its[0].Name).To(Equal("only"))
 	})
-	It("should call the provider's awaits once a setter's change is made, before the setter emits it", func() {
-		s := NewClusterState(ctx, env, cloudProvider)
+	It("should hold a provider setter's change in cluster state as the setter returns, with no writer awaiting it", func() {
+		s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed())
 		ExpectApplied(ctx, env.Client, nodeClass, nodePool)
-		// The feed numbers the reconciles that read a setter's change by the count when the provider calls its await: a
-		// reconcile that started before the change was made would read the instance types it replaced.
-		var seen []string
-		DeferCleanup(cloudProvider.AwaitInstanceTypeChanges(func(name string) func() {
-			seen = lo.Map(cloudProvider.InstanceTypesForNodeClass(name), func(it *cloudprovider.InstanceType, _ int) string { return it.Name })
-			return func() {}
-		}))
+		Eventually(func() bool { _, ok := nodeclass.Get(s.NodeClasses, ref); return ok }).Should(BeTrue())
+		Expect(PublishInstanceTypes(ctx, s, cloudProvider, nodeClass.Name)).To(Succeed())
+		// The provider's offering source resolves the NodeClass it observed again, and cluster state's stores follow
+		// what it resolves, before the setter returns.
 		cloudProvider.SetInstanceTypesForNodeClass(nodeClass.Name, []*cloudprovider.InstanceType{fake.NewInstanceType("only")})
-		Expect(seen).To(Equal([]string{"only"}))
-		its, ok := instancetype.NodePool(s.InstanceTypes, nodePool)
-		Expect(ok).To(BeTrue())
+		its, readiness := instancetype.NodePool(s.InstanceTypes, nodePool)
+		Expect(readiness).To(Equal(instancetype.Current))
 		Expect(lo.Map(its, func(it *cloudprovider.InstanceType, _ int) string { return it.Name })).To(Equal([]string{"only"}))
 	})
 	It("should return a write at once when the provider fails for the NodeClass, which stays unpublished", func() {
@@ -162,9 +145,7 @@ var _ = Describe("NewClusterState", func() {
 		Expect(published(s)).To(BeTrue())
 		nodePool.Spec.Template.Spec.NodeClassRef.Name = other.Name
 		ExpectApplied(ctx, env.Client, nodePool)
-		e, ok := nodeclass.Get(s.NodeClasses, otherRef)
-		Expect(ok).To(BeTrue())
-		Expect(nodeclass.Published(e)).To(BeTrue())
+		Expect(instancetype.ReadinessOf(s.InstanceTypes, otherRef)).To(Equal(instancetype.Current))
 		Consistently(func() bool { return published(s) }, 300*time.Millisecond).Should(BeTrue(), "the NodeClass the NodePool left stays published")
 	})
 	It("should return a NodeClass's write once the feed publishes it, whether or not a NodePool references it", func() {
@@ -220,11 +201,12 @@ var _ = Describe("NewClusterState", func() {
 			}
 		}
 		for range 20 {
-			// A feed claims its State's feed status once, so each feed runs over its own.
+			// Each feed runs over a State of its own, as each spec's does.
 			s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed())
 			f, stop := startInstanceTypeFeed(ctx, env, cloudProvider, s)
 			DeferCleanup(func() { stopped(stop) })
-			// Wake every NodeClass while their reconciles fail, so that some are in flight and some ready as it stops.
+			// The provider's source resolves NodeClasses again while their reconciles fail and requeue, so that some are in
+			// flight and some ready as it stops.
 			emitting, emitted := make(chan struct{}), make(chan struct{})
 			go func() {
 				defer close(emitted)
@@ -254,14 +236,15 @@ var _ = Describe("NewClusterState", func() {
 		ExpectApplied(ctx, env.Client, nodeClass, nodePool)
 		Consistently(func() bool { return published(s) }, time.Second).Should(BeFalse())
 	})
-	It("should name the NodeClass, its generation and Published when a publish times out", func() {
-		s := NewClusterState(ctx, env, cloudProvider)
+	It("should name the NodeClass, its generation and its resolved generation when a write's wait times out", func() {
+		s := NewClusterState(ctx, env, cloudProvider, WithoutInstanceTypeFeed())
 		ExpectApplied(ctx, env.Client, nodeClass, nodePool)
-		f := feedOf(s)
+		Eventually(func() bool { _, ok := nodeclass.Get(s.NodeClasses, ref); return ok }).Should(BeTrue())
+		// A feed that hasn't run: nothing resolves the NodeClass.
+		f := &instanceTypeFeed{state: s, provider: cloudProvider}
 		timeout, cancel := context.WithTimeout(ctx, 0)
 		defer cancel()
-		// A publish that hasn't settled since the latest reconcile started.
-		err := f.await(timeout, []v1.NodeClassReference{ref}, f.started.Load())
-		Expect(err).To(MatchError(ContainSubstring("NodeClass " + nodeClass.Name + " (generation 1, Published 1)")))
+		err := f.await(timeout, []v1.NodeClassReference{ref})
+		Expect(err).To(MatchError(ContainSubstring("NodeClass " + nodeClass.Name + " (generation 1, resolved generation 0)")))
 	})
 })

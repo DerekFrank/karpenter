@@ -65,8 +65,7 @@ var _ = ginkgo.Describe("NodeClaim instance types", func() {
 			its = append(its, cpfake.NewInstanceType(name, cpfake.WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu)}),
 				cpfake.WithOfferings(offering)))
 		}
-		e, _ := nodeclass.Get(s.NodeClasses, ref)
-		Expect(s.InstanceTypePublisher.Publish(ref, &e, cloudprovider.InstanceTypeSet{Items: its, ObservedGeneration: 1})).To(Succeed())
+		s.publish(ref, its)
 	}
 	entry := func(name string) Entry {
 		ginkgo.GinkgoHelper()
@@ -129,7 +128,7 @@ var _ = ginkgo.Describe("NodeClaim instance types", func() {
 		Expect(priceInputsOf("launched", entry("launched")).Equal(inputs)).To(BeFalse(), "a republish of its instance type")
 		Expect(entry("launched").Derived.Cost).To(Equal(3.0))
 	})
-	ginkgo.It("should price a launched NodeClaim from its own entry once its NodeClass is evaluated, and reprice it on its offering's price", func() {
+	ginkgo.It("should price a launched NodeClaim from its own entry once its instance type is published, and reprice it on its offering's price", func() {
 		nc := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "launched", UID: "launched", Labels: map[string]string{
 			corev1.LabelInstanceTypeStable: "a", corev1.LabelTopologyZone: "zone-a", v1.CapacityTypeLabelKey: v1.CapacityTypeOnDemand,
 			v1.NodePoolLabelKey: "default"}},
@@ -138,7 +137,6 @@ var _ = ginkgo.Describe("NodeClaim instance types", func() {
 		put(nc)
 		Expect(entry("launched").Derived.Cost).To(BeZero(), "nothing's published")
 		publish("2", 1)
-		Expect(entry("launched").Derived.NodeClassEvaluated).To(BeTrue())
 		Expect(entry("launched").Derived.PricedInstanceType.InstanceType).ToNot(BeNil(), "a, published")
 		Expect(entry("launched").Derived.Cost).To(Equal(1.0))
 		publish("2", 3)

@@ -36,7 +36,6 @@ import (
 	clustercapacitybuffer "sigs.k8s.io/karpenter/pkg/cluster/capacitybuffer"
 	"sigs.k8s.io/karpenter/pkg/cluster/instancetype"
 	"sigs.k8s.io/karpenter/pkg/cluster/lookup"
-	"sigs.k8s.io/karpenter/pkg/cluster/nodeclass"
 	clusterpdb "sigs.k8s.io/karpenter/pkg/cluster/pdb"
 	clusterpvc "sigs.k8s.io/karpenter/pkg/cluster/pvc"
 	"sigs.k8s.io/karpenter/pkg/cluster/resourceslice"
@@ -121,10 +120,9 @@ type Provisioner struct {
 	clusters   cluster.Reader
 	// daemonSets are the DaemonSets, each counted on the nodes it schedules to by its newest pod, or its template.
 	daemonSets daemonset.Reader
-	// instanceTypes are read for each NodePool's instance types, with its NodeOverlays applied, and nodeClasses wake a
-	// pass that waits for a NodePool's pending instance types.
+	// instanceTypes are read for each NodePool's instance types, with its NodeOverlays applied, and their readiness
+	// wakes a pass that waits for a NodePool's pending instance types.
 	instanceTypes   *instancetype.Stores
-	nodeClasses     *nodeclass.Stores
 	nodePools       *clusternodepool.Store
 	capacityQuotas  *capacityquota.Store
 	recorder        events.Recorder
@@ -181,7 +179,6 @@ func NewProvisioner(kubeClient writer.Client, recorder events.Recorder, cloudPro
 		clusters:       clusters,
 		daemonSets:     daemonSets,
 		instanceTypes:  instanceTypes,
-		nodeClasses:    instanceTypes.NodeClasses,
 
 		nodePools:       nodePools,
 		capacityQuotas:  capacityQuotas,
@@ -238,14 +235,14 @@ func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 }
 
 // wakes are the sources the provisioner wakes on at once, besides its batcher's Source: the cluster's LaunchedSource,
-// once the counts NodeClaimsLaunched reads hold a change of it, which ends the wait on NodeClaimsLaunched; and the
-// NodeClasses' generations and the generations the feed published and attempted, which end the wait on pending
-// instance types. It folds into the singleton's one request.
+// once the counts NodeClaimsLaunched reads hold a change of it, which ends the wait on NodeClaimsLaunched; and what a
+// NodeClass's readiness reads (instancetype.ReadinessSource), which ends the wait on pending instance types. It folds
+// into the singleton's one request.
 func (p *Provisioner) wakes() source.SyncingSource {
-	return karpenterstate.WakeSource(nil, cluster.LaunchedSource(p.clusters), nodeclass.Source(p.nodeClasses, nodeclass.FeedInputs))
+	return karpenterstate.WakeSource(nil, cluster.LaunchedSource(p.clusters), instancetype.ReadinessSource(p.instanceTypes))
 }
 
-// capacityWakePeriod is the shortest time between two of capacityWakes' wakes. The feed publishes a NodeClass's
+// capacityWakePeriod is the shortest time between two of capacityWakes' wakes. The instance type stores follow a NodeClass's
 // instance types entry by entry, so a republish changes an offering's terms or an instance type's shape on each of
 // hundreds, and each would run its own pass, which finds nothing to do unless a pod is pending. A second is the
 // batcher's idle duration's default, so a pending pod's pass starts no later than its batch would close.
@@ -282,8 +279,8 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 		p.awaiting.Store(true)
 		return reconciler.Result{}, nil
 	}
-	// A NodePool whose NodeClass's instance types are pending would be left out of the pass. The NodeClasses wake the
-	// provisioner once the feed publishes them or fails to, and that pass schedules the batch this one consumed.
+	// A NodePool whose NodeClass's instance types are pending would be left out of the pass. ReadinessSource wakes the
+	// provisioner once the offering source resolves them or fails to, and that pass schedules the batch this one consumed.
 	awaiting := p.awaitingInstanceTypes(ctx)
 	if awaiting {
 		p.awaiting.Store(true)
@@ -343,12 +340,12 @@ func (p *Provisioner) schedulableNodePools(ctx context.Context, logNotReady bool
 }
 
 // awaitingInstanceTypes returns whether a NodePool the provisioner schedules to has a NodeClass whose instance types
-// are pending: the feed hasn't asked the provider about its current generation yet. Scheduling now would decide
-// without that NodePool, such as on a lower weight one, so the pass waits, and the NodeClasses' source wakes it once
-// the feed publishes the NodeClass or fails to.
+// are Pending: the offering source hasn't resolved its current generation yet, or its NodeOverlays aren't evaluated.
+// Scheduling now would decide without that NodePool, such as on a lower weight one, so the pass waits, and
+// ReadinessSource wakes it once the source resolves the NodeClass or fails to.
 func (p *Provisioner) awaitingInstanceTypes(ctx context.Context) bool {
 	nodePools := p.schedulableNodePools(ctx, false)
-	np, pending := instancetype.Pending(p.instanceTypes, nodePools)
+	np, pending := instancetype.Awaiting(p.instanceTypes, nodePools)
 	if pending {
 		log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("waiting for the nodepool's instance types")
 	}
@@ -504,11 +501,11 @@ func (p *Provisioner) NewScheduler(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// A NodePool whose NodeClass's instance types failed to publish, or whose NodeClass doesn't exist, is skipped, so
-		// that one broken NodeClass doesn't block every NodePool. The provisioner's pass waits out a pending one first
-		// (awaitingInstanceTypes); a simulation that runs meanwhile skips it too.
-		its, ok := instancetype.NodePool(p.instanceTypes, np)
-		if !ok {
+		// A NodePool whose NodeClass's instance types aren't Current, its NodeClass failed to resolve or doesn't exist, is
+		// skipped, so that one broken NodeClass doesn't block every NodePool. The provisioner's pass waits out a pending
+		// one first (awaitingInstanceTypes); a simulation that runs meanwhile skips it too.
+		its, readiness := instancetype.NodePool(p.instanceTypes, np)
+		if readiness != instancetype.Current {
 			log.FromContext(ctx).WithValues("NodePool", klog.KObj(np)).V(1).Info("skipping, awaiting its instance types")
 			continue
 		}

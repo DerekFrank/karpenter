@@ -96,9 +96,9 @@ func (d *Drift) isDrifted(ctx context.Context, nodePool *v1.NodePool, nodeClaim 
 	// Don't check the instance type until 1h after creation. It's alright to be more delayed with instance type drift
 	// since this is a cloudprovider-generated set of options rather than a user-defined field. The NodeClaim's NodeClass's
 	// instance types are read from the InstanceTypes store, by the NodeClaim's NodeClass and instance type, and only once
-	// they're published for the NodeClass's current generation, so that a NodeClass the provider hasn't caught up with
-	// drifts nothing.
-	if ref := nodeClaim.Spec.NodeClassRef; ref != nil && d.clock.Since(nodeClaim.CreationTimestamp.Time) > time.Hour && instancetype.Synced(d.instanceTypes, *ref) {
+	// they're Current, resolved for the NodeClass's current generation, so that a NodeClass the provider hasn't caught
+	// up with drifts nothing.
+	if ref := nodeClaim.Spec.NodeClassRef; ref != nil && d.clock.Since(nodeClaim.CreationTimestamp.Time) > time.Hour && instancetype.ReadinessOf(d.instanceTypes, *ref) == instancetype.Current {
 		it, _ := instancetype.InstanceType(d.instanceTypes, *ref, nodeClaim.Labels[corev1.LabelInstanceTypeStable])
 		if reason := instanceTypeNotFound(it, nodeClaim); reason != "" {
 			return reason, nil

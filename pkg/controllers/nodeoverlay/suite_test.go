@@ -70,8 +70,8 @@ var errUnevaluated = errors.New("nodepool's instance types aren't synced")
 // applied returns the NodePool's instance types with its NodeOverlays applied, as cluster state reads them.
 func applied(np *v1.NodePool) ([]*cloudprovider.InstanceType, error) {
 	GinkgoHelper()
-	its, ok := instancetype.NodePool(cs.InstanceTypes, np)
-	if !ok {
+	its, readiness := instancetype.NodePool(cs.InstanceTypes, np)
+	if readiness != instancetype.Current {
 		return nil, errUnevaluated
 	}
 	return its, nil
@@ -130,7 +130,7 @@ var _ = BeforeEach(func() {
 	cs = NewClusterState(ctx, env, cloudProvider)
 	// The NodeClass test.NodePool references, whose instance types the env-run instance type feed publishes.
 	ExpectApplied(ctx, env.Client, test.DefaultNodeClass())
-	evaluation = clusternodeoverlay.NewController(cs.NodeOverlays, cs.NodeOverlayWriters.Validation, cs.NodePools.Reader, cs.NodeClasses, cs.InstanceTypes, cs.Adjustments)
+	evaluation = clusternodeoverlay.NewController(cs.NodeOverlays, cs.NodeOverlayWriters.Validation, cs.NodePools.Reader, cs.InstanceTypes, cs.Adjustments)
 	ExpectRegistered(ctx, env, evaluation)
 	nodeOverlayController = NewController(env.Clock, env.Overlay, cs.NodeOverlays)
 

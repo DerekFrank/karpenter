@@ -105,8 +105,13 @@ admitted against a limit, is a permit in the same store; a fact a controller
 records that no object says, such as a nomination, is a note, in the entry's
 `Notes` rather than its `Derived`: a Deriver's value is a function of the
 stores' facts, so rebuilding the store from its objects gives the same value, and
-a value that fails this is a permit or a note. A permit is replaced by its
-source's real contribution once that isn't zero, so a permit field's source
+a value that fails this is a permit or a note. A keyed set held outside the
+API server, such as the cloud provider's instance types and offerings
+(`CloudProvider.Offerings`), is a `state.Source` that its holder notifies on
+every change, and its store a source store (`state.NewSourceStore`) that
+applies each notification on the notifying goroutine: nothing polls it, and a
+provider call that changes it returns once cluster state holds the change.
+A permit is replaced by its source's real contribution once that isn't zero, so a permit field's source
 contributes nothing until it counts what the permit stood in for; a note ends
 with its entry's object, or at its `Until`. Their writers
 are built with the store in `pkg/cluster` and handed to the controllers that
