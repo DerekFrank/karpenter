@@ -18,26 +18,34 @@ package instancetype
 
 import (
 	"hash/fnv"
+	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/awslabs/operatorpkg/state"
-	"github.com/samber/lo"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 )
 
 // offeringsOf is the offerings of the provider's instance types, by OfferingKey, as a state.Source of the offering
-// store: an offering is its instance type's, read from the provider's source, so that a change of an instance type
-// notifies each offering it has, and each the offering store holds of it that it no longer has, which then drops.
+// store, its one subscriber: an offering is of the instance type of its key that the adapter serves, which follows the
+// provider's source. Each instance type the provider's source notifies is served anew, and the adapter notifies each
+// offering it has and each offering of the one it replaced that it no longer has, which then drops. The store holds
+// only what Get served, so the replaced instance type's offerings are every offering of it the store can hold, and no
+// index of the store's is read.
 type offeringsOf struct {
 	instanceTypes state.Source[cloudprovider.OfferingKey, *cloudprovider.InstanceType]
-	// held is the offering store, which holds the offerings of an instance type that it notifies again once the
-	// instance type changes, set once the store is built.
-	held OfferingReader
+	// mu orders the moves of served: each reads the provider's source under it, so the last move is of the newest
+	// instance type, and it pairs the instance type a move replaces with the one it serves.
+	mu sync.Mutex
+	// served is the description of the instance type served under each key, of Key to *described: what Get reads,
+	// without a lock, and moved only under mu, by a notification of the key or, for a key not yet served, by Keys.
+	served sync.Map
 	// described caches, per instance type, what reads of it need many times, which a requirements' String builds anew
 	// each call: its offerings' keys, and its shape. An instance type is immutable, so an entry is current while it's of
 	// the instance type the provider's source holds, by identity.
-	described sync.Map // of Key to *described
+	described  sync.Map // of Key to *described
+	subscribed atomic.Bool
 }
 
 // described is what offeringsOf caches of one instance type.
@@ -46,6 +54,16 @@ type described struct {
 	// offerings are the instance type's offerings' requirements' strings, in order: their OfferingKey.Offering.
 	offerings []string
 	shape     instanceTypeShape
+}
+
+// offering returns the index of the offering whose requirements' string is offering, and whether d has one.
+func (d *described) offering(offering string) (int, bool) {
+	for i, o := range d.offerings {
+		if o == offering {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 // describe returns the cache entry of it, the instance type under key, building it once per instance type the
@@ -74,54 +92,79 @@ func (o *offeringsOf) describe(key Key, it *cloudprovider.InstanceType) *describ
 	return d
 }
 
-// Get returns the offering key names, of the instance type the provider's source holds now.
+// serveLocked serves the instance type the provider's source holds under key, or none, and returns the description
+// of the one it served before, nil for none, and of the one it serves now, nil for none.
+func (o *offeringsOf) serveLocked(key Key) (prev, next *described) {
+	if d, ok := o.served.Load(key); ok {
+		prev = d.(*described)
+	}
+	if it, ok := o.instanceTypes.Get(key); ok {
+		next = o.describe(key, it)
+		o.served.Store(key, next)
+	} else {
+		o.described.Delete(key)
+		o.served.Delete(key)
+	}
+	return prev, next
+}
+
+// Get returns the offering key names, of the instance type served under its key.
 func (o *offeringsOf) Get(key OfferingKey) (Offering, bool) {
-	k := key.InstanceTypeKey()
-	it, ok := o.instanceTypes.Get(k)
+	d, ok := o.served.Load(key.InstanceTypeKey())
 	if !ok {
 		return Offering{}, false
 	}
-	for i, offering := range o.describe(k, it).offerings {
-		if offering == key.Offering {
-			return Offering{Offering: it.Offerings[i]}, true
-		}
+	if i, ok := d.(*described).offering(key.Offering); ok {
+		return Offering{Offering: d.(*described).it.Offerings[i]}, true
 	}
 	return Offering{}, false
 }
 
-// Keys returns the key of every offering of every instance type the provider's source holds.
+// Keys returns the key of every offering of every instance type the provider's source holds, serving each one not yet
+// served: one served already is as the last notification of it left it, until the notification of its change moves it.
 func (o *offeringsOf) Keys() []OfferingKey {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	var keys []OfferingKey
 	for _, k := range o.instanceTypes.Keys() {
-		if it, ok := o.instanceTypes.Get(k); ok {
-			for _, offering := range o.describe(k, it).offerings {
-				keys = append(keys, OfferingKey{NodeClass: k.NodeClass, InstanceType: k.InstanceType, Offering: offering})
-			}
+		var d *described
+		if served, ok := o.served.Load(k); ok {
+			d = served.(*described)
+		} else if _, d = o.serveLocked(k); d == nil {
+			continue
+		}
+		for _, offering := range d.offerings {
+			keys = append(keys, OfferingKey{NodeClass: k.NodeClass, InstanceType: k.InstanceType, Offering: offering})
 		}
 	}
 	return keys
 }
 
-// Subscribe calls fn, for each instance type the provider's source notifies, with the key of each offering it has,
-// then of each the offering store holds of it that it no longer has.
+// Subscribe calls fn, for each instance type the provider's source notifies, once it serves it, with the key of each
+// offering it has, then of each the instance type it replaced has that it doesn't. It panics if called twice: the
+// served instance types pair each with the one it replaced for one subscriber.
 func (o *offeringsOf) Subscribe(fn func(OfferingKey)) func() {
+	if o.subscribed.Swap(true) {
+		panic("offeringsOf subscribed twice: its one subscriber is the offering store")
+	}
 	return o.instanceTypes.Subscribe(func(k cloudprovider.OfferingKey) {
-		var has map[OfferingKey]struct{}
-		if it, ok := o.instanceTypes.Get(k); ok {
-			offerings := o.describe(k, it).offerings
-			has = make(map[OfferingKey]struct{}, len(offerings))
-			for _, offering := range offerings {
-				okey := OfferingKey{NodeClass: k.NodeClass, InstanceType: k.InstanceType, Offering: offering}
-				has[okey] = struct{}{}
-				fn(okey)
+		o.mu.Lock()
+		prev, next := o.serveLocked(k)
+		o.mu.Unlock()
+		if next != nil {
+			for _, offering := range next.offerings {
+				fn(OfferingKey{NodeClass: k.NodeClass, InstanceType: k.InstanceType, Offering: offering})
 			}
-		} else {
-			o.described.Delete(k)
 		}
-		for okey := range byInstanceType.List(o.held, k) {
-			if !lo.HasKey(has, okey) {
-				fn(okey)
+		if prev == nil || prev == next {
+			return
+		}
+		for i, offering := range prev.offerings {
+			// A repriced instance type has the offerings it replaced, mostly in the same order.
+			if next != nil && (i < len(next.offerings) && next.offerings[i] == offering || slices.Contains(next.offerings, offering)) {
+				continue
 			}
+			fn(OfferingKey{NodeClass: k.NodeClass, InstanceType: k.InstanceType, Offering: offering})
 		}
 	})
 }

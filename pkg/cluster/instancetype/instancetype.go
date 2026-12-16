@@ -174,15 +174,6 @@ var byNodeClass = state.IndexOn(func(k Key, e Entry) []v1.NodeClassReference {
 	return []v1.NodeClassReference{k.NodeClass}
 })
 
-// byInstanceType indexes the offerings by their instance type, so that a change of an instance type finds the offerings
-// of it that the store holds, and drops those it no longer has.
-var byInstanceType = state.IndexOn(func(k OfferingKey, e OfferingEntry) []Key {
-	if e.Object.Offering == nil {
-		return nil
-	}
-	return []Key{k.InstanceTypeKey()}
-})
-
 // New returns the instance type, offering and status stores of source, the provider's offering source, with the
 // NodeOverlays' adjustments carried onto their entries' fields from capacity and price, the synthetic stores of the
 // adjustments (nodeoverlay.Adjustments), keyed as the entries are: capacity, by instance type, onto
@@ -198,14 +189,12 @@ func New(ctx context.Context, g *state.Gate, source cloudprovider.OfferingSource
 	// and notifies no one, and keeps what the held one caches about itself.
 	offerings := state.NewSourceStore[OfferingKey, Offering, OfferingDerived, struct{}](offeringSource, g,
 		state.WithEqual(func(a, b Offering) bool { return equalOfferings(a.Offering, b.Offering) }),
-		state.WithIndex(byInstanceType),
 		state.WithDeriver(state.DeriverOf(price,
 			func(k OfferingKey, _ PriceAdjustmentEntry) OfferingKey { return k },
 			func(_ OfferingKey, e PriceAdjustmentEntry) state.Value[PriceOverlays] {
 				return state.Value[PriceOverlays]{V: e.Object}
 			},
 			OfferingFields.PriceOverlays)))
-	offeringSource.held = offerings.Reader
 	store := state.NewSourceStore[Key, Object, Derived, struct{}](source.InstanceTypes(), g, state.WithName("InstanceType"),
 		state.WithEqual(equalInstanceTypes),
 		state.WithIndex(byNodeClass),

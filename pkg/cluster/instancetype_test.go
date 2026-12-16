@@ -150,6 +150,28 @@ var _ = Describe("InstanceTypes", withoutInstanceTypeFeed, func() {
 			Fail("an offering remains")
 		}
 	})
+	It("should drop the offerings an instance type no longer has, and hold those it gained", func() {
+		inZones := func(zones ...string) *cloudprovider.InstanceType {
+			return fake.NewInstanceType("a", fake.WithOfferings(lo.Map(zones, func(zone string, _ int) cloudprovider.Offering {
+				return cloudprovider.Offering{Requirements: scheduling.NewLabelRequirements(map[string]string{
+					corev1.LabelTopologyZone: zone, v1.CapacityTypeLabelKey: v1.CapacityTypeOnDemand,
+				}), Price: 1, Available: true, Compatible: true}
+			})...))
+		}
+		zonesOf := func() []string {
+			GinkgoHelper()
+			var zones []string
+			for _, e := range offeringsOf(cs, instancetype.Key{NodeClass: ref, InstanceType: "a"}) {
+				zones = append(zones, e.Object.Requirements.Get(corev1.LabelTopologyZone).Any())
+			}
+			return zones
+		}
+		for _, zones := range [][]string{{"zone-1", "zone-2"}, {"zone-2", "zone-3"}, {"zone-3"}, {"zone-1", "zone-2", "zone-3"}} {
+			cloudProvider.SetInstanceTypes([]*cloudprovider.InstanceType{inZones(zones...)})
+			publish()
+			Expect(zonesOf()).To(ConsistOf(zones), "the offerings of the instance type the provider holds, and no other")
+		}
+	})
 	It("should hold every entry a resolution changes, with its offerings, by the time its status is notified", func() {
 		// A provider whose instance types are a of the NodeClass's first generation, and b of any later one.
 		first := nodeClass.Generation
