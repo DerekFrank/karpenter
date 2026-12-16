@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +36,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/metrics"
 
 	"github.com/awslabs/operatorpkg/object"
+	"github.com/awslabs/operatorpkg/singleton"
 	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -49,7 +49,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/record"
-	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -230,67 +229,7 @@ var _ = Describe("Provisioning", func() {
 			wg.Wait()
 		})
 	})
-	It("should wait for a launching NodeClaim without requeueing, and provision once it launches without another trigger", func() {
-		nodePool := test.NodePool()
-		launching := test.NodeClaim()
-		launching.Status.ProviderID = ""
-		// The launching NodeClaim has no zone label, so the pod can't schedule to it and needs a NodeClaim of its own.
-		pod := test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{corev1.LabelTopologyZone: "test-zone-1"}})
-		ExpectApplied(ctx, env.Client, nodePool, launching, pod)
-		Eventually(func() bool { return cluster.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
-
-		done := make(chan reconcile.Result, 2)
-		DeferCleanup(func() {
-			// Free a reconcile left waiting on the batcher.
-			for provClock.HasWaiters() {
-				env.Clock.Step(time.Minute)
-			}
-		})
-		prov.Trigger(pod.UID)
-		go func() {
-			defer GinkgoRecover()
-			done <- ExpectSingletonReconciled(ctx, prov)
-		}()
-		Eventually(provClock.HasWaiters, time.Second).Should(BeTrue())
-		env.Clock.Step(11 * time.Second)
-		var result reconcile.Result
-		Eventually(done, 5*time.Second).Should(Receive(&result))
-		Expect(result).To(Equal(reconcile.Result{}), "want the wait for the launch to end on a wake, not a requeue")
-		Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
-
-		wakes := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-		DeferCleanup(wakes.ShutDown)
-		started, stop := context.WithCancel(ctx)
-		DeferCleanup(stop)
-		Expect(prov.Wakes().Start(started, wakes)).To(Succeed())
-		Eventually(wakes.Len).Should(Equal(1), "want the NodeClaims the source starts with, as the singleton's one request")
-		req, _ := wakes.Get()
-		Expect(req).To(Equal(reconcile.Request{}))
-		wakes.Done(req)
-
-		launching.Status.ProviderID = test.RandomProviderID()
-		ExpectApplied(ctx, env.Client, launching)
-		Eventually(func() bool { return cluster.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
-		Eventually(wakes.Len).Should(Equal(1), "want a wake for the launch")
-
-		// The reconcile the launch wakes schedules the pods the wait held, with no trigger of its own.
-		go func() {
-			defer GinkgoRecover()
-			done <- ExpectSingletonReconciled(ctx, prov)
-		}()
-		Eventually(done, 5*time.Second).Should(Receive())
-		Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
-	})
-	// schedulingPasses counts the provisioner's scheduling simulations, which a pass that schedules adds to.
-	schedulingPasses := func() uint64 {
-		GinkgoHelper()
-		m, ok := FindMetricWithLabelValues("karpenter_scheduler_scheduling_duration_seconds", map[string]string{"controller": "provisioner"})
-		if !ok {
-			return 0
-		}
-		return lo.FromPtr(m.Histogram.SampleCount)
-	}
-	Context("Triggers while awaiting a launch", func() {
+	Context("Launching NodeClaims", func() {
 		var launching *v1.NodeClaim
 		// release launches the launching NodeClaim, which ends the wait.
 		release := func() {
@@ -298,6 +237,23 @@ var _ = Describe("Provisioning", func() {
 			launching.Status.ProviderID = test.RandomProviderID()
 			ExpectApplied(ctx, env.Client, launching)
 			Eventually(func() bool { return cluster.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
+		}
+		// reconcileProvisioner runs a pass of the provisioner, stepping the clock past the batch window a trigger opens.
+		reconcileProvisioner := func() reconcile.Result {
+			GinkgoHelper()
+			done := make(chan reconcile.Result, 1)
+			go func() {
+				defer GinkgoRecover()
+				done <- ExpectSingletonReconciled(ctx, prov)
+			}()
+			var result reconcile.Result
+			Eventually(func(g Gomega) {
+				if provClock.HasWaiters() {
+					env.Clock.Step(11 * time.Second)
+				}
+				g.Expect(done).To(Receive(&result))
+			}, 5*time.Second).Should(Succeed())
+			return result
 		}
 		BeforeEach(func() {
 			launching = test.NodeClaim()
@@ -313,46 +269,24 @@ var _ = Describe("Provisioning", func() {
 				}
 			})
 
-			// A pass batches the pod, then waits for the launch.
+			// A pass requeues while the NodeClaim launches, without batching the pod's trigger.
 			prov.Trigger(pod.UID)
-			done := make(chan struct{})
-			go func() {
-				defer GinkgoRecover()
-				defer close(done)
-				ExpectSingletonReconciled(ctx, prov)
-			}()
-			Eventually(provClock.HasWaiters, time.Second).Should(BeTrue())
-			env.Clock.Step(11 * time.Second)
-			Eventually(done, 5*time.Second).Should(BeClosed())
+			Expect(ExpectSingletonReconciled(ctx, prov)).To(Equal(reconcile.Result{RequeueAfter: time.Second}))
+			Expect(provClock.HasWaiters()).To(BeFalse(), "want no batch window while a NodeClaim launches")
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
 		})
-		It("should drain a trigger armed while awaiting in the pass the launch wakes, leaving no batch for the next pass", func() {
-			prov.Trigger(types.UID(test.RandomName()))
+		It("should provision for the trigger armed before the launch once it launches", func() {
 			release()
-			before := schedulingPasses()
-			ExpectSingletonReconciled(ctx, prov)
+			Expect(reconcileProvisioner()).To(Equal(reconcile.Result{RequeueAfter: singleton.RequeueImmediately}))
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
-			Expect(schedulingPasses()).To(BeNumerically(">", before), "want the pass the launch wakes to schedule")
-			before = schedulingPasses()
-
-			// The next pass finds no trigger, so it returns without opening a batch window.
-			done := make(chan struct{})
-			go func() {
-				defer GinkgoRecover()
-				defer close(done)
-				ExpectSingletonReconciled(ctx, prov)
-			}()
-			Eventually(done, time.Second).Should(BeClosed(), "want no batch window for a trigger the pass the launch woke covered")
-			Expect(provClock.HasWaiters()).To(BeFalse())
-			Expect(schedulingPasses()).To(Equal(before), "want the pass the launch woke to be the only one that schedules")
 		})
-		It("should schedule a pod created while awaiting in the pass the launch wakes", func() {
+		It("should schedule a pod created while awaiting in the pass after the launch", func() {
 			pod := test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{corev1.LabelTopologyZone: "test-zone-2"}})
 			ExpectApplied(ctx, env.Client, pod)
 			prov.Trigger(pod.UID)
 			release()
 
-			ExpectSingletonReconciled(ctx, prov)
+			reconcileProvisioner()
 			nodeClaims := ExpectNodeClaims(ctx, env.Client)
 			Expect(nodeClaims).To(HaveLen(3))
 			Expect(lo.ContainsBy(nodeClaims, func(nc *v1.NodeClaim) bool {
@@ -360,180 +294,6 @@ var _ = Describe("Provisioning", func() {
 					return r.Key == corev1.LabelTopologyZone && lo.Contains(r.Values, "test-zone-2")
 				})
 			})).To(BeTrue(), "want a NodeClaim for the pod created while awaiting")
-		})
-		It("should not wake on triggers while awaiting, and wake on one once the wait ends", func() {
-			wakes := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-			DeferCleanup(wakes.ShutDown)
-			started, stop := context.WithCancel(ctx)
-			DeferCleanup(stop)
-			Expect(prov.Triggers().Start(started, wakes)).To(Succeed())
-
-			// Each wake a trigger enqueues is a reconcile, which ends at once while awaiting.
-			reconciles := 0
-			for range 20 {
-				prov.Trigger(types.UID(test.RandomName()))
-				for deadline := time.Now().Add(50 * time.Millisecond); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-					if wakes.Len() > 0 {
-						req, _ := wakes.Get()
-						wakes.Done(req)
-						reconciles++
-						break
-					}
-				}
-			}
-			Expect(reconciles).To(BeZero(), "want the launch, not the triggers, to wake the provisioner while awaiting")
-
-			release()
-			ExpectSingletonReconciled(ctx, prov)
-			prov.Trigger(types.UID(test.RandomName()))
-			Eventually(wakes.Len).Should(Equal(1), "want a trigger to wake the provisioner once the wait ends")
-		})
-	})
-	Context("Pass spacing", func() {
-		var wakes workqueue.TypedRateLimitingInterface[reconcile.Request]
-		var start time.Time
-		// passes are the times, from the start, at which a pass that schedules ends.
-		var passes []time.Duration
-		BeforeEach(func() {
-			wakes = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-			DeferCleanup(wakes.ShutDown)
-			started, stop := context.WithCancel(ctx)
-			DeferCleanup(stop)
-			Expect(prov.Triggers().Start(started, wakes)).To(Succeed())
-			DeferCleanup(func() {
-				// Free a reconcile left waiting on the batcher.
-				for provClock.HasWaiters() {
-					env.Clock.Step(time.Minute)
-				}
-			})
-			ExpectApplied(ctx, env.Client, test.NodePool())
-			start = env.Clock.Now()
-			passes = nil
-		})
-		// at steps the clock to d after the start.
-		at := func(d time.Duration) {
-			GinkgoHelper()
-			Expect(env.Clock.Since(start)).To(BeNumerically("<=", d))
-			env.Clock.Step(d - env.Clock.Since(start))
-		}
-		// run runs the provisioner as its controller would, once if a trigger's wake or a launch woke it, stepping the
-		// clock through any batch window the pass opens, and records when a pass that schedules ends.
-		run := func(launched bool) {
-			GinkgoHelper()
-			woken := launched
-			// A trigger's wake reaches the queue through the Source's goroutine.
-			for deadline := time.Now().Add(100 * time.Millisecond); !woken && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-				woken = wakes.Len() > 0
-			}
-			for wakes.Len() > 0 {
-				req, _ := wakes.Get()
-				wakes.Done(req)
-			}
-			if !woken {
-				return
-			}
-			before := schedulingPasses()
-			done := make(chan struct{})
-			go func() {
-				defer GinkgoRecover()
-				defer close(done)
-				ExpectSingletonReconciled(ctx, prov)
-			}()
-			for running := true; running; {
-				select {
-				case <-done:
-					running = false
-				case <-time.After(10 * time.Millisecond):
-					if provClock.HasWaiters() {
-						env.Clock.Step(100 * time.Millisecond)
-					}
-				}
-			}
-			if schedulingPasses() > before {
-				passes = append(passes, env.Clock.Since(start))
-			}
-		}
-		// trigger triggers the pods, as their pod controller does each time it reconciles them, then runs the provisioner.
-		trigger := func(pods ...*corev1.Pod) {
-			GinkgoHelper()
-			for _, pod := range pods {
-				prov.Trigger(pod.UID)
-			}
-			run(false)
-		}
-		// launch launches every launching NodeClaim, which wakes the provisioner, then runs it.
-		launch := func() {
-			GinkgoHelper()
-			for _, nc := range ExpectNodeClaims(ctx, env.Client) {
-				if nc.Status.ProviderID == "" {
-					nc.Status.ProviderID = test.RandomProviderID()
-					nc.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10"), corev1.ResourceMemory: resource.MustParse("10Gi"), corev1.ResourcePods: resource.MustParse("100")}
-					nc.Status.Allocatable = nc.Status.Capacity
-					// The launch resolves each requirement to a label, as the cloud provider's launch does.
-					for _, r := range nc.Spec.Requirements {
-						if r.Operator == corev1.NodeSelectorOpIn {
-							nc.Labels[r.Key] = r.Values[0]
-						}
-					}
-					ExpectApplied(ctx, env.Client, nc)
-				}
-			}
-			Eventually(func() bool { return cluster.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeTrue())
-			run(true)
-		}
-		zonal := func(zone string) *corev1.Pod {
-			return test.UnschedulablePod(test.PodOptions{NodeSelector: map[string]string{corev1.LabelTopologyZone: zone}})
-		}
-		// first runs the pass that creates a NodeClaim for the pods, then the pass their requeue 10s later triggers,
-		// which awaits its launch.
-		first := func(pods ...*corev1.Pod) {
-			GinkgoHelper()
-			trigger(pods...)
-			Expect(passes).To(Equal([]time.Duration{time.Second}), "want the first pass to end one idle duration after the trigger")
-			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
-			Eventually(func() bool { return cluster.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
-			at(10 * time.Second)
-			trigger(pods...)
-			Expect(passes).To(HaveLen(1), "want the pass the requeue triggers to await the launch")
-		}
-		It("should not run a second pass for the requeues that follow the pass a launch wakes", func() {
-			a1, a2, b := zonal("test-zone-1"), zonal("test-zone-1"), zonal("test-zone-2")
-			ExpectApplied(ctx, env.Client, a1, a2)
-			first(a1, a2)
-			// A pod created while awaiting, which the pass the launch wakes creates a NodeClaim for.
-			at(15 * time.Second)
-			ExpectApplied(ctx, env.Client, b)
-			trigger(b)
-			// The pods' requeues 10s later straddle the launch, like a wave of many pods' requeues.
-			at(19300 * time.Millisecond)
-			trigger(a1)
-			at(19500 * time.Millisecond)
-			launch()
-			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
-			Eventually(func() bool { return cluster.NodeClaimsLaunched(cs.Cluster.Reader) }).Should(BeFalse())
-			at(20 * time.Second)
-			trigger(a2)
-			at(24 * time.Second)
-			launch()
-			// b's requeue, 10s after its last, is a fresh trigger.
-			at(25 * time.Second)
-			trigger(b)
-			Expect(passes).To(Equal([]time.Duration{time.Second, 19500 * time.Millisecond, 26 * time.Second}),
-				"want the pass the launch wakes to cover the requeues that follow it, as the batch window it skipped would have")
-		})
-		It("should batch a pod created after the pass a launch wakes within the idle duration", func() {
-			a := zonal("test-zone-1")
-			ExpectApplied(ctx, env.Client, a)
-			first(a)
-			at(19500 * time.Millisecond)
-			launch()
-			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
-			at(20 * time.Second)
-			c := zonal("test-zone-2")
-			ExpectApplied(ctx, env.Client, c)
-			trigger(a, c)
-			Expect(passes).To(Equal([]time.Duration{time.Second, 19500 * time.Millisecond, 21 * time.Second}))
-			Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
 		})
 	})
 	It("should return promptly from a long pass once its context is canceled", func() {
@@ -567,50 +327,6 @@ var _ = Describe("Provisioning", func() {
 		elapsed := time.Since(start)
 		Expect(err).To(MatchError(context.Canceled))
 		Expect(elapsed).To(BeNumerically("<", full/2), "want the pass canceled a tenth of the way in to return well before an uncanceled one, %s", full)
-	})
-	It("should run a bounded number of reconciles for a burst of 1000 instance type changes, and one after the last", func() {
-		const period = provisioning.CapacityWakePeriod
-		wakes := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-		DeferCleanup(wakes.ShutDown)
-		started, stop := context.WithCancel(ctx)
-		DeferCleanup(stop)
-		Expect(prov.CapacityWakes().Start(started, wakes)).To(Succeed())
-		// Each reconcile takes the request and is done with it at once, as one with no pod pending is.
-		var reconciles, last atomic.Int64
-		go func() {
-			defer GinkgoRecover()
-			for {
-				req, shutdown := wakes.Get()
-				if shutdown {
-					return
-				}
-				reconciles.Add(1)
-				last.Store(time.Now().UnixNano())
-				wakes.Done(req)
-			}
-		}()
-		Eventually(reconciles.Load).Should(BeNumerically(">", 0), "want the wakes the sources start with")
-		time.Sleep(2 * period)
-
-		// Ten republishes of 100 instance types, each changing every instance type's shape, as the feed publishes a
-		// provider's refresh entry by entry.
-		start, before := time.Now(), reconciles.Load()
-		var changed time.Time
-		for round := range 10 {
-			instanceTypes := make([]*cloudprovider.InstanceType, 100)
-			for i := range instanceTypes {
-				instanceTypes[i] = fake.NewInstanceType(fmt.Sprintf("burst-%d", i), func(c *fake.InstanceTypeConfig) {
-					c.Resources = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(fmt.Sprint(round + 1))}
-				})
-			}
-			// The round's changes are published after this, and before the setter returns.
-			changed = time.Now()
-			cloudProvider.SetInstanceTypes(instanceTypes)
-		}
-		Eventually(last.Load).WithTimeout(5*period).Should(BeNumerically(">", changed.UnixNano()), "want a reconcile after the last change")
-		elapsed := time.Since(start)
-		Expect(elapsed).To(BeNumerically("<", 4*time.Second))
-		Expect(reconciles.Load()-before).To(BeNumerically("<=", int64(elapsed/period)+2), "want at most a reconcile a period over %s", elapsed)
 	})
 	Context("NodeClass instance types", func() {
 		// reconcile runs a pass of the provisioner, stepping the clock past the batch window a trigger opens.
@@ -653,23 +369,14 @@ var _ = Describe("Provisioning", func() {
 			Eventually(func() instancetype.Readiness { return instancetype.ReadinessOfNodePool(cs.InstanceTypes, nodePool) }).Should(Equal(instancetype.Pending))
 
 			prov.Trigger(pod.UID)
-			Expect(reconcileProvisioner()).To(Equal(reconcile.Result{}), "want the wait for the instance types to end on a wake, not a requeue")
+			Expect(reconcileProvisioner()).To(Equal(reconcile.Result{RequeueAfter: time.Second}))
+			Expect(provClock.HasWaiters()).To(BeFalse(), "want no batch window while a NodePool's instance types are pending")
 			Expect(ExpectNodeClaims(ctx, env.Client)).To(BeEmpty(), "want no decision while a NodePool's instance types are pending")
-
-			wakes := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-			DeferCleanup(wakes.ShutDown)
-			started, stop := context.WithCancel(ctx)
-			DeferCleanup(stop)
-			Expect(prov.Wakes().Start(started, wakes)).To(Succeed())
-			Eventually(wakes.Len).Should(Equal(1), "want the entries the sources start with, as the singleton's one request")
-			req, _ := wakes.Get()
-			wakes.Done(req)
 
 			release()
 			Eventually(func() instancetype.Readiness { return instancetype.ReadinessOfNodePool(cs.InstanceTypes, nodePool) }).Should(Equal(instancetype.Current))
-			Eventually(wakes.Len).Should(Equal(1), "want a wake for the publish")
 
-			// The pass the publish wakes schedules the pod the wait held, with no trigger of its own.
+			// The pass once the instance types are current batches the trigger the wait left armed.
 			reconcileProvisioner()
 			nodeClaims := ExpectNodeClaims(ctx, env.Client)
 			Expect(nodeClaims).To(HaveLen(1))
@@ -689,7 +396,7 @@ var _ = Describe("Provisioning", func() {
 				Expect(instancetype.ReadinessOfNodePool(cs.InstanceTypes, healthy)).To(Equal(instancetype.Current))
 
 				prov.Trigger(pod.UID)
-				Expect(reconcileProvisioner()).To(Equal(reconcile.Result{}))
+				Expect(reconcileProvisioner()).To(Equal(reconcile.Result{RequeueAfter: singleton.RequeueImmediately}))
 				nodeClaims := ExpectNodeClaims(ctx, env.Client)
 				Expect(nodeClaims).To(HaveLen(1))
 				Expect(nodeClaims[0].Labels).To(HaveKeyWithValue(v1.NodePoolLabelKey, healthy.Name))

@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	karpentercluster "sigs.k8s.io/karpenter/pkg/cluster"
@@ -62,12 +61,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"sigs.k8s.io/karpenter/pkg/cluster/prediction"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
-
-	karpenterstate "github.com/awslabs/operatorpkg/state"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -120,8 +116,7 @@ type Provisioner struct {
 	clusters   cluster.Reader
 	// daemonSets are the DaemonSets, each counted on the nodes it schedules to by its newest pod, or its template.
 	daemonSets daemonset.Reader
-	// instanceTypes are read for each NodePool's instance types, with its NodeOverlays applied, and their readiness
-	// wakes a pass that waits for a NodePool's pending instance types.
+	// instanceTypes are read for each NodePool's instance types, with its NodeOverlays applied.
 	instanceTypes   *instancetype.Stores
 	nodePools       *clusternodepool.Store
 	capacityQuotas  *capacityquota.Store
@@ -150,12 +145,6 @@ type Provisioner struct {
 	quotas        *capacityquota.Usage
 	// launches holds a created NodeClaim's limit permits until its launch times out.
 	launches *karpentercluster.LaunchPermits
-	// awaiting is whether the last pass consumed a batch, then waited for the NodeClaims launching to launch, or for a
-	// NodePool's pending instance types: the pass the wait's end wakes schedules that batch without waiting on the
-	// batcher for a trigger it already consumed, and drains the triggers armed meanwhile, which don't wake it.
-	awaiting atomic.Bool
-	// capacityChanged is whether an offering's terms or an instance type's shape changed since a pass last read it.
-	capacityChanged atomic.Bool
 }
 
 // NewProvisioner returns the provisioner. It writes the nominations and buffer pods through nodeClaimWriters, what it
@@ -221,78 +210,26 @@ func (p *Provisioner) Name() string {
 	return "provisioner"
 }
 
-// Register wakes the provisioner on its sources.
 func (p *Provisioner) Register(_ context.Context, m manager.Manager) error {
 	return controllerruntime.NewControllerManagedBy(m).
 		Named(p.Name()).
 		WatchesRawSource(singleton.Source()).
-		// A trigger, from a pod or a CapacityBuffer, wakes the provisioner to batch it, unless it's awaiting: the pass
-		// the wait's end wakes schedules every pending pod.
-		WatchesRawSource(p.batcher.Source(p.awaiting.Load)).
-		WatchesRawSource(p.wakes()).
-		WatchesRawSource(p.capacityWakes()).
 		Complete(singleton.AsReconciler(p))
-}
-
-// wakes are the sources the provisioner wakes on at once, besides its batcher's Source: the cluster's LaunchedSource,
-// once the counts NodeClaimsLaunched reads hold a change of it, which ends the wait on NodeClaimsLaunched; and what a
-// NodeClass's readiness reads (instancetype.ReadinessSource), which ends the wait on pending instance types. It folds
-// into the singleton's one request.
-func (p *Provisioner) wakes() source.SyncingSource {
-	return karpenterstate.WakeSource(nil, cluster.LaunchedSource(p.clusters), instancetype.ReadinessSource(p.instanceTypes))
-}
-
-// capacityWakePeriod is the shortest time between two of capacityWakes' wakes. The instance type stores follow a NodeClass's
-// instance types entry by entry, so a republish changes an offering's terms or an instance type's shape on each of
-// hundreds, and each would run its own pass, which finds nothing to do unless a pod is pending. A second is the
-// batcher's idle duration's default, so a pending pod's pass starts no later than its batch would close.
-const capacityWakePeriod = time.Second
-
-// capacityWakes are the offerings' terms and the instance types' shapes, which can make a pending pod schedulable, and
-// which count, so that the pass they wake triggers a batch while a pod is pending, coalesced to one wake a
-// capacityWakePeriod on the real clock: the first change after a quiet period wakes the provisioner at once, and the changes within a period
-// of it wake it once more, as the period ends. They fold into the singleton's one request, which wakes keeps apart,
-// so that a republish never delays the wake that ends a wait.
-func (p *Provisioner) capacityWakes() source.SyncingSource {
-	return utilscontroller.Coalesce(karpenterstate.WakeSource(func() { p.capacityChanged.Store(true) },
-		p.instanceTypes.Offerings.Source(instancetype.Terms(p.instanceTypes.Offerings.Reader)), p.instanceTypes.InstanceTypes.Source(instancetype.Shapes(p.instanceTypes.InstanceTypes.Reader))), capacityWakePeriod, clock.RealClock{})
 }
 
 func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, err error) {
 	ctx = injection.WithControllerName(ctx, p.Name())
 
-	// Batch pods, unless the last pass batched them and waited. A pass with no trigger pending, woken by a source with
-	// nothing to batch, returns: the next trigger wakes the provisioner through the batcher's Source. One woken by the
-	// instance types or offerings changing while a pod is pending triggers a batch for it first.
-	if !p.awaiting.Load() {
-		if triggered := p.batcher.Wait(ctx); !triggered {
-			if p.capacityChanged.Swap(false) && p.podsPending() {
-				p.batcher.TriggerNow()
-			}
-			return reconciler.Result{}, nil
-		}
-	}
 	// A NodeClaim that's launching isn't a node in cluster state yet, so scheduling now would schedule pods off a smaller
-	// subset of nodes than actually exist, and provision for them again. The cluster's counts wake the provisioner once
-	// they launch, and that pass schedules the batch this one consumed.
-	if !cluster.NodeClaimsLaunched(p.clusters) {
-		p.awaiting.Store(true)
-		return reconciler.Result{}, nil
+	// subset of nodes than actually exist, and provision for them again. A NodePool whose NodeClass's instance types are
+	// pending would be left out of the pass. Both are checked before batching, so that a batch's triggers stay armed for
+	// the pass that finds the provisioner ready.
+	if !cluster.NodeClaimsLaunched(p.clusters) || p.awaitingInstanceTypes(ctx) {
+		return reconciler.Result{RequeueAfter: notReadyPoll}, nil //statelint:poll the batcher's triggers, which no store holds, while the provisioner isn't ready
 	}
-	// A NodePool whose NodeClass's instance types are pending would be left out of the pass. ReadinessSource wakes the
-	// provisioner once the offering source resolves them or fails to, and that pass schedules the batch this one consumed.
-	awaiting := p.awaitingInstanceTypes(ctx)
-	if awaiting {
-		p.awaiting.Store(true)
-		return reconciler.Result{}, nil
-	}
-	// The pass that ends a wait schedules every pending pod, which covers the triggers armed while it waited, so it
-	// drains them rather than leave one for the next pass to batch. It drains after it stops awaiting, so that a trigger
-	// either wakes the provisioner or is drained. It runs in place of the batch window it doesn't wait out, so the
-	// triggers that window would have batched, such as the rest of a wave of pod requeues that straddles the launch,
-	// are absorbed into it rather than start a pass that awaits the NodeClaims this one launches.
-	if p.awaiting.Swap(false) {
-		defer p.batcher.Drain(ctx, p.pendingPodUIDs()...)()
+	// Batch pods
+	if triggered := p.batcher.Wait(ctx); !triggered {
+		return hotLoop(), nil
 	}
 	// Schedule pods to potential nodes, exit if nothing to do
 	results, err := p.Schedule(ctx)
@@ -311,14 +248,24 @@ func (p *Provisioner) Reconcile(ctx context.Context) (result reconciler.Result, 
 		}
 		p.bufferPods.Replace(bufferPodCountsFromResults(results))
 	}
-	// The next trigger wakes the next pass.
 	if len(results.NewNodeClaims) == 0 {
-		return reconciler.Result{}, nil
+		return hotLoop(), nil
 	}
 	if _, err = p.CreateNodeClaims(ctx, results.NewNodeClaims, WithReason(metrics.ProvisionedReason), RecordPodNomination); err != nil {
 		return reconciler.Result{}, err
 	}
-	return reconciler.Result{}, nil
+	return hotLoop(), nil
+}
+
+// hotLoop is the result of every pass that doesn't fail: the provisioner runs again at once, waiting on the batcher
+// for a trigger to batch.
+// notReadyPoll is how long a pass that isn't ready, with a NodeClaim launching or a NodePool's instance types
+// pending, waits before the next, without consuming a trigger: Wait's wait for the first trigger, so that the loop
+// polls at the same cadence whether or not it's ready.
+const notReadyPoll = time.Second
+
+func hotLoop() reconciler.Result {
+	return reconciler.Result{RequeueAfter: singleton.RequeueImmediately} //statelint:poll the batcher's triggers, which no store holds
 }
 
 // schedulableNodePools returns the NodePools the provisioner schedules to: the managed ones that aren't static, are
@@ -341,8 +288,7 @@ func (p *Provisioner) schedulableNodePools(ctx context.Context, logNotReady bool
 
 // awaitingInstanceTypes returns whether a NodePool the provisioner schedules to has a NodeClass whose instance types
 // are Pending: the offering source hasn't resolved its current generation yet, or its NodeOverlays aren't evaluated.
-// Scheduling now would decide without that NodePool, such as on a lower weight one, so the pass waits, and
-// ReadinessSource wakes it once the source resolves the NodeClass or fails to.
+// Scheduling now would decide without that NodePool, such as on a lower weight one, so the pass waits.
 func (p *Provisioner) awaitingInstanceTypes(ctx context.Context) bool {
 	nodePools := p.schedulableNodePools(ctx, false)
 	np, pending := instancetype.Awaiting(p.instanceTypes, nodePools)
@@ -413,23 +359,6 @@ func (p *Provisioner) GetPendingPods(ctx context.Context) []*corev1.Pod {
 		pods = append(pods, p.virtualPodCache.GetAll(ctx)...)
 	}
 	return pods
-}
-
-// podsPending returns whether a pod waits for the provisioner, as provisionablePods reads them, without copying any.
-func (p *Provisioner) podsPending() bool {
-	for range clusterpod.Provisionable(p.pods.Reader) {
-		return true
-	}
-	return false
-}
-
-// pendingPodUIDs returns the UID of each pod that waits for the provisioner, as provisionablePods reads them.
-func (p *Provisioner) pendingPodUIDs() []types.UID {
-	var uids []types.UID
-	for _, e := range clusterpod.Provisionable(p.pods.Reader) {
-		uids = append(uids, e.Object.UID)
-	}
-	return uids
 }
 
 // provisionablePods returns a copy of each provisionable pod the pod store holds, read in O(pending)

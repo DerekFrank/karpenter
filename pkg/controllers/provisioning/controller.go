@@ -82,7 +82,7 @@ func (c *PodController) Reconcile(ctx context.Context, req reconcile.Request) (r
 	// not be scheduled as expected if new pods are created while nodes are
 	// coming online. Even if a provisioning loop is successful, the pod may
 	// require another provisioning loop to become schedulable.
-	return reconcile.Result{RequeueAfter: 10 * time.Second}, nil //statelint:poll what can make a pending pod schedulable that no store holds, such as its volumes' topology and the DaemonSets; the instance types and offerings wake the provisioner
+	return reconcile.Result{RequeueAfter: 10 * time.Second}, nil //statelint:poll what can make a pending pod schedulable that no store holds, such as its volumes' topology and the DaemonSets, and the instance types and offerings, which the provisioner reads only on a trigger
 }
 
 // provisionableView is what the PodController reads of a pod's entry: whether the pod is provisionable, and which pod
@@ -151,7 +151,7 @@ func (c *NodeController) Reconcile(ctx context.Context, req reconcile.Request) (
 	// not be scheduled as expected if new pods are created while nodes are
 	// coming online. Even if a provisioning loop is successful, the pod may
 	// require another provisioning loop to become schedulable.
-	return reconcile.Result{RequeueAfter: 10 * time.Second}, nil //statelint:poll what can make a disrupting node's pods schedulable that no store holds, such as their volumes' topology and the DaemonSets; the instance types and offerings wake the provisioner
+	return reconcile.Result{RequeueAfter: 10 * time.Second}, nil //statelint:poll what can make a disrupting node's pods schedulable that no store holds, such as their volumes' topology and the DaemonSets, and the instance types and offerings, which the provisioner reads only on a trigger
 }
 
 func (c *NodeController) Register(ctx context.Context, m manager.Manager) error {

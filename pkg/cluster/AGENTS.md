@@ -223,10 +223,12 @@ may write it, and how controllers start on it.
   holds nothing, and the CapacityQuotas' `Deriver`s count nothing. With
   it, the enforced quota is derived as the store applies each CapacityQuota,
   so the store is synced only once every quota is enforced and counting.
-- **An unbounded condition is waited on in `Reconcile`, and woken on.** The
-  provisioner and disruption check `NodeClaimsLaunched` and wake on
+- **An unbounded condition is waited on in `Reconcile`, and woken on.**
+  Disruption checks `NodeClaimsLaunched` and wakes on
   `cluster.LaunchedSource`; while a NodePool's NodeClass is
-  `Pending` they wake on `instancetype.ReadinessSource`.
+  `Pending` it wakes on `instancetype.ReadinessSource`. The provisioner is
+  the exception: a hot loop, it checks both before batching and requeues
+  a second later while either holds, leaving the batch's triggers armed.
 
 ## Reading
 
