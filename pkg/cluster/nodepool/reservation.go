@@ -80,23 +80,20 @@ func NewReplicas(clk clock.Clock, issuer *state.Issuer[string, string, *v1.NodeP
 }
 
 // issueNodes issues a permit of one active node for each of up to wanted NodeClaims, each named anew (NodeClaimName),
-// while the store holds the NodePool and admit accepts its fields with it counted, under one acquisition of the store's lock,
-// and returns a ReplicaPermit for each.
+// in turn while the store holds the NodePool and admit accepts its fields with it, and the permits issued before it,
+// counted, and returns a ReplicaPermit for each.
 func (n *Replicas) issueNodes(nodePoolName string, wanted int64, admit func(Derived) bool) ReplicaPermits {
-	var names []string
-	issued := n.issuer.IssueEach(func(yield func(string) bool) {
-		for range max(0, wanted) {
-			names = append(names, NodeClaimName(nodePoolName))
-			if !yield(names[len(names)-1]) {
-				return
-			}
+	var out ReplicaPermits
+	for range max(0, wanted) {
+		name := NodeClaimName(nodePoolName)
+		permit, _, _ := n.issuer.Issue(name, []string{nodePoolName}, oneActive, nil, func(_ string, e Entry) bool {
+			return e.Object != nil && admit(e.Derived)
+		}, state.Until(n.clock.Now().Add(PermitTTL)))
+		// A refused Issue returns a nil permit.
+		if permit == nil {
+			break
 		}
-	}, []string{nodePoolName}, oneActive, nil, func(_ string, e Entry) bool {
-		return e.Object != nil && admit(e.Derived)
-	}, state.Until(n.clock.Now().Add(PermitTTL)))
-	out := make(ReplicaPermits, len(issued))
-	for i, permit := range issued {
-		out[i] = ReplicaPermit{NodeClaimName: names[i], Permit: permit}
+		out = append(out, ReplicaPermit{NodeClaimName: name, Permit: permit})
 	}
 	return out
 }
@@ -104,8 +101,8 @@ func (n *Replicas) issueNodes(nodePoolName string, wanted int64, admit func(Deri
 // RequestPermits requests permits of nodes for a static NodePool's NodeClaims a caller is about to create, each named
 // anew, up to replicas less the NodePool's active nodes, permitted ones among them, and without its active and
 // deleting nodes exceeding limit, and returns a ReplicaPermit for each. Each admit checks both bounds under the
-// store's lock, and the permits are issued under one acquisition of it, so a node another controller is permitted meanwhile,
-// such as a disruption replacement, counts against replicas however the two interleave.
+// store's lock, with the permits issued before it counted, so a node another controller is permitted meanwhile, such as
+// a disruption replacement, counts against replicas however the two interleave.
 func (n *Replicas) RequestPermits(nodePoolName string, replicas, limit int64) ReplicaPermits {
 	return n.issueNodes(nodePoolName, replicas, func(f Derived) bool {
 		return int64(f.NodeClaims.Active) <= replicas && int64(f.NodeClaims.Active+f.NodeClaims.Deleting) <= limit

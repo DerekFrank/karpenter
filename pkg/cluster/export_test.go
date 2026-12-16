@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/cluster/pod"
 
 	"github.com/awslabs/operatorpkg/option"
+	"github.com/awslabs/operatorpkg/state/statetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -96,13 +97,13 @@ func Deletion(s State) *nodepool.Deletion {
 // for: every store New built has synced, and every hook await joined is hydrated. Unlike the gate's Hydrated, it
 // doesn't open the gate.
 func Hydrated(s State) bool {
-	name, _ := s.gate.Pending()
+	name, _ := statetest.Pending(s.gate)
 	return name == ""
 }
 
 // WaitingOn returns the first store or hook the gate waits on, in the order they joined, and what it says it waits on,
 // or "", "" once the state is hydrated.
-func WaitingOn(s State) (name, detail string) { return s.gate.Pending() }
+func WaitingOn(s State) (name, detail string) { return statetest.Pending(s.gate) }
 
 // Usage is the provisioner's handle of the permits against the NodePools' resource limits.
 func Usage(s State) *nodepool.Usage {
