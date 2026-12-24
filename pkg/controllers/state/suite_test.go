@@ -29,6 +29,7 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	nodev1 "k8s.io/api/node/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -399,7 +400,7 @@ var _ = Describe("HostPort Usage", func() {
 		pod.Spec.InitContainers = []corev1.Container{{
 			Name:          "sidecar",
 			Image:         "registry.k8s.io/pause:3.10",
-			RestartPolicy: lo.ToPtr(corev1.ContainerRestartPolicyAlways),
+			RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 			Ports: []corev1.ContainerPort{{
 				ContainerPort: 8080,
 				HostPort:      8080,
@@ -581,6 +582,67 @@ var _ = Describe("Node Resource Level", func() {
 		ExpectReconcileSucceeded(ctx, podController, client.ObjectKeyFromObject(pod2))
 		ExpectResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3.5")}, ExpectStateNodeExists(cluster, node).PodRequests())
 	})
+	// TEMPORARY: remove with overhead_compat.go and the PodOverheadDoubleCounting feature gate (kubernetes/kubernetes#143257).
+	DescribeTable("should count pod overhead according to the configured overhead accounting",
+		func(mode resources.PodOverheadAccounting, podLevel bool, daemonSet bool, expectedMemory string) {
+			if podLevel && env.Version.Minor() < 34 {
+				Skip("Pod level resources is only on by default starting in K8s version >= 1.34.x")
+			}
+			DeferCleanup(func() { resources.SetPodOverheadAccounting(resources.PodOverheadAccountingStandard) })
+			resources.SetPodOverheadAccounting(mode)
+			runtimeClass := &nodev1.RuntimeClass{
+				ObjectMeta: metav1.ObjectMeta{Name: "overhead-test"},
+				Handler:    "overhead-test",
+				Overhead:   &nodev1.Overhead{PodFixed: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")}},
+			}
+			opts := test.PodOptions{Overhead: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")}}
+			requests := corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}
+			if podLevel {
+				opts.PodResourceRequirements = requests
+			} else {
+				opts.ResourceRequirements = requests
+			}
+			pod := test.UnschedulablePod(opts)
+			pod.Spec.RuntimeClassName = &runtimeClass.Name
+			if daemonSet {
+				ds := test.DaemonSet(test.DaemonSetOptions{PodOptions: opts})
+				ExpectApplied(ctx, env.Client, ds)
+				pod.OwnerReferences = append(pod.OwnerReferences, metav1.OwnerReference{
+					APIVersion:         "apps/v1",
+					Kind:               "DaemonSet",
+					Name:               ds.Name,
+					UID:                ds.UID,
+					Controller:         new(true),
+					BlockOwnerDeletion: new(true),
+				})
+			}
+			node := test.Node(test.NodeOptions{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
+					v1.NodePoolLabelKey:            nodePool.Name,
+					corev1.LabelInstanceTypeStable: cloudProvider.InstanceTypes[0].Name,
+				}},
+				Allocatable: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("8Gi")},
+				ProviderID:  test.RandomProviderID(),
+			})
+			ExpectApplied(ctx, env.Client, runtimeClass, pod, node)
+			ExpectReconcileSucceeded(ctx, nodeController, client.ObjectKeyFromObject(node))
+			ExpectManualBinding(ctx, env.Client, pod, node)
+			ExpectReconcileSucceeded(ctx, podController, client.ObjectKeyFromObject(pod))
+
+			stateNode := ExpectStateNodeExists(cluster, node)
+			memory := stateNode.PodRequests()[corev1.ResourceMemory]
+			Expect(memory.Cmp(resource.MustParse(expectedMemory))).To(Equal(0), "got %s, expected %s", memory.String(), expectedMemory)
+			expectedDaemonSetMemory := lo.Ternary(daemonSet, expectedMemory, "0")
+			daemonSetMemory := stateNode.DaemonSetRequests()[corev1.ResourceMemory]
+			Expect(daemonSetMemory.Cmp(resource.MustParse(expectedDaemonSetMemory))).To(Equal(0), "got %s, expected %s", daemonSetMemory.String(), expectedDaemonSetMemory)
+		},
+		Entry("Standard", resources.PodOverheadAccountingStandard, false, false, "1280Mi"),
+		Entry("DoubleCount", resources.PodOverheadAccountingDoubleCount, false, false, "1536Mi"),
+		Entry("DoubleCountPodLevel with container-level requests", resources.PodOverheadAccountingDoubleCountPodLevel, false, false, "1280Mi"),
+		Entry("DoubleCountPodLevel with pod-level requests", resources.PodOverheadAccountingDoubleCountPodLevel, true, false, "1536Mi"),
+		Entry("Standard with a DaemonSet pod", resources.PodOverheadAccountingStandard, false, true, "1280Mi"),
+		Entry("DoubleCount with a DaemonSet pod", resources.PodOverheadAccountingDoubleCount, false, true, "1536Mi"),
+	)
 	It("should count existing pods bound to nodes", func() {
 		pod1 := test.UnschedulablePod(test.PodOptions{
 			ResourceRequirements: corev1.ResourceRequirements{
@@ -3089,5 +3151,62 @@ var _ = Describe("Buffer Pod Counts", func() {
 		})
 		Expect(cluster.HasBufferPods("provider-a")).To(BeFalse())
 		Expect(cluster.HasBufferPods("provider-b")).To(BeTrue())
+	})
+})
+
+var _ = Describe("Repair Blocked Reasons", func() {
+	var nodeClaim *v1.NodeClaim
+	var node *corev1.Node
+
+	addNode := func(overrides ...v1.NodeClaim) (*v1.NodeClaim, *corev1.Node) {
+		GinkgoHelper()
+		nc, n := test.NodeClaimAndNode(append([]v1.NodeClaim{{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1.NodePoolLabelKey: nodePool.Name}}}}, overrides...)...)
+		ExpectApplied(ctx, env.Client, nc, n)
+		ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeController, nodeClaimController, []*corev1.Node{n}, []*v1.NodeClaim{nc})
+		return nc, n
+	}
+
+	BeforeEach(func() {
+		nodeClaim, node = addNode()
+	})
+
+	It("should clear a node's reason when the next pass doesn't hold it back", func() {
+		_, other := addNode()
+		cluster.UpdateRepairBlockedReasons(map[string]string{node.Spec.ProviderID: "budget", other.Spec.ProviderID: "breaker"})
+		Expect(ExpectStateNodeExists(cluster, node).RepairBlockedReason()).To(Equal("budget"))
+		Expect(ExpectStateNodeExists(cluster, other).RepairBlockedReason()).To(Equal("breaker"))
+
+		cluster.UpdateRepairBlockedReasons(map[string]string{other.Spec.ProviderID: "budget"})
+		Expect(ExpectStateNodeExists(cluster, node).RepairBlockedReason()).To(BeEmpty())
+		Expect(ExpectStateNodeExists(cluster, other).RepairBlockedReason()).To(Equal("budget"))
+	})
+	It("should keep a node's reason when the informers requeue its Node and NodeClaim", func() {
+		cluster.UpdateRepairBlockedReasons(map[string]string{node.Spec.ProviderID: "budget"})
+		// Each informer reconciles its object again every minute, which rebuilds the node in cluster state.
+		ExpectReconcileSucceeded(ctx, nodeController, client.ObjectKeyFromObject(node))
+		ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
+		Expect(ExpectStateNodeExists(cluster, node).RepairBlockedReason()).To(Equal("budget"))
+	})
+	It("should give a deleted node no reason", func() {
+		cluster.UpdateRepairBlockedReasons(map[string]string{node.Spec.ProviderID: "budget"})
+		ExpectDeleted(ctx, env.Client, node, nodeClaim)
+		ExpectReconcileSucceeded(ctx, nodeController, client.ObjectKeyFromObject(node))
+		ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
+		ExpectStateNodeCount("==", 0)
+		// A pass that ends after the node is deleted can't add it back.
+		cluster.UpdateRepairBlockedReasons(map[string]string{node.Spec.ProviderID: "budget"})
+		ExpectStateNodeCount("==", 0)
+		// Nothing keeps a deleted node's reason, so a new node with its provider ID has none.
+		_, node = addNode(v1.NodeClaim{Status: v1.NodeClaimStatus{ProviderID: node.Spec.ProviderID}})
+		Expect(ExpectStateNodeExists(cluster, node).RepairBlockedReason()).To(BeEmpty())
+	})
+	It("should clear the reasons on reset", func() {
+		cluster.UpdateRepairBlockedReasons(map[string]string{node.Spec.ProviderID: "budget"})
+		Expect(ExpectStateNodeExists(cluster, node).RepairBlockedReason()).To(Equal("budget"))
+		cluster.Reset()
+		// Reset drops every node, so add the node back to check that nothing kept its reason.
+		ExpectReconcileSucceeded(ctx, nodeClaimController, client.ObjectKeyFromObject(nodeClaim))
+		ExpectReconcileSucceeded(ctx, nodeController, client.ObjectKeyFromObject(node))
+		Expect(ExpectStateNodeExists(cluster, node).RepairBlockedReason()).To(BeEmpty())
 	})
 })
